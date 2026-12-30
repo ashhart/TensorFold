@@ -3,6 +3,7 @@ const std = @import("std");
 const hip = @import("hip");
 const lanes = @import("lanes");
 const family = @import("muse_glimmer");
+const platform = @import("sys");
 const c = family.config;
 const Engine = family.engine.Engine;
 
@@ -25,6 +26,15 @@ pub fn bf16Ulp(x: f32) f32 {
 pub const rollover_len: usize = c.sliding_window + 320;
 pub const context_128k: usize = 131072;
 pub const decode_128k_steps: u32 = 64;
+pub const prompt_batch_rows: usize = 32;
+pub const short_prefix_len: usize = 192;
+pub const short_tail_len: usize = 128;
+pub const short_verify_sizes = [_]usize{ 8, 8, 8, 8, 8, 8, 8, 4, 8, 8, 4, 8, 8, 8, 8, 8, 8 };
+pub const sentinel_decode: u8 = 0x5A;
+pub const sentinel_verify: u8 = 0xA5;
+pub const sentinel_prompt: u8 = 0x3C;
+
+pub const KvHash = struct { digest: [32]u8, bytes: u64 };
 
 /// Exact FP32 argmax matching torch.argmax / tf_mg_argmax_f32: first NaN wins, else largest value with lowest index.
 pub fn argmaxF32(row: []const f32) u32 {
@@ -196,7 +206,7 @@ pub fn downloadLiveKvBytes(a: std.mem.Allocator, k: *const family.kv.Kv, slot: u
 }
 
 /// Streams every live BF16 KV page of `slot` at `at` into SHA-256 (bounded host RAM for full 128K checks).
-pub fn hashLiveKvBytes(a: std.mem.Allocator, k: *const family.kv.Kv, slot: usize, at: usize) !struct { digest: [32]u8, bytes: u64 } {
+pub fn hashLiveKvBytes(a: std.mem.Allocator, k: *const family.kv.Kv, slot: usize, at: usize) !KvHash {
     const page_buf = try a.alloc(u8, family.kv.plane_page);
     defer a.free(page_buf);
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
@@ -219,6 +229,232 @@ pub fn hashLiveKvBytes(a: std.mem.Allocator, k: *const family.kv.Kv, slot: usize
     }
     try std.testing.expectEqual(family.snap.bytes(at, 0), total);
     return .{ .digest = hasher.finalResult(), .bytes = total };
+}
+
+/// Loads optional seed token IDs from `TF_MG_IDS` when configured in the environment.
+pub fn loadOptionalSeedIds(a: std.mem.Allocator) !?[]u32 {
+    const ids_path = platform.getenv("TF_MG_IDS") orelse return null;
+    const ids_bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, ids_path, a, .limited(4 << 20));
+    defer a.free(ids_bytes);
+    const parsed = try std.json.parseFromSlice([]u32, a, ids_bytes, .{});
+    defer parsed.deinit();
+    return try a.dupe(u32, parsed.value);
+}
+
+/// Overwrites tail KV pages in `[prompt_len, end)` of `slot` (and wide ring on sliding layers) with `sentinel`.
+pub fn poisonTailKvPages(a: std.mem.Allocator, k: *const family.kv.Kv, slot: usize, prompt_len: usize, end: usize, sentinel: u8) !void {
+    try std.testing.expectEqual(@as(usize, 0), prompt_len % hip.mg_attention.page);
+    try std.testing.expectEqual(@as(usize, 0), end % hip.mg_attention.page);
+    try std.testing.expect(end > prompt_len);
+    const first_tail = prompt_len / hip.mg_attention.page;
+    const end_tail = end / hip.mg_attention.page;
+    const pre_ring = family.snap.span(.ring, prompt_len);
+    const ring_row = k.pages(.ring, slot);
+    const wide_row = k.owned[k.plan.wideAt()..][0..k.plan.wide];
+    for (first_tail..end_tail) |q| {
+        const pg = ring_row[q % ring_row.len];
+        for (0..pre_ring.n) |i| try std.testing.expect(pg != ring_row[(pre_ring.first + i) % ring_row.len]);
+    }
+    const poison = try a.alloc(u8, family.kv.plane_page);
+    defer a.free(poison);
+    @memset(poison, sentinel);
+    for (0..c.layers) |li| {
+        const kind = family.kv.kindOf(li);
+        const row = k.pages(kind, slot);
+        if (kind == .full) try std.testing.expect(end_tail <= row.len);
+        const count: u64 = k.plan.count(kind);
+        for (0..family.kv.planes) |plane| {
+            const pbase = @as(u64, plane) * count * family.kv.plane_page;
+            for (first_tail..end_tail) |q| {
+                const pg = row[if (kind == .ring) q % row.len else q];
+                try k.pools[li].upload(pbase + @as(u64, pg) * family.kv.plane_page, poison);
+                if (kind == .ring and wide_row.len > 0) {
+                    const wpg = wide_row[q % wide_row.len];
+                    try k.pools[li].upload(pbase + @as(u64, wpg) * family.kv.plane_page, poison);
+                }
+            }
+        }
+    }
+}
+
+/// Flushes wide-ring state, saves `slot`'s KV snapshot at `prompt_len`, and synchronizes `e.stream`.
+pub fn savePreTail(a: std.mem.Allocator, e: *Engine, slot: usize, prompt_len: usize, retained: *family.snap.Retained) !*family.snap.Saved {
+    const stage = e.scratch.h;
+    const stage_bytes: usize = @intCast(e.scratch.logits - e.scratch.h);
+    try e.kv.flushWide(e.stream);
+    const saved = try family.snap.saveStaged(a, &e.driver, &e.ops, stage, stage_bytes, e.stream, &e.kv, slot, .{}, @intCast(prompt_len), retained);
+    errdefer family.snap.drop(a, e.stream, retained, saved);
+    try e.stream.synchronize();
+    return saved;
+}
+
+/// Restores `pre_tail` into `slot`, drops wide-ring ownership, syncs, poisons tail pages, and hashes live KV.
+pub fn restoreAndPoisonTail(a: std.mem.Allocator, e: *Engine, slot: usize, pre_tail: *family.snap.Saved, prompt_len: usize, end: usize, sentinel: u8) !KvHash {
+    const stage = e.scratch.h;
+    const stage_bytes: usize = @intCast(e.scratch.logits - e.scratch.h);
+    try e.stream.synchronize();
+    try family.snap.restoreStaged(&e.ops, stage, stage_bytes, e.stream, &e.kv, slot, .{}, pre_tail);
+    e.kv.wide_slot = null;
+    e.kv.wide_dirty = false;
+    try e.stream.synchronize();
+    try poisonTailKvPages(a, &e.kv, slot, prompt_len, end, sentinel);
+    return hashLiveKvBytes(a, &e.kv, slot, end);
+}
+
+/// Parameters for the three-arm tail parity protocol (decode, verify, explicit 32-row prompt) with tail poisoning.
+pub const TailParitySpec = struct {
+    prompt_len: usize,
+    tail_tokens: []const u32,
+    verify_sizes: []const usize,
+    require_8w: bool = false,
+    check_next_token: bool = false,
+    label: []const u8,
+};
+
+/// Runs decode, poisoned verify, and poisoned 32-row prompt over `[prompt_len, end)` checking exact logits and KV.
+pub fn runTailParityArms(a: std.mem.Allocator, e: *Engine, spec: TailParitySpec) !void {
+    const end = spec.prompt_len + spec.tail_tokens.len;
+    var retained: family.snap.Retained = .{};
+    defer _ = retained.drain(a, e.stream);
+    const pre_tail = try savePreTail(a, e, 0, spec.prompt_len, &retained);
+    var dropped = false;
+    defer if (!dropped) family.snap.drop(a, e.stream, &retained, pre_tail);
+
+    try poisonTailKvPages(a, &e.kv, 0, spec.prompt_len, end, sentinel_decode);
+    const decode_ref = try a.alloc(f32, spec.tail_tokens.len * c.vocab);
+    defer a.free(decode_ref);
+    var one_pick: [1]i32 = undefined;
+    for (0..spec.tail_tokens.len) |i| {
+        const seg = [_]family.engine.Segment{.{ .slot = 0, .tokens = spec.tail_tokens[i..][0..1], .p0 = spec.prompt_len + i }};
+        const logits = (try e.forwardWithArgmax(&seg, false, 1, true)).?;
+        const row = decode_ref[i * c.vocab ..][0..c.vocab];
+        try downloadLogitsAndPicks(e, logits, 1, row, &one_pick);
+        const pick_u: u32 = @intCast(one_pick[0]);
+        try std.testing.expectEqual(argmaxF32(row), pick_u);
+        if (spec.check_next_token and i + 1 < spec.tail_tokens.len) try std.testing.expectEqual(spec.tail_tokens[i + 1], pick_u);
+    }
+    try e.stream.synchronize();
+    const kv_plain = try hashLiveKvBytes(a, &e.kv, 0, end);
+
+    const kv_poison_verify = try restoreAndPoisonTail(a, e, 0, pre_tail, spec.prompt_len, end, sentinel_verify);
+    try std.testing.expect(!std.mem.eql(u8, &kv_plain.digest, &kv_poison_verify.digest));
+    var verify_tally: Tally = .{};
+    var off: usize = 0;
+    var saw_s1 = false;
+    var saw_s2 = false;
+    for (spec.verify_sizes) |n| {
+        const seg = [_]family.engine.Segment{.{ .slot = 0, .tokens = spec.tail_tokens[off..][0..n], .p0 = spec.prompt_len + off }};
+        const logits = (try e.forwardWithArgmax(&seg, false, n, true)).?;
+        if (spec.require_8w) {
+            const smax = @max(e.round.supers[0], e.round.supers[1]);
+            try std.testing.expect(e.round.verify and e.round.max_group <= 8 and smax <= 2);
+            if (smax == 1) saw_s1 = true;
+            if (smax == 2) saw_s2 = true;
+        }
+        try compare(a, e, logits, n, decode_ref, off, &verify_tally);
+        off += n;
+    }
+    try std.testing.expectEqual(spec.tail_tokens.len, off);
+    if (spec.require_8w) try std.testing.expect(saw_s1 and saw_s2);
+    try e.stream.synchronize();
+    const kv_verify = try hashLiveKvBytes(a, &e.kv, 0, end);
+    verify_tally.report(spec.label);
+
+    const kv_poison_prompt = try restoreAndPoisonTail(a, e, 0, pre_tail, spec.prompt_len, end, sentinel_prompt);
+    try std.testing.expect(!std.mem.eql(u8, &kv_plain.digest, &kv_poison_prompt.digest));
+    try std.testing.expect(!std.mem.eql(u8, &kv_poison_verify.digest, &kv_poison_prompt.digest));
+    var prompt_tally: Tally = .{};
+    off = 0;
+    while (off < spec.tail_tokens.len) : (off += prompt_batch_rows) {
+        const n = @min(prompt_batch_rows, spec.tail_tokens.len - off);
+        try std.testing.expectEqual(prompt_batch_rows, n);
+        const seg = [_]family.engine.Segment{.{ .slot = 0, .tokens = spec.tail_tokens[off..][0..n], .p0 = spec.prompt_len + off }};
+        const logits = (try e.forwardWithArgmax(&seg, true, n, true)).?;
+        try compare(a, e, logits, n, decode_ref, off, &prompt_tally);
+    }
+    try e.kv.flushWide(e.stream);
+    try e.stream.synchronize();
+    const kv_prompt = try hashLiveKvBytes(a, &e.kv, 0, end);
+    prompt_tally.report(spec.label);
+    std.debug.print("{s} live KV bytes verified at pos {d}: {d} bytes\n", .{ spec.label, end, kv_plain.bytes });
+
+    try verify_tally.checkExactBits();
+    try prompt_tally.checkExactBits();
+    try std.testing.expectEqualSlices(u8, &kv_plain.digest, &kv_verify.digest);
+    try std.testing.expectEqualSlices(u8, &kv_plain.digest, &kv_prompt.digest);
+
+    family.snap.drop(a, e.stream, &retained, pre_tail);
+    dropped = true;
+    try std.testing.expect(retained.drain(a, e.stream));
+    try std.testing.expectEqual(@as(usize, 0), retained.count);
+}
+
+/// In-memory HIP runtime for CPU host tests of KV snapshot save/restore, tail poisoning, and live KV hashing.
+pub fn mockHipRuntime() hip.Runtime {
+    const Mock = struct {
+        fn malloc(out: *hip.abi.DevicePtr, n: usize) callconv(.c) hip.abi.Result {
+            out.* = std.c.malloc(@max(n, 1)) orelse return 1;
+            return 0;
+        }
+        fn free(ptr: hip.abi.DevicePtr) callconv(.c) hip.abi.Result {
+            std.c.free(ptr);
+            return 0;
+        }
+        fn hostMalloc(out: *hip.abi.DevicePtr, n: usize, _: c_uint) callconv(.c) hip.abi.Result {
+            return malloc(out, n);
+        }
+        fn h2d(dst: hip.abi.DevicePtr, src: [*]const u8, n: usize) callconv(.c) hip.abi.Result {
+            const out: [*]u8 = @ptrCast(dst orelse return 1);
+            @memcpy(out[0..n], src[0..n]);
+            return 0;
+        }
+        fn d2h(dst: [*]u8, src: hip.abi.DevicePtr, n: usize) callconv(.c) hip.abi.Result {
+            const in: [*]const u8 = @ptrCast(src orelse return 1);
+            @memcpy(dst[0..n], in[0..n]);
+            return 0;
+        }
+        fn h2dAsync(dst: hip.abi.DevicePtr, src: [*]const u8, n: usize, _: hip.abi.Stream) callconv(.c) hip.abi.Result {
+            return h2d(dst, src, n);
+        }
+        fn d2hAsync(dst: [*]u8, src: hip.abi.DevicePtr, n: usize, _: hip.abi.Stream) callconv(.c) hip.abi.Result {
+            return d2h(dst, src, n);
+        }
+        fn sync(_: hip.abi.Stream) callconv(.c) hip.abi.Result {
+            return 0;
+        }
+    };
+    var r: hip.Runtime = undefined;
+    r.api.hipMalloc = Mock.malloc;
+    r.api.hipFree = Mock.free;
+    r.api.hipHostMalloc = Mock.hostMalloc;
+    r.api.hipHostFree = Mock.free;
+    r.api.hipMemcpyHtoD = Mock.h2d;
+    r.api.hipMemcpyDtoH = Mock.d2h;
+    r.api.hipMemcpyHtoDAsync = Mock.h2dAsync;
+    r.api.hipMemcpyDtoHAsync = Mock.d2hAsync;
+    r.api.hipStreamSynchronize = Mock.sync;
+    return r;
+}
+
+/// Fills KV pages `[first_page, end_page)` with deterministic per-(layer, plane, page) bytes, optionally skipping one.
+pub fn writeKvPagesPattern(a: std.mem.Allocator, k: *const family.kv.Kv, slot: usize, first_page: usize, end_page: usize, seed: u8, skip_layer: ?usize, skip_plane: ?usize) !void {
+    const page_buf = try a.alloc(u8, family.kv.plane_page);
+    defer a.free(page_buf);
+    for (0..c.layers) |li| {
+        const kind = family.kv.kindOf(li);
+        const row = k.pages(kind, slot);
+        const count: u64 = k.plan.count(kind);
+        for (0..family.kv.planes) |plane| {
+            if (skip_layer == li and (skip_plane == null or skip_plane == plane)) continue;
+            const pbase = @as(u64, plane) * count * family.kv.plane_page;
+            for (first_page..end_page) |q| {
+                const pg = row[if (kind == .ring) q % row.len else q];
+                const tag: u8 = @truncate(seed +% @as(u8, @truncate(li * 7 + plane * 13 + q * 31)));
+                @memset(page_buf, tag);
+                try k.pools[li].upload(pbase + @as(u64, pg) * family.kv.plane_page, page_buf);
+            }
+        }
+    }
 }
 
 pub fn buildSequence(a: std.mem.Allocator, len: usize, seed_ids: ?[]const u32) ![]u32 {

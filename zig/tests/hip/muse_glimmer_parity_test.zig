@@ -109,6 +109,98 @@ test "muse_glimmer HIP parity host: rollover and 128K window plans wrap the slid
     try std.testing.expect(p128.wrap > (h.context_128k - 1) / hip.mg_attention.page - (prompt_len - c.sliding_window + 1) / hip.mg_attention.page);
 }
 
+test "muse_glimmer HIP parity host: short fixture selects 8-wave verify (supers <= 2) and 32-row prompt batches" {
+    const attn = hip.mg_attention;
+    try std.testing.expectEqual(@as(usize, 0), h.short_prefix_len % attn.page);
+    try std.testing.expectEqual(@as(usize, 0), h.short_tail_len % attn.page);
+    try std.testing.expectEqual(@as(usize, 32), h.prompt_batch_rows);
+    try std.testing.expectEqual(@as(usize, 0), h.short_tail_len % h.prompt_batch_rows);
+    try std.testing.expectEqual(@as(usize, 0), h.decode_128k_steps % h.prompt_batch_rows);
+
+    var off: usize = 0;
+    var saw_s1 = false;
+    var saw_s2 = false;
+    for (h.short_verify_sizes) |n| {
+        var meta: [16]attn.RowMeta = undefined;
+        var groups: [16]attn.Group = undefined;
+        for (0..n) |i| meta[i] = .{ .pos = @intCast(h.short_prefix_len + off + i), .seq = 0 };
+        const gn = try attn.buildGroups(meta[0..n], &groups);
+        const max_g = attn.maxGroupRows(groups[0..gn]);
+        const s_ring = attn.verifySupersForGroups(meta[0..n], groups[0..gn], family.kv.windowOf(.ring));
+        const s_full = attn.verifySupersForGroups(meta[0..n], groups[0..gn], family.kv.windowOf(.full));
+        const s_max = @max(s_ring, s_full);
+        try std.testing.expect(max_g <= 8 and s_max <= 2);
+        if (s_max == 1) saw_s1 = true;
+        if (s_max == 2) saw_s2 = true;
+        off += n;
+    }
+    try std.testing.expectEqual(h.short_tail_len, off);
+    try std.testing.expect(saw_s1 and saw_s2);
+
+    var m128: [8]attn.RowMeta = undefined;
+    var g128: [8]attn.Group = undefined;
+    for (0..8) |i| m128[i] = .{ .pos = @intCast(h.context_128k - h.decode_128k_steps + i), .seq = 0 };
+    const gn128 = try attn.buildGroups(&m128, &g128);
+    try std.testing.expect(attn.verifySupersForGroups(&m128, g128[0..gn128], family.kv.windowOf(.full)) > 2);
+    try std.testing.expect(attn.verifySupersForGroups(&m128, g128[0..gn128], family.kv.windowOf(.ring)) > 2);
+}
+
+test "muse_glimmer HIP parity host: tail KV restore and sentinel poisoning catches omitted tail writes" {
+    var r = h.mockHipRuntime();
+    const stream: hip.Stream = .{ .r = &r, .handle = null };
+    const plan: family.kv.Plan = .{ .wrap = 6, .wide = 6, .full = 6, .streams = 1, .pages = 6 };
+    var kv = try family.kv.Kv.init(a, &r, plan);
+    defer kv.deinit(a);
+    try kv.open(0, 384);
+
+    const prompt_len: usize = 192;
+    const end: usize = 256;
+    const tail_p0 = prompt_len / hip.mg_attention.page;
+    const tail_p1 = end / hip.mg_attention.page;
+    try h.writeKvPagesPattern(a, &kv, 0, 0, tail_p0, 0x11, null, null);
+    const pre_hash = try h.hashLiveKvBytes(a, &kv, 0, prompt_len);
+
+    var retained: family.snap.Retained = .{};
+    defer _ = retained.drain(a, stream);
+    const pre_tail = try family.snap.save(a, &r, stream, &kv, 0, .{}, @intCast(prompt_len), &retained);
+    defer family.snap.drop(a, stream, &retained, pre_tail);
+
+    // Baseline decode arm: poison tail, then write expected tail KV bytes.
+    try h.poisonTailKvPages(a, &kv, 0, prompt_len, end, h.sentinel_decode);
+    try h.writeKvPagesPattern(a, &kv, 0, tail_p0, tail_p1, 0x42, null, null);
+    const kv_plain = try h.hashLiveKvBytes(a, &kv, 0, end);
+
+    // Negative witness: without poisoning, omitting the next arm's tail write would falsely match kv_plain.
+    const kv_stale_pass = try h.hashLiveKvBytes(a, &kv, 0, end);
+    try std.testing.expectEqualSlices(u8, &kv_plain.digest, &kv_stale_pass.digest);
+
+    // Planted fault 1: restore pre-tail + poison verify tail; omitted write is caught while pre-tail stays intact.
+    try family.snap.restore(stream, &kv, 0, .{}, pre_tail);
+    try h.poisonTailKvPages(a, &kv, 0, prompt_len, end, h.sentinel_verify);
+    try std.testing.expectEqualSlices(u8, &pre_hash.digest, &(try h.hashLiveKvBytes(a, &kv, 0, prompt_len)).digest);
+    const kv_omitted = try h.hashLiveKvBytes(a, &kv, 0, end);
+    try std.testing.expect(!std.mem.eql(u8, &kv_plain.digest, &kv_omitted.digest));
+
+    // Planted fault 2: omitting even one sliding plane (layer 0 plane 0) or one full layer (layer 3) is caught.
+    try h.writeKvPagesPattern(a, &kv, 0, tail_p0, tail_p1, 0x42, 0, 0);
+    try std.testing.expect(!std.mem.eql(u8, &kv_plain.digest, &(try h.hashLiveKvBytes(a, &kv, 0, end)).digest));
+    try h.poisonTailKvPages(a, &kv, 0, prompt_len, end, h.sentinel_verify);
+    try h.writeKvPagesPattern(a, &kv, 0, tail_p0, tail_p1, 0x42, 3, null);
+    try std.testing.expect(!std.mem.eql(u8, &kv_plain.digest, &(try h.hashLiveKvBytes(a, &kv, 0, end)).digest));
+
+    // Planted fault 3: restore repairs pre-tail corruption, prompt sentinel differs, and full write matches kv_plain.
+    try h.writeKvPagesPattern(a, &kv, 0, 0, 1, 0xEE, null, null);
+    try std.testing.expect(!std.mem.eql(u8, &pre_hash.digest, &(try h.hashLiveKvBytes(a, &kv, 0, prompt_len)).digest));
+    try family.snap.restore(stream, &kv, 0, .{}, pre_tail);
+    try h.poisonTailKvPages(a, &kv, 0, prompt_len, end, h.sentinel_prompt);
+    try std.testing.expectEqualSlices(u8, &pre_hash.digest, &(try h.hashLiveKvBytes(a, &kv, 0, prompt_len)).digest);
+    const kv_poison_prompt = try h.hashLiveKvBytes(a, &kv, 0, end);
+    try std.testing.expect(!std.mem.eql(u8, &kv_plain.digest, &kv_poison_prompt.digest));
+    try std.testing.expect(!std.mem.eql(u8, &kv_omitted.digest, &kv_poison_prompt.digest));
+    try h.writeKvPagesPattern(a, &kv, 0, tail_p0, tail_p1, 0x42, null, null);
+    try std.testing.expectEqualSlices(u8, &kv_plain.digest, &(try h.hashLiveKvBytes(a, &kv, 0, end)).digest);
+}
+
 test "muse_glimmer HIP parity: teacher-forced FP32 logits match PyTorch and are bit-exact across prompt, verify and decode" {
     const dir = platform.getenv("TF_MG_DIR") orelse return error.MissingCheckpointPath;
     const ids_path = platform.getenv("TF_MG_IDS") orelse return error.MissingReferenceIds;
@@ -208,15 +300,8 @@ test "muse_glimmer HIP parity: teacher-forced FP32 logits match PyTorch and are 
 
 test "muse_glimmer HIP parity: sliding-window rollover is bit-exact across prompt, verify and decode" {
     const dir = platform.getenv("TF_MG_DIR") orelse return error.MissingCheckpointPath;
-    var seed_ids: ?[]u32 = null;
+    const seed_ids = try h.loadOptionalSeedIds(a);
     defer if (seed_ids) |s| a.free(s);
-    if (platform.getenv("TF_MG_IDS")) |ids_path| {
-        const ids_bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, ids_path, a, .limited(4 << 20));
-        defer a.free(ids_bytes);
-        const parsed = try std.json.parseFromSlice([]u32, a, ids_bytes, .{});
-        defer parsed.deinit();
-        seed_ids = try a.dupe(u32, parsed.value);
-    }
     const ids = try h.buildSequence(a, h.rollover_len, seed_ids);
     defer a.free(ids);
 
@@ -345,18 +430,35 @@ test "muse_glimmer HIP parity: BF16 KV save and restore are byte-identical acros
     try std.testing.expectEqual(@as(usize, 0), retained.count);
 }
 
+test "muse_glimmer HIP parity: short 8-wave verify and explicit 32-row prompt match decode on logits and poisoned KV" {
+    const dir = platform.getenv("TF_MG_DIR") orelse return error.MissingCheckpointPath;
+    const seed_ids = try h.loadOptionalSeedIds(a);
+    defer if (seed_ids) |s| a.free(s);
+    const total_len: usize = h.short_prefix_len + h.short_tail_len;
+    const ids = try h.buildSequence(a, total_len, seed_ids);
+    defer a.free(ids);
+
+    const dev: hip.Device = .{ .index = 0, .caps = hip.Device.capsOf(0) orelse return error.NoDevice, .policy = .{} };
+    const e = try Engine.load(a, std.testing.io, dev, dir, .{ .window = 1024, .streams = 1, .chunk = 512, .fixed = true });
+    defer e.deinit();
+    try e.kv.open(0, 1024);
+
+    const pref_seg = [_]family.engine.Segment{.{ .slot = 0, .tokens = ids[0..h.short_prefix_len], .p0 = 0 }};
+    _ = try e.forward(&pref_seg, true, 0);
+    try h.runTailParityArms(a, e, .{
+        .prompt_len = h.short_prefix_len,
+        .tail_tokens = ids[h.short_prefix_len..total_len],
+        .verify_sizes = &h.short_verify_sizes,
+        .require_8w = true,
+        .label = "short 8-wave verify / 32-row prompt vs decode (exact FP32 bits)",
+    });
+}
+
 test "muse_glimmer HIP parity: full 128K exact tokens, FP32 logits, live KV bytes and draft acceptance" {
     const dir = platform.getenv("TF_MG_DIR") orelse return error.MissingCheckpointPath;
     const drafter_dir = platform.getenv("TF_MG_DRAFTER_DIR") orelse return error.MissingDrafterPath;
-    var seed_ids: ?[]u32 = null;
+    const seed_ids = try h.loadOptionalSeedIds(a);
     defer if (seed_ids) |s| a.free(s);
-    if (platform.getenv("TF_MG_IDS")) |ids_path| {
-        const ids_bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, ids_path, a, .limited(4 << 20));
-        defer a.free(ids_bytes);
-        const parsed = try std.json.parseFromSlice([]u32, a, ids_bytes, .{});
-        defer parsed.deinit();
-        seed_ids = try a.dupe(u32, parsed.value);
-    }
     const prompt_len: usize = h.context_128k - h.decode_128k_steps;
     const prompt = try h.buildSequence(a, prompt_len, seed_ids);
     defer a.free(prompt);
@@ -371,7 +473,7 @@ test "muse_glimmer HIP parity: full 128K exact tokens, FP32 logits, live KV byte
     try std.testing.expect(drafted.drafted > 0);
     try std.testing.expectEqualSlices(u32, plain.tokens, drafted.tokens);
 
-    // 2. Full 128K exact FP32 logits and exact live BF16 KV bytes across decode, multi-row verify and prompt.
+    // 2. Full 128K exact FP32 logits and exact live BF16 KV bytes across decode, multi-row verify and 32-row prompt.
     const dev: hip.Device = .{ .index = 0, .caps = hip.Device.capsOf(0) orelse return error.NoDevice, .policy = .{} };
     const e = try Engine.load(a, std.testing.io, dev, dir, .{ .window = h.context_128k, .streams = 1, .chunk = family.engine.default_chunk, .fixed = true });
     defer e.deinit();
@@ -392,51 +494,12 @@ test "muse_glimmer HIP parity: full 128K exact tokens, FP32 logits, live KV byte
             try std.testing.expectEqual(plain.tokens[0], h.argmaxF32(first_logits));
         }
     }
-    try e.kv.flushWide(e.stream);
-
-    const decode_128k = try a.alloc(f32, h.decode_128k_steps * c.vocab);
-    defer a.free(decode_128k);
-    var one_pick: [1]i32 = undefined;
-    for (0..h.decode_128k_steps) |i| {
-        const seg = [_]family.engine.Segment{.{ .slot = 0, .tokens = plain.tokens[i..][0..1], .p0 = prompt_len + i }};
-        const logits = (try e.forwardWithArgmax(&seg, false, 1, true)).?;
-        const row = decode_128k[i * c.vocab ..][0..c.vocab];
-        try h.downloadLogitsAndPicks(e, logits, 1, row, &one_pick);
-        const pick_u: u32 = @intCast(one_pick[0]);
-        try std.testing.expectEqual(h.argmaxF32(row), pick_u);
-        if (i + 1 < h.decode_128k_steps) try std.testing.expectEqual(plain.tokens[i + 1], pick_u);
-    }
-    const kv_plain = try h.hashLiveKvBytes(a, &e.kv, 0, h.context_128k);
-
-    // Multi-row verify rounds (16w and 8w) over the exact 128K tail.
-    var verify_128k: h.Tally = .{};
     const verify_sizes = [_]usize{ 16, 16, 8, 8, 16 };
-    var off: usize = 0;
-    for (verify_sizes) |n| {
-        const seg = [_]family.engine.Segment{.{ .slot = 0, .tokens = plain.tokens[off..][0..n], .p0 = prompt_len + off }};
-        const logits = (try e.forwardWithArgmax(&seg, false, n, true)).?;
-        try h.compare(a, e, logits, n, decode_128k, off, &verify_128k);
-        off += n;
-    }
-    const kv_verify = try h.hashLiveKvBytes(a, &e.kv, 0, h.context_128k);
-    verify_128k.report("128K multi-row verify vs one-row decode (exact FP32 bits)");
-
-    // 32-row prompt rounds over the exact 128K tail.
-    var prompt_128k: h.Tally = .{};
-    off = 0;
-    while (off < h.decode_128k_steps) : (off += family.engine.round_rows) {
-        const n = @min(family.engine.round_rows, h.decode_128k_steps - off);
-        const seg = [_]family.engine.Segment{.{ .slot = 0, .tokens = plain.tokens[off..][0..n], .p0 = prompt_len + off }};
-        const logits = (try e.forwardWithArgmax(&seg, true, n, true)).?;
-        try h.compare(a, e, logits, n, decode_128k, off, &prompt_128k);
-    }
-    try e.kv.flushWide(e.stream);
-    const kv_prompt = try h.hashLiveKvBytes(a, &e.kv, 0, h.context_128k);
-    prompt_128k.report("128K 32-row prompt vs one-row decode (exact FP32 bits)");
-    std.debug.print("128K live KV bytes verified at pos {d}: {d} bytes\n", .{ h.context_128k, kv_plain.bytes });
-
-    try verify_128k.checkExactBits();
-    try prompt_128k.checkExactBits();
-    try std.testing.expectEqualSlices(u8, &kv_plain.digest, &kv_verify.digest);
-    try std.testing.expectEqualSlices(u8, &kv_plain.digest, &kv_prompt.digest);
+    try h.runTailParityArms(a, e, .{
+        .prompt_len = prompt_len,
+        .tail_tokens = plain.tokens,
+        .verify_sizes = &verify_sizes,
+        .check_next_token = true,
+        .label = "128K multi-row verify / 32-row prompt vs decode (exact FP32 bits)",
+    });
 }
