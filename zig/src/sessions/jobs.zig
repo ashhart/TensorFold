@@ -4,6 +4,9 @@ const std = @import("std");
 const Io = std.Io;
 const disk_mod = @import("disk.zig");
 const Disk = disk_mod.Disk;
+const Staging = @import("lanes.zig").Staging;
+
+pub const max_read_workers: usize = 4;
 
 pub const Kind = enum { park, restore };
 pub const State = enum(u8) { queued, running, done, failed };
@@ -69,21 +72,36 @@ pub const Job = struct {
             const r = d.readFile(e, &j.sink, last) catch |err| return err;
             if (last) j.restored = r;
         }
+        d.store_mu.lockUncancelable(d.io);
+        defer d.store_mu.unlock(d.io);
         j.sink.store.publish() catch |err| return err;
         return null;
     }
 };
 
-/// The tier thread and its queue (null thread: jobs run inline).
+/// Dedicated write thread + up to `max_read_workers` concurrent restore threads (not started: inline).
 pub const Runner = struct {
+    /// Optional single-threaded handler (used by the in-memory write bench instead of Disk I/O).
+    pub const Handler = struct {
+        ctx: *anyopaque,
+        run: *const fn (ctx: *anyopaque, j: *Job) ?anyerror,
+    };
+
     gpa: std.mem.Allocator,
     io: Io,
     disk: *Disk,
-    thread: ?std.Thread = null,
-    queue: std.ArrayList(*Job) = .empty,
-    head: usize = 0,
+    handler: ?Handler = null,
+    started: bool = false,
+    write_thread: ?std.Thread = null,
+    read_threads: [max_read_workers]?std.Thread = @splat(null),
+    read_workers: usize = 0,
+    write_queue: std.ArrayList(*Job) = .empty,
+    write_head: usize = 0,
+    read_queue: std.ArrayList(*Job) = .empty,
+    read_head: usize = 0,
     mutex: Io.Mutex = .init,
-    work: Io.Condition = .init, // the tier thread alone waits here: a job queued, or stop
+    write_work: Io.Condition = .init,
+    read_work: Io.Condition = .init,
     finished: Io.Condition = .init, // waiters for a job: broadcast after each one, never waited on with a timeout
     stop: bool = false,
 
@@ -91,33 +109,80 @@ pub const Runner = struct {
         return .{ .gpa = gpa, .io = io, .disk = d };
     }
 
-    /// Starts the tier thread: jobs then run off the caller's thread.
+    /// Starts the write thread and concurrent read pool: restores bypass queued writes up to `read_workers` wide.
     pub fn startThread(r: *Runner) !void {
-        if (r.thread != null) return;
-        r.thread = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, loop, .{r});
+        if (r.started) return;
+        const n_reads: usize = @max(@as(usize, 1), @min(max_read_workers, Staging.readReserve(@max(2, r.disk.opts.staging))));
+        errdefer r.stopWorkers();
+        r.write_thread = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, writeLoop, .{r});
+        for (0..n_reads) |i| {
+            r.read_threads[i] = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, readLoop, .{r});
+            r.read_workers = i + 1;
+        }
+        r.started = true;
+    }
+
+    /// Starts a single worker thread running `h` for both parks and restores (accounted/in-memory mode).
+    pub fn startCustom(r: *Runner, h: Handler) !void {
+        if (r.started) return;
+        r.handler = h;
+        errdefer r.handler = null;
+        r.write_thread = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, customLoop, .{r});
+        r.started = true;
+    }
+
+    fn stopWorkers(r: *Runner) void {
+        r.mutex.lockUncancelable(r.io);
+        r.stop = true;
+        r.write_work.broadcast(r.io);
+        r.read_work.broadcast(r.io);
+        r.mutex.unlock(r.io);
+        if (r.write_thread) |t| t.join();
+        for (r.read_threads[0..r.read_workers]) |maybe| if (maybe) |t| t.join();
+        r.write_thread = null;
+        r.read_threads = @splat(null);
+        r.read_workers = 0;
+        r.started = false;
+        r.stop = false;
     }
 
     pub fn deinit(r: *Runner) void {
-        if (r.thread) |t| {
-            r.mutex.lockUncancelable(r.io);
-            r.stop = true;
-            r.work.broadcast(r.io);
-            r.mutex.unlock(r.io);
-            t.join();
-        }
-        r.queue.deinit(r.gpa);
+        if (r.started) r.stopWorkers();
+        r.write_queue.deinit(r.gpa);
+        r.read_queue.deinit(r.gpa);
     }
 
     pub fn submit(r: *Runner, j: *Job) !void {
-        if (r.thread == null) return j.run(r.disk, r.io);
+        if (!r.started) return j.run(r.disk, r.io);
         r.mutex.lockUncancelable(r.io);
         defer r.mutex.unlock(r.io);
-        if (r.head == r.queue.items.len) {
-            r.queue.clearRetainingCapacity();
-            r.head = 0;
+        switch (j.kind) {
+            .park => {
+                if (r.write_head == r.write_queue.items.len) {
+                    r.write_queue.clearRetainingCapacity();
+                    r.write_head = 0;
+                }
+                try r.write_queue.append(r.gpa, j);
+                r.write_work.signal(r.io);
+            },
+            .restore => {
+                if (r.handler != null) {
+                    if (r.write_head == r.write_queue.items.len) {
+                        r.write_queue.clearRetainingCapacity();
+                        r.write_head = 0;
+                    }
+                    try r.write_queue.append(r.gpa, j);
+                    r.write_work.signal(r.io);
+                } else {
+                    if (r.read_head == r.read_queue.items.len) {
+                        r.read_queue.clearRetainingCapacity();
+                        r.read_head = 0;
+                    }
+                    try r.read_queue.append(r.gpa, j);
+                    r.read_work.signal(r.io);
+                }
+            },
         }
-        try r.queue.append(r.gpa, j);
-        r.work.signal(r.io);
     }
 
     /// Waits for a job (the plan settles it next): its state is stored before the thread broadcasts under the mutex.
@@ -127,15 +192,52 @@ pub const Runner = struct {
         while (!j.done()) r.finished.waitUncancelable(r.io, &r.mutex);
     }
 
-    fn loop(r: *Runner) void {
+    fn customLoop(r: *Runner) void {
+        const h = r.handler.?;
         while (true) {
             const j = blk: {
                 r.mutex.lockUncancelable(r.io);
                 defer r.mutex.unlock(r.io);
-                while (r.head == r.queue.items.len and !r.stop) r.work.waitUncancelable(r.io, &r.mutex);
-                if (r.head == r.queue.items.len) return;
-                r.head += 1;
-                break :blk r.queue.items[r.head - 1];
+                while (r.write_head == r.write_queue.items.len and !r.stop) r.write_work.waitUncancelable(r.io, &r.mutex);
+                if (r.write_head == r.write_queue.items.len) return;
+                r.write_head += 1;
+                break :blk r.write_queue.items[r.write_head - 1];
+            };
+            j.state.store(.running, .release);
+            j.err = h.run(h.ctx, j);
+            j.state.store(if (j.err == null) .done else .failed, .release);
+            r.mutex.lockUncancelable(r.io);
+            r.finished.broadcast(r.io);
+            r.mutex.unlock(r.io);
+        }
+    }
+
+    fn writeLoop(r: *Runner) void {
+        while (true) {
+            const j = blk: {
+                r.mutex.lockUncancelable(r.io);
+                defer r.mutex.unlock(r.io);
+                while (r.write_head == r.write_queue.items.len and !r.stop) r.write_work.waitUncancelable(r.io, &r.mutex);
+                if (r.write_head == r.write_queue.items.len) return;
+                r.write_head += 1;
+                break :blk r.write_queue.items[r.write_head - 1];
+            };
+            j.run(r.disk, r.io);
+            r.mutex.lockUncancelable(r.io);
+            r.finished.broadcast(r.io);
+            r.mutex.unlock(r.io);
+        }
+    }
+
+    fn readLoop(r: *Runner) void {
+        while (true) {
+            const j = blk: {
+                r.mutex.lockUncancelable(r.io);
+                defer r.mutex.unlock(r.io);
+                while (r.read_head == r.read_queue.items.len and !r.stop) r.read_work.waitUncancelable(r.io, &r.mutex);
+                if (r.read_head == r.read_queue.items.len) return;
+                r.read_head += 1;
+                break :blk r.read_queue.items[r.read_head - 1];
             };
             j.run(r.disk, r.io);
             r.mutex.lockUncancelable(r.io);
