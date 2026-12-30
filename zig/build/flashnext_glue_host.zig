@@ -53,6 +53,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     all.dependOn(&loop_cd_run.step);
     b.step("test-flashnext-loop-contract-host", "LoopCD kernel contract: fn_loop_cd emulated on the CPU through the gates references, and its planted faults").dependOn(&loop_cd_run.step);
     b.step("test-flashnext-glue-contract-host", "The flashnext prompt contract's served row range and its state alias").dependOn(&run.step);
+    const ple_prepared = b.step("test-flashnext-ple-prepared-host", "Exact PLE lookahead ownership, retained windows, pooled gather and fallback without a GPU");
+    ple_prepared.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "prepared PLE rows", "Qwen4 PLE read-ahead owns", "prepared lane cache", "PLE read-ahead", "PLE prepared gather", "NF4 PLE", "serving PLE lane steps", "gather ahead:", "the one pooled call equals", "a pooled gather refuses", "a pooled pass takes", "the shared pass takes the pooled gather" } })).step);
+    all.dependOn(ple_prepared);
     const ahead = b.step("test-flashnext-gather-ahead-host", "A prompt pass's n-gram rows gathered a pass ahead equal its own gather");
     ahead.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"gather ahead:"} })).step);
     const message_starts = b.step("test-flashnext-message-starts-host", "Flash Next's message-start counts, adapters and cache-off parity in Debug and ReleaseSafe");

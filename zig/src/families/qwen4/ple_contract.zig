@@ -25,7 +25,8 @@ pub fn Case(comptime ct: type, comptime B: type) type {
             return shape.n;
         }
         pub fn kernel(s: *Self) ct.gates.Kernel {
-            const label = std.fmt.bufPrint(&s.label, "{s} Qwen4 PLE {t} {t}", .{ B.name, s.part, s.control }) catch unreachable;
+            const backend_name = if (@hasDecl(B, "caseName")) B.caseName(&s.backend) else B.name;
+            const label = std.fmt.bufPrint(&s.label, "{s} Qwen4 PLE {t} {t}", .{ backend_name, s.part, s.control }) catch unreachable;
             return .{ .ctx = s, .vt = &vt, .control = switch (s.control) {
                 .production => null,
                 .nan => .nonfinite,

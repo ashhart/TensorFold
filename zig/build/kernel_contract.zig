@@ -567,6 +567,7 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     @import("muse_glimmer_cuda.zig").addFatbinImports(b, runner.root_module);
     const names = [2][]const u8{ "h3_image_decoder", "h3_image_prompt" };
     for (names, h3_image) |n, file| runner.root_module.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = file orelse b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
+    @import("qwen4_ple_contract_runner.zig").add(b, runner);
     const runner_install = b.addInstallArtifact(runner, .{});
     b.step("install-cuda-contract-runner", "Install the CUDA contract runner without executing it").dependOn(&runner_install.step);
     const install = b.step("kernel-contract-fatbins", "Install all CUDA contract images (fatbin/)");
