@@ -14,7 +14,7 @@ pub fn moduleShared(
 ) *std.Build.Module {
     const hash = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig"), .target = target, .optimize = optimize });
     const cfg_num = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/config_number.zig"), .target = target, .optimize = optimize });
-    return b.createModule(.{
+    const m = b.createModule(.{
         .root_source_file = b.path("zig/src/families/hy4_flash/fp8_serve.zig"),
         .target = target,
         .optimize = optimize,
@@ -30,6 +30,9 @@ pub fn moduleShared(
             .{ .name = "config_number", .module = cfg_num },
         },
     });
+    m.addImport("kernel_options", cuda.import_table.get("kernel_options").?);
+    if (cuda.import_table.get("fatbin_hy4_fitq2")) |img| m.addImport("fatbin_hy4_fitq2", img);
+    return m;
 }
 
 pub fn host(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
