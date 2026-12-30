@@ -6,7 +6,7 @@ const Costs = costs_mod.Costs;
 
 pub const max_rows = 16; // depth.MAX_ROWS: rows 1..16 each timed
 pub const early = 8; // EARLY: rows timed with WARM warm-ups and REPS runs
-pub const light_reps = 3; // REPS: the wide buckets and the DSpark pass, after one warm-up
+pub const light_reps = 3; // wide buckets and reference calibration, after one warm-up
 pub const cut = 7; // CUT: slot i's text is the calibration text less its last CUT x i tokens
 pub const slot_rows = costs_mod.slot_rows; // SLOT_ROWS
 pub const wide = costs_mod.wide; // WIDE
@@ -213,6 +213,15 @@ pub const Plan = struct {
 
     /// `init` timing the shared windows of `list` (ascending, at most `wide.len`) in place of the reference's.
     pub fn initWide(gpa: Allocator, slots: u32, rows_cap: u64, rows: u32, m: Method, draft: bool, list: []const u32) !Plan {
+        return initTimed(gpa, slots, rows_cap, rows, m, draft, list, 1, light_reps);
+    }
+
+    /// Give the CUDA slot penalty and the drafter two warm-ups and five samples each.
+    pub fn initCuda(gpa: Allocator, slots: u32, rows_cap: u64, rows: u32, m: Method, draft: bool) !Plan {
+        return initTimed(gpa, slots, rows_cap, rows, m, draft, &wide, 2, 5);
+    }
+
+    fn initTimed(gpa: Allocator, slots: u32, rows_cap: u64, rows: u32, m: Method, draft: bool, list: []const u32, warm: u32, reps: u32) !Plan {
         if (rows == 0 or rows > max_rows) return error.BadRows;
         var p: Plan = .{ .rows = rows, .n = 1, .per_slot = false, .draft = draft, .m = m };
         errdefer p.runs.deinit(gpa);
@@ -230,7 +239,7 @@ pub const Plan = struct {
         while (r <= rows) : (r += 1) try p.add(gpa, &.{.{ .slot = 0, .rows = r }}, .{ .sweep = r }, 1, m.deep);
         var j: u32 = 0;
         if (p.per_slot) {
-            try p.add(gpa, &.{ .{ .slot = 0, .rows = 4 }, .{ .slot = 1, .rows = 4 } }, .{ .shared = j }, 1, light_reps);
+            try p.add(gpa, &.{ .{ .slot = 0, .rows = 4 }, .{ .slot = 1, .rows = 4 } }, .{ .shared = j }, warm, reps);
             j += 1;
         }
         for (w) |b| {
@@ -239,7 +248,7 @@ pub const Plan = struct {
             j += 1;
         }
         try p.block(gpa, @min(m.recheck, rows), true);
-        if (draft) try p.add(gpa, &.{}, .draft, 1, light_reps);
+        if (draft) try p.add(gpa, &.{}, .draft, warm, reps);
         return p;
     }
 

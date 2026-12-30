@@ -181,3 +181,36 @@ test "the calibration prompt: ids past the vocabulary dropped, at most 256, fall
     try std.testing.expectEqual(@as(usize, 20), cm.cutOf(20, 2)); // 20 > 14 + 8 fails: the whole prompt
     try std.testing.expect(std.mem.endsWith(u8, cm.text, "and the") and std.mem.startsWith(u8, cm.text, "The committee"));
 }
+
+test "CUDA calibration repeats only the paired slot and draft measurements" {
+    for ([_]u32{ 1, 2 }) |slots| for ([_]bool{ false, true }) |draft| {
+        var ref = try cm.Plan.init(gpa, slots, 64, cm.max_rows, .{}, draft);
+        defer ref.deinit(gpa);
+        var plan = try cm.Plan.initCuda(gpa, slots, 64, cm.max_rows, .{}, draft);
+        defer plan.deinit(gpa);
+        var pair: [2]usize = .{ 0, 0 };
+        var pass: [2]usize = .{ 0, 0 };
+        var wide: [2]usize = .{ 0, 0 };
+        for (plan.runs.items) |run| {
+            const i = @intFromBool(!run.warm);
+            switch (run.what) {
+                .draft => pass[i] += 1,
+                .shared => |j| if (j == 0 and plan.per_slot) {
+                    try std.testing.expectEqual(@as(u8, 2), run.nsegs);
+                    try std.testing.expectEqual(@as(u32, 4), run.segs[0].rows);
+                    try std.testing.expectEqual(@as(u32, 4), run.segs[1].rows);
+                    pair[i] += 1;
+                } else {
+                    wide[i] += 1;
+                },
+                else => {},
+            }
+        }
+        const extra: usize = @intFromBool(slots == 2);
+        const active: usize = @intFromBool(draft);
+        try std.testing.expectEqual([2]usize{ 2 * extra, 5 * extra }, pair);
+        try std.testing.expectEqual([2]usize{ 2 * active, 5 * active }, pass);
+        try std.testing.expectEqual([2]usize{ plan.nwide, cm.light_reps * plan.nwide }, wide);
+        try std.testing.expectEqual(ref.runs.items.len + 3 * (extra + active), plan.runs.items.len);
+    };
+}

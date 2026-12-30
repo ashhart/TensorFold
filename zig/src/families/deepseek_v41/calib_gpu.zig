@@ -49,7 +49,7 @@ pub fn measure(gpa: Allocator, m: *model.Model, ids: []const u32, how: cm.Method
     const tgt = gt.target();
     const pass = m.draftPass();
     const rows: u32 = @min(cm.max_rows, if (gt.rows != null) rowtab.seg_max else gt.max_rows);
-    var plan = try cm.Plan.init(gpa, m.slots, rows_cap, rows, how, pass != null);
+    var plan = try cm.Plan.initCuda(gpa, m.slots, rows_cap, rows, how, pass != null);
     defer plan.deinit(gpa);
     if (ids.len < 2) return error.CalibPrompt;
     var lens: [4]usize = undefined;
