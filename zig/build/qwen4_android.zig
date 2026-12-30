@@ -23,6 +23,9 @@ pub fn steps(b: *std.Build, optimize: std.builtin.Optimize, shaders: ?[]const u8
     }
     const target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .android, .android_api_level = api });
     const vulkan = vulkan_build.module(b, target, optimize, .{ .include = include, .glslang = null, .stage1_root = null, .contract_root = null });
+    // The test program's root: runtime.zig and sys.zig call dlopen, which is in Bionic's libdl.
+    vulkan.addLibraryPath(.{ .cwd_relative = crt });
+    vulkan.linkSystemLibrary("dl", .{});
     const program = @import("standalone_vulkan.zig").module(b, target, optimize, vulkan, shaders);
     program.addLibraryPath(.{ .cwd_relative = crt });
     const libc = b.addWriteFiles().add("android-libc.txt", b.fmt(
