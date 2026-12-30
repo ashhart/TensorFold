@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hy4 Flash: add tests covering image resume, shared prefixes, and placeholder guards (#12490). Thanks to @jishnuvenugopal.
+
 - ERNIE 5.5 CUDA: wire HCA row tests into the CUDA host gate and cover edge row strides (#12489). Thanks to @jishnuvenugopal.
 
 - **DeepSeek-V4.1 CUDA EXL3 uniform kernels:** Specialize uniform 2-bit `(4,4)` and 3-bit `(6,6)` `x3ld`/`x3pf`/`x3ld_epi` kernels (#12494).
