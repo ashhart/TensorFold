@@ -672,8 +672,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - hip: add bit-exact batched multi-vector BF16 LM-head GEMV prototype (#12292). Thanks to @discochuck.
 
-- CUDA: add default-off exact QSA selection reuse for embedded Qwen4-35B-A3B MTP, keeping fresh selection as the fallback (#6545).
-
 - Tokenizer: merge repeated `trainer_spec` and `normalizer_spec` records when parsing SentencePiece ModelProto files so later records update only the fields they set and BPE models are not misread as Unigram (#12326). Thanks to @joshuaswarren.
 
 - CUDA: enable embedded MTP speculative decode for Qwen4-35B-A3B (`--tp 1/2/4`) and Flash Next 125B (`--tp 4`) NVFP4 on `sm_70`, refusing external `--drafter` and `--mtp-drafts` (#7665). Thanks to @jkyamog.
