@@ -75,6 +75,29 @@ test "restore identity: wrong same-id RAM key position and missing id agree a mi
     }
 }
 
+test "every admission of a round names the entries the round resumes, its spills ride with the first" {
+    var gt: @import("target.zig").GpuTarget = undefined;
+    gt.sessions = null;
+    gt.admission = null;
+    var h = @import("sched_host.zig").SchedHost.init(t.allocator, t.io, &gt, .{});
+    defer h.deinit();
+    const hits = [_]u32{ 7, 8 };
+    for (hits, 1..) |id, key| {
+        try h.admits.put(t.allocator, key, .{ .need = 4, .hit = .{ .id = id, .pos = 64, .ram = false } });
+        try h.round.used.append(t.allocator, id);
+    }
+    try h.round.spills.append(t.allocator, 3);
+    h.spills_due = true;
+    const rounds = h.rounds();
+    for ([_]usize{ 1, 2 }) |key| {
+        rounds.vtable.arm(rounds.ctx, key);
+        const a = gt.admission.?;
+        try t.expectEqual(hits[key - 1], a.hit.?.id);
+        try t.expectEqualSlices(u32, if (key == 1) &.{3} else &.{}, a.spills);
+        try t.expectEqualSlices(u32, &hits, a.held);
+    }
+}
+
 test {
     _ = @import("session_protocol.zig");
 }

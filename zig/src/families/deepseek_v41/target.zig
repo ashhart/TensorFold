@@ -71,7 +71,7 @@ pub const GpuTarget = struct {
     replay_runs: u64 = 0,
 
     /// A request's admission (kv/sched.zig Admission + the round's spills, with its first admission).
-    pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{}, miss: @import("kv").sessions.store.Miss = .{} };
+    pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{}, held: []const u32 = &.{}, miss: @import("kv").sessions.store.Miss = .{} };
 
     pub fn target(t: *GpuTarget) iface.Target {
         return .{ .ptr = t, .vtable = &vtable };
@@ -240,7 +240,7 @@ pub const GpuTarget = struct {
         pf.state(t.f).taps_rows = 0;
         const ss = t.sessions orelse return .{};
         if (planned) |a| {
-            const r = try ss.resumePlanned(ids, a.need, a.hit, a.spills, a.miss);
+            const r = try ss.resumePlanned(ids, a.need, a.hit, a.spills, a.held, a.miss);
             if (r.damaged) try @import("request_admission.zig").afterMiss(ss, ids, max_new orelse 0);
             return .{ .at = r.at, .damaged = r.damaged, .miss = r.miss };
         }

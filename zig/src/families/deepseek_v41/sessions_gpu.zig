@@ -239,7 +239,7 @@ pub const Sessions = struct {
     fn admitFn(ptr: *anyopaque, msg: []const i64) anyerror!void {
         const s: *Sessions = @ptrCast(@alignCast(ptr));
         const a = try Admission.decode(s.gpa, msg[1..]);
-        defer s.gpa.free(a.spills);
+        defer a.free(s.gpa);
         try s.applyAdmit(a);
     }
 
@@ -438,8 +438,8 @@ pub const Sessions = struct {
 
     pub const Resumed = struct { at: u64 = 0, damaged: bool = false, miss: sessions.store.Miss = .{} };
 
-    /// The round planner's admission into the empty slot: `spills` evicted, `hit` restored, `miss` the account (#3686).
-    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, miss: sessions.store.Miss) !Resumed {
+    /// The round planner's admission: `spills` evicted, `hit` restored, `held` what its round resumes, `miss` why not.
+    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, held: []const u32, miss: sessions.store.Miss) !Resumed {
         if (s.f.slot.pos != 0 or s.kx.slot.len != 0) return error.SlotNotEmpty;
         s.stats.admits += 1;
         const named = try s.gpa.alloc(Spill, spills.len);
@@ -447,10 +447,16 @@ pub const Sessions = struct {
         for (spills, named) |id, *x| {
             x.* = .{ .id = id, .want = .{ .pos = s.store.entry(id).pos, .key = s.store.entry(id).key } };
         }
-        var a: Admission = .{ .need = need, .spills = named };
-        if (hit) |h| if (!h.ram) {
-            a.next = .{ .pos = h.pos, .key = s.store.entry(h.id).key };
-        };
+        const files = try s.gpa.alloc(fwd.Forward.Want, held.len);
+        defer s.gpa.free(files);
+        var n: usize = 0;
+        for (held) |id| {
+            const e = s.store.entry(id);
+            if (!e.live or e.ram) continue;
+            files[n] = .{ .pos = e.pos, .key = e.key };
+            n += 1;
+        }
+        const a: Admission = .{ .need = need, .spills = named, .files = files[0..n] };
         try s.f.sendSessAdmit(a);
         try s.applyAdmit(a);
         s.ds_valid[s.cur()] = 0;
