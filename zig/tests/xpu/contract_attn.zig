@@ -33,7 +33,7 @@ pub const Attn = struct {
     pub fn init(a: std.mem.Allocator, dev: *rig_.Dev, plant: Plant) !Attn {
         var decode = switch (plant) {
             .exp_lanes => try dev.kernel(.gate, "tf_ctl_attn_exp_lanes", .{ 16, 1, 1 }),
-            .decode1 => try dev.kernel(.decode, "attn_decode1", .{ 16, 1, 1 }),
+            .decode1 => try dev.kernelFor(.decode, "attn_decode1", a),
             else => try dev.kernelFor(.decode, "attn_decode", a),
         };
         errdefer decode.deinit();
