@@ -46,6 +46,125 @@ test "boot pull cancellation: a pre-cancelled managed pull makes no cache or net
     try t.expect(cancel.active.load(.acquire) == null);
 }
 
+fn waitFor(flag: *const std.atomic.Value(bool)) void {
+    const deadline = std.Io.Clock.awake.now(t.io).toNanoseconds() + 5 * std.time.ns_per_s;
+    while (!flag.load(.acquire)) {
+        if (std.Io.Clock.awake.now(t.io).toNanoseconds() >= deadline) return;
+        std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch return;
+    }
+}
+
+const Managed = struct {
+    const Stage = enum { revision, tree, small };
+    const Phase = enum { head, body };
+    var target: Stage = undefined;
+    var phase: Phase = undefined;
+    var armed = std.atomic.Value(bool).init(false);
+    var observed = std.atomic.Value(bool).init(false);
+    var configs = std.atomic.Value(u32).init(0);
+    var retries: usize = 0;
+    var original: *const std.Io.VTable = undefined;
+
+    fn requested() bool {
+        if (!armed.load(.acquire)) return false;
+        observed.store(true, .release);
+        return true;
+    }
+
+    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+        const match = switch (target) {
+            .revision => std.mem.startsWith(u8, head, "GET /api/models/Org/DFlash/revision/"),
+            .tree => std.mem.startsWith(u8, head, "GET /api/models/Org/DFlash/tree/"),
+            // The first config is for admission, the second is the actual small-file download.
+            .small => std.mem.startsWith(u8, head, "GET /Org/DFlash/resolve/") and configs.fetchAdd(1, .acq_rel) == 1,
+        };
+        if (!match) return null;
+        if (phase == .head) {
+            armed.store(true, .release);
+        } else {
+            fake.sendAll(conn, "HTTP/1.1 200 OK\r\nContent-Length: 32\r\n\r\n~");
+        }
+        waitFor(&observed);
+        return false;
+    }
+
+    // Arm after the client received the partial body, not when the hub sent its headers.
+    fn operate(userdata: ?*anyopaque, op: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+        const result = try original.operate(userdata, op);
+        if (phase == .body and op == .net_read) {
+            var left = (result.net_read catch return result).data_len;
+            for (op.net_read.data) |buf| {
+                const len = @min(left, buf.len);
+                if (std.mem.indexOfScalar(u8, buf[0..len], '~') != null) armed.store(true, .release);
+                left -= len;
+                if (left == 0) break;
+            }
+        }
+        return result;
+    }
+
+    fn sleep(_: ?*anyopaque, _: std.Io.Timeout) std.Io.Cancelable!void {
+        retries += 1;
+    }
+
+    fn run(stage: Stage, when: Phase) !void {
+        var client: Client = undefined;
+        client.init();
+        defer client.deinit();
+        var state = std.heap.ArenaAllocator.init(client.allocator());
+        defer state.deinit();
+        const a = state.allocator();
+        const base = http.forClient(client.io());
+        original = base.vtable;
+        var table = original.*;
+        table.operate = operate;
+        table.sleep = sleep;
+        const io = std.Io{ .userdata = base.userdata, .vtable = &table };
+        target = stage;
+        phase = when;
+        retries = 0;
+        armed.store(false, .release);
+        observed.store(false, .release);
+        configs.store(0, .release);
+        var hub = FakeHub.open() catch return error.SkipZigTest;
+        hub.route = route;
+        hub.start();
+        defer hub.stopServer();
+        var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+        try env.put("HF_ENDPOINT", try hub.endpoint(a));
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        var discard: std.Io.Writer.Discarding = .init(&.{});
+        var status: pull.Progress = .{ .writer = &discard.writer, .cancelled = requested };
+        const previous = cancel.active.load(.acquire);
+        try t.expectError(error.Canceled, pull.runManaged(a, io, &discard.writer, &discard.writer, &env, root, "Org/DFlash", &status));
+        try t.expect(observed.load(.acquire));
+        try t.expect(cancel.active.load(.acquire) == previous);
+        try t.expectEqual(@as(usize, 0), retries);
+        try t.expectError(error.FileNotFound, tmp.dir.access(io, "models--Org--DFlash/refs/main", .{}));
+    }
+};
+
+test "boot pull cancellation: managed revision response head" {
+    try Managed.run(.revision, .head);
+}
+test "boot pull cancellation: managed tree response head" {
+    try Managed.run(.tree, .head);
+}
+test "boot pull cancellation: managed small download response head" {
+    try Managed.run(.small, .head);
+}
+test "boot pull cancellation: managed revision body stalls" {
+    try Managed.run(.revision, .body);
+}
+test "boot pull cancellation: managed tree body stalls" {
+    try Managed.run(.tree, .body);
+}
+test "boot pull cancellation: managed small download body stalls" {
+    try Managed.run(.small, .body);
+}
+
 const Big = struct {
     var armed = std.atomic.Value(bool).init(false);
     var cfg_git: [40]u8 = undefined;
@@ -73,7 +192,7 @@ const Big = struct {
             return true;
         }
         if (std.mem.eql(u8, path, FakeHub.weights_path)) {
-            while (!armed.load(.acquire)) std.Thread.yield() catch {};
+            waitFor(&armed);
             return false;
         }
         return null;
