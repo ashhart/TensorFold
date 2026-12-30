@@ -25,7 +25,7 @@ pub const Region = struct {
     byte_offset: u64 = 0,
 
     pub fn bind(r: Region, d: *const Device, elements: u32, elem: u8) Error!struct { binding: dispatch.Binding, element_offset: u32 } {
-        if (r.buffer.dev != d or r.buffer.kind != .device) return error.BadBindings;
+        if (r.buffer.dev != d or !r.buffer.kind.isDevice()) return error.BadBindings;
         const w = try abi.window(r.byte_offset, elements, elem, d.properties.limits.minStorageBufferOffsetAlignment);
         const b: dispatch.Binding = .{ .buffer = r.buffer, .offset = w.offset, .len = w.bytes };
         _ = try r.buffer.descriptor(b.offset, b.len);
