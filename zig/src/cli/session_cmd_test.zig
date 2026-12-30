@@ -1,5 +1,6 @@
 //! End-to-end host tests for `tensorfold session freeze/thaw --chain` on a synthetic tiny GGUF.
 const std = @import("std");
+const builtin = @import("builtin");
 const t = std.testing;
 const core = @import("core");
 const gguf = core.gguf;
@@ -344,6 +345,7 @@ test "session_cmd: failing thaw (control-hash mismatch) skips the chain append" 
 }
 
 test "session_cmd: chain file is created and rewritten 0600 with no stray temp files" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -524,8 +526,7 @@ test "session_cmd: a refused chain append leaves no new snapshot or receipt behi
     try t.expectEqual(@as(u8, 0), signed_freeze.rc);
     const chain_before = try std.Io.Dir.cwd().readFileAlloc(io, chain_s, a, .limited(1 << 20));
 
-    // Unsigned thaw against the signed chain: the append refuses (MixedSigning) and the
-    // new snapshot / receipt must NOT be written.
+    // Unsigned thaw against the signed chain refuses with MixedSigning; no snapshot or receipt is written.
     const refused = try call(a, io, &.{
         "thaw",    "--model", s.model,     "--in",   snap1, "--steps", "3", "--out", snap2,
         "--chain", chain_s,   "--receipt", receipt2,
@@ -573,6 +574,7 @@ test "session_cmd: a symlinked chain path is refused and left untouched" {
 }
 
 test "session_cmd: a new chain signing key file is created owner-only (0600)" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

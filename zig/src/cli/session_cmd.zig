@@ -92,7 +92,7 @@ fn writeChainAtomicNoReplace(io: std.Io, path: []const u8, bytes: []const u8) !v
     defer atomic.deinit(io);
     try atomic.file.writeStreamingAll(io, bytes);
     try atomic.file.sync(io);
-    try atomic.replace(io);
+    try atomic.link(io);
 }
 fn writeChainAtomic(io: std.Io, path: []const u8, bytes: []const u8) !void {
     var atomic = try std.Io.Dir.cwd().createFileAtomic(io, path, .{
@@ -496,9 +496,7 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
                 try err.print("tensorfold session thaw: chain append refused: {s}\n", .{@errorName(e)});
                 return 1;
             };
-            // one-owner cleanup: the conditional errdefer is the safety net when a
-            // failing stderr write propagates an error; each handled refusal frees the
-            // buffer AFTER the fallible print, so the buffer is never freed twice.
+            // One-owner cleanup: errdefer nets only a failing stderr write; refusals free after print.
             errdefer if (new_chain == null) gpa.free(bytes);
             chain_head = emit.chainHead(a, bytes) catch |e| {
                 try err.print("tensorfold session thaw: chain head failed: {s}\n", .{@errorName(e)});
