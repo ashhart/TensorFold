@@ -13,7 +13,8 @@ pub fn tensorOnly(name: []const u8) bool {
         std.mem.startsWith(u8, name, "dsv41 exl3 exact units ") or
         std.mem.startsWith(u8, name, "dsv41 exl3 ozaki dense ") or
         (std.mem.startsWith(u8, name, "dsv41 exl3 ozaki moe ") and !std.mem.startsWith(u8, name, "dsv41 exl3 ozaki moe small ")) or
-        std.mem.startsWith(u8, name, "dsv41 attn nax ");
+        std.mem.startsWith(u8, name, "dsv41 attn nax ") or
+        std.mem.startsWith(u8, name, "dsv41 xdec ");
 }
 
 /// The dsv41 launch's sources, or null when the name belongs to another family.
@@ -79,6 +80,10 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const body = try tf.dsv41_metal.experts.source(a, "", &.{});
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
     }
+    if (std.mem.startsWith(u8, d.name, "dsv41 xdec ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = sources.dsv41.xdec, .pre_m5 = "" };
+    }
     if (std.mem.startsWith(u8, d.name, "dsv41 x3 ")) {
         if (!assemble) return @as(Launch, undefined);
         return .{ .decl = d, .function = fun, .here = tf.dsv41_metal.experts_exl3.text, .pre_m5 = tf.dsv41_metal.experts_exl3.text };
@@ -87,7 +92,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         if (!assemble) return @as(Launch, undefined);
         const e: usize = if (std.mem.indexOf(u8, d.name, "backbone") != null) 384 else 128;
         const k: usize = if (e == 384) 6 else 3;
-        const body = try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ e, k, sources.dsv41.route });
+        const tail = if (std.mem.eql(u8, fun, "tf_dsv41_route_gate_plan_turbo")) sources.dsv41.route_turbo else "";
+        const body = try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}\n{s}", .{ e, k, sources.dsv41.route, tail });
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 engram ")) {

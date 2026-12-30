@@ -19,7 +19,7 @@ pub const Out = enum { f32, bf16 };
 pub const Call = struct { rows: u32, heads: u32, out: Out = .bf16 };
 pub const Bind = struct { q: Ref, w: Ref, c: Ref, i: Ref, m: Ref, sk: Ref, cs: Ref, o: Ref };
 
-const Args = extern struct { rows: u32, heads: u32, scale: f32, splits: u32 = 1 };
+const Args = extern struct { rows: u32, heads: u32, scale: f32, splits: u32 = 1, oq_hpg: u32 = 0 };
 const names = [_][:0]const u8{ "tf_dsv41_attn_pre_nax_f32", "tf_dsv41_attn_pre_nax_bf16" };
 const names32 = [_][:0]const u8{ "tf_dsv41_attn_pre_nax32_f32", "tf_dsv41_attn_pre_nax32_bf16" };
 
@@ -78,26 +78,49 @@ pub const Pipelines = struct {
     }
 
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
-        const lib = try mtl.Library.fromSource(device, text, compileOptions(mtl));
+        return loadSourceWith(device, text, compileOptions(mtl));
+    }
+
+    pub fn loadSourceWith(device: mtl.Device, text: []const u8, options: mtl.CompileOptions) !Pipelines {
+        return loadSourceImpl(device, text, options, false);
+    }
+
+    /// Quiet compile for optional fallback and planted-fault control paths that must not emit error logs.
+    pub fn loadSourceQuiet(device: mtl.Device, text: []const u8) !Pipelines {
+        return loadSourceImpl(device, text, compileOptions(mtl), true);
+    }
+
+    fn loadSourceImpl(device: mtl.Device, text: []const u8, options: mtl.CompileOptions, comptime quiet: bool) !Pipelines {
+        const lib = if (quiet)
+            try mtl.Library.fromSourceNoLog(device, text, options)
+        else
+            try mtl.Library.fromSource(device, text, options);
         defer lib.deinit();
-        const f32_pipe = try mtl.Pipeline.init(device, lib, names[0], false);
+        const f32_pipe = try makePipe(device, lib, names[0], quiet);
         errdefer f32_pipe.deinit();
-        const bf16_pipe = try mtl.Pipeline.init(device, lib, names[1], false);
+        const bf16_pipe = try makePipe(device, lib, names[1], quiet);
         errdefer bf16_pipe.deinit();
-        const f32_32 = try mtl.Pipeline.init(device, lib, names32[0], false);
+        const f32_32 = try makePipe(device, lib, names32[0], quiet);
         errdefer f32_32.deinit();
-        const bf16_32 = try mtl.Pipeline.init(device, lib, names32[1], false);
+        const bf16_32 = try makePipe(device, lib, names32[1], quiet);
         errdefer bf16_32.deinit();
-        const segs_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_segs_bf16", false);
+        const segs_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_segs_bf16", quiet);
         errdefer segs_pipe.deinit();
-        const part_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_part", false);
+        const part_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_part", quiet);
         errdefer part_pipe.deinit();
-        const part_segs_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_part_segs", false);
+        const part_segs_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_part_segs", quiet);
         errdefer part_segs_pipe.deinit();
-        const merge_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_merge_bf16", false);
+        const merge_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_merge_bf16", quiet);
         errdefer merge_pipe.deinit();
         const parts = try device.buffer(partsBytes(), mtl.ResourceOptions.private);
         return .{ .pre = .{ f32_pipe, bf16_pipe }, .pre32 = .{ f32_32, bf16_32 }, .segs = segs_pipe, .part = part_pipe, .part_segs = part_segs_pipe, .merge = merge_pipe, .parts = parts };
+    }
+
+    fn makePipe(device: mtl.Device, lib: mtl.Library, name: [:0]const u8, comptime quiet: bool) !mtl.Pipeline {
+        if (!quiet) return mtl.Pipeline.init(device, lib, name, false);
+        var buf: [1]u8 = undefined;
+        var len: usize = 0;
+        return mtl.Pipeline.initWithLog(device, lib, name, false, &buf, &len);
     }
 
     pub fn deinit(p: *Pipelines) void {
@@ -111,7 +134,7 @@ pub const Pipelines = struct {
     }
 };
 
-fn encodeMerge(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, args: Args) void {
+fn encodeMerge(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, args: Args, oq: ?Ref) void {
     e.barrier();
     e.setPipeline(p.merge);
     e.setBuffer(p.parts, 0, 0);
@@ -120,7 +143,9 @@ fn encodeMerge(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, arg
     e.setBuffer(b.cs.buf, b.cs.off, 3);
     e.setBuffer(b.o.buf, b.o.off, 4);
     e.setValue(args, 5);
-    e.dispatchGroups(mtl.Size.of(c.heads, c.rows, 1), mtl.Size.of(64, 1, 1));
+    const qref = oq orelse b.o;
+    e.setBuffer(qref.buf, qref.off, 6);
+    e.dispatchGroups(mtl.Size.of(c.heads, c.rows, 1), mtl.Size.of(256, 1, 1));
 }
 
 pub fn encodePrompt(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call) !void {
@@ -138,25 +163,39 @@ pub fn encodePrompt(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call
 }
 
 pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, max_keys: u32) !void {
+    _ = try encodeDecodeWithOq(p, e, b, c, max_keys, null, 0);
+}
+
+pub fn encodeDecodeWithOq(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, max_keys: u32, oq: ?Ref, oq_groups: u32) !bool {
     try check(c);
     const sp = if (c.out == .bf16 and c.heads <= max_heads) decodeSplits(c.rows, max_keys) else 1;
-    if (sp <= 1 or sp > max_splits or @as(u64, c.rows) * sp > max_row_splits) return encodePrompt(p, e, b, c);
-    const args = Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = sp };
+    if (sp <= 1 or sp > max_splits or @as(u64, c.rows) * sp > max_row_splits) {
+        try encodePrompt(p, e, b, c);
+        return false;
+    }
+    const hpg = if (oq != null and oq_groups > 0 and c.heads % oq_groups == 0) (c.heads / oq_groups) else 0;
+    const args = Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = sp, .oq_hpg = hpg };
     e.setPipeline(p.part);
     const pre_refs = [_]Ref{ b.q, b.w, b.c, b.i, b.m };
     for (pre_refs, 0..) |r, n| e.setBuffer(r.buf, r.off, n);
     e.setBuffer(p.parts, 0, 7);
     e.setValue(args, 8);
     e.dispatchGroups(mtl.Size.of(c.heads / heads_per_group, c.rows, sp), mtl.Size.of(threads, 1, 1));
-    encodeMerge(p, e, b, c, args);
+    encodeMerge(p, e, b, c, args, if (hpg > 0) oq else null);
+    return hpg > 0;
 }
 
 pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call, max_keys: u32) !void {
+    _ = try encodeDecodeSegsWithOq(p, e, b, segs, slots, c, max_keys, null, 0);
+}
+
+pub fn encodeDecodeSegsWithOq(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call, max_keys: u32, oq: ?Ref, oq_groups: u32) !bool {
     try check(c);
     if (c.out != .bf16) return error.BadAttnShape;
     const sp = if (c.heads <= max_heads) decodeSplits(c.rows, max_keys) else 1;
     if (sp > 1 and sp <= max_splits and @as(u64, c.rows) * sp <= max_row_splits) {
-        const args = Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = sp };
+        const hpg = if (oq != null and oq_groups > 0 and c.heads % oq_groups == 0) (c.heads / oq_groups) else 0;
+        const args = Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = sp, .oq_hpg = hpg };
         e.setPipeline(p.part_segs);
         e.setBuffer(b.q.buf, b.q.off, 0);
         e.setBuffer(b.i.buf, b.i.off, 3);
@@ -166,8 +205,8 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, seg
         e.setBuffer(segs.buf, segs.off, 9);
         e.setBuffer(slots.buf, slots.off, 10);
         e.dispatchGroups(mtl.Size.of(c.heads / heads_per_group, c.rows, sp), mtl.Size.of(threads, 1, 1));
-        encodeMerge(p, e, b, c, args);
-        return;
+        encodeMerge(p, e, b, c, args, if (hpg > 0) oq else null);
+        return hpg > 0;
     }
     e.setPipeline(p.segs);
     e.setBuffer(b.q.buf, b.q.off, 0);
@@ -180,6 +219,7 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, seg
     e.setBuffer(segs.buf, segs.off, 9);
     e.setBuffer(slots.buf, slots.off, 10);
     e.dispatchGroups(mtl.Size.of(c.heads / heads_per_group, c.rows, 1), mtl.Size.of(threads, 1, 1));
+    return false;
 }
 
 test "dsv41 csa2 nax defaults off and validates 16-head prompt geometry" {

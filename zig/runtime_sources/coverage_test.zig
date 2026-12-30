@@ -364,3 +364,22 @@ test "Metal runtime source coverage: DeepSeek V4.1 tensor-unit decode and prefil
         try std.testing.expectEqual(@as(usize, 1), found);
     }
 }
+
+test "Metal runtime source coverage: DeepSeek V4.1 csa2_nax, xdec and route_turbo cover Metal 4.0, Metal 4.1 and non-NAX fallback" {
+    for ([_]u32{ 26, 27 }) |os_major| for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const set = try inventory.generateForOs(arena.allocator(), units, if (units) 17 else 15, os_major);
+        var n_csa2: usize = 0;
+        var n_xdec: usize = 0;
+        var n_rt: usize = 0;
+        for (set.entries.items) |entry| if (std.mem.eql(u8, entry.family, "deepseek-v41")) {
+            if (std.mem.eql(u8, entry.name, "csa2_nax")) n_csa2 += 1;
+            if (std.mem.eql(u8, entry.name, "xdec")) n_xdec += 1;
+            if (std.mem.eql(u8, entry.name, "route_turbo")) n_rt += 1;
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(units)), n_csa2);
+        try std.testing.expectEqual(@as(usize, @intFromBool(units)), n_xdec);
+        try std.testing.expectEqual(@as(usize, 2), n_rt);
+    };
+}

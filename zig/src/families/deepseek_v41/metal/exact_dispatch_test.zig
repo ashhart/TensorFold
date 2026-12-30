@@ -30,8 +30,8 @@ fn sameAsReference(text: []const u8, want: *const [64]u8) !void {
     try std.testing.expectEqualStrings(want, &std.fmt.bytesToHex(h.finalResult(), .lower));
 }
 
-test "#11577 MXFP4/FP8: xdec, xnax and fp8_mma run 805796615's kernel code, byte for byte but xnax's proven unpack" {
-    try sameAsReference(sources.dsv41.xdec, "a229f809d2179f73a93fe653da9907c68835c1772ad1a8fde7d32c4a26ef727c");
+test "#11577 MXFP4/FP8: xdec, xnax and fp8_mma run 805796615's kernel code, byte for byte but proven 0-ULP xdec/xnax" {
+    try sameAsReference(sources.dsv41.xdec, "048d2aa63389d789aceb9c5dceb58e2fd8d886d1a3ab22dfe26d91612d4ca991");
     try sameAsReference(sources.dsv41.xnax, "619fd2a732a0f53f956cde85095802be4e79dd27366a0de4e55f36debcc51c91");
     // the shift-only unpack put back to xnax_fp4_pair is 805796615's xnax again (xnax_unpack_test: the same bits)
     const back = try std.mem.replaceOwned(u8, std.testing.allocator, sources.dsv41.xnax, unpack.shift_unpack, unpack.pair_unpack);
@@ -42,7 +42,7 @@ test "#11577 MXFP4/FP8: xdec, xnax and fp8_mma run 805796615's kernel code, byte
 }
 
 test "#11577 MXFP4/FP8: 805796615's xdec, xnax and 128-row FP8 dispatch, and no xdec on the unplanned decode" {
-    try std.testing.expect(!has(xdec, "_r1") and !has(xdec, "down_threads"));
+    try std.testing.expect(has(xdec, "tierOf(c.rows)") and !has(xdec, "down_threads"));
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, xdec, "if (c.rows > 16) {"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, moe, "pipelines.xdec.encodeUp("));
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, moe, "ex.upCoded("));

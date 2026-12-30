@@ -16,10 +16,14 @@ pub fn available(device: mtl.Device) bool {
     return device.tensorUnits() and mtl.objc.osVersion().major >= 26;
 }
 
+pub fn tierOf(rows: u32) usize {
+    return if (rows <= 1) 0 else if (rows <= 2) 1 else 2;
+}
+
 pub const Pipelines = struct {
-    up: mtl.Pipeline,
+    up_tiers: [3]mtl.Pipeline,
     up_nax: mtl.Pipeline,
-    down: mtl.Pipeline,
+    down_tiers: [3]mtl.Pipeline,
     down_nax: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !?Pipelines {
@@ -28,22 +32,34 @@ pub const Pipelines = struct {
     }
 
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
-        const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
+        return loadSourceWith(device, text, mtl.CompileOptions.mlx());
+    }
+
+    pub fn loadSourceWith(device: mtl.Device, text: []const u8, options: mtl.CompileOptions) !Pipelines {
+        const lib = try mtl.Library.fromSource(device, text, options);
         defer lib.deinit();
-        const up_p = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_up", false);
-        errdefer up_p.deinit();
+        const up1 = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_up_r1", false);
+        errdefer up1.deinit();
+        const up2 = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_up_r2", false);
+        errdefer up2.deinit();
+        const up4 = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_up", false);
+        errdefer up4.deinit();
         const up_n = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_up_nax", false);
         errdefer up_n.deinit();
-        const dn_p = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_down", false);
-        errdefer dn_p.deinit();
+        const dn1 = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_down_r1", false);
+        errdefer dn1.deinit();
+        const dn2 = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_down_r2", false);
+        errdefer dn2.deinit();
+        const dn4 = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_down", false);
+        errdefer dn4.deinit();
         const dn_n = try mtl.Pipeline.init(device, lib, "tf_dsv41_xdec_down_nax", false);
-        return .{ .up = up_p, .up_nax = up_n, .down = dn_p, .down_nax = dn_n };
+        return .{ .up_tiers = .{ up1, up2, up4 }, .up_nax = up_n, .down_tiers = .{ dn1, dn2, dn4 }, .down_nax = dn_n };
     }
 
     pub fn deinit(p: *Pipelines) void {
-        p.up.deinit();
+        for (p.up_tiers) |x| x.deinit();
         p.up_nax.deinit();
-        p.down.deinit();
+        for (p.down_tiers) |x| x.deinit();
         p.down_nax.deinit();
     }
 };
@@ -60,7 +76,7 @@ pub fn encodeUp(p: *const Pipelines, e: mtl.ComputeEncoder, x_hq2: Ref, table: R
     std.debug.assert(eligible(c));
     const max_slots = @min(c.rows * c.topk, c.experts);
     const args = XdecArgs{ .K = c.k, .N = c.n, .topk = c.topk, .rows_max = c.rows, .limit = limit };
-    e.setPipeline(p.up);
+    e.setPipeline(p.up_tiers[tierOf(c.rows)]);
     e.setBuffer(x_hq2.buf, x_hq2.off, 0);
     e.setBuffer(table.buf, table.off, 1);
     e.setBuffer(r.slots.buf, r.slots.off, 2);
@@ -80,7 +96,7 @@ pub fn encodeDown(p: *const Pipelines, e: mtl.ComputeEncoder, act: Ref, table: R
     std.debug.assert(eligible(c));
     const max_slots = @min(c.rows * c.topk, c.experts);
     const args = XdecArgs{ .K = c.n, .N = c.k, .topk = c.topk, .rows_max = c.rows, .limit = 0 };
-    e.setPipeline(p.down);
+    e.setPipeline(p.down_tiers[tierOf(c.rows)]);
     e.setBuffer(act.buf, act.off, 0);
     e.setBuffer(table.buf, table.off, 1);
     e.setBuffer(r.slots.buf, r.slots.off, 2);

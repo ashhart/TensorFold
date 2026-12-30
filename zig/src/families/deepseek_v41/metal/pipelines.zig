@@ -84,6 +84,8 @@ pub const Pipelines = struct {
     /// the DSpark blocks' fused gate matvec, route and experts' plan (null without blocks)
     gate_plan_dspark: ?mtl.Pipeline = null,
     gate_plan_256: ?mtl.Pipeline,
+    gate_plan_turbo: ?mtl.Pipeline = null,
+    gate_plan_dspark_turbo: ?mtl.Pipeline = null,
     topk512: mtl.Pipeline,
     /// the decode top-512 of rows past topk_bounded.long keys: chunk bounds, then their candidates
     topk_bounded: topk_bounded.Pipelines,
@@ -123,6 +125,8 @@ pub const Pipelines = struct {
         /// TF_DSV41_EXL3_EXACT: decode's dense mcg EXL3 sums on the tensor units, in the default's bits (off).
         exl3_exact: bool = false,
         nax_turbo: ?bool = null,
+        csa2_nax: ?bool = null,
+        csa2_nax_source: ?[]const u8 = null,
     };
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !Pipelines {
@@ -138,15 +142,26 @@ pub const Pipelines = struct {
         p.tile = try fp8_tile.Pipelines.load(device);
         errdefer p.tile.deinit();
         const nax_turbo = (opts.nax_turbo orelse try @import("sys").environment.read(bool, "TF_DSV41_NAX_TURBO", false)) and device.tensorUnits();
-        p.mma = if (nax_turbo) try fp8_mma.Pipelines.loadTurbo(device) else try fp8_mma.Pipelines.load(device);
+        p.mma = if (nax_turbo) (fp8_mma.Pipelines.loadTurbo(device) catch try fp8_mma.Pipelines.load(device)) else try fp8_mma.Pipelines.load(device);
         errdefer p.mma.deinit();
         p.attn = if (c.mtp_layers > 0) try attn.Pipelines.loadWithDspark(device) else try attn.Pipelines.load(device);
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
-        const nax_override = try @import("sys").environment.read(?bool, "TF_DSV41_CSA2_NAX", null);
-        const nax_scope = resolveNaxScope(nax_override, nax_turbo, opts.prefill_tensorops, attn.nax.available(device));
-        if (nax_scope.prefill or nax_scope.decode) try p.attn.enableNaxWith(device, nax_scope.decode);
-        p.index = if (nax_turbo) try index.Pipelines.loadTurbo(device) else try index.Pipelines.load(device);
+        const nax_override = if (opts.csa2_nax) |ov| ov else try @import("sys").environment.read(?bool, "TF_DSV41_CSA2_NAX", null);
+        const nax_src = opts.csa2_nax_source orelse sources.dsv41.csa2_nax;
+        if (nax_override == true) {
+            if (opts.csa2_nax_source != null) {
+                try p.attn.enableNaxSourceMode(device, nax_src, true, true);
+            } else {
+                try p.attn.enableNaxSourceMode(device, nax_src, true, false);
+            }
+        } else {
+            const nax_scope = resolveNaxScope(nax_override, nax_turbo, opts.prefill_tensorops, attn.nax.available(device));
+            if (nax_scope.prefill or nax_scope.decode) {
+                _ = p.attn.tryEnableNaxSourceWith(device, nax_src, nax_scope.decode);
+            }
+        }
+        p.index = if (nax_turbo) (index.Pipelines.loadTurbo(device) catch try index.Pipelines.load(device)) else try index.Pipelines.load(device);
         errdefer p.index.deinit();
         p.experts = try experts.Pipelines.load(a, device);
         errdefer p.experts.deinit();
@@ -168,6 +183,10 @@ pub const Pipelines = struct {
         errdefer if (p.gate_plan_dspark) |gp| gp.deinit();
         p.gate_plan_256 = if (c.experts <= 512) try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan_256") else null;
         errdefer if (p.gate_plan_256) |r| r.deinit();
+        p.gate_plan_turbo = if (nax_turbo and c.experts <= 512) (routeTurboAt(a, device, c.experts, c.topk) catch null) else null;
+        errdefer if (p.gate_plan_turbo) |r| r.deinit();
+        p.gate_plan_dspark_turbo = if (nax_turbo and c.mtp_layers > 0 and c.dspark_experts > 0 and c.dspark_experts <= 512) (routeTurboAt(a, device, c.dspark_experts, c.dspark_topk) catch null) else null;
+        errdefer if (p.gate_plan_dspark_turbo) |r| r.deinit();
         p.topk512 = try one(device, sources.dsv41.topk512, "tf_topk512");
         errdefer p.topk512.deinit();
         p.topk_bounded = try topk_bounded.Pipelines.load(device);
@@ -225,6 +244,8 @@ pub const Pipelines = struct {
         p.gate_plan.deinit();
         if (p.gate_plan_dspark) |gp| gp.deinit();
         if (p.gate_plan_256) |r| r.deinit();
+        if (p.gate_plan_turbo) |r| r.deinit();
+        if (p.gate_plan_dspark_turbo) |r| r.deinit();
         p.topk512.deinit();
         p.topk_bounded.deinit();
         p.cand.deinit();
@@ -269,6 +290,17 @@ fn one(device: mtl.Device, text: []const u8, name: []const u8) !mtl.Pipeline {
 /// The exact routing specialization compiled by routeAt.
 pub fn routeSource(a: std.mem.Allocator, e: u32, topk: u32) ![]u8 {
     return try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ e, topk, sources.dsv41.route });
+}
+
+/// The exact 0-ULP 256-thread parallel-softplus turbo routing specialization compiled by routeTurboAt.
+pub fn routeTurboSource(a: std.mem.Allocator, e: u32, topk: u32) ![]u8 {
+    return try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}\n{s}", .{ e, topk, sources.dsv41.route, sources.dsv41.route_turbo });
+}
+
+fn routeTurboAt(a: std.mem.Allocator, device: mtl.Device, e: u32, topk: u32) !mtl.Pipeline {
+    const text = try routeTurboSource(a, e, topk);
+    defer a.free(text);
+    return one(device, text, "tf_dsv41_route_gate_plan_turbo");
 }
 
 test "decode launches stay inside the 1..16 rows whose bits do not depend on the row count" {

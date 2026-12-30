@@ -73,8 +73,8 @@ pub fn pack(x: *const Ctx, e: mtl.ComputeEncoder, ratio: u32, tab: Ref) void {
     cp.fp4packSegs(&x.p.compress, e, x.s.ikr, tab, segs.rowSlots(x), x.rows, p);
 }
 
-/// Sparse attention of every row over its slot's window and selected compressed rows.
-pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32, tab: Ref) !void {
+/// Sparse attention of every row over its slot's window and selected compressed rows; returns true when oq is fused.
+pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: u32, tab: Ref) !bool {
     const c = x.c;
     const s = x.s;
     const b: attn.Bind = .{
@@ -102,8 +102,7 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
     const call: attn.Call = .{ .rows = x.rows, .heads = c.heads, .out = .bf16 };
     if (x.p.attn.decodeNax()) |np| {
         if (attn.nax.eligible(call.heads)) {
-            try attn.nax.encodeDecodeSegs(np, e, attn.naxBind(b), cv(attn.nax.Ref, tab), cv(attn.nax.Ref, segs.rowSlots(x)), attn.naxCall(call), if (ratio == 0) 0 else max_keys);
-            return;
+            return attn.nax.encodeDecodeSegsWithOq(np, e, attn.naxBind(b), cv(attn.nax.Ref, tab), cv(attn.nax.Ref, segs.rowSlots(x)), attn.naxCall(call), if (ratio == 0) 0 else max_keys, cv(attn.nax.Ref, s.oq), c.o_groups);
         }
     }
     if (x.p.attn.sgmm_pipes) |*sp| {
@@ -113,4 +112,5 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
     } else {
         try attn.encodeDecodeSegsComp(&x.p.attn, e, b, cv(attn.Ref, tab), cv(attn.Ref, segs.rowSlots(x)), call, most <= attn.prefetch_rows, max_keys);
     }
+    return false;
 }

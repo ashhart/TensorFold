@@ -13,8 +13,10 @@ const dsv41_topk_bounded = @import("metal_dsv41_topk_bounded.zig");
 const dsv41_cand = @import("metal_dsv41_cand.zig");
 const dsv41_attn = @import("metal_dsv41_attn.zig");
 const dsv41_csa2_sgmm = @import("metal_dsv41_csa2_sgmm.zig");
+const dsv41_csa2_nax = @import("metal_dsv41_csa2_nax.zig");
 const dsv41_dspark_attn = @import("metal_dsv41_dspark_attn.zig");
 const dsv41_experts = @import("metal_dsv41_experts.zig");
+const dsv41_xdec = @import("metal_dsv41_xdec.zig");
 const dsv41_x3 = @import("metal_dsv41_x3.zig");
 const dsv41_xmma = @import("metal_dsv41_xmma.zig");
 const dsv41_index = @import("metal_dsv41_index.zig");
@@ -89,6 +91,16 @@ pub const Routes = struct {
         .{ .v = .{ .plan = .g256, .ctl = 2 }, .name = "metal dsv41 route backbone plan 256 control: a NaN key wins" },
         .{ .v = .{ .plan = .g256, .ctl = 3 }, .name = "metal dsv41 route backbone plan 256 control: the bias in the weight" },
         .{ .v = .{ .plan = .g256, .ctl = 4 }, .name = "metal dsv41 route backbone plan 256 control: a write past k" },
+        .{ .v = .{ .plan = .turbo }, .name = "metal dsv41 route backbone plan turbo tf_dsv41_route_gate_plan_turbo" },
+        .{ .v = .{ .plan = .turbo, .ctl = 1 }, .name = "metal dsv41 route backbone plan turbo control: a higher id wins a tie" },
+        .{ .v = .{ .plan = .turbo, .ctl = 2 }, .name = "metal dsv41 route backbone plan turbo control: a NaN key wins" },
+        .{ .v = .{ .plan = .turbo, .ctl = 3 }, .name = "metal dsv41 route backbone plan turbo control: the bias in the weight" },
+        .{ .v = .{ .plan = .turbo, .ctl = 4 }, .name = "metal dsv41 route backbone plan turbo control: a write past k" },
+        .{ .v = .{ .kind = .drafter, .plan = .turbo }, .name = "metal dsv41 route drafter plan turbo tf_dsv41_route_gate_plan_turbo" },
+        .{ .v = .{ .kind = .drafter, .plan = .turbo, .ctl = 1 }, .name = "metal dsv41 route drafter plan turbo control: a higher id wins a tie" },
+        .{ .v = .{ .kind = .drafter, .plan = .turbo, .ctl = 2 }, .name = "metal dsv41 route drafter plan turbo control: a NaN key wins" },
+        .{ .v = .{ .kind = .drafter, .plan = .turbo, .ctl = 3 }, .name = "metal dsv41 route drafter plan turbo control: the bias in the weight" },
+        .{ .v = .{ .kind = .drafter, .plan = .turbo, .ctl = 4 }, .name = "metal dsv41 route drafter plan turbo control: a write past k" },
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !Routes {
@@ -124,8 +136,10 @@ pub const Suites = struct {
     cand: *dsv41_cand.Suite,
     attn: *dsv41_attn.Suite,
     csa2_sgmm: *dsv41_csa2_sgmm.Suite,
+    csa2_nax: *dsv41_csa2_nax.Suite,
     dspark_attn: *dsv41_dspark_attn.Suite,
     experts: *dsv41_experts.Suite,
+    xdec: *dsv41_xdec.Suite,
     x3: *dsv41_x3.Suite,
     xmma: *dsv41_xmma.Suite,
     ix: *dsv41_index.Suite,
@@ -179,10 +193,14 @@ pub const Suites = struct {
         errdefer attn.destroy();
         const csa2_sgmm = try dsv41_csa2_sgmm.Suite.create(a, device, queue, kernels, only);
         errdefer csa2_sgmm.destroy();
+        const csa2_nax = try dsv41_csa2_nax.Suite.create(a, device, queue, kernels, only);
+        errdefer csa2_nax.destroy();
         const dspark_attn = try dsv41_dspark_attn.Suite.create(a, device, queue, kernels, only);
         errdefer dspark_attn.destroy();
         const experts = try dsv41_experts.Suite.create(a, device, queue, kernels, only);
         errdefer experts.destroy();
+        const xdec = try dsv41_xdec.Suite.create(a, device, queue, kernels, only);
+        errdefer xdec.destroy();
         const x3 = try dsv41_x3.Suite.create(a, device, queue, kernels, only);
         errdefer x3.destroy();
         const xmma = try dsv41_xmma.Suite.create(a, device, queue, kernels, only);
@@ -253,7 +271,7 @@ pub const Suites = struct {
         errdefer exl3_exact.destroy();
         const gate_fast = try dsv41_gate_fast.Suite.create(a, device, queue, kernels, only);
         errdefer gate_fast.destroy();
-        return .{ .a = a, .device = device, .queue = queue, .route_256 = wanted(only, "metal dsv41 route backbone plan 256 tf_dsv41_route_gate_plan_256"), .fp8 = fp8, .fp8_mma = fp8_mma, .fp8_tile = fp8_tile, .topk = topk, .topk_bounded = topk_bounded, .cand = cand, .attn = attn, .csa2_sgmm = csa2_sgmm, .dspark_attn = dspark_attn, .experts = experts, .x3 = x3, .xmma = xmma, .ix = ix, .engram = engram, .glue = glue, .compress = compress, .mv = mv, .mv_mma = mv_mma, .vision = vision, .hc = hc, .fold = fold, .glue_tmp = glue_tmp, .fused = fused, .fused2 = fused2, .fused3 = fused3, .fused4 = fused4, .fused5 = fused5, .glue_tmp2 = glue_tmp2, .segs = segs, .segs_ix = segs_ix, .exl3_row = exl3_row, .exl3_prefill = exl3_prefill, .exl3_rows = exl3_rows, .small_m = small, .exl3_fast = exl3_fast, .exl3_fast_multi = exl3_fast_multi, .exl3_tensorops = exl3_tensorops, .exl3_tensorops_moe = exl3_tensorops_moe, .exl3_ozaki = exl3_ozaki, .exl3_ozaki_moe = exl3_ozaki_moe, .exl3_ozaki_batch = exl3_ozaki_batch, .exl3_fast_decode = exl3_fast_decode, .exl3_exact = exl3_exact, .exl3_fast_epi = exl3_fast_epi, .gate_fast = gate_fast };
+        return .{ .a = a, .device = device, .queue = queue, .route_256 = wanted(only, "metal dsv41 route backbone plan 256 tf_dsv41_route_gate_plan_256"), .fp8 = fp8, .fp8_mma = fp8_mma, .fp8_tile = fp8_tile, .topk = topk, .topk_bounded = topk_bounded, .cand = cand, .attn = attn, .csa2_sgmm = csa2_sgmm, .csa2_nax = csa2_nax, .dspark_attn = dspark_attn, .experts = experts, .xdec = xdec, .x3 = x3, .xmma = xmma, .ix = ix, .engram = engram, .glue = glue, .compress = compress, .mv = mv, .mv_mma = mv_mma, .vision = vision, .hc = hc, .fold = fold, .glue_tmp = glue_tmp, .fused = fused, .fused2 = fused2, .fused3 = fused3, .fused4 = fused4, .fused5 = fused5, .glue_tmp2 = glue_tmp2, .segs = segs, .segs_ix = segs_ix, .exl3_row = exl3_row, .exl3_prefill = exl3_prefill, .exl3_rows = exl3_rows, .small_m = small, .exl3_fast = exl3_fast, .exl3_fast_multi = exl3_fast_multi, .exl3_tensorops = exl3_tensorops, .exl3_tensorops_moe = exl3_tensorops_moe, .exl3_ozaki = exl3_ozaki, .exl3_ozaki_moe = exl3_ozaki_moe, .exl3_ozaki_batch = exl3_ozaki_batch, .exl3_fast_decode = exl3_fast_decode, .exl3_exact = exl3_exact, .exl3_fast_epi = exl3_fast_epi, .gate_fast = gate_fast };
     }
 
     pub fn destroy(s: *Suites) void {
@@ -292,8 +310,10 @@ pub const Suites = struct {
         s.ix.destroy();
         s.xmma.destroy();
         s.x3.destroy();
+        s.xdec.destroy();
         s.experts.destroy();
         s.dspark_attn.destroy();
+        s.csa2_nax.destroy();
         s.csa2_sgmm.destroy();
         s.attn.destroy();
         s.cand.destroy();
@@ -329,6 +349,7 @@ pub const Suites = struct {
         if (std.c.getenv("TF_DSV41_TIME") != null) try s.attn.timing(io);
         try s.csa2_sgmm.segsParity(seed, t);
         try s.csa2_sgmm.rowsParity(seed, t);
+        try s.csa2_nax.oqParity(seed, t);
         if (std.c.getenv("TF_DSV41_TIME") != null) try s.csa2_sgmm.timing(io);
         t.failed += try s.ix.invariance(seed);
         t.failed += try s.engram.invariance(seed);

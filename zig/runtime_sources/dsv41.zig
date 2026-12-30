@@ -30,8 +30,10 @@ pub fn add(s: *Set, device: mtl.Device) !void {
         try s.raw("deepseek-v41", "prefill_fused", ks.prefill_fused);
     }
     try s.raw("deepseek-v41", "tfq6", ks.tfq6);
-    for ([_][2]u32{ .{ 256, 8 }, .{ 128, 4 } }) |shape|
+    for ([_][2]u32{ .{ 256, 8 }, .{ 128, 4 } }) |shape| {
         try s.rawFrom("deepseek-v41", "route", &.{ks.route}, try @import("../src/families/deepseek_v41/metal/pipelines.zig").routeSource(s.a, shape[0], shape[1]));
+        try s.rawFrom("deepseek-v41", "route_turbo", &.{ ks.route, ks.route_turbo }, try @import("../src/families/deepseek_v41/metal/pipelines.zig").routeTurboSource(s.a, shape[0], shape[1]));
+    }
 }
 
 pub fn expertUnits(device: mtl.Device) bool {

@@ -2,6 +2,9 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#ifndef TF_CTL
+#define TF_CTL 0
+#endif
 #define TF_ATTN_NAX_D 512u
 #define TF_ATTN_NAX_WIN 128u
 #define TF_ATTN_NAX_SEL 512u
@@ -11,6 +14,7 @@ struct TfAttnNaxArgs {
   uint rows, heads;
   float scale;
   uint splits;
+  uint oq_hpg;
 };
 
 struct TfAttnNaxMeta {
@@ -71,6 +75,8 @@ inline void mma_16x32(thread frag<float>& lo, thread frag<float>& hi,
     hi[e] = acc[8 + e];
   }
 }
+
+inline float nax_max(float a, float b) { return (b != b || b > a) ? b : a; }
 
 inline float row_max(float v) {
   v = max(v, simd_shuffle_xor(v, ushort(1)));
@@ -138,8 +144,10 @@ inline void nax_accum(const device bfloat* Q_bf, const device bfloat* W_bf, cons
       mma_16x32<false, true>(lo_s, hi_s, q[t], b0, b1);
     }
     TF_NAX_UNROLL for (short e = 0; e < 8; ++e) {
-      partial[s][e][lane] = lo_s[e];
-      partial[s][8 + e][lane] = hi_s[e];
+      const float v0 = (TF_CTL == 3 && fabs(lo_s[e]) > 65504.0f) ? copysign(INFINITY, lo_s[e]) : lo_s[e];
+      const float v1 = (TF_CTL == 3 && fabs(hi_s[e]) > 65504.0f) ? copysign(INFINITY, hi_s[e]) : hi_s[e];
+      partial[s][e][lane] = v0;
+      partial[s][8 + e][lane] = v1;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -164,7 +172,7 @@ inline void nax_accum(const device bfloat* Q_bf, const device bfloat* W_bf, cons
     float bsum[2] = {0.0f, 0.0f};
     TF_NAX_UNROLL for (short i = 0; i < 16; ++i) {
       const short e = i & 7, h = e >> 2, kb = (i < 8) ? 0 : 1;
-      const float p = (sc[i] > NO_SCORE) ? precise::exp(sc[i] - m[h]) : 0.0f;
+      const float p = !(sc[i] <= NO_SCORE) ? precise::exp(sc[i] - m[h]) : 0.0f;
       bsum[h] += p;
       const bfloat b1 = bfloat(p);
       p1[kb][e] = b1;
@@ -195,6 +203,9 @@ inline void nax_accum(const device bfloat* Q_bf, const device bfloat* W_bf, cons
       }
     }
   }
+  TF_NAX_UNROLL for (short h = 0; h < 2; ++h) {
+    if (!(l[h] == l[h])) m[h] = NAN;
+  }
 }
 
 template <typename T>
@@ -206,8 +217,8 @@ inline void nax_store(thread const frag<float> (&acc)[4][2], thread const float 
   float scale_out[2];
   TF_NAX_UNROLL for (short h = 0; h < 2; ++h) {
     const float sk = SK[h0 + home.y + 8 * h];
-    const float top = (sk > m[h]) ? sk : m[h];
-    const float af = (m[h] > NO_SCORE) ? precise::exp(m[h] - top) : 0.0f;
+    const float top = nax_max(sk, m[h]);
+    const float af = (m[h] != m[h] || m[h] > NO_SCORE) ? precise::exp(m[h] - top) : 0.0f;
     const float es = precise::exp(sk - top);
     scale_out[h] = af / fma(l[h], af, es);
   }
@@ -378,56 +389,109 @@ template <typename T>
   }
 }
 
-// Split-K NAX decode merge + inverse RoPE: grid = (heads, rows, 1), 64 threads = 8 dims/thread.
-[[kernel, max_total_threads_per_threadgroup(64)]] void tf_dsv41_attn_dec_nax_merge_bf16(
+// Split-K NAX decode merge + inverse RoPE + optional 0-ULP E4M3 act_quant: grid = (heads, rows, 1), 256T (2 dims/T).
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_attn_dec_nax_merge_bf16(
     const device float* PARTS [[buffer(0)]], const device TfAttnNaxMeta* M [[buffer(1)]],
     const device float* SK [[buffer(2)]], const device float* CS [[buffer(3)]],
     device bfloat* O [[buffer(4)]], constant TfAttnNaxArgs& a [[buffer(5)]],
+    device bfloat* OQ [[buffer(6)]],
     uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
   using namespace tf_csa2_nax;
   const uint h = tg.x, row = tg.y;
   if (row >= a.rows || h >= a.heads || a.splits == 0u || a.splits > 16u) return;
   const ulong rbase = ulong(row) * a.splits * a.heads * TF_ATTN_NAX_PSTRIDE + ulong(h) * TF_ATTN_NAX_PSTRIDE;
   const ulong sstride = ulong(a.heads) * TF_ATTN_NAX_PSTRIDE;
+  const uint sp_lim = (TF_CTL == 2 && a.splits > 1u) ? (a.splits - 1u) : a.splits;
   const float sk = SK[h];
   float gmax = sk;
-  for (uint sp = 0u; sp < a.splits; ++sp) {
+  for (uint sp = 0u; sp < sp_lim; ++sp) {
     const float ms = PARTS[rbase + sp * sstride + 512u];
+    if (TF_CTL == 1 && !isfinite(ms)) continue;
     gmax = (ms != ms || ms > gmax) ? ms : gmax;
   }
   float gl = precise::exp(sk - gmax);
   float wsp[16];
-  for (uint sp = 0u; sp < a.splits; ++sp) {
+  for (uint sp = 0u; sp < sp_lim; ++sp) {
     const float ms = PARTS[rbase + sp * sstride + 512u];
     const float ls = PARTS[rbase + sp * sstride + 513u];
-    const float w = (ms != ms || ms > NO_SCORE) ? precise::exp(ms - gmax) : 0.0f;
+    const bool ok = (TF_CTL == 1) ? (isfinite(ms) && ms > NO_SCORE) : (ms != ms || ms > NO_SCORE);
+    const float w = ok ? precise::exp(ms - gmax) : 0.0f;
     wsp[sp] = w;
     gl = fma(ls, w, gl);
   }
   const float inv_l = 1.0f / gl;
-  const uint d0 = tid * 8u;
-  float out[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-  for (uint sp = 0u; sp < a.splits; ++sp) {
+  const uint d0 = tid * 2u;
+  float out0 = 0.0f, out1 = 0.0f;
+  for (uint sp = 0u; sp < sp_lim; ++sp) {
     const float w = wsp[sp];
     if (w == 0.0f) continue;
-    const device float* src = PARTS + rbase + sp * sstride + d0;
-    TF_NAX_UNROLL for (uint k = 0u; k < 8u; ++k) out[k] = fma(src[k], w, out[k]);
+    const float2 sv2 = *(const device float2*)(PARTS + rbase + sp * sstride + d0);
+    const float sv0 = (TF_CTL == 1 && !isfinite(sv2.x)) ? 0.0f : sv2.x;
+    const float sv1 = (TF_CTL == 1 && !isfinite(sv2.y)) ? 0.0f : sv2.y;
+    const float r0 = fma(sv0, w, out0);
+    const float r1 = fma(sv1, w, out1);
+    if (TF_CTL == 3) {
+      out0 = (fabs(r0) > 65504.0f) ? copysign(INFINITY, r0) : as_type<float>(as_type<uint>(r0) & 0xFFFFE000u);
+      out1 = (fabs(r1) > 65504.0f) ? copysign(INFINITY, r1) : as_type<float>(as_type<uint>(r1) & 0xFFFFE000u);
+    } else {
+      out0 = r0;
+      out1 = r1;
+    }
   }
-  TF_NAX_UNROLL for (uint k = 0u; k < 8u; ++k) out[k] *= inv_l;
+  out0 *= inv_l;
+  out1 *= inv_l;
   if (d0 >= 448u) {
     const TfAttnNaxMeta meta = M[row];
     const device float* cs = CS + ulong(meta.pos + meta.rope) * 64ul;
-    const uint pr0 = (d0 - 448u) >> 1u;
-    TF_NAX_UNROLL for (uint p = 0u; p < 4u; ++p) {
-      const float c0 = cs[pr0 + p], s0 = cs[32u + pr0 + p];
-      const float x0 = out[2u * p], x1 = out[2u * p + 1u];
-      out[2u * p] = fma(x0, c0, x1 * s0);
-      out[2u * p + 1u] = fma(x1, c0, -(x0 * s0));
-    }
+    const uint pr = (d0 - 448u) >> 1u;
+    const float c0 = cs[pr], s0 = cs[32u + pr];
+    const float x0 = out0, x1 = out1;
+    out0 = fma(x0, c0, x1 * s0);
+    out1 = fma(x1, c0, -(x0 * s0));
   }
-  device bfloat* dst = O + (ulong(row) * a.heads + h) * 512ul + d0;
-  *(device bfloat4*)(dst) = bfloat4(float4(out[0], out[1], out[2], out[3]));
-  *(device bfloat4*)(dst + 4u) = bfloat4(float4(out[4], out[5], out[6], out[7]));
+  if (a.oq_hpg == 0u) {
+    *(device bfloat2*)(O + (ulong(row) * a.heads + h) * 512ul + d0) = bfloat2(float2(out0, out1));
+    if (TF_CTL == 4 && row + 1u == a.rows && h + 1u == a.heads && tid == 255u) O[ulong(a.rows) * a.heads * 512ul] = bfloat(1.0f);
+    return;
+  }
+  out0 = float(bfloat(out0));
+  out1 = float(bfloat(out1));
+  uint bad = (!isfinite(out0) || !isfinite(out1)) ? 1u : 0u;
+  float mx = fmax(fabs(out0), fabs(out1));
+  TF_NAX_UNROLL for (ushort mask = 1u; mask <= 8u; mask <<= 1u) {
+    bad |= simd_shuffle_xor(bad, mask);
+    mx = fmax(mx, simd_shuffle_xor(mx, mask));
+  }
+  if (bad != 0u) {
+    out0 = NAN;
+    out1 = NAN;
+  } else {
+    const float scaled = max(mx, 1e-4f) * (1.0f / 448.0f);
+    const uint sb = as_type<uint>(scaled);
+    const int e = int((sb >> 23) & 0xFFu) - 127 + ((sb & 0x7FFFFFu) != 0u ? 1 : 0);
+    const float inv_s = as_type<float>(uint(127 - e) << 23);
+    const float s_val = as_type<float>(uint(127 + e) << 23);
+    float pair[2] = {out0, out1};
+    TF_NAX_UNROLL for (uint k = 0u; k < 2u; ++k) {
+      const float v = pair[k];
+      const float av = min(fabs(v) * inv_s, 448.0f);
+      uint bb = as_type<uint>(av);
+      bb += 0x7FFFFu + ((bb >> 20) & 1u);
+      const uint code = av < 0.015625f ? uint(rint(av * 512.0f)) : (((bb >> 23) - 120u) << 3) | ((bb >> 20) & 7u);
+      const float q0 = select(float(code) * 0x1p-9f, as_type<float>((code + 960u) << 20), code >= 8u);
+      const float q = q0 * s_val;
+      pair[k] = signbit(v) ? -q : q;
+    }
+    out0 = pair[0];
+    out1 = pair[1];
+  }
+  const uint hpg = a.oq_hpg;
+  const bool pow2 = (hpg & (hpg - 1u)) == 0u;
+  const uint gi = pow2 ? (h >> ctz(hpg)) : (h / hpg);
+  const uint hi = pow2 ? (h & (hpg - 1u)) : (h % hpg);
+  device bfloat* qdst = OQ + (ulong(gi) * a.rows + row) * (ulong(hpg) << 9u) + (ulong(hi) << 9u) + d0;
+  *(device bfloat2*)(qdst) = bfloat2(float2(out0, out1));
+  if (TF_CTL == 4 && row + 1u == a.rows && h + 1u == a.heads && tid == 255u) OQ[ulong(a.rows) * a.heads * 512ul] = bfloat(1.0f);
 }
 
 template [[host_name("tf_dsv41_attn_pre_nax_bf16")]] [[kernel]] decltype(tf_dsv41_attn_pre_nax<bfloat>) tf_dsv41_attn_pre_nax<bfloat>;

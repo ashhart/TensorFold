@@ -294,6 +294,13 @@ pub const Rig = struct {
         return r;
     }
 
+    /// Replace `r.p` atomically so the existing pipeline bundle stays valid for `deinit` if loading fails.
+    pub fn reloadPipelines(r: *Rig, opts: pkg.pipelines.Pipelines.LoadOptions) !void {
+        const next = try pkg.pipelines.Pipelines.loadWith(r.a, r.device, &r.c, opts);
+        r.p.deinit();
+        r.p = next;
+    }
+
     pub fn deinit(r: *Rig) void {
         for (r.layers) |*l| l.deinit();
         r.a.free(r.layers);

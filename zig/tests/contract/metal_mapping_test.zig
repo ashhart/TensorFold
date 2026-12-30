@@ -393,20 +393,24 @@ test "Metal launch map: the opt-in TF_DSV41_EXL3_EXACT launches are mapped, the 
     try std.testing.expectEqual(@as(usize, 11), count);
 }
 
-test "Metal launch map: DeepSeek-V4.1 NAX attention launches are M5-only and mapped" {
-    var count: usize = 0;
+test "Metal launch map: DeepSeek-V4.1 NAX attention and xdec launches are M5-only and mapped" {
+    var attn_count: usize = 0;
+    var xdec_count: usize = 0;
     for (registry.all_metal) |d| {
-        if (!std.mem.startsWith(u8, d.name, "dsv41 attn nax ")) continue;
-        count += 1;
+        const is_attn = std.mem.startsWith(u8, d.name, "dsv41 attn nax ");
+        if (!is_attn and !std.mem.startsWith(u8, d.name, "dsv41 xdec ")) continue;
         try launches.requireMapped(d);
-        try std.testing.expectEqual(@as(u32, 128), d.threads);
-        try std.testing.expectEqual(@as(u32, 128), d.reserved);
-        try std.testing.expectEqual(@as(u32, 8320), d.tg_memory);
-        try std.testing.expect(!d.offline);
-        try std.testing.expect(!launches.supported(.{ .units = false }, d, false));
+        const is_merge = is_attn and std.mem.indexOf(u8, d.name, " merge ") != null;
+        const want_threads: u32 = if (is_attn and !is_merge) 128 else 256;
+        try std.testing.expectEqual(want_threads, d.threads);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        if (is_attn) try std.testing.expectEqual(@as(u32, if (is_merge) 0 else 8448), d.tg_memory);
+        try std.testing.expect(!d.offline and !launches.supported(.{ .units = false }, d, false));
         try std.testing.expect(launches.supported(.{ .units = true }, d, false));
+        if (is_attn) attn_count += 1 else xdec_count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectEqual(@as(usize, 5), attn_count);
+    try std.testing.expectEqual(@as(usize, 6), xdec_count);
 }
 
 test "Metal launch map: gguf row projection launches resolve on every Metal GPU" {

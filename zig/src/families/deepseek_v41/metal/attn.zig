@@ -172,7 +172,8 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
     if (ix_src or kv_src) e.barrier();
     if (ix_src) try indexer.select(x, e, w, ratio, tab);
     // sparse attention over the window and the selected compressed rows, each slot's rows over its own state
-    if (tab) |t| try each.attend(x, e, w, ratio, t) else for (segs, 0..) |*px, si| {
+    var oq_fused = false;
+    if (tab) |t| oq_fused = try each.attend(x, e, w, ratio, t) else for (segs, 0..) |*px, si| {
         const region = &px.slot.regions[l];
         const src = px.slot.source(c, l);
         const b: attn.Bind = .{
@@ -190,7 +191,8 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
             const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
             if (attn.nax.eligible(call.heads)) {
                 if (si > 0 and attn.nax.decodeSplits(px.rows, max_keys) > 1) e.barrier();
-                try attn.nax.encodeDecode(np, e, attn.naxBind(b), attn.naxCall(call), max_keys);
+                const want_oq: ?attn.nax.Ref = if (segs.len == 1) cv(attn.nax.Ref, s.oq) else null;
+                oq_fused = try attn.nax.encodeDecodeWithOq(np, e, attn.naxBind(b), attn.naxCall(call), max_keys, want_oq, c.o_groups);
             } else if (ratio == 0) try attn.encodeDecodeSwa(&x.p.attn, e, b, call) else try attn.encodeDecodeComp(&x.p.attn, e, b, call, max_keys);
         } else if (x.p.attn.sgmm_pipes) |*sp| {
             const max_keys: u32 = if (ratio == 0) 0 else px.keys(ratio);
@@ -203,7 +205,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
         }
     }
     e.barrier();
-    try output(x, e, w);
+    try outputWithOq(x, e, w, oq_fused);
 }
 
 /// Whether the opt-in fast decode is loaded: only then may a wave be batched, else every item keeps its barrier.
@@ -256,14 +258,20 @@ fn pool(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, segs: []c
 
 /// o [rows][heads][512]: act_quant per group, wo_a group by group (block-diagonal), act_quant, then wo_b.
 pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !void {
+    return outputWithOq(x, e, w, false);
+}
+
+fn outputWithOq(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, oq_ready: bool) !void {
     const c = x.c;
     const s = x.s;
     const R = x.rows;
     const G = c.o_groups;
     const kg = c.heads / G * c.head_dim;
     const ol = c.o_lora;
-    try f.actq(&x.p.fused, e, cv(f.Ref, s.o), cv(f.Ref, s.oq), g.Strides{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
-    e.barrier();
+    if (!oq_ready) {
+        try f.actq(&x.p.fused, e, cv(f.Ref, s.o), cv(f.Ref, s.oq), g.Strides{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
+        e.barrier();
+    }
     if (w.x3) |*m| {
         // an EXL3 pack holds each group of wo_a as its own matrix: one launch a group, its input and output R rows on
         if (batchable(x) and G <= 8) {

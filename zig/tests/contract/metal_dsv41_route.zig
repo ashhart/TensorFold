@@ -8,8 +8,8 @@ const g = contract.gates;
 const rig_ = @import("rig.zig");
 const sources = @import("kernel_sources");
 
-/// A registration: the variant, its planted fault, `plan`: gate_plan (1024t or 256t) on given logits (k 0).
-pub const Plan = enum { none, g1024, g256 };
+/// A registration: the variant, its planted fault, `plan`: gate_plan (1024t, 256t or turbo) on given logits (k 0).
+pub const Plan = enum { none, g1024, g256, turbo };
 pub const Variant = struct { kind: Kind = .backbone, ctl: u8 = 0, plan: Plan = .none };
 
 pub const Kind = enum { backbone, drafter };
@@ -48,7 +48,13 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         .out = .f32,
         .nan = .{ .stated = "a NaN logit or bias is never picked; a +inf logit is picked at a NaN weight and its row's other weights 0" },
         .tiles = .{ .{ .size = 8, .step = 1, .min = 1 }, .{}, .{} },
-        .served = if (v.plan == .g256) &.{
+        .served = if ((v.plan == .g256 or v.plan == .turbo) and v.kind == .drafter) &.{
+            .{ .rows = 4, .n = 128, .k = 3 },
+            .{ .rows = 1, .n = 128, .k = 3 },
+            .{ .rows = 8, .n = 128, .k = 3 },
+            .{ .rows = 16, .n = 128, .k = 3 },
+            .{ .rows = 64, .n = 128, .k = 3 },
+        } else if (v.plan == .g256 or v.plan == .turbo) &.{
             .{ .rows = 4, .n = 384, .k = 6 },
             .{ .rows = 1, .n = 384, .k = 6 },
             .{ .rows = 2, .n = 384, .k = 6 },
@@ -122,12 +128,14 @@ pub const Route = struct {
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Route {
         const e = experts(v.kind);
         const k = picks(v.kind);
-        const src = try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n#define TF_CTL {d}\n{s}", .{ e, k, v.ctl, sources.dsv41.route });
+        const tail = if (v.plan == .turbo) "#define TF_ROUTE_GIVEN_LOGITS 1\n" ++ sources.dsv41.route_turbo else "";
+        const src = try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n#define TF_CTL {d}\n{s}\n{s}", .{ e, k, v.ctl, sources.dsv41.route, tail });
         defer a.free(src);
         const fn_name = switch (v.plan) {
             .none => "tf_dsv41_route_select",
             .g1024 => "tf_dsv41_route_gate_plan",
             .g256 => "tf_dsv41_route_gate_plan_256",
+            .turbo => "tf_dsv41_route_gate_plan_turbo",
         };
         return .{
             .a = a,
@@ -265,7 +273,7 @@ pub const Route = struct {
             p.e.setBuffer(t.x.buf, t.x.off, 12);
             p.e.setValue([2]u32{ 0, @intCast(t.shape.rows) }, 13);
             p.e.setBuffer(t.sync.buf, t.sync.off, 14);
-            if (t.v.plan == .g256) {
+            if (t.v.plan == .g256 or t.v.plan == .turbo) {
                 p.e.dispatchGroups(mtl.Size.of((t.e + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
             } else {
                 p.e.dispatchGroups(mtl.Size.of((t.e + 31) / 32, 1, 1), mtl.Size.of(1024, 1, 1));

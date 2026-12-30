@@ -4,6 +4,9 @@ using namespace metal;
 
 #if __METAL_VERSION__ >= 400
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+#ifndef TF_CTL
+#define TF_CTL 0
+#endif
 
 struct XdecExpertPtrs {
   device const uchar* w1p;
@@ -25,11 +28,17 @@ inline float2 xdec_fp4_pair(uint b) {
   return float2(as_type<half2>(mags | signs));
 }
 
+inline float xdec_ctl_sum(float r) { return (TF_CTL == 3) ? float(half(r)) : r; }
+inline float2 xdec_x2(uint word) {
+  float2 v = float2(as_type<bfloat2>(word));
+  if (TF_CTL == 1) v = float2(isfinite(v.x) ? v.x : 0.0f, isfinite(v.y) ? v.y : 0.0f);
+  return v;
+}
 inline float xdec_scaled_fma(float p, uchar e, float acc) {
-  if (e - 1u < 240u) return fma(p, as_type<float>((uint(e) + 14u) << 23), acc);
+  if (e - 1u < 240u) return xdec_ctl_sum(fma(p, as_type<float>((uint(e) + 14u) << 23), acc));
   if (e == 255u) return NAN;
   const int d = int(e) - 127, d1 = d / 2;
-  return fma(p * 16384.0f * as_type<float>(uint(d1 + 127) << 23), as_type<float>(uint(d - d1 + 127) << 23), acc);
+  return xdec_ctl_sum(fma(p * 16384.0f * as_type<float>(uint(d1 + 127) << 23), as_type<float>(uint(d - d1 + 127) << 23), acc));
 }
 
 inline void xdec_stage32(threadgroup bfloat* dst, uint4 raw, uchar scode) {
@@ -98,7 +107,7 @@ inline float xdec_sum8(float v) {
 }
 
 template <uint RP>
-inline void xdec_dot32_multi(uint4 q, device const uint4* const thread (&xp)[RP], uint g, thread float (&p)[RP]) {
+inline void xdec_dot32_multi(uint4 q, const device uint4* X4, const thread uint (&xoff)[RP], uint g, thread float (&p)[RP]) {
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) p[r] = 0.0f;
   _Pragma("clang loop unroll(full)") for (uint w = 0u; w < 4u; ++w) {
     const uint v = q[w];
@@ -107,16 +116,37 @@ inline void xdec_dot32_multi(uint4 q, device const uint4* const thread (&xp)[RP]
     const float2 f2 = xdec_fp4_pair((v >> 16u) & 0xFFu);
     const float2 f3 = xdec_fp4_pair((v >> 24u) & 0xFFu);
     _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) {
-      const uint4 xv = xp[r][4u * g + w];
-      const float2 a0 = float2(as_type<bfloat2>(xv.x));
-      const float2 a1 = float2(as_type<bfloat2>(xv.y));
-      const float2 a2 = float2(as_type<bfloat2>(xv.z));
-      const float2 a3 = float2(as_type<bfloat2>(xv.w));
+      const uint4 xv = X4[xoff[r] + 4u * g + w];
+      const float2 a0 = xdec_x2(xv.x);
+      const float2 a1 = xdec_x2(xv.y);
+      const float2 a2 = xdec_x2(xv.z);
+      const float2 a3 = xdec_x2(xv.w);
       p[r] = fma(a0.x, f0.x, fma(a0.y, f0.y, p[r]));
       p[r] = fma(a1.x, f1.x, fma(a1.y, f1.y, p[r]));
       p[r] = fma(a2.x, f2.x, fma(a2.y, f2.y, p[r]));
       p[r] = fma(a3.x, f3.x, fma(a3.y, f3.y, p[r]));
     }
+  }
+}
+
+inline void xdec_dot32_dual1(uint4 q1, uint4 q3, const device uint4* xp0, uint g, thread float& p1, thread float& p3) {
+  p1 = 0.0f;
+  p3 = 0.0f;
+  _Pragma("clang loop unroll(full)") for (uint w = 0u; w < 4u; ++w) {
+    const uint v1 = q1[w], v3 = q3[w];
+    const uint4 xv = xp0[4u * g + w];
+    const float2 g0 = xdec_fp4_pair(v1 & 0xFFu), u0 = xdec_fp4_pair(v3 & 0xFFu), a0 = xdec_x2(xv.x);
+    p1 = fma(a0.x, g0.x, fma(a0.y, g0.y, p1));
+    p3 = fma(a0.x, u0.x, fma(a0.y, u0.y, p3));
+    const float2 g1 = xdec_fp4_pair((v1 >> 8u) & 0xFFu), u1 = xdec_fp4_pair((v3 >> 8u) & 0xFFu), a1 = xdec_x2(xv.y);
+    p1 = fma(a1.x, g1.x, fma(a1.y, g1.y, p1));
+    p3 = fma(a1.x, u1.x, fma(a1.y, u1.y, p3));
+    const float2 g2 = xdec_fp4_pair((v1 >> 16u) & 0xFFu), u2 = xdec_fp4_pair((v3 >> 16u) & 0xFFu), a2 = xdec_x2(xv.z);
+    p1 = fma(a2.x, g2.x, fma(a2.y, g2.y, p1));
+    p3 = fma(a2.x, u2.x, fma(a2.y, u2.y, p3));
+    const float2 g3 = xdec_fp4_pair((v1 >> 24u) & 0xFFu), u3 = xdec_fp4_pair((v3 >> 24u) & 0xFFu), a3 = xdec_x2(xv.w);
+    p1 = fma(a3.x, g3.x, fma(a3.y, g3.y, p1));
+    p3 = fma(a3.x, u3.x, fma(a3.y, u3.y, p3));
   }
 }
 
@@ -129,30 +159,41 @@ inline void xdec_quant_row32(threadgroup const float* vals, device bfloat* dst, 
   dst[lane] = bfloat(qv);
 }
 
-template <uint RP>
+template <uint RP, bool DUAL = false>
 inline void xdec_up_multi(device const bfloat* X, XdecExpertPtrs w, device const uint* pairs,
                           device const float* rweights, device bfloat* act, threadgroup float* sm_v,
                           constant XdecArgs& a, uint first, uint n0, uint col, uint c, uint sg, uint lane) {
-  const uint G = a.K / 32u, rowb = a.K / 2u;
+  const uint G = a.K / 32u, rowb = a.K / 2u, k8 = a.K >> 3u;
   const device uchar* w1p = w.w1p + ulong(n0 + col) * rowb;
   const device uchar* w1s = w.w1s + ulong(n0 + col) * G;
   const device uchar* w3p = w.w3p + ulong(n0 + col) * rowb;
   const device uchar* w3s = w.w3s + ulong(n0 + col) * G;
-  device const uint4* xp[RP];
+  const device uint4* X4 = (const device uint4*)X;
+  uint xoff[RP];
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r)
-    xp[r] = (device const uint4*)(X + ulong(pairs[first + r] / a.topk) * a.K);
+    xoff[r] = (pairs[first + r] / a.topk) * k8;
   float a1[RP], a3[RP];
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) a1[r] = 0.0f, a3[r] = 0.0f;
   for (uint g = c; g < G; g += 8u) {
-    const uint4 q1 = *(const device uint4*)(w1p + 16u * g);
-    const uint4 q3 = *(const device uint4*)(w3p + 16u * g);
-    const uchar s1 = w1s[g], s3 = w3s[g];
-    float p1[RP], p3[RP];
-    xdec_dot32_multi<RP>(q1, xp, g, p1);
-    xdec_dot32_multi<RP>(q3, xp, g, p3);
-    _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) {
-      a1[r] = xdec_scaled_fma(p1[r], s1, a1[r]);
-      a3[r] = xdec_scaled_fma(p3[r], s3, a3[r]);
+    if (TF_CTL == 2 && g + 1u == G) continue;
+    if constexpr (DUAL && RP == 1u) {
+      const uint4 q1 = *(const device uint4*)(w1p + 16u * g);
+      const uint4 q3 = *(const device uint4*)(w3p + 16u * g);
+      const uchar s1 = w1s[g], s3 = w3s[g];
+      float p1, p3;
+      xdec_dot32_dual1(q1, q3, X4 + xoff[0], g, p1, p3);
+      a1[0] = xdec_scaled_fma(p1, s1, a1[0]);
+      a3[0] = xdec_scaled_fma(p3, s3, a3[0]);
+    } else {
+      float p[RP];
+      const uint4 q1 = *(const device uint4*)(w1p + 16u * g);
+      const uchar s1 = w1s[g];
+      xdec_dot32_multi<RP>(q1, X4, xoff, g, p);
+      _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) a1[r] = xdec_scaled_fma(p[r], s1, a1[r]);
+      const uint4 q3 = *(const device uint4*)(w3p + 16u * g);
+      const uchar s3 = w3s[g];
+      xdec_dot32_multi<RP>(q3, X4, xoff, g, p);
+      _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) a3[r] = xdec_scaled_fma(p[r], s3, a3[r]);
     }
   }
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) {
@@ -161,16 +202,15 @@ inline void xdec_up_multi(device const bfloat* X, XdecExpertPtrs w, device const
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (sg < RP) xdec_quant_row32(sm_v + sg * 32u, act + ulong(first + sg) * a.N + n0, lane);
+  if (TF_CTL == 4 && first == 0u && n0 == 0u && sg == 0u && lane == 0u) act[ulong(a.rows_max) * a.topk * a.N] = bfloat(1.0f);
 }
 
-// Lean 256-thread (32 cols/TG, 512 B TGSM) gate+up+SwiGLU+act_quant (defers count>=5 when rows>16).
-[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_up(
-    device const bfloat* X [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
-    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
-    device const uint* pairs [[buffer(4)]], device const float* rweights [[buffer(5)]],
-    device bfloat* act [[buffer(6)]], constant XdecArgs& a [[buffer(7)]],
-    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
+template <uint MAX_RP>
+inline void xdec_up_dispatch(device const bfloat* X, device const XdecExpertPtrs* table,
+                             device const uint* slots, device const uint* nslots,
+                             device const uint* pairs, device const float* rweights,
+                             device bfloat* act, constant XdecArgs& a,
+                             uint2 tg, uint sg, uint lane, threadgroup float* sm_v) {
   if (tg.y >= nslots[0]) return;
   const uint e = slots[3u * tg.y], first = slots[3u * tg.y + 1u], count = slots[3u * tg.y + 2u];
   if (count == 0u || (a.rows_max > 16u && count >= 5u)) return;
@@ -178,16 +218,57 @@ inline void xdec_up_multi(device const bfloat* X, XdecExpertPtrs w, device const
   if (n0 >= a.N) return;
   const XdecExpertPtrs w = table[e];
   const uint col = sg * 4u + (lane >> 3u), c = lane & 7u;
-
-  threadgroup float sm_v[128];
-  for (uint r0 = 0u; r0 < count; r0 += 4u) {
+  for (uint r0 = 0u; r0 < count; r0 += MAX_RP) {
     const uint rem = count - r0;
-    if (rem == 1u) xdec_up_multi<1>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
-    else if (rem == 2u) xdec_up_multi<2>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
-    else if (rem == 3u) xdec_up_multi<3>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
-    else xdec_up_multi<4>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
-    if (r0 + 4u < count) threadgroup_barrier(mem_flags::mem_threadgroup);
+    if constexpr (MAX_RP == 1u) {
+      xdec_up_multi<1, true>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+    } else if constexpr (MAX_RP == 2u) {
+      if (rem == 1u) xdec_up_multi<1>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+      else xdec_up_multi<2>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+    } else {
+      if (rem == 1u) xdec_up_multi<1>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+      else if (rem == 2u) xdec_up_multi<2>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+      else if (rem == 3u) xdec_up_multi<3>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+      else if (rem == 4u) xdec_up_multi<4>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+      else if (rem == 5u) xdec_up_multi<5>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+      else xdec_up_multi<6>(X, w, pairs, rweights, act, sm_v, a, first + r0, n0, col, c, sg, lane);
+    }
+    if (r0 + MAX_RP < count) threadgroup_barrier(mem_flags::mem_threadgroup);
   }
+}
+
+// Lean 256-thread (32 cols/TG) gate+up+SwiGLU+act_quant with MAX_RP=1/2/6 register-lean specializations.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_up_r1(
+    device const bfloat* X [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
+    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
+    device const uint* pairs [[buffer(4)]], device const float* rweights [[buffer(5)]],
+    device bfloat* act [[buffer(6)]], constant XdecArgs& a [[buffer(7)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float sm_v[32];
+  xdec_up_dispatch<1>(X, table, slots, nslots, pairs, rweights, act, a, tg, sg, lane, sm_v);
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_up_r2(
+    device const bfloat* X [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
+    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
+    device const uint* pairs [[buffer(4)]], device const float* rweights [[buffer(5)]],
+    device bfloat* act [[buffer(6)]], constant XdecArgs& a [[buffer(7)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float sm_v[64];
+  xdec_up_dispatch<2>(X, table, slots, nslots, pairs, rweights, act, a, tg, sg, lane, sm_v);
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_up(
+    device const bfloat* X [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
+    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
+    device const uint* pairs [[buffer(4)]], device const float* rweights [[buffer(5)]],
+    device bfloat* act [[buffer(6)]], constant XdecArgs& a [[buffer(7)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float sm_v[192];
+  xdec_up_dispatch<6>(X, table, slots, nslots, pairs, rweights, act, a, tg, sg, lane, sm_v);
 }
 
 template <int MT>
@@ -299,34 +380,35 @@ inline void xdec_up_nax_body(device const bfloat* X, XdecExpertPtrs w, device co
 template <uint RP>
 inline void xdec_down_multi(device const bfloat* act, XdecExpertPtrs w, device bfloat* out, constant XdecArgs& a,
                             uint first, uint n0, uint col, uint c) {
-  const uint G = a.K / 32u, rowb = a.K / 2u;
+  const uint G = a.K / 32u, rowb = a.K / 2u, k8 = a.K >> 3u;
   const device uchar* wp = w.w2p + ulong(n0 + col) * rowb;
   const device uchar* ws = w.w2s + ulong(n0 + col) * G;
-  device const uint4* xp[RP];
+  const device uint4* X4 = (const device uint4*)act;
+  uint xoff[RP];
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r)
-    xp[r] = (device const uint4*)(act + ulong(first + r) * a.K);
+    xoff[r] = (first + r) * k8;
   float acc[RP];
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) acc[r] = 0.0f;
   for (uint g = c; g < G; g += 8u) {
+    if (TF_CTL == 2 && g + 1u == G) continue;
     const uint4 q = *(const device uint4*)(wp + 16u * g);
     const uchar s = ws[g];
     float p[RP];
-    xdec_dot32_multi<RP>(q, xp, g, p);
+    xdec_dot32_multi<RP>(q, X4, xoff, g, p);
     _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) acc[r] = xdec_scaled_fma(p[r], s, acc[r]);
   }
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) {
     const float v = xdec_sum8(acc[r]);
     if (c == 0u) out[ulong(first + r) * a.N + n0 + col] = bfloat(v);
   }
+  if (TF_CTL == 4 && first == 0u && n0 == 0u && col == 0u && c == 0u) out[ulong(a.rows_max) * a.topk * a.N] = bfloat(1.0f);
 }
 
-// Zero-TGSM 256-thread (32 cols/TG) MXFP4 down projection (defers count>=5 only when rows>16).
-[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_down(
-    device const bfloat* act [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
-    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
-    device bfloat* out [[buffer(4)]], constant XdecArgs& a [[buffer(5)]],
-    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
+template <uint MAX_RP>
+inline void xdec_down_dispatch(device const bfloat* act, device const XdecExpertPtrs* table,
+                               device const uint* slots, device const uint* nslots,
+                               device bfloat* out, constant XdecArgs& a,
+                               uint2 tg, uint sg, uint lane) {
   if (tg.y >= nslots[0]) return;
   const uint e = slots[3u * tg.y], first = slots[3u * tg.y + 1u], count = slots[3u * tg.y + 2u];
   if (count == 0u || (a.rows_max > 16u && count >= 5u)) return;
@@ -334,14 +416,50 @@ inline void xdec_down_multi(device const bfloat* act, XdecExpertPtrs w, device b
   if (n0 >= a.N) return;
   const XdecExpertPtrs w = table[e];
   const uint col = sg * 4u + (lane >> 3u), c = lane & 7u;
-
-  for (uint r0 = 0u; r0 < count; r0 += 4u) {
+  for (uint r0 = 0u; r0 < count; r0 += MAX_RP) {
     const uint rem = count - r0;
-    if (rem == 1u) xdec_down_multi<1>(act, w, out, a, first + r0, n0, col, c);
-    else if (rem == 2u) xdec_down_multi<2>(act, w, out, a, first + r0, n0, col, c);
-    else if (rem == 3u) xdec_down_multi<3>(act, w, out, a, first + r0, n0, col, c);
-    else xdec_down_multi<4>(act, w, out, a, first + r0, n0, col, c);
+    if constexpr (MAX_RP == 1u) {
+      xdec_down_multi<1>(act, w, out, a, first + r0, n0, col, c);
+    } else if constexpr (MAX_RP == 2u) {
+      if (rem == 1u) xdec_down_multi<1>(act, w, out, a, first + r0, n0, col, c);
+      else xdec_down_multi<2>(act, w, out, a, first + r0, n0, col, c);
+    } else {
+      if (rem == 1u) xdec_down_multi<1>(act, w, out, a, first + r0, n0, col, c);
+      else if (rem == 2u) xdec_down_multi<2>(act, w, out, a, first + r0, n0, col, c);
+      else if (rem == 3u) xdec_down_multi<3>(act, w, out, a, first + r0, n0, col, c);
+      else if (rem == 4u) xdec_down_multi<4>(act, w, out, a, first + r0, n0, col, c);
+      else if (rem == 5u) xdec_down_multi<5>(act, w, out, a, first + r0, n0, col, c);
+      else xdec_down_multi<6>(act, w, out, a, first + r0, n0, col, c);
+    }
   }
+}
+
+// Zero-TGSM 256-thread (32 cols/TG) MXFP4 down projection with MAX_RP=1/2/6 register-lean specializations.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_down_r1(
+    device const bfloat* act [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
+    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
+    device bfloat* out [[buffer(4)]], constant XdecArgs& a [[buffer(5)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  xdec_down_dispatch<1>(act, table, slots, nslots, out, a, tg, sg, lane);
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_down_r2(
+    device const bfloat* act [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
+    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
+    device bfloat* out [[buffer(4)]], constant XdecArgs& a [[buffer(5)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  xdec_down_dispatch<2>(act, table, slots, nslots, out, a, tg, sg, lane);
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_down(
+    device const bfloat* act [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
+    device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
+    device bfloat* out [[buffer(4)]], constant XdecArgs& a [[buffer(5)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  xdec_down_dispatch<6>(act, table, slots, nslots, out, a, tg, sg, lane);
 }
 
 template <int MT>

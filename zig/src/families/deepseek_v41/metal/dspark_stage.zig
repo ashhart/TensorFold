@@ -411,6 +411,7 @@ pub fn shape(x: *const Ctx) !moe.Shape {
         .topk = x.c.dspark_topk,
         .route = x.p.route_dspark orelse return error.NoDspark,
         .plan = x.p.gate_plan_dspark,
+        .plan_turbo = x.p.gate_plan_dspark_turbo,
     };
 }
 
