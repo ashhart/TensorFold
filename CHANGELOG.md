@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27 Metal: a mixed stack's decoded rows share lane products (#12555). Thanks to @Li-Lee.
+
 - Server (grammar): add native `:opensource>` tool-call grammar with case-collision fallback guard.
 
 - perf(dfloat11): 4-way gap-interleaved multi-symbol LUT and SIMD BF16 decode (#12066). Thanks to @joshuaswarren.
