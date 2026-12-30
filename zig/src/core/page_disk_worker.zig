@@ -54,10 +54,13 @@ pub const Worker = struct {
     read_used: u64 = 0,
     stopping: std.atomic.Value(bool) = .init(false),
     exited: std.atomic.Value(bool) = .init(false),
+    read_exited: std.atomic.Value(bool) = .init(false),
     ready: std.atomic.Value(bool) = .init(false),
-    refs: std.atomic.Value(u32) = .init(2),
+    refs: std.atomic.Value(u32) = .init(3),
     thread: std.Thread,
+    read_thread: std.Thread,
     io_thread: std.Thread.Id = 0,
+    read_io_thread: std.Thread.Id = 0,
     writes: std.atomic.Value(u64) = .init(0),
     failure: ?anyerror = null,
     nonce: u64,
@@ -72,8 +75,14 @@ pub const Worker = struct {
             errdefer owner.free(r);
             const d = try owner.dupeSentinel(u8, dir, 0);
             errdefer owner.free(d);
-            w.* = .{ .owner = owner, .root = r, .dir = d, .limits = limits, .page = page, .page_bytes = page_bytes, .thread = undefined, .nonce = @truncate(@as(u128, @intCast(clock.nowNs()))) };
-            w.thread = try std.Thread.spawn(.{}, run, .{w});
+            w.* = .{ .owner = owner, .root = r, .dir = d, .limits = limits, .page = page, .page_bytes = page_bytes, .thread = undefined, .read_thread = undefined, .nonce = @truncate(@as(u128, @intCast(clock.nowNs()))) };
+            w.thread = try std.Thread.spawn(.{}, runWrite, .{w});
+            w.read_thread = std.Thread.spawn(.{}, runRead, .{w}) catch |err| {
+                w.stopping.store(true, .release);
+                while (!w.exited.load(.acquire)) clock.nap();
+                w.thread.join();
+                return err;
+            };
             break :spawned w;
         };
         while (!w.ready.load(.acquire)) clock.nap();
@@ -186,50 +195,65 @@ pub const Worker = struct {
         }
         return true;
     }
-    fn next(w: *Worker) ?*Job {
+    fn nextTag(w: *Worker, tag: @FieldType(Job, "tag")) ?*Job {
         w.lock();
         defer w.mutex.unlock();
-        // Read-ahead is latency-sensitive; do not put it behind a long queue of writes.
-        for ([_]@FieldType(Job, "tag"){ .read, .write }) |tag| for (w.slots) |j_| if (j_) |j| if (!j.taken and j.tag == tag and w.runnable(j)) {
+        for (w.slots) |j_| if (j_) |j| if (!j.taken and j.tag == tag and w.runnable(j)) {
             j.taken = true;
             return j;
         };
         return null;
     }
-    fn run(w: *Worker) void {
+    fn next(w: *Worker) ?*Job {
+        // Read-ahead is latency-sensitive; do not put it behind a long queue of writes.
+        return w.nextTag(.read) orelse w.nextTag(.write);
+    }
+    fn runWrite(w: *Worker) void {
         w.io_thread = std.Thread.getCurrentId();
         fs.mkdir(w.dir) catch |err| {
             w.failure = err;
         };
         w.ready.store(true, .release);
         while (!w.stopping.load(.acquire)) {
-            const j = w.next() orelse {
+            const j = w.nextTag(.write) orelse {
                 clock.nap();
                 continue;
             };
-            if (j.tag == .write) {
-                _ = w.writes.fetchAdd(1, .monotonic);
-                if (j.kind == .state and !w.completeCut(j)) {
-                    j.failure = .budget;
-                } else fs.write(w.root, w.dir, w.limits, j.name, j.kind, w.page, j.at, j.payload, j.meta, w.nonce) catch |err| {
-                    j.failure = fs.reason(err);
-                };
-                w.nonce +%= 1;
-                if (j.failure == null) {
-                    w.lock();
-                    w.known.put(a, j.name, {}) catch {};
-                    w.mutex.unlock();
-                }
-            } else {
+            _ = w.writes.fetchAdd(1, .monotonic);
+            if (j.kind == .state and !w.completeCut(j)) {
+                j.failure = .budget;
+            } else fs.write(w.root, w.dir, w.limits, j.name, j.kind, w.page, j.at, j.payload, j.meta, w.nonce) catch |err| {
+                j.failure = fs.reason(err);
+            };
+            w.nonce +%= 1;
+            if (j.failure == null) {
                 w.lock();
-                const skip = j.discard;
+                w.known.put(a, j.name, {}) catch {};
                 w.mutex.unlock();
-                if (comptime @import("builtin").is_test) if (w.read_gate) |g| {
-                    g.entered.store(true, .release);
-                    while (!g.proceed.load(.acquire)) clock.nap();
-                };
-                if (!skip) w.read(j);
             }
+            w.lock();
+            j.done.store(true, .release);
+            w.mutex.unlock();
+        }
+        w.exited.store(true, .release);
+        w.release();
+    }
+    fn runRead(w: *Worker) void {
+        w.read_io_thread = std.Thread.getCurrentId();
+        while (!w.ready.load(.acquire) and !w.stopping.load(.acquire)) clock.nap();
+        while (w.failure == null and !w.stopping.load(.acquire)) {
+            const j = w.nextTag(.read) orelse {
+                clock.nap();
+                continue;
+            };
+            w.lock();
+            const skip = j.discard;
+            w.mutex.unlock();
+            if (comptime @import("builtin").is_test) if (w.read_gate) |g| {
+                g.entered.store(true, .release);
+                while (!g.proceed.load(.acquire)) clock.nap();
+            };
+            if (!skip) w.read(j);
             w.lock();
             if (j.discard) {
                 if (j.bundle) |*b| b.deinit();
@@ -240,9 +264,7 @@ pub const Worker = struct {
             j.done.store(true, .release);
             w.mutex.unlock();
         }
-        for (w.slots) |j| if (j) |p| p.deinit();
-        w.known.deinit(a);
-        w.exited.store(true, .release);
+        w.read_exited.store(true, .release);
         w.release();
     }
     fn read(w: *Worker, j: *Job) void {
@@ -326,12 +348,15 @@ pub const Worker = struct {
         while (!w.idle() and clock.nowNs() < drain) clock.nap();
         w.stopping.store(true, .release);
         const until = clock.nowNs() + 5 * std.time.ns_per_s;
-        while (!w.exited.load(.acquire) and clock.nowNs() < until) clock.nap();
+        while ((!w.exited.load(.acquire) or !w.read_exited.load(.acquire)) and clock.nowNs() < until) clock.nap();
         if (w.exited.load(.acquire)) w.thread.join() else w.thread.detach();
+        if (w.read_exited.load(.acquire)) w.read_thread.join() else w.read_thread.detach();
         w.release();
     }
     fn release(w: *Worker) void {
         if (w.refs.fetchSub(1, .acq_rel) == 1) {
+            for (w.slots) |j| if (j) |p| p.deinit();
+            w.known.deinit(a);
             const owner = w.owner;
             owner.free(w.root);
             owner.free(w.dir);
@@ -417,4 +442,67 @@ test "page disk: worker publishes dependencies before the manifest and reads aft
     try t.expect(w.next().? == &read);
     _ = w.known.remove(block.name);
     try t.expect(!w.completeCut(&state));
+}
+
+test "page disk: read-ahead completes on dedicated read lane while a write is blocked" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const rz = try t.allocator.dupeSentinel(u8, root, 0);
+    defer t.allocator.free(rz);
+    const dir = try std.fmt.allocPrintSentinel(t.allocator, "{s}/0123456789abcdef", .{root}, 0);
+    defer t.allocator.free(dir);
+    try fs.mkdir(dir);
+    const lim: fs.Limits = .{ .cap = 1 << 20, .daily = 1 << 20, .floor = 0, .staging = 1 << 20, .reads = 1 << 20 };
+
+    const blk_name: chain.Name = @splat(0x11);
+    const st_name: chain.Name = @splat(0x22);
+    const blk_data: [16]u8 = @splat(0x5a);
+    const st_data: [16]u8 = @splat(0x3c);
+    var ref: Ref = .{ .name = blk_name, .bytes = blk_data.len };
+    try fs.write(rz, dir, lim, blk_name, .block, 4, 0, &blk_data, &.{}, 1);
+    try fs.write(rz, dir, lim, st_name, .state, 4, 4, &st_data, std.mem.asBytes(&ref), 2);
+
+    const w = try Worker.open(root, dir, lim, 4, 16);
+    defer w.close();
+
+    const lock_fd = try fs.rootLock(rz);
+    var locked = true;
+    defer if (locked) fs.unlock(lock_fd);
+
+    const wj = try a.create(Job);
+    wj.* = .{ .tag = .write, .name = @splat(0x99), .kind = .block, .payload = try a.dupe(u8, &blk_data) };
+    try t.expect(w.submit(wj));
+    const wait_write = clock.nowNs() + 2 * std.time.ns_per_s;
+    while (w.writes.load(.acquire) == 0 and clock.nowNs() < wait_write) clock.nap();
+    try t.expectEqual(@as(u64, 1), w.writes.load(.acquire));
+
+    const cands = try a.dupe(Candidate, &.{.{ .name = st_name, .at = 4, .pages = 1 }});
+    const rj = try a.create(Job);
+    rj.* = .{ .tag = .read, .name = @splat(0x77), .candidates = cands };
+    try t.expect(w.submit(rj));
+
+    const read_deadline = clock.nowNs() + 300 * std.time.ns_per_ms;
+    while (!rj.done.load(.acquire) and clock.nowNs() < read_deadline) clock.nap();
+    const read_finished_during_write = rj.done.load(.acquire);
+    const write_still_blocked = !wj.done.load(.acquire);
+
+    fs.unlock(lock_fd);
+    locked = false;
+    const drain_deadline = clock.nowNs() + 2 * std.time.ns_per_s;
+    while ((!wj.done.load(.acquire) or !rj.done.load(.acquire)) and clock.nowNs() < drain_deadline) clock.nap();
+    const read_ok = rj.failure == null and rj.bundle != null and
+        std.mem.eql(u8, rj.bundle.?.state.bytes[0..rj.bundle.?.state.len], &st_data) and
+        rj.bundle.?.pages.len == 1 and
+        std.mem.eql(u8, rj.bundle.?.pages[0].bytes[0..rj.bundle.?.pages[0].len], &blk_data);
+    w.remove(rj);
+    _ = w.reap();
+
+    try t.expect(read_finished_during_write);
+    try t.expect(write_still_blocked);
+    try t.expect(read_ok);
+    try t.expect(w.read_io_thread != 0 and w.read_io_thread != w.io_thread and w.read_io_thread != std.Thread.getCurrentId());
 }
