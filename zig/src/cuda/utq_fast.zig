@@ -14,6 +14,10 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
         const Self = @This();
         const valid_pairs = Backend.valid_pairs;
 
+        batch2: ?Function = null,
+        batch4: ?Function = null,
+        batch8: ?Function = null,
+
         dense_reduce_swiglu: Function,
         bf16_pair_m1: Function,
         route_ranked: Function,
@@ -21,6 +25,35 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
         dense_rot2: [valid_pairs.len]Function,
         moe_gu1: [valid_pairs.len]Function,
         moe_down1: [valid_pairs.len]Function,
+
+        pub fn loadDenseReuse(self: *Self, mod: Module) !void {
+            self.batch2 = try mod.optionalFunction("utq_batch_b2_w4");
+            self.batch4 = try mod.optionalFunction("utq_batch_b4_w4");
+            self.batch8 = try mod.optionalFunction("utq_batch_b8_w8");
+        }
+
+        fn tryBatch(
+            self: *const Self,
+            stream: Stream,
+            ws: []const Backend.DenseWeight,
+            tiles: u32,
+            rows: u32,
+            split: u32,
+            args: *launch_.Args,
+        ) !bool {
+            const batch = @import("utq_reuse.zig").denseBatch(ws, rows, split) orelse return false;
+            const f = (switch (batch) {
+                2 => self.batch2,
+                4 => self.batch4,
+                8 => self.batch8,
+                else => unreachable,
+            }) orelse return false;
+            try launch_.launch(f, .{
+                .grid = .{ .x = tiles, .y = rows / batch, .z = split },
+                .block = .{ .x = if (batch == 8) 256 else 128 },
+            }, stream, args);
+            return true;
+        }
 
         fn fmtZ(buf: []u8, comptime fmt_str: []const u8, args: anytype) ![:0]const u8 {
             const s = try std.fmt.bufPrint(buf[0 .. buf.len - 1], fmt_str, args);
@@ -103,7 +136,12 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             const grid_x = if (use2) (desc.total_n_rt + 1) / 2 else desc.total_n_rt;
             var args: launch_.Args = .{};
             inline for (.{ desc, x_bf16, w0.signs, partial, dst, w0.lut_i8, @as(i32, @intCast(split)) }) |v| args.add(v);
-            try launch_.launch(f, .{ .grid = .{ .x = grid_x, .y = rows, .z = split }, .block = .{ .x = if (use2) 256 else 128 } }, stream, &args);
+            if (!try self.tryBatch(stream, ws, desc.total_n_rt, rows, split, &args)) {
+                try launch_.launch(f, .{
+                    .grid = .{ .x = grid_x, .y = rows, .z = split },
+                    .block = .{ .x = if (use2) 256 else 128 },
+                }, stream, &args);
+            }
             if (split == 1) return;
             var red: launch_.Args = .{};
             inline for (.{ desc, partial, dst, @as(i32, @intCast(rows)), @as(i32, @intCast(split)), utq.format.inv_128_f32 }) |v| red.add(v);
@@ -137,7 +175,15 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             const split = @max(@as(u32, 2), pickDenseM1SplitK(desc.total_n_rt, wg.k));
             var args: launch_.Args = .{};
             inline for (.{ desc, x_bf16, wg.signs, partial, out_bf16, wg.lut_i8, @as(i32, @intCast(split)) }) |v| args.add(v);
-            try launch_.launch(self.dense_rot1[i], .{ .grid = .{ .x = desc.total_n_rt, .y = rows, .z = split }, .block = .{ .x = 128 } }, stream, &args);
+            // Shared gate/up always uses four warps in the original launch.
+            if (wg.n != 512 or wu.n != 512 or
+                !try self.tryBatch(stream, &.{ wg, wu }, desc.total_n_rt, rows, split, &args))
+            {
+                try launch_.launch(self.dense_rot1[i], .{
+                    .grid = .{ .x = desc.total_n_rt, .y = rows, .z = split },
+                    .block = .{ .x = 128 },
+                }, stream, &args);
+            }
             var red: launch_.Args = .{};
             inline for (.{ partial, wg.scales, wu.scales, out_bf16, wg.n, @as(i32, @intCast(split)) }) |v| red.add(v);
             try launch_.launch(self.dense_reduce_swiglu, .{ .grid = .{ .x = (wg.n + 255) / 256, .y = rows }, .block = .{ .x = 256 } }, stream, &red);

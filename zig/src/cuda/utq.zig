@@ -268,6 +268,7 @@ pub fn Backend(comptime utq: type) type {
             pub fn loadDecodeAccelerators(self: *Kernels) !void {
                 if (try self.d.currentCapability() != 120) return;
                 self.mixed_lookup = try self.mod.optionalFunction("utq_mixed_lookup_64");
+                try self.fast.loadDenseReuse(self.mod);
             }
 
             pub fn tryMixedLookup(
