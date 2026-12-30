@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI and server: opt-in Linux `oom_score_adj` setting via `--oom-score-adj` and `TF_OOM_SCORE_ADJ` (`-1000..1000`), with strict validation and safe non-Linux no-op (#11028).
+
 - Inkling 2 Metal: isolate SIMD top-eight selection in the split router (#12342). Thanks to @plotarmordev.
 
 - Inkling 2: Define the Semi-AR kernel ABI and block policy (#12351). Thanks to @plotarmordev.
