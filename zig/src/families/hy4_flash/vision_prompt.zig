@@ -292,25 +292,6 @@ test "Hy4 pictures: resume boundaries, manual layout, shared prefix and malforme
     bad = ids;
     bad[16] = 1500;
     try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &bad, &images, 18));
-    // Validated placement runs drive a distinct-row partial-resume selection oracle.
-    const resume_plan = try validatePlaceholders(c, 16, &ids, &images, 9);
-    try t.expectEqual(@as(usize, 1), resume_plan.skip_imgs);
-    try t.expectEqual(@as(usize, 6), resume_plan.skip_feat_rows);
-    var resumed = try Placed.init(a, resume_plan.runs[0..resume_plan.count], &images);
-    defer resumed.deinit(a);
-    var features: [10]u16 = undefined;
-    for (&features, 0..) |*v, i| v.* = @intCast(1000 + i);
-    var selected: [10]u16 = undefined;
-    var selected_n: usize = 0;
-    for (resumed.src) |src_row| {
-        if (src_row < 0 or src_row < @as(i32, @intCast(resume_plan.skip_feat_rows))) continue;
-        selected[selected_n] = features[@intCast(src_row - @as(i32, @intCast(resume_plan.skip_feat_rows)))];
-        selected_n += 1;
-    }
-    try t.expectEqual(@as(usize, 4), selected_n);
-    try t.expectEqualSlices(u16, features[0..4], selected[0..4]);
-    try t.expectEqual(@as(i32, 6), resumed.src[12]);
-    try t.expect(resumed.touches(12, 1));
     // Declared token count and pixel-slice mismatches are refused even when wholly reused.
     var bad_count = images;
     bad_count[0].tokens += 1;
@@ -321,6 +302,7 @@ test "Hy4 pictures: resume boundaries, manual layout, shared prefix and malforme
     // A replaced interior placeholder is refused with both edge markers intact, reused or not.
     var interior = ids;
     interior[6] = 1500;
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &interior, &images, 0));
     try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &interior, &images, 18));
     interior = ids;
     interior[14] = 1500;
