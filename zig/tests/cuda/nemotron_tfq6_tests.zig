@@ -84,6 +84,7 @@ fn weights(r: *Rig, rng: std.Random, sh: Shape) ![3][sheets]Weight {
 fn rowsAlone(r: *Rig, name: []const u8, w: Weight, x: u64, out: cuda.DeviceBuffer) !void {
     const n = w.outputs();
     const top = counts[counts.len - 1];
+    try out.fill8(0xff, null); // NaN: an output left unwritten is seen, here and in the reference
     for (0..top) |i| try r.go(w, x + i * w.inputs() * 2, out.ptr + i * n * 2, 1);
     const alone = try r.a.alloc(u8, top * n * 2);
     try r.s.synchronize();
@@ -95,6 +96,7 @@ fn rowsAlone(r: *Rig, name: []const u8, w: Weight, x: u64, out: cuda.DeviceBuffe
     }
     try check.expect(live > alone.len / 4, "nemotron-tfq6: {s} is mostly zeros", .{name});
     const k = r.lin.tfq6.?; // the format's own decode of a row, its inputs in one slice
+    try out.fill8(0xff, null);
     for (0..8) |i| {
         try k.launchFwhtA8(r.s, x + i * w.inputs() * 2, w.tfq6.su, k.x_i8.?.ptr, k.x_sc.?.ptr, w.tfq6.k, w.tfq6.orig_k, w.inputs(), 1, false);
         try k.matvecDecodeA8FromQuant(r.s, w.tfq6, k.x_i8.?.ptr, k.x_sc.?.ptr, out.ptr + i * n * 2, n, 1, 1, false);
