@@ -110,6 +110,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 m: Model,
                 seq: SeqState,
                 hooks: Hooks,
+                reuse: ?@import("cuda_qsa_reuse.zig").Call = null,
                 /// A decode round: row r is lanes[r]'s token at its own position and state.
                 lanes: []const Lane = &.{},
                 rows: usize = 0,
@@ -406,8 +407,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const iq = at.iq + r0 * index_heads * index_dim * 2;
                             const sel = r0 - g0; // this block's rows in the selection buffers
                             // rows past `top` complete blocks score theirs; _scores leaves the rest
-                            if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
-                            try @import("cuda_qsa_select.zig").NS(S).run(self, m, ends, pos, s.qids + sel * idw * 4, s.qnk + sel * 4, s.qspr + sel * 4, nb);
+                            const reuse = @import("cuda_qsa_reuse.zig").NS(S);
+                            const candidate: ?@import("cuda_qsa_reuse.zig").Call = if (comptime reuse.supported) self.reuse else null;
+                            if (candidate) |call| {
+                                std.debug.assert(n == 1 and ai == 0 and self.lanes.len == 0);
+                                try reuse.run(self, call, iq, pooled, pos, nb, ends);
+                            } else {
+                                if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
+                                try @import("cuda_qsa_select.zig").NS(S).run(self, m, ends, pos, s.qids + sel * idw * 4, s.qnk + sel * 4, s.qspr + sel * 4, nb);
+                            }
                             if (!fused) {
                                 const chunks = cdiv(@min(ends, wt.dense_keys), 512);
                                 try self.tri.attnChunks(at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);

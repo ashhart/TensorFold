@@ -154,7 +154,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "shared verify frame: two-rank keepMany matches solo keep on 1..4 streams and catches faults" {
             if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
             if (comptime S.dims != flashnext_geom.flashnext.dims) return;
-            const Tri = @import("cuda_launch.zig").Tri;
+            const Tri = @import("cuda_launch.zig").TriFor(S);
             const cuda = @import("cuda");
             const prompt = @import("cuda_prompt.zig").NS(S);
             const ranks = @import("cuda_rank_engine.zig").NS(S);

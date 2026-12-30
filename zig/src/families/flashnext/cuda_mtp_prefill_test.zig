@@ -68,6 +68,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var k: B.Kernels = undefined;
             k.select = .{ .d = &driver, .handle = @ptrFromInt(1) };
             k.select_cl = null;
+            k.pdl = false;
             var s: B.Scratch = undefined;
             s.inv = 0;
             s.dummy = 0;
@@ -109,6 +110,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const poison: [32]u8 = @splat(0xa5);
 
             var p: P = undefined;
+            p.reuse = null;
             p.tri = .{};
             p.s = &s;
             p.k = &k;

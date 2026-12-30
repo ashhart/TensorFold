@@ -101,7 +101,7 @@ pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
 pub const cuda_sets_after = [_]registry.CudaSet{
     .{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 },
-    .{ .release = .{ .major = 13, .minor = 5 }, .usage = &(@import("dense_rows_cuda_pending.zig").cuda_135 ++ @import("dsv41_release_records.zig").cuda_135) },
+    .{ .release = .{ .major = 13, .minor = 5 }, .usage = &(@import("dense_rows_cuda_pending.zig").cuda_135 ++ @import("dsv41_release_records.zig").cuda_135 ++ @import("qwen4_qsa_reuse_records.zig").cuda_135) },
 };
 pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_prefill_records.zig").records ++
     @import("qmmf_sk1_pending.zig").records ++
@@ -124,6 +124,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("nemotron_draw_records.zig").records ++
     @import("cuda_lane_pending.zig").records ++
     @import("glm_index_nan_pending.zig").records ++
+    @import("qwen4_qsa_reuse_records.zig").records ++
     @import("qmmf_quarter_records.zig").cuda ++
     @import("moss_image_encoder_records.zig").records ++
     @import("moss_image_decoder_records.zig").records ++

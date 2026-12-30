@@ -539,6 +539,8 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - perf(tokenizer): stack-allocate TikToken BPE, index specials, and add ASCII fast paths (#12018). Thanks to @joshuaswarren.
 
+- Flash Next CUDA: add default-off Qwen4 MTP QSA reuse policies for exact, step-zero, periodic and adaptive comparison; target QSA remains on the fresh path (#6545).
+
 - core: add openModelLazyPrefixes, expectSpan, and offset-sorted parallel pread (#12444). Thanks to @jayleaton.
 
 - kimi metal: catch compact log stores in the KDA replay order test (#12475). Thanks to @jishnuvenugopal.
@@ -669,6 +671,8 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 - hip: add bit-exact 12-bit exponent-windowed BF16 MoE expert GEMV prototype (#12293). Thanks to @discochuck.
 
 - hip: add bit-exact batched multi-vector BF16 LM-head GEMV prototype (#12292). Thanks to @discochuck.
+
+- CUDA: add default-off exact QSA selection reuse for embedded Qwen4-35B-A3B MTP, keeping fresh selection as the fallback (#6545).
 
 - Tokenizer: merge repeated `trainer_spec` and `normalizer_spec` records when parsing SentencePiece ModelProto files so later records update only the fields they set and BPE models are not misread as Unigram (#12326). Thanks to @joshuaswarren.
 

@@ -102,7 +102,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             keep: parts.Keep = .{},
         };
 
-        const Scratch = struct { s: *const parts.Scratch };
+        const Scratch = struct { s: *const parts.Scratch, reuse: ?@import("cuda_qsa_reuse.zig").Call = null };
 
         const Piece = struct {
             o: struct { e: *Engine },
@@ -273,6 +273,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const d: Draft = .{};
             const s = scratch();
             const base = headKey(d, 3, true, true, 0x3000_0000, s, 0x6000_0000);
+            var prime = base;
+            prime.reuse = .prime;
+            var exact = base;
+            exact.reuse = .exact;
+            var forced = base;
+            forced.reuse = .forced;
+            var drift = base;
+            drift.reuse = .drift;
+            try t.expect(!std.meta.eql(wg.slotOf(base), wg.slotOf(prime)));
+            try t.expect(!std.meta.eql(wg.slotOf(prime), wg.slotOf(exact)));
+            try t.expect(!std.meta.eql(wg.slotOf(exact), wg.slotOf(forced)));
+            try t.expect(!std.meta.eql(wg.slotOf(forced), wg.slotOf(drift)));
             var other_s = s;
             other_s.h += 0x100;
             var cap_s = s;

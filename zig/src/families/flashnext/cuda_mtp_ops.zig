@@ -18,7 +18,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const draw = @import("cuda_mtp_draw.zig").NS(S);
         const graph_tail = @import("cuda_graph_tail.zig").NS(S);
         const module = @This();
-
         /// One group of lanes in the batched head's pass: the lanes' drafts, their rows and whether the head scores.
         const Group = struct {
             ds: []const *Draft,
@@ -26,7 +25,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             rows: []const u64,
             scores: bool,
         };
-
         const dims = wt.dims;
         const streams = wt.streams;
         const wide = wt.wide;
@@ -122,9 +120,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 tri: Tri,
                 h: *Head,
                 main: ?Main = null,
-
+                proposal: ?*@import("cuda_qsa_reuse.zig").NS(S).Proposal = null,
                 const Self = @This();
-
                 fn forwardMain(o: Self, seq: *prompt.Seq, ids: []const u32, hooks: batch.Hooks) !void {
                     if (o.main) |m| return m.forward(m.ptr, seq, ids, hooks);
                     return o.e.forward(Tri, o.tri, seq, ids, hooks);
@@ -202,6 +199,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         const paged = d.stream_blocks.len > 0 and rows == d.streams.ptr and at + m > mtp.max_rows;
                         if (paged) try d.gatherStreams(&p, at, m);
                         const one: pieces.Piece(Self, batch.Pass(Tri)) = .{ .o = o, .p = &p, .d = d, .input = if (paged) s.h else rows + at * wide * 2, .m = m, .last = at + m == next.len, .score = at + m == next.len and scores, .kv_only = lean };
+                        if (o.proposal) |proposal| p.reuse = proposal.plan(d, p.k, next.len);
                         try pieces.runPiece(one, score_rows);
                         d.len += m;
                         at += m;
@@ -231,7 +229,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 /// Python decode.draft: absorb the kept rows, then chain up to `count` drafts.
                 pub fn draft(o: Self, d: *Draft, next: []const u32, rows: u64, position: u64, count: usize, sm: ?Sampling, confidence: f64, out: *Chain) !void {
                     out.n = 0;
-                    try o.absorb(d, next, rows, count > 0);
+                    var proposal: @import("cuda_qsa_reuse.zig").NS(S).Proposal = .{};
+                    var step = o;
+                    if (@import("cuda_qsa_reuse.zig").NS(S).supported and count > 1 and o.main == null and o.e.batch_k.reuse != null) {
+                        proposal.acceptance_known = d.qsa_acceptance.known;
+                        proposal.acceptance = d.qsa_acceptance.ema;
+                        step.proposal = &proposal;
+                    }
+                    try step.absorb(d, next, rows, count > 0);
                     var stop: mtp.Stop = .{ .c = confidence };
                     var j: usize = 0;
                     while (j < @min(count, max_chain)) : (j += 1) {
@@ -243,7 +248,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         out.n += 1;
                         if (!t.more) break;
                         if (j + 1 < count) {
-                            try o.forwardHead(d, &.{got.token}, d.out.ptr, true);
+                            try step.forwardHead(d, &.{got.token}, d.out.ptr, true);
                             d.drafted += 1;
                         }
                     }
@@ -443,7 +448,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (o.main) |m| return m.rollback(m.ptr, seq, d, keep);
                     o.e.round_graph.clear();
                     if (keep == 0 or keep > d.rows) return error.CannotRewind;
-                    if (keep == d.rows) return d.settle(seq);
+                    const attempted_rows = d.rows;
+                    if (keep == d.rows) {
+                        if (d.open) d.qsa_acceptance.observe(attempted_rows, keep);
+                        return d.settle(seq);
+                    }
                     if (!d.open) return error.CannotRewind;
                     const e = o.e;
                     const s = if (e.batch_s) |*bs| bs else return error.CannotRewind;
@@ -464,11 +473,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         d.keptLate(keep);
                         d.rows = keep;
                         d.open = false;
+                        d.qsa_acceptance.observe(attempted_rows, keep);
                         return;
                     }
                     try roll.replay(e, s, seq, d, keep);
                     d.rows = keep;
                     d.open = false;
+                    d.qsa_acceptance.observe(attempted_rows, keep);
                 }
             };
         }

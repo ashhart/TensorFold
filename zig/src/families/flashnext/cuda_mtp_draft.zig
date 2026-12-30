@@ -16,6 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const dims = wt.dims;
         const streams = wt.streams;
         const wide = wt.wide;
+        const outputBytes = @import("cuda_qsa_reuse.zig").NS(S).outputBytes;
         const vocab = wt.vocab;
         const eps = wt.eps;
         const layers_n = wt.layers_n;
@@ -45,6 +46,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// One draft and its temperature-1 probability under the head.
         pub const Pick = struct { token: u32, prob: f64 };
+
+        /// Per-draft acceptance history used only to decide whether the adaptive approximate QSA policy may reuse.
+        pub const QsaAcceptance = struct {
+            ema: f32 = 0,
+            known: bool = false,
+
+            pub fn observe(a: *QsaAcceptance, rows: usize, keep: usize) void {
+                if (rows <= 1 or keep == 0 or keep > rows) return;
+                const drafted = rows - 1;
+                const accepted = @min(keep - 1, drafted);
+                const observed = @as(f32, @floatFromInt(accepted)) / @as(f32, @floatFromInt(drafted));
+                a.ema = if (a.known) 0.5 * a.ema + 0.5 * observed else observed;
+                a.known = true;
+            }
+        };
 
         /// A chain of drafts the head holds for the next window.
         pub const Chain = struct {
@@ -76,6 +92,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Entries the head's cache holds (Python mtp_len), the last `drafted` of them a chain's.
             len: usize = 0,
             drafted: usize = 0,
+            qsa_acceptance: QsaAcceptance = .{},
             cap: usize,
             /// The last pass's rows of main-model streams [rows_cap, wide]: a prompt chunk's, then each window's.
             streams: cuda.DeviceBuffer,
@@ -157,7 +174,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const l = Layout.of(h);
                 const head = 2 * sizes.kvBytes(cap, head_heads) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
                 const state_buf = if (late()) logBytes() else linear_n * l.state;
-                return head + @max(rows, l.rows) * wide * 2 + wide * 2 + l.rows * vocab * 2 + draft_n * 2 + bestBytes(l.rows) + l.saved + state_buf;
+                return head + @max(rows, l.rows) * wide * 2 + outputBytes() + l.rows * vocab * 2 + draft_n * 2 + bestBytes(l.rows) + l.saved + state_buf;
             }
 
             /// Drafting streams keep a partly kept window's DeltaNet rows pending.
@@ -211,7 +228,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer d.pooled.free();
                 d.streams = try cuda.DeviceBuffer.alloc(driver, d.rows_cap * wide * 2);
                 errdefer d.streams.free();
-                d.out = try cuda.DeviceBuffer.alloc(driver, wide * 2);
+                d.out = try cuda.DeviceBuffer.alloc(driver, outputBytes());
                 errdefer d.out.free();
                 d.logits = try cuda.DeviceBuffer.alloc(driver, l.rows * vocab * 2);
                 errdefer d.logits.free();
@@ -263,7 +280,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const l = Layout.of(h);
                 const rows_cap = @max(rows, l.rows);
                 var n: usize = 0;
-                for ([_]usize{ rows_cap * wide * 2, wide * 2, l.rows * vocab * 2, draft_n * 2, bestBytes(l.rows), l.saved, if (late()) logBytes() else 0 }) |x| n += a(usize, x, 256);
+                for ([_]usize{ rows_cap * wide * 2, outputBytes(), l.rows * vocab * 2, draft_n * 2, bestBytes(l.rows), l.saved, if (late()) logBytes() else 0 }) |x| n += a(usize, x, 256);
                 return n + if (late()) 0 else linear_n * a(usize, l.state, 256);
             }
 
@@ -275,7 +292,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             fn carveFixed(d: *Draft, driver: *const cuda.Driver, at: *u64, draft_n: usize) void {
                 d.streams = carve(driver, at, d.rows_cap * wide * 2);
-                d.out = carve(driver, at, wide * 2);
+                d.out = carve(driver, at, outputBytes());
                 d.logits = carve(driver, at, d.layout.rows * vocab * 2);
                 d.dlogits = carve(driver, at, draft_n * 2);
                 d.best = carve(driver, at, bestBytes(d.layout.rows));
@@ -337,7 +354,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try out.appendNTimes(gpa, l.conv, linear_n); // saved conv windows
                 try out.appendNTimes(gpa, max_rows * l.proj, linear_n); // saved projection rows
                 // saved n-gram tail and rows, the head's output row, the draft head's scores, best values
-                try out.appendSlice(gpa, &.{ l.nrow_at - l.tail_at, l.saved - l.nrow_at, wide * 2, draft_n * 2, bestBytes(l.rows) });
+                try out.appendSlice(gpa, &.{ l.nrow_at - l.tail_at, l.saved - l.nrow_at, outputBytes(), draft_n * 2, bestBytes(l.rows) });
                 if (late()) {
                     try out.append(gpa, log_ctl_bytes); // the pending-row log's control word, then each layer's log
                     try out.appendNTimes(gpa, layer_log_bytes, linear_n);
@@ -398,7 +415,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 d.saved_tail = at[base];
                 d.saved_nrow = at[base + 1];
-                d.out = B.of(driver, at[base + 2], wide * 2);
+                d.out = B.of(driver, at[base + 2], outputBytes());
                 d.dlogits = B.of(driver, at[base + 3], draft_n * 2);
                 d.best = B.of(driver, at[base + 4], bestBytes(l.rows));
                 if (late()) d.log = B.of(driver, at[base + 5], log_ctl_bytes);
@@ -508,12 +525,27 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn reset(d: *Draft) void {
                 d.len = 0;
                 d.drafted = 0;
+                d.qsa_acceptance = .{};
                 d.rows = 0;
                 d.open = false;
                 d.log_first = 0;
                 d.pending = 0;
             }
         };
+
+        test "Qwen4 MTP QSA acceptance history is per draft, bounded and resettable" {
+            var a: QsaAcceptance = .{};
+            a.observe(1, 1); // a no-draft window carries no acceptance sample
+            try std.testing.expect(!a.known);
+            a.observe(5, 3); // two of four draft tokens accepted
+            try std.testing.expect(a.known);
+            try std.testing.expectEqual(@as(f32, 0.5), a.ema);
+            a.observe(5, 5); // full acceptance, half-weight EMA
+            try std.testing.expectEqual(@as(f32, 0.75), a.ema);
+            a = .{}; // Draft.reset uses the same value reset on request reuse
+            try std.testing.expect(!a.known);
+            try std.testing.expectEqual(@as(f32, 0), a.ema);
+        }
 
         test "a draft at 65,536 tokens and 1,536-row chunks: the head's cache whole, saved rows and spares at the model's heads" {
             const cap = 65536;

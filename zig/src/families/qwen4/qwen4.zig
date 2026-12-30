@@ -117,6 +117,7 @@ pub const qsa_stage_contract = @import("qsa_stage_contract.zig");
 pub const qsa_scores_contract = @import("qsa_scores_contract.zig");
 pub const qsa_paged_layout = @import("qsa_paged_layout.zig");
 pub const qsa_select_contract = @import("qsa_select_contract.zig");
+pub const qsa_reuse_contract = @import("qsa_reuse_contract.zig");
 pub const qsa_attn_contract = @import("qsa_attn_contract.zig");
 pub const qsa_backward = @import("qsa_backward.zig");
 pub const living_backward = @import("living_backward.zig");
@@ -273,6 +274,7 @@ test {
     _ = @import("qsa_scores_contract.zig");
     _ = @import("qsa_paged_layout.zig");
     _ = @import("qsa_select_contract.zig");
+    _ = qsa_reuse_contract;
     _ = @import("../../../tests/qwen4/qsa_select_contract_test.zig");
     _ = @import("../../../tests/qwen4/qsa_attn_contract_test.zig");
     _ = @import("../../../tests/qwen4/qsa_attn_cut_test.zig");

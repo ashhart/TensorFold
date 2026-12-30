@@ -415,15 +415,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test "Flash Next long context: 300k prompt-only MTP prefill pieces stay eager without head graph churn" {
             const pieces = @import("cuda_mtp_pieces.zig").NS(S);
-            try t.expect(!pieces.graphedPiece(false, false, false, true));
-            try t.expect(!pieces.graphedPiece(true, false, false, true));
-            try t.expect(pieces.graphedPiece(false, true, false, true));
-            try t.expect(!pieces.graphedPiece(false, true, true, true));
-            try t.expect(!pieces.graphedPiece(false, true, false, false));
+            try t.expect(!pieces.graphedPiece(false, false, false, true, false));
+            try t.expect(!pieces.graphedPiece(true, false, false, true, false));
+            try t.expect(pieces.graphedPiece(false, true, false, true, false));
+            try t.expect(!pieces.graphedPiece(false, true, true, true, false));
+            try t.expect(!pieces.graphedPiece(false, true, false, false, false));
+            try t.expect(!pieces.graphedPiece(false, true, false, true, true));
 
             const cuda = @import("cuda");
             const Engine = struct { gpa: std.mem.Allocator, stream: *const cuda.Stream, graphs: wg.Graphs = .{} };
-            const ScratchWrap = struct { s: *const parts.Scratch };
+            const ScratchWrap = struct { s: *const parts.Scratch, reuse: ?@import("cuda_qsa_reuse.zig").Call = null };
             const PrefillDraft = struct {
                 gen: u64 = 7,
                 len: usize = 0,

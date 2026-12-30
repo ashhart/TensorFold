@@ -253,7 +253,9 @@ pub fn usageFor(r: CudaRecord, release: ?limits.Nvcc) [limits.sms.len]U {
     if (r.later_pending and !newer(.{ .major = 13, .minor = 2 }, rel)) u = none;
     if (for (u) |v| {
         if (v.regs > 0) break false;
-    } else true) u = @import("pending_132.zig").lookup(r.launch.name, rel) orelse return u;
+    } else true) {
+        if (@import("pending_132.zig").lookup(r.launch.name, rel)) |measured| u = measured;
+    }
     for (cuda_sets) |s| {
         if (newer(s.release, rel)) break;
         for (s.usage) |o| if (std.mem.eql(u8, o.name, r.launch.name)) {
@@ -525,6 +527,7 @@ test {
     _ = @import("window_rows_records.zig");
     _ = @import("flashnext_pages_pending.zig");
     _ = @import("flashnext_attn_lanes_pending.zig");
+    _ = @import("qwen4_qsa_reuse_records.zig");
     _ = @import("qwen4_paged_attn_pending.zig");
     _ = @import("flashnext_loop_records.zig");
     _ = @import("glm_index_nan_pending.zig");

@@ -9,6 +9,11 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const reduced_run = b.addRunArtifact(b.addTest(.{ .root_module = reduced }));
     b.step("test-flashnext-reduced-contract-host", "Count-zero replacement registration and signed-zero controls without a GPU").dependOn(&reduced_run.step);
     all.dependOn(&reduced_run.step);
+    const reuse = b.step("test-qwen4-mtp-qsa-reuse-host", "Qwen4 embedded MTP QSA reuse policies, graph slots and CUDA contract binding without a GPU");
+    const probe = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_qwen4_qsa_reuse.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, b.graph.host, .debug, core) } } });
+    reuse.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = probe })).step);
+    reuse.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "Qwen4 MTP QSA", "rank graphs: a head piece" } })).step);
+    all.dependOn(reuse);
     const compose = b.step("test-flashnext-compose-host", "Dense heads and shared expert composition without a GPU");
     compose.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "split out lane", "head split", "dense split", "full heads", "half the heads", "shared expert composition" } })).step);
     const modelopt = b.step("test-flashnext-modelopt-host", "Flash Next ModelOpt formats, exact stored bytes, cuts and admission without a GPU");

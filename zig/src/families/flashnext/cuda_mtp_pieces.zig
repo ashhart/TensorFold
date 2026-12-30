@@ -82,8 +82,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         /// Scored non-media pieces capture as graphs; prompt-only prefill pieces stay eager without update churn.
-        pub fn graphedPiece(kv_only: bool, score: bool, has_media: bool, graphs_on: bool) bool {
-            return !kv_only and score and graphs_on and !has_media;
+        pub fn graphedPiece(kv_only: bool, score: bool, has_media: bool, graphs_on: bool, measuring_overlap: bool) bool {
+            return !measuring_overlap and !kv_only and score and graphs_on and !has_media;
         }
 
         /// A piece as its graph, keyed by what its kernels read.
@@ -91,8 +91,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const e = one.o.e;
             const d = one.d;
             const s = one.p.s;
-            if (!graphedPiece(one.kv_only, one.score, d.media != null, window_graph.enabled())) return one.run();
-            const key: window_graph.HeadKey = .init(d, one.m, one.last, one.score, one.input, s, score_rows);
+            const measuring_overlap = if (one.p.reuse) |call| call.measure_overlap else false;
+            if (!graphedPiece(one.kv_only, one.score, d.media != null, window_graph.enabled(), measuring_overlap)) return one.run();
+            var key: window_graph.HeadKey = .init(d, one.m, one.last, one.score, one.input, s, score_rows);
+            if (one.p.reuse) |call| key.reuse = if (!call.allow) .prime else switch (call.guard_mode) {
+                .exact => .exact,
+                .always => .forced,
+                .drift => .drift,
+            };
             try e.graphs.head.run(e.gpa, e.stream.*, key, one);
         }
 

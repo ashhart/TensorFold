@@ -184,6 +184,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// One piece of the draft head's pass (forwardHead).
         pub const HeadKey = struct {
+            reuse: enum { fresh, prime, exact, forced, drift } = .fresh,
             rows: u32,
             last: bool,
             scores: bool,

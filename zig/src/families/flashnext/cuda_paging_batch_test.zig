@@ -156,6 +156,7 @@ pub fn NS(comptime _: flashnext_geom.Shape) type {
             var buffers: [1]cuda.DeviceBuffer = undefined;
             buffers[0].ptr = 0xb000;
             var p: P = undefined;
+            p.reuse = null;
             p.tri = .{};
             p.lora = null; // undefined skips field defaults: no looped overlay on this pass
             p.s = &s;
