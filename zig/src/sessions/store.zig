@@ -134,7 +134,14 @@ pub const Store = struct {
 
     pub fn deinit(s: *Store) void {
         if (s.runner) |r| {
-            for (s.pending.items) |j| r.wait(j);
+            for (s.pending.items) |j| {
+                r.wait(j);
+                if (s.disk) |d| {
+                    if (j.kind == .restore) d.pinExtents(j.extents, -1) else if (j.src.base) |b| if (d.get(b)) |rec| {
+                        rec.refs -= 1;
+                    };
+                }
+            }
             r.deinit();
             s.gpa.destroy(r);
         }
@@ -234,6 +241,8 @@ pub const Store = struct {
         errdefer ext.deinit(s.gpa);
         try d.extents(e.key, &ext);
         j.extents = try ext.toOwnedSlice(s.gpa);
+        d.pinExtents(j.extents, 1);
+        errdefer d.pinExtents(j.extents, -1);
         const np = pool_mod.pagesFor(e.pos, s.pool.page);
         j.lists = try s.familyLists(slot.mapped()[0..np], 0, false);
         j.sink = .{ .store = s.pages, .families = s.pool.layout.families, .page = s.pool.page, .world = s.pool.world, .rank = s.pool.rank, .pages = j.lists };
@@ -357,6 +366,7 @@ pub const Store = struct {
                 return null;
             },
             .restore => {
+                d.pinExtents(j.extents, -1);
                 if (j.err) |err| {
                     // the slot as before the restore: empty, its reservation kept
                     _ = try s.pool.slots.items[j.slot].truncate(0);
