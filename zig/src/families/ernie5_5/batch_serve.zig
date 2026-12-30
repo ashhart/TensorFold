@@ -67,30 +67,50 @@ pub const Prices = struct {
         prices.len = 0;
         for (p..p * Batch.width + 1) |rows| {
             if (!sample(p, rows)) continue;
+            prices.costs[prices.len].width = @intCast(rows);
+            prices.len += 1;
+        }
+        const costs = prices.costs[0..prices.len];
+        const rows: Rows = .{ .x = x, .io = io, .streams = &streams, .ids = ids[0..p], .tokens = tokens[p..], .costs = costs };
+        var ms: [3][Batch.width + 2]f64 = undefined;
+        try lanes.cost_rule.steadyWindows(rows, ms[0][0..costs.len], ms[1][0..costs.len], ms[2][0..costs.len]);
+        for (costs, ms[0][0..costs.len]) |*c, m| c.ms = m;
+    }
+
+    const Rows = struct {
+        x: *Ernie,
+        io: std.Io,
+        streams: *const [Batch.max_windows]*model.Stream,
+        ids: []const u64,
+        tokens: []const u32,
+        costs: []const lanes.config.Cost,
+
+        pub fn time(t: Rows, index: usize) !f64 {
+            const x = t.x;
+            const p = t.ids.len;
+            const streams = t.streams;
+            const rows = t.costs[index].width;
             var b: Batch = .{};
-            for (0..p) |i| {
+            for (t.ids, 0..) |id, i| {
                 const n = rows / p + @as(usize, @intFromBool(i < rows % p));
-                try b.add(ids[i], 1, tokens[p + b.rows ..][0..n], false);
+                try b.add(id, 1, t.tokens[b.rows..][0..n], false);
             }
-            var ms: f64 = 0;
-            for (0..3) |run| {
+            const took = timed: {
                 try x.m.s.synchronize();
-                const start = std.Io.Clock.awake.now(io);
+                const start = std.Io.Clock.awake.now(t.io);
                 try startBatch(x, &b, streams[0..p]);
                 for (b.parts(), streams[0..p]) |part, st| try x.m.head(st, part.offset, part.n, part.half);
                 try x.m.s.synchronize();
-                const took = elapsed(io, start);
-                if (!std.math.isFinite(took) or took <= 0) return error.InvalidVerifyPrice;
-                if (run != 0) ms += took / 2;
-                for (streams[0..p], ids[0..p]) |st, id| {
-                    try x.tell(.{ .rewind = .{ .id = id, .len = 1 } });
-                    try x.m.rewind(st, 1);
-                }
+                break :timed elapsed(t.io, start);
+            };
+            if (!std.math.isFinite(took) or took <= 0) return error.InvalidVerifyPrice;
+            for (streams[0..p], t.ids) |st, id| {
+                try x.tell(.{ .rewind = .{ .id = id, .len = 1 } });
+                try x.m.rewind(st, 1);
             }
-            prices.costs[prices.len] = .{ .width = @intCast(rows), .ms = ms };
-            prices.len += 1;
+            return took;
         }
-    }
+    };
 };
 
 fn elapsed(io: std.Io, start: anytype) f64 {
