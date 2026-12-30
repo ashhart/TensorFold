@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- XPU Qwen3.8-27B: the drafter keeps its prompt window, and two bit-equal kernels pay for it (#7599). Thanks to @Mirrdhyn.
+
 - fsr: support direct checkpoint reads on Linux and Android (#12695). Thanks to @ThinkOffApp.
 
 - Inkling 2 Metal: reuse ordered depth attention for straight 2–16-row verification through 64K (#12341). Thanks to @plotarmordev.
