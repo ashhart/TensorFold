@@ -4,8 +4,8 @@ const vulkan_build = @import("vulkan.zig");
 
 const api = 28;
 
-/// Compiles and links, never installs or runs. Without `shaders` the images are empty, which the runtime refuses.
-pub fn steps(b: *std.Build, optimize: std.builtin.Optimize, shaders: ?[]const u8) void {
+/// Compiles and links, never installs or runs. Without a shader folder or glslang the images are empty.
+pub fn steps(b: *std.Build, optimize: std.builtin.Optimize, o: vulkan_build.Options) void {
     const ndk = b.option([]const u8, "android-ndk", "Android NDK root for compile-qwen4-android");
     const step = b.step("compile-qwen4-android", "Compile and link the standalone Qwen4 Vulkan program for aarch64 Android, without installing or running it");
     const host = switch (b.graph.host.result.os.tag) {
@@ -26,7 +26,7 @@ pub fn steps(b: *std.Build, optimize: std.builtin.Optimize, shaders: ?[]const u8
     // The test program's root: runtime.zig and sys.zig call dlopen, which is in Bionic's libdl.
     vulkan.addLibraryPath(.{ .cwd_relative = crt });
     vulkan.linkSystemLibrary("dl", .{});
-    const program = @import("standalone_vulkan.zig").module(b, target, optimize, vulkan, shaders);
+    const program = @import("standalone_vulkan.zig").module(b, target, optimize, vulkan, @import("qwen4_shaders.zig").module(b, o.qwen4_ultra_shaders, o.glslang));
     program.addLibraryPath(.{ .cwd_relative = crt });
     const libc = b.addWriteFiles().add("android-libc.txt", b.fmt(
         \\include_dir={s}
