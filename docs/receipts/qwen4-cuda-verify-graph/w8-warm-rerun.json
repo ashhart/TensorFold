@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "generated_at_utc": "2026-12-30T12:46:17Z",
+  "git": {
+    "base_sha_pre_12588": "56813f5b042b721a4d5dfbedb89cb41ebded8577",
+    "head_sha": "2142e1e17bcfb3ef1bb5a74ac8e00427ce784f76"
+  },
+  "environment": {
+    "chip": "gb10",
+    "os": "linux",
+    "arch": "aarch64",
+    "memory_budget_note": "Shared DGX Spark GB10 host capped to ~42 GiB unified memory (not exclusive access to the whole machine)",
+    "checkpoint_id": "slugger2333/Qwen4-35B-A3B-FP8-Abliterated@3f2163ed (Block-FP8) + RadixArk/Qwen4-35B-A3B-DFlash2",
+    "dflash_prices_env": "30,30.05,30.10,30.15,30.20,30.25,30.30,30.35,4",
+    "base_binary_sha256": "0466d37297ea55b82dfb2b38910dc868f8dae9d83c8842d046c8d518b74e3f41",
+    "head_binary_sha256": "d8dd3a6a449c759913c806e6fa6911c75dcaa7044093424479f7ef73c1a5aa5d"
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "round": 0,
+      "arm": "base",
+      "warmup_runs": 10,
+      "measured_runs": 24,
+      "median_decode_ms": 156.2,
+      "mean_decode_ms": 147.4,
+      "p90_decode_ms": 158.2,
+      "greedy_token_sha256": "9c6c78f736d92d068f9c294086ecb485e382330f4371f98cd64db179e64814cb",
+      "seeded_token_sha256": "6960976ab29d96c967ef0d96e0e2316c5d08a7daefe0f051736a069c76ee10cb",
+      "peak_rss_mib": 35695.5
+    },
+    {
+      "round": 1,
+      "arm": "head",
+      "warmup_runs": 10,
+      "measured_runs": 24,
+      "median_decode_ms": 149.85,
+      "mean_decode_ms": 150.01,
+      "p90_decode_ms": 151.5,
+      "greedy_token_sha256": "9c6c78f736d92d068f9c294086ecb485e382330f4371f98cd64db179e64814cb",
+      "seeded_token_sha256": "6960976ab29d96c967ef0d96e0e2316c5d08a7daefe0f051736a069c76ee10cb",
+      "peak_rss_mib": 35695.7,
+      "graph_stats_w8": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 36
+      },
+      "all_graph_widths": {
+        "w1": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 30
+        },
+        "w2": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 3
+        },
+        "w4": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 30
+        },
+        "w8": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 36
+        }
+      }
+    },
+    {
+      "round": 2,
+      "arm": "head",
+      "warmup_runs": 10,
+      "measured_runs": 24,
+      "median_decode_ms": 125.3,
+      "mean_decode_ms": 125.07,
+      "p90_decode_ms": 126.1,
+      "greedy_token_sha256": "9c6c78f736d92d068f9c294086ecb485e382330f4371f98cd64db179e64814cb",
+      "seeded_token_sha256": "6960976ab29d96c967ef0d96e0e2316c5d08a7daefe0f051736a069c76ee10cb",
+      "peak_rss_mib": 35695.5,
+      "graph_stats_w8": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 36
+      },
+      "all_graph_widths": {
+        "w2": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 3
+        },
+        "w5": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 30
+        },
+        "w8": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 36
+        }
+      }
+    },
+    {
+      "round": 3,
+      "arm": "base",
+      "warmup_runs": 10,
+      "measured_runs": 24,
+      "median_decode_ms": 157.15,
+      "mean_decode_ms": 148.19,
+      "p90_decode_ms": 158.8,
+      "greedy_token_sha256": "9c6c78f736d92d068f9c294086ecb485e382330f4371f98cd64db179e64814cb",
+      "seeded_token_sha256": "6960976ab29d96c967ef0d96e0e2316c5d08a7daefe0f051736a069c76ee10cb",
+      "peak_rss_mib": 35695.2
+    }
+  ],
+  "summary": {
+    "width": 8,
+    "mean_base_median_ms": 156.68,
+    "mean_head_median_ms": 137.57,
+    "latency_reduction_pct": 12.2,
+    "base_noise_pct": 0.61,
+    "greedy_exact_all_rounds": true,
+    "seeded_exact_all_rounds": true,
+    "matches_pr12588_plain_w1_sha": true,
+    "peak_rss_mib": 35695.7
+  }
+}
