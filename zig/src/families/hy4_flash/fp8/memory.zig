@@ -58,7 +58,7 @@ fn swigluBytes(c: Config, width: usize, rank: usize, world: usize, scale: Scale,
     return 2 * lane4Bytes(s, d, scale) + lane4Bytes(d, s, scale) + 2 * d; // gate, up, down
 }
 
-fn ffnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
+fn ffnBytesQuant(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored, expert_halves: usize) !usize {
     const d = c.hidden;
     if (c.dense[layer]) return swigluBytes(c, c.dense_width, rank, world, scale, stored); // and post_fc2_norm
     const w = (try part.expert(c, rank, world)).len;
@@ -66,6 +66,13 @@ fn ffnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, st
     var n: usize = 2 * c.experts * d + 4 * c.experts + 2 * 2 * l * d; // router, its bias, latent down and up
     n += try swigluBytes(c, c.shared_width, rank, world, scale, stored); // shared expert, combine_output_norm
     if (stored == .bf16) return n + c.experts * (projBytes(.bf16, 2 * w, l, scale) + projBytes(.bf16, l, w, scale));
+    if (stored == .exl3 or stored == .fitq2) {
+        // Expert-parallel [E / world] routed experts at `expert_halves / 2` bpw plus per-row/col scales.
+        const local_e = c.experts / world;
+        const ew = c.expert_width;
+        const per_exp = (3 * ew * l * expert_halves) / 16 + 6 * (ew + l) * 4;
+        return n + local_e * per_exp;
+    }
     if (stored != .fp8) return n + c.experts * expert4Bytes(w, l, scale);
     return n + c.experts * (projBytes(.fp8, 2 * w, l, scale) + projBytes(.fp8, l, w, scale));
 }
@@ -80,10 +87,14 @@ fn engramBytes(c: Config, rank: usize, world: usize) !usize {
 
 /// One decoder layer on a rank, Engram's table excluded.
 pub fn layerBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
+    return layerBytesQuant(c, layer, rank, world, scale, stored, 6);
+}
+
+fn layerBytesQuant(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored, expert_halves: usize) !usize {
     const d = c.hidden;
     const hc = c.hc_mult;
     var n = 2 * 2 * d + 2 * (4 * 2 * hc * hc * d + 4 * 2 * hc + 4 * 2); // the two sandwich norms, iHC pre and post twice
-    n += try attnBytes(c, layer, rank, world, scale, stored) + try ffnBytes(c, layer, rank, world, scale, stored);
+    n += try attnBytes(c, layer, rank, world, scale, stored) + try ffnBytesQuant(c, layer, rank, world, scale, stored, expert_halves);
     if (c.engramSlot(layer) != null) n += try engramBytes(c, rank, world);
     return n;
 }
@@ -96,18 +107,28 @@ pub fn topBytes(c: Config, rank: usize, world: usize) !usize {
 
 /// Every weight a rank holds in GPU memory: everything but the Engram tables.
 pub fn weightBytes(c: Config, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
+    return weightBytesQuant(c, rank, world, scale, stored, 6);
+}
+
+/// Same as `weightBytes`, sizing EXL3 / FITQ 2.0 routed experts at `expert_halves / 2` bpw.
+pub fn weightBytesQuant(c: Config, rank: usize, world: usize, scale: Scale, stored: Stored, expert_halves: usize) !usize {
     var n = try topBytes(c, rank, world);
-    for (0..c.layers) |l| n += try layerBytes(c, l, rank, world, scale, stored);
+    for (0..c.layers) |l| n += try layerBytesQuant(c, l, rank, world, scale, stored, expert_halves);
+    return n;
+}
+
+/// A rank's Engram rows across the four layers at `per_row` bytes per row.
+pub fn engramTableRowBytes(c: Config, rank: usize, world: usize, per_row: usize) !usize {
+    const e = try part.Engram.of(c, rank, world);
+    var n: usize = 0;
+    for (0..config.engram_layers) |s| n += e.rows(c, s).len * per_row;
     return n;
 }
 
 /// A rank's Engram rows across the four layers: bf16 as stored, or packed (e4m3 codes and an fp32 scale a row).
 pub fn engramTableBytes(c: Config, rank: usize, world: usize, row: enum { stored, packed_ }) !usize {
-    const e = try part.Engram.of(c, rank, world);
     const per_row = if (row == .stored) 2 * c.engram_dim else c.engram_dim + 4;
-    var n: usize = 0;
-    for (0..config.engram_layers) |s| n += e.rows(c, s).len * per_row;
-    return n;
+    return engramTableRowBytes(c, rank, world, per_row);
 }
 
 /// KV a token on each rank: the indexed layers' latent and roped columns (bf16, whole on both ranks) and token key.

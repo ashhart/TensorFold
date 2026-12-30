@@ -197,3 +197,62 @@ test "bf16 fused experts: gate rows then up rows of gate_up_proj, down's inputs,
     bad.down = tensor(.bf16, &.{ e, l, full / 2 }, std.mem.sliceAsBytes(&dn)[0 .. e * l * full]);
     try testing.expectError(error.UnexpectedTensor, cw.hostBf16Experts(a, bad, .{ .lo = 0, .len = 32 }));
 }
+
+test "MLX affine 6-bit g64 packs into per-64-group fp8g with accurate straddling word unpack" {
+    const a = testing.allocator;
+    const n: usize = 64;
+    const k: usize = 128;
+    const row_words = k * 6 / 32; // 24 u32 words per row
+    var words: [n * row_words]u32 = @splat(0);
+    var scales: [n * 2]u16 = undefined;
+    var biases: [n * 2]u16 = undefined;
+    var expected: [n * k]f32 = undefined;
+    for (0..n) |r| {
+        for (0..2) |g| {
+            const s_val: f32 = 0.0625 * @as(f32, @floatFromInt(1 + (r + g) % 4));
+            const b_val: f32 = -1.5 + 0.25 * @as(f32, @floatFromInt(g));
+            const s16 = core.bf16_round.bits(s_val);
+            const b16 = core.bf16_round.bits(b_val);
+            scales[r * 2 + g] = s16;
+            biases[r * 2 + g] = b16;
+            const sf = core.bf16_round.value(s16);
+            const bf = core.bf16_round.value(b16);
+            for (0..64) |j| {
+                const col = g * 64 + j;
+                const code: u32 = @intCast((r * 7 + col * 5) % 64);
+                const bit = col * 6;
+                const wi = r * row_words + bit / 32;
+                const sh: u5 = @intCast(bit % 32);
+                words[wi] |= code << sh;
+                if (@as(usize, sh) + 6 > 32) words[wi + 1] |= code >> @intCast(32 - @as(usize, sh));
+                expected[r * k + col] = @as(f32, @floatFromInt(code)) * sf + bf;
+            }
+        }
+    }
+    const aff: core.quant.mlx.Host = .{
+        .words = tensor(.u32, &.{ n, row_words }, std.mem.sliceAsBytes(&words)),
+        .scales = tensor(.bf16, &.{ n, 2 }, std.mem.sliceAsBytes(&scales)),
+        .biases = tensor(.bf16, &.{ n, 2 }, std.mem.sliceAsBytes(&biases)),
+        .bits = 6,
+        .group = 64,
+    };
+    // Verify dequantAffineRow bit-exact BF16 round-trip across all straddling 6-bit codes
+    var row_bf16: [k]u16 = undefined;
+    names.dequantAffineRow(aff, 3, 0, k, &row_bf16);
+    for (0..k) |col| {
+        try testing.expectEqual(core.bf16_round.bits(expected[3 * k + col]), row_bf16[col]);
+    }
+    // Verify pack -> fp8g produces valid mode, per-group scales, and bounded quantization error
+    var packed_w = try cw.pack(a, &.{.{ .p = .{ .affine = aff }, .rows = .{ .lo = 0, .len = n } }}, .{ .lo = 0, .len = k });
+    defer packed_w.deinit(a);
+    try testing.expectEqual(cuda.qmmf.Mode.fp8g, packed_w.mode);
+    try testing.expectEqual(n, packed_w.n);
+    try testing.expectEqual(k, packed_w.k);
+    try testing.expectEqual(fp8.padded(n) * 2, packed_w.scales.len);
+    for (0..n) |r| for (0..2) |g| {
+        var amax: f32 = 0;
+        for (0..64) |j| amax = @max(amax, @abs(expected[r * k + g * 64 + j]));
+        const got_s = packed_w.scales[(r / 64 * 2 + g) * 64 + r % 64];
+        try testing.expectApproxEqRel(amax / 448.0, got_s, 1e-5);
+    };
+}

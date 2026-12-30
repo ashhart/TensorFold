@@ -100,9 +100,14 @@ fn partBytes(lane: *const qmmf.Lane, c: Config, rows: usize) !usize {
     for ([_]usize{ 1, 2, 4 }) |world| {
         const k = (try partition.Engram.of(c, 0, world)).cols.len;
         const w = cuda.modelopt.bf16Weight(0, n, k);
+        const f8 = cuda.fp8.weight(0, 0, n, k);
         var m: usize = 1;
-        while (m <= rows) : (m = if (m < 64) m + 1 else m * 2) most = @max(most, lane.partBytes(m, w));
+        while (m <= rows) : (m = if (m < 64) m + 1 else m * 2) {
+            most = @max(most, lane.partBytes(m, w));
+            most = @max(most, lane.partBytes(m, f8));
+        }
         most = @max(most, lane.partBytes(rows, w));
+        most = @max(most, lane.partBytes(rows, f8));
     }
     return most;
 }

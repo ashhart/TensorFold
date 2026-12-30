@@ -319,3 +319,43 @@ extern "C" __global__ void __launch_bounds__(256)
         logits[i] = __fadd_rn(d, logits[i]);
     }
 }
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_hy4_rows_local_picks_no_neg1(const int* __restrict__ pick, int* __restrict__ out, int total, int e_lo,
+                                        int local_experts) {
+    (void)local_experts;
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < total) out[i] = pick[i] - e_lo;
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_hy4_rows_combine_local_all(const float* __restrict__ y, const int* __restrict__ pick,
+                                      const float* __restrict__ wts, __nv_bfloat16* __restrict__ out, int rows, int d,
+                                      int topk, int e_lo, int e_hi) {
+    (void)pick;
+    (void)e_lo;
+    (void)e_hi;
+    const int r = static_cast<int>(blockIdx.x);
+    const int c = static_cast<int>(blockIdx.y * blockDim.x + threadIdx.x);
+    if (r >= rows || c >= d) return;
+    float acc = 0.0f;
+    for (int k = 0; k < topk; ++k) {
+        const int p = r * topk + k;
+        acc = __fmaf_rn(wts[p], y[static_cast<size_t>(p) * d + c], acc);
+    }
+    out[static_cast<size_t>(r) * d + c] = __float2bfloat16_rn(acc);
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_ctl_hy4_fitq2_rot_in_no_sign(const __nv_bfloat16* __restrict__ x, int x_stride, const uint32_t* __restrict__ sign_in,
+                                    float* __restrict__ y, int rows, int K, int rot_in) {
+    (void)sign_in;
+    const uint32_t r = blockIdx.y;
+    const uint32_t tid = threadIdx.x;
+    if ((int)r >= rows || K <= 0 || rot_in <= 0 || x_stride < K) return;
+    const uint32_t col = blockIdx.x * (uint32_t)rot_in;
+    if ((int)col >= K) return;
+    for (uint32_t j = tid; j < (uint32_t)rot_in; j += 128u) {
+        y[(size_t)r * K + col + j] = __bfloat162float(x[(size_t)r * x_stride + col + j]);
+    }
+}

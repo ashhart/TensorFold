@@ -34,6 +34,8 @@ pub const Rows = struct {
     vit_qkv_fn: cuda.Function,
     vit_merge_gather_fn: cuda.Function,
     vit_append_newline_fn: cuda.Function,
+    local_picks_fn: cuda.Function,
+    combine_local_f32_fn: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Rows {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -59,6 +61,8 @@ pub const Rows = struct {
             .vit_qkv_fn = try mod.function("hy4_rows_vit_qkv"),
             .vit_merge_gather_fn = try mod.function("hy4_rows_vit_merge_gather"),
             .vit_append_newline_fn = try mod.function("hy4_rows_vit_append_newline"),
+            .local_picks_fn = try mod.function("hy4_rows_local_picks"),
+            .combine_local_f32_fn = try mod.function("hy4_rows_combine_local_f32"),
         };
     }
 
@@ -294,6 +298,27 @@ pub const Rows = struct {
         inline for (.{ merged, newline, out }) |p| a.add(p);
         inline for (.{ mh, mw, out_d / 8 }) |x| a.add(@as(i32, @intCast(x)));
         try launch.launch(r.vit_append_newline_fn, .{ .grid = .{ .x = @intCast((total + 255) / 256) }, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    pub fn localPicks(r: *const Rows, s: Stream, picks: u64, out: u64, total: usize, e_lo: usize, local_experts: usize) !void {
+        if (total == 0) return;
+        if (local_experts == 0) return error.BadStepShape;
+        var a: launch.Args = .{};
+        a.add(picks);
+        a.add(out);
+        a.add(@as(i32, @intCast(total)));
+        a.add(@as(i32, @intCast(e_lo)));
+        a.add(@as(i32, @intCast(local_experts)));
+        try launch.launch(r.local_picks_fn, .{ .grid = .{ .x = @intCast((total + 255) / 256) }, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    pub fn combineLocalF32(r: *const Rows, s: Stream, y: u64, picks: u64, wts: u64, out: u64, rows_n: usize, d: usize, topk: usize, e_lo: usize, e_hi: usize) !void {
+        if (rows_n == 0 or d == 0) return;
+        if (topk == 0 or e_hi < e_lo) return error.BadStepShape;
+        var a: launch.Args = .{};
+        inline for (.{ y, picks, wts, out }) |p| a.add(p);
+        inline for (.{ rows_n, d, topk, e_lo, e_hi }) |x| a.add(@as(i32, @intCast(x)));
+        try launch.launch(r.combine_local_f32_fn, .{ .grid = .{ .x = @intCast(rows_n), .y = @intCast((d + 255) / 256), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
     }
 
     /// Pick wide while it fills twice 48 SMs' 2 CTAs, else narrow.
