@@ -17,7 +17,7 @@ pub const View = struct {
     psh: c_int,
 };
 
-const fences = 8;
+const fences = 64;
 
 /// TF_DSV41_KV_SKIP_CLEAN_SYNC=0/1: clean page-table checks skip compute.synchronize() (default on).
 pub fn skipCleanSyncOn() !bool {
@@ -38,10 +38,16 @@ pub const DevicePool = struct {
     pts: u32,
     slots: u32,
     io: cuda.Stream,
+    read_io: ?cuda.Stream = null,
     events: [fences]cuda.Event,
     compute: cuda.Stream,
-    next_fence: u64 = 0,
+    next_fence: std.atomic.Value(u64) = .init(0),
     staging: ?cuda.copy_source.Buffer = null,
+    h2d_staging2: ?cuda.copy_source.Buffer = null,
+    h2d_cursor: usize = 0,
+    read_staging: ?cuda.copy_source.Buffer = null,
+    write_mu: std.atomic.Mutex = .unlocked,
+    read_mu: std.atomic.Mutex = .unlocked,
     /// TF_CUDA_CARVEOUT=1: the display carveout the family tensors were taken from first, and the bytes it holds
     carve: ?*cuda.Carveout = null,
     carved: u64 = 0,
@@ -76,6 +82,8 @@ pub const DevicePool = struct {
         @memset(hl, @intCast(pool.local_null));
         var io = try cuda.Stream.init(d, true);
         errdefer io.deinit();
+        var read_io = try cuda.Stream.init(d, true);
+        errdefer read_io.deinit();
         var ev: [fences]cuda.Event = undefined;
         var made_events: usize = 0;
         errdefer for (ev[0..made_events]) |*e| e.deinit();
@@ -87,7 +95,7 @@ pub const DevicePool = struct {
         try compute.synchronize();
         // a carveout span is zeroed on the legacy stream, which the compute stream does not wait for
         if (carved > 0) try d.synchronize();
-        return .{ .gpa = gpa, .d = d, .ctx = ctx, .pool = pool, .tensors = t, .table = table, .local = local, .host_table = ht, .host_local = hl, .pts = max_pages, .slots = slots, .io = io, .events = ev, .compute = compute, .carve = carve, .carved = carved };
+        return .{ .gpa = gpa, .d = d, .ctx = ctx, .pool = pool, .tensors = t, .table = table, .local = local, .host_table = ht, .host_local = hl, .pts = max_pages, .slots = slots, .io = io, .read_io = read_io, .events = ev, .compute = compute, .carve = carve, .carved = carved };
     }
 
     /// A family's device tensor in bytes: its pages (familyTensorPages) of its page size.
@@ -112,13 +120,21 @@ pub const DevicePool = struct {
         if (b.borrowed) carve.?.give(b.*) else b.free();
     }
 
+    /// Waits for all queued H2D and D2H page-store transfers to finish.
+    pub fn drainIo(p: *DevicePool) !void {
+        try p.io.synchronize();
+        if (p.read_io) |s| try s.synchronize();
+    }
+
     pub fn close(p: *DevicePool) !void {
         try p.compute.synchronize();
-        try p.io.synchronize();
+        try p.drainIo();
         p.deinit();
     }
     pub fn deinit(p: *DevicePool) void {
         if (p.staging) |*h| h.free();
+        if (p.h2d_staging2) |*h| h.free();
+        if (p.read_staging) |*h| h.free();
         for (p.tensors) |*b| drop(p.carve, b);
         p.gpa.free(p.tensors);
         p.table.free();
@@ -126,6 +142,7 @@ pub const DevicePool = struct {
         p.gpa.free(p.host_table);
         p.gpa.free(p.host_local);
         for (&p.events) |*e| e.deinit();
+        if (p.read_io) |*s| s.deinit();
         p.io.deinit();
         p.* = undefined;
     }
@@ -183,48 +200,59 @@ pub const DevicePool = struct {
         return j;
     }
 
-    fn stage(p: *DevicePool, len: usize) ![]u8 {
-        try p.io.synchronize();
-        if (p.staging) |*h| try h.wait();
-        if (p.staging == null or p.staging.?.bytes.len < len) {
-            if (p.staging) |*h| h.free();
-            p.staging = null;
-            p.staging = try cuda.copy_source.Buffer.alloc(p.d, @max(256, len));
+    fn lock(m: *std.atomic.Mutex) void {
+        while (!m.tryLock()) std.Thread.yield() catch {};
+    }
+
+    fn stageSlot(p: *DevicePool, slot: *?cuda.copy_source.Buffer, len: usize) ![]u8 {
+        if (slot.*) |*h| try h.wait();
+        if (slot.* == null or slot.*.?.bytes.len < len) {
+            if (slot.*) |*h| h.free();
+            slot.* = null;
+            slot.* = try cuda.copy_source.Buffer.alloc(p.d, @max(256, len));
         }
-        return p.staging.?.bytes[0..len];
+        return slot.*.?.bytes[0..len];
     }
 
     fn read(ptr: *anyopaque, fam: u32, pages: []const u32, dst: []u8) anyerror!void {
         const p: *DevicePool = @ptrCast(@alignCast(ptr));
+        lock(&p.read_mu);
+        defer p.read_mu.unlock();
         try p.ctx.makeCurrent();
         const pb: usize = @intCast(p.pool.layout.families[fam].pageBytes(p.pool.page));
         if (dst.len != pages.len * pb) return error.BadLength;
-        const staged = try p.stage(dst.len);
-        try p.staging.?.mark(p.io);
+        if (pages.len == 0) return;
+        const rs = p.read_io orelse p.io;
+        const staged = try p.stageSlot(&p.read_staging, dst.len);
+        try p.read_staging.?.mark(rs);
         var i: usize = 0;
         while (i < pages.len) {
             const j = runs(pages, i);
-            try p.tensors[fam].downloadAsync(pages[i] * pb, staged[i * pb .. j * pb], p.io.handle);
+            try p.tensors[fam].downloadAsync(pages[i] * pb, staged[i * pb .. j * pb], rs.handle);
             i = j;
         }
-        try p.io.synchronize();
+        try p.read_staging.?.wait();
         @memcpy(dst, staged);
     }
 
     fn write(ptr: *anyopaque, fam: u32, pages: []const u32, src: []const u8) anyerror!void {
         const p: *DevicePool = @ptrCast(@alignCast(ptr));
+        lock(&p.write_mu);
+        defer p.write_mu.unlock();
         try p.ctx.makeCurrent();
         const pb: usize = @intCast(p.pool.layout.families[fam].pageBytes(p.pool.page));
         if (src.len != pages.len * pb) return error.BadLength;
-        const staged = try p.stage(src.len);
+        if (pages.len == 0) return;
+        const slot = if (p.h2d_cursor == 0) &p.staging else &p.h2d_staging2;
+        const staged = try p.stageSlot(slot, src.len);
         @memcpy(staged, src);
         var i: usize = 0;
         while (i < pages.len) {
             const j = runs(pages, i);
-            try p.staging.?.copyTo(p.tensors[fam], pages[i] * pb, staged[i * pb .. j * pb], p.io);
+            try slot.*.?.copyTo(p.tensors[fam], pages[i] * pb, staged[i * pb .. j * pb], p.io);
             i = j;
         }
-        try p.io.synchronize(); // the staging buffer goes back to the lanes after this
+        p.h2d_cursor ^= 1; // advance only after every run is queued so a failed slot retries its own wait
     }
 
     fn copyPage(ptr: *anyopaque, fam: u32, src: u32, dst: u32) anyerror!void {
@@ -236,16 +264,20 @@ pub const DevicePool = struct {
 
     fn fence(ptr: *anyopaque) anyerror!u64 {
         const p: *DevicePool = @ptrCast(@alignCast(ptr));
-        const t = p.next_fence;
-        p.next_fence += 1;
+        const t = p.next_fence.load(.monotonic);
         try p.events[t % fences].record(p.compute);
+        p.next_fence.store(t + 1, .release);
         return t;
     }
 
     fn waitFence(ptr: *anyopaque, token: u64) anyerror!void {
         const p: *DevicePool = @ptrCast(@alignCast(ptr));
         try p.ctx.makeCurrent();
-        // the slot holds this fence's record or a later one: waiting for it waits at least as long
+        const issued = p.next_fence.load(.acquire);
+        if (issued <= token or issued - token >= fences) {
+            try p.compute.synchronize();
+            return;
+        }
         try p.events[token % fences].synchronize();
     }
 
