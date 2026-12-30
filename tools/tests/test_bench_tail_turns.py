@@ -37,6 +37,14 @@ class TailTurns(unittest.TestCase):
         self.assertFalse(bench_tail_turns.qualify(rows, [row("cold"), row(), row()]))
         self.assertFalse(bench_tail_turns.qualify(rows, rows[:2]))
 
+    def test_matching_hashes_do_not_override_reference_counts_or_completion(self):
+        rows = [row("cold"), row()]
+        self.assertTrue(bench_tail_turns.qualify(rows, [row("cold"), row("cold")]))
+        for changes in ({"tokens": 7}, {"tokens": 8.0}, {"tokens": None}, {"complete": 1}):
+            with self.subTest(changes=changes):
+                self.assertFalse(bench_tail_turns.qualify(rows, [row("cold"), dict(row(), **changes)]))
+        self.assertFalse(bench_tail_turns.qualify([dict(row(), tokens=1)], [dict(row(), tokens=True)]))
+
     def test_every_row_needs_an_observed_output(self):
         self.assertFalse(bench_tail_turns.qualify([row("cold"), row(output=None)]))
         self.assertFalse(bench_tail_turns.qualify([row("cold", output="short"), row()]))
