@@ -87,13 +87,16 @@ pub const Drafter = struct {
         try loaded.buffers(&bufs, gpa);
         try scratch.buffers(&bufs, gpa);
         const resident = device.residencySet(bufs.items.len + 32) catch null;
-        errdefer if (resident) |r| r.deinit();
         if (resident) |r| {
             for (bufs.items) |b| r.add(b);
             r.commit();
             r.requestResidency();
             queue.addResidencySet(r);
         }
+        errdefer if (resident) |r| {
+            queue.removeResidencySet(r);
+            r.deinit();
+        };
 
         d.* = .{
             .gpa = gpa,
@@ -106,6 +109,10 @@ pub const Drafter = struct {
             .pipes = pipes,
             .scratch = scratch,
             .resident = resident,
+        };
+        errdefer for (&d.free_lanes) |*slot| if (slot.*) |fl| {
+            d.dropLane(fl);
+            slot.* = null;
         };
         try d.warm();
         std.log.info("glm_loop DFlash2: loaded {s} (schema={s}, layers={d}, heads={d}/{d}, hd={d}, block={d}, taps={any}, nax={}, block_ms={d:.2})", .{
