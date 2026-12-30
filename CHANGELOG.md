@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: price verify windows via steadyWindows consecutive-agreement start-up passes with finite positive timing validation (#12693). Thanks to @Bizuayeu.
+
 - muse_glimmer(metal): yield between warm prefill chunks via interrupted-prefill snapshots and sample unmasked logits in place without scratch copies (#12705). Thanks to @RahSwe.
 
 - muse_glimmer(metal): add opt-in TF_MUSE_GLIMMER_NAX_TREE_ATTN=1 Metal 4 NAX GQA=16 multi-row tree/linear Split-K attention for EXL3 checkpoints with pre-M5 and non-EXL3 startup refusal (#12514). Thanks to @mrv777.
