@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools (`bench_startup_gate`): treat ambiguous or malformed boot traces as unmeasured in the startup gate (`#12661`).
+
 - Tools (`bench_profile_speed`): reject solo profile token counts exceeding `max_tokens` or disagreeing across matched repetitions (`#12660`).
 
 - Tools (`compare_cache_pool`): verify each cache-pool reply phase matches its expected server label (`#12659`).
