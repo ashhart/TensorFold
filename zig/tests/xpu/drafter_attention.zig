@@ -99,7 +99,7 @@ pub fn main(init: std.process.Init) !u8 {
             const sc4 = try rig.scratch(rows * nh * scmax * 4);
             const got4 = try rig.scratch(rows * width * 2);
             const keys: u32 = @as(u32, @intCast(win)) + rows + 1;
-            for (0..3) |_| {
+            for (0..5) |_| {
                 try rig.launch(score4, .{ rows, nkv, (keys + 15) / 16 }, .{ q, k, cap, @as(i32, 0), p, l, win, scale, nil, nil, sc4 });
                 try rig.launch(chain_s, .{ rows, nkv, 1 }, .{ v, cap, @as(i32, 0), p, l, win, got4, nil, nil, sc4 });
                 const same = std.mem.eql(u8, expected, try rig.bytes(got4, expected.len));
@@ -111,6 +111,7 @@ pub fn main(init: std.process.Init) !u8 {
                     return error.DrafterServedByteMismatch;
                 }
                 if (!try rig.intact() or rig.overlap()) return error.DrafterAttentionGuardMismatch;
+                if (!std.mem.eql(u8, before, try rig.inputBytes())) return error.DrafterServedInputChanged;
             }
             if (nan) continue;
             served += 1;
@@ -120,7 +121,7 @@ pub fn main(init: std.process.Init) !u8 {
             controls += 1;
         };
     }
-    std.debug.print("SUMMARY drafter-served: {d} cells dscore4+dchain_s byte-equal to dattn on three repeats; NaN key {d}/{d} equal\n", .{ served, nan_equal, nan_cells });
+    std.debug.print("SUMMARY drafter-served: {d} cells dscore4+dchain_s byte-equal to dattn on five repeats, inputs unchanged; NaN key {d}/{d} equal\n", .{ served, nan_equal, nan_cells });
     if (nan_equal != nan_cells) return 1;
     // several blocks: each its own caches, end and context start, read through the ROWS and PTRS tables
     var blocks: usize = 0;
@@ -160,6 +161,8 @@ pub fn main(init: std.process.Init) !u8 {
         const want = try rig.scratch(R * width * 2);
         const sc4 = try rig.scratch(R * nh * scmax * 4);
         const got4 = try rig.output(R * width * 2);
+        const before = try a.dupe(u8, try rig.inputBytes());
+        defer a.free(before);
         const nil: ?*anyopaque = null;
         const l: i32 = @intCast(rows);
         const cap: i32 = plan.capacity;
@@ -169,7 +172,7 @@ pub fn main(init: std.process.Init) !u8 {
         try rig.launch(old, .{ R, nkv, 1 }, .{ q, nil, nil, cap, @as(i32, 0), @as(i32, 0), l, win, scale, want, rt, pt });
         const expected = try a.dupe(u8, try rig.bytes(want, R * width * 2));
         defer a.free(expected);
-        for (0..3) |_| {
+        for (0..5) |_| {
             try rig.launch(score4, .{ R, nkv, (keys + 15) / 16 }, .{ q, nil, cap, @as(i32, 0), @as(i32, 0), l, win, scale, rt, pt, sc4 });
             try rig.launch(chain_s, .{ R, nkv, 1 }, .{ nil, cap, @as(i32, 0), @as(i32, 0), l, win, got4, rt, pt, sc4 });
             if (!std.mem.eql(u8, expected, try rig.bytes(got4, expected.len))) {
@@ -177,18 +180,21 @@ pub fn main(init: std.process.Init) !u8 {
                 return error.DrafterBlocksByteMismatch;
             }
             if (!try rig.intact() or rig.overlap()) return error.DrafterAttentionGuardMismatch;
+            if (!std.mem.eql(u8, before, try rig.inputBytes())) return error.DrafterServedInputChanged;
         }
         // control: the caches handed to the wrong blocks must change the bytes
         try rig.launch(score4, .{ R, nkv, (keys + 15) / 16 }, .{ q, nil, cap, @as(i32, 0), @as(i32, 0), l, win, scale, rt, ps, sc4 });
         try rig.launch(chain_s, .{ R, nkv, 1 }, .{ nil, cap, @as(i32, 0), @as(i32, 0), l, win, got4, rt, ps, sc4 });
         if (std.mem.eql(u8, expected, try rig.bytes(got4, expected.len))) return error.DrafterBlocksMissedControl;
+        if (!std.mem.eql(u8, before, try rig.inputBytes())) return error.DrafterServedInputChanged;
         // control: block 1's context start dropped back to end - WIN must change the bytes
         try rig.launch(score4, .{ R, nkv, (keys + 15) / 16 }, .{ q, nil, cap, @as(i32, 0), @as(i32, 0), l, win, scale, rw, pt, sc4 });
         try rig.launch(chain_s, .{ R, nkv, 1 }, .{ nil, cap, @as(i32, 0), @as(i32, 0), l, win, got4, rw, pt, sc4 });
         if (std.mem.eql(u8, expected, try rig.bytes(got4, expected.len))) return error.DrafterBlocksMissedControl;
+        if (!std.mem.eql(u8, before, try rig.inputBytes())) return error.DrafterServedInputChanged;
         blocks += 1;
     };
-    std.debug.print("SUMMARY drafter-blocks: {d} cells of 2 and 3 blocks byte-equal to dattn on three repeats; swapped caches and the dropped context start red\n", .{blocks});
+    std.debug.print("SUMMARY drafter-blocks: {d} cells of 2 and 3 blocks byte-equal to dattn on five repeats, inputs unchanged; swapped caches and the dropped context start red\n", .{blocks});
     std.debug.print("SUMMARY drafter-attention: {d} cells byte-equal on five repeats; {d} dropped-key controls red\n", .{ cells, controls });
     return 0;
 }
