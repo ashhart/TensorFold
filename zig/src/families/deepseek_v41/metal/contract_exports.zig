@@ -25,3 +25,4 @@ pub const vision = @import("vision.zig");
 pub const cand = @import("cand.zig");
 pub const segs = @import("segs.zig");
 pub const topk_bounded = @import("topk_bounded.zig");
+pub const decode_turbo = @import("decode_turbo.zig");

@@ -157,6 +157,7 @@ fn pinned(gpa: std.mem.Allocator, w_start: u64, w_bytes: u64, s_start: u64, s_by
             posix.munmap(mapped);
             break :restore;
         }
+        if (builtin.os.tag == .macos) _ = c.fcntl(w_shard.fd, 45, @as(i32, 0)); // F_RDAHEAD off for random decode lookups
         const table = mapped[@intCast(w_start)..][0..@intCast(w_bytes)];
         eio.touchPages(table, 16);
         var scales: []const u8 = undefined;

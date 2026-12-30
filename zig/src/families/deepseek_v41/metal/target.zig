@@ -101,6 +101,7 @@ pub const Target = struct {
     /// the row a scored prompt writes once its choice is taken (null: no row asked for)
     prompt_row: ?*Row = null,
     prompt_k: u8 = 0,
+    lp_pool: ?*logprob.Pool = null,
     pub fn init(a: Allocator, env: Env, opt: Options) !*Target {
         const c = env.c;
         if (opt.slots == 0 or opt.limit == 0 or opt.limit > env.tables.positions) return error.BadOptions;
@@ -186,6 +187,7 @@ pub const Target = struct {
         if (t.pr) |*p| p.deinit();
         if (t.front) |fs| fs.deinit();
         t.b.deinit();
+        if (t.lp_pool) |lp| lp.deinit(t.a);
         t.a.free(t.pick_vals);
         t.a.free(t.pick_ids);
         t.a.destroy(t);
@@ -469,7 +471,7 @@ pub const Target = struct {
             s.whole = true;
             t.stats.windows += 1;
             t.stats.rows += n;
-            try logprob.windowRows(lg, r0, V, g, out[0..n]);
+            try logprob.windowRowsPool(t.a, &t.lp_pool, lg, r0, V, g, out[0..n]);
             r0 += n;
         }
         t.stats.launches += 1;

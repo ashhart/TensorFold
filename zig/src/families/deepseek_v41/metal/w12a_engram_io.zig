@@ -41,6 +41,26 @@ pub fn ringCap(num_rows: u64, max_cap: usize) usize {
     return std.math.ceilPowerOfTwo(usize, @intCast(@min(@max(num_rows, min_queue_cap), max_cap))) catch max_cap;
 }
 
+pub fn freeRings(gpa: std.mem.Allocator, pref: []Ring, urg: []Ring) void {
+    for (pref, urg) |*p, *u| {
+        if (p.jobs.len > 0) gpa.free(p.jobs);
+        if (u.jobs.len > 0) gpa.free(u.jobs);
+        p.* = .{};
+        u.* = .{};
+    }
+}
+
+pub fn initRings(gpa: std.mem.Allocator, layers: []const LayerReader, pref: []Ring, urg: []Ring) !void {
+    errdefer freeRings(gpa, pref[0..layers.len], urg[0..layers.len]);
+    for (layers, 0..) |lr, li| {
+        if (lr.pinned.len != 0) continue;
+        const pcap = ringCap(lr.num_rows, pref_max_cap);
+        const ucap = ringCap(lr.num_rows, urg_max_cap);
+        pref[li] = .{ .jobs = try gpa.alloc(Job, pcap), .mask = pcap - 1 };
+        urg[li] = .{ .jobs = try gpa.alloc(Job, ucap), .mask = ucap - 1 };
+    }
+}
+
 /// Safe Layer-1 RAM-pin budget: 96 GiB ONLY on >= 480 GiB Macs with >= 100 GiB headroom past GPU + KV + caches.
 pub fn resolvePinBudget(total_ram: u64, gpu_alloc: u64, kv_reserve: u64) usize {
     const min_mac: u64 = 480 << 30;
@@ -402,4 +422,45 @@ pub fn dequantPinnedParallel(lut: *const [65536]u16, lr: *const LayerReader, idx
         t.* = null;
     };
     return idx.len;
+}
+
+/// Re-touches pinned scale PTEs after Metal residency wiring without evicting Layer-1 UBC weight pages.
+pub fn rewarmPinnedLayers(layers: []const LayerReader) void {
+    for (layers) |*lr| {
+        if (lr.pinned.len > 0 and !lr.scales_owned and lr.scales.len > 0) touchPages(lr.scales, 8);
+    }
+}
+
+/// Software-prefetches pinned Layer-1 weight and scale lines into L2 cache ahead of `rows`.
+pub fn prefetchPinned(lr: *const LayerReader, idx: []const i64) void {
+    for (idx) |raw_id| {
+        const uid: usize = @intCast(raw_id);
+        @prefetch(lr.pinned.ptr + uid * er.values, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(lr.scales.ptr + uid * 8, .{ .rw = .read, .locality = 1, .cache = .data });
+    }
+}
+
+/// Dequantizes slice `[s0, s1)` of a RAM-pinned Layer-1 lookup on the persistent worker pool.
+pub fn dequantPinnedSlice(lut: *const [65536]u16, lr: *const LayerReader, idx: []const i64, dim: usize, out: [*]u16, s0: usize, s1: usize) [2]u64 {
+    for (s0..s1) |k| {
+        if (k + 8 < s1) {
+            const puid: usize = @intCast(idx[k + 8]);
+            @prefetch(lr.pinned.ptr + puid * er.values, .{ .rw = .read, .locality = 0, .cache = .data });
+            @prefetch(lr.scales.ptr + puid * 8, .{ .rw = .read, .locality = 1, .cache = .data });
+        }
+        const uid: usize = @intCast(idx[k]);
+        dequantRow(lut, lr.pinned.ptr + uid * er.values, lr.scales.ptr + uid * 8, dim, out + k * dim);
+    }
+    return .{ s1 - s0, 0 };
+}
+
+/// Partitions `len` Engram lookups across at most `max_slices` persistent workers (64-aligned for miss bitsets).
+pub fn scanSlices(len: usize, workers: usize, max_slices: usize, pinned: bool, slices: []usize) usize {
+    const ns: usize = if (pinned)
+        (if (len < 48 or workers < 2) 1 else if (len <= 768) @min(@as(usize, 8), @min(workers + 1, (len + 23) / 24)) else @min(max_slices, @min(workers + 1, (len + 255) / 256)))
+    else
+        (if (len >= 2048 and workers >= 2) @min(max_slices, @max(2, len / 2048)) else 1);
+    for (1..ns) |i| slices[i] = if (pinned) (len * i) / ns else @min(len, ((len * i / ns) + 63) & ~@as(usize, 63));
+    slices[ns] = len;
+    return ns;
 }

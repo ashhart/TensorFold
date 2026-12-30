@@ -165,6 +165,116 @@ test "dsv41 turbo bytes: prenorm, postnorm and the head's hcpre+rmsnorm" {
     try std.testing.expectEqual(@as(usize, 0), b.bad);
 }
 
+test "dsv41 turbo bytes: multi-row batched hcPart and short-context indexer bypass keep 0-ULP parity" {
+    var b = try Bench.init();
+    defer b.deinit();
+    const dt = if (b.p.decode_turbo) |*q| q else return error.SkipZigTest;
+    const sources = @import("kernel_sources");
+    const ref_src = try std.fmt.allocPrint(Bench.a, "#define TF_CTL 9\n{s}", .{sources.dsv41.decode_turbo});
+    defer Bench.a.free(ref_src);
+    var dt_ref = try pl.decode_turbo.Pipelines.loadSource(b.device, ref_src);
+    defer dt_ref.deinit();
+    const fu = pl.fused;
+    for ([_]u32{ 1024, 20480 }) |hc_dim| for (row_counts) |rows| {
+        const R: usize = rows;
+        const x = try b.bf16(R * hc_dim);
+        const fn_w = try b.f32s(24 * hc_dim);
+        const sc_w = try b.f32s(3);
+        const bs_w = try b.f32s(24);
+        const part0 = try b.raw(fu.mixScratch(R));
+        const part1 = try b.raw(fu.mixScratch(R));
+        const pre = try b.pair(R * 4 * 4);
+        const post = try b.pair(R * 4 * 4);
+        const comb = try b.pair(R * 16 * 4);
+        const h: fu.Hc = .{ .dim = hc_dim, .iters = 20, .eps = 1e-20, .hc_eps = 1e-6, .alpha = 2.0 };
+        const m0: fu.Mix = .{ .x = cv(fu.Ref, x), .w = .{ cv(fu.Ref, fn_w), cv(fu.Ref, sc_w), cv(fu.Ref, bs_w) }, .out = .{ cv(fu.Ref, pre[0]), cv(fu.Ref, post[0]), cv(fu.Ref, comb[0]) }, .part = cv(fu.Ref, part0), .h = h };
+        const m1: fu.Mix = .{ .x = cv(fu.Ref, x), .w = .{ cv(fu.Ref, fn_w), cv(fu.Ref, sc_w), cv(fu.Ref, bs_w) }, .out = .{ cv(fu.Ref, pre[1]), cv(fu.Ref, post[1]), cv(fu.Ref, comb[1]) }, .part = cv(fu.Ref, part1), .h = h };
+        const s = b.open();
+        pl.decode_turbo.hcPartGroups(dt_ref.hc_part, s.e, m0, rows, rows);
+        pl.decode_turbo.hcPart(dt, s.e, m1, rows);
+        s.e.barrier();
+        fu.mixFinish(&b.p.fused, s.e, m0, rows);
+        fu.mixFinish(&b.p.fused, s.e, m1, rows);
+        try Bench.close(s);
+        b.same("hc_part_turbo part", rows, 25 * 8 * 2, .{ part0, part1 });
+        b.same("hc_part_turbo comb", rows, 16 * 2, comb);
+    };
+    // Short-context (keys <= 512) Sparse-Indexer bypass vs full indexer.select across single and multi-slot launches.
+    var cfg = fixture.config();
+    cfg.heads = 16;
+    const rig = try fixture.Rig.initWith(Bench.a, std.testing.io, cfg, 1024, 0x5120);
+    defer rig.deinit();
+    var slot_b = try pkg.kv.Slot.init(Bench.a, rig.device, &rig.c, 1024);
+    defer slot_b.deinit();
+    const sel_cap: usize = max_rows * pl.attn.max_selected * 4;
+    const qdim: usize = @as(usize, rig.c.index_heads) * rig.c.index_dim;
+    b.rng.random().bytes(rig.s.bytes(rig.s.ixqc, max_rows * qdim / 2));
+    for (rig.s.bytes(rig.s.ixqs, max_rows * qdim / 32)) |*sb| sb.* = 125 + b.rng.random().uintLessThan(u8, 4);
+    for (rig.s.u16s(rig.s.ixw, max_rows * rig.c.index_heads)) |*wv| wv.* = 0x3C00;
+    for ([_]u32{ 0, 7, 128, 508 }) |p0| for ([_]u32{ 1, 4 }) |rows| {
+        fixture.fillPast(&rig.c, &rig.slot, p0 + rows, 0x5121 + p0);
+        for ([_]u32{ 1, 3, 4 }) |li| {
+            const w = &rig.layers[li];
+            const ratio = rig.c.compressRatio(li);
+            try rig.s.writeRows(&rig.c, p0, rows);
+            const x = rig.ctx(&rig.slot, p0, rows);
+            const sel_bytes: usize = @as(usize, rows) * pl.attn.max_selected * 4;
+            @memset(rig.s.bytes(rig.s.sel, sel_cap), 0xCC);
+            {
+                const p = fixture.Pass.begin(rig.queue);
+                try pkg.indexer.select(&x, p.e, w, ratio, null);
+                try p.finish();
+            }
+            const want_sel = try Bench.a.dupe(u8, rig.s.bytes(rig.s.sel, sel_bytes));
+            defer Bench.a.free(want_sel);
+            @memset(rig.s.bytes(rig.s.sel, sel_cap), 0x33);
+            {
+                const p = fixture.Pass.begin(rig.queue);
+                try pkg.indexer.selectIdentityNoBarrier(&x, p.e, ratio, null);
+                try p.finish();
+            }
+            var parts_buf: [pl.max_rows]pkg.ctx.Ctx = undefined;
+            try std.testing.expect(pkg.indexer.canBypassScores(&x, w, ratio, x.parts(&parts_buf)));
+            try std.testing.expectEqualSlices(u8, want_sel, rig.s.bytes(rig.s.sel, sel_bytes));
+        }
+    };
+    fixture.fillPast(&rig.c, &rig.slot, 20, 0x6111);
+    fixture.fillPast(&rig.c, &slot_b, 512, 0x6222);
+    try rig.s.writeSpans(&rig.c, &.{ .{ .p0 = 0, .n = 1 }, .{ .p0 = 508, .n = 4 } });
+    const segs = [_]pkg.ctx.Seg{
+        .{ .slot = &rig.slot, .p0 = 0, .r0 = 0, .n = 1 },
+        .{ .slot = &slot_b, .p0 = 508, .r0 = 1, .n = 4 },
+    };
+    var x_seg = rig.ctx(&rig.slot, 0, 5);
+    x_seg.segs = &segs;
+    for ([_]u32{ 1, 3, 4 }) |li| {
+        const w = &rig.layers[li];
+        const ratio = rig.c.compressRatio(li);
+        const sel_bytes: usize = 5 * pl.attn.max_selected * 4;
+        @memset(rig.s.bytes(rig.s.sel, sel_cap), 0xCC);
+        {
+            const p = fixture.Pass.begin(rig.queue);
+            pkg.segs.declare(&x_seg, p.e);
+            const tab = try pkg.segs.table(&x_seg, li);
+            try pkg.indexer.select(&x_seg, p.e, w, ratio, tab);
+            try p.finish();
+        }
+        const want_sel = try Bench.a.dupe(u8, rig.s.bytes(rig.s.sel, sel_bytes));
+        defer Bench.a.free(want_sel);
+        @memset(rig.s.bytes(rig.s.sel, sel_cap), 0x33);
+        {
+            const p = fixture.Pass.begin(rig.queue);
+            const tab = try pkg.segs.table(&x_seg, li);
+            try pkg.indexer.selectIdentityNoBarrier(&x_seg, p.e, ratio, tab);
+            try p.finish();
+        }
+        var parts_buf: [pl.max_rows]pkg.ctx.Ctx = undefined;
+        try std.testing.expect(pkg.indexer.canBypassScores(&x_seg, w, ratio, x_seg.parts(&parts_buf)));
+        try std.testing.expectEqualSlices(u8, want_sel, rig.s.bytes(rig.s.sel, sel_bytes));
+    }
+    try std.testing.expectEqual(@as(usize, 0), b.bad);
+}
+
 test "dsv41 turbo bytes: combpost, and combpost with the next layer's prenorm" {
     var b = try Bench.init();
     defer b.deinit();

@@ -4,6 +4,7 @@ const host = @import("dsv41");
 const lanes = host.lanes;
 const prompt = @import("prompt.zig");
 const pooled = @import("target_pool.zig");
+const logprob = @import("target_logprob.zig");
 
 /// Score every prompt token after the first (ids[1..]), then the first reply token (`first`: its row, `first_k`).
 pub fn run(t: anytype, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64, k: u8, out: *std.ArrayList(lanes.logprob.Row), first: ?*lanes.logprob.Row, first_k: u8) !u32 {
@@ -48,11 +49,11 @@ pub fn run(t: anytype, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: 
         t.ringTaps(s, upto);
         const lg = pr.logits(c);
         const base: usize = @intCast(upto - pr.head);
-        for (0..pr.head) |j| {
-            const pos = base + j;
-            if (pos + 1 >= hist.len) continue;
-            const row = lanes.logprob.rankedF32Row(lg[j * V ..][0..V], hist[pos + 1], k);
-            try out.append(t.a, row);
+        const scored: usize = @min(@as(usize, pr.head), hist.len -| (base + 1));
+        if (scored > 0) {
+            const start_out = out.items.len;
+            try out.resize(t.a, start_out + scored);
+            logprob.rankedRowsPool(t.a, &t.lp_pool, lg, 0, V, hist[base + 1 ..][0..scored], k, out.items[start_out..][0..scored]);
         }
         end = upto;
     }
