@@ -469,7 +469,24 @@ pub fn buildSequence(a: std.mem.Allocator, len: usize, seed_ids: ?[]const u32) !
     return out;
 }
 
-pub fn runGreedy128k(a: std.mem.Allocator, dir: []const u8, drafter_dir: ?[]const u8, prompt: []const u32, max_new: u32) !struct { tokens: []u32, drafted: u64 } {
+pub const GreedyRun = struct {
+    tokens: []u32,
+    drafted: u64,
+    accepted: u64,
+
+    pub fn acceptanceRate(r: GreedyRun) f64 {
+        if (r.drafted == 0) return 0.0;
+        return @as(f64, @floatFromInt(r.accepted)) / @as(f64, @floatFromInt(r.drafted));
+    }
+
+    pub fn checkDraftAcceptance(r: GreedyRun) !void {
+        try std.testing.expect(r.drafted > 0);
+        try std.testing.expect(r.accepted > 0);
+        try std.testing.expect(r.accepted <= r.drafted);
+    }
+};
+
+pub fn runGreedy128k(a: std.mem.Allocator, dir: []const u8, drafter_dir: ?[]const u8, prompt: []const u32, max_new: u32) !GreedyRun {
     const dev: hip.Device = .{ .index = 0, .caps = hip.Device.capsOf(0) orelse return error.NoDevice, .policy = .{} };
     var problem: []const u8 = "";
     var loaded = try family.native.open(a, a, std.testing.io, dev, dir, .{
@@ -503,5 +520,5 @@ pub fn runGreedy128k(a: std.mem.Allocator, dir: []const u8, drafter_dir: ?[]cons
 
     try le.addStream(&s);
     while (le.activeCount() > 0) try le.step();
-    return .{ .tokens = try a.dupe(u32, s.emitted()), .drafted = s.drafted };
+    return .{ .tokens = try a.dupe(u32, s.emitted()), .drafted = s.drafted, .accepted = s.accepted };
 }

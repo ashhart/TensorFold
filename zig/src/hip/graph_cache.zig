@@ -4,8 +4,8 @@ const std = @import("std");
 const hip_graph = @import("graph.zig");
 const Stream = @import("stream.zig").Stream;
 
-/// Shapes kept at once; the least recently used one is dropped for a new one.
-const max_entries = 256;
+/// Default shapes kept at once; the least recently used one is dropped for a new one.
+pub const default_max_entries: usize = 64;
 
 pub const State = enum { seen, ready, failed };
 
@@ -29,6 +29,7 @@ pub fn CacheOf(comptime Key: type, comptime Out: type, comptime Exec: type) type
         };
 
         gpa: std.mem.Allocator,
+        max_entries: usize = default_max_entries,
         entries: std.ArrayList(Entry) = .empty,
         clock: u64 = 0,
         /// Launches run, replayed and captured; the host's nanoseconds from a launch's start to its work queued.
@@ -41,6 +42,11 @@ pub fn CacheOf(comptime Key: type, comptime Out: type, comptime Exec: type) type
 
         pub fn init(gpa: std.mem.Allocator) Self {
             return .{ .gpa = gpa };
+        }
+
+        pub fn initWithCap(gpa: std.mem.Allocator, max_entries: usize) Self {
+            std.debug.assert(max_entries > 0);
+            return .{ .gpa = gpa, .max_entries = max_entries };
         }
 
         pub fn deinit(g: *Self) void {
@@ -56,7 +62,7 @@ pub fn CacheOf(comptime Key: type, comptime Out: type, comptime Exec: type) type
                 e.hits +|= 1;
                 return e;
             };
-            if (g.entries.items.len >= max_entries) {
+            if (g.entries.items.len >= g.max_entries) {
                 var oldest: usize = 0;
                 for (g.entries.items, 0..) |e, i| if (e.tick < g.entries.items[oldest].tick) {
                     oldest = i;
@@ -131,4 +137,42 @@ test "a held replay is the shape's until the cache drops it" {
     try std.testing.expectEqual(@as(usize, 1), drops);
     try std.testing.expectEqual(State.failed, (try c.find(7)).state);
     c.deinit();
+}
+
+test "default graph cache capacity stays 64 and initWithCap scopes larger capacities" {
+    const Fake = struct {
+        drops: *usize,
+        fn deinit(f: *@This()) void {
+            f.drops.* += 1;
+        }
+    };
+    try std.testing.expectEqual(@as(usize, 64), default_max_entries);
+
+    var default_drops: usize = 0;
+    var def = CacheOf(u32, u8, Fake).init(std.testing.allocator);
+    defer def.deinit();
+    try std.testing.expectEqual(@as(usize, 64), def.max_entries);
+    for (0..64) |i| {
+        const e = try def.find(@intCast(i));
+        def.hold(e, .{ .drops = &default_drops }, 0);
+    }
+    try std.testing.expectEqual(@as(usize, 64), def.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), default_drops);
+    _ = try def.find(64);
+    try std.testing.expectEqual(@as(usize, 64), def.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 1), default_drops);
+
+    var wide_drops: usize = 0;
+    var wide = CacheOf(u32, u8, Fake).initWithCap(std.testing.allocator, 256);
+    defer wide.deinit();
+    try std.testing.expectEqual(@as(usize, 256), wide.max_entries);
+    for (0..256) |i| {
+        const e = try wide.find(@intCast(i));
+        wide.hold(e, .{ .drops = &wide_drops }, 0);
+    }
+    try std.testing.expectEqual(@as(usize, 256), wide.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), wide_drops);
+    _ = try wide.find(256);
+    try std.testing.expectEqual(@as(usize, 256), wide.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 1), wide_drops);
 }

@@ -201,6 +201,23 @@ test "muse_glimmer HIP parity host: tail KV restore and sentinel poisoning catch
     try std.testing.expectEqualSlices(u8, &kv_plain.digest, &(try h.hashLiveKvBytes(a, &kv, 0, end)).digest);
 }
 
+test "muse_glimmer HIP parity host: 128K draft acceptance check rejects zero accepted drafts" {
+    const ok: h.GreedyRun = .{ .tokens = &.{}, .drafted = 32, .accepted = 12 };
+    try ok.checkDraftAcceptance();
+    try std.testing.expectEqual(@as(f64, 12.0 / 32.0), ok.acceptanceRate());
+
+    const zero_accepted: h.GreedyRun = .{ .tokens = &.{}, .drafted = 32, .accepted = 0 };
+    try std.testing.expectEqual(@as(f64, 0.0), zero_accepted.acceptanceRate());
+    try std.testing.expectError(error.TestUnexpectedResult, zero_accepted.checkDraftAcceptance());
+
+    const zero_drafted: h.GreedyRun = .{ .tokens = &.{}, .drafted = 0, .accepted = 0 };
+    try std.testing.expectEqual(@as(f64, 0.0), zero_drafted.acceptanceRate());
+    try std.testing.expectError(error.TestUnexpectedResult, zero_drafted.checkDraftAcceptance());
+
+    const over_accepted: h.GreedyRun = .{ .tokens = &.{}, .drafted = 16, .accepted = 17 };
+    try std.testing.expectError(error.TestUnexpectedResult, over_accepted.checkDraftAcceptance());
+}
+
 test "muse_glimmer HIP parity: teacher-forced FP32 logits match PyTorch and are bit-exact across prompt, verify and decode" {
     const dir = platform.getenv("TF_MG_DIR") orelse return error.MissingCheckpointPath;
     const ids_path = platform.getenv("TF_MG_IDS") orelse return error.MissingReferenceIds;
@@ -468,9 +485,9 @@ test "muse_glimmer HIP parity: full 128K exact tokens, FP32 logits, live KV byte
     defer a.free(plain.tokens);
     const drafted = try h.runGreedy128k(a, dir, drafter_dir, prompt, h.decode_128k_steps);
     defer a.free(drafted.tokens);
-    std.debug.print("128K context (prompt {d}, decode {d}): drafted {d} tokens; plain==drafted {}\n", .{ prompt.len, plain.tokens.len, drafted.drafted, std.mem.eql(u32, plain.tokens, drafted.tokens) });
+    std.debug.print("128K context (prompt {d}, decode {d}): accepted {d}/{d} ({d:.1}%) drafted tokens; plain==drafted {}\n", .{ prompt.len, plain.tokens.len, drafted.accepted, drafted.drafted, drafted.acceptanceRate() * 100.0, std.mem.eql(u32, plain.tokens, drafted.tokens) });
     try std.testing.expectEqual(@as(usize, h.decode_128k_steps), plain.tokens.len);
-    try std.testing.expect(drafted.drafted > 0);
+    try drafted.checkDraftAcceptance();
     try std.testing.expectEqualSlices(u32, plain.tokens, drafted.tokens);
 
     // 2. Full 128K exact FP32 logits and exact live BF16 KV bytes across decode, multi-row verify and 32-row prompt.
