@@ -74,6 +74,14 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     }) });
     b.step("tf-ling-cpu-decode", "Greedy Ling-3.0-tiny decode on the CPU from the Q4_K_M GGUF and prompt token IDs")
         .dependOn(&b.addInstallArtifact(decode, .{}).step);
+    const probe = b.addExecutable(.{ .name = "ling-cpu-moe-probe", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/ling_cpu_moe_probe.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "ling_cpu", .module = release_cpu }},
+    }) });
+    b.step("tf-ling-cpu-moe-probe", "Serial-vs-grouped Ling CPU MoE probe: expert-call counts, wall time and byte equality (#3622)")
+        .dependOn(&b.addInstallArtifact(probe, .{}).step);
 }
 
 fn avx2Body(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void {

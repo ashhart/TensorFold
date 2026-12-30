@@ -308,3 +308,42 @@ test "stepBatch refuses a repeated session, a poisoned one and a full one withou
     try std.testing.expectError(error.CpuPoisonedState, Forward.Session.stepBatch(&.{ &s0, &s1 }, &.{ 1, 2 }, &logits, pk, &scratch));
     try std.testing.expect(!s0.state.poisoned);
 }
+
+/// The same tensors as Synthetic but pinned to the per-(row, pick) MoE dispatch
+/// at every row count, so a grouped run can be checked against it byte for byte.
+const Serial = struct {
+    inner: Synthetic,
+    pub const moe_serial = true;
+
+    fn deinit(s: *Serial) void {
+        s.inner.deinit();
+    }
+    pub fn values(s: *Serial, a: std.mem.Allocator, name: []const u8, shape: []const usize) ![]f32 {
+        return s.inner.values(a, name, shape);
+    }
+    pub fn project(s: *Serial, name: []const u8, x: []const f32, y: []f32, rows: usize, width: usize, outputs: usize, rounded: bool, threads: usize) !void {
+        return s.inner.project(name, x, y, rows, width, outputs, rounded, threads);
+    }
+    pub fn embed(s: *Serial, ids: []const u32, out: []f32) !void {
+        return s.inner.embed(ids, out);
+    }
+};
+const ForwardSerial = @import("cpu_forward.zig").Forward(Serial);
+
+test "grouped expert rows reproduce the per-pair serial bytes on prompts of 2, 3, 5 and 6 rows" {
+    const a = std.testing.allocator;
+    var serial_source = Serial{ .inner = .{ .arena = std.heap.ArenaAllocator.init(a), .hidden = 64 } };
+    defer serial_source.deinit();
+    var grouped_source = Synthetic{ .arena = std.heap.ArenaAllocator.init(a), .hidden = 64 };
+    defer grouped_source.deinit();
+    const c = tiny();
+    const ids = [_]u32{ 3, 17, 5, 40, 9, 22 };
+    for ([_]usize{ 2, 3, 5, 6 }) |rows| {
+        var want = try ForwardSerial.run(a, &serial_source, &c, ids[0..rows], 1, null, null);
+        defer want.deinit();
+        var got = try Forward.run(a, &grouped_source, &c, ids[0..rows], 1, null, null);
+        defer got.deinit();
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want.logits), std.mem.sliceAsBytes(got.logits));
+        try std.testing.expectEqualSlices(u32, want.picks, got.picks);
+    }
+}

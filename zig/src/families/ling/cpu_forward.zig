@@ -157,27 +157,76 @@ pub fn Forward(comptime Source: type) type {
                 try route.checkBias(bias, shape);
                 const out = try self.alloc(c.hidden);
                 @memset(out, 0);
+                const pairs = self.count * c.topk;
+                const sel = try self.a.alloc(route.Pick, pairs);
                 for (0..self.count) |t| {
                     var selected: [route.max_topk]route.Pick = undefined;
                     const n = route.selectF32(scores[t * c.experts ..][0..c.experts], bias, selected[0..c.topk], shape);
                     if (n != c.topk) return error.CpuRoute;
-                    for (selected[0..n], 0..) |pick, j| picks[t * c.topk + j] = pick.id;
-                    if (comptime @hasDecl(Source, "projectExperts")) if (self.threads > 1) {
+                    for (selected[0..n], 0..) |pick, j| {
+                        picks[t * c.topk + j] = pick.id;
+                        sel[t * c.topk + j] = pick;
+                    }
+                }
+                if (@hasDecl(Source, "projectExperts") and self.threads > 1) {
+                    for (0..self.count) |t| {
                         var ids: [route.max_topk]u32 = undefined;
-                        for (selected[0..n], 0..) |pick, j| ids[j] = pick.id;
-                        const ys = try self.a.alloc(f32, n * c.hidden);
-                        try self.source.projectExperts(p, ids[0..n], x[t * c.hidden ..][0..c.hidden], ys, c.hidden, c.moe_inter, c.expert_limit[layer], self.threads);
-                        for (selected[0..n], 0..) |pick, j| {
+                        for (sel[t * c.topk ..][0..c.topk], 0..) |pick, j| ids[j] = pick.id;
+                        const ys = try self.a.alloc(f32, c.topk * c.hidden);
+                        try self.source.projectExperts(p, ids[0..c.topk], x[t * c.hidden ..][0..c.hidden], ys, c.hidden, c.moe_inter, c.expert_limit[layer], self.threads);
+                        for (sel[t * c.topk ..][0..c.topk], 0..) |pick, j| {
                             for (out[t * c.hidden ..][0..c.hidden], ys[j * c.hidden ..][0..c.hidden]) |*o, v| o.* += v * pick.wt;
                         }
-                        continue;
-                    };
+                    }
+                } else if ((comptime @hasDecl(Source, "moe_serial") and Source.moe_serial) or self.count == 1) {
                     const one = Run{ .a = self.a, .source = self.source, .c = c, .threads = self.threads, .count = 1 };
-                    for (selected[0..n]) |pick| {
+                    for (0..self.count) |t| for (sel[t * c.topk ..][0..c.topk]) |pick| {
                         const prefix = try std.fmt.allocPrint(self.a, "{s}experts.{d}.", .{ p, pick.id });
                         const y = try one.mlp(x[t * c.hidden ..][0..c.hidden], prefix, c.moe_inter, c.expert_limit[layer]);
                         for (out[t * c.hidden ..][0..c.hidden], y) |*o, v| o.* += v * pick.wt;
+                    };
+                } else {
+                    // Grouped launch: sort the step's (row, pick) pairs by expert id so each
+                    // used expert runs one mlp over its whole row group instead of one mlp
+                    // per pair. `gy` keeps every pair's expert row so the weighted combine
+                    // still adds each token's contributions in pick order — the same bytes
+                    // the per-pair loop produced.
+                    const counts = try self.a.alloc(usize, c.experts);
+                    @memset(counts, 0);
+                    for (sel) |pick| counts[pick.id] += 1;
+                    const offs = try self.a.alloc(usize, c.experts + 1);
+                    offs[0] = 0;
+                    for (counts, 0..) |k, e| offs[e + 1] = offs[e] + k;
+                    const order = try self.a.alloc(usize, pairs);
+                    const cursor = try self.a.alloc(usize, c.experts);
+                    @memcpy(cursor, offs[0..c.experts]);
+                    for (sel, 0..) |pick, pidx| {
+                        order[cursor[pick.id]] = pidx;
+                        cursor[pick.id] += 1;
                     }
+                    const gy = try self.a.alloc(f32, pairs * c.hidden);
+                    const one = Run{ .a = self.a, .source = self.source, .c = c, .threads = self.threads, .count = 1 };
+                    for (0..c.experts) |e| {
+                        const k = counts[e];
+                        if (k == 0) continue;
+                        const slots = order[offs[e]..][0..k];
+                        const prefix = try std.fmt.allocPrint(self.a, "{s}experts.{d}.", .{ p, e });
+                        if (k == 1) {
+                            const pidx = slots[0];
+                            const y = try one.mlp(x[(pidx / c.topk) * c.hidden ..][0..c.hidden], prefix, c.moe_inter, c.expert_limit[layer]);
+                            @memcpy(gy[pidx * c.hidden ..][0..c.hidden], y);
+                            continue;
+                        }
+                        const xs = try self.a.alloc(f32, k * c.hidden);
+                        for (slots, 0..) |pidx, i| @memcpy(xs[i * c.hidden ..][0..c.hidden], x[(pidx / c.topk) * c.hidden ..][0..c.hidden]);
+                        const many = Run{ .a = self.a, .source = self.source, .c = c, .threads = self.threads, .count = k };
+                        const y = try many.mlp(xs, prefix, c.moe_inter, c.expert_limit[layer]);
+                        for (slots, 0..) |pidx, i| @memcpy(gy[pidx * c.hidden ..][0..c.hidden], y[i * c.hidden ..][0..c.hidden]);
+                    }
+                    for (0..self.count) |t| for (0..c.topk) |j| {
+                        const pidx = t * c.topk + j;
+                        for (out[t * c.hidden ..][0..c.hidden], gy[pidx * c.hidden ..][0..c.hidden]) |*o, v| o.* += v * sel[pidx].wt;
+                    };
                 }
                 const shared = try self.mlp(x, try self.name(p, "shared_experts."), c.shared_inter, c.shared_limit[layer]);
                 for (out, shared) |*o, v| o.* = op.round(op.round(o.*) + v);
