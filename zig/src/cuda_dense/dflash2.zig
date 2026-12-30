@@ -198,7 +198,7 @@ pub fn Drafter(comptime R: type) type {
 }
 
 /// --drafter-bits: 4 (the default) rounds the draft's fusion and layer projections to NVFP4 at load, 0 keeps them.
-fn prepared(bits: u8) !op.Preparation {
+pub fn prepared(bits: u8) !op.Preparation {
     return switch (bits) {
         0 => .{ .mode = .bf16_reference },
         4 => .{ .mode = .prepared_q4_reference, .quantization_verified = true, .source_sha256 = nvfp4.signature() },

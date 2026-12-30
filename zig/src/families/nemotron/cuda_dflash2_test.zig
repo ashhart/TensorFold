@@ -94,6 +94,7 @@ test "Nemotron DFlash2: a mask past the vocabulary, a tap named twice and anothe
         defer a.free(text);
         if (std.mem.eql(u8, layers, "52")) _ = try config.parse(a, text, target, &field) else try std.testing.expectError(error.DraftForAnotherTarget, config.parse(a, text, target, &field));
     };
+    try std.testing.expect(std.mem.indexOf(u8, dflash2.words(error.DrafterBitsUnsupported).?, "on Nemotron") != null); // not the dense engine's
 }
 
 test "Nemotron DFlash2: --drafter's kind follows the config's architecture, LiLiCorr's for any other" {

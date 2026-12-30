@@ -36,10 +36,9 @@ pub fn weightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     return file.size;
 }
 
-/// A DFlash2 drafter, its tensors served as stored: 4 is the flag's default, 0 names the checkpoint's own width.
+/// A DFlash2 drafter in the width --drafter-bits names (cuda_dense/dflash2.zig prepared).
 fn openDFlash2(gpa: std.mem.Allocator, io: std.Io, own: *native.Owned, dir: []const u8, bits: u8) !Opened {
-    if (bits != 0 and bits != 4) return error.DrafterBitsUnsupported;
-    const d = try dflash2.Draft.open(gpa, io, &own.lanes, dir);
+    const d = try dflash2.Draft.open(gpa, io, &own.lanes, dir, bits);
     const Hooks = struct {
         fn close(x: *anyopaque) void {
             @as(*dflash2.Draft, @ptrCast(@alignCast(x))).deinit();
