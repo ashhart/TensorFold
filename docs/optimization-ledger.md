@@ -33,6 +33,10 @@ Shared helpers that hold the cross-family parts:
 Flash Next CUDA sampled reductions: one check in top-k and batched verify/draft completions prepared (#2920);
 CUDA candidate bytes, parity and served/speed qualification are pending.
 
+Flash Next CUDA embedded Qwen4 MTP has a default-off exact QSA selection reuse candidate (#6545). Reuse requires
+bit-identical BF16 query words and an unchanged completed-pool prefix; a mismatch takes fresh selection. Live
+served-output and speed qualification are pending.
+
 Qwen3.8-27B on Thor has an opt-in cuBLASLt path for 4,096-row NVFP4 gate/up prefill ([#8043], closed [#7431]).
 Operator byte equality and timing were measured on Thor. Served token identity and prompt latency are pending.
 
