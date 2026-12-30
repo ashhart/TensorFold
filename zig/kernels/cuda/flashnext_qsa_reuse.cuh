@@ -5,60 +5,11 @@ namespace mtp_qsa {
 }
 
 extern "C" __global__ void __launch_bounds__(256) fn_qsa_reuse_guard(
-        const __nv_bfloat16* iq, const __nv_bfloat16* saved, int* hit, int count, int allow, int mode) { flashnext_pdl::enter();
+        const __nv_bfloat16* iq, const __nv_bfloat16* saved, int* hit, int count, int allow) { flashnext_pdl::enter();
     const auto* q = reinterpret_cast<const uint16_t*>(iq);
     const auto* a = reinterpret_cast<const uint16_t*>(saved);
-    if (!allow || mode == 1) {
-        if (threadIdx.x == 0) *hit = allow && mode == 1;
-        return;
-    }
-    if (mode == 2) {
-        __shared__ float diff[256];
-        __shared__ float base[256];
-        __shared__ int finite_words[256];
-        float scale = 0.0f;
-        int finite = 1;
-        for (int i = threadIdx.x; i < count; i += blockDim.x) {
-            const float x = __bfloat162float(iq[i]);
-            const float y = __bfloat162float(saved[i]);
-            finite &= isfinite(x) && isfinite(y);
-            scale = fmaxf(scale, fmaxf(fabsf(x), fabsf(y)));
-        }
-        diff[threadIdx.x] = scale;
-        finite_words[threadIdx.x] = finite;
-        __syncthreads();
-        for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-            if (threadIdx.x < stride) {
-                diff[threadIdx.x] = fmaxf(diff[threadIdx.x], diff[threadIdx.x + stride]);
-                finite_words[threadIdx.x] &= finite_words[threadIdx.x + stride];
-            }
-            __syncthreads();
-        }
-        scale = diff[0];
-        float d = 0.0f;
-        float b = 0.0f;
-        if (finite_words[0] && scale > 0.0f) {
-            for (int i = threadIdx.x; i < count; i += blockDim.x) {
-                const float x = __bfloat162float(iq[i]) / scale;
-                const float y = __bfloat162float(saved[i]) / scale;
-                const float delta = x - y;
-                d += delta * delta;
-                b += y * y;
-            }
-        }
-        diff[threadIdx.x] = d;
-        base[threadIdx.x] = b;
-        __syncthreads();
-        for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-            if (threadIdx.x < stride) {
-                diff[threadIdx.x] += diff[threadIdx.x + stride];
-                base[threadIdx.x] += base[threadIdx.x + stride];
-            }
-            __syncthreads();
-        }
-        if (threadIdx.x == 0) {
-            *hit = finite_words[0] && diff[0] <= 0.0004f * base[0];
-        }
+    if (!allow) {
+        if (threadIdx.x == 0) *hit = 0;
         return;
     }
     int mismatch = 0;
@@ -75,7 +26,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_qsa_scores_reuse(
     else mtp_qsa::qsa_tile::scores_body<8, 4, false>(iq, pooled, pos, scores, nb, 4, 512, 1, pg);
 }
 
-// MTP reuse policies. HIT is produced on the same stream by fn_qsa_reuse_guard; hits copy only pooled IDs and rebuild the live tail.
+// Exact MTP reuse. HIT is produced on the same stream by fn_qsa_reuse_guard; hits copy only pooled IDs and rebuild the live tail.
 extern "C" __global__ void __launch_bounds__(1024) fn_qsa_select_reuse(const float* sc,
                                                                          const __nv_bfloat16* IQ,
                                                                          const int* pos0, int* ids,

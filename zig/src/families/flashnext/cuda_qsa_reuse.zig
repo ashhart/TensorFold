@@ -3,14 +3,11 @@ const std = @import("std");
 const cuda = @import("cuda");
 const geom = @import("cuda_shape.zig");
 
-pub const Strategy = enum(u32) { exact = 0, step_zero = 1, periodic2 = 2, adaptive = 3 };
-pub const Settings = struct { strategy: Strategy = .exact, measure_overlap: bool = false };
-pub const GuardMode = enum(c_int) { exact = 0, always = 1, drift = 2 };
+pub const Settings = struct { measure_overlap: bool = false };
 
 pub const Call = struct {
     anchor: u64,
     allow: bool,
-    guard_mode: GuardMode,
     measure_overlap: bool = false,
     step: usize = 0,
 };
@@ -18,15 +15,13 @@ pub const Functions = struct {
     guard: cuda.Function,
     scores: cuda.Function,
     select: cuda.Function,
-    strategy: Strategy,
     measure_overlap: bool,
 
-    fn lookup(module: cuda.Module, strategy: Strategy, measure_overlap: bool) !Functions {
+    fn lookup(module: cuda.Module, measure_overlap: bool) !Functions {
         const f: Functions = .{
             .guard = try module.function("fn_qsa_reuse_guard"),
             .scores = try module.function("fn_qsa_scores_reuse"),
             .select = try module.function("fn_qsa_select_reuse"),
-            .strategy = strategy,
             .measure_overlap = measure_overlap,
         };
         if (try f.guard.attribute(.max_threads_per_block) < 256 or
@@ -57,9 +52,7 @@ pub fn NS(comptime S: geom.Shape) type {
 
         pub fn load(module: cuda.Module) ?Functions {
             if (!enabled()) return null;
-            const raw = @import("sys").environment.read(u32, "TF_QWEN4_MTP_QSA_REUSE_POLICY", 0) catch 0;
-            const strategy: Strategy = if (raw <= @backingInt(Strategy.adaptive)) @fromBackingInt(@intCast(raw)) else .exact;
-            return Functions.lookup(module, strategy, overlapMeasurementEnabled()) catch null;
+            return Functions.lookup(module, overlapMeasurementEnabled()) catch null;
         }
 
         // The output row occupies the first wide*2 bytes. The remainder is private draft scratch.
@@ -72,9 +65,6 @@ pub fn NS(comptime S: geom.Shape) type {
         pub const Proposal = struct {
             previous: ?usize = null,
             step: usize = 0,
-            since_refresh: usize = 0,
-            acceptance_known: bool = false,
-            acceptance: f32 = 0,
 
             pub fn plan(self: *Proposal, d: anytype, k: anytype, rows: usize) ?Call {
                 const prev = self.previous;
@@ -82,36 +72,13 @@ pub fn NS(comptime S: geom.Shape) type {
                 if (!supported or rows != 1 or d.media != null or d.out.len < S.wide * 2 + anchor_bytes or k.reuse == null) return null;
                 const end = d.len + 1;
                 if (end <= S.dense_keys or (k.select_cl != null and selection_policy.clustered(1, end, S.index_ratio))) return null;
-                const strategy = k.reuse.?.strategy;
-                const same_pool = prev != null and prev.? == d.len and d.len / S.index_ratio == end / S.index_ratio;
-                var allow = false;
-                var guard_mode: GuardMode = .exact;
-                if (same_pool) switch (strategy) {
-                    .exact => {
-                        allow = true;
-                        guard_mode = .exact;
-                    },
-                    .step_zero => {
-                        allow = true;
-                        guard_mode = .always;
-                    },
-                    .periodic2 => {
-                        allow = self.since_refresh == 0;
-                        guard_mode = .always;
-                    },
-                    .adaptive => {
-                        allow = self.acceptance_known and self.acceptance >= 0.5 and self.step < 4;
-                        guard_mode = .drift;
-                    },
-                };
+                const allow = prev != null and prev.? == d.len and d.len / S.index_ratio == end / S.index_ratio;
                 self.previous = end;
                 const proposal_step = self.step;
                 self.step += 1;
-                if (allow) self.since_refresh += 1 else self.since_refresh = 0;
                 return .{
                     .anchor = d.out.ptr + S.wide * 2,
                     .allow = allow,
-                    .guard_mode = guard_mode,
                     .measure_overlap = k.reuse.?.measure_overlap,
                     .step = proposal_step,
                 };
@@ -137,7 +104,6 @@ pub fn NS(comptime S: geom.Shape) type {
                 for ([_]u64{ iq, call.anchor, hit }) |ptr| guard.add(ptr);
                 guard.add(wt.cint(words));
                 guard.add(allow);
-                guard.add(@backingInt(call.guard_mode));
                 try cuda.launch.launch(f.guard, cfg, p.stream, &guard);
             }
             if (end / S.index_ratio <= S.index_top) {
@@ -188,8 +154,8 @@ pub fn NS(comptime S: geom.Shape) type {
                     }
                 }
                 const ordered_equal = std.mem.eql(i32, &reused, &fresh);
-                std.debug.print("QSA_MTP_SELECTED_OVERLAP policy={s} hit={d} step={d} position={d} blocks={d}/{d} ordered_equal={s}\n", .{
-                    @tagName(f.strategy), hit_value, call.step, end, overlap_blocks, S.index_top, if (ordered_equal) "yes" else "no",
+                std.debug.print("QSA_MTP_SELECTED_OVERLAP mode=exact hit={d} step={d} position={d} blocks={d}/{d} ordered_equal={s}\n", .{
+                    hit_value, call.step, end, overlap_blocks, S.index_top, if (ordered_equal) "yes" else "no",
                 });
             }
         }
@@ -206,7 +172,7 @@ test "Qwen4 MTP QSA anchors are proposal local and invalidate on pool growth or 
     var b: q.Proposal = .{};
     const Drafter = struct { len: usize, media: ?u8, out: struct { ptr: u64, len: usize } };
     var d: Drafter = .{ .len = 2050, .media = null, .out = .{ .ptr = 1, .len = 65536 } };
-    const k = .{ .reuse = @as(?Settings, .{ .strategy = .exact }), .select_cl = @as(?u8, 1) };
+    const k = .{ .reuse = @as(?Settings, .{}), .select_cl = @as(?u8, 1) };
     try t.expect(a.plan(d, k, 1) == null);
     d.len += 1;
     try t.expect(!a.plan(d, k, 1).?.allow);
@@ -227,42 +193,6 @@ test "Qwen4 MTP QSA anchors are proposal local and invalidate on pool growth or 
     d.len = 16384;
     d.out.len = geom.qwen4_moe.wide * 2;
     try t.expect(a.plan(d, k, 1) == null);
-}
-
-test "Qwen4 MTP QSA policies refresh on pool growth and gate adaptive reuse on recent acceptance" {
-    const t = std.testing;
-    const Shape = geom.qwen4_moe;
-    const Drafter = struct { len: usize, media: ?u8 = null, out: struct { ptr: u64, len: usize } };
-    const k = .{ .reuse = @as(?Settings, .{ .strategy = .periodic2 }), .select_cl = @as(?u8, null) };
-    var d: Drafter = .{ .len = 2051, .out = .{ .ptr = 0x1000, .len = Shape.wide * 2 + 9_216 } };
-    var periodic: NS(Shape).Proposal = .{};
-    try t.expect(!periodic.plan(d, k, 1).?.allow); // prime
-    d.len += 1;
-    try t.expect(periodic.plan(d, k, 1).?.allow); // one reuse
-    d.len += 1;
-    try t.expect(!periodic.plan(d, k, 1).?.allow); // refresh every second sparse step
-    d.len += 1;
-    try t.expect(periodic.plan(d, k, 1).?.allow);
-    d.len += 1; // a completed pooled block always refreshes
-    try t.expect(!periodic.plan(d, k, 1).?.allow);
-
-    var adaptive: NS(Shape).Proposal = .{ .acceptance_known = true, .acceptance = 0.75 };
-    d.len = 2051;
-    try t.expect(!adaptive.plan(d, .{ .reuse = @as(?Settings, .{ .strategy = .adaptive }), .select_cl = @as(?u8, null) }, 1).?.allow);
-    d.len += 1;
-    try t.expect(adaptive.plan(d, .{ .reuse = @as(?Settings, .{ .strategy = .adaptive }), .select_cl = @as(?u8, null) }, 1).?.allow);
-    adaptive.step = 4;
-    d.len += 1;
-    try t.expect(!adaptive.plan(d, .{ .reuse = @as(?Settings, .{ .strategy = .adaptive }), .select_cl = @as(?u8, null) }, 1).?.allow);
-    adaptive.acceptance = 0.25;
-    adaptive.step = 1;
-    d.len += 1;
-    try t.expect(!adaptive.plan(d, .{ .reuse = @as(?Settings, .{ .strategy = .adaptive }), .select_cl = @as(?u8, null) }, 1).?.allow);
-
-    var diagnostic: NS(Shape).Proposal = .{};
-    d.len = 2051;
-    const diagnostic_call = diagnostic.plan(d, .{ .reuse = @as(?Settings, .{ .measure_overlap = true }), .select_cl = @as(?u8, null) }, 1).?;
-    try t.expect(!diagnostic_call.allow and diagnostic_call.measure_overlap);
 }
 
 test "Qwen4 MTP QSA mapped draft reserves and exposes its anchor before the next piece" {
@@ -309,7 +239,7 @@ test "Qwen4 MTP QSA mapped draft reserves and exposes its anchor before the next
         try t.expectEqual(draft.out.ptr + expected, draft.dlogits.ptr);
         draft.len = 2051;
         var proposal: NS(shape).Proposal = .{};
-        const kernels = .{ .reuse = @as(?Settings, .{ .strategy = .exact }), .select_cl = @as(?u8, null) };
+        const kernels = .{ .reuse = @as(?Settings, .{}), .select_cl = @as(?u8, null) };
         const call = proposal.plan(&draft, kernels, 1);
         try t.expectEqual(flag[0] == '1', call != null);
         if (call) |prime| {

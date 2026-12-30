@@ -200,10 +200,6 @@ pub fn Case(comptime contract: type, comptime B: type) type {
             const candidate = try s.rig.outputBytes();
             if (!std.mem.eql(u8, candidate, std.mem.sliceAsBytes(s.fixture.want))) return "reused ordered IDs, causal tail or untouched padding differ from the independent reference";
             if (!try s.backend.scoreChecks(&s.rig, s.fixture)) return "reuse hit, exact query guard, fresh score fallback or selector metadata differs";
-            if (!s.backend.corrupt) {
-                const overlap = try s.backend.approximateOverlapBlocks(&s.rig, s.fixture);
-                std.debug.print("QSA_APPROX_OVERLAP context_tokens={d} blocks={d}/{d}\n", .{ s.fixture.complete * ratio + s.fixture.hit_tail, overlap, top });
-            }
             return null;
         }
     };

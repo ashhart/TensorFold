@@ -28,15 +28,9 @@ const Backend = struct {
     query_first: u64 = 0,
     query_last: u64 = 0,
     query_multi: u64 = 0,
-    query_negative: u64 = 0,
-    query_high: u64 = 0,
-    query_low_double: u64 = 0,
-    query_low_anchor: u64 = 0,
-    query_zero: u64 = 0,
     nan_queries: [2]u64 = @splat(0),
     pooled: u64 = 0,
     reuse_pool: u64 = 0,
-    approximate_pool: u64 = 0,
     pg: extern struct { pt: u64 = 0, ps: i64 = 0, ptok: c_int = 0 } = .{},
     corrupt: bool = false,
     positions: [2]u64 = @splat(0),
@@ -48,8 +42,6 @@ const Backend = struct {
     candidate_trace: u64 = 0,
     fallback_trace: u64 = 0,
     next_trace: u64 = 0,
-    approximate_prime_trace: u64 = 0,
-    approximate_reuse_trace: u64 = 0,
     fresh_score_data: u64 = 0,
     prime_score_data: u64 = 0,
     hit_score_sentinel: u64 = 0,
@@ -70,16 +62,6 @@ const Backend = struct {
     anchor_query: u64 = 0,
     anchor_ids: u64 = 0,
     hits: u64 = 0,
-    approximate_anchor_query: u64 = 0,
-    approximate_anchor_ids: u64 = 0,
-    approximate_hit: u64 = 0,
-    approximate_prime_ids: u64 = 0,
-    approximate_prime_meta: [2]u64 = @splat(0),
-    approximate_fresh_scores: u64 = 0,
-    approximate_fresh_ids: u64 = 0,
-    approximate_fresh_meta: [2]u64 = @splat(0),
-    approximate_reuse_ids: u64 = 0,
-    approximate_reuse_meta: [2]u64 = @splat(0),
     candidate_ids: u64 = 0,
     fallback_fresh_scores: u64 = 0,
     fallback_reuse_scores: u64 = 0,
@@ -93,16 +75,6 @@ const Backend = struct {
         b.query_first = try r.input(std.mem.sliceAsBytes(f.query_first));
         b.query_last = try r.input(std.mem.sliceAsBytes(f.query_last));
         b.query_multi = try r.input(std.mem.sliceAsBytes(f.query_multi));
-        const negative: [common.query_count]u16 = @splat(0xbf80);
-        b.query_negative = try r.input(std.mem.asBytes(&negative));
-        const high: [common.query_count]u16 = @splat(0x4000);
-        b.query_high = try r.input(std.mem.asBytes(&high));
-        const low: [common.query_count]u16 = @splat(core.contract.spec.toBf16(1.0e-10));
-        const low_double: [common.query_count]u16 = @splat(core.contract.spec.toBf16(2.0e-10));
-        const zero_query: [common.query_count]u16 = @splat(0);
-        b.query_low_anchor = try r.input(std.mem.asBytes(&low));
-        b.query_low_double = try r.input(std.mem.asBytes(&low_double));
-        b.query_zero = try r.input(std.mem.asBytes(&zero_query));
         for (&b.nan_queries, 0..) |*addr, i| {
             var q: [common.query_count]u16 = @splat(0x3f80);
             q[17] = @intCast(0x7fc1 + i);
@@ -110,10 +82,6 @@ const Backend = struct {
         }
         b.pooled = try r.input(std.mem.sliceAsBytes(f.pooled));
         b.reuse_pool = b.pooled;
-        const approximate_pool = try r.gpu.gpa.alloc(u16, f.extra_complete * 128);
-        defer r.gpu.gpa.free(approximate_pool);
-        for (0..f.extra_complete) |block| @memset(approximate_pool[block * 128 ..][0..128], if (block < common.top) 0x3f80 else 0xbf80);
-        b.approximate_pool = try r.input(std.mem.sliceAsBytes(approximate_pool));
         b.pg = .{};
         if (f.complete == 515) {
             const per = 64;
@@ -166,8 +134,6 @@ const Backend = struct {
         b.candidate_trace = try r.scratch(@sizeOf(i32));
         b.fallback_trace = try r.scratch(@sizeOf(i32));
         b.next_trace = try r.scratch(@sizeOf(i32));
-        b.approximate_prime_trace = try r.scratch(@sizeOf(i32));
-        b.approximate_reuse_trace = try r.scratch(@sizeOf(i32));
         b.next_fresh_scores = try r.scratch(score_bytes);
         b.next_reuse_scores = try r.scratch(score_bytes);
         b.next_fresh_ids = try r.scratch(ids_bytes);
@@ -178,20 +144,7 @@ const Backend = struct {
         b.next_reuse_meta[1] = try r.scratch(@sizeOf(i32));
         b.anchor_query = try r.scratch(common.query_count * @sizeOf(u16));
         b.anchor_ids = try r.scratch(common.top * common.ratio * @sizeOf(i32));
-        b.hits = try r.scratch(12 * @sizeOf(i32));
-        b.approximate_anchor_query = try r.scratch(common.query_count * @sizeOf(u16));
-        b.approximate_anchor_ids = try r.scratch(common.top * common.ratio * @sizeOf(i32));
-        b.approximate_hit = try r.scratch(@sizeOf(i32));
-        b.approximate_prime_ids = try r.scratch(ids_bytes);
-        b.approximate_prime_meta[0] = try r.scratch(@sizeOf(i32));
-        b.approximate_prime_meta[1] = try r.scratch(@sizeOf(i32));
-        b.approximate_fresh_scores = try r.scratch(score_bytes);
-        b.approximate_fresh_ids = try r.scratch(ids_bytes);
-        b.approximate_fresh_meta[0] = try r.scratch(@sizeOf(i32));
-        b.approximate_fresh_meta[1] = try r.scratch(@sizeOf(i32));
-        b.approximate_reuse_ids = try r.scratch(ids_bytes);
-        b.approximate_reuse_meta[0] = try r.scratch(@sizeOf(i32));
-        b.approximate_reuse_meta[1] = try r.scratch(@sizeOf(i32));
+        b.hits = try r.scratch(6 * @sizeOf(i32));
         const sentinel = try r.gpu.gpa.alloc(u8, score_bytes);
         defer r.gpu.gpa.free(sentinel);
         @memset(sentinel, 0xff);
@@ -212,13 +165,13 @@ const Backend = struct {
         const ids_bytes = common.id_width * @sizeOf(i32);
         const anchor_query_bytes: usize = common.query_count * @sizeOf(u16);
         const anchor_ids_bytes: usize = common.top * common.ratio * @sizeOf(i32);
-        for ([_]u64{ b.fresh_score_data, b.prime_score_data, b.fresh_ids, b.prime_ids, b.anchor_query, b.anchor_ids, b.fallback_fresh_scores, b.fallback_reuse_scores, b.fallback_fresh_ids, b.fallback_reuse_ids, b.next_fresh_scores, b.next_reuse_scores, b.next_fresh_ids, b.next_reuse_ids, b.approximate_anchor_query, b.approximate_anchor_ids, b.approximate_hit, b.approximate_prime_ids, b.approximate_fresh_scores, b.approximate_fresh_ids, b.approximate_reuse_ids, b.boundary_ids }) |ptr| {
-            const len: usize = if (ptr == b.fresh_score_data or ptr == b.prime_score_data or ptr == b.fallback_fresh_scores or ptr == b.fallback_reuse_scores or ptr == b.next_fresh_scores or ptr == b.next_reuse_scores or ptr == b.approximate_fresh_scores) score_bytes else if (ptr == b.anchor_query or ptr == b.approximate_anchor_query) anchor_query_bytes else if (ptr == b.anchor_ids or ptr == b.approximate_anchor_ids) anchor_ids_bytes else if (ptr == b.approximate_hit) @sizeOf(i32) else ids_bytes;
+        for ([_]u64{ b.fresh_score_data, b.prime_score_data, b.fresh_ids, b.prime_ids, b.anchor_query, b.anchor_ids, b.fallback_fresh_scores, b.fallback_reuse_scores, b.fallback_fresh_ids, b.fallback_reuse_ids, b.next_fresh_scores, b.next_reuse_scores, b.next_fresh_ids, b.next_reuse_ids, b.boundary_ids }) |ptr| {
+            const len: usize = if (ptr == b.fresh_score_data or ptr == b.prime_score_data or ptr == b.fallback_fresh_scores or ptr == b.fallback_reuse_scores or ptr == b.next_fresh_scores or ptr == b.next_reuse_scores) score_bytes else if (ptr == b.anchor_query) anchor_query_bytes else if (ptr == b.anchor_ids) anchor_ids_bytes else ids_bytes;
             try r.zero(ptr, len);
         }
-        for (b.fresh_meta ++ b.prime_meta ++ b.candidate_meta ++ b.boundary_meta ++ b.fallback_fresh_meta ++ b.fallback_reuse_meta ++ b.next_fresh_meta ++ b.next_reuse_meta ++ b.approximate_prime_meta ++ b.approximate_fresh_meta ++ b.approximate_reuse_meta) |ptr| try r.zero(ptr, @sizeOf(i32));
-        for ([_]u64{ b.boundary_trace, b.prime_trace, b.candidate_trace, b.fallback_trace, b.next_trace, b.approximate_prime_trace, b.approximate_reuse_trace }) |ptr| try r.zero(ptr, @sizeOf(i32));
-        const hits: cuda.DeviceBuffer = .{ .d = r.gpu.d, .ptr = b.hits, .len = 12 * @sizeOf(i32) };
+        for (b.fresh_meta ++ b.prime_meta ++ b.candidate_meta ++ b.boundary_meta ++ b.fallback_fresh_meta ++ b.fallback_reuse_meta ++ b.next_fresh_meta ++ b.next_reuse_meta) |ptr| try r.zero(ptr, @sizeOf(i32));
+        for ([_]u64{ b.boundary_trace, b.prime_trace, b.candidate_trace, b.fallback_trace, b.next_trace }) |ptr| try r.zero(ptr, @sizeOf(i32));
+        const hits: cuda.DeviceBuffer = .{ .d = r.gpu.d, .ptr = b.hits, .len = 6 * @sizeOf(i32) };
         try hits.fill8(0xff, r.s.handle);
     }
 
@@ -239,15 +192,14 @@ const Backend = struct {
         args.add(b.pg);
         try cuda.launch.launch(b.reuse_scores, .{ .grid = .{ .x = 1, .y = @intCast((f.score_stride + 255) / 256) }, .block = .{ .x = 256 } }, r.s, &args);
     }
-    fn launchGuard(b: *const @This(), r: *Rig, query: u64, hit: u64, allow: bool, mode: c_int) !void {
-        return b.launchGuardAgainst(r, query, b.anchor_query, hit, allow, mode);
+    fn launchGuard(b: *const @This(), r: *Rig, query: u64, hit: u64, allow: bool) !void {
+        return b.launchGuardAgainst(r, query, b.anchor_query, hit, allow);
     }
-    fn launchGuardAgainst(b: *const @This(), r: *Rig, query: u64, saved: u64, hit: u64, allow: bool, mode: c_int) !void {
+    fn launchGuardAgainst(b: *const @This(), r: *Rig, query: u64, saved: u64, hit: u64, allow: bool) !void {
         var args: cuda.Args = .{};
         for ([_]u64{ query, saved, hit }) |ptr| args.add(ptr);
         args.add(@as(c_int, common.query_count));
         args.add(@as(c_int, @intFromBool(allow)));
-        args.add(mode);
         try cuda.launch.launch(b.reuse_guard, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, r.s, &args);
     }
     fn launchFreshSelect(b: *const @This(), r: *Rig, f: common.Fixture, pos: u64, scores: u64, ids: u64, meta: [2]u64) !void {
@@ -280,36 +232,29 @@ const Backend = struct {
         // A real bad anchor must fail the ordering gate even if the count and sparse flag are valid.
         if (b.corrupt) try r.zero(b.anchor_ids + @sizeOf(i32), @sizeOf(i32));
         // Exact reuse keeps the query bits and completed pool count fixed while the causal tail grows.
-        try b.launchGuard(r, b.query, b.candidate_meta[1], true, 0);
+        try b.launchGuard(r, b.query, b.candidate_meta[1], true);
         try b.launchReuseScores(r, f, b.query, b.positions[1], b.hit_score_sentinel, b.candidate_meta[1], true);
         try b.launchReuseSelect(r, f, b.query, b.positions[1], b.hit_score_sentinel, b.candidate_ids, b.candidate_meta, b.candidate_meta[1], true, b.candidate_trace);
 
         // A hit cannot reuse a pooled set when the pool has only the top blocks; the trace must stay zero.
         try b.launchReuseSelect(r, f, b.query, b.boundary_position, b.hit_score_sentinel, b.boundary_ids, b.boundary_meta, b.candidate_meta[1], true, b.boundary_trace);
 
-        try b.launchGuard(r, b.query_first, b.hits, true, 0);
-        try b.launchGuard(r, b.query_last, b.hits + @sizeOf(i32), true, 0);
-        try b.launchGuard(r, b.query_multi, b.hits + 2 * @sizeOf(i32), true, 0);
-        try b.launchGuard(r, b.query, b.hits + 3 * @sizeOf(i32), false, 0);
+        try b.launchGuard(r, b.query_first, b.hits, true);
+        try b.launchGuard(r, b.query_last, b.hits + @sizeOf(i32), true);
+        try b.launchGuard(r, b.query_multi, b.hits + 2 * @sizeOf(i32), true);
+        try b.launchGuard(r, b.query, b.hits + 3 * @sizeOf(i32), false);
+        try b.launchGuard(r, b.query, b.hits + 4 * @sizeOf(i32), true);
         // Equal classes with distinct NaN payloads are different selector inputs.
         var nan_guard: cuda.Args = .{};
-        for ([_]u64{ b.nan_queries[0], b.nan_queries[1], b.hits + 4 * @sizeOf(i32) }) |ptr| nan_guard.add(ptr);
+        for ([_]u64{ b.nan_queries[0], b.nan_queries[1], b.hits + 5 * @sizeOf(i32) }) |ptr| nan_guard.add(ptr);
         nan_guard.add(@as(c_int, common.query_count));
         nan_guard.add(@as(c_int, 1));
-        nan_guard.add(@as(c_int, 0));
         try cuda.launch.launch(b.reuse_guard, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, r.s, &nan_guard);
-        try b.launchGuard(r, b.query_first, b.hits + 5 * @sizeOf(i32), true, 1);
-        try b.launchGuard(r, b.query_first, b.hits + 6 * @sizeOf(i32), true, 2);
-        try b.launchGuard(r, b.query_high, b.hits + 7 * @sizeOf(i32), true, 2);
-        try b.launchGuardAgainst(r, b.query_low_double, b.query_low_anchor, b.hits + 8 * @sizeOf(i32), true, 2);
-        try b.launchGuardAgainst(r, b.query_zero, b.query_zero, b.hits + 9 * @sizeOf(i32), true, 2);
-        try b.launchGuardAgainst(r, b.nan_queries[0], b.query, b.hits + 10 * @sizeOf(i32), true, 2);
-        try b.launchGuardAgainst(r, b.query, b.query_zero, b.hits + 11 * @sizeOf(i32), true, 2);
 
         // Exercise the real query-mismatch fallback on short fixtures; the long fixtures focus on anchor capacity.
         if (f.complete <= 4096) {
             const fallback_hit = b.fallback_reuse_meta[1];
-            try b.launchGuard(r, b.query_first, fallback_hit, true, 0);
+            try b.launchGuard(r, b.query_first, fallback_hit, true);
             try b.launchFreshScores(r, f, b.query_first, b.positions[0], b.fallback_fresh_scores);
             try b.launchFreshSelect(r, f, b.positions[0], b.fallback_fresh_scores, b.fallback_fresh_ids, b.fallback_fresh_meta);
             try b.launchReuseScores(r, f, b.query_first, b.positions[0], b.fallback_reuse_scores, fallback_hit, true);
@@ -322,19 +267,6 @@ const Backend = struct {
             try b.launchReuseSelect(r, f, b.query, b.next_position, b.next_reuse_scores, b.next_reuse_ids, b.next_reuse_meta, b.next_reuse_meta[1], false, b.next_trace);
         }
 
-        // Distinct query/pool signs force a changed fresh top-512 set for approximate step-zero reuse.
-        var approximate = b.*;
-        approximate.reuse_pool = b.approximate_pool;
-        approximate.pg = .{};
-        approximate.anchor_query = b.approximate_anchor_query;
-        approximate.anchor_ids = b.approximate_anchor_ids;
-        try approximate.launchReuseScores(r, f, b.query, b.positions[0], b.approximate_fresh_scores, b.approximate_hit, false);
-        try approximate.launchReuseSelect(r, f, b.query, b.positions[0], b.approximate_fresh_scores, b.approximate_prime_ids, b.approximate_prime_meta, b.approximate_hit, false, b.approximate_prime_trace);
-        try approximate.launchFreshScoresOn(r, f, b.query_negative, b.approximate_pool, b.positions[1], b.approximate_fresh_scores);
-        try approximate.launchFreshSelect(r, f, b.positions[1], b.approximate_fresh_scores, b.approximate_fresh_ids, b.approximate_fresh_meta);
-        try approximate.launchGuard(r, b.query_negative, b.approximate_hit, true, 1);
-        try approximate.launchReuseScores(r, f, b.query_negative, b.positions[1], b.hit_score_sentinel, b.approximate_hit, true);
-        try approximate.launchReuseSelect(r, f, b.query_negative, b.positions[1], b.hit_score_sentinel, b.approximate_reuse_ids, b.approximate_reuse_meta, b.approximate_hit, true, b.approximate_reuse_trace);
         try r.s.synchronize();
     }
 
@@ -352,29 +284,6 @@ const Backend = struct {
         @memcpy(expected, try r.bytes(a, bytes));
         @memcpy(got, try r.bytes(b, bytes));
         return std.mem.eql(u8, expected, got);
-    }
-    pub fn approximateOverlapBlocks(b: *const @This(), r: *Rig, _: common.Fixture) !usize {
-        const bytes = common.top * common.ratio * @sizeOf(i32);
-        const anchor_ids = try r.bytes(b.approximate_anchor_ids, bytes);
-        const fresh_ids = try r.bytes(b.approximate_fresh_ids, bytes);
-        var overlap: usize = 0;
-        for (0..common.top) |i| {
-            var anchor_id: i32 = undefined;
-            const anchor_at = i * common.ratio * @sizeOf(i32);
-            @memcpy(std.mem.asBytes(&anchor_id), anchor_ids[anchor_at..][0..@sizeOf(i32)]);
-            const anchor = @divTrunc(anchor_id, common.ratio);
-            for (0..common.top) |j| {
-                var fresh_id: i32 = undefined;
-                const fresh_at = j * common.ratio * @sizeOf(i32);
-                @memcpy(std.mem.asBytes(&fresh_id), fresh_ids[fresh_at..][0..@sizeOf(i32)]);
-                const fresh = @divTrunc(fresh_id, common.ratio);
-                if (anchor == fresh) {
-                    overlap += 1;
-                    break;
-                }
-            }
-        }
-        return overlap;
     }
     pub fn scoreChecks(b: *const @This(), r: *Rig, f: common.Fixture) !bool {
         const selected_bytes = f.initial_valid_ids * @sizeOf(i32);
@@ -396,24 +305,10 @@ const Backend = struct {
         if (try readI32(r, b.boundary_meta[0]) != @as(i32, @intCast(common.top * common.ratio))) return false;
         if (try readI32(r, b.boundary_meta[1]) != 0) return false;
 
-        if (try readI32(r, b.approximate_prime_meta[0]) != @as(i32, @intCast(f.initial_valid_ids))) return false;
-        if (try readI32(r, b.approximate_prime_meta[1]) != 1) return false;
-        if (try readI32(r, b.approximate_fresh_meta[0]) != @as(i32, @intCast(f.valid_ids))) return false;
-        if (try readI32(r, b.approximate_reuse_meta[0]) != @as(i32, @intCast(f.valid_ids))) return false;
-        if (try readI32(r, b.approximate_fresh_meta[1]) != 1 or try readI32(r, b.approximate_reuse_meta[1]) != 1) return false;
-        if (try readI32(r, b.approximate_hit) != 1) return false;
-        if (try readI32(r, b.approximate_prime_trace) != 0 or try readI32(r, b.approximate_reuse_trace) != 1) return false;
-        if (!try same(r, b.approximate_anchor_ids, b.approximate_reuse_ids, pooled_ids_bytes)) return false;
-        const approximate_tail_bytes = f.hit_tail * @sizeOf(i32);
-        if (!try same(r, b.approximate_fresh_ids + pooled_ids_bytes, b.approximate_reuse_ids + pooled_ids_bytes, approximate_tail_bytes)) return false;
-        const overlap = try b.approximateOverlapBlocks(r, f);
-        const expected_overlap = if (f.complete < 2 * common.top) 2 * common.top - f.complete else 0;
-        if (overlap != expected_overlap) return false;
-
-        const raw_hits = try r.bytes(b.hits, 12 * @sizeOf(i32));
-        var hits: [12]i32 = undefined;
+        const raw_hits = try r.bytes(b.hits, 6 * @sizeOf(i32));
+        var hits: [6]i32 = undefined;
         @memcpy(std.mem.sliceAsBytes(&hits), raw_hits);
-        const expected_hits = [_]i32{ 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0 };
+        const expected_hits = [_]i32{ 0, 0, 0, 0, 1, 0 };
         if (!std.mem.eql(i32, &expected_hits, &hits)) return false;
 
         if (f.extra_complete != f.complete) {

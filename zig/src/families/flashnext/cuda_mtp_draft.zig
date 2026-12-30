@@ -47,21 +47,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// One draft and its temperature-1 probability under the head.
         pub const Pick = struct { token: u32, prob: f64 };
 
-        /// Per-draft acceptance history used only to decide whether the adaptive approximate QSA policy may reuse.
-        pub const QsaAcceptance = struct {
-            ema: f32 = 0,
-            known: bool = false,
-
-            pub fn observe(a: *QsaAcceptance, rows: usize, keep: usize) void {
-                if (rows <= 1 or keep == 0 or keep > rows) return;
-                const drafted = rows - 1;
-                const accepted = @min(keep - 1, drafted);
-                const observed = @as(f32, @floatFromInt(accepted)) / @as(f32, @floatFromInt(drafted));
-                a.ema = if (a.known) 0.5 * a.ema + 0.5 * observed else observed;
-                a.known = true;
-            }
-        };
-
         /// A chain of drafts the head holds for the next window.
         pub const Chain = struct {
             tokens: [max_chain]u32 = undefined,
@@ -92,7 +77,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Entries the head's cache holds (Python mtp_len), the last `drafted` of them a chain's.
             len: usize = 0,
             drafted: usize = 0,
-            qsa_acceptance: QsaAcceptance = .{},
             cap: usize,
             /// The last pass's rows of main-model streams [rows_cap, wide]: a prompt chunk's, then each window's.
             streams: cuda.DeviceBuffer,
@@ -525,27 +509,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn reset(d: *Draft) void {
                 d.len = 0;
                 d.drafted = 0;
-                d.qsa_acceptance = .{};
                 d.rows = 0;
                 d.open = false;
                 d.log_first = 0;
                 d.pending = 0;
             }
         };
-
-        test "Qwen4 MTP QSA acceptance history is per draft, bounded and resettable" {
-            var a: QsaAcceptance = .{};
-            a.observe(1, 1); // a no-draft window carries no acceptance sample
-            try std.testing.expect(!a.known);
-            a.observe(5, 3); // two of four draft tokens accepted
-            try std.testing.expect(a.known);
-            try std.testing.expectEqual(@as(f32, 0.5), a.ema);
-            a.observe(5, 5); // full acceptance, half-weight EMA
-            try std.testing.expectEqual(@as(f32, 0.75), a.ema);
-            a = .{}; // Draft.reset uses the same value reset on request reuse
-            try std.testing.expect(!a.known);
-            try std.testing.expectEqual(@as(f32, 0), a.ema);
-        }
 
         test "a draft at 65,536 tokens and 1,536-row chunks: the head's cache whole, saved rows and spares at the model's heads" {
             const cap = 65536;

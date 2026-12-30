@@ -90,7 +90,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_MTP_GPU_CHAIN` | release, tool, test | other |
 | `TF_QWEN4_MTP_QSA_REUSE` | release, tool, test | other |
-| `TF_QWEN4_MTP_QSA_REUSE_POLICY` | release, tool, test | other |
 | `TF_QWEN4_MTP_QSA_REUSE_OVERLAP` | release, tool, test | logs |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |

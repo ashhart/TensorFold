@@ -277,14 +277,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             prime.reuse = .prime;
             var exact = base;
             exact.reuse = .exact;
-            var forced = base;
-            forced.reuse = .forced;
-            var drift = base;
-            drift.reuse = .drift;
             try t.expect(!std.meta.eql(wg.slotOf(base), wg.slotOf(prime)));
             try t.expect(!std.meta.eql(wg.slotOf(prime), wg.slotOf(exact)));
-            try t.expect(!std.meta.eql(wg.slotOf(exact), wg.slotOf(forced)));
-            try t.expect(!std.meta.eql(wg.slotOf(forced), wg.slotOf(drift)));
             var other_s = s;
             other_s.h += 0x100;
             var cap_s = s;

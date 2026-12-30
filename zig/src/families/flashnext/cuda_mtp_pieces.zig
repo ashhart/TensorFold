@@ -94,11 +94,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const measuring_overlap = if (one.p.reuse) |call| call.measure_overlap else false;
             if (!graphedPiece(one.kv_only, one.score, d.media != null, window_graph.enabled(), measuring_overlap)) return one.run();
             var key: window_graph.HeadKey = .init(d, one.m, one.last, one.score, one.input, s, score_rows);
-            if (one.p.reuse) |call| key.reuse = if (!call.allow) .prime else switch (call.guard_mode) {
-                .exact => .exact,
-                .always => .forced,
-                .drift => .drift,
-            };
+            if (one.p.reuse) |call| key.reuse = if (call.allow) .exact else .prime;
             try e.graphs.head.run(e.gpa, e.stream.*, key, one);
         }
 

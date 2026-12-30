@@ -232,8 +232,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var proposal: @import("cuda_qsa_reuse.zig").NS(S).Proposal = .{};
                     var step = o;
                     if (@import("cuda_qsa_reuse.zig").NS(S).supported and count > 1 and o.main == null and o.e.batch_k.reuse != null) {
-                        proposal.acceptance_known = d.qsa_acceptance.known;
-                        proposal.acceptance = d.qsa_acceptance.ema;
                         step.proposal = &proposal;
                     }
                     try step.absorb(d, next, rows, count > 0);
@@ -448,9 +446,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (o.main) |m| return m.rollback(m.ptr, seq, d, keep);
                     o.e.round_graph.clear();
                     if (keep == 0 or keep > d.rows) return error.CannotRewind;
-                    const attempted_rows = d.rows;
                     if (keep == d.rows) {
-                        if (d.open) d.qsa_acceptance.observe(attempted_rows, keep);
                         return d.settle(seq);
                     }
                     if (!d.open) return error.CannotRewind;
@@ -473,13 +469,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         d.keptLate(keep);
                         d.rows = keep;
                         d.open = false;
-                        d.qsa_acceptance.observe(attempted_rows, keep);
                         return;
                     }
                     try roll.replay(e, s, seq, d, keep);
                     d.rows = keep;
                     d.open = false;
-                    d.qsa_acceptance.observe(attempted_rows, keep);
                 }
             };
         }
