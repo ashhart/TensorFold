@@ -9,6 +9,7 @@ const auth = @import("sys").rank_auth;
 test {
     _ = gl;
     _ = @import("test_gpu.zig");
+    _ = @import("dflash2_test.zig");
 }
 
 test "glm_loop: metallib pipelines compile and dispatch bounds checks refuse zero dims" {
