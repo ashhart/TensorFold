@@ -3,13 +3,16 @@ import contextlib
 import copy
 import io
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench_trace_compare as btc
+import bench_trace_run as trace_run
 import bench_trace_slo as slo
 
 
@@ -35,10 +38,10 @@ def make_receipt(*, arrival_s=0.0, elapsed_s=1.0, row_extra=None):
         "schema": "tensorfold.trace.v1",
         "identity": {**{k: "fixture" for k in slo.IDENTITY_FIELDS[:-1]}, "ranks": 1},
         "input_sha256": "a" * 64,
-        "arrivals_s": [0.0],
+        "arrivals_s": [arrival_s],
         "rows": [row],
         "config": config,
-        "workload_sha256": slo.workload_key("a" * 64, [0.0], config),
+        "workload_sha256": slo.workload_key("a" * 64, [arrival_s], config),
         "summary": summary,
     }
 
@@ -54,6 +57,36 @@ class BenchTraceCompareGuardTests(unittest.TestCase):
         result = btc.compare(loaded, copy.deepcopy(loaded), require_tokens=True)
         self.assertTrue(result["all_tokens_equal"])
         self.assertEqual(result["metrics"]["slo_fraction"]["ratio"], 1.0)
+
+    def test_matching_receipts_refuse_first_output_or_completion_before_dispatch(self):
+        for metric in ("ttft_ms", "e2e_ms"):
+            with self.subTest(metric=metric):
+                receipt = make_receipt(row_extra={metric: math.nextafter(0.5, 0.0)})
+                self.assertEqual(receipt["summary"]["slo_passed"], 1)
+                with self.assertRaisesRegex(ValueError, "precedes dispatch"):
+                    btc.compare(receipt, receipt, require_tokens=True)
+
+    def test_writer_allows_early_dispatch_and_tied_events(self):
+        client, response = mock.Mock(key=None, stopped=None), mock.Mock()
+        response.getheader.return_value = "text/event-stream"
+        lines = [b'data: {"choices":[{"text":"x","finish_reason":"stop"}],"usage":{"completion_tokens":1}}',
+                 b"data: [DONE]"]
+        client.post.side_effect = lambda path, body, consume: consume(response, lines)
+        item = {"url": "/v1/completions", "body": {"prompt": "x"}}
+        for clocks, expected in (([4.875, 4.90625, 4.9375, 5.0], (0.0, 62.5, 0.0)),
+                                 ([5.0625] * 4, (62.5, 62.5, 62.5))):
+            with self.subTest(clocks=clocks), mock.patch.object(trace_run.time, "perf_counter", side_effect=clocks):
+                row = trace_run.request(client, 0, item, arrival=1.0, started=4.0)
+                self.assertEqual(tuple(row[k] for k in ("dispatch_lag_ms", "ttft_ms", "e2e_ms")), expected)
+                btc.verify(make_receipt(arrival_s=1.0, elapsed_s=2.0, row_extra=row))
+
+    def test_interrupted_receipt_keeps_undispatched_rows_without_timings(self):
+        receipt = make_receipt()
+        receipt["rows"] = [trace_run.failed(0, 0.0, "not_dispatched")]
+        receipt["summary"] = slo.summarize(receipt["rows"], 1.0, receipt["config"]["slo"], interrupted=True)
+        btc.verify(receipt)
+        with self.assertRaisesRegex(ValueError, "interrupted run"):
+            btc.compare(receipt, receipt)
 
     def test_matching_hash_with_conflicting_counts_is_unverified(self):
         baseline = make_receipt()
