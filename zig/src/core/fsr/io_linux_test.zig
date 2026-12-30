@@ -37,6 +37,8 @@ const Kernel = struct {
     var flags: c_int = 0;
     var calls: usize = 0;
     var refuse_flag: bool = false;
+    var ignore_flag: bool = false;
+    var owner_position: i64 = 0;
     var refuse_read: bool = false;
     var refuse_open: ?std.posix.E = null;
     var opened: usize = 0;
@@ -53,6 +55,8 @@ const Kernel = struct {
         flags = start;
         calls = 0;
         refuse_flag = false;
+        ignore_flag = false;
+        owner_position = 0;
         refuse_read = false;
         refuse_open = null;
         opened = 0;
@@ -87,12 +91,15 @@ const Kernel = struct {
         std.debug.assert(fd == owner);
         if (command == F.GETFL) return flags;
         const next: c_int = value;
+        if (ignore_flag) return 0;
         if (refuse_flag and next & direct_bit != 0) return @intCast(fail(.INVAL));
         if (flags & direct_bit != 0 and next & direct_bit == 0) dropped = true;
         flags = next;
         return 0;
     }
-    pub fn lseek(_: fd_t, _: i64, _: c_int) i64 {
+    pub fn lseek(fd: fd_t, _: i64, whence: c_int) i64 {
+        std.debug.assert(whence == SEEK.END);
+        if (fd == owner) owner_position = @intCast(size);
         return @intCast(size);
     }
     pub fn pread(fd: fd_t, out: [*]u8, len: usize, offset: i64) isize {
@@ -172,8 +179,28 @@ test "FSR direct bypass refuses wrong bytes at any request size up to the larges
     Kernel.shorts = &.{ 4096, 65536 + 512, 100_000 }; // short direct reads that go on are not a mismatch
     try file.requireDirect(Kernel, Kernel.owner);
     Kernel.reset(1 << 20, 0);
+    Kernel.shorts = &@as([6]usize, @splat(0));
+    try expectRefusal(error.DirectReadMismatch, 0);
+    Kernel.reset(1 << 20, 0);
     Kernel.shorts = &@as([12]usize, @splat(512)); // reads that never get past byte 512, direct and ordinary alike
     try expectRefusal(error.DirectReadMismatch, 0);
+}
+
+test "FSR direct refusal leaves the owner's offset unchanged" {
+    for ([_]c_int{ 0, Kernel.direct_bit }) |start| {
+        Kernel.reset(8 * block, start);
+        Kernel.owner_position = 37;
+        Kernel.zeros_from = 1;
+        try expectRefusal(error.DirectReadMismatch, start);
+        try std.testing.expectEqual(@as(i64, 37), Kernel.owner_position);
+    }
+}
+
+test "FSR direct bypass rejects a successful SETFL that left O_DIRECT off" {
+    Kernel.reset(8 * block, 0);
+    Kernel.ignore_flag = true;
+    try expectRefusal(error.CacheBypassFailed, 0);
+    try std.testing.expectEqual(@as(usize, 0), Kernel.calls);
 }
 
 fn expectRead(out: []u8, offset: u64, want: usize) !void {
@@ -286,13 +313,13 @@ const Fixture = struct {
     data: []u8,
     path: [:0]u8,
 
-    fn init(bytes: usize) !Fixture {
+    fn init(bytes: usize, mask: u8) !Fixture {
         const a = std.testing.allocator;
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         const data = try a.alloc(u8, bytes);
         errdefer a.free(data);
-        for (data, 0..) |*b, at| b.* = byteAt(at);
+        for (data, 0..) |*b, at| b.* = byteAt(at) ^ mask;
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "weights", .data = data });
         const path = try tmp.dir.realPathFileAlloc(std.testing.io, "weights", a);
         defer a.free(path);
@@ -312,7 +339,7 @@ fn isDirect(fd: std.c.fd_t) bool {
 
 test "FSR Linux direct reads equal the file at every alignment, across the buffer and at its unaligned end" {
     if (comptime !real) return error.SkipZigTest;
-    var fixture = try Fixture.init(3 * file.direct_chunk + 1234);
+    var fixture = try Fixture.init(3 * file.direct_chunk + 1234, 0);
     defer fixture.deinit();
     try needDirect(fixture.path);
     const f = try file.File.open(fixture.path);
@@ -360,20 +387,39 @@ fn cachedPages(fd: std.c.fd_t, size: usize) !usize {
     return n;
 }
 
+fn expectShards(work: []const reader.Request, shards: [2][]const u8) !void {
+    for (work) |request| {
+        const span = request.span;
+        const at: usize = @intCast(span.offset);
+        try std.testing.expectEqualSlices(u8, shards[span.file][at..][0..span.length], request.destination);
+    }
+}
+
 test "FSR Linux batched reads fill unaligned requests from two files and leave the file cache empty" {
     if (comptime !real) return error.SkipZigTest;
-    var fixture = try Fixture.init((4 << 20) + 321);
-    defer fixture.deinit();
-    try needDirect(fixture.path);
-    const size = fixture.data.len;
-    const plain = try file.File.openCached(fixture.path);
-    defer plain.close();
-    try std.testing.expect(!isDirect(plain.fd));
-    const files = [_]file.File{ try file.File.open(fixture.path), try file.File.open(fixture.path) };
-    defer for (files) |f| f.close();
-    try std.testing.expectEqual(@as(c_int, 0), std.c.fsync(plain.fd));
-    _ = std.os.linux.fadvise(plain.fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
-    if (try cachedPages(plain.fd, size) != 0) return error.SkipZigTest; // memory-backed: the cache is the storage
+    const size = (4 << 20) + 321;
+    var first = try Fixture.init(size, 0);
+    defer first.deinit();
+    var second = try Fixture.init(size, 0xff);
+    defer second.deinit();
+    try needDirect(first.path);
+    try needDirect(second.path);
+    const shards = [2][]const u8{ first.data, second.data };
+    const a = try file.File.open(first.path);
+    defer a.close();
+    const b = try file.File.open(second.path);
+    defer b.close();
+    const cached_a = try file.File.openCached(first.path);
+    defer cached_a.close();
+    const cached_b = try file.File.openCached(second.path);
+    defer cached_b.close();
+    const plain = [_]file.File{ cached_a, cached_b };
+    for (plain) |f| {
+        try std.testing.expect(!isDirect(f.fd));
+        try std.testing.expectEqual(@as(c_int, 0), std.c.fsync(f.fd));
+        _ = std.os.linux.fadvise(f.fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
+        if (try cachedPages(f.fd, size) != 0) return error.SkipZigTest; // memory-backed: the cache is the storage
+    }
     const memory = try std.testing.allocator.alloc(u8, size);
     defer std.testing.allocator.free(memory);
     var work: [reader.batch_width]reader.Request = undefined;
@@ -385,13 +431,14 @@ test "FSR Linux batched reads fill unaligned requests from two files and leave t
     inline for (.{ reader.width, 32 }) |width| {
         @memset(memory, 0xa5);
         var stats: reader.Stats = .{};
-        try io.readManyWide(width, @as([]const file.File, &files), &work, &stats);
+        try io.readManyWide(width, @as([]const file.File, &.{ a, b }), &work, &stats);
         try std.testing.expectEqual(@as(u64, size), stats.bytes);
-        try std.testing.expectEqualSlices(u8, fixture.data, memory);
-        try std.testing.expectEqual(@as(usize, 0), try cachedPages(plain.fd, size));
+        try expectShards(&work, shards);
+        for (plain) |f| try std.testing.expectEqual(@as(usize, 0), try cachedPages(f.fd, size));
     }
+    @memset(memory, 0xa5);
     var stats: reader.Stats = .{};
-    try io.readMany(@as([]const file.File, &.{ plain, plain }), &work, &stats); // the control: cached reads do fill it
-    try std.testing.expectEqualSlices(u8, fixture.data, memory);
-    try std.testing.expect(try cachedPages(plain.fd, size) > 0);
+    try io.readMany(@as([]const file.File, &plain), &work, &stats);
+    try expectShards(&work, shards);
+    for (plain) |f| try std.testing.expect(try cachedPages(f.fd, size) > 0);
 }
