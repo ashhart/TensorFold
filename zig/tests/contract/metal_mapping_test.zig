@@ -3,6 +3,10 @@ const std = @import("std");
 const registry = @import("contract").registry;
 const launches = @import("metal_limits.zig");
 
+test {
+    _ = @import("metal_mapping_dsv41_round_test.zig");
+}
+
 test "Metal launch map: every registered launch and control has a resolver branch" {
     var missing: usize = 0;
     for ([_][]const @import("contract").limits.MetalLaunch{ &registry.all_metal, &registry.metal_controls }) |list| {
@@ -390,21 +394,6 @@ test "Metal launch map: the opt-in TF_DSV41_EXL3_EXACT launches are mapped, the 
         try std.testing.expectEqual(!units, d.offline);
         try std.testing.expectEqual(!units, launches.supported(.{ .units = false }, d, false));
         try std.testing.expect(launches.supported(.{ .units = true }, d, false));
-    }
-    try std.testing.expectEqual(@as(usize, 11), count);
-}
-
-test "Metal launch map: the opt-in TF_DSV41_EXL3_ROUND launches are mapped, the tensor-unit ten M5-only" {
-    var count: usize = 0;
-    for (registry.all_metal) |d| {
-        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 round ")) continue;
-        count += 1;
-        try launches.requireMapped(d);
-        try std.testing.expectEqual(d.threads, d.reserved);
-        const units = std.mem.startsWith(u8, d.name, "dsv41 exl3 round units ");
-        try std.testing.expectEqual(!units, d.offline);
-        try std.testing.expectEqual(!units, launches.supported(.{ .units = false }, d));
-        try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
     try std.testing.expectEqual(@as(usize, 11), count);
 }
