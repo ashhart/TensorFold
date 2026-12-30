@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- XPU Qwen3.8-27B: the drafter keeps its prompt window, and two bit-equal kernels pay for it (#7599). Thanks to @Mirrdhyn.
+
 - fsr: support direct checkpoint reads on Linux and Android (#12695). Thanks to @ThinkOffApp.
 
 - Metal FP4/MXFP4: use bit-exact bit-plane nibble decode in shared `fp4_e8m0.h` and `mxfp4_experts.h` across Kimi K3, DeepSeek-V4.1, NemoChonk, Drama 3, and Ricursive (#12506).
