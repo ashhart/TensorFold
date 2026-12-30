@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Join the keepalive test server on early failure (#12576). Thanks to @volfco.
+
 - Qwen4 CUDA: skip redundant verify backup copy and prefault DFlash2 codebooks (#12590). Thanks to @discochuck.
 
 - Inkling 2 Metal: isolate SIMD top-eight selection in the split router (#12342). Thanks to @plotarmordev.
