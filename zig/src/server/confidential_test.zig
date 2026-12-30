@@ -569,3 +569,7 @@ test "confidential: the engine is told, so DeepSeek opens one rank when neither 
     // the control: without the flag the engine keeps its own default
     try t.expect(!(try cli.request(a, "d", "deepseek_v41", try parse(a, &.{"m"}))).confidential);
 }
+
+test {
+    _ = @import("hkv_cli_test.zig");
+}

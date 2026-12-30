@@ -576,7 +576,3 @@ fn stallTimeoutNs(v: []const u8) !u64 {
     const seconds = std.fmt.parseInt(u64, v, 10) catch return error.BadStallTimeout;
     return std.math.mul(u64, seconds, std.time.ns_per_s) catch error.BadStallTimeout;
 }
-
-test {
-    _ = @import("hkv_cli_test.zig");
-}
