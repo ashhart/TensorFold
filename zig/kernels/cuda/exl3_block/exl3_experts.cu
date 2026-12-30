@@ -289,6 +289,9 @@ __global__ void down_combine_kernel(const float* __restrict__ Z, const int* __re
         o4 = make_float4(v[0] * HAD_SCALE * svd[0], v[1] * HAD_SCALE * svd[1],
                          v[2] * HAD_SCALE * svd[2], v[3] * HAD_SCALE * svd[3]);
         *reinterpret_cast<float4*>(y + ((size_t)p * D + n)) = o4;
+    } else if (wts[p] == 0.f) {
+        // No producer for this slot. A stale NaN would survive multiplication by zero.
+        o4 = make_float4(0.f, 0.f, 0.f, 0.f);
     } else {
         o4 = *reinterpret_cast<const float4*>(y + ((size_t)p * D + n));
     }

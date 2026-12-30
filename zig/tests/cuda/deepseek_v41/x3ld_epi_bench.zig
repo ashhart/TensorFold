@@ -312,7 +312,7 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels, rows_arg: ?[]const u8, reps_arg: ?
         var ticket = try cuda.DeviceBuffer.alloc(d, 4 * tw);
         defer ticket.free();
         try ticket.fill8(0, null);
-        // y starts with the same random words on both paths (a pruned slot's y is read, never written)
+        // Nonzero weights still consume the same preexisting values in both paths.
         const y0 = blk: {
             const h = try gpa.alloc(f32, P * D);
             for (h) |*v| v.* = rng.unit() - 0.5;
@@ -351,6 +351,24 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels, rows_arg: ?[]const u8, reps_arg: ?
         try stream.synchronize();
         try sameDevice(gpa, "out after the timed runs", got.out, ref.out, (if (cs.bf16) @as(usize, 2) else 4) * R * D);
         std.debug.print("  BITEXACT; unfused {d:.3} ms (4 launches), fused {d:.3} ms (2 launches): {d:.1} us ({d:.1}%)\n", .{ tu, tf, 1000.0 * (tu - tf), 100.0 * (tf - tu) / tu });
+        if (pruned > 0) {
+            // Compare both kernels with poisoned scratch against the same call with clean dropped slots.
+            const host = try gpa.alloc(f32, P);
+            defer gpa.free(host);
+            try wts.download(0, std.mem.sliceAsBytes(host));
+            for (pick, host) |id, *w| {
+                if (id < 0) w.* = -0.0 else if (id >= m.Et) w.* = 0.0;
+            }
+            try wts.upload(0, std.mem.sliceAsBytes(host));
+            try ref.y.fill8(0, stream.handle);
+            try r.unfused(&ref);
+            for ([_]bool{ false, true }) |fused| {
+                try got.y.fill8(0xff, stream.handle);
+                if (fused) try r.fused(&got) else try r.unfused(&got);
+                try stream.synchronize();
+                try sameDevice(gpa, "pruned slot NaN", got.out, ref.out, (if (cs.bf16) @as(usize, 2) else 4) * R * D);
+            }
+        }
         if (cs.bf16 and m == &backbone) {
             total_u += tu;
             total_f += tf;

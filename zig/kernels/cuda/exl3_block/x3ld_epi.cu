@@ -196,7 +196,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
             const int p = rows_sh[row];
             if (p < 0) continue;
             const int ep = a.pick[p];
-            if (ep < 0 || ep >= a.E) continue;                       // never a member (down_combine reads its y)
+            if (ep < 0 || ep >= a.E) continue;                       // never a member
             float v[4];
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
@@ -243,8 +243,14 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
             }
             const int r = rows_sh[i] / slots;
             float acc1 = 0.f;
-            for (int q = 0; q < slots; ++q)
-                acc1 = fmaf(a.wts[r * slots + q], __ldcg(a.y + ((size_t)r * slots + q) * N + d), acc1);
+            for (int q = 0; q < slots; ++q) {
+                const int p = r * slots + q;
+                const float w = a.wts[p];
+                // Match down_combine: zero-weight dropped slots have no producer for y. Keep the ordered FMA.
+                const bool dropped = w == 0.f && (a.pick[p] < 0 || a.pick[p] >= a.E);
+                const float v = dropped ? 0.f : __ldcg(a.y + (size_t)p * N + d);
+                acc1 = fmaf(w, v, acc1);
+            }
             store_out(out + (size_t)r * N + d, acc1);
         }
     }
