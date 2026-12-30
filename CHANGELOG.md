@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- sessions: separate concurrent restore read workers from background park writes with read-reserved staging, read-first lanes, PageStore mutex serialization, and extent pinning (#12716). Thanks to @discochuck.
+
 - ernie5_5: price verify windows via steadyWindows consecutive-agreement start-up passes with finite positive timing validation (#12693). Thanks to @Bizuayeu.
 
 - muse_glimmer(metal): yield between warm prefill chunks via interrupted-prefill snapshots and sample unmasked logits in place without scratch copies (#12705). Thanks to @RahSwe.
