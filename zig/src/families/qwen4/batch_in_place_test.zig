@@ -110,3 +110,33 @@ test "Qwen4 frames: multi-row beginVerify skips backup copy across keep(0/1/k), 
     try T.expectEqual(@as(usize, 9), fast.pos);
     try T.expectError(error.Qwen4StatePhase, fast.canBegin(1));
 }
+
+test "Qwen4 frames: a cursor-flipping CUDA state verifies batched rows beside its committed frame" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(T.allocator, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    var fast_b: st.Backend = .{};
+    var slow_b: st.Backend = .{};
+    var fast = try State.open(T.allocator, &fast_b, &c, 64, 8, std.math.maxInt(u64));
+    defer fast.close() catch unreachable;
+    var slow = try State.open(T.allocator, &slow_b, &c, 64, 8, std.math.maxInt(u64));
+    defer slow.close() catch unreachable;
+    fast.cursor.enabled = true;
+    try fast.reset();
+    try slow.reset();
+    const plan = [_]Round{
+        .{ .tokens = &.{ 1, 2, 3 }, .keep = 2 },    .{ .tokens = &.{4}, .keep = 1 },                    .{ .tokens = &.{ 5, 6, 7, 8 }, .keep = 3 },
+        .{ .tokens = &.{ 9, 10 }, .keep = null },   .{ .tokens = &.{ 11, 12, 13 }, .keep = 1 },         .{ .tokens = &.{14}, .keep = 0 },
+        .{ .tokens = &.{ 15, 16, 17 }, .keep = 0 }, .{ .tokens = &.{ 18, 19, 20, 21, 22 }, .keep = 5 },
+    };
+    for (plan) |r| {
+        try step(&fast, true, r);
+        if (r.keep) |k| try fast.keep(k) else try fast.abort();
+        try step(&slow, false, r);
+        if (r.keep) |k| try slow.keep(k) else try slow.abort();
+        try T.expectEqual(slow.pos, fast.pos);
+        try T.expectEqualSlices(u32, slow.history(), fast.history());
+        try T.expectEqualSlices(u8, try bytes(&slow), try bytes(&fast));
+    }
+    try T.expect(fast_b.copies < slow_b.copies);
+}

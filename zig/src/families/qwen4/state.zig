@@ -193,6 +193,8 @@ pub fn State(comptime B: type) type {
         /// Multi-row CUDA verify: leaves bank 0 untouched while writing rows to banks 2..rows+1 (skips backup copy).
         pub fn beginVerify(s: *Self, rows: usize) !void {
             if (rows == 1) return s.beginInPlace();
+            // A flipping cursor already writes the rows beside its committed frame without a backup copy.
+            if (supports_flip and s.cursor.enabled) return s.beginMode(rows, false);
             try s.canBeginMode(rows, false);
             s.base_flags.valid = false;
             s.poison();
