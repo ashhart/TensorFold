@@ -157,7 +157,7 @@ pub const Pipes = struct {
 /// A launch's kernels: tensor units with the wide kernel for flagged rows; tests: wide or one-row kernel alone.
 pub const Path = enum { units, direct, row };
 
-/// The kernels and the K-contiguous copies load made; a matrix with a copy is summed here at every row count.
+/// The kernels and the K-contiguous copies made at load
 pub const Lane = struct {
     pipes: Pipes,
     copies: copies_.Copies,
@@ -369,16 +369,43 @@ pub fn listed(scratch: Ref, k: usize, n: usize, rows: usize) !u32 {
     return std.mem.readInt(u32, (scratch.buf.contents() + scratch.off + v.count + 4)[0..4], .little);
 }
 
-/// The copy of `m` when the switch is on and load made one; such a matrix is summed here at every row count.
+/// the copy made at load for this matrix
 pub fn entry(p: *const lane.Pipes, m: Matrix) ?Entry {
     return if (p.round) |*l| l.find(m) else null;
 }
 
-/// Whether the dispatch below runs `items` here as one wave (false with the switch off).
-pub fn takes(p: *const lane.Pipes, items: []const lane.Wave) bool {
-    if (items.len == 0 or items.len > max_wave) return false;
-    for (items) |it| if (entry(p, it.m) == null) return false;
-    return true;
+fn usesTensorOps(p: *const lane.Pipes, m: Matrix, rows: u32, f32_out: bool) bool {
+    // plain decode and every verify launch must round the same sum
+    if (rows <= @import("launch_rows.zig").max_rows) return false;
+    return p.tensorops != null and lane.x3_to.supports(m, rows, rowsOf(m, rows, f32_out));
+}
+
+/// use ROUND unless TensorOps can run this projection
+pub fn entryFor(p: *const lane.Pipes, m: Matrix, rows: u32, f32_out: bool) ?Entry {
+    const l = if (p.round) |*v| v else return null;
+    if (usesTensorOps(p, m, rows, f32_out)) return null;
+    return l.find(m);
+}
+
+const WaveKind = enum { none, individual, whole };
+
+fn waveEntries(p: *const lane.Pipes, items: []const lane.Wave, rows: u32, ents: *[max_wave]Entry) WaveKind {
+    if (p.round == null or rows == 0) return .none;
+    var n: usize = 0;
+    for (items, 0..) |it, i| {
+        const ent = entryFor(p, it.m, rows, it.f32_out) orelse continue;
+        if (items.len > max_wave or rows > max_rows) return .individual;
+        ents[i] = ent;
+        n += 1;
+    }
+    if (n == 0) return .none;
+    return if (n == items.len) .whole else .individual;
+}
+
+/// whether ROUND can run the whole wave if scratch has enough space
+pub fn takesRows(p: *const lane.Pipes, items: []const lane.Wave, rows: u32) bool {
+    var ents: [max_wave]Entry = undefined;
+    return waveEntries(p, items, rows, &ents) == .whole;
 }
 
 /// `lane.proj` under the switch: launches of the rows the scratch holds, a barrier after each.
@@ -395,21 +422,19 @@ pub fn proj(p: *const lane.Pipes, e: mtl.ComputeEncoder, m: Matrix, ent: Entry, 
 
 /// `lane.projWaveBatch` under the switch for a wave with a copy: staged together when all have one and it fits.
 pub fn waveBatch(p: *const lane.Pipes, e: mtl.ComputeEncoder, items: []const lane.Wave, rows: u32, scratch: Ref, trail_barrier: bool) !bool {
-    if (!takes(p, items)) {
-        // a wave with some copies goes item by item, so no default wave takes the sums this lane owns
-        for (items) |it| {
-            if (entry(p, it.m) != null) break;
-        } else return false;
-        for (items) |it| try lane.proj(p, e, it.m, it.in, it.out, rows, it.f32_out, scratch);
-        return true;
-    }
     var ents: [max_wave]Entry = undefined;
-    var need: usize = 0;
-    for (items, 0..) |it, i| {
-        ents[i] = entry(p, it.m).?;
-        need += try span(it.m.k, it.m.n, @min(rows, max_rows));
+    switch (waveEntries(p, items, rows, &ents)) {
+        .none => return false,
+        .individual => {
+            // proj ends each launch with a barrier before the next one can reuse scratch
+            for (items) |it| try lane.proj(p, e, it.m, it.in, it.out, rows, it.f32_out, scratch);
+            return true;
+        },
+        .whole => {},
     }
-    if (rows <= max_rows and need <= scratch.buf.length() -| scratch.off) {
+    var need: usize = 0;
+    for (items) |it| need += try span(it.m.k, it.m.n, rows);
+    if (need <= scratch.buf.length() -| scratch.off) {
         try p.round.?.wave(&p.proj, e, items, ents[0..items.len], rows, scratch, trail_barrier);
         return true;
     }
@@ -417,11 +442,23 @@ pub fn waveBatch(p: *const lane.Pipes, e: mtl.ComputeEncoder, items: []const lan
     return true;
 }
 
-/// `lane.gateUp` under the switch when both matrices have copies.
+/// split a mixed pair before SwiGLU when TensorOps can run only one projection
 pub fn gateUp(p: *const lane.Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: Ref, y: Ref, yq: Ref, rows: u32, limit: f32, scratch: Ref) !bool {
     if (rows == 0 or w1.k != w3.k or w1.n != w3.n) return false;
     const r1 = entry(p, w1) orelse return false;
     const r3 = entry(p, w3) orelse return false;
+    if (p.tensorops_moe) |*moe| {
+        const gate = usesTensorOps(p, w1, rows, false);
+        const up = usesTensorOps(p, w3, rows, false);
+        if (gate and up) return false;
+        if (gate or up) {
+            // both projections must finish before SwiGLU writes to the same buffers
+            try lane.proj(p, e, w1, in, y, rows, false, scratch);
+            try lane.proj(p, e, w3, in, yq, rows, false, scratch);
+            lane.x3_to_moe.encodeSwigluActq(moe, e, view(y), view(yq), view(y), view(yq), rows, @intCast(w1.n), limit);
+            return true;
+        }
+    }
     const st = try step(w1.k, w1.n, rows, 2, scratch.buf.length() -| scratch.off);
     var r: u32 = 0;
     while (r < rows) : (r += st) {
@@ -449,7 +486,7 @@ pub fn repackModel(a: std.mem.Allocator, device: mtl.Device, p: *lane.Pipes, lay
         for (l.copies.slabs.items[first..]) |b| f.join(f.ctx, b);
     } else if (part == .drafter and l.copies.unheld_first == null and l.copies.slabs.items.len > first) l.copies.unheld_first = first;
     const mib = (l.copies.bytes - before) >> 20;
-    std.log.info("dsv41 metal: TF_DSV41_EXL3_ROUND {s}: {d} of {d} dense matrices copied K-contiguous ({d} MiB more) and summed exactly; the rest keep the default lane", .{ @tagName(part), made, mats.items.len, mib });
+    std.log.info("dsv41 metal: TF_DSV41_EXL3_ROUND {s}: {d} of {d} dense matrices copied K-contiguous ({d} MiB more) for launches outside TensorOps prefill", .{ @tagName(part), made, mats.items.len, mib });
 }
 
 test {
@@ -470,4 +507,78 @@ test "dsv41 exl3 round host: a launch's slices follow each other, and the scratc
     try t.expectEqual(@as(u32, 128), try step(5120, 2304, 256, 2, 2 * try span(5120, 2304, 128)));
     try t.expectEqual(@as(u32, 3), try step(5120, 1280, 16, 4, 4 * try span(5120, 1280, 3)));
     try t.expectError(error.ScratchTooSmall, step(5120, 1280, 16, 1, 64));
+}
+
+test "dsv41 exl3 round host: only supported projections leave the wave for TensorOps" {
+    const t = std.testing;
+    // cached addresses let the copy table run without a device
+    var p: lane.Pipes = .{
+        .proj = undefined,
+        .gate_up = undefined,
+        .experts = undefined,
+        .round = .{ .pipes = undefined, .copies = .{ .pipes = undefined } },
+    };
+    const table = &p.round.?.copies.table;
+    defer table.deinit(t.allocator);
+    const buf: mtl.Buffer = .{ .id = undefined, .gpu_addr = 256 };
+    const dense: Matrix = .{ .trellis = .{ .buffer = buf }, .suh = undefined, .svh = undefined, .k = 5120, .n = 1280, .width = .{ .halves = 12 }, .codebook = .mcg };
+    var head = dense;
+    head.trellis.offset = 512;
+    head.width.halves = 16;
+    head.n = 129280;
+    const wave = [_]lane.Wave{
+        .{ .m = dense, .in = undefined, .out = undefined },
+        .{ .m = head, .in = undefined, .out = undefined, .f32_out = true },
+    };
+    for (wave) |it| try table.put(t.allocator, copies_.key(it.m), .{ .buf = buf, .off = it.m.trellis.offset });
+    for (1..max_rows + 1) |rows| try t.expect(takesRows(&p, &wave, @intCast(rows)));
+    p.tensorops = @as(lane.x3_to.Pipelines, undefined);
+    try checkVerifySums(&p, dense);
+    var entries: [max_wave]Entry = undefined;
+    for (1..max_rows + 1) |r| {
+        const rows: u32 = @intCast(r);
+        try t.expectEqual(head.trellis.offset, entryFor(&p, head, rows, true).?.off);
+        if (rows <= 16) {
+            try t.expect(takesRows(&p, &wave, rows));
+            try t.expectEqual(dense.trellis.offset, entryFor(&p, dense, rows, false).?.off);
+        } else {
+            try t.expectEqual(WaveKind.individual, waveEntries(&p, &wave, rows, &entries));
+            try t.expectEqual(WaveKind.none, waveEntries(&p, wave[0..1], rows, &entries));
+            try t.expect(entryFor(&p, dense, rows, true) == null);
+        }
+    }
+}
+
+// one column of the 6 bit matrix with unit scales and no bias after input rotation
+fn checkVerifySums(p: *const lane.Pipes, m: Matrix) !void {
+    const t = std.testing;
+    const a = t.allocator;
+    const words = try a.alloc(i16, try m.storageBytes() / 2);
+    defer a.free(words);
+    @memset(std.mem.sliceAsBytes(words), 0xaa);
+    const wf = try a.alloc(f16, m.k * m.n);
+    defer a.free(wf);
+    const w = try a.alloc(i16, wf.len);
+    defer a.free(w);
+    check.integers(m.width, words, m.k, m.n, wf, w);
+
+    var x: [5120]f16 = @splat(0);
+    x[0] = 23168;
+    x[128] = 0x1.6ap-14;
+    x[320] = -23168;
+    // turbo sums alternate groups of 64 products in two fp32 accumulators
+    var split = [_]f32{ 0, 0 };
+    for (x, 0..) |v, k| split[k / 64 % 2] += @as(f32, v) * @as(f32, wf[k * m.n]);
+    try t.expectEqual(@as(f32, -44752.25), split[0]);
+    try t.expectEqual(@as(f32, 44752.25), split[1]);
+    const turbo: u32 = @bitCast(split[0] + split[1]);
+    const bits: *const [5120]u16 = @ptrCast(&x);
+    const exact = check.rounded(bits, w, m.n, 0);
+    try t.expectEqual(@as(u32, @bitCast(@as(f32, -0x1.5da08p-13))), exact);
+    const plain = if (entryFor(p, m, 1, true) != null) exact else turbo;
+    try t.expectEqual(exact, plain);
+    for (2..17) |rows| {
+        const verify = if (entryFor(p, m, @intCast(rows), true) != null) exact else turbo;
+        try t.expectEqual(plain, verify);
+    }
 }

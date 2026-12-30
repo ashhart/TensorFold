@@ -10,6 +10,11 @@ row of a 6-bit matrix in int64, section 4.1); encoder:
 `exl3_round_check.zig`; device test: `zig build test-dsv41-metal-exl3-round`. Section 9 lists what is proven,
 assumed and only tested; section 10 has the timings, which no test of this change re-measures.
 
+This proof covers sums that ROUND computes. With `TF_EXL3_PREFILL_TENSOROPS=turbo` or `twosum`,
+plain decode and all Metal verify launches (1 to 16 rows) still use ROUND.
+TensorOps takes supported prompt projections above 16 rows, so their sums can depend on the row count.
+The 8-bit vocabulary head stays on ROUND.
+
 Notation: one sum is one (row, column) pair over the K inputs of a launch's row. `x_k` is the row's k-th
 rotated input, an fp16 value (main's `rotate_in` writes it and is not changed here); `w_k` is the column's
 k-th weight. `X_k = x_k * 2^24` and `n_k = w_k * 2^13`; "unit" means `2^-37`, so `S = (sum_k X_k n_k)` units.
@@ -187,7 +192,7 @@ exact sum rounded once, and a sum cannot be both where they differ.
 
 Sections 1 to 5 use nothing but the row's own K halves and the column's K weights: the digits of a row do
 not depend on other rows, an int32 element sums one digit row with one column exactly whatever the tile, the
-flag is a property of the row, and the wide kernel is one threadgroup a (row, column). So a row's sums are
+flag is a property of the row, and the wide kernel is one threadgroup a (row, column). So a row's ROUND sums have
 the same bits in a launch of 1 row or of 256, at any place in the launch, in a wave beside other
 projections, and however a prompt is cut into launches. The one-row kernel forms the same integer `S` from
 the same halves and weights and rounds it by the same step (section 4.1), so a row summed alone has the bits
@@ -230,7 +235,7 @@ On an M5 Ultra:
 
 ## 9. Proven, assumed, tested
 
-Proven here, given A1 to A5: for an eligible matrix, every finite row's sum is `RN(S)`; rows with infinities
+Proven here, given A1 to A5: for a matrix computed by ROUND, every finite row's sum is `RN(S)`; rows with infinities
 or NaN follow section 5; no sum depends on the row count.
 
 Assumed and tested: A2 (the GPU decoders against the host decoder, by every comparison of section 8 and the

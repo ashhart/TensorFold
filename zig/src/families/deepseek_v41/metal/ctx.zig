@@ -33,7 +33,7 @@ pub const Ctx = struct {
     /// Whether TF_DSV41_EXL3_EXACT's or _ROUND's lane takes the wave `items` whole at this launch's rows.
     pub fn x3Takes(x: *const Ctx, items: []const Wave) bool {
         const q = if (x.p.x3) |*v| v else return false;
-        return pipelines.exl3.round_dense.takes(q, items) or x3_dense.takes(q, items, x.rows, x.s.x3);
+        return pipelines.exl3.round_dense.takesRows(q, items, x.rows) or x3_dense.takes(q, items, x.rows, x.s.x3);
     }
 
     /// Total rows of the launch.

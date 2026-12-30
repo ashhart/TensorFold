@@ -264,7 +264,7 @@ test "dsv41 exl3 round host: no load asks for the lane by default, and without i
     p.round = null;
     const m: Matrix = undefined;
     try testing.expect(xr.entry(&p, m) == null);
-    try testing.expect(!xr.takes(&p, &.{.{ .m = m, .in = undefined, .out = undefined }}));
+    try testing.expect(!xr.takesRows(&p, &.{.{ .m = m, .in = undefined, .out = undefined }}, 16));
     try xr.repackModel(testing.allocator, undefined, &p, &.{}, null, null, .backbone);
     try testing.expect(p.round == null);
 }

@@ -250,7 +250,7 @@ pub fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
 /// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
 pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
-    if (round_dense.entry(p, m)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
+    if (round_dense.entryFor(p, m, rows, f32_out)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
     if (p.tensorops) |*to| {
         if (try x3_to.encodeDense(to, e, m, view(in), view(out), .{ .count = rows, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 })) return;
     }
@@ -280,7 +280,7 @@ fn projExact(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Re
 /// `proj` for a wave the caller closes: the fused launch writes `out` with no scratch and no trailing barrier.
 pub fn projWave(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
-    if (round_dense.entry(p, m)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
+    if (round_dense.entryFor(p, m, rows, f32_out)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
     if (p.tensorops) |*to| {
         const rs: x3.Rows = .{
             .count = rows,
@@ -352,7 +352,7 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
     if (p.tensorops) |*to| {
         if (p.tensorops_moe) |*moe| {
             const rs: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };
-            if (rows >= x3_to.min_rows and x3_to.supports(w1, rows, rs) and x3_to.supports(w3, rows, rs)) {
+            if (x3_to.supports(w1, rows, rs) and x3_to.supports(w3, rows, rs)) {
                 _ = try x3_to.encodeDense(to, e, w1, view(in), view(y), rs);
                 _ = try x3_to.encodeDense(to, e, w3, view(in), view(yq), rs);
                 e.barrier();

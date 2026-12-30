@@ -128,12 +128,16 @@ const Rig = struct {
     wide: u64 = 0,
 
     fn init() !Rig {
+        return initMode(.off);
+    }
+
+    fn initMode(mode: lane.Mode) !Rig {
         const device = try mtl.Device.init();
         errdefer device.deinit();
         if (!device.tensorUnits()) return error.SkipZigTest;
         const queue = try pkg.boot.openQueue(device, true);
         errdefer queue.deinit();
-        var p = try lane.Pipes.loadWith(device, .{ .round = true, .split_k = 16 });
+        var p = try lane.Pipes.loadWith(device, .{ .round = true, .split_k = 16, .prefill_tensorops = mode });
         errdefer p.deinit();
         p.round.?.row_seen = &row_count;
         return .{ .device = device, .queue = queue, .p = p, .scratch = try device.buffer(96 << 20, mtl.ResourceOptions.shared) };
@@ -435,4 +439,150 @@ test "dsv41 exl3 round device: every row count from 1 to 256 gives the rows of t
     }
     std.debug.print("{s} dsv41 exl3 round sweep: launches of 1 to 255 rows, {d} sums against the 256-row launch's, {d} differ\n", .{ if (differ == 0) "PASS" else "FAIL", compared, differ });
     try testing.expectEqual(@as(u64, 0), differ);
+}
+
+// run the reference kernels before reading the dispatch counters
+fn reference(r: *Rig, e: mtl.ComputeEncoder, it: lane.Wave, rows: u32, tensor: bool) !void {
+    if (tensor) {
+        const rs: ex.Rows = .{ .count = rows, .x_stride = it.m.k, .y_stride = it.m.n, .output = if (it.f32_out) .f32 else .bf16 };
+        try testing.expect(try lane.x3_to.encodeDense(&r.p.tensorops.?, e, it.m, lane.view(it.in), lane.view(it.out), rs));
+    } else {
+        const l = &r.p.round.?;
+        try l.wave(&r.p.proj, e, &.{it}, &.{l.find(it.m).?}, rows, .{ .buf = r.scratch }, true);
+    }
+}
+
+const Call = enum { proj, proj_wave, batch, gate_up };
+
+fn checkHandoff(r: *Rig, call: Call, rows: u32, items: []const lane.Wave, want: mtl.Buffer) !void {
+    const first = items[0];
+    const m = first.m;
+    const sc: Ref = .{ .buf = r.scratch };
+    var expected: u64 = 0;
+    var tensor: [4]bool = undefined;
+    var ref: [4]lane.Wave = undefined;
+    for (items, 0..) |it, i| {
+        ref[i] = it;
+        ref[i].out.buf = want;
+        const bytes = rows * it.m.n * @as(usize, if (it.f32_out) 4 else 2);
+        @memset(it.out.buf.contents()[it.out.off..][0..bytes], 0xa5);
+        @memset(want.contents()[it.out.off..][0..bytes], 0x5a);
+        tensor[i] = r.p.tensorops != null and rows > 16 and it.m.width.halves == 12;
+        expected += @intFromBool(tensor[i]);
+    }
+    try testing.expectEqual(expected == 0, xr.takesRows(&r.p, items, rows));
+    const base = Pass.begin(r.queue);
+    if (call == .gate_up and expected == 0) {
+        const l = &r.p.round.?;
+        const up = items[1].m;
+        try l.gateUp(&r.p.proj, &r.p.gate_up, base.e, m, up, l.find(m).?, l.find(up).?, first.in, ref[0].out, ref[1].out, rows, 10, sc);
+    } else {
+        for (ref[0..items.len], 0..) |it, i| try reference(r, base.e, it, rows, tensor[i]);
+        if (call == .gate_up) {
+            const y = lane.view(ref[0].out);
+            const yq = lane.view(ref[1].out);
+            lane.x3_to_moe.encodeSwigluActq(&r.p.tensorops_moe.?, base.e, y, yq, y, yq, rows, @intCast(m.n), 10);
+        }
+    }
+    try base.finish();
+
+    // give the head 16 rows of scratch so larger batches must reuse it
+    var scratch = sc;
+    if (m.n == 129280) scratch.off = r.scratch.length() - try xr.span(m.k, m.n, lane.head_max_rows);
+    const last = if (m.n == 129280) (rows - 1) % lane.head_max_rows + 1 else rows;
+    // the last ROUND item of a mixed wave writes the shared slice
+    var grid_n = m.n;
+    if (expected > 0) for (items, 0..) |it, i| {
+        if (!tensor[i]) grid_n = it.m.n;
+    };
+    const grid = scratch.off + (try xr.Slices.of(m.k, grid_n, last)).count;
+    @memset(r.scratch.contents()[grid..][0..12], 0xff);
+    const before = lane.x3_to.stats();
+    const pass = Pass.begin(r.queue);
+    switch (call) {
+        .proj => try lane.proj(&r.p, pass.e, m, first.in, first.out, rows, first.f32_out, scratch),
+        .proj_wave => try lane.projWave(&r.p, pass.e, m, first.in, first.out, rows, first.f32_out, scratch),
+        .batch => try lane.projWaveBatch(&r.p, pass.e, items, rows, scratch, false),
+        .gate_up => try lane.gateUp(&r.p, pass.e, m, items[1].m, first.in, first.out, items[1].out, rows, 10, scratch),
+    }
+    try pass.finish();
+    const after = lane.x3_to.stats();
+    try testing.expectEqual(before.tensorops + expected, after.tensorops);
+    try testing.expectEqual(before.fallback, after.fallback);
+    if (expected < items.len) {
+        // only ROUND writes this indirect grid
+        try testing.expectEqual(grid_n, std.mem.readInt(u32, r.scratch.contents()[grid..][0..4], .little));
+    }
+    for (items) |it| {
+        const bytes = rows * it.m.n * @as(usize, if (it.f32_out) 4 else 2);
+        const g = it.out.buf.contents()[it.out.off..][0..bytes];
+        const w = want.contents()[it.out.off..][0..bytes];
+        if (std.mem.indexOfDiff(u8, w, g)) |i| {
+            std.debug.print("{t} R{d} H{d}: byte {d} differs from the reference\n", .{ call, rows, it.m.width.halves, i });
+            return error.ProjectionMismatch;
+        }
+    }
+}
+
+test "dsv41 exl3 round device: TensorOps handoff by matrix for projections, mixed waves, gate/up and the fp32 head" {
+    const k = 5120;
+    const n = 1280;
+    const vocab = 129280;
+    for ([_]lane.Mode{ .turbo, .twosum, .off }) |mode| {
+        var r = try Rig.initMode(mode);
+        defer r.deinit();
+        try testing.expectEqual(mode != .off, r.p.tensorops != null);
+        try testing.expectEqual(mode != .off, r.p.tensorops_moe != null);
+        const a = try Mat.init(r.device, k, n, 12, 0x70b5, true);
+        defer a.deinit();
+        const b = try Mat.init(r.device, k, n, 12, 0x70b6, true);
+        defer b.deinit();
+        const c = try Mat.init(r.device, k, n, 16, 0x70b7, true);
+        defer c.deinit();
+        const h = try Mat.init(r.device, k, vocab, 16, 0x70b8, true);
+        defer h.deinit();
+        try testing.expectEqual(@as(usize, 4), try r.p.round.?.repack(testing.allocator, r.device, &.{ a.m, b.m, c.m, h.m }));
+        const x = try r.device.buffer(32 * k * 2, mtl.ResourceOptions.shared);
+        defer x.deinit();
+        var prng = std.Random.DefaultPrng.init(0x70b9);
+        for (x.slice(u16, 32 * k)) |*v| v.* = pkg.weights.bf16Round(prng.random().float(f32) * 2 - 1);
+        const got = try r.device.buffer(32 * (3 * n + vocab) * 4, mtl.ResourceOptions.shared);
+        defer got.deinit();
+        const want = try r.device.buffer(got.length(), mtl.ResourceOptions.shared);
+        defer want.deinit();
+        const in: Ref = .{ .buf = x };
+        const gate: lane.Wave = .{ .m = a.m, .in = in, .out = .{ .buf = got } };
+        var fp32 = gate;
+        fp32.f32_out = true;
+        const up: lane.Wave = .{ .m = b.m, .in = in, .out = .{ .buf = got, .off = 32 * n * 4 } };
+        const wide: lane.Wave = .{ .m = c.m, .in = in, .out = .{ .buf = got, .off = 64 * n * 4 } };
+        const head: lane.Wave = .{ .m = h.m, .in = in, .out = .{ .buf = got, .off = 96 * n * 4 }, .f32_out = true };
+        // compare the same input row through the real plain and verify dispatches
+        const before = lane.x3_to.stats();
+        const plain = Pass.begin(r.queue);
+        try lane.proj(&r.p, plain.e, a.m, in, .{ .buf = want }, 1, true, .{ .buf = r.scratch });
+        try plain.finish();
+        for (2..17) |rows| {
+            @memset(got.contents()[0 .. n * 4], 0xa5);
+            const verify = Pass.begin(r.queue);
+            try lane.proj(&r.p, verify.e, a.m, in, .{ .buf = got }, @intCast(rows), true, .{ .buf = r.scratch });
+            try verify.finish();
+            try testing.expectEqualSlices(u32, want.slice(u32, n), got.slice(u32, n));
+        }
+        try testing.expectEqual(before.tensorops, lane.x3_to.stats().tensorops);
+
+        for ([_]u32{ 15, 16, 17, 32 }) |rows| {
+            for ([_]Call{ .proj, .proj_wave }) |call| {
+                try checkHandoff(&r, call, rows, &.{gate}, want);
+                try checkHandoff(&r, call, rows, &.{fp32}, want);
+                try checkHandoff(&r, call, rows, &.{head}, want);
+            }
+            for ([_]Call{ .batch, .gate_up }) |call| {
+                try checkHandoff(&r, call, rows, &.{ gate, up }, want);
+                try checkHandoff(&r, call, rows, &.{ gate, wide }, want);
+                try checkHandoff(&r, call, rows, &.{ wide, up }, want);
+            }
+            try checkHandoff(&r, .batch, rows, &.{ gate, head, wide, up }, want);
+        }
+    }
 }
