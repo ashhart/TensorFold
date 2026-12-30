@@ -128,6 +128,7 @@ pub const tfq5 = @import("tfq5.zig");
 pub const tfq5_prompt = @import("tfq5_moe_prompt.zig");
 pub const tfq5_shared = @import("tfq5_moe_shared.zig");
 pub const tfq6 = @import("tfq6.zig");
+pub const tfq6_project = @import("tfq6_project.zig");
 pub const tfq6_format = @import("tfq3_format.zig").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format.zig").tfq6_moe_layout;
 pub const ergo_kernels = @import("ergo_kernels.zig");
@@ -213,6 +214,7 @@ test {
     _ = tfq5_prompt;
     _ = tfq5_shared;
     _ = tfq6;
+    _ = tfq6_project;
     _ = ergo_kernels;
     _ = ergo;
     _ = @import("modelopt.zig");

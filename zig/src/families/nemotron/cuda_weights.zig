@@ -10,6 +10,7 @@ const draft_ids = @import("draft_ids.zig");
 pub const Source = @import("cuda_source.zig").Source;
 const host4 = core.affine4_host;
 const modelopt = @import("cuda_modelopt.zig");
+const tfq6 = @import("cuda_tfq6.zig");
 const latent = @import("cuda_latent.zig");
 
 pub const QLinear = kern.QLinear;
@@ -61,9 +62,11 @@ pub const Weights = struct {
     draft_coverage: ?draft_ids.Coverage = null, // the draft ids as a set where the draft head and the whole head both draft
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
     named: std.ArrayList(Named) = .empty,
+    tfq6: ?cuda.tfq6.Tfp6Store = null, // the matrices TFQ v6 shards hold (cuda_tfq6.zig)
 
     pub fn deinit(w: *Weights) void {
         for (w.buffers.items) |*b| b.free();
+        if (w.tfq6) |*s| s.deinit();
         for (w.named.items) |n| w.gpa.free(n.name);
         w.buffers.deinit(w.gpa);
         w.named.deinit(w.gpa);
@@ -82,6 +85,7 @@ pub const Loader = struct {
     host: std.ArrayList(u8) = .empty,
     held: std.ArrayList([]align(4) u8) = .empty, // learned projections' made codes, kept until the load's uploads finish
     learned: usize = 0, // projections loaded from a lesson's bf16
+    tfq6_taken: usize = 0, // projections loaded from TFQ v6 shards
 
     pub fn alloc(L: *Loader, name: []const u8, bytes: usize) !u64 {
         try L.w.buffers.ensureUnusedCapacity(L.gpa, 1);
@@ -230,13 +234,13 @@ pub const Loader = struct {
 
     /// A projection of row-stacked parts in the checkpoint's format; a ModelOpt one reads its format from its tensors.
     pub fn dense(L: *Loader, ck: *core.Checkpoint, name: []const u8, prefixes: []const []const u8) !QLinear {
-        if (L.w.config.format == .modelopt) return modelopt.dense(L, ck, name, prefixes);
+        if (L.w.config.format == .modelopt) return try tfq6.take(L, ck, prefixes) orelse modelopt.dense(L, ck, name, prefixes);
         return L.denseRest(ck, name, prefixes, null);
     }
 
     /// `dense`, with `rest` taking a lesson's change when an MLX weight is bf16 (else that is refused).
     fn denseRest(L: *Loader, ck: *core.Checkpoint, name: []const u8, prefixes: []const []const u8, rest_out: ?*u64) !QLinear {
-        if (L.w.config.format == .modelopt) return modelopt.dense(L, ck, name, prefixes);
+        if (L.w.config.format == .modelopt) return try tfq6.take(L, ck, prefixes) orelse modelopt.dense(L, ck, name, prefixes);
         if (rest_out) |out| if (try L.lesson(ck, prefixes[0], "")) |l| {
             out.* = try L.rest(name, l, 0, l.k);
             return .{ .affine4 = try L.tile(name, &.{l.parts}) };
