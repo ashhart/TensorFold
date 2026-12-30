@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (FITQ 2.0): add lossless MSL 3.2 grouped MoE GEMV, epilogues, bounds guards, and Metal GPU contracts (#12500, @EugeneClaw).
+
 - Server (grammar): add native `:opensource>` tool-call grammar with case-collision fallback guard.
 
 - perf(dfloat11): 4-way gap-interleaved multi-symbol LUT and SIMD BF16 decode (#12066). Thanks to @joshuaswarren.
