@@ -3,6 +3,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -108,6 +110,40 @@ class BuildOptionTests(unittest.TestCase):
             args.append(f"-D{name}={VALUES.get(name, 'true' if kind == 'bool' else 'value')}")
         out = build_help(*args)
         self.assertNotIn("invalid option", out, out[:400])
+
+
+class AndroidStepTests(unittest.TestCase):
+    """compile-qwen4-android compiles and links, and leaves nothing to install or package."""
+
+    def build(self, root: Path, *args: str) -> str:
+        """The output of a failing build whose install prefix stays absent."""
+        command = [compiler(), "build", "compile-qwen4-android", "--summary", "all", "--prefix", str(root / "prefix"), *args]
+        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        self.assertNotEqual(0, done.returncode)
+        self.assertFalse((root / "prefix").exists())
+        return done.stdout + done.stderr
+
+    def test_a_missing_ndk_is_refused_by_name(self):
+        """No NDK, or a folder that is not one, stops the step before anything compiles."""
+        with tempfile.TemporaryDirectory() as folder:
+            for args in ((), (f"-Dandroid-ndk={folder}",)):
+                out = self.build(Path(folder), *args)
+                self.assertIn("AndroidNdkMissing", out)
+                self.assertNotIn("+- compile", out)
+
+    def test_placeholder_shaders_reach_no_artifact(self):
+        """Without shaders the images are empty: both programs are compiled and neither has an install step."""
+        with tempfile.TemporaryDirectory() as folder:
+            host = {"darwin": "darwin", "win32": "windows"}.get(sys.platform, "linux") + "-x86_64"
+            usr = Path(folder, "ndk/toolchains/llvm/prebuilt", host, "sysroot/usr")
+            # an NDK of stubs: its broken header ends the build once the step graph is known
+            for name, text in (("lib/aarch64-linux-android/28/libc.so", ""), ("include/vulkan/vulkan_core.h", "#error stub")):
+                (usr / name).parent.mkdir(parents=True)
+                (usr / name).write_text(text)
+            out = self.build(Path(folder), f"-Dandroid-ndk={Path(folder, 'ndk')}")
+            self.assertIn("+- compile exe vulkan_tf", out)
+            self.assertIn("+- compile test", out)
+            self.assertNotIn("+- install", out)
 
 
 class BuildOptionHarnessTests(unittest.TestCase):

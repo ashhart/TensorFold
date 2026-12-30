@@ -16,8 +16,13 @@ pub fn options(b: *std.Build) Options {
     };
 }
 
-/// Source-only norm regressions need no SDK, shader compiler or device.
-pub fn sourceTests(b: *std.Build, all: *std.Build.Step) void {
+/// Declared with or without -Dvulkan=true: the source-only host tests need no SDK, shader compiler or device.
+pub fn sourceTests(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.Optimize, o: Options) void {
+    @import("qwen4_android.zig").steps(b, optimize, o.qwen4_ultra_shaders);
+    const loader = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/loader.zig"), .target = b.graph.host }) });
+    const loader_step = b.step("test-vulkan-loader-host", "The Vulkan loader's file name on every target, without an SDK");
+    loader_step.dependOn(&b.addRunArtifact(loader).step);
+    all.dependOn(loader_step);
     const files = b.addWriteFiles();
     inline for (.{ "fast_norm", "fast_norm_gated" }) |name|
         _ = files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
@@ -396,8 +401,14 @@ pub fn coreModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, o: Options) *std.Build.Module {
     const header = b.addWriteFiles().add("vulkan_c.h", "#define VK_NO_PROTOTYPES\n#include <vulkan/vulkan_core.h>\n");
     const vk = b.addTranslateC(.{ .root_source_file = header, .target = target, .optimize = optimize });
-    // after the target's libc headers, so a cross build never takes the host's stdint.h
-    vk.addAfterIncludePath(.{ .cwd_relative = o.include orelse "/usr/include" });
+    const include: std.Build.LazyPath = .{ .cwd_relative = o.include orelse "/usr/include" };
+    if (target.result.abi.isAndroid()) {
+        // first: Zig has no Bionic headers and falls back to the host's
+        vk.addSystemIncludePath(include);
+    } else {
+        // after the target's libc headers, so a cross build never takes the host's stdint.h
+        vk.addAfterIncludePath(include);
+    }
     const m = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
     m.addImport("vk", vk.createModule());
     m.addImport("stage1_params", b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/params.zig"), .target = target, .optimize = optimize }));
