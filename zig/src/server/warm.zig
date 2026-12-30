@@ -102,7 +102,7 @@ const Pass = struct {
     }
 };
 
-/// Whether the client sends reasoning back: its latest assistant message has `reasoning_content`.
+/// Whether the client sends reasoning back: its latest assistant message, past reasoning-free tool calls, has it.
 pub fn echoesReasoning(messages: Value) bool {
     return shouldEchoReasoning(messages, null);
 }
@@ -110,6 +110,7 @@ pub fn echoesReasoning(messages: Value) bool {
 /// Like `echoesReasoning`, also honoring explicit `clear_thinking: false` when no prior assistant exists (Turn 1).
 pub fn shouldEchoReasoning(messages: Value, clear_thinking: ?bool) bool {
     if (messages != .array) return false;
+    var seen = false;
     var i = messages.array.len;
     while (i > 0) {
         i -= 1;
@@ -117,9 +118,17 @@ pub fn shouldEchoReasoning(messages: Value, clear_thinking: ?bool) bool {
         if (m != .object) continue;
         const role = m.get("role") orelse continue;
         if (role != .string or !std.mem.eql(u8, role.string, "assistant")) continue;
-        return m.get("reasoning_content") != null;
+        if (m.get("reasoning_content") != null) return true;
+        // #12580: a tool call made without reasoning has none to echo, so an earlier assistant message decides
+        if (!callsTools(m)) return false;
+        seen = true;
     }
-    return clear_thinking == false;
+    return !seen and clear_thinking == false;
+}
+
+fn callsTools(m: Value) bool {
+    const calls = m.get("tool_calls") orelse return false;
+    return calls == .array and calls.array.len > 0;
 }
 
 /// Opt-in shadow-prefill branch matching whether Turn 2 echoes or strips reasoning.
