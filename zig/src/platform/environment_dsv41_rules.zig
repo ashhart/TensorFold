@@ -133,4 +133,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_SSD_EXPERTS_GIB", .scope = .dsv41, .kind = .real, .trim = " ", .forms = "a finite GiB amount of at least 0 (default 0; off)" },
     .{ .name = "TF_DSV41_SSD_EXPERTS_DIR", .scope = .dsv41, .kind = .path, .forms = "a directory path without control characters holding DeepSeek-V4.1's aligned SSD expert pack" },
     .{ .name = "TF_DSV41_INDEX_TP_SHARD", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (unset: 1 when TP world > 1; shards long-context stream top-k rows across ranks)" },
+    .{ .name = "TF_DSV41_CORPUS_SUFFIX", .scope = .dsv41, .kind = .flag, .blank_default = false, .forms = "0 or 1 (opt-in cross-request suffix drafting ring buffer; default 0)" },
 };

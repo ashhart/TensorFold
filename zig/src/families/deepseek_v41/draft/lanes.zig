@@ -87,6 +87,7 @@ pub const Lanes = struct {
     warm_stats: @import("warm_turns.zig").Accounting = .{},
     autoskip: u8 = 0,
     autoskip_measured: bool = false, // the trim commit supplies the round time
+    corpus: @import("corpus_suffix.zig").CorpusSuffix = .{},
     pub const init = @import("lane_owner.zig").init;
     pub const deinit = @import("lane_owner.zig").deinit;
     pub fn drop(x: *Lanes, st: *St) void {
@@ -166,14 +167,12 @@ pub const Lanes = struct {
     fn get(x: *Lanes, s: *Stream) !*St {
         return x.streams.get(s) orelse error.UnknownStream;
     }
-
     fn value(x: *Lanes, feed: be.Feed) u32 {
         return switch (feed) {
             .handle => |h| x.drawn.items[h],
             .value => |v| v,
         };
     }
-
     const ingest = @import("lane_ingest.zig").ingest;
     pub fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
@@ -215,7 +214,6 @@ pub const Lanes = struct {
         try x.streams.put(x.gpa, s, st);
         x.by_slot[slot] = st;
     }
-
     /// A prompt in pieces (lane_host.zig `Rounds`): new slot, drafter context and depth reset, target admits/restores.
     pub fn begin(ptr: *anyopaque, s: *Stream) anyerror!be.Backend.Begun {
         const x = self(ptr);
@@ -243,14 +241,12 @@ pub const Lanes = struct {
         x.by_slot[slot] = st;
         return .{ .cached = b.at, .damaged = b.damaged, .why = if (b.miss) |m| iface.Target.missWhy(m) else null };
     }
-
     fn piece(ptr: *anyopaque, s: *Stream, start: u64, end: u64, save: bool) anyerror!void {
         const x = self(ptr);
         const st = try x.get(s);
         try x.settle();
         return x.target.piece(st.slot, s.prompt(), start, end, save);
     }
-
     /// A round's pieces of several streams: the target's (one forward over their slots' rows where it can).
     fn roundPieces(ptr: *anyopaque, list: []const be.Backend.Piece) anyerror!void {
         const x = self(ptr);
@@ -263,7 +259,6 @@ pub const Lanes = struct {
         }
         return x.target.runPieces(ps[0..list.len]);
     }
-
     /// A round's finished prompts before their finishes: the target's shared work (their decoder replays in one run).
     fn roundFinals(ptr: *anyopaque, streams: []const *Stream) anyerror!void {
         const x = self(ptr);
@@ -560,6 +555,7 @@ pub const Lanes = struct {
             for (st.conf[0..st.n], p.conf[0..st.n]) |*q, f| q.* = f;
             st.conf_ema = dspark.updateConfEma(st.conf_ema, p.conf[0..st.n]);
             st.hybrid.extendIndexed(x.gpa, x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
+            if (x.corpus.enabled and st.n == st.mtp_n) _ = x.corpus.extendCtx(stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d);
             if (markov) |m| if (!st.hybrid.last_from_ctx) try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }
         try @import("lanes_siblings.zig").warmDraftEnd(x.target, a, whose[0..n], asks[0..n]);
@@ -591,6 +587,7 @@ pub const Lanes = struct {
 
     pub fn release(ptr: *anyopaque, s: *Stream) void {
         const x = self(ptr);
+        if (x.corpus.enabled) x.corpus.record(s.context.items);
         const kv = x.streams.fetchRemove(s) orelse return;
         const st = kv.value;
         x.retired[st.slot] = true;
