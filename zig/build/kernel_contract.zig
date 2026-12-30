@@ -32,6 +32,16 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     @import("rms_norm_test.zig").hostTest(b, step);
     @import("bf16_round_test.zig").hostTest(b, step);
     @import("split_k_merge_test.zig").hostTest(b, step);
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const fp8_half = b.createModule(.{
+            .root_source_file = b.path("zig/tests/contract/fp8_half_exact_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+        });
+        fp8_half.addIncludePath(b.path("zig/kernels/metal/core"));
+        fp8_half.addCSourceFile(.{ .file = b.path("zig/tests/contract/fp8_half_exact.cpp"), .flags = &.{"-fno-exceptions"} });
+        step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fp8_half })).step);
+    }
     const draft_bits = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/qwen4_dflash2_bits.zig"),
         .target = b.graph.host,

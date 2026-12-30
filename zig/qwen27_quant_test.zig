@@ -15,7 +15,7 @@ test {
     _ = @import("qwen27_qk_quant_test.zig");
 }
 
-test "qwen27 quant: mixed-stack default retains per-row dispatch and batching requires explicit opt-in" {
+test "qwen27 quant: mixed-stack prompt rows keep per-row dispatch by default and batching requires explicit opt-in" {
     for ([_]?bool{ null, false, true }) |setting| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .prompt = true };

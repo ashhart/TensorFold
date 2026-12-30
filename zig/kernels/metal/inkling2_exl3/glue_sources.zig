@@ -11,4 +11,4 @@ pub const decode_tree_post_w10 = @embedFile("decode_tree_post_w10.metal");
 pub const decode_gnr_w10 = @embedFile("decode_gnr_w10.metal");
 pub const decode_prep_w10 = @embedFile("decode_prep_w10.metal");
 pub const fp8_matmul = @embedFile("fp8_matmul.metal");
-pub const fp8_matmul_nax = @embedFile("../nax.h") ++ @embedFile("units.metal") ++ @embedFile("fp8_matmul_nax.metal") ++ "\n" ++ @embedFile("fp8_logits_nax.metal") ++ "\n" ++ @embedFile("fp8_fused_nax.metal") ++ "\n" ++ @embedFile("fp8_prefill_nax.metal");
+pub const fp8_matmul_nax = @embedFile("../nax.h") ++ "\n" ++ @embedFile("../core/fp8_half_exact.h") ++ "\n" ++ @embedFile("../core/fp8_nax41.h") ++ "\n" ++ @embedFile("units.metal") ++ @embedFile("fp8_matmul_nax.metal") ++ "\n" ++ @embedFile("fp8_logits_nax.metal") ++ "\n" ++ @embedFile("fp8_fused_nax.metal") ++ "\n" ++ @embedFile("fp8_prefill_nax.metal") ++ "\n" ++ @embedFile("fp8_nax41.metal") ++ "\n" ++ @embedFile("fp8_logits_nax41.metal");

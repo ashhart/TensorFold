@@ -4,6 +4,38 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: skip redundant verify backup copy and prefault DFlash2 codebooks (#12590). Thanks to @discochuck.
+
+- Inkling 2 Metal: isolate SIMD top-eight selection in the split router (#12342). Thanks to @plotarmordev.
+
+- Inkling 2: Define the Semi-AR kernel ABI and block policy (#12351). Thanks to @plotarmordev.
+
+- Withhold a bare DeepSeek tool-call opener at the reply length limit (#12565). Thanks to @volfco.
+
+- core: publish the host's status before every finished event (#12482). Thanks to @Bizuayeu.
+
+- Inkling 2: Recognize Semi-AR DFlash2 checkpoints before loading the target (#12350). Thanks to @plotarmordev.
+
+- Allow slow HTTP request bodies within a capped total deadline (#12562). Thanks to @volfco.
+
+- qwen27 Metal: a mixed stack's decoded rows share lane products (#12555). Thanks to @Li-Lee.
+
+- Metal (FITQ 2.0): add lossless Apex GEMV, 4-SG lookahead split-K reduction, and FQ5 256x512 parity coverage (#12499, @EugeneClaw).
+
+- Metal (FITQ 2.0): add lossless MSL 3.2 grouped MoE GEMV, epilogues, bounds guards, and Metal GPU contracts (#12500, @EugeneClaw).
+
+- Server (grammar): add native `:opensource>` tool-call grammar with case-collision fallback guard.
+
+- perf(dfloat11): 4-way gap-interleaved multi-symbol LUT and SIMD BF16 decode (#12066). Thanks to @joshuaswarren.
+
+- feat(server): expose metadata-only prompt-cache touch (`/v1/cache/touch`) (#11274). Thanks to @anagnorisis2peripeteia.
+
+- CUDA (Qwen4): bound pinned PLE upload staging with a per-engine ring buffer (`TF_QWEN4_PLE_STAGING_BYTES`, default 8 MiB) while preserving exact row uploads (fixes #12276).
+
+- perf(qwen4): support opt-in pruned BF16 draft head in DFlash2 (#12418). Thanks to @0xWhiteMage.
+
+- glm cuda: recheck malformed DFlash candidate IDs before selection (#12404). Thanks to @volfco.
+
 - Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
 
 - Qwen4 CUDA: stage mapped PLE rows alongside wide prompt embedding (#8406). Thanks to @jschmied.

@@ -1,13 +1,29 @@
-//! Shared pre-upload metadata and tokenizer validation for Inkling 2 Mini DFlash2 and DSpark loaders.
+//! Shared pre-upload metadata and tokenizer validation for Inkling 2 Mini DFlash2, DSpark and Semi-AR loaders.
 const std = @import("std");
 const dm = @import("core").draft_metadata;
 const target_config = @import("config.zig");
+const semiar = @import("semiar_config.zig");
 
-pub const ValidateError = dm.Error || dm.TokenizerError || error{
+pub const ValidateError = dm.Error || dm.TokenizerError || semiar.Error || error{
     BadDFlash2Config,
     NotDFlash2Config,
     DSparkNotConfigured,
 };
+
+/// The target as every Inkling 2 drafter's shared checks read it.
+fn targetMeta(target: *const target_config.Config, tok: dm.TokenizerDigest) dm.TargetMetadata {
+    return .{
+        .family = .inkling2,
+        .position_kind = .relative_bias,
+        .hidden_size = target.text.hidden,
+        .vocab_size = target.text.vocab,
+        .unpadded_vocab_size = target.text.unpadded_vocab,
+        .effective_depth = target.text.visitCount(),
+        .allow_final_norm_tap = true,
+        .tokenizer = tok,
+        .rope = .{ .head_dim = target.text.local.dim },
+    };
+}
 
 fn readOptU32(o: std.json.ObjectMap, key: []const u8, bad: dm.Error) ValidateError!?u32 {
     const v = o.get(key) orelse return null;
@@ -139,17 +155,7 @@ pub fn validateDFlash2Json(
     const target_tok: dm.TokenizerDigest = if (target_dir) |td| try dm.hashTokenizerFile(gpa, io, td) else .absent;
     const draft_tok: dm.TokenizerDigest = if (drafter_dir) |dd| try dm.hashTokenizerFile(gpa, io, dd) else .absent;
 
-    const t_meta: dm.TargetMetadata = .{
-        .family = .inkling2,
-        .position_kind = .relative_bias,
-        .hidden_size = target.text.hidden,
-        .vocab_size = target.text.vocab,
-        .unpadded_vocab_size = target.text.unpadded_vocab,
-        .effective_depth = target.text.visitCount(),
-        .allow_final_norm_tap = true,
-        .tokenizer = target_tok,
-        .rope = .{ .head_dim = target.text.local.dim },
-    };
+    const t_meta = targetMeta(target, target_tok);
     const d_meta: dm.DrafterMetadata = .{
         .kind = .dflash2,
         .hidden_size = try readOptU32(root, "hidden_size", error.HiddenSizeMismatch),
@@ -195,16 +201,7 @@ pub fn validateDFlash2Json(
 /// Validates Inkling 2 DSpark metadata from target.mtp without filesystem tokenizer access.
 pub fn validateDSparkConfig(target: *const target_config.Config, diag: ?*dm.Diagnostic) ValidateError!dm.ResolvedMetadata {
     const mtp = target.mtp orelse return error.DSparkNotConfigured;
-    const t_meta: dm.TargetMetadata = .{
-        .family = .inkling2,
-        .position_kind = .relative_bias,
-        .hidden_size = target.text.hidden,
-        .vocab_size = target.text.vocab,
-        .unpadded_vocab_size = target.text.unpadded_vocab,
-        .effective_depth = target.text.visitCount(),
-        .allow_final_norm_tap = true,
-        .rope = .{ .head_dim = target.text.local.dim },
-    };
+    const t_meta = targetMeta(target, .absent);
     const d_meta: dm.DrafterMetadata = .{
         .kind = .dspark,
         .hidden_size = target.text.hidden,
@@ -241,18 +238,7 @@ pub fn validateDSpark(
         break :blk parent;
     } else drafter_path;
     const draft_tok: dm.TokenizerDigest = if (draft_dir) |dd| try dm.hashTokenizerFile(gpa, io, dd) else .absent;
-
-    const t_meta: dm.TargetMetadata = .{
-        .family = .inkling2,
-        .position_kind = .relative_bias,
-        .hidden_size = target.text.hidden,
-        .vocab_size = target.text.vocab,
-        .unpadded_vocab_size = target.text.unpadded_vocab,
-        .effective_depth = target.text.visitCount(),
-        .allow_final_norm_tap = true,
-        .tokenizer = target_tok,
-        .rope = .{ .head_dim = target.text.local.dim },
-    };
+    const t_meta = targetMeta(target, target_tok);
     const d_meta: dm.DrafterMetadata = .{
         .kind = .dspark,
         .hidden_size = target.text.hidden,
@@ -272,4 +258,60 @@ pub fn validateDSpark(
         .rope_policy = .independent_profile,
     };
     return dm.validate(t_meta, d_meta, diag);
+}
+
+/// The drafter a folder's config.json names; DSpark is everything else, as the loaders' fallback always was.
+pub const Kind = enum { dflash2, semiar, dspark };
+
+/// The refusal every engine gives a Semi-AR drafter until one serves the architecture.
+pub fn semiARProblem(a: std.mem.Allocator) ![]const u8 {
+    return std.fmt.allocPrint(a, "--drafter: no native Inkling 2 Mini engine serves {s} drafters yet ({s})", .{ semiar.architecture, @errorName(error.SemiARArchitectureUnsupported) });
+}
+
+/// Says which drafter `dir`'s config.json names, read once, before an engine forks on DFlash2 or DSpark.
+pub fn classify(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) Kind {
+    if (std.mem.endsWith(u8, dir, ".safetensors")) return .dspark;
+    const path = std.fs.path.join(gpa, &.{ dir, "config.json" }) catch return .dspark;
+    defer gpa.free(path);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch return .dspark;
+    defer gpa.free(bytes);
+    var doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return .dspark;
+    defer doc.deinit();
+    if (doc.value != .object) return .dspark;
+    const root = doc.value.object;
+    if ((semiar.recognized(root) catch return .semiar) == .yes) return .semiar;
+    const arch = root.get("architectures") orelse return .dspark;
+    if (arch != .array or arch.array.items.len == 0 or arch.array.items[0] != .string) return .dspark;
+    return if (std.mem.eql(u8, arch.array.items[0].string, "DFlash2DraftModel")) .dflash2 else .dspark;
+}
+
+/// Validates a Semi-AR config.json and tokenizer identity against an Inkling 2 target before any weight upload.
+pub fn validateSemiARJson(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    target: *const target_config.Config,
+    target_dir: ?[]const u8,
+    drafter_dir: ?[]const u8,
+    text: []const u8,
+    diag: ?*dm.Diagnostic,
+) ValidateError!dm.ResolvedMetadata {
+    const config = try semiar.parse(gpa, text);
+    const target_tok: dm.TokenizerDigest = if (target_dir) |td| try dm.hashTokenizerFile(gpa, io, td) else .absent;
+    const draft_tok: dm.TokenizerDigest = if (drafter_dir) |dd| try dm.hashTokenizerFile(gpa, io, dd) else .absent;
+    // The shared checks read the same fields for every block drafter.
+    const d_meta: dm.DrafterMetadata = .{
+        .kind = .dflash2,
+        .hidden_size = semiar.hidden,
+        .vocab_size = semiar.padded_vocab,
+        .declared_target_depth = config.target_layers,
+        .tap_layers = &semiar.taps,
+        .mask_token_id = semiar.mask,
+        .q_heads = semiar.q_heads,
+        .kv_heads = semiar.kv_heads,
+        .tokenizer = draft_tok,
+        .tokenizer_policy = .borrow_if_absent,
+        .rope = .{ .theta = semiar.theta, .rope_type = .default, .factor = 1.0, .partial_rotary_factor = 1.0, .head_dim = semiar.head_dim },
+        .rope_policy = .independent_profile,
+    };
+    return dm.validate(targetMeta(target, target_tok), d_meta, diag);
 }

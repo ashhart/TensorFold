@@ -13,6 +13,8 @@ const Reply = struct {
     message: []const u8 = "",
     done: std.atomic.Value(bool) = .init(false),
     cancel_engine: ?api.Engine = null,
+    status_engine: ?api.Engine = null, // read inside the finished event
+    status: api.Status = .{},
 
     fn event(ctx: *anyopaque, id: api.Id, e: *const api.Event) void {
         const r: *Reply = @ptrCast(@alignCast(ctx));
@@ -24,6 +26,8 @@ const Reply = struct {
                 r.cancel_engine = null;
             },
             .finished => |f| {
+                var contexts: [2]u32 = undefined;
+                if (r.status_engine) |engine| engine.status(&r.status, &contexts);
                 r.reason = f.reason;
                 r.message = f.message;
                 r.done.store(true, .release);
@@ -256,12 +260,15 @@ fn cleanRetries(input: []const u32, stepped: bool) !void {
         try host.start();
         defer host.stop();
         const request: api.Request = .{ .prompt = input, .max_tokens = 12 };
-        var stopped: Reply = .{ .cancel_engine = if (mode == 6) driver.engine else null };
+        var stopped: Reply = .{ .cancel_engine = if (mode == 6) driver.engine else null, .status_engine = driver.engine };
         defer stopped.ids.deinit(a);
         try driver.submit(&request, &stopped);
         try t.expectEqual(if (mode == 4 or mode == 5 or mode == 7) api.Reason.failed else .cancelled, try stopped.wait());
         try t.expectEqualStrings(if (mode == 4 or mode == 7) "GpuFailed" else if (mode == 5) "PeerFailed" else "", stopped.message);
         if (mode == 4 or mode == 5 or mode == 7) try t.expectEqual(@as(usize, @intFromBool(mode == 5)), driver.cancels);
+        try t.expectEqual(@as(u32, 0), stopped.status.running); // cancelled or failed, it left the status before the event
+        try t.expectEqual(@as(usize, 0), stopped.status.streams);
+        try t.expectEqual(@as(u64, 0), stopped.status.generation_tokens);
         try t.expectEqual(@as(usize, 0), store.entries.items.len);
         try t.expectEqual(@as(usize, 0), driver.saves);
         driver.stop_at = null;

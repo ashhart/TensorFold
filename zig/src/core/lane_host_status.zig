@@ -17,18 +17,17 @@ pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
     var tokens: u64 = 0;
     while (true) {
         n = 0;
-        const v1 = h.st.seq.load(.acquire);
-        if (v1 % 2 != 0) {
+        const seen = h.st.seq.load(.seq_cst);
+        if (seen % 2 != 0) {
             std.atomic.spinLoopHint();
             continue;
         }
-        s = h.st.snap;
-        const slot = s.slot;
-        _ = h.st.readers[slot].fetchAdd(1, .acq_rel);
-        if (h.st.seq.load(.acquire) != v1) {
-            _ = h.st.readers[slot].fetchSub(1, .acq_rel);
-            continue;
-        }
+        const slot = front(seen);
+        _ = h.st.readers[slot].fetchAdd(1, .seq_cst);
+        defer _ = h.st.readers[slot].fetchSub(1, .release);
+        // a later writer of this slot sees the hold, or this read sees `seq` moved before it copies (seq_cst)
+        if (h.st.seq.load(.seq_cst) != seen) continue;
+        s = h.st.snaps[slot];
         now = std.Io.Clock.awake.now(h.io).toNanoseconds();
         tokens = 0;
         for (h.st.decode_slots[slot].items) |m| {
@@ -39,9 +38,7 @@ pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
             n = @min(stream_tokens.len, s.live_len);
             @memcpy(stream_tokens[0..n], buf[0..n]);
         }
-        const stable = h.st.seq.load(.acquire) == v1;
-        _ = h.st.readers[slot].fetchSub(1, .acq_rel);
-        if (stable) break;
+        break;
     }
     out.* = .{
         .engine_stalls_total = h.stall.count(),
@@ -68,11 +65,11 @@ pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
 
 /// The lane host's status state: the published snapshot, its seqlock, the live slots and the round-wait counter.
 pub const State = struct {
-    snap: Snapshot = .{},
-    seq: std.atomic.Value(u32) = .init(0), // odd while the engine thread publishes
+    snaps: [2]Snapshot = .{ .{}, .{} },
+    seq: std.atomic.Value(u32) = .init(0), // two a publish; odd: the host stops
     live_slots: [2]std.ArrayList(u32) = .{ .empty, .empty },
     decode_slots: [2]std.ArrayList(Mark) = .{ .empty, .empty },
-    readers: [2]std.atomic.Value(u32) = .{ .init(0), .init(0) }, // registered before slot access; writers drain their target
+    readers: [2]std.atomic.Value(u32) = .{ .init(0), .init(0) }, // held before slot access; writers drain their target
     live_tokens: std.ArrayList(u32) = .empty,
     live_generated: u64 = 0,
     cache_status: ?api.Status.PromptCache = null,
@@ -99,21 +96,25 @@ pub fn takeEngineLock(h: *LaneHost) bool {
     return true;
 }
 
+/// The slot in front after `seq`: a publish fills the other one, then brings it forward.
+pub fn front(seq: u32) usize {
+    return (seq >> 1) & 1;
+}
+
 /// Frees the status state when the host stops.
 pub fn freeSlots(h: *LaneHost) void {
-    h.st.seq.store(h.st.seq.load(.monotonic) | 1, .release); // teardown admits no new slot readers
-    for (&h.st.readers) |*readers| while (readers.load(.acquire) != 0) std.atomic.spinLoopHint();
-    h.st.live_tokens.deinit(h.gpa);
-    for (&h.st.live_slots) |*slot| slot.deinit(h.gpa);
-    for (&h.st.decode_slots) |*slot| slot.deinit(h.gpa);
+    h.st.seq.store(h.st.seq.load(.monotonic) | 1, .seq_cst); // teardown admits no new slot readers
+    for (&h.st.readers) |*readers| while (readers.load(.seq_cst) != 0) std.atomic.spinLoopHint();
+    h.st.live_tokens.clearAndFree(h.gpa);
+    for (&h.st.live_slots) |*slot| slot.clearAndFree(h.gpa);
+    for (&h.st.decode_slots) |*slot| slot.clearAndFree(h.gpa);
     h.prefix.deinit();
-    h.st.snap = .{};
+    h.st.snaps = .{ .{}, .{} };
     h.st.seq.store(h.st.seq.load(.monotonic) +% 1, .release); // a late reader sees the empty terminal snapshot
 }
 
-/// The lane host's status state: the published snapshot, its seqlock, the live slots and the round-wait counter.
+/// What one publish fixes of the host's counts and gauges; its slot's lists hold the streams and the decode marks.
 pub const Snapshot = struct {
-    slot: usize = 0,
     live_len: usize = 0,
     running: usize = 0,
     prefilling: usize = 0,
@@ -136,9 +137,9 @@ pub fn publish(h: *LaneHost) void {
     defer h.unlock();
     var tmp: api.Status = .{};
     fillTotals(h, &tmp);
-    const slot = (h.st.snap.slot + 1) % 2;
-    h.st.seq.store(h.st.seq.load(.monotonic) | 1, .release); // odd: a reader retries
-    while (h.st.readers[slot].load(.acquire) != 0) std.atomic.spinLoopHint();
+    const seq = h.st.seq.load(.monotonic);
+    const slot = front(seq) ^ 1;
+    while (h.st.readers[slot].load(.seq_cst) != 0) std.atomic.spinLoopHint();
     var len: usize = 0;
     if (h.st.live_tokens.items.len > 0) {
         h.st.live_slots[slot].clearRetainingCapacity();
@@ -148,8 +149,7 @@ pub fn publish(h: *LaneHost) void {
     h.st.decode_slots[slot].clearRetainingCapacity();
     h.st.decode_slots[slot].appendSlice(h.gpa, h.decoded.items) catch {};
     const phases = @import("lane_host_load.zig").phaseCounts(h);
-    h.st.snap = .{
-        .slot = slot,
+    h.st.snaps[slot] = .{
         .live_len = len,
         .running = h.admitted.items.len,
         .prefilling = phases.prefilling,
@@ -165,7 +165,7 @@ pub fn publish(h: *LaneHost) void {
         .fill_unknown = tmp.fill_unknown,
         .fill_run = tmp.fill_run,
     };
-    h.st.seq.store(h.st.seq.load(.monotonic) +% 1, .release); // even: the copy is stable
+    h.st.seq.store(seq +% 2, .seq_cst); // the filled slot is in front
 }
 
 /// A job whose prompt pass has not reported yet is filling; the engine thread publishes that with `fill_on`.
@@ -214,21 +214,24 @@ pub fn noteDecoded(h: *LaneHost, job: *LaneHost.Job, emitted: usize) void {
 /// `total` tokens delivered across a round (`firsts` of them a stream's first token); publishes once.
 pub fn noteDecodedBatch(h: *LaneHost, total: usize, firsts: usize) void {
     if (total == 0) return;
-    {
-        const now = std.Io.Clock.awake.now(h.io).toNanoseconds();
-        h.mutex.lockUncancelable(h.io);
-        defer h.mutex.unlock(h.io);
-        var keep: usize = 0;
-        for (h.decoded.items) |m| {
-            if (m.at < now - window_ns) continue;
-            h.decoded.items[keep] = m;
-            keep += 1;
-        }
-        h.decoded.shrinkRetainingCapacity(keep);
-        h.decoded.append(h.gpa, .{ .at = now, .tokens = total }) catch {};
-        h.load.decode += total -| firsts;
-    }
+    addDecoded(h, total, firsts);
     publish(h);
+}
+
+/// noteDecodedBatch's marks alone, for a caller that publishes next.
+pub fn addDecoded(h: *LaneHost, total: usize, firsts: usize) void {
+    const now = std.Io.Clock.awake.now(h.io).toNanoseconds();
+    h.mutex.lockUncancelable(h.io);
+    defer h.mutex.unlock(h.io);
+    var keep: usize = 0;
+    for (h.decoded.items) |m| {
+        if (m.at < now - window_ns) continue;
+        h.decoded.items[keep] = m;
+        keep += 1;
+    }
+    h.decoded.shrinkRetainingCapacity(keep);
+    h.decoded.append(h.gpa, .{ .at = now, .tokens = total }) catch {};
+    h.load.decode += total -| firsts;
 }
 
 /// Each started stream's context and generated tokens, for the next status read.

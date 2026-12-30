@@ -328,6 +328,9 @@ pub const ane_share = struct {
             return error.NoNeuralEngine;
         }
         pub fn deinit(_: *Share) void {}
+        pub fn capacity(s: *const Share) u32 {
+            return s.slices * width;
+        }
         pub fn next(_: *Share, _: usize, _: u32) [2]u64 {
             return .{ 0, 0 };
         }

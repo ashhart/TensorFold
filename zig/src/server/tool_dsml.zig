@@ -35,6 +35,13 @@ fn spelled(comptime block: [2][]const u8, comptime sep: []const u8) Spelling {
 /// Existing tool_calls and spaced calls, followed by the structural grammar's function_calls envelope.
 pub const spellings = [_]Spelling{ spelled(reply_text.calls[2], ""), spelled(reply_text.calls[4], " "), grammarSpelling() };
 
+/// A length stop can end a reply at the block opener, before its first invoke.
+pub fn bareOpener(content: []const u8) bool {
+    const trimmed = reply_text.pyStrip(content);
+    const spelling = openedBy(trimmed) orelse return false;
+    return trimmed.len == spelling.open.len;
+}
+
 const rewritten_head = spellings[0].open ++ "\n" ++ spellings[0].invoke_open;
 
 /// Whether a block the server rewrote opens `text`: closed, and without the newline DeepSeek writes after a name.

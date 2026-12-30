@@ -25,6 +25,18 @@ pub const Error = error{ NoNeuralEngine, Surface, Compile, Load, Request, Evalua
 
 const qos: u32 = 21;
 
+/// Maximum concurrent `_ANEInMemoryModel` replicas loaded per program (2 dies x 2 pipelined streams on Ultra).
+pub const max_replicas: u32 = 4;
+
+threadlocal var build_replicas: u32 = 1;
+
+/// Sets the replica count loaded by `Program.init` on this thread and returns the previous count.
+pub fn setBuildReplicas(count: u32) u32 {
+    const prev = build_replicas;
+    build_replicas = std.math.clamp(count, 1, max_replicas);
+    return prev;
+}
+
 /// True when the private runtime loads and reports a Neural Engine (checked once).
 pub fn available() bool {
     if (comptime @import("builtin").os.tag != .macos) return false;
@@ -38,6 +50,48 @@ pub fn available() bool {
             objc_getClass("_ANEInMemoryModel") != null and objc.msg(bool, objc.class("_ANEDeviceInfo"), "hasANE", .{});
     }
     return Once.ok;
+}
+
+fn queryDeviceU32(comptime selector: [:0]const u8) u32 {
+    if (comptime @import("builtin").os.tag != .macos) return 0;
+    if (!available()) return 0;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    if (objc_getClass("_ANEDeviceInfo")) |info_cls| {
+        if (objc.msg(bool, info_cls, "respondsToSelector:", .{objc.sel(selector)})) {
+            return objc.msg(u32, info_cls, selector, .{});
+        }
+    }
+    return 0;
+}
+
+/// Number of Neural Engine cores reported by `_ANEDeviceInfo.numANECores` (0 when unavailable).
+pub fn numCores() u32 {
+    if (comptime @import("builtin").os.tag != .macos) return 0;
+    if (!available()) return 0;
+    const Cache = struct {
+        var value: std.atomic.Value(i32) = .init(-1);
+    };
+    const cached = Cache.value.load(.acquire);
+    if (cached >= 0) return @intCast(cached);
+    const cores = queryDeviceU32("numANECores");
+    Cache.value.store(@intCast(@min(cores, std.math.maxInt(i32))), .release);
+    return cores;
+}
+
+/// Number of Neural Engine dies reported by `_ANEDeviceInfo.numANEs` (falls back to `numCores() >= 32`).
+pub fn numEngines() u32 {
+    if (comptime @import("builtin").os.tag != .macos) return 0;
+    if (!available()) return 0;
+    const Cache = struct {
+        var value: std.atomic.Value(i32) = .init(-1);
+    };
+    const cached = Cache.value.load(.acquire);
+    if (cached >= 0) return @intCast(cached);
+    var engines = queryDeviceU32("numANEs");
+    if (engines == 0) engines = if (numCores() >= 32) 2 else 1;
+    Cache.value.store(@intCast(@min(engines, std.math.maxInt(i32))), .release);
+    return engines;
 }
 
 fn number(v: u64) Id {
@@ -60,6 +114,7 @@ pub const Surface = struct {
 
     pub fn init(device: Device, bytes: usize) !Surface {
         if (comptime @import("builtin").os.tag != .macos) return error.NoNeuralEngine;
+        if (!available()) return error.NoNeuralEngine;
         const pool = objc.Pool.push();
         defer pool.pop();
         const len = std.mem.alignForward(usize, bytes, 16384);
@@ -268,17 +323,45 @@ fn compileIntoDir(model: Id, dir: Id, fm: Id, text: Id, data: Id, none: Id) !voi
     }
 }
 
-/// A compiled, loaded program.
+/// Loads up to `want` independent `_ANEInMemoryModel` handles from the shared compiled `desc` for Dual-Die execution.
+fn makeProgram(desc: Id, model0: Id, want: u32, none: Id) Program {
+    var out: Program = .{ .model = objc.retain(model0), .replica_count = 1 };
+    out.replicas[0] = out.model;
+    const target = std.math.clamp(want, 1, max_replicas);
+    var i: u32 = 1;
+    while (i < target) : (i += 1) {
+        const extra = objc.msg(?Id, objc.class("_ANEInMemoryModel"), "inMemoryModelWithDescriptor:", .{desc}) orelse break;
+        var err: ?Id = null;
+        if (!objc.msg(bool, extra, "loadWithQoS:options:error:", .{ qos, none, &err })) break;
+        out.replicas[i] = objc.retain(extra);
+        out.replica_count = @intCast(i + 1);
+    }
+    return out;
+}
+
+/// A compiled, loaded program (with optional shared-weight replicas for Dual-Die parallel streams).
 pub const Program = struct {
     model: Id,
+    replicas: [max_replicas]?Id = @splat(null),
+    replica_count: u8 = 1,
 
     /// Loads `mil` with its weights, reusing the persistent cross-process compile cache when enabled.
     pub fn init(mil: []const u8, weights: []const u8) !Program {
-        return initWithCacheConfig(mil, weights, .{});
+        return initWithCacheConfigAndReplicas(mil, weights, .{}, build_replicas);
+    }
+
+    /// Loads `mil` with `count` shared-weight handles (clamped to `1..max_replicas`) from one compile.
+    pub fn initWithReplicas(mil: []const u8, weights: []const u8, count: u32) !Program {
+        return initWithCacheConfigAndReplicas(mil, weights, .{}, count);
     }
 
     /// Loads `mil` with its weights under `cfg`, failing open to ephemeral compile on cache errors.
     pub fn initWithCacheConfig(mil: []const u8, weights: []const u8, cfg: cache.Config) !Program {
+        return initWithCacheConfigAndReplicas(mil, weights, cfg, build_replicas);
+    }
+
+    /// Loads `mil` under `cfg` with up to `requested_replicas` handles sharing one descriptor and compile dir.
+    pub fn initWithCacheConfigAndReplicas(mil: []const u8, weights: []const u8, cfg: cache.Config, requested_replicas: u32) !Program {
         if (!available()) return error.NoNeuralEngine;
         const pool = objc.Pool.push();
         defer pool.pop();
@@ -335,7 +418,7 @@ pub const Program = struct {
                 if (status != .disabled) {
                     if (status == .hit and objc.msg(bool, model, "compiledModelExists", .{})) {
                         if (objc.msg(bool, model, "loadWithQoS:options:error:", .{ qos, none, &err })) {
-                            return .{ .model = objc.retain(model) };
+                            return makeProgram(desc, model, requested_replicas, none);
                         }
                         err = null;
                         _ = objc.msg(bool, fm, "removeItemAtPath:error:", .{ dir, @as(?*?Id, null) });
@@ -352,7 +435,7 @@ pub const Program = struct {
                         std.log.err("ANE load: {s}", .{objc.errorText(err)});
                         return error.Load;
                     }
-                    return .{ .model = objc.retain(model) };
+                    return makeProgram(desc, model, requested_replicas, none);
                 }
             } else |_| {}
         }
@@ -364,22 +447,43 @@ pub const Program = struct {
             std.log.err("ANE load: {s}", .{objc.errorText(err)});
             return error.Load;
         }
-        return .{ .model = objc.retain(model) };
+        return makeProgram(desc, model, requested_replicas, none);
+    }
+
+    pub fn replicaCount(p: Program) u32 {
+        return @max(@as(u32, 1), @as(u32, p.replica_count));
     }
 
     pub fn deinit(p: Program) void {
-        var err: ?Id = null;
-        _ = objc.msg(bool, p.model, "unloadWithQoS:error:", .{ qos, &err });
-        objc.release(p.model);
+        if (p.replicas[0] == null) {
+            var err: ?Id = null;
+            _ = objc.msg(bool, p.model, "unloadWithQoS:error:", .{ qos, &err });
+            objc.release(p.model);
+            return;
+        }
+        const n = @min(@as(usize, p.replica_count), max_replicas);
+        for (p.replicas[0..n]) |opt| {
+            const m = opt orelse continue;
+            var err: ?Id = null;
+            _ = objc.msg(bool, m, "unloadWithQoS:error:", .{ qos, &err });
+            objc.release(m);
+        }
     }
 
     /// A reusable request reading `input` and writing `output`.
     pub fn request(p: Program, input: Surface, output: Surface) !Request {
+        return p.requestOn(0, input, output);
+    }
+
+    /// A reusable request bound to replica `index` for parallel multi-stream execution.
+    pub fn requestOn(p: Program, index: usize, input: Surface, output: Surface) !Request {
+        if (index >= p.replicaCount()) return error.MissingAneReplica;
+        const model = p.replicas[index] orelse if (index == 0) p.model else return error.MissingAneReplica;
         const pool = objc.Pool.push();
         defer pool.pop();
         const zero = number(0);
         const req = objc.msg(?Id, objc.class("_ANERequest"), "requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:", .{ array(&.{input.object}), array(&.{zero}), array(&.{output.object}), array(&.{zero}), @as(?Id, null), @as(?Id, null), zero }) orelse return error.Request;
-        return .{ .model = p.model, .id = objc.retain(req) };
+        return .{ .model = model, .id = objc.retain(req) };
     }
 };
 

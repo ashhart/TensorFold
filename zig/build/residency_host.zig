@@ -13,6 +13,17 @@ pub fn steps(b: *std.Build) void {
     const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) metal.linkSystemLibrary("objc", .{});
     const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling", "parts:" } }));
+    const kv_copy_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/kv_copy.zig"), .target = b.graph.host, .link_libc = true });
+    const kv_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/kv_snapshot.zig"), .target = b.graph.host, .link_libc = true });
+    if (b.graph.host.result.os.tag == .macos) kv_snap_mod.linkSystemLibrary("objc", .{});
+    const kv_copy_step = b.step("test-metal-kv-copy-host", "Parallel Metal KV snapshot copy, clearTail, and BufferPool host checks");
+    kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv_copy_mod })).step);
+    kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv_snap_mod })).step);
+    const nc_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemochonk/snapshot.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "metal", .module = metal }} });
+    const snapshot_memory = b.createModule(.{ .root_source_file = b.path("zig/nemotron_snapshot_memory.zig"), .target = b.graph.host });
+    const kimi_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/kimi_k3/snapshot.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "metal", .module = snapshot_memory }} });
+    kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nc_snap_mod })).step);
+    kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kimi_snap_mod })).step);
     const first_touch_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/first_touch_test.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) first_touch_mod.linkSystemLibrary("objc", .{});
     const first_touch_run = b.addRunArtifact(b.addTest(.{ .root_module = first_touch_mod, .filters = &.{"first touch:"} }));

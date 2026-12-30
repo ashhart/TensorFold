@@ -60,3 +60,53 @@ test "Qwen4 frames: batched one-row lanes copy no frame and keep, reject and abo
     try T.expect(flips >= 6);
     try T.expectEqual(@as(u1, 1), fast.parityBit());
 }
+
+test "Qwen4 frames: multi-row beginVerify skips backup copy across keep(0/1/k), abort, and parity normalization" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(T.allocator, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    var fast_b: st.Backend = .{};
+    var slow_b: st.Backend = .{};
+    var fast = try State.open(T.allocator, &fast_b, &c, 64, 8, std.math.maxInt(u64));
+    defer fast.close() catch unreachable;
+    var slow = try State.open(T.allocator, &slow_b, &c, 64, 8, std.math.maxInt(u64));
+    defer slow.close() catch unreachable;
+    try fast.reset();
+    try slow.reset();
+
+    // From parity=0: keep(0), abort(), keep(1) do 0 copies; keep(k>1) does 1 copy (vs 2 for copying owner).
+    const cases = [_]struct { r: Round, want_copies: usize, want_parity: u1 }{
+        .{ .r = .{ .tokens = &.{ 1, 2, 3 }, .keep = 0 }, .want_copies = 0, .want_parity = 0 },
+        .{ .r = .{ .tokens = &.{ 4, 5, 6 }, .keep = null }, .want_copies = 0, .want_parity = 0 },
+        .{ .r = .{ .tokens = &.{ 7, 8, 9, 10 }, .keep = 3 }, .want_copies = 1, .want_parity = 0 },
+        .{ .r = .{ .tokens = &.{ 11, 12, 13 }, .keep = 1 }, .want_copies = 0, .want_parity = 1 },
+        // From parity=1: beginVerify normalizes bank 2 -> bank 0 (1 copy); keep(1) flips parity=1 (0 copies).
+        .{ .r = .{ .tokens = &.{ 14, 15 }, .keep = 1 }, .want_copies = 1, .want_parity = 1 },
+        // From parity=1: beginVerify normalizes (1 copy); abort() does 0 copies and leaves parity=0.
+        .{ .r = .{ .tokens = &.{ 16, 17, 18 }, .keep = null }, .want_copies = 1, .want_parity = 0 },
+        // Single-row delegation via beginVerify(1) does 0 copies and flips parity.
+        .{ .r = .{ .tokens = &.{19}, .keep = 1 }, .want_copies = 0, .want_parity = 1 },
+    };
+    for (cases) |tc| {
+        const before_fast = fast_b.copies;
+        const before_slow = slow_b.copies;
+        try step(&fast, true, tc.r);
+        if (tc.r.keep) |k| try fast.keep(k) else try fast.abort();
+        try T.expectEqual(tc.want_copies, fast_b.copies - before_fast);
+        try T.expectEqual(tc.want_parity, fast.parityBit());
+
+        try step(&slow, false, tc.r);
+        if (tc.r.keep) |k| try slow.keep(k) else try slow.abort();
+        try T.expect(slow_b.copies - before_slow >= tc.want_copies);
+        try T.expectEqual(slow.pos, fast.pos);
+        try T.expectEqualSlices(u32, slow.history(), fast.history());
+        try T.expectEqualSlices(u8, try bytes(&slow), try bytes(&fast));
+    }
+    // Verify copy failure during keep(count > 1) poisons state cleanly.
+    try step(&fast, true, .{ .tokens = &.{ 20, 21, 22 }, .keep = 2 });
+    fast_b.fail_copy = true;
+    try T.expectError(error.PlantedCopy, fast.keep(2));
+    try T.expectEqual(@as(usize, 6), fast.base_pos);
+    try T.expectEqual(@as(usize, 9), fast.pos);
+    try T.expectError(error.Qwen4StatePhase, fast.canBegin(1));
+}

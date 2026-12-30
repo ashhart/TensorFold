@@ -34,6 +34,7 @@ pub fn family(a: std.mem.Allocator, io: std.Io, dir: []const u8, meta: core.fit_
     var cost_id = std.crypto.hash.sha2.Sha256.init(.{});
     cost_id.update("qwen27-metal-startup-v2");
     cost_id.update(&.{ @intFromBool(q.start.scratch.stack_rows), @intFromBool(q.start.scratch.five_bytes) });
+    cost_id.update(std.mem.asBytes(&q.start.scratch.staged));
     cost_id.final(&id);
     return .{
         .name = "Qwen3.8-27B Metal",

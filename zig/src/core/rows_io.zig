@@ -38,6 +38,7 @@ pub const Job = struct {
     id: u64,
     generation: u64,
     name: chain.Name,
+    entry_serial: u64 = 0,
     at: u32,
     shared: bool,
     sliced: bool = false,
@@ -321,6 +322,15 @@ pub const Worker = struct {
         const generation = w.generation.load(.acquire);
         for (w.slots) |s| if (s) |j| if (j.generation == generation and !lost(j) and std.mem.eql(u8, &j.name, &name)) return true;
         return false;
+    }
+
+    /// The durable name of a current-generation job for this kept entry, when one can still publish it.
+    pub fn nameOfEntry(w: *Worker, serial: u64) ?chain.Name {
+        w.lock();
+        defer w.mutex.unlock();
+        const generation = w.generation.load(.acquire);
+        for (w.slots) |s| if (s) |j| if (j.generation == generation and !lost(j) and j.entry_serial == serial) return j.name;
+        return null;
     }
 
     pub fn wanted(w: *Worker, stem: chain.Stem) bool {

@@ -27,7 +27,6 @@ comptime {
     if (!std.mem.eql(u8, builtin.zig_version_string, required))
         @compileError("TensorFold's Zig engine requires Zig " ++ required);
 }
-
 const metal_lists = @import("zig/build/metal_source_lists.zig");
 const kernels = metal_lists.kernels;
 const generated = metal_lists.generated;
@@ -469,6 +468,7 @@ pub fn build(b: *std.Build) void {
         const lane_admit = b.step("test-lane-admit-host", "Lane host refusals at admission, ahead of the busy-lane hold");
         lane_admit.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api_mod, .filters = &.{ "never fit", "refuse-equipped" } })).step);
         test_step.dependOn(lane_admit);
+        test_step.dependOn(@import("zig/build/cache_replay.zig").replyPoint(b, api_mod));
         const cuda_admit = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_admit.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = api_mod }} });
         const cuda_admit_step = b.step("test-cuda-admit-host", "CUDA admission: a non-paged refusal is wired, a window-only family has none");
         cuda_admit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda_admit })).step);

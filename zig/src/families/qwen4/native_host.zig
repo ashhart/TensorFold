@@ -189,6 +189,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                         .runs = has_draft,
                         .priced = prices != null,
                     }, p);
+                    if (h.bound) |*b| {
+                        const plan = @import("dflash2_ops.zig").prunedPlanFromEnv(b.graph.config.vocab) catch return p.reject("TF_QWEN4_DFLASH_VOCAB");
+                        if (plan != null and !b.head_bf16) return p.reject("TF_QWEN4_DFLASH_VOCAB requires a dense BF16 target lm_head");
+                    }
                 }
             } else if (c.quant.mode != .utq and c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
                 try @import("mtp_config.zig").check(&c, p);
@@ -410,7 +414,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (!has_draft or !drafts) return 0;
             const b = if (h.bound) |*b| b else return 0;
             const extra = if (@hasDecl(P, "draftExtraBytes")) h.p.?.draftExtraBytes(b.graph.config.vocab, b.graph.config.hidden) else 0;
-            return Dflash.deviceBytesFor(&b.graph, streams, prefill_window) + extra;
+            return Dflash.deviceBytesForHead(&b.graph, streams, prefill_window, b.head_bf16) + extra;
         }
         fn healthy(p: *anyopaque) bool {
             const h: *Self = @ptrCast(@alignCast(p));

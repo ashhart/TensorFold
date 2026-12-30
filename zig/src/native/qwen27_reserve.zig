@@ -20,8 +20,15 @@ pub fn cap() ?[]const u8 {
 pub const fit = sc.fit;
 
 /// TF_Q27_STACK_ROWS and TF_Q27_FIVE_BYTES as this start reads them; `units`: the Mac's tensor units.
-pub fn scratch(units: bool) !sc.Scratch {
-    return sc.Scratch.of(units, env.get("TF_Q27_STACK_ROWS"), env.get("TF_Q27_FIVE_BYTES"));
+pub fn scratch(units: bool, staged: usize) !sc.Scratch {
+    return sc.Scratch.of(units, env.get("TF_Q27_STACK_ROWS"), env.get("TF_Q27_FIVE_BYTES"), staged);
+}
+
+/// The loaded model's staged columns from its config alone; one without MLX widths (EXLR8) stages none.
+fn stagedColumns(a: std.mem.Allocator, text: []const u8, c: Config, units: bool) !usize {
+    var ws = q.widths.Widths.resolveModel(a, text, c) catch |err| return if (err == error.OutOfMemory) err else 0;
+    defer ws.deinit();
+    return ws.staged(c, units);
 }
 
 fn rowsValue() ?[]const u8 {
@@ -71,7 +78,7 @@ pub fn start(a: std.mem.Allocator, io: std.Io, dir: []const u8, weights: u64, co
     const geometry = try q.attention_plan.Geometry.fromConfig(c, shared);
     const current = @max(loaded_rows, q.model.promptRows(c, 0, geometry));
     const held = @as(usize, @intCast(weights)) + try tiedHeadBytes(a, text, c) + memory.frameBytes(c, current);
-    return .{ .c = c, .window = window, .shared = shared, .generation = dev.generation(), .current = current, .held = held, .left = try memory.room(dev.maxWorkingSet(), held, cap()), .working_set = try memory.workingSet(dev.maxWorkingSet(), cap()), .scratch = try scratch(units) };
+    return .{ .c = c, .window = window, .shared = shared, .generation = dev.generation(), .current = current, .held = held, .left = try memory.room(dev.maxWorkingSet(), held, cap()), .working_set = try memory.workingSet(dev.maxWorkingSet(), cap()), .scratch = try scratch(units, try stagedColumns(a, text, c, units)) };
 }
 
 /// Startup's charge at `context` and `streams` on `s`: the widened frame and the streams' KV, state and scratch.

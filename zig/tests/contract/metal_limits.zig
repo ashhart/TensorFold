@@ -24,7 +24,11 @@ pub fn requireMapped(d: limits.MetalLaunch) !void {
     _ = try resolve(undefined, undefined, d, false, false);
 }
 /// Only launches the loader can build on this device enter the limits compiler; declarations are checked first.
-pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
+pub fn supported(device: mtl.Device, d: limits.MetalLaunch, fp8_nax41: bool) bool {
+    if (@import("metal_family_limits.zig").needsFp8Nax41(d.name)) {
+        if (!fp8_nax41) std.debug.print("UNSUPPORTED {s}: Metal 4.1 FP8 tensor support required; coverage unchecked\n", .{d.name});
+        return fp8_nax41;
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 units ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark_units ")) return device.tensorUnits();
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
@@ -523,10 +527,13 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
 pub fn gate(a: std.mem.Allocator, io: std.Io, device: mtl.Device, offline: ?[]const u8, only: ?[]const u8) !usize {
     var list: std.ArrayList(limits.MetalLaunch) = .empty;
     defer list.deinit(a);
+    var fp8_nax41: ?bool = null;
+    const families = @import("metal_family_limits.zig");
     for (registry.all_metal) |d| {
         if (only) |needle| if (std.mem.indexOf(u8, d.name, needle) == null) continue;
         try requireMapped(d);
-        if (!supported(device, d)) continue;
+        if (fp8_nax41 == null and families.needsFp8Nax41(d.name)) fp8_nax41 = families.fp8Nax41Available(device);
+        if (!supported(device, d, fp8_nax41 orelse false)) continue;
         try list.append(a, d);
     }
     var n = try registry.checkMetal(a, list.items, false);
@@ -553,31 +560,10 @@ test "Metal launch map: every FITQ2 symbol exists in its resolved library" {
         try std.testing.expectEqual([2]u32{ 3, 2 }, launch.language.?);
         try std.testing.expectEqual(.precise, launch.math_functions);
         for ([_][]const u8{ launch.here, launch.pre_m5 }) |source| {
-            if (!fitq2Defines(source, symbol)) {
+            if (!@import("metal_fitq2_defines.zig").defines(source, symbol)) {
                 std.debug.print("missing FITQ2 kernel in resolved library: {s}\n", .{symbol});
                 return error.TestUnexpectedResult;
             }
         }
     }
-}
-
-fn fitq2Defines(source: []const u8, symbol: []const u8) bool {
-    var buf: [128]u8 = undefined;
-    const literal = std.fmt.bufPrint(&buf, "void {s}(", .{symbol}) catch return false;
-    if (std.mem.indexOf(u8, source, literal) != null) return true;
-
-    // Specialized GEMVs paste the quantization name into the kernel identifier.
-    const prefix = "tf_fitq2_gemv_bw_";
-    if (!std.mem.startsWith(u8, symbol, prefix)) return false;
-    const rest = symbol[prefix.len..];
-    const split = std.mem.indexOfScalar(u8, rest, '_') orelse return false;
-    const name = rest[0..split];
-    const macro = if (std.mem.eql(u8, name, "fq5") or std.mem.eql(u8, name, "fq6")) "TF_FQ2_DEF_NS56" else "TF_FQ2_DEF_FAST";
-    const invocation = std.fmt.bufPrint(&buf, "\n{s}({s},", .{ macro, name }) catch return false;
-    if (std.mem.indexOf(u8, source, invocation) == null) return false;
-    const define = std.fmt.bufPrint(&buf, "#define {s}(", .{macro}) catch return false;
-    const start = std.mem.indexOf(u8, source, define) orelse return false;
-    const end = std.mem.indexOfPos(u8, source, start, "\nTF_FQ2_DEF_") orelse return false;
-    const definition = std.fmt.bufPrint(&buf, "TF_FQ2_K void {s}##NAME##_{s}(", .{ prefix, rest[split + 1 ..] }) catch return false;
-    return std.mem.indexOf(u8, source[start..end], definition) != null;
 }

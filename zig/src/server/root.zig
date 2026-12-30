@@ -27,6 +27,8 @@ test {
     _ = @import("session_park_live_test.zig");
     _ = @import("draft_hint_test.zig");
     _ = @import("cache_flush.zig");
+    _ = @import("cache_handle.zig");
+    _ = @import("cache_touch.zig");
     _ = @import("qwen4_release_assets_test.zig");
     _ = @import("qwen4_release_assets.zig");
     _ = @import("cli_video_test.zig");
@@ -135,6 +137,7 @@ test {
     _ = @import("tool_stream.zig");
     _ = @import("tool_params.zig");
     _ = @import("tool_grammar.zig");
+    _ = @import("tool_grammar_hy4_test.zig");
     _ = @import("tool_grammar_lfm2.zig");
     _ = @import("tool_grammar_lfm2_test.zig");
     _ = @import("tool_required_test.zig");

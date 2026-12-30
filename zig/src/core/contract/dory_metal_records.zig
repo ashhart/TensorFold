@@ -35,6 +35,10 @@ pub const records = [_]M{
     .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_nax_r16", .threads = 128, .tg_memory = 6144, .reserved = 128, .offline = false },
     .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_nax_r32", .threads = 192, .tg_memory = 8192, .reserved = 192, .offline = false },
     .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_nax_r64", .threads = 128, .tg_memory = 4608, .reserved = 128, .offline = false },
+    .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_nax41_r8", .threads = 32, .tg_memory = 2048, .reserved = 32, .offline = false },
+    .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_nax41_r16", .threads = 32, .tg_memory = 2048, .reserved = 32, .offline = false },
+    .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_nax41_r32", .threads = 32, .tg_memory = 2048, .reserved = 32, .offline = false },
+    .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_nax41_r64", .threads = 64, .tg_memory = 4096, .reserved = 64, .offline = false },
     .{ .name = "metal dory fp8_head_nax tf_dory_fp8_head_reduce_argmax", .threads = 1024, .tg_memory = 256, .reserved = 1024, .offline = false },
     // Pre-M5 Metal 3 EXL3 (4-SG Apple7/8 + 8-SG Apple9, all <= 8 KB TG mem)
     .{ .name = "dory exl3_m3_4sg tf_dory_exl3_m3_k4_m1", .threads = 128, .tg_memory = 1024, .reserved = 128 },

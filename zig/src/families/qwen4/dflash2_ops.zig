@@ -7,11 +7,10 @@ const ck = @import("qwen27_dflash").checkpoint;
 const cfg = @import("config.zig");
 const gather = @import("dflash2_tap_gather.zig");
 const batch_ops = @import("dflash2_ops_batch.zig");
+const pruned_head = @import("dflash2_pruned_head.zig");
 pub const max_streams = @import("dflash2_drafter.zig").max_streams;
-
 /// Rows one absorb pass takes; the drafter appends longer spans in pieces of this size.
 pub const absorb_rows = 128;
-
 /// Device bytes a pass needs past the weights: a 128-row absorb pass, or up to 4 batched blocks with their context.
 pub fn scratchBytes(c: dcfg.Config) usize {
     const rows: usize = absorb_rows;
@@ -20,10 +19,25 @@ pub fn scratchBytes(c: dcfg.Config) usize {
     const logits = 4 * @as(usize, c.block) * (@as(usize, c.vocab) + c.rank);
     return 2 * (rows * row * c.layers + context * c.layers + logits + rows * c.tapWidth()) + (1 << 20);
 }
+/// The draft-head row plan requested by `TF_QWEN4_DFLASH_VOCAB`; malformed values are an error.
+pub fn prunedPlanFromEnv(vocab: u32) !?pruned_head.Plan {
+    const vcap = try @import("sys").environment.read(u32, "TF_QWEN4_DFLASH_VOCAB", 0);
+    return pruned_head.selectPlan(vocab, vcap);
+}
+/// The optional pruned-head copy admitted for `TF_QWEN4_DFLASH_VOCAB` when the target head can supply BF16 rows.
+pub fn prunedHeadBytes(vocab: u32, hidden: u32, head_bf16: bool) usize {
+    if (!head_bf16) return 0;
+    const plan = (prunedPlanFromEnv(vocab) catch null) orelse return 0;
+    return @as(usize, plan.width) * hidden * 2;
+}
 /// Device bytes the drafter takes beside the engine: its tensors as uploaded (norms as f32), caches, scratch and taps.
 pub fn deviceBytes(g: *const dw.Graph, streams: usize) usize {
+    return deviceBytesHead(g, streams, true);
+}
+/// Device bytes with the pruned-head charge only when the target head can supply BF16 rows.
+pub fn deviceBytesHead(g: *const dw.Graph, streams: usize, head_bf16: bool) usize {
     const c = g.config;
-    var total: usize = scratchBytes(c) + absorb_rows * @as(usize, c.tapWidth()) * 2 + (1 << 20);
+    var total: usize = scratchBytes(c) + absorb_rows * @as(usize, c.tapWidth()) * 2 + (1 << 20) + prunedHeadBytes(c.vocab, c.hidden, head_bf16);
     for ([_]dw.Tensor{ g.fusion, g.hidden_projection, g.hidden_norm, g.hidden_norm, g.norm, g.norm }) |t| total += t.bytes.len;
     for (g.layers) |l| for ([_]dw.Tensor{ l.attention.q, l.attention.k, l.attention.v, l.attention.o, l.mlp.gate, l.mlp.up, l.mlp.down, l.attention_conv.projection, l.mlp_conv.projection, l.attention_conv.base, l.mlp_conv.base, l.input_norm, l.input_norm, l.post_norm, l.post_norm, l.attention.q_norm, l.attention.q_norm, l.attention.k_norm, l.attention.k_norm }) |t| {
         total += t.bytes.len;
@@ -43,6 +57,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         const Self = @This();
         const has_quant = @hasDecl(K, "quantActive");
         const fused_head_handle: u64 = std.math.maxInt(u64);
+        const pruned_head_ids_handle: u64 = fused_head_handle - 1;
         pub const T = Scratch.Tensor;
         pub const Slot = E.Slot;
         /// A stream's draft caches: each layer's keys and values, a ring of `cap` rows; rows [begin, end) are kept.
@@ -76,8 +91,16 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         done: u64 = 0, // the last frame submitted without error
         failed: bool = false, // a submit failed: device work was dropped, so no later draft reads its caches
         head_quant: bool = false,
+        pruned_head: ?Matrix = null,
+        pruned_plan: ?pruned_head.Plan = null,
         problem: cfg.Problem = .{},
         digest: u64 = 0, // every lattice read back, hashed in order: equal inputs must give an equal digest
+        /// A dense BF16 device copy is the only head the pruned-copy builder or quantized-head uploader can read.
+        fn denseBf16Head(m: Matrix, c: dcfg.Config) bool {
+            return m.params.format == .bf16 and m.params.n == c.vocab and m.params.k == c.hidden and
+                (!@hasDecl(Matrix, "isFitq") or !m.isFitq()) and (!@hasDecl(Matrix, "isUtq") or !m.isUtq()) and
+                (!@hasField(Matrix, "exl3_halves") or m.exl3_halves == 0);
+        }
         /// Uploads the draft's tensors (matrices bf16 or OTF-Q8, norms f32); codebooks stay with the host selector.
         pub fn init(a: std.mem.Allocator, e: *E, k: *K, g: *const dw.Graph, streams: usize) !*Self {
             const c = g.config;
@@ -87,8 +110,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const cap = @as(usize, c.span()) - 1 + absorb_rows;
             o.* = .{ .a = a, .e = e, .k = k, .c = c, .scratch = undefined, .taps = undefined, .caches = &.{}, .cap = cap };
             errdefer o.freeWeights();
-            const dummy = try o.own(try e.backend.allocate(64));
             const use_quant = (comptime has_quant) and k.quantActive();
+            const head_plan = try prunedPlanFromEnv(c.vocab);
+            if (head_plan != null and !denseBf16Head(e.model.head, c)) return error.DFlash2TargetHead;
+            const dummy = try o.own(try e.backend.allocate(64));
             var staging: std.ArrayList(B.Buffer) = .empty;
             defer {
                 for (staging.items) |sb| e.backend.release(sb);
@@ -112,7 +137,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 for ([_]dw.Tensor{ l.attention_conv.base, l.mlp_conv.base }) |t| try o.put(t, .{ .base = try o.upload(t.bytes, .bf16, t.bytes.len / 2) });
             }
             if (comptime has_quant) if (use_quant) {
-                if (e.model.head.params.format == .bf16 and e.model.head.params.n == c.vocab and e.model.head.params.k == c.hidden) {
+                if (head_plan == null and denseBf16Head(e.model.head, c)) {
                     o.head_quant = try k.quantizeHead(e.model.head.weight, c.vocab, c.hidden, c.depth(), c.topk);
                 }
                 try k.finishQuant();
@@ -123,6 +148,13 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.caches = try a.alloc(Cache, streams);
             errdefer a.free(o.caches);
             for (o.caches) |*x| x.* = .{ .keys = &.{}, .values = &.{} };
+            if (head_plan) |plan| {
+                const buf = try pruned_head.buildWeight(e.backend, e.model.head.weight, plan, c.hidden, &o.owned, o.a);
+                const pp: wo.Params = .{ .rows = 1, .n = @intCast(plan.width), .k = @intCast(c.hidden), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+                o.pruned_head = .{ .weight = buf, .scales = dummy, .biases = dummy, .params = pp };
+                o.pruned_plan = plan;
+                std.log.info("Qwen4 DFlash2 pruned draft head: {d}/{d} rows BF16", .{ plan.width, c.vocab });
+            }
             o.scratch = try Scratch.open(e.backend, scratchBytes(c), std.math.maxInt(u64));
             return o;
         }
@@ -414,6 +446,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const o = of(p);
             if (o.e.model.head.params.n != o.c.vocab) return error.DraftCandidateId;
             const in = try o.get(x);
+            if (o.pruned_head) |ph| {
+                const lv = try o.view(try o.projectMatrix(ph, in));
+                return .{ .logits = lv, .token_ids = .{ .handle = pruned_head_ids_handle, .rows = 1, .width = lv.width, .stride = lv.width, .dtype = .u32 } };
+            }
             if (comptime has_quant) if (o.head_quant and try o.k.headTopk(in, o.c.topk)) {
                 return .{ .logits = .{ .handle = fused_head_handle, .rows = @intCast(in.rows), .width = o.c.vocab, .stride = o.c.vocab, .dtype = .bf16 } };
             };
@@ -426,7 +462,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const logits: ?T = if (fused) null else try o.get(h.logits);
             const hidden = try o.get(projected);
             const rows: usize = if (logits) |l| l.rows else h.logits.rows;
-            if (h.token_ids != null or hidden.width != c.rank or hidden.rows != rows) return error.DraftOperatorShape;
+            if ((h.token_ids != null and o.pruned_plan == null) or hidden.width != c.rank or hidden.rows != rows) return error.DraftOperatorShape;
             if (fused and (rows == 0 or h.logits.width != c.vocab)) return error.DraftOperatorShape;
             try o.submit();
             var out: op.Lattice = .{ .gpa = o.a, .depth = @intCast(rows), .topk = c.topk, .rank = c.rank, .candidates = try o.a.alloc(u32, rows * c.topk), .unary = undefined, .projected = undefined };
@@ -439,6 +475,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 try o.k.readHeadTopk(rows, c.topk, out.candidates, out.unary);
             } else {
                 try o.k.topk(logits.?, c.topk, out.candidates, out.unary);
+                if (o.pruned_plan) |plan| try pruned_head.remap(plan, out.candidates);
             }
             const raw = try o.a.alloc(u16, out.projected.len);
             defer o.a.free(raw);

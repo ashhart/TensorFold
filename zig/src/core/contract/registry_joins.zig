@@ -154,6 +154,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
 pub const metal_before = @import("fitq_metal_records.zig").metal ++
     @import("fitq2_metal_records.zig").metal ++
     @import("fitq_metal_records.zig").v2_metal ++
+    @import("fitq2_moe_records.zig").metal ++
     @import("sioq_metal_records.zig").metal ++
     @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
@@ -224,6 +225,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("ling_mla_records.zig").records ++
     @import("ling_tfq6_records.zig").records ++
     @import("ling_dspark_records.zig").records ++
+    @import("ling_fp8_records.zig").records ++
     @import("qwen27_moe_records.zig").records ++
     @import("qwen27_dspine_records.zig").records ++
     @import("qwen27_prompt_records.zig").records ++
@@ -333,6 +335,7 @@ test {
     _ = @import("zonos3_cuda_records.zig");
     _ = @import("qwen35_ane_records.zig");
     _ = @import("hy4_ihc_hc_records.zig");
+    _ = @import("ling_fp8_records.zig");
     _ = @import("qmmf_many_records.zig");
     _ = @import("hy4_route_rows_records.zig");
     _ = @import("hy4_engram_fp8_records.zig");

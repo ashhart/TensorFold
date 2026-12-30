@@ -148,6 +148,27 @@ test "a mixed stack runs every member alone, even beside a member of its own wid
     try std.testing.expectEqualSlices([2]usize, &.{ .{ 0, 1 }, .{ 1, 1 }, .{ 2, 1 } }, runs(&.{ four, five, four }, &buf));
 }
 
+test "a mixed stack stages its widest lane member on tensor units; uniform checkpoints and row matrices stage none" {
+    const a = std.testing.allocator;
+    const Case = struct { q: []const u8, columns: usize };
+    for ([_]Case{
+        .{ .q = "{\"bits\":4,\"group_size\":64}", .columns = 0 },
+        .{ .q = "{\"bits\":4,\"group_size\":64,\"model.layers.0.mlp.down_proj\":{\"bits\":5,\"group_size\":64}}", .columns = 0 },
+        .{ .q = "{\"bits\":4,\"group_size\":64,\"model.layers.3.self_attn.v_proj\":{\"bits\":5,\"group_size\":64}}", .columns = 1024 },
+        .{ .q = oq4, .columns = 6144 },
+        .{ .q = oq2, .columns = 6144 },
+        .{ .q = "{\"bits\":4,\"group_size\":64,\"model.layers.0.mlp.up_proj\":{\"bits\":5,\"group_size\":64}}", .columns = 17408 },
+    }) |case| {
+        const text = try testConfig(a, case.q);
+        defer a.free(text);
+        const c = try cfg.parse(a, text, null);
+        var w = try Widths.resolveModel(a, text, c);
+        defer w.deinit();
+        try std.testing.expectEqual(case.columns, w.staged(c, true));
+        try std.testing.expectEqual(@as(usize, 0), w.staged(c, false));
+    }
+}
+
 test "timed costs keep a uniform checkpoint's shape and give each mixed one its own" {
     const a = std.testing.allocator;
     var tags: [3]u64 = undefined;

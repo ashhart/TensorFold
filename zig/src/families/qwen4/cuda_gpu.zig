@@ -31,6 +31,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
     const Gdn = @import("cuda_gdn.zig").Kernels(C);
     const Attention = @import("cuda_attention.zig").Kernels(C);
     const Ple = @import("cuda_ple.zig").Kernels(C);
+    const PleStaging = if (@hasDecl(C, "copy_source")) @import("cuda_ple_rows.zig").Staging(C) else void;
     return struct {
         const Self = @This();
         const StateOps = @import("cuda_state_ops.zig").Operations(C, Self);
@@ -79,6 +80,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         ple_readahead: bool = true,
         /// TF_QWEN4_PLE_HOST_MIB: the cap on mapped PLE table pages row reads keep resident (null: unbounded).
         ple_bound: ?*@import("ple_bound.zig").Bound = null,
+        ple_staging: PleStaging = if (PleStaging == void) {} else .{},
         /// The wide prompt's early PLE rows (cuda_prompt_rows.zig); null until the first eligible prompt.
         prompt_rows: ?*@import("cuda_prompt_rows.zig").Work = null,
         rope: ?C.DeviceBuffer = null,
@@ -105,6 +107,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             _ = try @import("native_admission.zig").check(c, .cuda, p);
             var out: Self = .{ .backend = b, .c = c, .rounding = rounding, .regrouped_a = a };
             errdefer out.drop();
+            if (PleStaging != void and c.ple_count > 0) out.ple_staging.limit = try @import("cuda_ple_rows.zig").stagingLimit(c.ple_dim, p);
             try @import("cuda_fast_projection.zig").loadKernels(C, Projection, b, &out, images.projection);
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
             if (out.activation.?.module.function("tf_qwen4_gdn_save_conv") catch null) |f| out.gdn_save = if ((f.attribute(.max_threads_per_block) catch 0) >= 1024) f else null;
@@ -247,6 +250,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (g.regrouped_a) |a| g.regrouped.deinit(a);
             if (g.marks) |*m| for (m) |*e| e.deinit();
             if (g.ple_bound) |bound| bound.destroy();
+            if (PleStaging != void) g.ple_staging.deinit();
             if (g.prompt_rows) |work| work.destroy();
             g.* = undefined;
         }

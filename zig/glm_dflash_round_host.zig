@@ -14,9 +14,9 @@ const Round = struct {
     syncs: usize,
     event_syncs: usize,
     copies: usize,
-    copy_lengths: [2]usize,
+    copy_lengths: [3]usize,
     copied_bytes: usize,
-    operations: [4]Operation,
+    operations: [6]Operation,
     operation_count: usize,
     cand: [CAND]i32,
     gh: [HIDDEN]f32,
@@ -24,15 +24,17 @@ const Round = struct {
     probs: [glm.dflash.BLOCK - 1]f64,
 };
 
-const Operation = enum { candidate_wait, candidate_copy, hidden_wait, hidden_copy };
+const Operation = enum { candidate_wait, candidate_copy, hidden_wait, hidden_copy, retry_wait };
 
 const Recording = struct {
+    var corrupt_reads: usize = 0;
+    var bad_id: i32 = -1;
     var syncs: usize = 0;
     var event_syncs: usize = 0;
     var copies: usize = 0;
-    var copy_lengths: [2]usize = @splat(0);
+    var copy_lengths: [3]usize = @splat(0);
     var copied_bytes: usize = 0;
-    var operations: [4]Operation = undefined;
+    var operations: [6]Operation = undefined;
     var operation_count: usize = 0;
     var ready_to_read: bool = false;
 
@@ -54,7 +56,11 @@ const Recording = struct {
     }
 
     fn wait(_: abi.Stream) callconv(.c) abi.Result {
-        if (!append(if (syncs == 0) .candidate_wait else .hidden_wait)) return 1;
+        if (!append(switch (copies) {
+            0 => .candidate_wait,
+            1 => .hidden_wait,
+            else => .retry_wait,
+        })) return 1;
         syncs += 1;
         ready_to_read = true;
         return abi.success;
@@ -67,10 +73,16 @@ const Recording = struct {
 
     fn get(dst: ?*anyopaque, src: u64, n: usize) callconv(.c) abi.Result {
         if (!ready_to_read or copies == copy_lengths.len) return 1;
-        if (!append(if (copies == 0) .candidate_copy else .hidden_copy)) return 1;
+        const candidate = n == CAND * @sizeOf(i32);
+        if (!append(if (candidate) .candidate_copy else .hidden_copy)) return 1;
         const out: [*]u8 = @ptrCast(dst.?);
         const in: [*]const u8 = @ptrFromInt(src);
         @memcpy(out[0..n], in[0..n]);
+        if (candidate and corrupt_reads > 0) {
+            const words = std.mem.bytesAsSlice(i32, out[0..n]);
+            words[CAND - glm.dflash.CW + glm.dflash.TOPK - 1] = bad_id;
+            corrupt_reads -= 1;
+        }
         copy_lengths[copies] = n;
         copies += 1;
         copied_bytes += n;
@@ -138,6 +150,10 @@ fn recordRound(one_sync: bool, standalone_draft_head: bool) !Round {
         @memset(block[0..glm.dflash.TOPK], 18);
         @memset(block[glm.dflash.TOPK..], 0);
     }
+
+    // Neither anchor IDs nor the score half of a row are candidate IDs.
+    cand_source[M * glm.dflash.CW] = -1;
+    cand_source[CAND - 1] = @bitCast(@as(f32, -1.0));
 
     Recording.reset();
     var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
@@ -268,7 +284,7 @@ fn expectCompleteRound(round: *const Round, expected_operations: []const Operati
     try t.expectEqualSlices(Operation, expected_operations, round.operations[0..round.operation_count]);
     try t.expectEqual(@as(usize, 0), round.event_syncs);
     try t.expectEqual(@as(usize, 2), round.copies);
-    try t.expectEqualSlices(usize, &.{ 2048, 8192 }, &round.copy_lengths);
+    try t.expectEqualSlices(usize, &.{ 2048, 8192 }, round.copy_lengths[0..round.copies]);
     try t.expectEqual(@as(usize, 10240), round.copied_bytes);
     try t.expectEqualSlices(u32, &@as([7]u32, @splat(18)), &round.out);
     const probabilities: [7]f64 = @splat(1.0 / 16.0);
@@ -296,4 +312,29 @@ test "glm dflash round: standalone draft_head runs without loading MTP layer wei
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&with_mtp.gh), std.mem.sliceAsBytes(&draft_only.gh));
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&with_mtp.out), std.mem.sliceAsBytes(&draft_only.out));
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&with_mtp.probs), std.mem.sliceAsBytes(&draft_only.probs));
+}
+
+test "glm dflash round: retry only corrupt candidate ids once before selection" {
+    defer Recording.corrupt_reads = 0;
+    for ([_]bool{ false, true }) |one_sync| {
+        const clean = try recordRound(one_sync, false);
+        for ([_]i32{ -1, glm.dflash.VOCAB, @bitCast(@as(f32, 1.0)) }) |bad| {
+            Recording.bad_id = bad;
+            Recording.corrupt_reads = 1;
+            const retried = try recordRound(one_sync, false);
+            try t.expectEqual(clean.syncs + 1, retried.syncs);
+            try t.expectEqual(clean.copies + 1, retried.copies);
+            try t.expectEqualSlices(Operation, &.{ .retry_wait, .candidate_copy }, retried.operations[clean.operation_count..retried.operation_count]);
+            try t.expectEqualSlices(i32, &clean.cand, &retried.cand);
+            try t.expectEqualSlices(u32, &clean.out, &retried.out);
+            try t.expectEqualSlices(f64, &clean.probs, &retried.probs);
+            Recording.corrupt_reads = 2;
+            try t.expectError(error.InvalidDraftCandidate, recordRound(one_sync, false));
+            try t.expectEqual(clean.copies + 1, Recording.copies);
+        }
+        Recording.bad_id = std.math.maxInt(i32);
+        Recording.corrupt_reads = 1;
+        const sentinel = try recordRound(one_sync, false);
+        try t.expectEqual(clean.copies, sentinel.copies);
+    }
 }

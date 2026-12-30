@@ -400,6 +400,7 @@ pub const Generation = struct {
             reasoning = if (r.len > 0) r else null;
             content = split.answer;
         }
+        if (native == null and g.tools.len > 0 and std.mem.eql(u8, reason, "length") and @import("tool_dsml.zig").bareOpener(content)) content = "";
         // Recover unclosed-think EOS text as content only with requested reasoning, no tools and no grammar.
         const recovered = g.recover and g.thinking and reasons and reasoning != null and
             reply_text.pyStrip(content).len == 0 and
@@ -533,6 +534,7 @@ pub const Generation = struct {
             .finish_reason = reason,
             .prompt_tokens = prompt_len,
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
+            .cache_ticket = m.cache_ticket,
             .completion_tokens = g.collected.items.len,
             .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else reply_text.reasoningCount(g.collected.items, think_end),
             .remote_prefix = m.stats.remote_prefix > 0,

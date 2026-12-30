@@ -41,6 +41,10 @@ pub fn Batch(comptime S: type) type {
                     try item.state.beginInPlace();
                     continue;
                 };
+                if (comptime @hasDecl(S, "beginVerify")) if (b.in_place and item.tokens.len > 1) {
+                    try item.state.beginVerify(item.tokens.len);
+                    continue;
+                };
                 try item.state.begin(item.tokens.len);
             }
         }

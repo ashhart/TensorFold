@@ -7,6 +7,7 @@ const fp8d = @import("../fp8_dense.zig");
 const glue = @import("glue.zig");
 const state = @import("state.zig");
 const fp8_prefill = @import("fp8_prefill.zig");
+const fp8_nax41 = @import("fp8_nax41.zig");
 
 pub const Ref = state.Ref;
 pub const m3_threads: usize = 128;
@@ -190,6 +191,8 @@ pub const Pipelines = struct {
     prefill: ?fp8_prefill.Pipelines = null,
     /// NAX: [r8, r16, r32, r64]; Metal 3: [m3, m3, m3, m3].
     logits_pipes: [4]mtl.Pipeline,
+    /// Optional Metal 4.1 native half x metal_fp8_e4m3_format NAX pipelines.
+    nax41: ?fp8_nax41.Pipelines = null,
     pub fn load(device: mtl.Device) !Pipelines {
         return loadWith(device, true);
     }
@@ -298,6 +301,7 @@ pub const Pipelines = struct {
             if (pipe.maxThreads() < need) return error.Inkling2GlueThreads;
         }
 
+        const nax41 = if (use_nax) fp8_nax41.Pipelines.loadOptional(device, lib) else null;
         return .{
             .use_nax = use_nax,
             .lib = lib,
@@ -306,10 +310,12 @@ pub const Pipelines = struct {
             .wo_conv = wo_conv,
             .prefill = prefill,
             .logits_pipes = logits_pipes,
+            .nax41 = nax41,
         };
     }
 
     pub fn deinit(p: *Pipelines) void {
+        if (p.nax41) |*n41| n41.deinit();
         for (p.logits_pipes) |pipe| pipe.deinit();
         if (p.prefill) |*pf| pf.deinit();
         if (p.wo_conv) |arr| for (arr) |pipe| pipe.deinit();
@@ -349,12 +355,13 @@ pub const Pipelines = struct {
             return;
         };
         const band = naxGemmBandFor(r);
-        const eff_band: NaxGemmBand = if (band == .r8) .r16 else band;
+        const use41 = p.use_nax and desc.row_block == 128 and p.nax41 != null;
+        const eff_band: NaxGemmBand = if (!use41 and band == .r8) .r16 else band;
         const pipe_idx: usize = if (p.use_nax) @backingInt(eff_band) else if (r <= m3_r8_max_rows) 0 else 1;
         const cols: u32 = if (p.use_nax) naxGemmCols(eff_band) else m3_cols;
         const row_tile: u32 = if (p.use_nax) naxGemmRows(eff_band) else if (r <= m3_r8_max_rows) 8 else 32;
-        const thr: usize = if (p.use_nax) naxGemmThreads(eff_band) else m3_threads;
-        e.setPipeline(p.gemm[pipe_idx]);
+        const thr: usize = if (use41) fp8_nax41.gemm_threads[pipe_idx] else if (p.use_nax) naxGemmThreads(eff_band) else m3_threads;
+        e.setPipeline(if (use41) p.nax41.?.gemm[pipe_idx] else p.gemm[pipe_idx]);
         e.setBuffer(x.buf, x.off, 0);
         e.setBuffer(w.buffer, w.offset, 1);
         e.setBuffer(desc.ref.buf, desc.ref.off, 2);
@@ -415,13 +422,15 @@ pub const Pipelines = struct {
             return;
         };
         const band = naxGemmBandFor(r);
-        const eff_band: NaxGemmBand = if (band == .r8) .r16 else band;
+        const all_b128 = (dq.row_block == 128 and dk.row_block == 128 and dv.row_block == 128 and dr.row_block == 128 and dg.row_block == 128);
+        const use41 = all_b128 and p.nax41 != null;
+        const eff_band: NaxGemmBand = if (!use41 and band == .r8) .r16 else band;
         const row_tile = naxGemmRows(eff_band);
         const col_tile = naxGemmCols(eff_band);
-        const thr = naxGemmThreads(eff_band);
+        const thr = if (use41) fp8_nax41.proj6_threads[@backingInt(eff_band)] else naxGemmThreads(eff_band);
         const total_tiles = tilesFor(nq, col_tile) + tilesFor(nk, col_tile) + tilesFor(nv, col_tile) +
             tilesFor(nr, col_tile) + tilesFor(ng, col_tile) + tilesFor(ns, col_tile);
-        e.setPipeline(pipes[@backingInt(eff_band)]);
+        e.setPipeline(if (use41) p.nax41.?.proj6[@backingInt(eff_band)] else pipes[@backingInt(eff_band)]);
         const bufs = [_]Ref{
             in.xq,
             in.xk,
@@ -522,14 +531,15 @@ pub const Pipelines = struct {
         const v: u32 = @intCast(vocab);
         const r: u32 = @intCast(rows);
         const band = naxLogitsBandFor(r);
+        const use41 = p.use_nax and desc.row_block == 128 and p.nax41 != null;
         const pipe_idx: usize = if (p.use_nax) @backingInt(band) else 0;
         const cols: u32 = if (p.use_nax) naxLogitsCols(band) else m3_cols;
         const row_tile: u32 = if (p.use_nax) naxLogitsRows(band) else 8;
-        const thr: usize = if (p.use_nax) naxLogitsThreads(band) else m3_threads;
+        const thr: usize = if (use41) fp8_nax41.logits_threads[pipe_idx] else if (p.use_nax) naxLogitsThreads(band) else m3_threads;
         const groups: u32 = (v + cols - 1) / cols;
         std.debug.assert(groups <= state.argmax_parts);
         const flags: u32 = (@as(u32, @intFromBool(write_logits))) | (@as(u32, @intFromBool(do_argmax)) << 1);
-        e.setPipeline(p.logits_pipes[pipe_idx]);
+        e.setPipeline(if (use41) p.nax41.?.logits[pipe_idx] else p.logits_pipes[pipe_idx]);
         e.setBuffer(x.buf, x.off, 0);
         e.setBuffer(w.buffer, w.offset, 1);
         e.setBuffer(desc.ref.buf, desc.ref.off, 2);

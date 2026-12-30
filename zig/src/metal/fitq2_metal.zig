@@ -5,6 +5,17 @@ pub const alignment: u64 = 256;
 pub const plain8_code_id: u32 = 15;
 pub const tile_dim: u32 = 16;
 
+pub const EncodeError = error{
+    AliasedBuffer,
+    InvalidSplitK,
+    BadShape,
+    BadRows,
+    BadCode,
+    UnknownKernel,
+    MisalignedBuffer,
+    Overflow,
+};
+
 pub const Spec = struct {
     name: []const u8,
     code: u32,
@@ -64,27 +75,37 @@ pub const Entry = struct {
 pub const entries = [_]Entry{
     .{ .symbol = "tf_fitq2_unpack_tiles", .buffers = 4 },
     .{ .symbol = "tf_fitq2_gemv_reduce_sk", .buffers = 3 },
-    .{ .symbol = "tf_fitq2_gemv_reduce_sk_rot128", .buffers = 4 },
+    .{ .symbol = "tf_fitq2_gemv_reduce_sk_rot128", .tg_bytes = 512, .buffers = 4 },
     .{ .symbol = "tf_fitq2_rot128_in", .buffers = 4 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq2_1_sg1", .threads = 32, .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq2_1_sg2", .threads = 64, .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq2_1", .buffers = 6 },
-    .{ .symbol = "tf_fitq2_gemv_bw_fq2_1_sk1", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq2_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq2_4", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq3_1", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq3_1_sk1", .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq3_1_sg1", .threads = 32, .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq3_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq3_4", .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq3p5_1_sg1", .threads = 32, .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq3p5_1_sg2", .threads = 64, .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq3p5_1", .buffers = 6 },
-    .{ .symbol = "tf_fitq2_gemv_bw_fq3p5_1_sk1", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq3p5_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq3p5_4", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq4_1", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq4_1_sk1", .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq4_1_sg1", .threads = 32, .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq4_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq4_4", .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq5_1_sg1", .threads = 32, .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq5_1_sg2", .threads = 64, .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq5_1", .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq5_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq5_4", .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq6_1_sg1", .threads = 32, .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq6_1_sg2", .threads = 64, .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq6_1", .buffers = 6 },
+    .{ .symbol = "tf_fitq2_gemv_bw_fq6_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_fq6_4", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_gen_1", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_gen_4", .buffers = 6 },
@@ -92,11 +113,6 @@ pub const entries = [_]Entry{
     .{ .symbol = "tf_fitq2_gemv_plain8_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_plain8_4", .buffers = 6 },
 };
-
-pub fn signBytes(n: u64) !u64 {
-    const rounded = std.math.add(u64, n, 31) catch return error.Overflow;
-    return (rounded / 32) * 4;
-}
 
 pub fn payloadBytes(n: u32, k: u32, code: u32) !u64 {
     if (n == 0 or k == 0 or (n % tile_dim) != 0 or (k % tile_dim) != 0) return error.BadShape;
@@ -106,6 +122,11 @@ pub fn payloadBytes(n: u32, k: u32, code: u32) !u64 {
     const kt = @as(u64, k / tile_dim);
     const tiles = std.math.mul(u64, nt, kt) catch return error.Overflow;
     return std.math.mul(u64, tiles, @as(u64, specs[code].W) * 4) catch error.Overflow;
+}
+
+pub fn signBytes(n: u64) !u64 {
+    const rounded = std.math.add(u64, n, 31) catch return error.Overflow;
+    return (rounded / 32) * 4;
 }
 
 pub fn validateShape(n: u32, k: u32, rot_in: u32, rot_out: u32) !void {
@@ -135,46 +156,105 @@ pub fn validateLayout(
 }
 
 /// Deterministic K-split strictly from `(n, k)` so `M = 1, 2, 4` match byte-for-byte per row.
-pub fn chooseSplitK(n: u32, k: u32) u32 {
+pub fn chooseSplitK(n: u32, k: u32, code: u32) u32 {
+    _ = code;
     const k_tiles = @max(1, k / tile_dim);
     const raw: u32 = if (k <= 1536) 8 else if (n <= 1536) 24 else if (k >= 22528) 16 else if (n >= 22528) 12 else 16;
     return @min(k_tiles, raw);
 }
 
-pub fn gemvGridX(n: u32, rows: u32, code: u32) u32 {
-    if (code == plain8_code_id) return (n + 3) / 4;
-    const n_tiles = n / tile_dim;
-    const nt_tg: u32 = if (rows == 1 or code == 9 or code == 12 or code == 14 or (code != 6 and code != 8 and code != 10)) 8 else 32;
-    return (n_tiles + nt_tg - 1) / nt_tg;
+/// Row-independent K-split delegate preserving byte-identical outputs across `rows`.
+pub fn chooseSplitKForRows(n: u32, k: u32, rows: u32, code: u32) u32 {
+    _ = rows;
+    return chooseSplitK(n, k, code);
 }
 
-pub fn gemvKernel(code: u32, rows: u32, split_k: u32) ![]const u8 {
-    if (rows == 0 or rows > 4) return error.BadRows;
-    if (split_k == 0) return error.InvalidSplitK;
-    if (code == plain8_code_id) {
-        return if (rows == 1) "tf_fitq2_gemv_plain8_1" else if (rows == 2) "tf_fitq2_gemv_plain8_2" else "tf_fitq2_gemv_plain8_4";
+pub fn entryBySymbol(sym: []const u8) EncodeError!Entry {
+    for (entries) |entry| if (std.mem.eql(u8, entry.symbol, sym)) return entry;
+    return error.UnknownKernel;
+}
+
+fn validateGemvArgs(args: GemvArgs) EncodeError!void {
+    if (args.rows == 0 or args.rows > 4) return error.BadRows;
+    if (args.split_k == 0) return error.InvalidSplitK;
+    if (args.n == 0 or args.k == 0 or (args.n % tile_dim) != 0 or (args.k % tile_dim) != 0) return error.BadShape;
+    if (args.code != plain8_code_id and args.code >= specs.len) return error.BadCode;
+}
+
+fn symbolMatchesArgs(sym: []const u8, args: GemvArgs) bool {
+    if (args.code == plain8_code_id) {
+        const want = if (args.rows == 1) "tf_fitq2_gemv_plain8_1" else if (args.rows == 2) "tf_fitq2_gemv_plain8_2" else "tf_fitq2_gemv_plain8_4";
+        return std.mem.eql(u8, sym, want);
     }
-    if (code >= specs.len) return error.BadCode;
-    if (rows == 1 and split_k == 1) {
-        return switch (code) {
-            6 => "tf_fitq2_gemv_bw_fq2_1_sk1",
-            8 => "tf_fitq2_gemv_bw_fq3_1_sk1",
-            9 => "tf_fitq2_gemv_bw_fq3p5_1_sk1",
-            10 => "tf_fitq2_gemv_bw_fq4_1_sk1",
-            12 => "tf_fitq2_gemv_bw_fq5_1",
-            14 => "tf_fitq2_gemv_bw_fq6_1",
-            else => "tf_fitq2_gemv_bw_gen_1",
-        };
-    }
-    return switch (code) {
-        6 => if (rows == 1) "tf_fitq2_gemv_bw_fq2_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq2_2" else "tf_fitq2_gemv_bw_fq2_4",
-        8 => if (rows == 1) "tf_fitq2_gemv_bw_fq3_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq3_2" else "tf_fitq2_gemv_bw_fq3_4",
-        9 => if (rows == 1) "tf_fitq2_gemv_bw_fq3p5_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq3p5_2" else "tf_fitq2_gemv_bw_fq3p5_4",
-        10 => if (rows == 1) "tf_fitq2_gemv_bw_fq4_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq4_2" else "tf_fitq2_gemv_bw_fq4_4",
-        12 => if (rows == 1) "tf_fitq2_gemv_bw_fq5_1" else "tf_fitq2_gemv_bw_fq5_4",
-        14 => if (rows == 1) "tf_fitq2_gemv_bw_fq6_1" else "tf_fitq2_gemv_bw_fq6_4",
-        else => if (rows == 1) "tf_fitq2_gemv_bw_gen_1" else "tf_fitq2_gemv_bw_gen_4",
+    const prefix = "tf_fitq2_gemv_bw_";
+    if (!std.mem.startsWith(u8, sym, prefix)) return false;
+    const rest = sym[prefix.len..];
+    const name: []const u8 = switch (args.code) {
+        6 => "fq2",
+        8 => "fq3",
+        9 => "fq3p5",
+        10 => "fq4",
+        12 => "fq5",
+        14 => "fq6",
+        else => return std.mem.eql(u8, rest, if (args.rows == 1) "gen_1" else "gen_4"),
     };
+    if (!std.mem.startsWith(u8, rest, name) or rest.len <= name.len or rest[name.len] != '_') return false;
+    const suf = rest[name.len + 1 ..];
+    if (args.rows == 2) return std.mem.eql(u8, suf, "2");
+    if (args.rows >= 3) return std.mem.eql(u8, suf, "4");
+    if (args.code == 8 or args.code == 10) {
+        if (std.mem.eql(u8, suf, "1_sk1")) return args.split_k == 1;
+        return std.mem.eql(u8, suf, "1") or std.mem.eql(u8, suf, "1_sg1");
+    }
+    return std.mem.eql(u8, suf, "1_sg1") or std.mem.eql(u8, suf, "1_sg2") or std.mem.eql(u8, suf, "1");
+}
+
+pub fn gemvKernel(args: GemvArgs) EncodeError![]const u8 {
+    try validateGemvArgs(args);
+    if (args.code == plain8_code_id) {
+        return if (args.rows == 1) "tf_fitq2_gemv_plain8_1" else if (args.rows == 2) "tf_fitq2_gemv_plain8_2" else "tf_fitq2_gemv_plain8_4";
+    }
+    if (args.code == 8) {
+        if (args.rows == 1) return if (args.split_k == 1) "tf_fitq2_gemv_bw_fq3_1_sk1" else "tf_fitq2_gemv_bw_fq3_1";
+        return if (args.rows == 2) "tf_fitq2_gemv_bw_fq3_2" else "tf_fitq2_gemv_bw_fq3_4";
+    }
+    if (args.code == 10) {
+        if (args.rows == 1) {
+            if (args.n >= 15360) return if (args.split_k == 1) "tf_fitq2_gemv_bw_fq4_1_sk1" else "tf_fitq2_gemv_bw_fq4_1";
+            return "tf_fitq2_gemv_bw_fq4_1_sg1";
+        }
+        return if (args.rows == 2) "tf_fitq2_gemv_bw_fq4_2" else "tf_fitq2_gemv_bw_fq4_4";
+    }
+    const sg_pick: u8 = if (args.n >= 65536) 2 else if (args.n >= 1024 and args.n < 2048) 4 else if (args.n < 1024) 2 else if (args.k >= 16384 or args.k <= 2560 or (args.n <= 5632 and args.code != 12)) 2 else 1;
+    return switch (args.code) {
+        6 => if (args.rows == 1) (if (sg_pick == 1) "tf_fitq2_gemv_bw_fq2_1_sg1" else if (sg_pick == 2) "tf_fitq2_gemv_bw_fq2_1_sg2" else "tf_fitq2_gemv_bw_fq2_1") else if (args.rows == 2) "tf_fitq2_gemv_bw_fq2_2" else "tf_fitq2_gemv_bw_fq2_4",
+        9 => if (args.rows == 1) (if (sg_pick == 1) "tf_fitq2_gemv_bw_fq3p5_1_sg1" else if (sg_pick == 2) "tf_fitq2_gemv_bw_fq3p5_1_sg2" else "tf_fitq2_gemv_bw_fq3p5_1") else if (args.rows == 2) "tf_fitq2_gemv_bw_fq3p5_2" else "tf_fitq2_gemv_bw_fq3p5_4",
+        12 => if (args.rows == 1) (if (sg_pick == 1) "tf_fitq2_gemv_bw_fq5_1_sg1" else if (sg_pick == 2) "tf_fitq2_gemv_bw_fq5_1_sg2" else "tf_fitq2_gemv_bw_fq5_1") else if (args.rows == 2) "tf_fitq2_gemv_bw_fq5_2" else "tf_fitq2_gemv_bw_fq5_4",
+        14 => if (args.rows == 1) (if (sg_pick == 1) "tf_fitq2_gemv_bw_fq6_1_sg1" else if (sg_pick == 2) "tf_fitq2_gemv_bw_fq6_1_sg2" else "tf_fitq2_gemv_bw_fq6_1") else if (args.rows == 2) "tf_fitq2_gemv_bw_fq6_2" else "tf_fitq2_gemv_bw_fq6_4",
+        else => if (args.rows == 1) "tf_fitq2_gemv_bw_gen_1" else "tf_fitq2_gemv_bw_gen_4",
+    };
+}
+
+pub fn gemvGridX(args: GemvArgs, sym: []const u8) EncodeError!u32 {
+    try validateGemvArgs(args);
+    const entry = try entryBySymbol(sym);
+    if (!symbolMatchesArgs(sym, args)) return error.UnknownKernel;
+    if (args.code == plain8_code_id) return (args.n + 3) / 4;
+    const is_4rpl = (args.rows > 1 and (args.code == 6 or args.code == 8)) or (args.rows >= 3 and args.code == 10);
+    const nt_tg: u32 = if (is_4rpl) 32 else (entry.threads / 32) * 2;
+    return (args.n / tile_dim + nt_tg - 1) / nt_tg;
+}
+
+fn mulLen(a: usize, b: usize) EncodeError!usize {
+    return std.math.mul(usize, a, b) catch error.Overflow;
+}
+
+fn refLen(ref: anytype, fallback: usize) usize {
+    return if (@hasField(@TypeOf(ref), "len")) @intCast(ref.len) else fallback;
+}
+
+fn checkAlign(off: usize, align_bytes: usize) EncodeError!void {
+    if ((off & (align_bytes - 1)) != 0) return error.MisalignedBuffer;
 }
 
 fn bufIdentity(buf: anytype) u64 {
@@ -217,24 +297,28 @@ pub fn validateNoAlias(
 pub fn encodeGemvG1(
     enc: anytype,
     pipe: anytype,
+    sym: []const u8,
     w: anytype,
     s: anytype,
     x: anytype,
     y: anytype,
     p: anytype,
     args: GemvArgs,
-    tg_x: u32,
-    tg_size: anytype,
-) error{ AliasedBuffer, InvalidSplitK }!void {
-    if (args.split_k == 0) return error.InvalidSplitK;
-    const sk_eff = args.split_k;
-    const w_len: usize = std.math.cast(usize, payloadBytes(args.n, args.k, args.code) catch 0) orelse std.math.maxInt(usize);
-    const s_len: usize = std.math.mul(usize, args.n, 4) catch std.math.maxInt(usize);
-    const x_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.k) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize);
+) EncodeError!void {
+    const entry = try entryBySymbol(sym);
+    const tg_x = try gemvGridX(args, sym);
     const elem_b: usize = if (args.out_f32 != 0) 4 else 2;
-    const y_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), elem_b) catch std.math.maxInt(usize);
-    const p_len: usize = std.math.mul(usize, sk_eff, std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize)) catch std.math.maxInt(usize);
-    if (sk_eff == 1) {
+    if (args.code != plain8_code_id) try checkAlign(w.off, 4);
+    try checkAlign(s.off, 4);
+    try checkAlign(x.off, 4);
+    if (args.split_k == 1) try checkAlign(y.off, elem_b) else try checkAlign(p.off, 4);
+    const w_fb = std.math.cast(usize, payloadBytes(args.n, args.k, args.code) catch return error.BadCode) orelse return error.Overflow;
+    const w_len = refLen(w, w_fb);
+    const s_len = refLen(s, try mulLen(args.n, 4));
+    const x_len = refLen(x, try mulLen(try mulLen(args.rows, args.k), 4));
+    const y_len = try mulLen(try mulLen(args.rows, args.n), elem_b);
+    const p_len = try mulLen(args.split_k, try mulLen(try mulLen(args.rows, args.n), 4));
+    if (args.split_k == 1) {
         try validateNoAlias(y.buf, y.off, y_len, w.buf, w.off, w_len);
         try validateNoAlias(y.buf, y.off, y_len, s.buf, s.off, s_len);
         try validateNoAlias(y.buf, y.off, y_len, x.buf, x.off, x_len);
@@ -250,7 +334,7 @@ pub fn encodeGemvG1(
     enc.setBuffer(y.buf, y.off, 3);
     enc.setBuffer(p.buf, p.off, 4);
     enc.setValue(args, 5);
-    enc.dispatchGroups(.{ .width = tg_x, .height = sk_eff, .depth = 1 }, tg_size);
+    enc.dispatchGroups(.{ .width = tg_x, .height = args.split_k, .depth = 1 }, .{ .width = entry.threads, .height = 1, .depth = 1 });
 }
 
 pub fn encodeRot128In(
@@ -262,18 +346,21 @@ pub fn encodeRot128In(
     rows: u32,
     k: u32,
     has_sign_in: u32,
-    tg_size: anytype,
-) error{AliasedBuffer}!void {
-    const x_len: usize = std.math.mul(usize, std.math.mul(usize, rows, k) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize);
-    const si_len: usize = if (has_sign_in != 0) std.math.cast(usize, signBytes(k) catch 0) orelse std.math.maxInt(usize) else 0;
-    try validateNoAlias(out.buf, out.off, x_len, x.buf, x.off, x_len);
-    try validateNoAlias(out.buf, out.off, x_len, sign_in.buf, sign_in.off, si_len);
+) EncodeError!void {
+    if (rows == 0 or k == 0 or (k % 128) != 0) return error.BadShape;
+    try checkAlign(x.off, 4);
+    if (has_sign_in != 0) try checkAlign(sign_in.off, 4);
+    try checkAlign(out.off, 4);
+    const x_len = try mulLen(try mulLen(rows, k), 4);
+    const si_fb: usize = if (has_sign_in != 0) (std.math.cast(usize, signBytes(k) catch return error.BadShape) orelse return error.Overflow) else 0;
+    try validateNoAlias(out.buf, out.off, x_len, x.buf, x.off, refLen(x, x_len));
+    try validateNoAlias(out.buf, out.off, x_len, sign_in.buf, sign_in.off, refLen(sign_in, si_fb));
     enc.setPipeline(pipe);
     enc.setBuffer(x.buf, x.off, 0);
     enc.setBuffer(sign_in.buf, sign_in.off, 1);
     enc.setBuffer(out.buf, out.off, 2);
     enc.setValue([4]u32{ rows, k, has_sign_in, 0 }, 3);
-    enc.dispatchGroups(.{ .width = (k / 128 + 3) / 4, .height = rows, .depth = 1 }, tg_size);
+    enc.dispatchGroups(.{ .width = (k / 128 + 3) / 4, .height = rows, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
 }
 
 /// Loads one Metal library with explicit options; callers pass `kernel_sources.core_fitq2_gemv`.
@@ -289,30 +376,35 @@ pub fn encodeReduce(
     out_signs: anytype,
     y: anytype,
     args: GemvArgs,
-    tg_size: anytype,
-) error{ AliasedBuffer, InvalidSplitK }!void {
-    if (args.split_k == 0) return error.InvalidSplitK;
-    const sk_eff = args.split_k;
-    const p_len: usize = std.math.mul(usize, sk_eff, std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize)) catch std.math.maxInt(usize);
+) EncodeError!void {
+    try validateGemvArgs(args);
+    if (args.rot_out != 1 and args.rot_out != 128) return error.BadShape;
+    if (args.rot_out == 128 and (args.n % 128) != 0) return error.BadShape;
     const elem_b: usize = if (args.out_f32 != 0) 4 else 2;
-    const y_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), elem_b) catch std.math.maxInt(usize);
-    try validateNoAlias(y.buf, y.off, y_len, p.buf, p.off, p_len);
+    try checkAlign(p.off, 4);
+    try checkAlign(y.off, elem_b);
+    const p_len = try mulLen(args.split_k, try mulLen(try mulLen(args.rows, args.n), 4));
+    const y_len = try mulLen(try mulLen(args.rows, args.n), elem_b);
+    try validateNoAlias(y.buf, y.off, y_len, p.buf, p.off, refLen(p, p_len));
     if (args.rot_out == 128) {
-        const so_len: usize = if (args.has_out_signs != 0) std.math.cast(usize, signBytes(args.n) catch 0) orelse std.math.maxInt(usize) else 0;
-        try validateNoAlias(y.buf, y.off, y_len, out_signs.buf, out_signs.off, so_len);
-        const blocks = args.rows * (args.n / 128);
+        if (args.has_out_signs != 0) try checkAlign(out_signs.off, 4);
+        const so_fb: usize = if (args.has_out_signs != 0) (std.math.cast(usize, signBytes(args.n) catch return error.BadShape) orelse return error.Overflow) else 0;
+        try validateNoAlias(y.buf, y.off, y_len, out_signs.buf, out_signs.off, refLen(out_signs, so_fb));
+        const blocks = try mulLen(args.rows, args.n / 128);
+        const gx: u32 = std.math.cast(u32, blocks) orelse return error.Overflow;
         enc.setPipeline(rot_pipe);
         enc.setBuffer(p.buf, p.off, 0);
         enc.setBuffer(out_signs.buf, out_signs.off, 1);
         enc.setBuffer(y.buf, y.off, 2);
         enc.setValue(args, 3);
-        enc.dispatchGroups(.{ .width = (blocks + 3) / 4, .height = 1, .depth = 1 }, tg_size);
+        enc.dispatchGroups(.{ .width = gx, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
     } else {
-        const total = args.rows * args.n;
+        const total = try mulLen(args.rows, args.n);
+        const gx: u32 = std.math.cast(u32, (total + 127) / 128) orelse return error.Overflow;
         enc.setPipeline(reduce_pipe);
         enc.setBuffer(p.buf, p.off, 0);
         enc.setBuffer(y.buf, y.off, 1);
         enc.setValue(args, 2);
-        enc.dispatchGroups(.{ .width = (total + 127) / 128, .height = 1, .depth = 1 }, tg_size);
+        enc.dispatchGroups(.{ .width = gx, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
     }
 }

@@ -16,6 +16,7 @@ const Host = struct {
     graph: ?family.graph.Graph = null,
     metal: ?*M = null,
     cache: ?api.prompt_cache.Store = null,
+    snap_pool: mtl.kv_copy.BufferPool = .{},
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
     core: ?lanes.Engine = null,
@@ -26,6 +27,7 @@ const Host = struct {
         const h: *Host = @ptrCast(@alignCast(ptr));
         if (h.started) h.host.?.stop();
         if (h.cache) |*store| store.deinit();
+        h.snap_pool.deinit(h.a);
         if (h.core) |*core| core.deinit();
         if (h.config) |*config| config.deinit(h.a);
         if (h.metal) |m| m.deinit();
@@ -48,7 +50,7 @@ const Host = struct {
         const m = h.metal.?;
         const slot = try m.find(stream);
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.KimiSnapshotPosition;
-        const saved = try family.snapshot.save(m, slot, stream.prompt()[0..at]);
+        const saved = try family.snapshot.savePooled(m, &h.snap_pool, slot, stream.prompt()[0..at]);
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
     }
     fn snapRestore(ptr: *anyopaque, owner: ?*anyopaque, saved: api.prompt_cache.Saved) !void {
@@ -62,11 +64,28 @@ const Host = struct {
     fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
         const snap: *family.snapshot.Snap = @ptrCast(@alignCast(saved));
-        snap.deinit(h.a);
+        snap.deinitPooled(h.a, &h.snap_pool);
     }
     fn snapCharge(_: *anyopaque, saved: api.prompt_cache.Saved) u64 {
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         return snap.charge();
+    }
+    fn snapSpare(ptr: *anyopaque) u64 {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        return h.snap_pool.spare();
+    }
+    fn snapTrim(ptr: *anyopaque, room: u64) void {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        h.snap_pool.trim(h.a, @intCast(@min(room, std.math.maxInt(usize))));
+    }
+    fn snapReuses(ptr: *anyopaque, at: u32) bool {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        const store = &h.cache.?;
+        const promised = if (store.reservation_guard) |g| g.promised.bytes else 0;
+        const c = &h.graph.?.c;
+        const want = family.snapshot.dataBytes(c, at, family.backend.window);
+        const minimum = family.snapshot.dataBytes(c, at, 0);
+        return minimum > 0 and h.snap_pool.fitsSave(minimum, want, snapBytes(ptr, at) - want, store.budget -| promised -| store.held);
     }
 };
 
@@ -160,7 +179,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.host = nativeHost(gpa, io, &h.core.?, .{ .name = if (c.dsa != null) "kimi_k31" else "kimi_k3", .lanes = streams, .context_window = @intCast(capacity), .prefill_step = 256, .structures = false, .thinking_budget = false, .reasoning = true, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .policy = "Kimi resident Metal bring-up; synthetic qualification only, no real-checkpoint reference" });
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
     if (cache > 0) {
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Host.snapBytes, .save = Host.snapSave, .restore = Host.snapRestore, .drop = Host.snapDrop, .charged = Host.snapCharge } }, .{ .chunk = 256, .min_prompt = 0, .warm = .on, .repeat_min = 1 }, cache);
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Host.snapBytes, .save = Host.snapSave, .restore = Host.snapRestore, .drop = Host.snapDrop, .charged = Host.snapCharge, .spare = Host.snapSpare, .trim = Host.snapTrim, .reuses = Host.snapReuses } }, .{ .chunk = 256, .min_prompt = 0, .warm = .on, .repeat_min = 1 }, cache);
         if (o.keep) |n| h.cache.?.most = @intCast(n);
         h.host.?.cache = &h.cache.?;
         h.host.?.info_.prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = Host.snapBytes(h, 1) };

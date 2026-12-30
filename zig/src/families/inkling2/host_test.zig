@@ -52,5 +52,13 @@ test {
     _ = @import("decode_600_test.zig");
     _ = @import("prefill_chunks_test.zig");
     _ = @import("drafter_metadata_test.zig");
+    _ = @import("semiar_config_test.zig");
+    _ = @import("semiar_manifest_test.zig");
     _ = @import("metal/launch_fusion_test.zig");
+    _ = @import("metal/semiar_abi_test.zig");
+    _ = @import("metal/semiar_mask_test.zig");
+    _ = @import("metal/semiar_policy_test.zig");
+    _ = @import("metal/semiar_ring_test.zig");
+    _ = @import("metal/semiar_ref_test.zig");
+    _ = @import("metal/semiar_sample_ref_test.zig");
 }
