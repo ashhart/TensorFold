@@ -268,6 +268,10 @@ pub fn fusedEpilogueHost(b: *std.Build, test_step: *std.Build.Step) void {
     const step = b.step("test-fused-epilogue-host", "Fused softcap, clamped SwiGLU and split-K stores keep every unfused bf16 rounding");
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
     test_step.dependOn(step);
+    const kv_root = b.createModule(.{ .root_source_file = b.path("zig/src/experimental/kv_manifold_test.zig"), .target = b.graph.host });
+    const kv_step = b.step("test-kv-manifold-host", "ManifoldKV v4/v5 host reference: 2-5b Lloyd-Max, S4D-2b++, P=16/M=4 anchor DC, NoPE guard");
+    kv_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv_root })).step);
+    test_step.dependOn(kv_step);
 }
 
 pub fn naxHost(b: *std.Build) void {

@@ -1,9 +1,26 @@
-//! ManifoldKV (FWHT-256 + Lloyd-Max 2/3/4/5-bit + exact 4-token FP16 sinks) layout and host reference.
+//! ManifoldKV host reference: FWHT-256, 2/3/4/5-bit Lloyd-Max, S4D-2b/2b++, P=16/M=4 anchor DC, NoPE guard.
 const std = @import("std");
+pub const v4 = @import("kv_manifold_v4.zig");
 
 pub const head_dim: usize = 256;
 pub const num_sinks: usize = 4;
 pub const scale_bytes: usize = 2;
+
+pub const causal_page_size = v4.causal_page_size;
+pub const causal_macro_period = v4.causal_macro_period;
+pub const default_high_gain_threshold = v4.default_high_gain_threshold;
+pub const s4d_delta = v4.s4d_delta;
+pub const NoPEHighGainPolicy = v4.NoPEHighGainPolicy;
+pub const detectNoPEHighGainPolicy = v4.detectNoPEHighGainPolicy;
+pub const guardFormatForPolicy = v4.guardFormatForPolicy;
+pub const erasureZeroingKeyScale = v4.erasureZeroingKeyScale;
+pub const erasureZeroingValueScale = v4.erasureZeroingValueScale;
+pub const CausalAnchorLayout = v4.CausalAnchorLayout;
+pub const dcGateDecision = v4.dcGateDecision;
+pub const computeAnchorDcMean = v4.computeAnchorDcMean;
+pub const quantizeRotatedS4dPp = v4.quantizeRotatedS4dPp;
+pub const quantizeCausalAnchorPage = v4.quantizeCausalAnchorPage;
+pub const dequantizeCausalAnchorPage = v4.dequantizeCausalAnchorPage;
 
 pub const Format = enum(u8) {
     manifold_2b = 2,
@@ -11,29 +28,75 @@ pub const Format = enum(u8) {
     manifold_4b = 4,
     manifold_5b = 5,
     manifold_s4d_2b = 12,
+    manifold_4b_s4d2b = 42,
 
-    /// Bits per quantized coordinate (2, 3, 4, or 5).
+    /// Concrete Key-side format (resolves asymmetric presets like `manifold_4b_s4d2b`).
+    pub fn keyFormat(f: Format) Format {
+        return switch (f) {
+            .manifold_4b_s4d2b => .manifold_4b,
+            else => f,
+        };
+    }
+
+    /// Concrete Value-side format (resolves asymmetric presets like `manifold_4b_s4d2b`).
+    pub fn valueFormat(f: Format) Format {
+        return switch (f) {
+            .manifold_4b_s4d2b => .manifold_s4d_2b,
+            else => f,
+        };
+    }
+
+    pub fn isAsymmetric(f: Format) bool {
+        return f == .manifold_4b_s4d2b;
+    }
+
+    /// Bits per quantized coordinate (mean across K/V for asymmetric `manifold_4b_s4d2b`).
     pub fn bits(f: Format) u8 {
         return switch (f) {
             .manifold_s4d_2b => 2,
+            .manifold_4b_s4d2b => 3,
             else => @backingInt(f),
         };
     }
 
-    /// 32B-aligned split-plane payload bytes for one 256-dim head vector (scales stored in a separate FP16 array).
+    pub fn keyBits(f: Format) u8 {
+        return f.keyFormat().bits();
+    }
+
+    pub fn valueBits(f: Format) u8 {
+        return f.valueFormat().bits();
+    }
+
+    /// 32B-aligned split-plane payload bytes for one 256-dim head vector (mean per side for asymmetric).
     pub fn payloadBytes(f: Format) usize {
         return switch (f) {
             .manifold_2b, .manifold_s4d_2b => 64,
-            .manifold_3b => 96,
+            .manifold_3b, .manifold_4b_s4d2b => 96,
             .manifold_4b => 128,
             .manifold_5b => 160,
         };
+    }
+
+    pub fn keyPayloadBytes(f: Format) usize {
+        return f.keyFormat().payloadBytes();
+    }
+
+    pub fn valuePayloadBytes(f: Format) usize {
+        return f.valueFormat().payloadBytes();
     }
 
     /// Payload bytes for one head row of `dim` coordinates (must be a positive multiple of 256).
     pub fn rowPayloadBytes(f: Format, dim: usize) !usize {
         if (dim == 0 or dim % head_dim != 0) return error.InvalidHeadDim;
         return (dim / head_dim) * f.payloadBytes();
+    }
+
+    pub fn keyRowPayloadBytes(f: Format, dim: usize) !usize {
+        return f.keyFormat().rowPayloadBytes(dim);
+    }
+
+    pub fn valueRowPayloadBytes(f: Format, dim: usize) !usize {
+        return f.valueFormat().rowPayloadBytes(dim);
     }
 
     /// FP16 scale bytes for one head row of `dim` coordinates (one FP16 scale per 256-dim block).
@@ -48,19 +111,21 @@ pub const Format = enum(u8) {
         return try std.math.mul(usize, try std.math.mul(usize, num_sinks * 2, kv_heads), dim * 2);
     }
 
-    /// Total quantized K + V storage bytes (payloads + separate FP16 scales) across `layers`, `kv_heads`, and `cap`.
+    /// Total quantized K + V storage bytes (payloads + separate FP16 scales) across layers, heads, cap.
     pub fn cacheBytes(f: Format, layers: usize, kv_heads: usize, cap: usize, dim: usize) !usize {
-        const pb = try f.rowPayloadBytes(dim);
+        const kpb = try f.keyRowPayloadBytes(dim);
+        const vpb = try f.valueRowPayloadBytes(dim);
         const sb = try rowScaleBytes(dim);
-        const per_row = try std.math.add(usize, pb, sb);
-        const per_layer = try std.math.mul(usize, try std.math.mul(usize, 2 * kv_heads, cap), per_row);
+        const per_tok_head = try std.math.add(usize, try std.math.add(usize, kpb, sb), try std.math.add(usize, vpb, sb));
+        const per_layer = try std.math.mul(usize, try std.math.mul(usize, kv_heads, cap), per_tok_head);
         return try std.math.mul(usize, layers, per_layer);
     }
 
-    /// Parse CLI format token (`manifold_2b`, `manifold_s4d_2b`, `manifold_3b`, `manifold_4b`, `manifold_5b`).
+    /// Parse CLI format token (2b, s4d_2b, 4b_s4d2b, 3b, 4b, 5b).
     pub fn parse(text: []const u8) ?Format {
         if (std.mem.eql(u8, text, "manifold_2b")) return .manifold_2b;
         if (std.mem.eql(u8, text, "manifold_s4d_2b")) return .manifold_s4d_2b;
+        if (std.mem.eql(u8, text, "manifold_4b_s4d2b")) return .manifold_4b_s4d2b;
         if (std.mem.eql(u8, text, "manifold_3b")) return .manifold_3b;
         if (std.mem.eql(u8, text, "manifold_4b")) return .manifold_4b;
         if (std.mem.eql(u8, text, "manifold_5b")) return .manifold_5b;
@@ -93,17 +158,17 @@ pub const cb5 = [32]f32{
     2.0287284,  2.3177394,  2.6911196,  3.2607325,
 };
 
-/// Return the symmetric N(0, 1) Lloyd-Max codebook slice for `format`.
+/// Return the symmetric N(0, 1) Lloyd-Max codebook slice for `format` (Key codebook for asymmetric).
 pub fn codebook(format: Format) []const f32 {
     return switch (format) {
         .manifold_2b, .manifold_s4d_2b => &cb2,
         .manifold_3b => &cb3,
-        .manifold_4b => &cb4,
+        .manifold_4b, .manifold_4b_s4d2b => &cb4,
         .manifold_5b => &cb5,
     };
 }
 
-/// Signed-4D 16-Shape (S4D-2b) universal N(0, I_4) positive-orthant codebook (16 shapes x 16 signs = 256 codewords).
+/// Signed-4D 16-Shape (S4D-2b) universal N(0, I_4) positive-orthant codebook (16 shapes x 16 signs).
 pub const s4d_shapes16 = [16][4]f32{
     .{ 0.3606643, 0.3606643, 0.3606643, 0.3606643 },
     .{ 1.1860672, 0.4364638, 0.4364638, 0.4364638 },
@@ -121,6 +186,14 @@ pub const s4d_shapes16 = [16][4]f32{
     .{ 0.5920911, 0.5920911, 2.3034594, 0.5920911 },
     .{ 0.5920911, 0.5920911, 0.5920911, 2.3034594 },
     .{ 1.4932555, 1.4932555, 1.4932555, 1.4932555 },
+};
+
+/// Pre-packed FP8 E4M3FNx4 constants for all 16 S4D-2b positive shapes (matches `kS4dShapes16Fp8`).
+pub const s4d_shapes16_fp8 = [16]u32{
+    0x2C2C2C2C, 0x2E2E2E39, 0x2E2E392E, 0x2E392E2E,
+    0x392E2E2E, 0x30303C3C, 0x303C303C, 0x3C30303C,
+    0x303C3C30, 0x3C303C30, 0x3C3C3030, 0x31313141,
+    0x31314131, 0x31413131, 0x41313131, 0x3C3C3C3C,
 };
 
 pub fn s4dEncode4(x: [4]f32) u8 {
@@ -155,6 +228,13 @@ pub fn s4dDecode4(code: u8) [4]f32 {
         out[j] = if (((sg >> @intCast(j)) & 1) != 0) -mag else mag;
     }
     return out;
+}
+
+/// 2-op SWAR sign-XOR FP8 E4M3FNx4 decode (bit-exact with `WarpLutS4dFp8::decode4_fp8`).
+pub fn s4dDecode4Fp8Swar(code: u8) u32 {
+    const mag: u32 = s4d_shapes16_fp8[code & 15];
+    const sgn: u32 = (@as(u32, code >> 4) *% 0x10204080) & 0x80808080;
+    return mag ^ sgn;
 }
 
 pub fn packScaleWithGate(positive_scale: f32, use_dc: bool) u16 {
@@ -200,12 +280,13 @@ pub fn nearestCode(cb: []const f32, u: f32) u8 {
     return @intCast(lo);
 }
 
-/// Pack 256 codebook indices into split-plane `qs` and write the FP16 `scale_out` (matching `tf_kv_manifold`).
+/// Pack 256 codebook indices into split-plane `qs` and write FP16 `scale_out` (`tf_kv_manifold`).
 pub fn packPayload(format: Format, scale: f32, codes: *const [head_dim]u8, qs: []u8, scale_out: *u16) void {
-    std.debug.assert(qs.len >= format.payloadBytes());
+    const eff = format.keyFormat();
+    std.debug.assert(qs.len >= eff.payloadBytes());
     const clamped: f32 = if (!(scale > 0.0)) 0.0 else if (scale > 65504.0) 65504.0 else scale;
     scale_out.* = @bitCast(@as(f16, @floatCast(clamped)));
-    switch (format) {
+    switch (eff) {
         .manifold_s4d_2b => {
             std.debug.assert(qs.len >= 64);
             for (0..64) |i| qs[i] = codes[i];
@@ -250,6 +331,7 @@ pub fn packPayload(format: Format, scale: f32, codes: *const [head_dim]u8, qs: [
                 qs[128 + g] = hi;
             }
         },
+        .manifold_4b_s4d2b => unreachable,
     }
 }
 
@@ -264,6 +346,7 @@ pub fn quantizeRotated(
     sink_fp16: ?[]u16,
     sink_mask: ?*u32,
 ) void {
+    const eff = if (is_key) format.keyFormat() else format.valueFormat();
     if (pos) |p| {
         if (p < num_sinks) {
             if (sink_fp16) |sbuf| {
@@ -277,7 +360,7 @@ pub fn quantizeRotated(
     for (rot) |x| norm_sq += @as(f64, x) * @as(f64, x);
     const sigma = @sqrt(norm_sq / @as(f64, head_dim));
     const inv_sigma: f32 = if (sigma > 1e-12) @floatCast(1.0 / sigma) else 0.0;
-    if (format == .manifold_s4d_2b) {
+    if (eff == .manifold_s4d_2b) {
         std.debug.assert(qs.len >= 64);
         var dot_xc: f64 = 0.0;
         var dot_cc: f64 = 0.0;
@@ -298,14 +381,13 @@ pub fn quantizeRotated(
             }
         }
         const scale_f64: f64 = if (is_key)
-            (if (dot_xc > 1e-12 * norm_sq) norm_sq / dot_xc else (if (norm_sq > 0.0) sigma else 0.0))
+            erasureZeroingKeyScale(norm_sq, dot_xc, sigma)
         else
-            (if (dot_cc > 1e-12) dot_xc / dot_cc else 0.0);
-        const clamped_f64: f64 = if (!(scale_f64 > 0.0)) 0.0 else if (scale_f64 > 65504.0) 65504.0 else scale_f64;
-        scale_out.* = @bitCast(@as(f16, @floatCast(clamped_f64)));
+            erasureZeroingValueScale(dot_xc, dot_cc, 1.0, s4d_delta);
+        scale_out.* = @bitCast(@as(f16, @floatCast(scale_f64)));
         return;
     }
-    const cb = codebook(format);
+    const cb = codebook(eff);
     var codes: [head_dim]u8 = undefined;
     var dot_xc: f64 = 0.0;
     var dot_cc: f64 = 0.0;
@@ -317,14 +399,13 @@ pub fn quantizeRotated(
         if (!is_key) dot_cc += cv * cv;
     }
     const scale_f64: f64 = if (is_key)
-        (if (dot_xc > 1e-12 * norm_sq) norm_sq / dot_xc else (if (norm_sq > 0.0) sigma else 0.0))
+        erasureZeroingKeyScale(norm_sq, dot_xc, sigma)
     else
-        (if (dot_cc > 1e-12) dot_xc / dot_cc else 0.0);
-    const clamped_f64: f64 = if (!(scale_f64 > 0.0)) 0.0 else if (scale_f64 > 65504.0) 65504.0 else scale_f64;
-    packPayload(format, @floatCast(clamped_f64), &codes, qs, scale_out);
+        erasureZeroingValueScale(dot_xc, dot_cc, 1.0, 0.0);
+    packPayload(eff, @floatCast(scale_f64), &codes, qs, scale_out);
 }
 
-/// Dequantize one rotated 256-dim split-plane payload + FP16 scale, reading exact FP16 sinks when set.
+/// Dequantize one rotated 256-dim split-plane payload + FP16 scale, reading exact sinks when set.
 pub fn dequantizeRotated(
     format: Format,
     qs: []const u8,
@@ -334,6 +415,10 @@ pub fn dequantizeRotated(
     sink_fp16: ?[]const u16,
     sink_mask: u32,
 ) void {
+    const eff: Format = if (format == .manifold_4b_s4d2b)
+        (if (qs.len >= 128) .manifold_4b else .manifold_s4d_2b)
+    else
+        format;
     if (pos) |p| {
         if (p < num_sinks and ((sink_mask >> @intCast(p)) & 1) != 0) {
             if (sink_fp16) |sbuf| {
@@ -344,8 +429,8 @@ pub fn dequantizeRotated(
         }
     }
     const sc: f32 = @floatCast(@as(f16, @bitCast(scale_u16)));
-    const cb = codebook(format);
-    switch (format) {
+    const cb = codebook(eff);
+    switch (eff) {
         .manifold_s4d_2b => {
             for (0..64) |b| {
                 const dec = s4dDecode4(qs[b]);
@@ -384,206 +469,21 @@ pub fn dequantizeRotated(
                 }
             }
         },
+        .manifold_4b_s4d2b => unreachable,
     }
 }
 
-test "ManifoldKV layout sizes, byte budgets, and CLI format parsing" {
-    try std.testing.expectEqual(@as(usize, 64), Format.manifold_2b.payloadBytes());
-    try std.testing.expectEqual(@as(usize, 96), Format.manifold_3b.payloadBytes());
-    try std.testing.expectEqual(@as(usize, 128), Format.manifold_4b.payloadBytes());
-    try std.testing.expectEqual(@as(usize, 160), Format.manifold_5b.payloadBytes());
-    try std.testing.expectEqual(Format.manifold_2b, Format.parse("manifold_2b").?);
-    try std.testing.expectEqual(Format.manifold_3b, Format.parse("manifold_3b").?);
-    try std.testing.expectEqual(Format.manifold_4b, Format.parse("manifold_4b").?);
-    try std.testing.expectEqual(Format.manifold_5b, Format.parse("manifold_5b").?);
-    try std.testing.expect(Format.parse("int4") == null);
-    try std.testing.expectError(error.InvalidHeadDim, Format.manifold_4b.rowPayloadBytes(128));
-    try std.testing.expectError(error.InvalidHeadDim, Format.rowScaleBytes(128));
-    const sink_b = try Format.sinkBytesPerLayer(4, head_dim);
-    try std.testing.expectEqual(@as(usize, 4 * 2 * 4 * 256 * 2), sink_b);
-    const cache_b = try Format.manifold_2b.cacheBytes(16, 4, 1024, head_dim);
-    try std.testing.expectEqual(@as(usize, 16 * 2 * 4 * 1024 * (64 + 2)), cache_b);
-}
-
-test "ManifoldKV FWHT-256 is orthonormal and self-inverse" {
-    var x: [head_dim]f32 = undefined;
-    var norm0: f64 = 0.0;
-    for (0..head_dim) |i| {
-        x[i] = @sin(@as(f32, @floatFromInt(i)) * 0.37) + 0.5 * @cos(@as(f32, @floatFromInt(i)) * 1.13);
-        norm0 += @as(f64, x[i]) * @as(f64, x[i]);
-    }
-    var y = x;
-    fwht256(&y);
-    var norm1: f64 = 0.0;
-    for (y) |v| norm1 += @as(f64, v) * @as(f64, v);
-    try std.testing.expectApproxEqRel(norm0, norm1, 1e-5);
-    fwht256(&y);
-    for (0..head_dim) |i| try std.testing.expectApproxEqAbs(x[i], y[i], 1e-5);
-}
-
-test "ManifoldKV 2/3/4/5-bit unbiased key projection, value MSE, and exact 4-token sinks" {
-    var prng = std.Random.DefaultPrng.init(0x5eed1234);
-    const rand = prng.random();
-    const formats = [_]Format{ .manifold_2b, .manifold_3b, .manifold_4b, .manifold_5b };
-    const mse_ceil = [_]f64{ 0.145, 0.045, 0.015, 0.005 };
-    for (formats, mse_ceil) |fmt, ceil| {
-        var total_proj: f64 = 0.0;
-        var total_mse: f64 = 0.0;
-        const trials: usize = 64;
-        var buf: [160]u8 = undefined;
-        var sc: u16 = 0;
-        for (0..trials) |_| {
-            var k: [head_dim]f32 = undefined;
-            var v: [head_dim]f32 = undefined;
-            for (0..head_dim) |d| {
-                k[d] = rand.floatNorm(f32);
-                v[d] = rand.floatNorm(f32);
-            }
-            var kr = k;
-            var vr = v;
-            fwht256(&kr);
-            fwht256(&vr);
-            quantizeRotated(fmt, true, &kr, buf[0..fmt.payloadBytes()], &sc, null, null, null);
-            var kh: [head_dim]f32 = undefined;
-            dequantizeRotated(fmt, buf[0..fmt.payloadBytes()], sc, &kh, null, null, 0);
-            var num: f64 = 0.0;
-            var den: f64 = 0.0;
-            for (0..head_dim) |d| {
-                num += @as(f64, kr[d]) * @as(f64, kh[d]);
-                den += @as(f64, kr[d]) * @as(f64, kr[d]);
-            }
-            total_proj += num / den;
-            quantizeRotated(fmt, false, &vr, buf[0..fmt.payloadBytes()], &sc, null, null, null);
-            var vh: [head_dim]f32 = undefined;
-            dequantizeRotated(fmt, buf[0..fmt.payloadBytes()], sc, &vh, null, null, 0);
-            var err_sq: f64 = 0.0;
-            var v_sq: f64 = 0.0;
-            for (0..head_dim) |d| {
-                const diff = @as(f64, vr[d]) - @as(f64, vh[d]);
-                err_sq += diff * diff;
-                v_sq += @as(f64, vr[d]) * @as(f64, vr[d]);
-            }
-            total_mse += err_sq / v_sq;
-        }
-        const mean_proj = total_proj / @as(f64, trials);
-        const mean_mse = total_mse / @as(f64, trials);
-        try std.testing.expectApproxEqAbs(@as(f64, 1.0), mean_proj, 0.005);
-        try std.testing.expect(mean_mse < ceil);
-    }
-    var sink_buf: [num_sinks * head_dim]u16 = @splat(0);
-    var sink_mask: u32 = 0;
-    var blk: [64]u8 = undefined;
-    var sc: u16 = 0;
-    var row: [head_dim]f32 = undefined;
-    for (0..head_dim) |d| row[d] = @as(f32, @floatFromInt(@as(i32, @intCast(d)) - 128)) * 0.0125;
-    quantizeRotated(.manifold_2b, true, &row, &blk, &sc, 2, &sink_buf, &sink_mask);
-    try std.testing.expectEqual(@as(u32, 1 << 2), sink_mask);
-    var got_sink: [head_dim]f32 = undefined;
-    dequantizeRotated(.manifold_2b, &blk, sc, &got_sink, 2, &sink_buf, sink_mask);
-    for (0..head_dim) |d| {
-        const want: f32 = @floatCast(@as(f16, @floatCast(row[d])));
-        try std.testing.expectEqual(want, got_sink[d]);
-    }
-    var got_quant: [head_dim]f32 = undefined;
-    dequantizeRotated(.manifold_2b, &blk, sc, &got_quant, 2, &sink_buf, 0);
-    var diff_count: usize = 0;
-    for (0..head_dim) |d| if (got_quant[d] != got_sink[d]) {
-        diff_count += 1;
-    };
-    try std.testing.expect(diff_count > 128);
-}
-
-test "ManifoldKV S4D-2b strictly beats scalar 2b at identical 64-byte budget + bit-15 DC gate" {
-    var prng = std.Random.DefaultPrng.init(0x2026cafe);
-    const rand = prng.random();
-    var mse_scalar: f64 = 0.0;
-    var mse_s4d: f64 = 0.0;
-    var proj_s4d: f64 = 0.0;
-    const trials: usize = 128;
-    var buf: [64]u8 = undefined;
-    var sc: u16 = 0;
-    for (0..trials) |_| {
-        var v: [head_dim]f32 = undefined;
-        for (0..head_dim) |d| v[d] = rand.floatNorm(f32);
-        fwht256(&v);
-        var v_sq: f64 = 0.0;
-        for (v) |x| v_sq += @as(f64, x) * @as(f64, x);
-
-        quantizeRotated(.manifold_2b, false, &v, &buf, &sc, null, null, null);
-        var h_sc: [head_dim]f32 = undefined;
-        dequantizeRotated(.manifold_2b, &buf, sc, &h_sc, null, null, 0);
-        var e_sc: f64 = 0.0;
-        for (0..head_dim) |d| e_sc += (@as(f64, v[d]) - h_sc[d]) * (@as(f64, v[d]) - h_sc[d]);
-        mse_scalar += e_sc / v_sq;
-
-        quantizeRotated(.manifold_s4d_2b, false, &v, &buf, &sc, null, null, null);
-        var h_s4d: [head_dim]f32 = undefined;
-        dequantizeRotated(.manifold_s4d_2b, &buf, sc, &h_s4d, null, null, 0);
-        var e_s4d: f64 = 0.0;
-        for (0..head_dim) |d| e_s4d += (@as(f64, v[d]) - h_s4d[d]) * (@as(f64, v[d]) - h_s4d[d]);
-        mse_s4d += e_s4d / v_sq;
-
-        quantizeRotated(.manifold_s4d_2b, true, &v, &buf, &sc, null, null, null);
-        dequantizeRotated(.manifold_s4d_2b, &buf, sc, &h_s4d, null, null, 0);
-        var dot: f64 = 0.0;
-        for (0..head_dim) |d| dot += @as(f64, v[d]) * h_s4d[d];
-        proj_s4d += dot / v_sq;
-    }
-    try std.testing.expect(mse_s4d < mse_scalar * 0.90);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), proj_s4d / @as(f64, trials), 0.005);
-
-    for (0..256) |c| try std.testing.expectEqual(@as(u8, @intCast(c)), s4dEncode4(s4dDecode4(@intCast(c))));
-    const g1 = unpackScaleWithGate(packScaleWithGate(1.25, true));
-    const g0 = unpackScaleWithGate(packScaleWithGate(1.25, false));
-    try std.testing.expect(g1.use_dc and !g0.use_dc);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.25), g1.scale, 1e-3);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.25), g0.scale, 1e-3);
-}
-
-test "ManifoldKV FP16 scale clamps extreme, Inf, and NaN inputs without emitting Inf/NaN" {
-    const formats = [_]Format{ .manifold_s4d_2b, .manifold_2b, .manifold_3b, .manifold_4b, .manifold_5b };
-    var blk: [160]u8 = undefined;
-    var out: [head_dim]f32 = undefined;
-    var codes: [head_dim]u8 = @splat(0);
-    var sc_u16: u16 = 0;
-
-    // Direct packPayload & packScaleWithGate clamp checks
-    const bad_scales = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), -10.0, 0.0, 1e6, 65504.0, 65520.0 };
-    for (bad_scales) |sc| {
-        packPayload(.manifold_4b, sc, &codes, blk[0..128], &sc_u16);
-        const h: f16 = @bitCast(sc_u16);
-        try std.testing.expect(std.math.isFinite(h));
-        try std.testing.expect(@as(f32, @floatCast(h)) >= 0.0);
-        try std.testing.expect(@as(f32, @floatCast(h)) <= 65504.0);
-        const g = unpackScaleWithGate(packScaleWithGate(sc, true));
-        try std.testing.expect(std.math.isFinite(g.scale));
-        try std.testing.expect(g.scale >= 0.0 and g.scale <= 65504.0);
-    }
-
-    // Extreme magnitude, Inf, and NaN rows across all formats (incl. S4D-2b) for both Key and Value
-    var extreme: [head_dim]f32 = undefined;
-    var huge_sq: [head_dim]f32 = undefined;
-    var with_nan: [head_dim]f32 = @splat(1.0);
-    var with_inf: [head_dim]f32 = @splat(1.0);
-    for (0..head_dim) |d| {
-        const sign: f32 = if ((d & 1) == 0) 1.0 else -1.0;
-        extreme[d] = sign * 1.0e5;
-        huge_sq[d] = sign * 1.0e20;
-    }
-    with_nan[7] = std.math.nan(f32);
-    with_inf[13] = std.math.inf(f32);
-
-    const cases = [_]*const [head_dim]f32{ &extreme, &huge_sq, &with_nan, &with_inf };
-    for (formats) |fmt| {
-        const nb = fmt.payloadBytes();
-        for ([_]bool{ true, false }) |is_key| {
-            for (cases) |row_ptr| {
-                quantizeRotated(fmt, is_key, row_ptr, blk[0..nb], &sc_u16, null, null, null);
-                const h: f16 = @bitCast(sc_u16);
-                try std.testing.expect(std.math.isFinite(h));
-                dequantizeRotated(fmt, blk[0..nb], sc_u16, &out, null, null, 0);
-                for (out) |v| try std.testing.expect(std.math.isFinite(v));
-            }
-        }
-    }
+/// Side-explicit dequantize helper for symmetric or asymmetric (`manifold_4b_s4d2b`) presets.
+pub fn dequantizeRotatedSide(
+    format: Format,
+    is_key: bool,
+    qs: []const u8,
+    scale_u16: u16,
+    out: *[head_dim]f32,
+    pos: ?usize,
+    sink_fp16: ?[]const u16,
+    sink_mask: u32,
+) void {
+    const eff = if (is_key) format.keyFormat() else format.valueFormat();
+    dequantizeRotated(eff, qs, scale_u16, out, pos, sink_fp16, sink_mask);
 }

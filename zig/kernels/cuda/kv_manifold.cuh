@@ -1,4 +1,4 @@
-// Shared ManifoldKV (FWHT-256 + Lloyd-Max 2/3/4/5-bit + exact 4-token FP16 sinks) CUDA device primitives.
+// ManifoldKV CUDA primitives: FWHT-256, 2/3/4/5-bit Lloyd-Max, P=16/M=4 anchor DC, NoPE guard, exact sinks.
 #pragma once
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -67,7 +67,7 @@ __device__ __forceinline__ float centroid(int idx) {
     return kCb5[idx];
 }
 
-// Per-warp register codebook holding full centroids and positive-half midpoint thresholds for symmetric search.
+// Per-warp register codebook holding full centroids and positive-half midpoint thresholds.
 template <int BITS>
 struct WarpLut {
     static constexpr int kLevels = 1 << BITS;
@@ -115,7 +115,7 @@ struct WarpLut {
     }
 };
 
-// Pre-rounded BF16 warp register LUT for zero-ALU deferred-scale Tensor Core staging (paired BF16x2 for 2-bit).
+// Pre-rounded BF16 warp register LUT for zero-ALU deferred-scale Tensor Core staging.
 template <int BITS>
 struct WarpLutBf16 {
     static constexpr int kLevels = 1 << BITS;
@@ -143,8 +143,7 @@ struct WarpLutBf16 {
     }
 };
 
-// Pre-rounded FP8 E4M3FN warp register LUT for zero-ALU 2x-throughput Ada/Hopper/Blackwell FP8 Tensor Core staging.
-// For 2-bit, lanes 0..15 hold packed FP8x2 pairs (uint16_t) so 8 elements decode into uint2 (8 bytes, half BF16 SMEM).
+// Pre-rounded FP8 E4M3FN warp register LUT for zero-ALU Ada/Hopper/Blackwell FP8 Tensor Core staging.
 template <int BITS>
 struct WarpLutFp8 {
     static constexpr int kLevels = 1 << BITS;
@@ -175,71 +174,24 @@ struct WarpLutFp8 {
     }
 };
 
-// Signed-4D 16-Shape (S4D-2b) universal N(0, I_4) positive-orthant codebook:
-// 16 permutation-symmetric positive shapes x 16 sign orthants = 256 4D codewords = exact 2.00 bits/coord (64 B / 256D).
-// Cuts 2-bit Gaussian MSE by -13.18% (matching 8D E8) while decoding 8 FP8 coords in ONLY 2 warp shuffles + 2 XORs.
-__device__ __constant__ float kS4dShapes16[16][4] = {
-    {0.3606643f, 0.3606643f, 0.3606643f, 0.3606643f},
-    {1.1860672f, 0.4364638f, 0.4364638f, 0.4364638f},
-    {0.4364638f, 1.1860672f, 0.4364638f, 0.4364638f},
-    {0.4364638f, 0.4364638f, 1.1860672f, 0.4364638f},
-    {0.4364638f, 0.4364638f, 0.4364638f, 1.1860672f},
-    {1.4812199f, 1.4812199f, 0.5284678f, 0.5284678f},
-    {1.4812199f, 0.5284678f, 1.4812199f, 0.5284678f},
-    {1.4812199f, 0.5284678f, 0.5284678f, 1.4812199f},
-    {0.5284678f, 1.4812199f, 1.4812199f, 0.5284678f},
-    {0.5284678f, 1.4812199f, 0.5284678f, 1.4812199f},
-    {0.5284678f, 0.5284678f, 1.4812199f, 1.4812199f},
-    {2.3034594f, 0.5920911f, 0.5920911f, 0.5920911f},
-    {0.5920911f, 2.3034594f, 0.5920911f, 0.5920911f},
-    {0.5920911f, 0.5920911f, 2.3034594f, 0.5920911f},
-    {0.5920911f, 0.5920911f, 0.5920911f, 2.3034594f},
-    {1.4932555f, 1.4932555f, 1.4932555f, 1.4932555f},
-};
-
-__device__ __constant__ float kS4dHalfNormSq16[16] = {
-    0.2601575f, 0.9891285f, 0.9891285f, 0.9891285f, 0.9891285f,
-    2.4732908f, 2.4732908f, 2.4732908f, 2.4732908f, 2.4732908f, 2.4732908f,
-    3.1788205f, 3.1788205f, 3.1788205f, 3.1788205f, 4.4596240f,
-};
-
-// Pre-packed FP8 E4M3FNx4 constants for all 16 S4D-2b positive shapes (1-cycle constant load, 0 runtime FP8 cvts).
-__device__ __constant__ uint32_t kS4dShapes16Fp8[16] = {
-    0x2C2C2C2Cu, 0x2E2E2E39u, 0x2E2E392Eu, 0x2E392E2Eu,
-    0x392E2E2Eu, 0x30303C3Cu, 0x303C303Cu, 0x3C30303Cu,
-    0x303C3C30u, 0x3C303C30u, 0x3C3C3030u, 0x31313141u,
-    0x31314131u, 0x31413131u, 0x41313131u, 0x3C3C3C3Cu,
-};
-
-// 64-byte warp-register FP8x4 LUT for S4D-2b: lanes 0..15 hold all 16 positive shapes (4 FP8 E4M3 coords / lane).
-// Sign bit of IEEE FP8 E4M3FN is bit 7 of each byte; SWAR multiply spreads bits 4..7 to bits 7,15,23,31 in 2 ops.
-struct WarpLutS4dFp8 {
-    uint32_t shape_fp8x4;
-
-    __device__ __forceinline__ explicit WarpLutS4dFp8(int lane) {
-        shape_fp8x4 = (lane < 16) ? kS4dShapes16Fp8[lane] : 0u;
-    }
-
-    __device__ __forceinline__ uint32_t decode4_fp8(uint32_t byte_code) const {
-        const uint32_t mag = __shfl_sync(0xffffffffu, shape_fp8x4, (int)(byte_code & 15u));
-        const uint32_t sgn = ((byte_code >> 4) * 0x10204080u) & 0x80808080u;
-        return mag ^ sgn;
-    }
-};
-
-// 0-byte DC gate packing into bit 15 of positive FP16 scale (ManifoldKV v2/v3 wire invariant).
-__device__ __forceinline__ uint16_t pack_scale_with_gate(float positive_scale, bool use_dc) {
-    const float clamped = fminf(fmaxf(positive_scale, 0.0f), 65504.0f);
-    const uint16_t mag = __half_as_ushort(__float2half(clamped)) & (uint16_t)0x7FFFu;
-    return use_dc ? (uint16_t)(mag | (uint16_t)0x8000u) : mag;
+// ManifoldKV v5 NoPE / High-Gain Erasure-Zeroing finite scale guards (never emit Inf/NaN).
+__device__ __forceinline__ float erasure_zeroing_key_scale(float norm_sq, float g_xc, float k_mul = 1.0f) {
+    float scale = (g_xc > 1e-12f * norm_sq)
+                      ? ((norm_sq / g_xc) * k_mul)
+                      : (norm_sq > 0.0f ? (sqrtf(norm_sq * (1.0f / 256.0f)) * k_mul) : 0.0f);
+    if (!(scale > 0.0f)) return 0.0f;
+    return (scale > 65504.0f) ? 65504.0f : scale;
 }
 
-__device__ __forceinline__ float unpack_scale_with_gate(uint16_t packed, bool& use_dc) {
-    use_dc = (packed & (uint16_t)0x8000u) != 0u;
-    return __half2float(__ushort_as_half((uint16_t)(packed & (uint16_t)0x7FFFu)));
+__device__ __forceinline__ float erasure_zeroing_value_scale(float g_xc, float g_cc, float coherence_scale = 1.0f,
+                                                             float k_mul = 1.0f) {
+    const float c = (!(coherence_scale >= 1.0f)) ? 1.0f : (coherence_scale > 1.25f ? 1.25f : coherence_scale);
+    float scale = (g_cc > 1e-12f) ? ((g_xc / g_cc) * c * k_mul) : 0.0f;
+    if (!(scale > 0.0f)) return 0.0f;
+    return (scale > 65504.0f) ? 65504.0f : scale;
 }
 
-// Unscaled in-register FWHT-256 across one warp (32 lanes x 8 floats; caller applies 1/16 factor if needed).
+// Unscaled in-register FWHT-256 across one warp (32 lanes x 8 floats; caller applies 1/16 if needed).
 __device__ __forceinline__ void fwht256_warp_unscaled(float (&v)[8], int lane) {
     auto bfly = [](float& a, float& b) {
         const float x = a, y = b;
@@ -317,7 +269,7 @@ __device__ __forceinline__ void store_codes8(const int (&codes)[8], int lane, ui
     }
 }
 
-// Quantize one 256-dim rotated row (scaled by scale_mul) into split-plane payload + separate FP16 scale.
+// Quantize one 256-dim rotated row (scaled by kMul) into split-plane payload + separate FP16 scale.
 template <int BITS, bool IS_KEY, bool APPLY_INV16 = false>
 __device__ __forceinline__ void quant_row_rotated_impl(const float (&rot)[8], int lane, uint8_t* qs,
                                                        uint16_t* scale_out, int pos, uint16_t* sink_fp16,
@@ -354,19 +306,16 @@ __device__ __forceinline__ void quant_row_rotated_impl(const float (&rot)[8], in
     const float g_xc = warp_sum(dot_xc);
     float scale = 0.0f;
     if constexpr (IS_KEY) {
-        scale = (g_xc > 1e-12f * norm_sq) ? ((norm_sq / g_xc) * kMul)
-                                          : (norm_sq > 0.0f ? (sqrtf(norm_sq * (1.0f / 256.0f)) * kMul) : 0.0f);
+        scale = erasure_zeroing_key_scale(norm_sq, g_xc, kMul);
     } else {
         const float g_cc = warp_sum(dot_cc);
-        scale = (g_cc > 1e-12f) ? ((g_xc / g_cc) * kMul) : 0.0f;
+        scale = erasure_zeroing_value_scale(g_xc, g_cc, 1.0f, kMul);
     }
-    if (!(scale > 0.0f)) scale = 0.0f;
-    else if (scale > 65504.0f) scale = 65504.0f;
     if (lane == 0) *scale_out = __half_as_ushort(__float2half(scale));
     store_codes8<BITS>(codes, lane, qs);
 }
 
-// Quantize one normalized 256-dim rotated row with a preloaded warp LUT into split-plane payload + FP16 scale.
+// Quantize one normalized 256-dim rotated row with a preloaded warp LUT.
 template <int BITS, bool IS_KEY>
 __device__ __forceinline__ void quant_row_rotated(const float (&rot)[8], int lane, uint8_t* qs, uint16_t* scale_out,
                                                   int pos, uint16_t* sink_fp16, uint32_t* sink_mask,
@@ -382,7 +331,7 @@ __device__ __forceinline__ void quant_row_rotated(const float (&rot)[8], int lan
     quant_row_rotated_impl<BITS, IS_KEY, false>(rot, lane, qs, scale_out, pos, sink_fp16, sink_mask, lut);
 }
 
-// Vectorized BF16 load + unscaled FWHT-256 + quantize for prefill KV write (folds 1/16 into scale and sinks).
+// Vectorized BF16 load + unscaled FWHT-256 + quantize for prefill KV write (folds 1/16 into scale/sinks).
 template <int BITS, bool IS_KEY>
 __device__ __forceinline__ void quant_row_bf16(const __nv_bfloat16* src, int lane, uint8_t* qs, uint16_t* scale_out,
                                                int pos, uint16_t* sink_fp16, uint32_t* sink_mask,
@@ -408,20 +357,13 @@ struct RawPayload8 {
 };
 
 template <>
-struct RawPayload8<2> {
-    uint16_t lo;
-};
+struct RawPayload8<2> { uint16_t lo; };
 
 template <>
-struct RawPayload8<3> {
-    uint16_t lo;
-    uint8_t hi;
-};
+struct RawPayload8<3> { uint16_t lo; uint8_t hi; };
 
 template <>
-struct RawPayload8<4> {
-    uint32_t lo;
-};
+struct RawPayload8<4> { uint32_t lo; };
 
 // Prefetched split-plane payload + FP32 scale for one lane's 8 elements.
 template <int BITS>
@@ -430,7 +372,7 @@ struct RawLane8 {
     float scale;
 };
 
-// Fetch one lane's 8 packed codes via coalesced read-only cache loads (for deferred-scale staging).
+// Fetch one lane's 8 packed codes via coalesced read-only cache loads.
 template <int BITS>
 __device__ __forceinline__ RawPayload8<BITS> fetch_payload8(const uint8_t* qs, int lane) {
     RawPayload8<BITS> p;
@@ -471,25 +413,21 @@ __device__ __forceinline__ int extract_code(const RawPayload8<BITS>& p, int i) {
     }
 }
 
-// Decode a prefetched RawLane8 into 8 rotated floats using a preloaded WarpLut (zero constant-memory serialization).
+// Decode a prefetched RawLane8 into 8 rotated floats using a preloaded WarpLut.
 template <int BITS>
 __device__ __forceinline__ void decode_row8(const RawLane8<BITS>& r, float (&out)[8], const WarpLut<BITS>& lut) {
 #pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        out[i] = r.scale * lut.lookup(extract_code<BITS>(r.pay, i));
-    }
+    for (int i = 0; i < 8; ++i) out[i] = r.scale * lut.lookup(extract_code<BITS>(r.pay, i));
 }
 
 // Decode a prefetched RawLane8 into 8 rotated floats using a caller-staged shared-memory codebook.
 template <int BITS>
 __device__ __forceinline__ void decode_row8_smem(const RawLane8<BITS>& r, float (&out)[8], const float* s_cb) {
 #pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        out[i] = r.scale * s_cb[extract_code<BITS>(r.pay, i)];
-    }
+    for (int i = 0; i < 8; ++i) out[i] = r.scale * s_cb[extract_code<BITS>(r.pay, i)];
 }
 
-// Decode a prefetched RawLane8 directly into a packed BF16 uint4 (8 x bf16) for Tensor Core smem staging.
+// Decode a prefetched RawLane8 directly into packed BF16 uint4 (8 x bf16) for Tensor Core staging.
 template <int BITS>
 __device__ __forceinline__ uint4 decode_row8_bf16(const RawLane8<BITS>& r, const WarpLut<BITS>& lut) {
     float f[8];
@@ -504,16 +442,14 @@ __device__ __forceinline__ uint4 decode_row8_bf16(const RawLane8<BITS>& r, const
     return w;
 }
 
-// Decode a prefetched payload into unscaled BF16 uint4 (zero FP32 math; caller defers scale to score/weight).
+// Decode a prefetched payload into unscaled BF16 uint4 (zero FP32 math; caller defers scale).
 template <int BITS>
 __device__ __forceinline__ uint4 decode_row8_bf16_unscaled(const RawPayload8<BITS>& p, const WarpLutBf16<BITS>& lut) {
     uint4 w;
     uint32_t* o = reinterpret_cast<uint32_t*>(&w);
     if constexpr (BITS == 2) {
 #pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            o[i] = lut.lookup_pair2((int)((p.lo >> (4 * i)) & 15u));
-        }
+        for (int i = 0; i < 4; ++i) o[i] = lut.lookup_pair2((int)((p.lo >> (4 * i)) & 15u));
     } else {
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
@@ -525,7 +461,7 @@ __device__ __forceinline__ uint4 decode_row8_bf16_unscaled(const RawPayload8<BIT
     return w;
 }
 
-// Decode a prefetched payload into unscaled FP8 E4M3FN uint2 (8 x fp8 = 8 B, 2x smaller than BF16 uint4).
+// Decode a prefetched payload into unscaled FP8 E4M3FN uint2 (8 x fp8 = 8 B, half BF16 SMEM).
 template <int BITS>
 __device__ __forceinline__ uint2 decode_row8_fp8_unscaled(const RawPayload8<BITS>& p, const WarpLutFp8<BITS>& lut) {
     uint2 out;
@@ -549,86 +485,6 @@ __device__ __forceinline__ uint2 decode_row8_fp8_unscaled(const RawPayload8<BITS
     return out;
 }
 
-// Encode 4 unit-RMS coordinates into one S4D-2b byte = (neg_mask4 << 4) | shape_idx (exact 16-shape register search).
-__device__ __forceinline__ uint8_t s4d_encode4(float x0, float x1, float x2, float x3) {
-    const uint32_t sgn = ((x0 < 0.0f) ? 1u : 0u) | ((x1 < 0.0f) ? 2u : 0u) |
-                         ((x2 < 0.0f) ? 4u : 0u) | ((x3 < 0.0f) ? 8u : 0u);
-    const float a0 = fabsf(x0), a1 = fabsf(x1), a2 = fabsf(x2), a3 = fabsf(x3);
-    float best_score = 1e30f;
-    uint32_t best_idx = 0u;
-#pragma unroll
-    for (uint32_t k = 0u; k < 16u; ++k) {
-        const float dot = fmaf(a0, kS4dShapes16[k][0],
-                          fmaf(a1, kS4dShapes16[k][1],
-                          fmaf(a2, kS4dShapes16[k][2], a3 * kS4dShapes16[k][3])));
-        const float score = kS4dHalfNormSq16[k] - dot;
-        if (score < best_score) {
-            best_score = score;
-            best_idx = k;
-        }
-    }
-    return (uint8_t)((sgn << 4) | best_idx);
-}
-
-// Decode 2 packed S4D-2b bytes (8 elements) directly into FP8 E4M3FN uint2 in ONLY 2 warp shuffles + 2 XORs.
-__device__ __forceinline__ uint2 decode_row8_s4d_fp8_unscaled(uint16_t packed_s4d2, const WarpLutS4dFp8& lut) {
-    return make_uint2(lut.decode4_fp8((uint32_t)(packed_s4d2 & 0xFFu)),
-                      lut.decode4_fp8((uint32_t)((packed_s4d2 >> 8) & 0xFFu)));
-}
-
-// Quantize one normalized 256-dim rotated row into S4D-2b 64-byte payload + separate FP16 scale (0 extra bytes vs 2b).
-template <bool IS_KEY>
-__device__ __forceinline__ void quant_row_s4d_2b_rotated(const float (&rot)[8], int lane, uint8_t* qs,
-                                                         uint16_t* scale_out, int pos, uint16_t* sink_fp16,
-                                                         uint32_t* sink_mask) {
-    if (pos >= 0 && pos < kNumSinks && sink_fp16 != nullptr) {
-        uint16_t* srow = sink_fp16 + (size_t)pos * kHeadDim + lane * 8;
-        uint4 s4;
-        uint32_t* sp = reinterpret_cast<uint32_t*>(&s4);
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const __half2 h2 = __floats2half2_rn(rot[2 * i], rot[2 * i + 1]);
-            sp[i] = *reinterpret_cast<const uint32_t*>(&h2);
-        }
-        *reinterpret_cast<uint4*>(srow) = s4;
-        if (lane == 0 && sink_mask != nullptr) atomicOr(sink_mask, 1u << (unsigned)pos);
-    }
-    float sum_sq = 0.0f;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) sum_sq = fmaf(rot[i], rot[i], sum_sq);
-    const float norm_sq = warp_sum(sum_sq);
-    const float inv_sigma = norm_sq > 2.56e-22f ? rsqrtf(norm_sq * (1.0f / 256.0f)) : 0.0f;
-
-    const uint8_t b0 = s4d_encode4(rot[0] * inv_sigma, rot[1] * inv_sigma, rot[2] * inv_sigma, rot[3] * inv_sigma);
-    const uint8_t b1 = s4d_encode4(rot[4] * inv_sigma, rot[5] * inv_sigma, rot[6] * inv_sigma, rot[7] * inv_sigma);
-    reinterpret_cast<uint16_t*>(qs)[lane] = (uint16_t)b0 | ((uint16_t)b1 << 8);
-
-    float dot_xc = 0.0f, dot_cc = 0.0f;
-    const uint8_t bs[2] = {b0, b1};
-#pragma unroll
-    for (int g = 0; g < 2; ++g) {
-        const uint32_t sh = bs[g] & 15u;
-        const uint32_t sg = bs[g] >> 4;
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float mag = kS4dShapes16[sh][j];
-            const float cv = ((sg >> j) & 1u) ? -mag : mag;
-            dot_xc = fmaf(rot[g * 4 + j], cv, dot_xc);
-            if constexpr (!IS_KEY) dot_cc = fmaf(cv, cv, dot_cc);
-        }
-    }
-    const float g_xc = warp_sum(dot_xc);
-    float scale = 0.0f;
-    if constexpr (IS_KEY) {
-        scale = (g_xc > 1e-12f * norm_sq) ? (norm_sq / g_xc) : (norm_sq > 0.0f ? sqrtf(norm_sq * (1.0f / 256.0f)) : 0.0f);
-    } else {
-        const float g_cc = warp_sum(dot_cc);
-        scale = (g_cc > 1e-12f) ? (g_xc / g_cc) : 0.0f;
-    }
-    if (!(scale > 0.0f)) scale = 0.0f;
-    else if (scale > 65504.0f) scale = 65504.0f;
-    if (lane == 0) *scale_out = __half_as_ushort(__float2half(scale));
-}
 __device__ __forceinline__ void load_sink8(const uint16_t* sink_fp16, int pos, int lane, float (&out)[8]) {
     const uint4 s4 = __ldg(reinterpret_cast<const uint4*>(sink_fp16 + (size_t)pos * kHeadDim + lane * 8));
     const __half2* hp = reinterpret_cast<const __half2*>(&s4);
@@ -640,7 +496,7 @@ __device__ __forceinline__ void load_sink8(const uint16_t* sink_fp16, int pos, i
     }
 }
 
-// Load one lane's 8 exact FP16 sink elements directly into packed BF16 uint4 for Tensor Core smem staging.
+// Load one lane's 8 exact FP16 sink elements directly into packed BF16 uint4 for Tensor Core staging.
 __device__ __forceinline__ uint4 load_sink8_bf16(const uint16_t* sink_fp16, int pos, int lane) {
     const uint4 s4 = __ldg(reinterpret_cast<const uint4*>(sink_fp16 + (size_t)pos * kHeadDim + lane * 8));
     const __half2* hp = reinterpret_cast<const __half2*>(&s4);
@@ -655,7 +511,7 @@ __device__ __forceinline__ uint4 load_sink8_bf16(const uint16_t* sink_fp16, int 
     return w;
 }
 
-// Dequantize one lane's 8 rotated elements using a preloaded WarpLut, reading exact FP16 sinks when set.
+// Dequantize one lane's 8 rotated elements using a preloaded WarpLut, reading exact sinks when set.
 template <int BITS>
 __device__ __forceinline__ void dequant_row8(const uint8_t* qs, const uint16_t* scale_ptr, int lane, float (&out)[8],
                                              int pos, const uint16_t* sink_fp16, uint32_t sink_mask_val,
@@ -667,7 +523,7 @@ __device__ __forceinline__ void dequant_row8(const uint8_t* qs, const uint16_t* 
     decode_row8<BITS>(fetch_row8<BITS>(qs, scale_ptr, lane), out, lut);
 }
 
-// Dequantize one lane's 8 rotated elements, reading exact FP16 sinks when pos < kNumSinks and its mask bit is set.
+// Dequantize one lane's 8 rotated elements, reading exact FP16 sinks when pos < kNumSinks and mask set.
 template <int BITS>
 __device__ __forceinline__ void dequant_row8(const uint8_t* qs, const uint16_t* scale_ptr, int lane, float (&out)[8],
                                              int pos, const uint16_t* sink_fp16, const uint32_t* sink_mask) {
@@ -676,7 +532,7 @@ __device__ __forceinline__ void dequant_row8(const uint8_t* qs, const uint16_t* 
     dequant_row8<BITS>(qs, scale_ptr, lane, out, pos, sink_fp16, mask_val, lut);
 }
 
-// Dequantize one rotated element d in [0, 256) using an optional shared-memory codebook for thread-per-dim paths.
+// Dequantize one rotated element d in [0, 256) using an optional shared-memory codebook.
 template <int BITS>
 __device__ __forceinline__ float dequant_elem(const uint8_t* qs, const uint16_t* scale_ptr, int d, int pos,
                                               const uint16_t* sink_fp16, uint32_t sink_mask_val,
@@ -714,3 +570,5 @@ __device__ __forceinline__ float dequant_elem(const uint8_t* qs, const uint16_t*
 }
 
 }  // namespace tf_kv_manifold
+
+#include "kv_manifold_s4d.cuh"
