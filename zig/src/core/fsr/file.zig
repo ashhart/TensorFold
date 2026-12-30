@@ -92,13 +92,15 @@ pub fn requireDirect(comptime C: type, fd: C.fd_t) !void {
     const direct: c_int = @bitCast(@as(u32, @bitCast(C.O{ .DIRECT = true })));
     if (C.fcntl(fd, C.F.SETFL, flags | direct) < 0) return error.CacheBypassFailed;
     errdefer _ = C.fcntl(fd, C.F.SETFL, flags);
+    const actual = C.fcntl(fd, C.F.GETFL, @as(c_int, 0));
+    if (actual < 0 or actual & direct == 0) return error.CacheBypassFailed;
     // The ordinary reads get their own descriptor, so a reader already on `fd` never loses O_DIRECT.
     var name: [32]u8 = undefined;
     const self = std.fmt.bufPrintSentinel(&name, "/proc/self/fd/{d}", .{fd}, 0) catch unreachable;
     const plain = C.open(self, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
     if (plain < 0) return error.OpenFailed;
     defer _ = C.close(plain);
-    const end = C.lseek(fd, 0, C.SEEK.END);
+    const end = C.lseek(plain, 0, C.SEEK.END); // Never move the owner's file position during a probe.
     if (end < 0) return error.StatFailed;
     const size: u64 = @intCast(end);
     const last = std.mem.alignForward(u64, size -| direct_chunk, direct_block);
