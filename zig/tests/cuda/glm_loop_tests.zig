@@ -60,6 +60,36 @@ fn picks(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, fp32: *core.Chec
 
 const Refs = struct { fp32: *core.Checkpoint, bf16: *core.Checkpoint };
 
+/// Next tokens other than the fp32 reference's: this engine's, and the reference's own bf16 run's.
+const Tokens = struct {
+    rows: usize = 0,
+    ours: usize = 0,
+    theirs: usize = 0,
+
+    /// The token of the logits row at `at` against step `step` of the reference's `name`.
+    fn add(t: *Tokens, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, at: u64, name: []const u8, step: usize) !void {
+        const V = e.c.vocab;
+        const row = try a.alloc(f32, V);
+        var got: [1]u32 = undefined;
+        try e.draw(at, 1, step, 0, &got); // greedy, over every share of the vocabulary
+        const key = try std.fmt.allocPrint(a, "{s}.logits", .{name});
+        var picked: [2]usize = undefined;
+        for (&picked, [_]*core.Checkpoint{ refs.fp32, refs.bf16 }) |*y, ck| {
+            const x = try ck.get(key);
+            @memcpy(std.mem.sliceAsBytes(row), x.bytes[step * V * 4 ..][0 .. V * 4]);
+            y.* = std.mem.indexOfMax(f32, row);
+        }
+        t.rows += 1;
+        t.ours += @intFromBool(got[0] != picked[0]);
+        t.theirs += @intFromBool(picked[1] != picked[0]);
+    }
+
+    fn within(t: Tokens, name: []const u8) !void {
+        try check.expect(t.ours * 4 <= t.theirs * 5, "{s}: {d} of {d} tokens are not fp32's, the bf16 reference {d}", .{ name, t.ours, t.rows, t.theirs });
+        check.pass("{s}: {d} of {d} tokens are fp32's, the bf16 reference {d}", .{ name, t.rows - t.ours, t.rows, t.rows - t.theirs });
+    }
+};
+
 /// The last `n` of `rows` rows at `hidden` against the reference's `name`: at most twice its bf16 run's distance.
 fn compare(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, hidden: u64, rows: usize, n: usize, name: []const u8, pooled: *Sums) !void {
     const D = e.c.hidden;
@@ -114,7 +144,7 @@ const Shadow = struct {
 };
 
 /// One-token steps on the reference's ids from the prompt's end; with `drafts`, wrong rows follow each and are dropped.
-fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: Prompt, ids: []const u32, drafts: usize, shadows: []Shadow) !void {
+fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: Prompt, ids: []const u32, drafts: usize, shadows: []Shadow, tokens: *Tokens) !void {
     var one: [1]glm.forward.Rank = undefined;
     const f = e.view(&e.bd, &one);
     var pooled: Sums = .{};
@@ -122,6 +152,7 @@ fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: P
         var window: [8]i32 = @splat(7);
         window[0] = @intCast(ids[p.len + step - 1]);
         try f.run(window[0 .. 1 + drafts]);
+        try tokens.add(a, e, refs, e.bd.logits, p.name, step);
         for ([_]usize{ 1, 27, 28, 29, 60, 61, 62, 140 }) |s| if (s == step)
             try compare(gpu, a, e, refs, e.bd.hidden, 1, 1, try std.fmt.allocPrint(a, "{s}.step{d}.final", .{ p.name, step }), &pooled);
         if (drafts == 0) for (shadows) |*x| try x.verify(gpu, a, &f, e, 1);
@@ -316,6 +347,7 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
     @memcpy(std.mem.sliceAsBytes(ids), ids_t.bytes);
     const both: Refs = .{ .fp32 = &fp32, .bf16 = &bf16 };
     const whole = layers == e.c.layers;
+    var tokens: Tokens = .{};
     for ([_]usize{ 0, 3 }) |drafts| for (prompts) |p| {
         if (drafts > 0 and !whole) continue;
         try e.begin(null);
@@ -327,7 +359,9 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
         try compare(gpu, a, e, both, e.bp.hidden, rows, tail, name, &pass);
         if (!whole) continue;
         var shadows = [_]Shadow{ .{ .layer = loop.prelude }, .{ .layer = loop.prelude + loop.body - 1 } };
-        try steps(gpu, a, e, both, p, ids, drafts, &shadows);
+        try tokens.add(a, e, both, e.bp.logits, p.name, 0);
+        try steps(gpu, a, e, both, p, ids, drafts, &shadows, &tokens);
         if (drafts == 0) check.pass("{s}: every key list of 140 steps reaches the rows written for it, layers {d} and {d}", .{ p.name, shadows[0].layer, shadows[1].layer });
     };
+    if (whole) try tokens.within("next tokens after four prompts, drafts and none");
 }
