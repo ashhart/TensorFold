@@ -129,6 +129,7 @@ test "Qwen4 NVFP4 expert source: whole, reordered and shard-cut experts read bac
 }
 
 test "Qwen4 NVFP4 expert catalog: missing, repeated and uneven tensors are refused" {
+    if (comptime !core.safetensors.File.Lazy.supported) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     for ([_]Shape{ .{ .omit = true }, .{ .twice = true }, .{ .short = 3 }, .{ .cut = 0 } }, [_]anyerror{ error.MissingTensor, error.DuplicateTensor, error.Qwen4ExpertLayoutVaries, error.Qwen4ExpertRunNotContiguous }) |shape, want| {
