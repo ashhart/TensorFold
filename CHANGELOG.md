@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: support structured output and forced tool calls (#12620). Thanks to @basnijholt.
+
 - lanes: let a sampled stream's stalled drafts start again (#12472). Thanks to @Bizuayeu.
 
 - Core: preserve waiting prefixes and reservations when saving a clean reply (#12344). Thanks to @plotarmordev.
