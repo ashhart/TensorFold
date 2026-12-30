@@ -249,3 +249,30 @@ test "cuda_media placeholder validation refuses missing markers, overlaps, stray
     vid[10] = c.video_token;
     try testing.expectError(error.Hy4VideoUnsupported, checkLayoutTokens(c, &vid, &src));
 }
+
+test "cuda_media partial resume selects compact feature rows from validated pictures" {
+    const t = std.testing;
+    const c: vcfg.Config = .{};
+    const px = try t.allocator.alloc(f32, 16 * vcfg.patch_width);
+    defer t.allocator.free(px);
+    @memset(px, 0);
+    const images = [_]lanes.stream.Image{
+        .{ .at = 1, .tokens = 6, .gh = 4, .gw = 4, .pixels = px, .hash = 11 },
+        .{ .at = 10, .tokens = 4, .gh = 2, .gw = 6, .pixels = px[0 .. 12 * vcfg.patch_width], .hash = 22 },
+    };
+    const tok = c.image_token;
+    const ids = [_]u32{ c.image_start, tok, tok, tok, tok, tok, tok, c.image_end, 42, c.image_start, tok, tok, tok, tok, c.image_end };
+    const plan = try validatePlaceholders(c, 2, &ids, &images, 7);
+    try t.expectEqual(@as(usize, 6), plan.skip_feat_rows);
+    try t.expectEqual(@as(usize, 4), plan.enc_feat_rows);
+    var placed = try placing.Placed.init(t.allocator, plan.runs[0..plan.count], &images);
+    defer placed.deinit(t.allocator);
+    try checkLayoutTokens(c, &ids, placed.src);
+    shiftSkippedSrc(placed.src, plan.skip_feat_rows);
+    const rows = [_]u16{ 17, 31, 43, 59 };
+    var selected: [14]u16 = @splat(0);
+    for (placed.src, &selected) |row, *value| {
+        if (row >= 0) value.* = rows[@intCast(row)];
+    }
+    try t.expectEqualSlices(u16, &.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 31, 43, 59 }, &selected);
+}
