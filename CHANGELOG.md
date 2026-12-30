@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hy4_flash(metal): add lossless BF16 backend with opt-in Metal 4 NAX prefill, staged page-cache release via Model.releaseCheckpoint, and verified Apple Silicon parity (#12520). Thanks to @cantkow.
+
 - windows: resolve explicit dynamic library paths via GetFullPathNameW and load sibling DLLs with LOAD_WITH_ALTERED_SEARCH_PATH while rejecting failed or oversized paths (#12679). Thanks to @kirakkk.
 
 - muse_glimmer(metal): yield between warm prefill chunks via interrupted-prefill snapshots and sample unmasked logits in place without scratch copies (#12705). Thanks to @RahSwe.
