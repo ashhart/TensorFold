@@ -1,6 +1,7 @@
 //! Muse Spark Open's checkpoint facts (text model) and a rank's EXL3 cuts, as exllamav3's muse_spark reads them.
 
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadField);
 
 pub const model_type = "muse_spark";
 pub const text_type = "muse_spark_text";
@@ -200,10 +201,7 @@ pub fn headStride(n: usize, world: usize) usize {
     return if (world == 1) n else ((n / 128 + 1) / 2) * 128;
 }
 
-fn str(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
-    const v = o.get(k) orelse return null;
-    return if (v == .string) v.string else null;
-}
+const str = cf.optString;
 /// An integer key as usize; absent or another JSON kind is null, a negative or oversized integer is refused.
 fn int(o: std.json.ObjectMap, k: []const u8) !?usize {
     const v = o.get(k) orelse return null;
@@ -215,9 +213,7 @@ fn need(o: std.json.ObjectMap, k: []const u8) !usize {
     const n = try int(o, k) orelse return error.MissingField;
     return if (n == 0) error.BadField else n;
 }
-fn object(v: std.json.Value) !std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadField;
-}
+const object = cf.object;
 fn array(v: std.json.Value) ![]std.json.Value {
     return if (v == .array) v.array.items else error.BadField;
 }
