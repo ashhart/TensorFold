@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Allow slow HTTP request bodies within a capped total deadline (#12562). Thanks to @volfco.
+
 - qwen27 Metal: a mixed stack's decoded rows share lane products (#12555). Thanks to @Li-Lee.
 
 - Metal (FITQ 2.0): add lossless Apex GEMV, 4-SG lookahead split-K reduction, and FQ5 256x512 parity coverage (#12499, @EugeneClaw).
