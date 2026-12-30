@@ -1,4 +1,4 @@
-//! CPU kernel/plan parity (shared serial GEMM): verifies custom HIP vs CUDA vision ops; live BLAS runs on device.
+//! CPU custom-op parity (0-bit-diff HIP vs CUDA ops on shared serial GEMM); cross-vendor BLAS parity is bounded.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const VisionConfig = @import("vision_config.zig").VisionConfig;
