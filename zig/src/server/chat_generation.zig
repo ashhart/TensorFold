@@ -535,7 +535,7 @@ pub const Generation = struct {
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
             .cache_ticket = m.cache_ticket,
             .completion_tokens = g.collected.items.len,
-            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else if (recut) |r| r.own + 1 else reply_text.reasoningCount(g.collected.items, think_end),
+            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (g.recipient) |*r| try r.reasoningCount(a, g.srv.text, content_tokens) else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else if (recut) |r| r.own + 1 else reply_text.reasoningCount(g.collected.items, think_end),
             .remote_prefix = m.stats.remote_prefix > 0,
             .runtime = .{ .object = runtime },
             .speculative = .{ .object = spec },

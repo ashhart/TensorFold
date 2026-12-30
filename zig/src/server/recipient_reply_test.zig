@@ -145,6 +145,7 @@ pub const Shown = struct {
     reasoning: std.ArrayList(u8) = .empty,
     content: std.ArrayList(u8) = .empty,
     arguments: std.ArrayList(u8) = .empty,
+    reasoning_tokens: ?i64 = null,
     calls: usize = 0,
     last_at: usize = 0, // where the last call's arguments start in ``arguments``
     status: u16 = 0,
@@ -161,7 +162,13 @@ pub const Shown = struct {
     }
 
     /// One message or delta object: its text fields appended, each call with an id counted, arguments appended.
-    fn take(s: *Shown, choice: json.Value, key: []const u8) !void {
+    fn take(s: *Shown, payload: json.Value, key: []const u8) !void {
+        if (payload.get("usage")) |usage| if (usage.get("completion_tokens_details")) |details| {
+            if (details.get("reasoning_tokens")) |n| s.reasoning_tokens = n.int64();
+        };
+        const choices = (payload.get("choices") orelse return).items() orelse return;
+        if (choices.len == 0) return;
+        const choice = choices[0];
         if (choice.strField("finish_reason")) |f| s.length = s.length or std.mem.eql(u8, f, "length");
         const m = choice.get(key) orelse return;
         const g = std.testing.allocator;
@@ -183,18 +190,13 @@ pub const Shown = struct {
 
     fn event(ctx: *anyopaque, payload: ?json.Value) error{Closed}!void {
         const s: *Shown = @ptrCast(@alignCast(ctx));
-        const p = payload orelse return;
-        const choices = p.get("choices") orelse return;
-        if (choices != .array or choices.array.len == 0) return;
-        s.take(choices.array[0], "delta") catch return error.Closed;
+        s.take(payload orelse return, "delta") catch return error.Closed;
     }
 
     fn reply(ctx: *anyopaque, status: u16, payload: json.Value) void {
         const s: *Shown = @ptrCast(@alignCast(ctx));
         s.status = status;
-        const choices = payload.get("choices") orelse return;
-        if (choices != .array or choices.array.len == 0) return;
-        s.take(choices.array[0], "message") catch return;
+        s.take(payload, "message") catch return;
     }
 };
 
