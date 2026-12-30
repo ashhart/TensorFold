@@ -10,7 +10,7 @@ tfq6-convert-cuda --input OUT/model.safetensors --output SHARDS --bits 6.0 --qua
 
 in_proj, out_proj and o_proj go as stored; q, k and v are stacked by rows as qkv_proj, the way the engine projects them.
 An MTP head's matrices are left out: the engine reads those from the checkpoint."""
-MIXER = re.compile(r"(.*layers\.(\d+)\.mixer)\.(in_proj|out_proj|q_proj|k_proj|v_proj|o_proj)\.weight")
+MIXER = re.compile(r"((?:language_model\.)?backbone\.layers\.(\d+)\.mixer)\.(in_proj|out_proj|q_proj|k_proj|v_proj|o_proj)\.weight")
 MAMBA = [("in_proj",), ("out_proj",)]
 ATTENTION = [("q_proj", "k_proj", "v_proj"), ("o_proj",)]
 
@@ -41,7 +41,7 @@ def tensors(folder):
 def plan(names):
     """The matrices to write in layer order: (name, the stored tensors stacked into it)."""
     layers = {}
-    for m in filter(None, (MIXER.fullmatch(n) for n in names if "mtp." not in n)):
+    for m in filter(None, map(MIXER.fullmatch, names)):
         layers.setdefault((int(m[2]), m[1]), set()).add(m[3])
     out = []
     for (_, mixer), leaves in sorted(layers.items()):

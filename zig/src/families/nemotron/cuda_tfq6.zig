@@ -5,6 +5,7 @@ const core = @import("core");
 const modelopt = @import("cuda_modelopt.zig");
 const weights = @import("cuda_weights.zig");
 const Config = @import("config.zig").Config;
+const Precision = @import("config.zig").Precision;
 const Loader = weights.Loader;
 const DenseWeight = cuda.tfq6.DenseWeight;
 const Store = cuda.tfq6.Tfp6Store;
@@ -22,10 +23,15 @@ pub fn beside(io: std.Io, dir: []const u8) !bool {
     return any;
 }
 
+/// Shards read 8-bit rows of their own, which neither word of --precision names: a load that asks for one is refused.
+pub fn admits(io: std.Io, dir: []const u8, asked: ?Precision) !void {
+    if (asked != null and try beside(io, dir)) return error.Tfq6TakesNoPrecision;
+}
+
 /// What a load with shards cannot be combined with; null: nothing.
 pub fn refusal(c: *const Config, segments: usize) ?anyerror {
     if (c.format != .modelopt or c.salm) return error.Tfq6NeedsModelopt; // salm: Transcribe's release, BF16 throughout
-    if (c.ck) return error.Tfq6NeedsFullPrecision; // its rows are e4m3, the shards' int8
+    if (c.ck) return error.Tfq6BesideCheckpointMath; // its rows are e4m3, the shards' int8
     if (segments > 1) return error.Tfq6NeedsOneSegment; // the streams of a staggered prompt would share one scratch
     if (c.world > 1) return error.Tfq6NeedsOneRank; // the ranks compare digests of the safetensors alone
     return null;
@@ -162,7 +168,8 @@ pub fn words(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.Tfq6ExpertsNotBuilt => "the checkpoint's folder holds moe_L*.tffp6: Nemotron on CUDA reads TFQ v6 shards for its Mamba and attention matrices only",
         error.Tfq6NeedsModelopt => "the checkpoint's folder holds *.tffp6, which Nemotron on CUDA reads beside a ModelOpt checkpoint only",
-        error.Tfq6NeedsFullPrecision => "the checkpoint's folder holds *.tffp6, whose matrices do not run in --precision checkpoint's math: serve it with --precision full",
+        error.Tfq6TakesNoPrecision => "the checkpoint's folder holds *.tffp6, whose matrices read 8-bit rows of their own, neither --precision full's nor checkpoint's: serve it without --precision",
+        error.Tfq6BesideCheckpointMath => "the checkpoint's folder holds *.tffp6, which do not run beside NVIDIA's own FP4 and FP8 math, what this checkpoint runs on this GPU",
         error.Tfq6NeedsOneSegment => "TFQ v6 shards need whole prompt chunks: serve this checkpoint without --segments or TF_CUDA_SEGMENTS",
         error.Tfq6NeedsOneRank => "TFQ v6 shards run on one GPU: serve this checkpoint without --tp",
         error.Tfq6NeedsSixBitsA8 => "a TFQ v6 shard's matrix is not at 6 bits with 8-bit rows (--bits 6.0 --a8), the one form this family runs",
@@ -241,13 +248,13 @@ test "Nemotron TFQ v6: what a load with shards is refused beside, each in words"
     c.world = 2;
     try t.expectEqual(error.Tfq6NeedsOneRank, refusal(&c, 1).?);
     c.ck = true;
-    try t.expectEqual(error.Tfq6NeedsFullPrecision, refusal(&c, 1).?);
+    try t.expectEqual(error.Tfq6BesideCheckpointMath, refusal(&c, 1).?);
     c.salm = true;
     try t.expectEqual(error.Tfq6NeedsModelopt, refusal(&c, 1).?);
     c = hybrid;
     c.format = .mlx;
     try t.expectEqual(error.Tfq6NeedsModelopt, refusal(&c, 1).?);
-    for ([_]anyerror{ error.Tfq6NeedsOneSegment, error.Tfq6NeedsOneRank, error.Tfq6NeedsFullPrecision, error.Tfq6NeedsModelopt, error.MissingTfq6Tensor, error.UnusedTfq6Tensors, error.InvalidTfq6Shard, error.DuplicateTfq6Tensor, error.Tfq6ExpertsNotBuilt }) |e| try t.expect(words(e) != null);
+    for ([_]anyerror{ error.Tfq6NeedsOneSegment, error.Tfq6NeedsOneRank, error.Tfq6BesideCheckpointMath, error.Tfq6TakesNoPrecision, error.Tfq6NeedsModelopt, error.MissingTfq6Tensor, error.UnusedTfq6Tensors, error.InvalidTfq6Shard, error.DuplicateTfq6Tensor, error.Tfq6ExpertsNotBuilt }) |e| try t.expect(words(e) != null);
 }
 
 test "Nemotron TFQ v6: shards that lack a mixer's matrix, or hold one no layer takes, are refused" {
@@ -266,7 +273,7 @@ test "Nemotron TFQ v6: shards that lack a mixer's matrix, or hold one no layer t
     try t.expectError(error.UnusedTfq6Tensors, allTaken(&store, 1)); // one of the two is no layer's
 }
 
-test "Nemotron TFQ v6: shards are looked for by name, experts' ones refused" {
+test "Nemotron TFQ v6: shards are looked for by name, experts' ones and an asked --precision refused" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
@@ -274,8 +281,11 @@ test "Nemotron TFQ v6: shards are looked for by name, experts' ones refused" {
     defer t.allocator.free(dir);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = "" });
     try t.expect(!try beside(t.io, dir));
+    try admits(t.io, dir, .full);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "mixer_L00.tffp6", .data = "" });
     try t.expect(try beside(t.io, dir));
+    try admits(t.io, dir, null);
+    for ([_]Precision{ .full, .checkpoint }) |asked| try t.expectError(error.Tfq6TakesNoPrecision, admits(t.io, dir, asked));
     try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = "" });
     try t.expectError(error.Tfq6ExpertsNotBuilt, beside(t.io, dir));
 }

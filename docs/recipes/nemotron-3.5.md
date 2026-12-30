@@ -37,8 +37,9 @@ On CUDA a ModelOpt folder may also hold its Mamba and attention matrices as TFQ 
 8-bit rows. A shard's matrix is named as the checkpoint names it (`backbone.layers.0.mixer.in_proj`, `out_proj`,
 `o_proj`), with q, k and v stacked by rows as `qkv_proj`. The shards hold those of every such layer, an MTP head's aside,
 and run as stored in place of the safetensors' own. Such a folder is another checkpoint: its answers are its own, and
-without the shards nothing changes. It runs on one GPU, in `--precision full` and without `--segments`. A folder that
-lacks one of the matrices, or also holds expert shards (`moe_L*.tffp6`), is refused.
+without the shards nothing changes. It runs on one GPU, without `--segments` and without `--precision`, whose `full`
+means BF16 rows into every layer. A folder that lacks one of the matrices, or also holds expert shards
+(`moe_L*.tffp6`), is refused.
 [`cut_mixers.py`](../receipts/nemotron-mixers-tfq6/cut_mixers.py) cuts the matrices out of the same revision's BF16
 weights for TFQ's converter; the engine checks names, sizes and the shards' own checksums, not where they came from.
 
