@@ -18,9 +18,12 @@ pub fn runOneChain(b: *Batch, sg: iface.Segment, ch: []u32, sampler: ?*samp.GpuS
     try b.window(&seg_mix, sg.tokens, more);
     if (sg.logprobs != null) try lp.capture(b.f, 0, rows);
     var picks: [64]u32 = undefined;
-    if (samp.sampled(sg.sampling))
-        try sampler.?.choose(0, @intCast(rows), sg.sampling.?, sg.draws, ch[0..rows])
-    else {
+    if (samp.sampled(sg.sampling)) {
+        if (sg.draft_q) |dq| if (rows >= 2 and dq.len >= rows - 1)
+            try sampler.?.chooseBlockVerify(0, @intCast(rows), sg.sampling.?, sg.draws, sg.tokens[1..rows], dq, ch[0..rows])
+        else
+            try sampler.?.choose(0, @intCast(rows), sg.sampling.?, sg.draws, ch[0..rows]) else try sampler.?.choose(0, @intCast(rows), sg.sampling.?, sg.draws, ch[0..rows]);
+    } else {
         try b.f.greedy(picks[0..rows]);
         @memcpy(ch[0..rows], picks[0..rows]);
     }
@@ -99,7 +102,7 @@ pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32
         if (sampler) |x| if (x.batch) {
             var a: usize = 0;
             for (segments[rg[0]..rg[1]], choices[rg[0]..rg[1]], 0..) |sg, ch, i| {
-                if (samp.sampled(sg.sampling) and x.batchable(sg.sampling.?)) {
+                if (samp.sampled(sg.sampling) and sg.draft_q == null and x.batchable(sg.sampling.?)) {
                     many[nm] = .{ .row0 = @intCast(a), .n = @intCast(sg.tokens.len), .s = sg.sampling.?, .positions = sg.draws, .out = ch[0..sg.tokens.len] };
                     batched[i] = true;
                     nm += 1;
@@ -111,10 +114,12 @@ pub fn targetWindow(b: *Batch, segments: []const iface.Segment, choices: [][]u32
         var a: usize = 0;
         for (segments[rg[0]..rg[1]], choices[rg[0]..rg[1]], 0..) |sg, ch, i| {
             const rows = ch[0..sg.tokens.len];
-            if (batched[i]) {} else if (samp.sampled(sg.sampling))
-                try sampler.?.choose(@intCast(a), @intCast(rows.len), sg.sampling.?, sg.draws, rows)
-            else
-                @memcpy(rows, picks[a..][0..rows.len]);
+            if (batched[i]) {} else if (samp.sampled(sg.sampling)) {
+                if (sg.draft_q) |dq| if (rows.len >= 2 and dq.len >= rows.len - 1)
+                    try sampler.?.chooseBlockVerify(@intCast(a), @intCast(rows.len), sg.sampling.?, sg.draws, sg.tokens[1..rows.len], dq, rows)
+                else
+                    try sampler.?.choose(@intCast(a), @intCast(rows.len), sg.sampling.?, sg.draws, rows) else try sampler.?.choose(@intCast(a), @intCast(rows.len), sg.sampling.?, sg.draws, rows);
+            } else @memcpy(rows, picks[a..][0..rows.len]);
             if (sg.logprobs) |k| try lp.rows(b.f, a, rows, k, sg.logrows);
             a += rows.len;
         }

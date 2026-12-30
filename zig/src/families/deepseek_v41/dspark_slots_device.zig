@@ -277,6 +277,9 @@ pub fn devLaunchRound(x: *SlotPass, asks: []const iface.Ask) !void {
 /// TF_DSV41_DRAFT_CHAIN: the round's chain on the device after its passes, slot order; false: host chain later.
 pub fn launchChain(x: *SlotPass, asks: []const iface.Ask) !bool {
     const ch = (x.dev orelse return false).chain orelse return false;
+    if (try @import("sys").environment.read(bool, "TF_DSV41_BLOCK_VERIFY", false)) {
+        for (asks) |a| if (a.params.sampling() != null) return false;
+    }
     var an: [16]u32 = undefined;
     var ps: [16]dspark.Params = undefined;
     for (x.order[0..asks.len], 0..) |i, j| {

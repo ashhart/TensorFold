@@ -5,6 +5,7 @@ const cuda = @import("cuda");
 const fwd = @import("forward.zig");
 const kops = @import("dsv41_kernels").ops;
 const pipe = @import("sampling_pipe.zig");
+const sbv = @import("sampling_bv.zig");
 const Gpu = @import("sampling_dev.zig").Gpu;
 
 pub const Sampling = pipe.Sampling;
@@ -193,6 +194,49 @@ pub const GpuSampler = struct {
         x.gpa.destroy(x);
     }
 
+    /// Rank 0: lossless Block Verification over "w.logits" rows [row0, row0 + n) under `s` (T > 0).
+    pub fn chooseBlockVerify(
+        x: *GpuSampler,
+        row0: u32,
+        n: u32,
+        s: Sampling,
+        draws: []const u64,
+        drafts: []const u32,
+        draft_q: *const @import("draft/block_verify.zig").DraftBlock,
+        out: []u32,
+    ) !void {
+        const bv = @import("draft/block_verify.zig");
+        const unfiltered = s.temperature > 0 and s.top_k == 0 and (s.top_p <= 0 or s.top_p >= 1) and s.min_p <= 0;
+        const f = x.f;
+        const V: u64 = x.p.V;
+        const lg = (f.runner.addressOf("w.logits") orelse return error.Unbound) + 4 * V * row0;
+        if (unfiltered and x.p.nucleus > 0 and x.p.nucleus <= pipe.max_k and x.p.stride <= pipe.max_cols and n <= bv.max_block_rows + 1) {
+            try x.f.sendSample(&opBv(row0, n, s, 1));
+            if (f.grammar) |g| try g.apply(g.ptr, row0, n);
+            x.cur = .{ .row0 = row0, .s = s, .pos0 = null };
+            defer x.cur = null;
+            x.note(s, false);
+            const WholeCtx = struct {
+                x: *GpuSampler,
+                row0: u32,
+                s: Sampling,
+                fn notify(ctx: *anyopaque, r: u32) anyerror!void {
+                    const c: *@This() = @ptrCast(@alignCast(ctx));
+                    try c.x.f.sendSample(&opBv(c.row0 + r, 1, c.s, 2));
+                }
+            };
+            var wctx: WholeCtx = .{ .x = x, .row0 = row0, .s = s };
+            try sbv.chooseBlockVerifyUnfiltered(&x.p, x.gpu.device(), lg, n, s, draws, drafts, draft_q, out, .{ .ctx = &wctx, .notify = WholeCtx.notify });
+            return;
+        }
+        try x.f.sendSample(&opOf(row0, n, s));
+        if (f.grammar) |g| try g.apply(g.ptr, row0, n);
+        x.cur = .{ .row0 = row0, .s = s, .pos0 = null };
+        defer x.cur = null;
+        x.note(s, false);
+        try sbv.chooseBlockVerify(&x.p, x.gpu.device(), lg, n, s, draws, drafts, draft_q, out);
+    }
+
     /// Rank 0: the keyed choices of "w.logits" rows [row0, row0 + n) under `s` (T > 0), row i drawn at `draws[i]`.
     pub fn choose(x: *GpuSampler, row0: u32, n: u32, s: Sampling, draws: []const u64, out: []u32) !void {
         // a device start (Forward.after_sample) needs the seed and consecutive draws on every rank: op 12 carries them
@@ -230,10 +274,30 @@ pub const GpuSampler = struct {
         return o ++ [2]i64{ @bitCast(s.seed), @intCast(pos0) };
     }
 
+    /// Unfiltered BV follower op: [op 12, row0, n, T, top_k, top_p, min_p, mode] (1=gather, 2=wholeRow).
+    pub fn opBv(row0: u32, n: u32, s: Sampling, mode: i64) [8]i64 {
+        const o = opOf(row0, n, s);
+        return o ++ [1]i64{mode};
+    }
+
     /// A follower: the leader's call from its message (tokens dropped; with 9 words its device choice too).
     fn follow(ptr: *anyopaque, msg: []const i64) anyerror!void {
         const x: *GpuSampler = @ptrCast(@alignCast(ptr));
         if (msg[0] == fwd.Forward.op_sample_many) return x.followSegments(msg);
+        if (msg.len == 8) {
+            const row0: u32 = @intCast(msg[1]);
+            const n: u32 = @intCast(msg[2]);
+            const s: Sampling = .{ .seed = 0, .temperature = @bitCast(msg[3]), .top_k = @intCast(msg[4]), .top_p = @bitCast(msg[5]), .min_p = @bitCast(msg[6]) };
+            const V: u64 = x.p.V;
+            const lg = (x.f.runner.addressOf("w.logits") orelse return error.Unbound) + 4 * V * row0;
+            if (msg[7] == 1) {
+                if (x.f.grammar) |g| try g.apply(g.ptr, row0, n);
+                return sbv.bvUnfilteredFollow(&x.p, x.gpu.device(), lg, n, s);
+            } else if (msg[7] == 2) {
+                return sbv.bvWholeRowFollow(&x.p, x.gpu.device(), lg);
+            }
+            return error.BadPlan;
+        }
         if (msg.len != 7 and msg.len != 9) return error.BadPlan;
         const n: u32 = @intCast(msg[2]);
         const dev = msg.len == 9;

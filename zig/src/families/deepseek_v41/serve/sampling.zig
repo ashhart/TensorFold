@@ -219,6 +219,126 @@ pub const Picker = struct {
         return idOf(keys[best]);
     }
 
+    /// Exact filtered, normalized target probability distribution for a single row (for Block Verification).
+    pub fn rowDist(p: *Picker, r: Row, s: Sampling, ids_out: []u32, probs_out: []f64) ?usize {
+        std.debug.assert(r.values.len == r.ids.len and r.values.len > 0 and r.values.len <= p.keys.len);
+        const keys_all = p.merge(r);
+        const t = @max(s.temperature, 1e-6);
+        var keep: usize = 0;
+        var keys: []const u64 = keys_all;
+        if (r.stats.len > 0 and isNucleus(s)) {
+            keep = p.keepCount(keys_all, s, r.stats) orelse return null;
+            keys = keys_all[0..keep];
+        } else {
+            const width = keys_all.len;
+            const k = @max(1, @min(if (s.top_k != 0) @as(usize, s.top_k) else width, width));
+            const scaled = p.scaled[0..k];
+            for (scaled, keys_all[0..k]) |*x, kk| x.* = @as(f64, valueOf(kk)) / t;
+            keep = k;
+            if (s.top_p > 0 and s.top_p < 1) {
+                const probs = p.work[0..k];
+                for (probs, scaled) |*q, x| q.* = exp(x - scaled[0]);
+                const total = pairwiseSum(probs);
+                var cum: f64 = 0;
+                var below: usize = 0;
+                for (probs) |q| {
+                    cum += q / total;
+                    if (cum < s.top_p) below += 1;
+                }
+                keep = @min(k, below + 1);
+            }
+            keys = keys_all[0..keep];
+        }
+        const max_s = @as(f64, valueOf(keys[0])) / t;
+        const floor = max_s + s.minLog();
+        var n_out: usize = 0;
+        var norm: f64 = 0.0;
+        for (keys) |kk| {
+            const sv = @as(f64, valueOf(kk)) / t;
+            if (s.min_p > 0 and sv < floor) continue;
+            if (n_out >= ids_out.len or n_out >= probs_out.len) break;
+            const w = exp(sv - max_s);
+            ids_out[n_out] = idOf(kk);
+            probs_out[n_out] = w;
+            norm += w;
+            n_out += 1;
+        }
+        if (n_out == 0) {
+            ids_out[0] = idOf(keys[0]);
+            probs_out[0] = 1.0;
+            return 1;
+        }
+        for (0..n_out) |i| probs_out[i] /= norm;
+        return n_out;
+    }
+
+    /// Exact full-vocab head distribution + tail_prob for unfiltered rows (null if stats invalid).
+    pub fn rowDistFullTail(p: *Picker, r: Row, s: Sampling, ids_out: []u32, probs_out: []f64) ?struct { n: usize, tail_prob: f64, global_max: f64, global_z: f64 } {
+        std.debug.assert(r.values.len == r.ids.len and r.values.len > 0 and r.values.len <= p.keys.len);
+        if (r.stats.len == 0) return null;
+        const keys_all = p.merge(r);
+        const t = @max(s.temperature, 1e-6);
+        var m: f64 = -std.math.inf(f64);
+        for (r.stats) |st| m = @max(m, st[0]);
+        var z: f64 = 0.0;
+        for (r.stats) |st| if (st[0] != -std.math.inf(f64)) {
+            z += st[1] * exp(st[0] / t - m / t);
+        };
+        const top: f64 = valueOf(keys_all[0]);
+        if (!std.math.isFinite(top) or !std.math.isFinite(z) or z <= 0.0 or top != m) return null;
+        const m_scaled = m / t;
+        const lim = @min(keys_all.len, @min(ids_out.len, probs_out.len));
+        var sum: f64 = 0.0;
+        for (0..lim) |i| {
+            const kk = keys_all[i];
+            const pr = exp(@as(f64, valueOf(kk)) / t - m_scaled) / z;
+            ids_out[i] = idOf(kk);
+            probs_out[i] = pr;
+            sum += pr;
+        }
+        return .{ .n = lim, .tail_prob = @max(0.0, 1.0 - sum), .global_max = m, .global_z = z };
+    }
+
+    /// Exact conditional sample from V \ excluded_ids given full-vocab logits and tail_u in [0, 1).
+    pub fn pickTail(p: *Picker, vals: []const f32, vocab: usize, s: Sampling, excluded_ids: []const u32, tail_u: f64) u32 {
+        _ = p;
+        const t = @max(s.temperature, 1e-6);
+        var max_v: f64 = -std.math.inf(f64);
+        for (vals[0..vocab]) |v| if (std.math.isFinite(v)) {
+            max_v = @max(max_v, @as(f64, v));
+        };
+        const m_scaled = max_v / t;
+        // Pass 1: total tail weight
+        var z_tail: f64 = 0.0;
+        for (vals[0..vocab], 0..) |v, id| {
+            if (!std.math.isFinite(v)) continue;
+            var excl = false;
+            for (excluded_ids) |eid| if (eid == id) {
+                excl = true;
+                break;
+            };
+            if (!excl) z_tail += exp(@as(f64, v) / t - m_scaled);
+        }
+        if (z_tail <= 0.0) return if (excluded_ids.len > 0) excluded_ids[0] else 0;
+        const target = tail_u * z_tail;
+        var cum: f64 = 0.0;
+        var last_id: u32 = if (excluded_ids.len > 0) excluded_ids[0] else 0;
+        for (vals[0..vocab], 0..) |v, id| {
+            if (!std.math.isFinite(v)) continue;
+            var excl = false;
+            for (excluded_ids) |eid| if (eid == id) {
+                excl = true;
+                break;
+            };
+            if (!excl) {
+                last_id = @intCast(id);
+                cum += exp(@as(f64, v) / t - m_scaled);
+                if (target < cum) return @intCast(id);
+            }
+        }
+        return last_id;
+    }
+
     /// Every row of a window: ``positions[i]`` is row i's absolute position; ``out[i]`` its pick.
     pub fn pickRows(p: *Picker, rows: []const Row, positions: []const u64, s: ?Sampling, out: []Pick) void {
         for (rows, positions, out) |r, pos, *o| o.* = p.pick(r, pos, s);

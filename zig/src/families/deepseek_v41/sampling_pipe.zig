@@ -252,7 +252,7 @@ pub const Pipe = struct {
     }
 
     /// One row at `row` (this rank's slice), gathered whole and picked at `position` (`wholeRows`' step).
-    fn wholeRow(p: *Pipe, dev: Device, row: u64, s: Sampling, count: usize, position: u64) !u32 {
+    pub fn wholeRow(p: *Pipe, dev: Device, row: u64, s: Sampling, count: usize, position: u64) !u32 {
         const W: usize = p.comm.world();
         const V: usize = p.V;
         const vt = dev.vtable;
