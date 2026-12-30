@@ -1,4 +1,4 @@
-//! tf-muse-glimmer-vision-hip: live HIP tower runner, 0-bit-diff packed-vs-bf16 check, and bounded CUDA parity.
+//! tf-muse-glimmer-vision-hip: 0-bit-diff HIP packed/bf16 check and bounded 50-layer rocBLAS-vs-cuBLASLt parity.
 const std = @import("std");
 const hip = @import("hip");
 const mg = @import("muse_glimmer_hip_vision");
@@ -8,7 +8,7 @@ const usage =
     \\  PIXELS.f32: [GH GW, 1176] f32 patches in raster order (the processor's pixel_values)
     \\  OUT.f32: the image rows [GH GW / 4, text hidden] as f32
     \\  packed (default): MXFP8/NVFP4 codes decoded per layer; bf16: decoded at load; both: enforce 0-bit-diff / 0-ULP HIP storage equality
-    \\  --compare-cuda REF.f32: compare 50-layer rocBLAS vs cuBLASLt rows under finite ULP/abs/L2/cos bounds (pair with served token parity)
+    \\  --compare-cuda REF.f32: compare 50-layer rocBLAS vs cuBLASLt rows under bounded ULP/abs/L2/cos limits (not lossless)
     \\
 ;
 

@@ -1,4 +1,4 @@
-//! Muse Glimmer 1.5's image tower, adapter, projection and perception norm on HIP: patches to text rows bf16.
+//! Muse Glimmer 1.5 HIP vision tower: 0-bit-diff packed/bf16 storage, bounded 50-layer rocBLAS-vs-cuBLASLt parity.
 const std = @import("std");
 const hip = @import("hip");
 pub const VisionConfig = @import("vision_config.zig").VisionConfig;

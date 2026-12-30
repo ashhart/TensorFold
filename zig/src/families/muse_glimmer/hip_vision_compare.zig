@@ -1,4 +1,4 @@
-//! Device vision output comparator: 0-bit-diff HIP packed-vs-bf16 equality and bounded rocBLAS-vs-cuBLASLt parity.
+//! Device vision comparator: 0-bit-diff HIP packed/bf16 equality, bounded 50-layer rocBLAS-vs-cuBLASLt parity.
 const std = @import("std");
 const vplan = @import("vision_plan.zig");
 
@@ -18,13 +18,19 @@ pub const Metrics = struct {
     nonfinite_b: usize,
 };
 
-/// Finite cross-vendor (rocBLAS vs cuBLASLt) 50-layer ViT bounds; pair with served multimodal token-level parity.
+/// Bounded 50-layer rocBLAS-vs-cuBLASLt parity (not lossless) across BF16/NVFP4 vision encodings.
 pub const Limits = struct {
+    /// Overall tensor cosine similarity floor across all image tokens.
     min_overall_cos: f64 = 0.974,
+    /// Mean per-token-row relative L2 distance ceiling.
     max_mean_rel_l2: f64 = 0.15,
+    /// Worst-case per-token-row relative L2 distance ceiling.
     max_rel_l2: f64 = 0.90,
+    /// Maximum element-wise absolute difference ceiling (guards isolated element spikes).
     max_abs_diff: f32 = 16.0,
+    /// Maximum signed-magnitude BF16 ULP distance (+-8.0 zero-crossing span).
     max_bf16_ulp: u32 = 33280,
+    /// Worst-case per-token-row cosine similarity floor.
     min_row_cos: f64 = 0.60,
 
     /// Strict 0-diff / 0-ULP bounds for HIP-internal .@"packed" vs .bf16 storage equivalence.
