@@ -88,12 +88,16 @@ pub const Weights = struct {
             return .{ .gpa = gpa, .r = r, .s = s, .ck = ck, .hosts = .{ h0, h1 }, .done = .{ e0, e1 } };
         }
 
-        fn deinit(st: *Stage) void {
-            st.s.synchronize() catch {};
+        fn deinit(st: *Stage) bool {
+            st.s.synchronize() catch |err| {
+                if (!@import("builtin").is_test) std.log.warn("muse_glimmer HIP vision stage deinit: stream synchronize failed ({s}); retaining pinned staging buffers", .{@errorName(err)});
+                return false;
+            };
             st.done[1].deinit();
             st.done[0].deinit();
             st.hosts[1].deinit(st.gpa);
             st.hosts[0].deinit(st.gpa);
+            return true;
         }
 
         /// Reserves `n` bytes in the active staging slot; flips and synchronizes only when a slot fills.
@@ -171,15 +175,16 @@ pub const Weights = struct {
         try validateConfig(c);
         var ck = try core.Checkpoint.openModelLazyPrefixes(gpa, io, dir, &prefixes);
         defer ck.close();
+        var stage_drained = true;
         var w: Weights = .{ .gpa = gpa, .storage = storage };
-        errdefer w.deinit();
+        errdefer if (stage_drained) w.deinit();
         const D: usize = c.hidden_size;
         const F: usize = c.intermediate_size;
         const P: usize = c.projector_hidden_size;
         const K: usize = c.patchInputDim();
         const stage_cap = try stageCapChecked(c);
         var st = try Stage.init(gpa, r, s, &ck, stage_cap);
-        defer st.deinit();
+        defer stage_drained = st.deinit();
         var nb: [256]u8 = undefined;
         w.patch_w = try st.uploadSpan(&w, try ck.expectSpan("model.vision_tower.patch_embedder.patch_embedding.weight", .bf16, &.{ D, K }));
         w.pos = try st.uploadSpan(&w, try ck.expectSpan("model.vision_tower.patch_embedder.position_embedding_table.weight", .bf16, &.{ @as(usize, c.pos_emb_height) * c.pos_emb_width, D }));
