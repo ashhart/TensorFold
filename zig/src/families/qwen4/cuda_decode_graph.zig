@@ -162,6 +162,18 @@ pub fn pleStagingFits(g: anytype, rows: usize) bool {
     return pleStagingRows(g.ple_staging.limit, g.c.ple_dim) >= rows;
 }
 
+fn stateBlocksGraph(state: anytype) bool {
+    const S = @typeInfo(@TypeOf(state)).pointer.child;
+    if (comptime @hasDecl(S, "hasFrameRotation")) {
+        if (state.hasFrameRotation()) return true;
+    }
+    if (comptime @hasDecl(S, "visionValue")) {
+        return state.visionValue() != null;
+    } else {
+        return state.vision != null;
+    }
+}
+
 /// Shared CUDA decode/verify graph admission gate including `TF_QWEN4_PLE_STAGING_BYTES`.
 pub fn canRunGraph(e: anytype, slot: anytype, rows: usize, allow_features: bool) !bool {
     const G = @TypeOf(e.gpu);
@@ -170,7 +182,7 @@ pub fn canRunGraph(e: anytype, slot: anytype, rows: usize, allow_features: bool)
     if (e.gpu.hc_opt.embed_bcast == null) return false;
     if (e.trace != null or e.gpu.profile != null or e.gpu.prompt_active or e.loop4hc != null or e.hc_cascade != null) return false;
     if (!allow_features and e.features) return false;
-    if (slot.state.vision != null or e.c.hidden != 2048 or e.c.streams != 4 or e.c.ple_count > 1) return false;
+    if (stateBlocksGraph(&slot.state) or e.c.hidden != 2048 or e.c.streams != 4 or e.c.ple_count > 1) return false;
     if (rows == 0 or rows > max_rows or rows > e.plan.rows) return false;
     if (e.c.ple_count > 0 and !pleStagingFits(&e.gpu, rows)) return false;
     return true;
