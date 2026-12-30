@@ -87,23 +87,108 @@ pub fn locateBf16Table(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, la
     return loc;
 }
 
-/// `tname`'s shard, data offset and rows: `dtype`, [rows, 96] (`matrix`) or [rows], `row_bytes` a row.
-fn locate(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, tname: []const u8, want: []const u8, row_bytes: u64, matrix: bool) !TableLoc {
+/// Location of an MLX affine g32 Engram table (`weight` U32, `scales` BF16 [rows, 3], `biases` BF16 [rows, 3]).
+pub const AffineTableLoc = struct {
+    shard_path: []u8,
+    weights_offset: u64,
+    scales_offset: u64,
+    biases_offset: u64,
+    rows: u64,
+    bits: u8,
+
+    pub fn deinit(t: *AffineTableLoc, gpa: std.mem.Allocator) void {
+        gpa.free(t.shard_path);
+        t.* = undefined;
+    }
+};
+
+/// Locates layer `layer`'s MLX affine g32 Engram table (`bits` in {4, 6, 8}) inside one safetensors shard.
+pub fn locateAffineTable(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, layer: usize) !AffineTableLoc {
+    var base_buf: [120]u8 = undefined;
+    const base = try std.fmt.bufPrint(&base_buf, "model.layers.{d}.engram_layer.multi_head_embedding.embedding", .{layer});
+    var wbuf: [136]u8 = undefined;
+    var sbuf: [136]u8 = undefined;
+    var bbuf: [136]u8 = undefined;
+    const wname = try std.fmt.bufPrint(&wbuf, "{s}.weight", .{base});
+    const sname = try std.fmt.bufPrint(&sbuf, "{s}.scales", .{base});
+    const bname = try std.fmt.bufPrint(&bbuf, "{s}.biases", .{base});
+    const shard_path = try shardFor(gpa, io, model_dir, wname);
+    errdefer gpa.free(shard_path);
+    const f = try Io.Dir.cwd().openFile(io, shard_path, .{});
+    defer f.close(io);
+    const fsize = try f.length(io);
+    var len_bytes: [8]u8 = undefined;
+    if (try f.readPositionalAll(io, &len_bytes, 0) != 8) return error.BadSafetensors;
+    const hlen = std.mem.readInt(u64, &len_bytes, .little);
+    if (hlen == 0 or hlen > (1 << 26)) return error.BadSafetensors;
+    const hjson = try gpa.alloc(u8, @intCast(hlen));
+    defer gpa.free(hjson);
+    if (try f.readPositionalAll(io, hjson, 8) != hjson.len) return error.BadSafetensors;
+    var parsed = try std.json.parseFromSlice(std.json.Value, gpa, hjson, .{});
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.BadSafetensors;
+    const obj = parsed.value.object;
+    const we = obj.get(wname) orelse return error.MissingEngramTable;
+    const se = obj.get(sname) orelse return error.MissingEngramTable;
+    const be = obj.get(bname) orelse return error.MissingEngramTable;
+    const winfo = try parseAffineEntry(we, "U32", 8 + hlen, fsize);
+    const bits_u = (winfo.cols * 32) / ep.dim;
+    if ((bits_u != 4 and bits_u != 6 and bits_u != 8) or winfo.cols != ep.dim * bits_u / 32) return error.UnexpectedTensor;
+    const sinfo = try parseAffineEntry(se, "BF16", 8 + hlen, fsize);
+    const binfo = try parseAffineEntry(be, "BF16", 8 + hlen, fsize);
+    if (sinfo.rows != winfo.rows or binfo.rows != winfo.rows or sinfo.cols != ep.dim / 32 or binfo.cols != ep.dim / 32)
+        return error.UnexpectedTensor;
+    return .{
+        .shard_path = shard_path,
+        .weights_offset = winfo.offset,
+        .scales_offset = sinfo.offset,
+        .biases_offset = binfo.offset,
+        .rows = winfo.rows,
+        .bits = @intCast(bits_u),
+    };
+}
+
+fn parseAffineEntry(entry: std.json.Value, want_dtype: []const u8, data_base: u64, file_len: u64) !struct { offset: u64, rows: u64, cols: u64 } {
+    if (entry != .object) return error.BadSafetensors;
+    const dtype = entry.object.get("dtype") orelse return error.BadSafetensors;
+    if (dtype != .string or !std.mem.eql(u8, dtype.string, want_dtype)) return error.UnexpectedTensor;
+    const shape = entry.object.get("shape") orelse return error.BadSafetensors;
+    if (shape != .array or shape.array.items.len != 2) return error.UnexpectedTensor;
+    if (shape.array.items[0] != .integer or shape.array.items[0].integer <= 0) return error.UnexpectedTensor;
+    if (shape.array.items[1] != .integer or shape.array.items[1].integer <= 0) return error.UnexpectedTensor;
+    const rows: u64 = @intCast(shape.array.items[0].integer);
+    const cols: u64 = @intCast(shape.array.items[1].integer);
+    const elem_bytes: u64 = if (std.mem.eql(u8, want_dtype, "U32")) 4 else 2;
+    const offs = entry.object.get("data_offsets") orelse return error.BadSafetensors;
+    if (offs != .array or offs.array.items.len != 2) return error.BadSafetensors;
+    if (offs.array.items[0] != .integer or offs.array.items[1] != .integer or offs.array.items[0].integer < 0) return error.BadSafetensors;
+    const off0: u64 = @intCast(offs.array.items[0].integer);
+    const off1: u64 = @intCast(offs.array.items[1].integer);
+    if (off1 < off0 or off1 - off0 != rows * cols * elem_bytes) return error.BadSafetensors;
+    const base = data_base + off0;
+    if (base + (off1 - off0) > file_len) return error.BadSafetensors;
+    return .{ .offset = base, .rows = rows, .cols = cols };
+}
+
+fn shardFor(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, tname: []const u8) ![]u8 {
     const idx_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
     defer gpa.free(idx_path);
-    const shard_path = blk: {
-        if (Io.Dir.cwd().readFileAlloc(io, idx_path, gpa, .limited(1 << 26))) |text| {
-            defer gpa.free(text);
-            var parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
-            defer parsed.deinit();
-            const wm = try @import("checkpoint_config").index.weightMap(parsed.value);
-            const sv = wm.get(tname) orelse return error.MissingEngramTable;
-            break :blk try std.fs.path.join(gpa, &.{ model_dir, sv.string });
-        } else |e| switch (e) {
-            error.FileNotFound => break :blk try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors" }),
-            else => return e,
-        }
-    };
+    if (Io.Dir.cwd().readFileAlloc(io, idx_path, gpa, .limited(1 << 26))) |text| {
+        defer gpa.free(text);
+        var parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+        defer parsed.deinit();
+        const wm = try @import("checkpoint_config").index.weightMap(parsed.value);
+        const sv = wm.get(tname) orelse return error.MissingEngramTable;
+        return std.fs.path.join(gpa, &.{ model_dir, sv.string });
+    } else |e| switch (e) {
+        error.FileNotFound => return std.fs.path.join(gpa, &.{ model_dir, "model.safetensors" }),
+        else => return e,
+    }
+}
+
+/// `tname`'s shard, data offset and rows: `dtype`, [rows, 96] (`matrix`) or [rows], `row_bytes` a row.
+fn locate(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, tname: []const u8, want: []const u8, row_bytes: u64, matrix: bool) !TableLoc {
+    const shard_path = try shardFor(gpa, io, model_dir, tname);
     errdefer gpa.free(shard_path);
     const f = try Io.Dir.cwd().openFile(io, shard_path, .{});
     defer f.close(io);

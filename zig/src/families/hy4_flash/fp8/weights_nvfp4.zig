@@ -146,11 +146,11 @@ pub fn mlp(w: *Weights, l: names.Layer, c: Config, at: Rank) !weights.Mlp {
             const shared = switch (m.shared) {
                 .quant => |f| try ffn(w, f, at),
                 .bf16 => |f| blk: {
-                    const rows = try partition.ffn(f.gate.dim(0), at.rank, at.world);
+                    const rows = try partition.ffn(f.gate.rows(), at.rank, at.world);
                     break :blk weights.Ffn{
-                        .gate_up = try w.projPin1(&.{.{ .p = .{ .bf16 = f.gate }, .rows = rows }}, all),
-                        .up = try w.projPin1(&.{.{ .p = .{ .bf16 = f.up }, .rows = rows }}, all),
-                        .down = try w.projPin1(&.{.{ .p = .{ .bf16 = f.down }, .rows = all }}, rows),
+                        .gate_up = try w.projPin1(&.{.{ .p = f.gate, .rows = rows }}, all),
+                        .up = try w.projPin1(&.{.{ .p = f.up, .rows = rows }}, all),
+                        .down = try w.projPin1(&.{.{ .p = f.down, .rows = all }}, rows),
                         .width = rows.len,
                     };
                 },

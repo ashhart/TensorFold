@@ -9,15 +9,18 @@ const Tensor = core.checkpoint.Tensor;
 const Checkpoint = core.checkpoint.Checkpoint;
 const slice = core.nvfp4_slice;
 
-/// How a build stores its MLP projections: lossless BF16, official W8A16 FP8, or ModelOpt NVFP4.
+/// How a build stores its MLP projections: lossless BF16, official W8A16 FP8, ModelOpt NVFP4, EXL3, or FITQ 2.0.
 pub const Stored = enum {
     fp8,
     nvfp4,
     radix41,
     bf16,
+    exl3,
+    fitq2,
 
-    /// An NVFP4 build carries hf_quant_config.json; otherwise config.json distinguishes BF16 (no quant) from FP8.
+    /// FITQ 2.0 carries fitq_manifest.json; NVFP4 carries hf_quant_config.json; otherwise config.json classifies.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Stored {
+        if (try core.fitq.v2.isDir(io, dir)) return .fitq2;
         const path = try std.fs.path.join(gpa, &.{ dir, "hf_quant_config.json" });
         defer gpa.free(path);
         const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch |e| switch (e) {
@@ -43,6 +46,12 @@ pub const Stored = enum {
         const tv = top.get("text_config");
         const qv = (if (tv) |v| (if (v == .object) v.object.get("quantization_config") else null) else null) orelse top.get("quantization_config");
         if (qv == null or qv.? == .null) return .bf16;
+        if (qv.? == .object) {
+            if (qv.?.object.get("quant_method")) |qm| if (qm == .string) {
+                if (std.mem.eql(u8, qm.string, "exl3")) return .exl3;
+                if (std.mem.eql(u8, qm.string, "fitq")) return .fitq2;
+            };
+        }
         return .fp8;
     }
 
@@ -134,9 +143,9 @@ pub fn moeAs(ck: *Checkpoint, text: Text, i: usize, mixed: bool) !Moe {
         .latent_down = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "routed_expert_down_proj.weight", .{i}), .bf16, &.{ l, d }),
         .latent_up = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "routed_expert_up_proj.weight", .{i}), .bf16, &.{ d, l }),
         .shared = if (mixed) .{ .bf16 = .{
-            .gate = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.gate_proj.weight", .{i}), .bf16, &.{ w * text.n_shared_experts, d }),
-            .up = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.up_proj.weight", .{i}), .bf16, &.{ w * text.n_shared_experts, d }),
-            .down = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.down_proj.weight", .{i}), .bf16, &.{ d, w * text.n_shared_experts }),
+            .gate = .{ .bf16 = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.gate_proj.weight", .{i}), .bf16, &.{ w * text.n_shared_experts, d }) },
+            .up = .{ .bf16 = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.up_proj.weight", .{i}), .bf16, &.{ w * text.n_shared_experts, d }) },
+            .down = .{ .bf16 = try ck.expect(try std.fmt.bufPrint(&buf, p ++ "shared_experts.down_proj.weight", .{i}), .bf16, &.{ d, w * text.n_shared_experts }) },
             .post_norm = norm,
         } } else .{ .quant = try ffn(ck, try std.fmt.bufPrint(&pre, p ++ "shared_experts.", .{i}), d, w * text.n_shared_experts, norm) },
         .ck = ck,
