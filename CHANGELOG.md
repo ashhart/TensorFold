@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: publish the host's status before every finished event (#12482). Thanks to @Bizuayeu.
+
 - Allow slow HTTP request bodies within a capped total deadline (#12562). Thanks to @volfco.
 
 - qwen27 Metal: a mixed stack's decoded rows share lane products (#12555). Thanks to @Li-Lee.
