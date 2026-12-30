@@ -3,14 +3,17 @@ const std = @import("std");
 const builtin = @import("builtin");
 const reader = @import("reader.zig");
 const platform = @import("sys");
+const linux = @import("io_linux.zig"); // Linux and Android: the same calls, on threads
 
 pub fn readMany(files: anytype, requests: []const reader.Request, stats: *reader.Stats) !void {
+    if (comptime builtin.os.tag == .linux) return linux.group(reader.width, files, requests, stats);
     if (comptime !builtin.os.tag.isDarwin()) return error.FsrNeedsMacOS;
     return group(Darwin, files, requests, stats);
 }
 
 /// readMany with up to `inflight` reads queued at once (a deeper queue for whole-expert reads).
 pub fn readManyWide(comptime inflight: usize, files: anytype, requests: []const reader.Request, stats: *reader.Stats) !void {
+    if (comptime builtin.os.tag == .linux) return linux.group(inflight, files, requests, stats);
     if (comptime !builtin.os.tag.isDarwin()) return error.FsrNeedsMacOS;
     return groupOf(Darwin, inflight, files, requests, stats);
 }
@@ -112,7 +115,7 @@ pub fn groupOf(comptime Aio: type, comptime inflight: usize, files: anytype, req
     for (requests[next..]) |request| try finish(files, request, 0, stats);
 }
 
-fn finish(files: anytype, request: reader.Request, start: usize, stats: *reader.Stats) !void {
+pub fn finish(files: anytype, request: reader.Request, start: usize, stats: *reader.Stats) !void {
     var at = start;
     while (at < request.destination.len) {
         const n = try files[request.span.file].readAt(0, request.destination[at..], request.span.offset + at);
