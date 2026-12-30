@@ -68,6 +68,11 @@ archive from the build platform. Both the fetch and final CUDA/Ubuntu 24.04 stag
 digest; cuBLAS and NCCL are pinned by package version for both architectures. NCCL is 2.30.7, the tested minimum for
 tensor-parallel ranks; NVIDIA ships it for CUDA 13 only as a CUDA 13.3 build, which the R580 driver runs under CUDA
 minor-version compatibility.
+The image sets no `LD_LIBRARY_PATH`, so `serve --confidential` can start in it; the final stage is the runtime
+stage's files in an empty image, because the CUDA base sets that variable and a later `ENV` cannot remove it. A
+confidential server also locks its memory: add `--ulimit memlock=-1:-1`. Setting `LD_LIBRARY_PATH` with `-e` is still
+refused.
+
 To serve, the host still needs NVIDIA driver R580 or newer and the NVIDIA Container Toolkit, which supplies
 `libcuda.so.1` to the container. Do not install the host driver in the image. Listen on all addresses inside the
 container, publish on host loopback, and mount a `0600` (non-symlink) API key file owned by the container user:
