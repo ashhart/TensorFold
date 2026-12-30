@@ -3,7 +3,6 @@ const std = @import("std");
 const core = @import("core");
 const config = @import("config.zig");
 const engram = @import("engram.zig");
-const ep = @import("engram_fp8.zig");
 
 const Text = config.Text;
 const Tensor = core.checkpoint.Tensor;
@@ -58,20 +57,8 @@ pub fn unpackAffineGroup(words_row: []const u8, bits: u8, col0: usize, group: us
             w |= std.mem.readInt(u32, words_row[(wi + 1) * 4 ..][0..4], .little) << @intCast(32 - @as(usize, sh));
         }
         const q: f32 = @floatFromInt(w & mask);
-        out[i] = q * s + b;
+        out[i] = @mulAdd(f32, q, s, b);
     }
-}
-
-/// Encodes one 64-element dequantized group as E4M3FN codes + per-group fp32 `scale_inv` (`code * scale ≈ val`).
-pub fn affineGroupToFp8(vals: *const [64]f32, codes_out: *[64]u8, scale_out: *f32) void {
-    var amax: f32 = 0.0;
-    for (vals) |v| amax = @max(amax, @abs(v));
-    const scale: f32 = if (amax > 0.0) amax / 448.0 else 1.0;
-    const inv: f32 = if (amax > 0.0) 1.0 / scale else 0.0;
-    for (0..64) |j| {
-        codes_out[j] = ep.e4m3Rne(std.math.clamp(vals[j] * inv, -448.0, 448.0));
-    }
-    scale_out.* = scale;
 }
 
 /// Dequantizes row `r` columns `[col_lo .. col_lo + col_len)` of an MLX affine g64 matrix into BF16 words.

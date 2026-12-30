@@ -55,7 +55,10 @@ __device__ __forceinline__ float inv_sqrt_pow2(uint32_t b) {
   if (b == 64u) return 0.125f;
   if (b == 32u) return 0.1767766952966369f;
   if (b == 16u) return 0.25f;
-  return rsqrtf((float)b);
+  if (b == 8u) return 0.3535533905932738f;
+  if (b == 4u) return 0.5f;
+  if (b == 2u) return 0.7071067811865475f;
+  return 1.0f;
 }
 
 // Hy4 pre-SiLU clamped SwiGLU (matches tf_hy4_clipped_swiglu and exl3_experts.cu act_mode == 0).
