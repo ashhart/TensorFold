@@ -122,3 +122,63 @@ test "warm turns: echoesReasoning reads the latest assistant message, and a conv
     try std.testing.expect(!echoes((try json.parse(a, "[{\"role\":\"assistant\",\"content\":\"a\",\"reasoning_content\":\"r\"},{\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"user\",\"content\":\"x\"}]")).ok));
     try std.testing.expect(!echoes(.null));
 }
+
+test "warm turns: #12580 a tool call made without reasoning keeps the guess echoing the client's earlier reasoning" {
+    var shown: Shown = .{};
+    const t = shown.text();
+    defer std.testing.allocator.destroy(t.vtable);
+    var backend: Thinking = .{ .inner = .{ .reply = reply, .warm_turns = true } };
+    const eng = backend.engine();
+    defer std.testing.allocator.destroy(eng.vtable);
+    defer std.testing.allocator.free(backend.inner.prompt);
+    defer std.testing.allocator.free(backend.inner.background_prompt);
+    const srv = try server.Server.init(std.testing.allocator, std.testing.io, eng, t, .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = true,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+
+    const call = "\"tool_calls\":[{\"id\":\"call_N\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]";
+    const loop = "{\"model\":\"m\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"go\"},{\"role\":\"assistant\",\"content\":\"Before.\",\"reasoning_content\":\"Earlier.\"," ++ call ++ "},{\"role\":\"tool\",\"tool_call_id\":\"call_N\",\"content\":\"x\"},{\"role\":\"assistant\",\"content\":\"Again.\"," ++ call ++ "},{\"role\":\"tool\",\"tool_call_id\":\"call_N\",\"content\":\"y\"}]" ++ tools;
+    const got = try late.exchange(srv, "/v1/chat/completions", loop);
+    defer std.testing.allocator.free(got.body);
+    try std.testing.expectEqual(@as(u16, 200), got.status);
+    const w = try warmed(&backend);
+    defer std.testing.allocator.free(w);
+    try std.testing.expect(std.mem.indexOf(u8, w, "[assistant]<r>Earlier.</r>Before.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "[assistant]Again.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "[assistant]<r>Because.</r>Before.") != null);
+}
+
+test "warm turns: #12580 shouldEchoReasoning looks past reasoning-free tool calls, never past a plain reply" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const echo = @import("warm.zig").shouldEchoReasoning;
+    const call = "\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]";
+    const user = "{\"role\":\"user\",\"content\":\"go\"}";
+    const tool = "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"x\"}";
+    const thought = "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"r\"," ++ call ++ "}";
+    const bare = "{\"role\":\"assistant\",\"content\":\"\"," ++ call ++ "}";
+    const cases = [_]struct { messages: []const u8, clear: ?bool, want: bool }{
+        .{ .messages = "[" ++ user ++ "," ++ thought ++ "," ++ tool ++ "," ++ bare ++ "," ++ tool ++ "]", .clear = null, .want = true },
+        .{ .messages = "[" ++ user ++ "," ++ thought ++ "," ++ tool ++ "," ++ bare ++ "," ++ tool ++ "," ++ bare ++ "," ++ tool ++ "]", .clear = true, .want = true },
+        .{ .messages = "[" ++ user ++ ",{\"role\":\"assistant\",\"content\":\"a\",\"reasoning_content\":\"\"}," ++ user ++ "," ++ bare ++ "," ++ tool ++ "]", .clear = null, .want = true },
+        .{ .messages = "[" ++ user ++ ",{\"role\":\"assistant\",\"content\":\"a\",\"reasoning_content\":null}," ++ user ++ "," ++ bare ++ "," ++ tool ++ "]", .clear = null, .want = true },
+        .{ .messages = "[" ++ user ++ "," ++ bare ++ "," ++ tool ++ "," ++ bare ++ "," ++ tool ++ "]", .clear = null, .want = false },
+        .{ .messages = "[" ++ user ++ "," ++ bare ++ "," ++ tool ++ "]", .clear = false, .want = false },
+        .{ .messages = "[" ++ user ++ ",{\"role\":\"assistant\",\"content\":\"a\"}," ++ user ++ "," ++ bare ++ "," ++ tool ++ "]", .clear = false, .want = false },
+        .{ .messages = "[" ++ user ++ "," ++ thought ++ "," ++ tool ++ ",{\"role\":\"assistant\",\"content\":\"done\"}," ++ user ++ "]", .clear = null, .want = false },
+        .{ .messages = "[" ++ user ++ "," ++ thought ++ "," ++ tool ++ ",{\"role\":\"assistant\",\"content\":\"done\",\"tool_calls\":[]}," ++ user ++ "]", .clear = null, .want = false },
+        .{ .messages = "[" ++ user ++ "," ++ thought ++ "," ++ tool ++ ",{\"role\":\"assistant\",\"content\":\"done\",\"tool_calls\":null}," ++ user ++ "]", .clear = null, .want = false },
+        .{ .messages = "[" ++ user ++ "]", .clear = null, .want = false },
+        .{ .messages = "[" ++ user ++ "]", .clear = false, .want = true },
+        .{ .messages = "[]", .clear = false, .want = true },
+    };
+    for (cases, 0..) |c, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        try std.testing.expectEqual(c.want, echo((try json.parse(a, c.messages)).ok, c.clear));
+    }
+}
