@@ -155,8 +155,8 @@ pub const Bench = struct {
         policy.async_io = false;
         b.store = try Store.init(gpa, io, &b.pool, .{ .ptr = &b.blank, .vtable = &Blank.vtable }, b.disk, policy);
         errdefer b.store.deinit();
-        // the tier thread's place: the runner queues each job and this thread accounts it, as jobs.zig:134-149 runs it
-        if (cfg.root == null) b.store.runner.?.thread = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, loop, .{b});
+        // the tier thread's place: the runner queues each job and this handler accounts it without touching disk
+        if (cfg.root == null) try b.store.runner.?.startCustom(.{ .ctx = b, .run = runJob });
         b.slot = try b.pool.newSlot(cfg.capacity);
         return b;
     }
@@ -189,27 +189,12 @@ pub const Bench = struct {
         b.gpa.destroy(d);
     }
 
-    fn loop(b: *Bench) void {
-        const r = b.store.runner.?;
-        while (true) {
-            const j = blk: {
-                r.mutex.lockUncancelable(r.io);
-                defer r.mutex.unlock(r.io);
-                while (r.head == r.queue.items.len and !r.stop) r.work.waitUncancelable(r.io, &r.mutex);
-                if (r.head == r.queue.items.len) return;
-                r.head += 1;
-                break :blk r.queue.items[r.head - 1];
-            };
-            j.state.store(.running, .release);
-            j.err = switch (j.kind) {
-                .park => b.park(j),
-                .restore => b.restore(j),
-            };
-            j.state.store(if (j.err == null) .done else .failed, .release);
-            r.mutex.lockUncancelable(r.io);
-            r.finished.broadcast(r.io);
-            r.mutex.unlock(r.io);
-        }
+    fn runJob(ctx: *anyopaque, j: *jobs.Job) ?anyerror {
+        const b: *Bench = @ptrCast(@alignCast(ctx));
+        return switch (j.kind) {
+            .park => b.park(j),
+            .restore => b.restore(j),
+        };
     }
 
     /// disk.zig:229 and :275: writeFile writes the plan's layout and returns its total.

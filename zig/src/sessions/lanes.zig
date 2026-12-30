@@ -16,12 +16,19 @@ pub const Staging = struct {
     io: Io,
     size: usize,
     count: u32,
+    read_reserve: u32,
     bufs: [][]align(block) u8,
     free_list: []u32,
+    write_buf: []bool,
     free_n: u32,
+    write_in_use: u32 = 0,
     mutex: Io.Mutex = .init,
     cond: Io.Condition = .init,
     gpa: std.mem.Allocator,
+
+    pub fn readReserve(count: u32) u32 {
+        return if (count >= 2) @min(@as(u32, 4), count / 2) else 0;
+    }
 
     pub fn init(gpa: std.mem.Allocator, io: Io, count: u32, size: usize) !Staging {
         if (count == 0 or size % block != 0) return error.BadStaging;
@@ -29,18 +36,31 @@ pub const Staging = struct {
         errdefer gpa.free(bufs);
         const fl = try gpa.alloc(u32, count);
         errdefer gpa.free(fl);
+        const wb = try gpa.alloc(bool, count);
+        errdefer gpa.free(wb);
         for (bufs, 0..) |*b, i| {
             b.* = &.{};
             fl[i] = @intCast(i);
+            wb[i] = false;
         }
-        return .{ .io = io, .size = size, .count = count, .bufs = bufs, .free_list = fl, .free_n = count, .gpa = gpa };
+        return .{ .io = io, .size = size, .count = count, .read_reserve = readReserve(count), .bufs = bufs, .free_list = fl, .write_buf = wb, .free_n = count, .gpa = gpa };
     }
 
     pub fn deinit(s: *Staging) void {
         s.release();
         s.gpa.free(s.bufs);
         s.gpa.free(s.free_list);
+        s.gpa.free(s.write_buf);
         s.* = undefined;
+    }
+
+    fn takeLocked(s: *Staging, for_write: bool) !u32 {
+        const i = s.free_list[s.free_n - 1];
+        if (s.bufs[i].len == 0) s.bufs[i] = try s.gpa.alignedAlloc(u8, .fromByteUnits(block), s.size);
+        s.free_n -= 1;
+        s.write_buf[i] = for_write;
+        if (for_write) s.write_in_use += 1;
+        return i;
     }
 
     /// A free buffer's index, waiting for one; its memory is mapped on first use.
@@ -48,18 +68,36 @@ pub const Staging = struct {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         while (s.free_n == 0) s.cond.waitUncancelable(s.io, &s.mutex);
-        const i = s.free_list[s.free_n - 1];
-        if (s.bufs[i].len == 0) s.bufs[i] = try s.gpa.alignedAlloc(u8, .fromByteUnits(block), s.size);
-        s.free_n -= 1;
-        return i;
+        return s.takeLocked(false);
+    }
+
+    /// A free buffer without waiting (null when none is free): keeps concurrent reads deadlock-free.
+    pub fn tryGet(s: *Staging) !?u32 {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        if (s.free_n == 0) return null;
+        return try s.takeLocked(false);
+    }
+
+    /// A buffer for a write, always leaving `read_reserve` buffers available for incoming reads.
+    pub fn getWrite(s: *Staging) !u32 {
+        const limit = s.count - s.read_reserve;
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        while (s.free_n == 0 or s.write_in_use >= limit) s.cond.waitUncancelable(s.io, &s.mutex);
+        return s.takeLocked(true);
     }
 
     pub fn put(s: *Staging, i: u32) void {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
+        if (s.write_buf[i]) {
+            s.write_buf[i] = false;
+            s.write_in_use -= 1;
+        }
         s.free_list[s.free_n] = i;
         s.free_n += 1;
-        s.cond.signal(s.io);
+        s.cond.broadcast(s.io);
     }
 
     pub fn buf(s: *Staging, i: u32) []align(block) u8 {
@@ -68,7 +106,7 @@ pub const Staging = struct {
 
     /// Unmaps every buffer (all must be free): the memory goes back between operations.
     pub fn release(s: *Staging) void {
-        std.debug.assert(s.free_n == s.count);
+        std.debug.assert(s.free_n == s.count and s.write_in_use == 0);
         for (s.bufs) |*b| if (b.len != 0) {
             s.gpa.free(b.*);
             b.* = &.{};
@@ -154,16 +192,21 @@ pub const Op = struct {
     }
 };
 
-/// The lane threads and their queue.
+/// The lane threads and their read-first queues (reads preempt queued writes and keep at least one lane free).
 pub const Lanes = struct {
     io: Io,
     gpa: std.mem.Allocator,
     staging: *Staging,
     threads: []std.Thread,
-    /// queued jobs: a ring as long as the staging set (every queued job holds a buffer)
-    ring: []Job,
-    head: usize = 0,
-    len: usize = 0,
+    /// queued read and write jobs: each ring holds at most staging.count jobs (every queued job holds a buffer)
+    read_ring: []Job,
+    read_head: usize = 0,
+    read_len: usize = 0,
+    write_ring: []Job,
+    write_head: usize = 0,
+    write_len: usize = 0,
+    write_active: usize = 0,
+    max_write_lanes: usize,
     mutex: Io.Mutex = .init,
     cond: Io.Condition = .init,
     stop: bool = false,
@@ -174,9 +217,12 @@ pub const Lanes = struct {
     pub fn start(gpa: std.mem.Allocator, io: Io, staging: *Staging, n: u32) !*Lanes {
         const l = try gpa.create(Lanes);
         errdefer gpa.destroy(l);
-        const ring = try gpa.alloc(Job, staging.count);
-        errdefer gpa.free(ring);
-        l.* = .{ .io = io, .gpa = gpa, .staging = staging, .threads = try gpa.alloc(std.Thread, n), .ring = ring };
+        const read_ring = try gpa.alloc(Job, staging.count);
+        errdefer gpa.free(read_ring);
+        const write_ring = try gpa.alloc(Job, staging.count);
+        errdefer gpa.free(write_ring);
+        const max_w: usize = if (n >= 2) n - 1 else 1;
+        l.* = .{ .io = io, .gpa = gpa, .staging = staging, .threads = try gpa.alloc(std.Thread, n), .read_ring = read_ring, .write_ring = write_ring, .max_write_lanes = max_w };
         errdefer gpa.free(l.threads);
         var made: usize = 0;
         errdefer {
@@ -200,12 +246,13 @@ pub const Lanes = struct {
     pub fn shutdown(l: *Lanes) void {
         l.halt();
         for (l.threads) |t| t.join();
-        l.gpa.free(l.ring);
+        l.gpa.free(l.read_ring);
+        l.gpa.free(l.write_ring);
         l.gpa.free(l.threads);
         l.gpa.destroy(l);
     }
 
-    /// Queues a job (each holds a staging buffer, so the ring never overflows).
+    /// Queues a job (each holds a staging buffer, so neither ring overflows).
     pub fn submit(l: *Lanes, j: Job) void {
         {
             j.op.mutex.lockUncancelable(l.io);
@@ -214,10 +261,17 @@ pub const Lanes = struct {
         }
         l.mutex.lockUncancelable(l.io);
         defer l.mutex.unlock(l.io);
-        std.debug.assert(l.len < l.ring.len);
-        l.ring[(l.head + l.len) % l.ring.len] = j;
-        l.len += 1;
-        l.cond.signal(l.io);
+        if (j.kind == .read) {
+            std.debug.assert(l.read_len < l.read_ring.len);
+            l.read_ring[(l.read_head + l.read_len) % l.read_ring.len] = j;
+            l.read_len += 1;
+            l.cond.signal(l.io);
+        } else {
+            std.debug.assert(l.write_len < l.write_ring.len);
+            l.write_ring[(l.write_head + l.write_len) % l.write_ring.len] = j;
+            l.write_len += 1;
+            if (l.write_active < l.max_write_lanes) l.cond.signal(l.io);
+        }
     }
 
     fn run(l: *Lanes) void {
@@ -225,14 +279,30 @@ pub const Lanes = struct {
             const j = blk: {
                 l.mutex.lockUncancelable(l.io);
                 defer l.mutex.unlock(l.io);
-                while (l.len == 0 and !l.stop) l.cond.waitUncancelable(l.io, &l.mutex);
-                if (l.len == 0) return;
-                const j = l.ring[l.head];
-                l.head = (l.head + 1) % l.ring.len;
-                l.len -= 1;
-                break :blk j;
+                while (l.read_len == 0 and !(l.write_len > 0 and l.write_active < l.max_write_lanes)) {
+                    if (l.stop and l.write_len == 0) return;
+                    l.cond.waitUncancelable(l.io, &l.mutex);
+                }
+                if (l.read_len > 0) {
+                    const out = l.read_ring[l.read_head];
+                    l.read_head = (l.read_head + 1) % l.read_ring.len;
+                    l.read_len -= 1;
+                    break :blk out;
+                }
+                const out = l.write_ring[l.write_head];
+                l.write_head = (l.write_head + 1) % l.write_ring.len;
+                l.write_len -= 1;
+                l.write_active += 1;
+                break :blk out;
             };
-            j.op.finish(j, l.work(j));
+            const err = l.work(j);
+            if (j.kind == .write) {
+                l.mutex.lockUncancelable(l.io);
+                l.write_active -= 1;
+                if (l.write_len > 0 or l.stop) l.cond.broadcast(l.io);
+                l.mutex.unlock(l.io);
+            }
+            j.op.finish(j, err);
         }
     }
 

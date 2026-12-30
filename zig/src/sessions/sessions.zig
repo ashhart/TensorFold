@@ -37,6 +37,7 @@ test {
     _ = store;
     _ = reconcile_split;
     _ = @import("disk_test.zig");
+    _ = @import("io_sched_test.zig");
     _ = @import("store_test.zig");
     _ = @import("ranks_fault_test.zig");
 }
