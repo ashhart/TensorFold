@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(metal): opt-in TF_DSV41_EXL3_ROUND=1 computes dense 6/8-bpw mcg EXL3 sums as exact single-rounded IEEE-754 RNE on M5 tensor units with 64-bit limb fallback and row-count invariance across 1..256 rows (#11763). Thanks to @spavlenko.
+
 - hy4_flash(cuda): add lossless BF16 SM12.1 backend and clamped SwiGLU grouped experts (#12521). Thanks to @cantkow.
 
 - hy4_flash(metal): read recent per-token keys during decode and verify (#12277). Thanks to @ajensenwaud.
