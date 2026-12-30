@@ -13,6 +13,7 @@ var reordered_said = false;
 
 /// Several streams' windows in one forward (TF_GLM_INDEX_SHARE: in their page lists' order), each part's draws its own.
 pub fn verifyShared(e: *Engine, parts: []const Part) !void {
+    try @import("cuda_kv_ranks.zig").refuseShared(&e.c);
     const b = if (e.bs) |*x| x else return error.NoSharedWindows;
     if (e.local.len > 0) return error.SharesOneRankEach;
     if (parts.len == 0 or parts.len > max_shared) return error.WindowTooWide;

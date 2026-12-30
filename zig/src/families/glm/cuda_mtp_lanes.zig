@@ -41,6 +41,7 @@ pub fn draftLanes(self: anytype, requests: []const lanes.backend.DraftRequest) !
         return;
     }
     if (requests.len > engine.max_shared) return error.WindowTooWide;
+    if (comptime @TypeOf(self.x.e) == *engine.Engine) try @import("cuda_kv_ranks.zig").refuseShared(&self.x.e.c);
     const LanePtr = @TypeOf(self.lanes.getPtr(requests[0].stream).?);
     var parts: [engine.max_shared]DraftPart = undefined;
     var firsts: [engine.max_shared][1]u32 = undefined;

@@ -23,6 +23,7 @@ pub const default_context: i64 = 8192;
 pub const ceiling_switch = @import("cuda_env.zig").ceiling_switch;
 pub const raisedCeiling = @import("cuda_env.zig").raisedCeiling;
 pub const max_segments: u32 = 1;
+pub const requestedLanes = @import("cuda_kv_ranks.zig").requestedLanes; // one with TF_GLM_KV_RANKS=1
 pub const prompt_rows: u32 = fw.prefill_rows;
 /// Chunk rows change prompt arithmetic: states keep and resume only where a cold pass cuts (cuda_prompt_cuts).
 pub const snap_grid: u32 = prompt_rows;

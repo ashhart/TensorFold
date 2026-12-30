@@ -338,6 +338,10 @@ marks (a slot for each distinct pick; past its slots, the call flagged and no ro
 their slots from host pages or the layer's row cache, the token lists' slots, the marks cleared, the dense rows through
 pages out of order, and the layer's cache kept, each exact against the host's replay (nine controls, one a kernel: a
 stale mark, a dropped row or swapped slots).
+CUDA also checks `TF_GLM_KV_RANKS`' kernels (`tf_glm_kvr_*` in `glm_kv_ranks.cu`, launched by `cuda_kv_ranks.zig`) at
+three ranks: a window's rows into a rank's cache, a bit for each position the lists name, each rank's marked rows ahead
+of each word, a rank's marked rows in order, and the lists as gathered rows, for a window and for a prompt chunk. Every
+byte equals the host's replay (six controls, one a case: another rank's rows, a missed mark, or one row early or late).
 
 Ornith-1.5-122B's routed block on Metal registers the experts' decode rows with the shared expert as an extra matrix
 (`q27_rows_extra`, 4 and 8 bits), the router's softmax and top-k with renormalized bf16 weights (`q27_route`: picks

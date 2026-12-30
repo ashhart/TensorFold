@@ -51,6 +51,7 @@ pub fn load(e: anytype, h: Held, how: anytype) !void {
         errdefer l.bp.deinit();
         l.bd = try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity, e.m.mla_ovn);
         errdefer l.bd.deinit();
+        if (l.bd.kv_ranks) |*x| l.bp.kv_ranks.?.lend(x);
         l.bm = if (e.mtpHead()) try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity, e.m.mla_ovn) else null;
         made += 1;
     }

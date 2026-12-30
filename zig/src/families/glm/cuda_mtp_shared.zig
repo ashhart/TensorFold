@@ -109,6 +109,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
 
 /// Refuse malformed cohorts before any bind, keep, cache update or device enqueue.
 pub fn validate(e: *const Engine, parts: []const DraftPart) !void {
+    if (parts.len > 1) try @import("cuda_kv_ranks.zig").refuseShared(&e.c); // one part drafts alone
     if (!e.mtpHead()) return error.NoDraftHead;
     if (parts.len == 0 or parts.len > engine.max_shared) return error.WindowTooWide;
     var rows: usize = 0;

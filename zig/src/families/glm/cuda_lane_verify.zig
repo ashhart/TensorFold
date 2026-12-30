@@ -38,6 +38,7 @@ pub fn run(self: *Lanes, windows: []const be.Window, out: []be.Verified) anyerro
 
 /// A round's windows in one forward (Engine.verifyShared), each stream's rows on its own sequence.
 fn shared(self: *Lanes, windows: []const be.Window, out: []be.Verified) !void {
+    try @import("cuda_kv_ranks.zig").refuseShared(&self.x.e.c); // before the processors' step
     if (windows.len > engine.max_shared) return error.WindowTooWide;
     var parts: [engine.max_shared]engine.Part = undefined;
     var ids: [engine.max_shared][max_rows]u32 = undefined;

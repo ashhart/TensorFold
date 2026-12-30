@@ -64,6 +64,17 @@ pub fn draft(L: anytype, head_ck: *core.Checkpoint) !@import("cuda_tfq3.zig").Dr
     return .{ .q4 = quantized };
 }
 
+test "Weights.draftHead serves standalone draft_head without loading MTP layer weights" {
+    const c: @import("config.zig").Config = .{};
+    var w: weights.Weights = .{ .gpa = std.testing.allocator, .config = c, .share = try @import("cuda_shard.zig").Share.of(&c, 0, 1) };
+    try std.testing.expect(w.draftHead() == null);
+    w.draft_head = .{ .bf16 = .{ .w = 0x1000, .n = 77440, .k = 4096 } };
+    try std.testing.expectEqual(@as(usize, 77440), w.draftHead().?.outputs());
+    w.draft_head = null;
+    w.mtp = .{ .enorm = 0, .hnorm = 0, .eh = 0, .norm = 0, .layer = undefined, .draft = .{ .bf16 = .{ .w = 0x2000, .n = 154880, .k = 4096 } } };
+    try std.testing.expectEqual(@as(usize, 154880), w.draftHead().?.outputs());
+}
+
 test {
     _ = @import("cuda_mtp_load_test.zig");
 }
