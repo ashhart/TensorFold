@@ -324,7 +324,7 @@ extern "C" __global__ void __launch_bounds__(V8, 4)
     reinterpret_cast<uint4*>(norm_out + static_cast<long long>(r) * ld_norm)[v] = norm8(h, wv, ri);
 }
 
-// (8) DFly2.1 logit-correction prep: pack `h_col[b * ld_h]` -> `normed[b * H]` and round `lc_f32[b, rank]` -> bf16.
+// (8) DFly2.1 logit-correction prep: pack `h_col[b * ld_h]` into `normed[b * H]` and round `lc_f32` to bf16.
 extern "C" __global__ void __launch_bounds__(V8, 4)
     hy4_dfly_lc_prep_s1(const float* __restrict__ lc_f32, bf16* __restrict__ lc_bf16,
                         const bf16* __restrict__ h_col, long long ld_h,

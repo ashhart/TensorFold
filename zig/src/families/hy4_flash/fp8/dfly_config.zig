@@ -127,7 +127,7 @@ test "DFly2 metadata cannot silently select another CUDA draft graph" {
     }
 }
 
-test "DFly2.1 metadata admits fuse012 logit-correction and refuses invalid rank or anchor mode" {
+test "DFly2 metadata admits DFly2.1 fuse012 logit-correction and refuses invalid rank, slots, or anchor mode" {
     const a = std.testing.allocator;
     const cfg = @import("config.zig");
     const raw = @embedFile("fixtures/config.json");
@@ -150,10 +150,16 @@ test "DFly2.1 metadata admits fuse012 logit-correction and refuses invalid rank 
     try std.testing.expectEqual(@as(usize, 128), c.dfly_lc_rank);
     try std.testing.expectEqual(@as(usize, 3072), c.dfly_lc_width);
     try std.testing.expectEqual(@as(usize, 7), c.dfly_lc_slots);
-    const bad_rank = try std.mem.replaceOwned(u8, a, v21, "\"dfly_logit_correction_rank\":128", "\"dfly_logit_correction_rank\":64");
-    defer a.free(bad_rank);
-    try std.testing.expectError(error.UnsupportedDraftConfig, cfg.parseStored(a, bad_rank, .bf16, &why));
-    const bad_anchor = try std.mem.replaceOwned(u8, a, v21, "\"dfly_sample_from_anchor\":true", "\"dfly_sample_from_anchor\":false");
-    defer a.free(bad_anchor);
-    try std.testing.expectError(error.UnsupportedDraftConfig, cfg.parseStored(a, bad_anchor, .bf16, &why));
+    const bad = [_][2][]const u8{
+        .{ "\"dfly_logit_correction_rank\":128", "\"dfly_logit_correction_rank\":64" },
+        .{ "\"dfly_sample_from_anchor\":true", "\"dfly_sample_from_anchor\":false" },
+        .{ "\"dfly_logit_correction_num_slots\":7", "\"dfly_logit_correction_num_slots\":4" },
+        .{ "\"dfly_logit_correction_num_slots\":7", "\"dfly_logit_correction_num_slots\":17" },
+        .{ "\"dfly_logit_correction_intermediate_size\":3072", "\"dfly_logit_correction_intermediate_size\":1536" },
+    };
+    for (bad) |pair| {
+        const mutated = try std.mem.replaceOwned(u8, a, v21, pair[0], pair[1]);
+        defer a.free(mutated);
+        try std.testing.expectError(error.UnsupportedDraftConfig, cfg.parseStored(a, mutated, .bf16, &why));
+    }
 }

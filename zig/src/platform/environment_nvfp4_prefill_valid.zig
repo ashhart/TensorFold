@@ -13,6 +13,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_THOR_UNION", .raw = "1", .n = 1 },
             .{ .name = "TF_THOR_VL1_MASK", .raw = "0", .n = 0 },
             .{ .name = "TF_THOR_VL1_MASK", .raw = "1", .n = 1 },
+            .{ .name = "TF_HY4_DFLY_FP8_LAYERS", .raw = "0", .n = 0 },
+            .{ .name = "TF_HY4_DFLY_FP8_LAYERS", .raw = "1", .n = 1 },
         };
     };
 }
