@@ -11,6 +11,7 @@ const rd = @import("round.zig");
 const fwd = @import("forward.zig");
 const mtp = @import("mtp.zig");
 const vis = @import("vision.zig");
+const df2_taps = @import("dflash2_taps.zig");
 pub const gpu_rows: u32 = 512;
 pub const window: u32 = 16;
 pub const max_mtp_drafts: u32 = 5;
@@ -41,56 +42,33 @@ pub const Metal = struct {
     answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
     next: u64 = 0,
     healthy: std.atomic.Value(bool) = .init(true),
+    external_drafter: bool = false,
+    taps: ?df2_taps.TapStore = null,
 
-    pub fn init(
-        a: std.mem.Allocator,
-        model: *wt.Model,
-        device: mtl.Device,
-        queue: mtl.Queue,
-        k: *const kn.Kernels,
-        streams: u32,
-        capacity: u32,
-    ) !*Metal {
+    pub fn init(a: std.mem.Allocator, model: *wt.Model, device: mtl.Device, queue: mtl.Queue, k: *const kn.Kernels, streams: u32, capacity: u32) !*Metal {
         if (streams == 0 or streams > 8 or capacity == 0) return error.InvalidGlmLoopCapacity;
         const m = try a.create(Metal);
         errdefer a.destroy(m);
-
         const c = model.c;
         var state = try st.State.init(a, device, c, .{ .slots = streams, .max_ctx = capacity, .max_rows = gpu_rows });
         errdefer state.deinit();
-
         var scratch = try rd.Scratch.init(a, device, &c, gpu_rows, capacity);
         errdefer scratch.deinit();
-
         const last = try device.buffer(@as(usize, streams) * c.vocab * 4, mtl.ResourceOptions.shared);
         errdefer last.deinit();
         const last_h = try device.buffer(@as(usize, streams) * c.hidden * 2, mtl.ResourceOptions.shared);
         errdefer last_h.deinit();
-
         const values = try a.alloc(f32, c.vocab);
         errdefer a.free(values);
-
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
         @memset(slots, .{});
-
-        m.* = .{
-            .a = a,
-            .model = model,
-            .device = device,
-            .queue = queue,
-            .k = k,
-            .state = state,
-            .scratch = scratch,
-            .slots = slots,
-            .last = last,
-            .last_h = last_h,
-            .values = values,
-        };
+        m.* = .{ .a = a, .model = model, .device = device, .queue = queue, .k = k, .state = state, .scratch = scratch, .slots = slots, .last = last, .last_h = last_h, .values = values };
         return m;
     }
     pub fn deinit(m: *Metal) void {
         for (0..m.slots.len) |i| m.clearSlotVision(@intCast(i));
+        if (m.taps) |*ts| ts.deinit();
         m.last_h.deinit();
         m.last.deinit();
         m.state.deinit();
@@ -100,6 +78,16 @@ pub const Metal = struct {
         m.a.destroy(m);
     }
     pub fn facts(m: *const Metal) lanes.Model {
+        if (m.external_drafter) return .{
+            .exact_width = window,
+            .hidden_rows = true,
+            .batch_rows = window * 4,
+            .max_streams = @intCast(m.slots.len),
+            .streams_exact = true,
+            .copy_drafts = true,
+            .mtp = false,
+            .speculate = false,
+        };
         if (m.model.mtp != null) {
             return .{
                 .exact_width = window,
@@ -139,6 +127,10 @@ pub const Metal = struct {
         .keep = keep,
         .draft = draftFn,
         .held = heldFn,
+        .prepare_features = prepareFeatures,
+        .features = features,
+        .prefill_features = prefillFeatures,
+        .prompt_held = promptHeld,
         .release = release,
     };
     pub fn backend(m: *Metal) be.Backend {
@@ -159,6 +151,31 @@ pub const Metal = struct {
     pub fn logits(m: *Metal, slot: u32) []f32 {
         const v: usize = m.model.c.vocab;
         return m.last.slice(f32, m.slots.len * v)[@as(usize, slot) * v ..][0..v];
+    }
+    fn tapCap(m: *const Metal) ?fwd.TapCapture {
+        return if (m.taps) |*ts| ts.capture(m.k.df2_tap) else null;
+    }
+    fn prepareFeatures(ptr: *anyopaque, taps: []const u32) !void {
+        const m = fromPtr(ptr);
+        try df2_taps.TapStore.prepare(&m.taps, m.device, m.model.c.effectiveLayers(), m.model.c.hidden, gpu_rows, m.slots.len, taps);
+    }
+    fn features(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
+        const m = fromPtr(ptr);
+        const ts = if (m.taps) |*x| x else return error.UnpreparedGlmLoopTaps;
+        return ts.view(try m.find(s), taps, start, count);
+    }
+    fn prefillFeatures(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, sink: be.FeatureSink) !void {
+        const m = fromPtr(ptr);
+        const ts = if (m.taps) |*x| x else return error.UnpreparedGlmLoopTaps;
+        if (!ts.matches(taps)) return error.UnpreparedGlmLoopTaps;
+        ts.sink = sink;
+        defer ts.sink = null;
+        return prefill(ptr, s);
+    }
+    fn promptHeld(ptr: *anyopaque, s: *lanes.Stream) ?u64 {
+        const m = fromPtr(ptr);
+        const ts = if (m.taps) |*x| x else return null;
+        return ts.promptHeldPos(m.find(s) catch return null);
     }
     fn clearSlotVision(m: *Metal, slot: u32) void {
         const sl = &m.slots[slot];
@@ -349,12 +366,13 @@ pub const Metal = struct {
             .chunk_pos = pos,
         } else null;
         const prompt = s.prompt();
-        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..rows], prompt[pos..end], if (is_final) .last_row else .none, vis_opt, .prefill) catch |err| {
+        fwd.runWithTaps(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..rows], prompt[pos..end], if (is_final) .last_row else .none, vis_opt, .prefill, m.tapCap()) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };
         lanes.prefill_widths.completed(m.a, s, rows);
-        if (m.model.mtp != null and s.drafts) {
+        if (m.taps) |*ts| try ts.recordChunk(s, slot, pos, rows, is_final);
+        if (!m.external_drafter and m.model.mtp != null and s.drafts) {
             const rb: usize = @as(usize, m.model.c.hidden) * 2;
             const absorb_n: u32 = if (is_final) rows - 1 else rows;
             if (absorb_n > 0) {
@@ -407,10 +425,11 @@ pub const Metal = struct {
         };
         const rp: u32 = @intCast(@as(i64, cur) + m.state.streams[slot].rope_delta);
         const meta = [1]kn.RowMeta{.{ .slot = slot, .seq_pos = cur, .pos_t = rp, .pos_h = rp, .pos_w = rp }};
-        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, &meta, &.{tok}, .last_row, null, .decode) catch |err| {
+        fwd.runWithTaps(m.model, m.k, m.queue, &m.state, &m.scratch, &meta, &.{tok}, .last_row, null, .decode, m.tapCap()) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };
+        if (m.taps) |*ts| ts.recordOne(slot, cur);
         m.storeLast(slot, 0);
         m.state.streams[slot].pos = cur + 1;
         return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
@@ -454,11 +473,11 @@ pub const Metal = struct {
             m.slots[slot].verified = n;
             total += n;
         }
-        fwd.run(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..total], ids[0..total], .all_rows, null, .decode) catch |err| {
+        fwd.runWithTaps(m.model, m.k, m.queue, &m.state, &m.scratch, metas[0..total], ids[0..total], .all_rows, null, .decode, m.tapCap()) catch |err| {
             m.healthy.store(false, .release);
             return err;
         };
-        if (m.model.mtp != null) {
+        if (!m.external_drafter and m.model.mtp != null) {
             const hb = total * @as(usize, m.model.c.hidden) * 2;
             @memcpy(m.scratch.verify_h.contents()[0..hb], m.scratch.x_norm.contents()[0..hb]);
         }
@@ -469,6 +488,7 @@ pub const Metal = struct {
         for (windows, out) |w, o| {
             const slot = try m.find(w.stream);
             const rec = &m.slots[slot];
+            if (m.taps) |*ts| ts.recordVerify(slot, rec.first, rec.start, @intCast(rec.verified));
             if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
             if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
             for (o.sampled, 0..) |*sampled, r| {
@@ -491,7 +511,7 @@ pub const Metal = struct {
     }
     fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
         const m = fromPtr(ptr);
-        if (m.model.mtp == null) {
+        if (m.external_drafter or m.model.mtp == null) {
             for (requests) |req| if (req.depth != 0) return error.NoDrafter;
             return;
         }
@@ -503,18 +523,7 @@ pub const Metal = struct {
             if (req.rows) |kept_rows| {
                 if (kept_rows.len == 0 or kept_rows.len > gpu_rows or req.follow.len != kept_rows.len) return error.GlmLoopWindow;
                 for (kept_rows, 0..) |kr, idx| if (kr != idx) return error.GlmLoopWindow;
-                m.slots[slot].held_count = mtp.draftFromVerify(
-                    m.model,
-                    m.k,
-                    m.queue,
-                    &m.state,
-                    &m.scratch,
-                    slot,
-                    m.slots[slot].first * rb,
-                    req.follow,
-                    want_d,
-                    &m.slots[slot].held,
-                ) catch |err| {
+                m.slots[slot].held_count = mtp.draftFromVerify(m.model, m.k, m.queue, &m.state, &m.scratch, slot, m.slots[slot].first * rb, req.follow, want_d, &m.slots[slot].held) catch |err| {
                     m.healthy.store(false, .release);
                     return err;
                 };
@@ -525,19 +534,7 @@ pub const Metal = struct {
                     .value => |id| id,
                     .handle => |h| try read(ptr, h),
                 };
-                m.slots[slot].held_count = mtp.draftFromPrompt(
-                    m.model,
-                    m.k,
-                    m.queue,
-                    &m.state,
-                    &m.scratch,
-                    slot,
-                    m.last_h,
-                    @as(usize, slot) * rb,
-                    tok0,
-                    want_d,
-                    &m.slots[slot].held,
-                ) catch |err| {
+                m.slots[slot].held_count = mtp.draftFromPrompt(m.model, m.k, m.queue, &m.state, &m.scratch, slot, m.last_h, @as(usize, slot) * rb, tok0, want_d, &m.slots[slot].held) catch |err| {
                     m.healthy.store(false, .release);
                     return err;
                 };
@@ -554,6 +551,7 @@ pub const Metal = struct {
     fn release(ptr: *anyopaque, s: *lanes.Stream) void {
         const m = fromPtr(ptr);
         const slot = m.find(s) catch return;
+        if (m.taps) |*ts| ts.clearSlot(slot);
         m.clearSlotVision(slot);
         m.state.reset(slot);
         m.slots[slot] = .{};

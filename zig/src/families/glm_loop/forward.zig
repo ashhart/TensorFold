@@ -9,6 +9,7 @@ const rd = @import("round.zig");
 const ec = @import("expert_cache.zig");
 const ep_split = @import("ep_split.zig");
 const rdma = @import("rdma_moe.zig");
+pub const TapCapture = @import("dflash2_taps.zig").TapCapture;
 
 pub const LogitsMode = enum {
     none,
@@ -449,18 +450,12 @@ pub fn runMoe(
 }
 
 /// Execute full GLM-5.4 forward pass on GPU (with LRU expert paging on unpinned MoE layers).
-pub fn run(
-    model: *wt.Model,
-    k: *const kn.Kernels,
-    queue: mtl.Queue,
-    state: *st.State,
-    sc: *rd.Scratch,
-    metas: []const kn.RowMeta,
-    ids: []const u32,
-    logits_mode: LogitsMode,
-    vis: ?VisOverride,
-    mode: PassMode,
-) !void {
+pub fn run(model: *wt.Model, k: *const kn.Kernels, queue: mtl.Queue, state: *st.State, sc: *rd.Scratch, metas: []const kn.RowMeta, ids: []const u32, logits_mode: LogitsMode, vis: ?VisOverride, mode: PassMode) !void {
+    return runWithTaps(model, k, queue, state, sc, metas, ids, logits_mode, vis, mode, null);
+}
+
+/// Execute full GLM-5.4 forward pass, optionally capturing committed boundary residuals for DFlash2.
+pub fn runWithTaps(model: *wt.Model, k: *const kn.Kernels, queue: mtl.Queue, state: *st.State, sc: *rd.Scratch, metas: []const kn.RowMeta, ids: []const u32, logits_mode: LogitsMode, vis: ?VisOverride, mode: PassMode, taps: ?TapCapture) !void {
     const rows: u32 = @intCast(ids.len);
     if (rows == 0 or rows > sc.max_rows or rows > state.limits.max_rows or metas.len != rows) return error.InvalidForwardRows;
     const c = &model.c;
@@ -525,6 +520,10 @@ pub fn run(
 
         try k.encodeAddRms(enc, sc.h, sc.residual, lw.in_norm, sc.x_norm, rows, c.hidden, c.eps, has_res);
         enc.barrier();
+        if (taps) |tc| if (tc.indexOf(slot)) |ti| {
+            try tc.encode(enc, sc.residual, rows, c.hidden, ti);
+            enc.barrier();
+        };
 
         try encodeAttention(model, k, state, sc, enc, slot, phys, rows, max_seq_pos, allow_nax);
 
@@ -550,6 +549,10 @@ pub fn run(
     }
     try k.encodeAddRms(enc, sc.h, sc.residual, model.norm, sc.x_norm, rows, c.hidden, c.eps, has_res);
     enc.barrier();
+    if (taps) |tc| if (tc.indexOf(eff)) |ti| {
+        try tc.encode(enc, sc.residual, rows, c.hidden, ti);
+        enc.barrier();
+    };
 
     // 4) Optional lm_head + GPU argmax (always scalar row-invariant)
     switch (logits_mode) {
