@@ -234,7 +234,11 @@ pub const Gather = struct {
     const gshapes = [_]c.Shape{ .{ .rows = h.window_rows, .n = cells, .k = 1 }, .{ .rows = 1, .n = cells, .k = 1 }, .{ .rows = h.prompt_rows, .n = cells, .k = 1 } };
 
     pub fn base(bits: u8) []const u8 {
-        return if (bits == 4) "metal hy4 engram tf_hy4_engram_gather q4" else "metal hy4 engram tf_hy4_engram_gather q8";
+        return switch (bits) {
+            4 => "metal hy4 engram tf_hy4_engram_gather q4",
+            6 => "metal hy4 engram tf_hy4_engram_gather q6",
+            else => "metal hy4 engram tf_hy4_engram_gather q8",
+        };
     }
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, bits: u8, fault: ?text.Fault) !Gather {
         const src = try text.engram(a, fault);
@@ -291,8 +295,24 @@ pub const Gather = struct {
             t.scales[3 * per + 0] = c.toBf16(h.fl.planted[1]);
             t.biases[3 * per + 2] = c.toBf16(h.fl.planted[2]);
         }
-        // the table's codes as MLX's little-endian bit stream: a byte each at 8 bits, two to a byte (low first) at 4
-        if (t.bits == 8) t.in[0] = try t.rig.input(t.codes) else {
+        // the table's codes as MLX's little-endian bit stream: 8, 6, or 4 bits per element
+        if (t.bits == 8) {
+            t.in[0] = try t.rig.input(t.codes);
+        } else if (t.bits == 6) {
+            const wpr = width * 6 / 32;
+            const words = try t.a.alloc(u32, table * wpr);
+            defer t.a.free(words);
+            @memset(words, 0);
+            for (0..table) |row| for (0..width) |j| {
+                const bit = j * 6;
+                const wi = row * wpr + bit / 32;
+                const sh: u5 = @intCast(bit % 32);
+                const q: u32 = t.codes[row * width + j];
+                words[wi] |= q << sh;
+                if (@as(u32, sh) + 6 > 32) words[wi + 1] |= q >> @intCast(32 - @as(u32, sh));
+            };
+            t.in[0] = try t.rig.input(std.mem.sliceAsBytes(words));
+        } else {
             const words = try t.a.alloc(u8, t.codes.len / 2);
             defer t.a.free(words);
             for (words, 0..) |*v, i| v.* = t.codes[2 * i] | t.codes[2 * i + 1] << 4;

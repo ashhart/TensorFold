@@ -62,7 +62,7 @@ pub const Buffers = struct {
         };
         const n: u32 = @intCast(w.words.shape[0]);
         const k: u32 = @intCast(w.scales.shape[1] * w.group);
-        if (tensors and n % 32 == 0 and w.group == 64 and (w.bits == 4 or w.bits == 8)) {
+        if (tensors and n % 32 == 0 and w.group == 64 and (w.bits == 4 or w.bits == 6 or w.bits == 8)) {
             const packed_ = try gpu_qkv.Packed.upload(self, &.{w}, gpu_qkv.denseLayout(w.bits, n, k));
             return .{ .tensor = .{ .w = packed_.w, .sb = packed_.sb, .n = n, .k = k } };
         }

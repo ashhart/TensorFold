@@ -18,7 +18,19 @@ const stem = "hy4 units exl3 down ";
 const rounded: fl.Edit = .{ .kernel = "tf_exl3_to_moe_gemm_impl", .from = "= Y(out);", .to = "= Y(bfloat(out));" };
 
 fn functionOf(halves: u16) [:0]const u8 {
-    return if (halves == 8) "tf_exl3_to_moe_h8_bm16_f32" else "tf_exl3_to_moe_h6_bm16_f32";
+    return switch (halves) {
+        5 => "tf_exl3_to_moe_h5_bm16_f32",
+        8 => "tf_exl3_to_moe_h8_bm16_f32",
+        else => "tf_exl3_to_moe_h6_bm16_f32",
+    };
+}
+
+fn wideOf(halves: u16) usize {
+    return switch (halves) {
+        5 => 0,
+        8 => 2,
+        else => 1,
+    };
 }
 
 pub const Down = struct {
@@ -49,7 +61,7 @@ pub const Down = struct {
             defer a.free(text);
             const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
             defer lib.deinit();
-            const wide: usize = @intFromBool(halves == 8);
+            const wide = wideOf(halves);
             tensors.down[wide].deinit();
             tensors.down[wide] = try mtl.Pipeline.init(device, lib, functionOf(halves), false);
         }
@@ -95,14 +107,15 @@ pub const Down = struct {
         const u = &t.tensors;
         const k: u32 = @intCast(s.k);
         const n: u32 = @intCast(s.n);
-        const wide: usize = @intFromBool(t.halves == 8);
+        const wide = wideOf(t.halves);
+        const bucket = ours.Tensors.core_buckets[wide];
         const p = t.rig.begin();
         ex.useMatrix(p.e, t.inner.m);
         moe.encodePlan(&u.core, p.e, view(t.desc), view(t.ids), @intCast(s.rows), 1, k, n, 16);
         moe.encodeRot(&u.core, p.e, view(t.inner.x), view(t.desc), 1, k, k, 1, 16);
         p.e.barrier();
-        const listed: ours.Listed = .{ .tiles = moe.bucketView(&u.core, 0, 1 + wide), .order = moe.orderView(&u.core), .launches = .{ .buffer = u.core.plan_buf, .offset = moe.bucketIndOffset(0, 1 + wide) } };
-        var side: ours.Side = .{ .list = 4, .experts = view(t.desc), .x = view(t.inner.x), .y = view(t.inner.y), .k = k, .n = n, .down = true };
+        const listed: ours.Listed = .{ .tiles = moe.bucketView(&u.core, 0, bucket), .order = moe.orderView(&u.core), .launches = .{ .buffer = u.core.plan_buf, .offset = moe.bucketIndOffset(0, bucket) } };
+        var side: ours.Side = .{ .list = 6, .experts = view(t.desc), .x = view(t.inner.x), .y = view(t.inner.y), .k = k, .n = n, .down = true };
         u.product(p.e, side, wide, listed);
         side.down = false;
         side.y = view(t.narrow);
@@ -137,7 +150,7 @@ pub const Down = struct {
 pub fn collect(list: *fl.List(Down), a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !void {
     if (!fl.wanted(only, "metal " ++ stem)) return;
     if (!@import("metal_support.zig").tensor(device.tensorUnits(), stem)) return;
-    for ([_]u16{ 6, 8 }) |halves| try list.add(a, kernels, try Down.init(a, device, queue, halves, false));
+    for ([_]u16{ 5, 6, 8 }) |halves| try list.add(a, kernels, try Down.init(a, device, queue, halves, false));
     try list.add(a, kernels, try Down.init(a, device, queue, 6, true));
 }
 

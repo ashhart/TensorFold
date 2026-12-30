@@ -15,8 +15,10 @@ pub const records = [_]M{
     .{ .name = "hy4 engram bad-gain tf_hy4_engram_apply", .threads = 128, .tg_memory = 80, .m1 = 1024, .m2 = 1024 },
     .{ .name = "hy4 engram tf_hy4_engram_gather", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "hy4 engram bad-group tf_hy4_engram_gather", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
+    .{ .name = "hy4 engram bad-cross32 tf_hy4_engram_gather", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     // core embed_norm.metal's lookups at Hy4's hidden width (metal_model.zig's Head.upload)
     .{ .name = "hy4 embed_norm tf_embed_b4_g64", .threads = 128, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
+    .{ .name = "hy4 embed_norm tf_embed_b6_g64", .threads = 128, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "hy4 embed_norm tf_embed_b8_g64", .threads = 128, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "hy4 embed_norm bad-round tf_embed_b4_g64", .threads = 128, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
 };

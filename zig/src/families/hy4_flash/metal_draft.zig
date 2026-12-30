@@ -64,7 +64,12 @@ fn quantize(b: *common.Buffers, bytes: []const u8, n: u32, k: u32, bits: u8) !af
             const v = bf16Value(std.mem.readInt(u16, bytes[2 * (base + i) ..][0..2], .little));
             const code: u32 = @intFromFloat(std.math.clamp(@round((v - bf) / sf), 0, levels));
             const at = (g * group + i) * bits;
-            wq[r * per_row + at / 32] |= code << @intCast(at % 32);
+            const wi = r * per_row + at / 32;
+            const sh: u5 = @intCast(at % 32);
+            wq[wi] |= code << sh;
+            if (@as(u32, sh) + bits > 32) {
+                wq[wi + 1] |= code >> @intCast(32 - @as(u32, sh));
+            }
         }
     };
     const out: affine.Weights = .{ .w = words, .scales = scales, .biases = biases, .n = n, .k = k, .bits = bits, .group = group };

@@ -9,7 +9,7 @@ pub const Affine = struct {
     group_size: u16,
 
     pub fn check(self: Affine, weights: anytype, prefix: []const u8, name: []const u8, logical: []const usize) !void {
-        if ((self.bits != 4 and self.bits != 8) or
+        if ((self.bits != 4 and self.bits != 6 and self.bits != 8) or
             (self.group_size != 32 and self.group_size != 64) or
             logical.len < 2 or logical.len > 3) return error.UnsupportedHy4Affine;
         const last = logical.len - 1;
@@ -103,8 +103,8 @@ fn checkEngram(weights: anytype, t: config.Text, layer: []const u8, number: u32,
     }
 }
 
-/// How the routed experts are stored: stacked affine, EXL3 tuples, or official stacked BF16 tensors.
-pub const ExpertFormat = enum { affine, exl3, bf16 };
+/// How the routed experts are stored: stacked affine, EXL3 tuples, official BF16, or FITQ 2.0.
+pub const ExpertFormat = enum { affine, exl3, bf16, fitq2 };
 
 pub fn check(weights: anytype, model: config.Model, bits: u8, experts: ExpertFormat) !void {
     try model.validate();
@@ -156,7 +156,7 @@ pub fn check(weights: anytype, model: config.Model, bits: u8, experts: ExpertFor
                     try expect(weights, layer, "mlp.experts.gate_up_proj", "", .bf16, &.{ expert, @as(usize, inner) * 2, latent });
                     try expect(weights, layer, "mlp.experts.down_proj", "", .bf16, &.{ expert, latent, inner });
                 },
-                .exl3 => {},
+                .exl3, .fitq2 => {},
             }
             try checkMlp(weights, layer, "mlp.shared_experts.", bits, h, @as(usize, inner) * t.n_shared_experts);
             try expect(weights, layer, "mlp.combine_output_norm", ".weight", .bf16, &.{h});
