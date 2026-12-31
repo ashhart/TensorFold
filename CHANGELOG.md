@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (`exl3`/`fitq2`): support FITQ 2.0 layer layouts on the EXL3 CUDA kernels with per-launch checked table binding and GLM-5.4 config wiring (#12465).
+
 - bench(tail_turns): require both sides of tail-turn comparisons to be completed, error-free, and matched in token count (#12781). Thanks to @jishnuvenugopal.
 
 - bench(warm_turns): verify the 4096-token grid boundary against the actual continuation and upper-bound cached tokens to continuation length (#12780). Thanks to @jishnuvenugopal.
