@@ -1,5 +1,4 @@
-// tf_ling_mla_sparse_attend for windows, in three steps with its bits: every key's score side by side, a head's
-// running maximum as one weight a key, then the ordered sums of the 512 latent dims on 256 simdgroups a row.
+// tf_ling_mla_sparse_attend for windows, with its bits: all keys' scores, a head's weight a key, the ordered sums.
 
 /// Keys between two heads' scores: the picked blocks and a trailing one, rounded up so that a lane may read eight.
 inline uint ling_csa_room(constant LingCsaArgs& a) { return (a.budget * 4u + 4u + 255u) & ~255u; }
@@ -89,8 +88,7 @@ inline LingCsaKeys ling_csa_keys(constant LingCsaArgs& a, LingCsaRow mr, const d
     }
 }
 
-// The two factors of a key's step are exp(old max - new max) and exp(s - new max), and one of them is always 1:
-// the other one is kept, negative when it is the first. Grid (heads, rows), a simdgroup a head.
+// A key's decay (with a minus sign) or weight, whichever is not 1. Grid (heads, rows), a simdgroup a head.
 [[kernel, max_total_threads_per_threadgroup(32)]] void tf_ling_csa_key_weights(
     const device float* scores [[buffer(0)]],        // [rows, heads, room]
     const device LingCsaRow* mrows [[buffer(1)]],    // [rows]
@@ -165,8 +163,7 @@ struct LingCsaStep {
         return;
     }
     const device float* w = weights + ulong(row) * ling_csa_room(a) * a.heads + (live ? head : 0u);
-    // Reads take longer than sums: a step's keys are on their way while the step before it is summed, and where
-    // its blocks lie is known a step earlier still.
+    // a step's keys are on their way while the step before it is summed; its blocks' places are read earlier still
     const uint last = keys.all - 1u, heads = a.heads;
     auto find = [&](uint b) {
         return uint4(keys.place(min(b, last)), keys.place(min(b + 1u, last)), keys.place(min(b + 2u, last)), keys.place(min(b + 3u, last)));

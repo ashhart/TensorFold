@@ -1,5 +1,4 @@
-//! Ling's window kernels under the contract: sparse attention's three steps against the kernel whose bits they
-//! keep, the residual norm and the router's product against float64.
+//! Ling's window kernels: sparse attention's steps against the plain kernel, norm and router against float64.
 const std = @import("std");
 const mtl = @import("metal");
 const contract = @import("contract");
@@ -46,8 +45,7 @@ pub const Which = enum {
         };
     }
 
-    /// The planted fault: a head's last rope dim is left out, the maximum never rises, the last key is left out, a
-    /// simdgroup's squares are left out, a quarter of the inputs is left out.
+    /// The planted fault: a part of the inputs is left out, or the maximum never rises.
     fn edit(w: Which) [2][]const u8 {
         return switch (w) {
             .scores => .{ "dot[h] = fma(qr[h].y, float(kr[t].y), dot[h]);", "" },
