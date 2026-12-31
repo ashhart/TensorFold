@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bench(warm_turns): verify the 4096-token grid boundary against the actual continuation and upper-bound cached tokens to continuation length (#12780). Thanks to @jishnuvenugopal.
+
 - tools(exact_receipt): reject EOS replies that exceed the requested token budget (#12779). Thanks to @jishnuvenugopal.
 
 - bench(agent_traces): verify rendered reply content, reasoning, tool functions, and finish reason independently of token IDs on repeat runs (#12778). Thanks to @jishnuvenugopal.
