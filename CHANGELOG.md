@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs: credit all 47 community contributors in `docs/releases/1.5.2.md`.
+
 - Removed dead unwired modules and tightened the unwired-island baseline (\#12878).
 
 - Core tests: add multi-threaded `wait_lock` regression test for spill store `pending()` and `hasPending()` (#12851).
