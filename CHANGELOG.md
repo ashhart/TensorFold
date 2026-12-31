@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA grouped TFQ3 decode:** Preserve exact per-pair accumulation order in grouped TFQ3 MoE decode (#10239).
+
 - Fix Metal Qwen27 contract test suite lifetimes, comptime probe hooks, and frozen reference ABI (#12774)
 
 - tools: add bit-exact GhostCake split GPU/CPU SDM prototype (#12768). Thanks to @discochuck.
