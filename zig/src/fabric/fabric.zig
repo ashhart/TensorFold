@@ -12,6 +12,7 @@ pub const producer = @import("producer.zig");
 pub const decoder = @import("decoder.zig");
 pub const rdma = @import("rdma.zig");
 pub const rdma_pool = @import("rdma_pool.zig");
+pub const rdma_moe = @import("rdma_moe.zig");
 pub const inline_barrier = @import("inline_barrier.zig");
 pub const driverkit_roce = @import("driverkit_roce.zig");
 pub const mcdma_abi = @import("mcdma_abi.zig");
