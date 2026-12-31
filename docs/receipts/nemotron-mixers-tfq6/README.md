@@ -24,7 +24,7 @@ One GB10 (sm_121, 128 GB), CUDA 13.3, Zig 0.17.0. `third-intelligence/edama-peti
 
 Two values are two launches, in launch order; the servers took turns, `main` first and last. `speed.json` holds the launches' cells and the token hashes.
 
-Sampled at 1, one stream is four replies a launch, and 33% of the drafts were kept on the shards against 13% on `main`. Copies pay on few of the 16 greedy prompts: with the same `--parallel 1`, 14 of them decode slower with drafts than with `--no-drafts` on the shards, by 7.8% at most, and 7 on `main`, by 2.6% at most. We read it so: a round is shorter with the shards, and a draft that misses costs more of it.
+Sampled at 1, one stream is four replies a launch, and 33% of the drafts were kept on the shards against 13% on `main`. Copies pay on few of the 16 greedy prompts: with the same `--parallel 1` (`--context` 40,960 with drafts, 73,728 without), 14 of them decode slower with drafts than with `--no-drafts` on the shards, by 7.8% at most, and 7 on `main`, by 2.6% at most. We read it so: a round is shorter with the shards, and a draft that misses costs more of it.
 
 1,176 replies of 48 requests, 16 greedy and 32 sampled. On each checkpoint a request has one token list over all we ran: greedy with drafts at 1, 2, 4 and 8 streams and without them at one, sampled at 8 streams and four of the 32 at one stream too, over every launch. FP8 ran without drafts at one stream only. Sampled without drafts was not run here.
 
@@ -47,6 +47,8 @@ The answers differ between the two columns: they are two checkpoints.
 | 512 rows | 24.4 | 15.6 | 18.0 |
 | 4,096 rows | 183.7 | 112.3 | 141.1 |
 
+Each number is the median of one shape's launch times the layers that have it, summed over the four shapes.
+
 ## Without shards
 
 | No shards, tok/s, in launch order | `main` | This head | This head against `main` |
@@ -67,12 +69,12 @@ The answers differ between the two columns: they are two checkpoints.
 
 ## Files
 
-- `speed.json`: every launch's cells, and the token hash of every request on each checkpoint.
+- `speed.json`: every launch's cells, the seconds to a cold prompt's first token (no token of any came from a cache), the drafts asked for and kept, and the token hash of every request on each checkpoint.
 - `standard-pack.json`: `tools/perf_receipt.py run --draft --check-draft --pairs 2`, the released folder on `main` and on this commit.
 - `gpu-tests.txt`: the device tests of this commit, and the shards against the checkpoint's own matrices.
 - `quality.txt`: the KL by kind of prompt, `tensorfold-native verify` with the shards, and the converter's own report.
 - `cut_mixers.py`: cuts the matrices for TFQ's converter.
-- `kl.py`: runs `tools/quality_receipt` for the two checkpoints and makes the KL line.
+- `kl.py`: runs `tools/quality_receipt` for the two checkpoints and makes the table in `quality.txt`.
 
 ## Again
 
@@ -90,6 +92,12 @@ python3 tools/bench_cache.py URL MODEL --tokens 8 --repeats 1 --streams 1 --prom
 tensorfold-native serve CHECKPOINT --context 8192 --parallel 8 --prompt-cache-gib 0
 python3 tools/bench_concurrent.py URL MODEL --levels 1,2,4,8 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
 python3 tools/bench_concurrent.py URL MODEL --levels 1,8 --temperatures 1 --tokens 256 --reps 1 --prompts PROMPTS
+# drafts against --no-drafts prompt by prompt, both at --parallel 1
+tensorfold-native serve CHECKPOINT --context 40960 --parallel 1 --prompt-cache-gib 0
+python3 tools/bench_concurrent.py URL MODEL --levels 1 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
+# the KL: B is the folder with the shards, then the FP8 one
+python3 kl.py run tools/quality_receipt run --out tfq6 --tokens 192 --paths prompt --bin tensorfold-native --ref-model CHECKPOINT --opt-model B --ref-args "--context 40960 --parallel 1 --no-drafts" --opt-args "--context 40960 --parallel 1 --no-drafts" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint tfq6
+python3 kl.py table tfq6 fp8
 ```
 
 - `tfq6-convert-cuda` is https://github.com/ashhart/TFQ at `c12ca747cd9fb97f54f9649bd7956900e4954c38`. Its shard has sha256 `758fcb43d09f5befe6d619b2e311aaf0d88eef2f7fd7854566a22785f91b43fd`; a second cut and conversion gave the same bytes.

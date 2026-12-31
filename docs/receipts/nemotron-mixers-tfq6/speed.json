@@ -768,6 +768,299 @@
    ]
   }
  },
+ "cold_first_token_s": {
+  "2,048 tokens": {
+   "M, launch 1": [
+    0.3211,
+    0.3164,
+    0.3176
+   ],
+   "H, launch 2": [
+    0.3189,
+    0.3161,
+    0.3145
+   ],
+   "S, launch 3": [
+    0.3059,
+    0.305,
+    0.3047
+   ],
+   "F, launch 4": [
+    0.2761,
+    0.2782,
+    0.2774
+   ],
+   "F, launch 5": [
+    0.2793,
+    0.279,
+    0.2778
+   ],
+   "S, launch 6": [
+    0.3033,
+    0.3037,
+    0.3039
+   ],
+   "H, launch 7": [
+    0.3187,
+    0.317,
+    0.3187
+   ],
+   "M, launch 8": [
+    0.315,
+    0.3187,
+    0.317
+   ]
+  },
+  "32,768 tokens": {
+   "M, launch 1": [
+    5.2698,
+    5.2867,
+    5.2907
+   ],
+   "H, launch 2": [
+    5.2736,
+    5.281,
+    5.2791
+   ],
+   "S, launch 3": [
+    5.0045,
+    5.0285,
+    5.0118
+   ],
+   "F, launch 4": [
+    4.6823,
+    4.6848,
+    4.6781
+   ],
+   "F, launch 5": [
+    4.6797,
+    4.6788,
+    4.6743
+   ],
+   "S, launch 6": [
+    5.007,
+    5.0107,
+    5.0129
+   ],
+   "H, launch 7": [
+    5.282,
+    5.2818,
+    5.2811
+   ],
+   "M, launch 8": [
+    5.2781,
+    5.2883,
+    5.287
+   ]
+  },
+  "65,536 tokens": {
+   "M, launch 1": [
+    12.6215,
+    12.6399,
+    12.6305
+   ],
+   "H, launch 2": [
+    12.6295,
+    12.6161,
+    12.6011
+   ],
+   "S, launch 3": [
+    12.0734,
+    12.0752,
+    12.0751
+   ],
+   "F, launch 4": [
+    11.3871,
+    11.3977,
+    11.4016
+   ],
+   "F, launch 5": [
+    11.393,
+    11.4007,
+    11.3925
+   ],
+   "S, launch 6": [
+    12.0714,
+    12.0701,
+    12.0627
+   ],
+   "H, launch 7": [
+    12.6,
+    12.5883,
+    12.603
+   ],
+   "M, launch 8": [
+    12.6171,
+    12.6041,
+    12.6036
+   ]
+  },
+  "8,192 tokens": {
+   "M, launch 1": [
+    1.1553,
+    1.1517,
+    1.153
+   ],
+   "H, launch 2": [
+    1.1542,
+    1.1523,
+    1.1496
+   ],
+   "S, launch 3": [
+    1.0842,
+    1.0858,
+    1.0934
+   ],
+   "F, launch 4": [
+    1.0025,
+    1.0014,
+    1.0045
+   ],
+   "F, launch 5": [
+    1.0007,
+    0.9979,
+    1.0017
+   ],
+   "S, launch 6": [
+    1.0847,
+    1.0833,
+    1.0897
+   ],
+   "H, launch 7": [
+    1.1437,
+    1.1534,
+    1.1494
+   ],
+   "M, launch 8": [
+    1.1564,
+    1.156,
+    1.1567
+   ]
+  }
+ },
+ "cold_cached_tokens": 0,
+ "drafts": {
+  "copies, dp1 runs, 1 stream, temperature 0, M": {
+   "tokens": 8192,
+   "rounds": 7424,
+   "drafted": 3212,
+   "accepted": 736
+  },
+  "copies, dp1 runs, 1 stream, temperature 0, S": {
+   "tokens": 8192,
+   "rounds": 7484,
+   "drafted": 3842,
+   "accepted": 676
+  },
+  "default, samp runs, 1 stream, temperature 1, H": {
+   "tokens": 2048,
+   "rounds": 1928,
+   "drafted": 894,
+   "accepted": 112
+  },
+  "default, samp runs, 1 stream, temperature 1, M": {
+   "tokens": 2048,
+   "rounds": 1928,
+   "drafted": 894,
+   "accepted": 112
+  },
+  "default, samp runs, 1 stream, temperature 1, S": {
+   "tokens": 2048,
+   "rounds": 1754,
+   "drafted": 868,
+   "accepted": 286
+  },
+  "default, samp runs, 8 streams, temperature 1, H": {
+   "tokens": 16384,
+   "rounds": 14489,
+   "drafted": 4843,
+   "accepted": 1831
+  },
+  "default, samp runs, 8 streams, temperature 1, M": {
+   "tokens": 16384,
+   "rounds": 14489,
+   "drafted": 4843,
+   "accepted": 1831
+  },
+  "default, samp runs, 8 streams, temperature 1, S": {
+   "tokens": 16384,
+   "rounds": 14469,
+   "drafted": 5030,
+   "accepted": 1851
+  },
+  "default, solo runs, 1 stream, temperature 0, H": {
+   "tokens": 8192,
+   "rounds": 7424,
+   "drafted": 3212,
+   "accepted": 736
+  },
+  "default, solo runs, 1 stream, temperature 0, M": {
+   "tokens": 8192,
+   "rounds": 7424,
+   "drafted": 3212,
+   "accepted": 736
+  },
+  "default, solo runs, 1 stream, temperature 0, S": {
+   "tokens": 8192,
+   "rounds": 7484,
+   "drafted": 3842,
+   "accepted": 676
+  },
+  "default, wide runs, 2 streams, temperature 0, H": {
+   "tokens": 8192,
+   "rounds": 7428,
+   "drafted": 3016,
+   "accepted": 732
+  },
+  "default, wide runs, 2 streams, temperature 0, M": {
+   "tokens": 8192,
+   "rounds": 7428,
+   "drafted": 3016,
+   "accepted": 732
+  },
+  "default, wide runs, 2 streams, temperature 0, S": {
+   "tokens": 8192,
+   "rounds": 7486,
+   "drafted": 3542,
+   "accepted": 674
+  },
+  "default, wide runs, 4 streams, temperature 0, H": {
+   "tokens": 16384,
+   "rounds": 14870,
+   "drafted": 5282,
+   "accepted": 1450
+  },
+  "default, wide runs, 4 streams, temperature 0, M": {
+   "tokens": 16384,
+   "rounds": 14870,
+   "drafted": 5282,
+   "accepted": 1450
+  },
+  "default, wide runs, 4 streams, temperature 0, S": {
+   "tokens": 16384,
+   "rounds": 14992,
+   "drafted": 6166,
+   "accepted": 1328
+  },
+  "default, wide runs, 8 streams, temperature 0, H": {
+   "tokens": 32768,
+   "rounds": 29826,
+   "drafted": 7468,
+   "accepted": 2814
+  },
+  "default, wide runs, 8 streams, temperature 0, M": {
+   "tokens": 32768,
+   "rounds": 29826,
+   "drafted": 7468,
+   "accepted": 2814
+  },
+  "default, wide runs, 8 streams, temperature 0, S": {
+   "tokens": 32768,
+   "rounds": 30048,
+   "drafted": 8522,
+   "accepted": 2592
+  }
+ },
  "tokens_sha256": {
   "bash-line-count, temperature 0": {
    "BF16": "73bf835ec1e4759ab0f710e5ae54a33c6c81f56548963926b4d4ab6e72e8ff5c",
