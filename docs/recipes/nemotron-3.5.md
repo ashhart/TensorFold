@@ -260,6 +260,29 @@ until a stream ends. The attention kernels read the pages through a table at a f
 keep their addresses. The startup line shows the pool. `TF_KV_PAGES=0` gives every stream a window again;
 `TF_KV_PAGES=all` puts every stream on pages (for checks).
 
+## A DFlash2 drafter on CUDA
+
+A Nemotron checkpoint without an MTP head can draft with a DFlash2 model made for it. `--drafter` takes a folder, or a
+repo id in the Hugging Face cache, whose `config.json` names `DFlash2DraftModel`:
+
+```bash
+tensorfold-native serve third-intelligence/edama-petit-0.1-31b-a3b-nvfp4 --parallel 8 \
+    --drafter Bizuayeu/edama-petit-0.1-31b-a3b-DFlash2-BF16
+```
+
+- The target is a ModelOpt checkpoint with BF16 embeddings. The drafter borrows its embeddings and output head.
+- Each stream keeps its own ring of the layers the drafter reads and its own draft caches. Each stream's block of
+  drafts is built on its own, also when streams share a round.
+- Drafts copied from the context stay on. A stream with a copy ahead asks for no block.
+- The server times a block, an absorbed row and the verify windows while it starts, and a round asks for blocks only
+  where they should pay. Tokens are those of `"draft": false`.
+- The drafter loads in BF16, as stored: `--drafter-bits 0` and `4` do the same here.
+- These are refused by name: a drafter whose width, vocabulary or layer count is not the target's, a config field the
+  server does not know, a checkpoint in another format or with an MTP head of its own, and `--segments`, `--mtp-drafts`
+  or `--mtp-confidence` beside such a drafter.
+
+Without `--drafter` nothing changes. Bolt keeps LiLiCorr.
+
 ## Native HIP on a Strix Halo iGPU
 
 The native HIP build serves `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit` (`d9d758fb`, MLX affine 4-bit
