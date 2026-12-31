@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core,server: harden speech tempo, Qwen-VL video, audio resampling, and FITQ config JSON bounds against overflow and union-tag panics.
+
 - qwen27(metal): share prompt-row products across mixed batches by default (#12788, @Li-Lee)
 
 fabric: share in-place RDMA remote MoE transport between glm_loop and ling (#12800)
