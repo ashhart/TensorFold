@@ -9,6 +9,8 @@ const PLE = @import("vulkan_ple.zig");
 const GDN = @import("vulkan_gdn.zig");
 const QSA = @import("vulkan_qsa.zig");
 const Packed = @import("vulkan_experts.zig");
+const Nvfp4Pool = @import("vulkan_nvfp4_pool.zig");
+const Reader = @import("reader.zig").Reader;
 const B = @import("vulkan_storage.zig").Backend;
 const Model = @import("model.zig").Model(B);
 const Scratch = @import("arena.zig").Arena(B);
@@ -22,6 +24,7 @@ pub const Images = struct {
     gdn: GDN.Shaders,
     qsa: QSA.Shaders,
     experts: Packed.Shaders,
+    nvfp4_experts: []align(4) const u8 = &.{},
     greedy: vk.greedy.Shaders,
 };
 
@@ -32,6 +35,7 @@ pub const Gpu = struct {
 
     verifier_plan: @import("verifier_plan.zig").Plan = .{},
     storage: *B,
+    c: *const cfg.Config,
     images: Images,
     dense: Projector,
     hc: HC.Kernels,
@@ -40,9 +44,21 @@ pub const Gpu = struct {
     qsa: QSA.Kernels,
     greedy: vk.Greedy,
     experts: ?Packed.Experts = null,
+    nvfp4_pool: ?Nvfp4Pool.Experts = null,
 
     pub const Loader = struct {
         images: Images,
+
+        /// Refuses missing Vulkan NVFP4 features or a bad `nvfp4_experts.spv` before dense weights upload.
+        pub fn checkExpertPool(l: Loader, b: *const B, p: *cfg.Problem) !void {
+            try Nvfp4Pool.checkDeviceFeatures(b.dev, p);
+            if (l.images.nvfp4_experts.len == 0)
+                return p.reject("nvfp4_experts.spv: missing Vulkan NVFP4 expert shader image");
+            const local = vk.dispatch.localSize(l.images.nvfp4_experts) catch
+                return p.reject("nvfp4_experts.spv: invalid Vulkan NVFP4 expert shader image");
+            if (local[0] != 128 or local[1] != 1 or local[2] != 1)
+                return p.reject("nvfp4_experts.spv: invalid Vulkan NVFP4 expert workgroup size");
+        }
 
         pub fn load(l: Loader, _: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem) !Gpu {
             _ = try admission.check(c, .vulkan, p);
@@ -59,6 +75,7 @@ pub const Gpu = struct {
             const greedy = try vk.Greedy.init(b.dev, l.images.greedy, c.vocab);
             return .{
                 .storage = b,
+                .c = c,
                 .images = l.images,
                 .dense = .{ .storage = b, .kernels = dense },
                 .hc = hc,
@@ -101,12 +118,25 @@ pub const Gpu = struct {
         return plan;
     }
 
+    pub const expertPoolLimit = Nvfp4Pool.expertPoolLimit;
+    pub const expertPoolBytes = Nvfp4Pool.bytes;
+
+    pub fn loadExpertPool(g: *Gpu, a: std.mem.Allocator, reader: *Reader, rows: usize, limit: u64, p: *cfg.Problem) !void {
+        if (g.experts != null or g.nvfp4_pool != null) return error.Qwen4ExpertsAlreadyLoaded;
+        g.nvfp4_pool = try Nvfp4Pool.Experts.load(a, reader, g.storage, g.c, rows, limit, .{
+            .nvfp4_experts = g.images.nvfp4_experts,
+            .route = g.images.experts.route,
+            .mix = g.images.experts.mix,
+        }, p);
+    }
+
     pub fn loadTfp6(g: *Gpu, a: std.mem.Allocator, io: std.Io, dir: []const u8, _: usize, budget: usize, _: *cfg.Problem) !void {
-        if (g.experts != null) return error.Qwen4ExpertsAlreadyLoaded;
+        if (g.experts != null or g.nvfp4_pool != null) return error.Qwen4ExpertsAlreadyLoaded;
         g.experts = try Packed.Experts.init(a, io, g.storage, dir, budget, g.images.experts);
     }
 
     pub fn deinitDrained(g: *Gpu) void {
+        if (g.nvfp4_pool) |*e| e.deinitDrained();
         if (g.experts) |*e| e.deinitDrained();
         g.greedy.deinit();
         g.qsa.deinitDrained();
@@ -170,6 +200,7 @@ pub const Gpu = struct {
     }
 
     pub fn expertsForward(g: *Gpu, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, down: Tensor, y: Tensor) !void {
+        if (g.nvfp4_pool) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, down, y);
         const e = if (g.experts) |*e| e else return error.Qwen4RoutedLayer;
         try e.expertsForward(layer, x, logits, shared_gate, shared, picks, weights, acts, down, y);
     }

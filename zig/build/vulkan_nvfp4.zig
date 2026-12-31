@@ -57,6 +57,33 @@ pub fn steps(
     host_step.dependOn(&b.addRunArtifact(host_tests).step);
     test_step.dependOn(host_step);
 
+    // Host-only tests for the Vulkan bounded NVFP4 expert pool (A7: sizing, 1 GiB cap, windowing, failed reads).
+    const pool_core = vulkan_build.coreModule(b, b.graph.host, .debug);
+    const pool_host_mod = b.createModule(.{
+        .root_source_file = b.path("zig/qwen4_vulkan_nvfp4_pool_host.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "vulkan", .module = vulkan_build.module(b, b.graph.host, .debug, o) },
+            .{ .name = "core", .module = pool_core },
+            .{ .name = "hybrid_ngram", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = b.graph.host }) },
+            .{ .name = "hybrid_graph", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = b.graph.host }) },
+        },
+    });
+    const shader_host_mod = b.createModule(.{
+        .root_source_file = b.path("zig/build/qwen4_shaders.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    });
+    const pool_host_step = b.step(
+        "vulkan-nvfp4-pool-host-test",
+        "Qwen4 Vulkan bounded NVFP4 expert pool sizing, Adreno 1 GiB cap, windowing, and read-failure safety",
+    );
+    pool_host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pool_host_mod, .filters = &.{"Vulkan NVFP4 pool"} })).step);
+    pool_host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shader_host_mod, .filters = &.{"Vulkan NVFP4 pool"} })).step);
+    test_step.dependOn(pool_host_step);
+
     // Model-free Vulkan device probe (loads SPIR-V directory at runtime; cross-compiles without glslang).
     const probe = b.addExecutable(.{
         .name = "tf-vulkan-nvfp4-probe",
