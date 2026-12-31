@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27(metal): share prompt-row products across mixed batches by default (#12788, @Li-Lee)
+
 fabric: share in-place RDMA remote MoE transport between glm_loop and ling (#12800)
 
 cuda: read TFQ v6 expert width cuts directly on load threads with per-tensor checksums (#12799)
