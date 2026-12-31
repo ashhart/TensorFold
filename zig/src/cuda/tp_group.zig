@@ -6,6 +6,8 @@ const stream_ = @import("stream.zig");
 const memory = @import("memory.zig");
 const roce = @import("roce.zig");
 const p2p_report = @import("p2p_report.zig");
+const p2p_gather = @import("p2p_gather.zig");
+const Function = @import("module.zig").Function;
 const abi = @import("abi.zig");
 
 const Stream = stream_.Stream;
@@ -28,6 +30,7 @@ pub const Group = struct {
     world: usize,
     aborted: std.atomic.Value(bool) = .init(false),
     fast: ?*roce.Gather = null, // the ranks' small all-gathers by RoCE writes (openRoce), when every rank brought it up
+    p2p: ?*p2p_gather.Gather = null, // two ranks on one host: one stream's small all-gathers by peer stores (openP2p)
     multi: ?Multi = null, // a borrowed wire for small all-gathers (Multi), set once every rank's probe agreed
 
     /// Rank `rank` of `world` (NCCL opened at run time; NCCL_COMM_ID names rank 0's address, every rank the same).
@@ -69,8 +72,15 @@ pub const Group = struct {
     }
 
     pub fn abort(g: *Group) void {
+        if (g.p2p) |p| p.abort(); // a peer-store gather still waiting gives up too
         if (g.multi) |m| m.abort(m.ctx);
         if (!g.aborted.swap(true, .acq_rel)) _ = g.lib.api.ncclCommAbort(g.comm);
+    }
+
+    /// Two ranks on one host: gathers on `s` up to `cap` bytes a rank go by peer stores if both ranks want and map it.
+    pub fn openP2p(g: *Group, gpa: std.mem.Allocator, d: *const driver.Driver, s: Stream, f: Function, wanted: bool, cap: usize, timeout_ns: u64) !void {
+        if (g.world != 2 or g.p2p != null) return;
+        g.p2p = try p2p_gather.Gather.open(gpa, d, g, s, f, wanted, cap, timeout_ns);
     }
 
     /// Gathers up to `max_bytes` a rank go by RoCE writes if every rank asks (roce.wanted) and reaches all; else NCCL.
@@ -116,12 +126,14 @@ pub const Group = struct {
 
     /// A failed RoCE gather's error (its rows hold nothing valid): call it after a synchronize that reads a gather.
     pub fn check(g: *const Group) !void {
+        if (g.p2p) |p| try p.check();
         if (g.fast) |f| try f.check();
         if (g.multi) |m| try m.check(m.ctx);
     }
 
     /// `bytes` at `mine` from every rank into `all` in rank order (world * bytes there), on `s`.
     pub fn allGather(g: *const Group, s: Stream, mine: u64, all: u64, bytes: usize) !void {
+        if (g.p2p) |p| if (p.fits(s.handle, bytes)) return p.gather(s, mine, all, bytes);
         if (g.fast) |f| if (f.fits(bytes)) return f.gather(s.handle, mine, all, bytes);
         if (g.multi) |m| if (m.fits(m.ctx, bytes)) return m.gather(m.ctx, s.handle, mine, all, bytes);
         try g.call(g.lib.api.ncclAllGather(mine, all, bytes, .u8, g.comm, s.handle), "ncclAllGather");

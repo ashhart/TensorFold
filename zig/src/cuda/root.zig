@@ -95,6 +95,7 @@ pub const step_graph = @import("step_graph.zig");
 pub const rank_scatter = @import("rank_scatter.zig");
 pub const relay_plan = @import("relay_plan.zig");
 pub const tp_group = @import("tp_group.zig");
+pub const p2p_gather = @import("p2p_gather.zig");
 pub const tp_watch = @import("tp_watch.zig");
 pub const rendezvous = @import("rendezvous.zig");
 pub const startup_log = @import("startup_log.zig");
@@ -180,6 +181,7 @@ test {
     _ = int4;
     _ = @import("sample.zig");
     _ = @import("roce.zig");
+    _ = @import("p2p_gather.zig");
     _ = @import("roce_bulk.zig");
     _ = @import("p2p_collective.zig");
     _ = @import("roce_nap.zig");
