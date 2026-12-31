@@ -116,13 +116,13 @@ pub const Gather = struct {
         defer a.free(region);
         rng.bytes(region); // the other parity's slot stays garbage, as a real region's would
         const slot_at = par * cap_words * 16;
-        @memcpy(region[slot_at..][0..words * 16], self.theirs); // the slot this call copies back
+        @memcpy(region[slot_at..][0 .. words * 16], self.theirs); // the slot this call copies back
         for (0..2 * max_blocks) |line| {
             const at = 2 * cap_words * 16 + line * 128;
             std.mem.writeInt(u32, region[at..][0..4], epoch, .little);
         }
         var flags: [2 * max_blocks * 128]u8 = @splat(0);
-        for (0..2 * max_blocks) |line| std.mem.writeInt(u32, flags[line * 128..][0..4], epoch, .little);
+        for (0..2 * max_blocks) |line| std.mem.writeInt(u32, flags[line * 128 ..][0..4], epoch, .little);
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.peer_region, .len = region_bytes }).upload(0, region);
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.my_flags, .len = flags.len }).upload(0, &flags);
         return true;
@@ -173,8 +173,8 @@ pub const Gather = struct {
         defer a.free(want);
         const mine_at: usize = if (self.rank == 0) 0 else self.words * 16;
         const theirs_at: usize = if (self.rank == 0) self.words * 16 else 0;
-        @memcpy(want[mine_at..][0..self.words * 16], self.mine);
-        @memcpy(want[theirs_at..][0..self.words * 16], self.theirs);
+        @memcpy(want[mine_at..][0 .. self.words * 16], self.mine);
+        @memcpy(want[theirs_at..][0 .. self.words * 16], self.theirs);
         if (std.mem.eql(u8, got, want)) return null;
         const at = std.mem.indexOfDiff(u8, got, want) orelse 0;
         return try std.fmt.bufPrint(&self.msg, "byte {d}: {d} where {d} is due", .{ at, got[at], want[at] });
