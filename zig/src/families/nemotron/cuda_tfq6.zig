@@ -129,7 +129,7 @@ pub fn reserve(k: *cuda.tfq6.Kernels, w: *const weights.Weights) !void {
         inputs = @max(inputs, m.k);
         rows = @max(rows, m.n);
     }
-    try cuda.tfq6_project.reserve(k, inputs, rows);
+    try cuda.qlinear.tfq6_project.reserve(k, inputs, rows);
 }
 
 /// A mixer projection's name in the shards: its own, or `qkv_proj` for q, k and v, stacked here. Null: not a mixer's.

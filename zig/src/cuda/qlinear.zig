@@ -11,6 +11,7 @@ const ck = @import("ck.zig");
 const exl3 = @import("exl3.zig");
 const ggml = @import("ggml.zig");
 const tfq6 = @import("tfq6.zig");
+pub const tfq6_project = @import("tfq6_project.zig");
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
@@ -141,7 +142,7 @@ pub const Linear = struct {
             .fp8 => |q| return if (q.act != 0 and l.ck != null) l.checkpoint(s, l.ck.?, q, in, out, rows) else l.onLane(s, q, .fp8, in, out, rows),
             .bf16 => |q| return l.onLane(s, q, .bf16, in, out, rows),
             .q8_0, .iq2xxs => |q| return (l.ggml orelse return error.FormatNotLoaded).decode(s, q, in.x, in.ldx, rows, out, .bf16),
-            .tfq6 => |q| return @import("tfq6_project.zig").project(l.tfq6 orelse return error.FormatNotLoaded, s, q, in.x, in.ldx, out, rows),
+            .tfq6 => |q| return tfq6_project.project(l.tfq6 orelse return error.FormatNotLoaded, s, q, in.x, in.ldx, out, rows),
         }
     }
 
@@ -167,7 +168,7 @@ pub const Linear = struct {
             .bf16 => |q| return l.onLane(s, q, .bf16, in, out, rows),
             // prompt rows always take the prompt GEMM: a row's bits must not depend on where a prompt's chunks are cut
             .q8_0, .iq2xxs => |q| return (l.ggml orelse return error.FormatNotLoaded).promptRows(s, q, in.x, in.ldx, rows, out, .bf16),
-            .tfq6 => |q| return @import("tfq6_project.zig").project(l.tfq6 orelse return error.FormatNotLoaded, s, q, in.x, in.ldx, out, rows),
+            .tfq6 => |q| return tfq6_project.project(l.tfq6 orelse return error.FormatNotLoaded, s, q, in.x, in.ldx, out, rows),
         }
     }
 
