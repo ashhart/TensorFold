@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const fp8_ref = @import("contract_qsa_fp8_reference.zig");
+const score_diag = @import("contract_qsa_fp8_score_diagnostic.zig");
 
 const max_lanes = 32;
 const ratio = 4;
@@ -121,16 +122,17 @@ fn scoreOutputValid(bytes: []const u8, query: []const u8, pooled: []const u8, qu
             const at = (row * stride + block) * @sizeOf(f32);
             const bits = std.mem.readInt(u32, bytes[at..][0..4], .little);
             if (block >= written) {
-                if (bits != 0xffffffff) return false;
+                if (bits != 0xffffffff) return score_diag.unexpectedWrite(row, query_row0, block, bits);
                 continue;
             }
             const actual: f32 = @bitCast(bits);
-            if (!std.math.isFinite(actual)) return false;
+            if (!std.math.isFinite(actual)) return score_diag.nonfinite(row, query_row0, block, bits);
             const reference = scoreReference(query, pooled, query_row0, row, block);
             const got: f64 = actual;
             const expected = reference.unscaled / divisor;
             const tolerance = 3e-4 * @max(1.0, @abs(expected));
-            if (@abs(got - expected) > tolerance) return false;
+            const abs_error = @abs(got - expected);
+            if (abs_error > tolerance) return score_diag.mismatch(query, pooled, query_row0 + row, block, bits, got, expected, abs_error, tolerance, divisor);
         }
     }
     return true;
