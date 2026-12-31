@@ -64,6 +64,7 @@ pub const Group = struct {
         g.fast = null;
         if (g.multi) |m| m.deinit(m.ctx);
         g.multi = null;
+        if (g.p2p) |p| p.unhook(g); // the peer stores' IPC mapping, region and status go with the wires
     }
 
     /// Once only, and never after an abort: an owner's unwind and its abort share `aborted`.

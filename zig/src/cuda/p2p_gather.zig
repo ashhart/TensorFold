@@ -59,11 +59,19 @@ pub const Gather = struct {
         if (g.world != 2) return null;
         const self = try gpa.create(Gather);
         var keep = false;
-        defer if (!keep) gpa.destroy(self);
-        self.* = .{ .d = d, .gpa = gpa, .ipc = undefined, .f = f, .stream = s.handle, .rank = @intCast(g.rank), .cap = cap / 16 * 16, .status = undefined, .status_dev = 0, .timeout_ns = timeout_ns };
-        var mine: Offer = .{ .ok = 0, .cap_kib = @intCast(self.cap >> 10), .handle = std.mem.zeroes(IpcHandle) };
         var have_ipc = false;
         var have_status = false;
+        defer { // every error exit and the not-both-ranks-agreed exit release what was taken
+            if (!keep) {
+                if (self.peer != 0) _ = self.ipc.close(self.peer);
+                if (self.region != 0) _ = d.api.cuMemFree_v2(self.region);
+                if (have_status) self.status.free();
+                if (have_ipc) self.ipc.lib.close();
+                gpa.destroy(self);
+            }
+        }
+        self.* = .{ .d = d, .gpa = gpa, .ipc = undefined, .f = f, .stream = s.handle, .rank = @intCast(g.rank), .cap = cap / 16 * 16, .status = undefined, .status_dev = 0, .timeout_ns = timeout_ns };
+        var mine: Offer = .{ .ok = 0, .cap_kib = @intCast(self.cap >> 10), .handle = std.mem.zeroes(IpcHandle) };
         if (wanted and self.cap >= 16) prepare: {
             self.ipc = Ipc.load() catch break :prepare;
             have_ipc = true;
@@ -93,10 +101,6 @@ pub const Gather = struct {
             keep = true;
             return self;
         }
-        if (self.peer != 0) _ = self.ipc.close(self.peer);
-        if (self.region != 0) _ = d.api.cuMemFree_v2(self.region);
-        if (have_status) self.status.free();
-        if (have_ipc) self.ipc.lib.close();
         return null;
     }
 
