@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
+
 lanes: share masked host draw and greedy helpers in gpu_full across 11 families (#12797)
 
 - Add opt-in warm-L3 residency tier, L3 bandwidth costing, and Linux sysfs L3 budget helper in `core/moe_hetero` (#12783)
