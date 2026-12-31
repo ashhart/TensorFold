@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+#12865 (4238c7e3a2) READY: opt-in Vulkan subgroup lane-order and 32-lane shuffle diagnostic probe with wrong-order negative control; all static gates and Debug+ReleaseSafe Vulkan suites green with planted fault red->green.
+
 - Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
 
 - Server: reserve TCP and Unix serve listeners with `bind()` before checkpoint loading and defer `listen()` until plain serve is ready (#12819).
