@@ -47,5 +47,7 @@ test {
     _ = @import("refusal_hints_test.zig");
     _ = @import("fit_recommend_test.zig");
     _ = @import("image_cmd_test.zig");
+    _ = @import("cluster_reconnect_test.zig");
+    _ = @import("top_hud_test.zig");
     _ = @import("cli.zig");
 }
