@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+fabric: share in-place RDMA remote MoE transport between glm_loop and ling (#12800)
+
 cuda: read TFQ v6 expert width cuts directly on load threads with per-tensor checksums (#12799)
 
 - DeepSeek-V4.1 Metal: add whole-prompt Engram SSD read planner, single-flight row deduplication, and per-request prefetch tickets.
