@@ -226,7 +226,10 @@ fn inspectElf(a: std.mem.Allocator, bytes: []const u8, exec: ?*std.ArrayList([2]
         }
     }
 }
-fn inspectContainer(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !void {
+// Exempts validated zstd cubin ciphertext at base only after every decoded image passes the leak checks.
+fn inspectContainer(a: std.mem.Allocator, bytes: []const u8, root: []const u8, base: usize, exempt: *std.ArrayList([2]usize)) !void {
+    var payloads: std.ArrayList([2]usize) = .empty;
+    defer payloads.deinit(a);
     const head: usize = read(u16, bytes, 6);
     var at = head;
     while (at + 48 <= bytes.len) {
@@ -237,6 +240,7 @@ fn inspectContainer(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !
         if (h < 48 or end > bytes.len) return error.BadFatbin;
         const payload = bytes[start..end];
         if (read(u16, bytes, at) != 2 and (read(u64, bytes, at + 40) & 0x2000 != 0 or std.mem.startsWith(u8, payload, "\x28\xb5\x2f\xfd"))) return error.UnsupportedImageEncoding;
+        if (read(u16, bytes, at) == 2 and std.mem.startsWith(u8, payload, "\x28\xb5\x2f\xfd")) try payloads.append(a, .{ start, end });
         at = end;
     }
     if (bytes.len - at > 7 or !std.mem.allEqual(u8, bytes[at..], 0)) return error.BadFatbin;
@@ -247,6 +251,7 @@ fn inspectContainer(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !
         try inspectElf(a, image.elf, null);
         if (try rawLeak(a, image.elf, root)) return error.PrivateBuildPath;
     }
+    for (payloads.items) |span| try exempt.append(a, .{ base + span[0], base + span[1] });
 }
 const MachOSection = struct { start: usize, end: usize, exempt: bool };
 const MachOSegment = struct { start: usize, end: usize };
@@ -366,12 +371,11 @@ fn inspectMachO(a: std.mem.Allocator, bytes: []const u8, exempt: *std.ArrayList(
     }
 }
 pub fn check(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !void {
+    if (try rootLeak(a, bytes, root)) return error.PrivateBuildPath;
     var exempt_ranges: std.ArrayList([2]usize) = .empty;
     defer exempt_ranges.deinit(a);
     try inspectElf(a, bytes, &exempt_ranges);
     try inspectMachO(a, bytes, &exempt_ranges);
-    sortExemptRanges(&exempt_ranges);
-    if (try rootLeak(a, bytes, root) or try scanLeak(a, bytes, exempt_ranges.items)) return error.PrivateBuildPath;
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, bytes, at, magic)) |start| {
         at = start + 4;
@@ -387,7 +391,9 @@ pub fn check(a: std.mem.Allocator, bytes: []const u8, root: []const u8) !void {
             if (start == 0) return error.BadFatbin;
             continue;
         }
-        try inspectContainer(a, bytes[start..end], root);
+        try inspectContainer(a, bytes[start..end], root, start, &exempt_ranges);
         at = end;
     }
+    sortExemptRanges(&exempt_ranges);
+    if (try scanLeak(a, bytes, exempt_ranges.items)) return error.PrivateBuildPath;
 }
