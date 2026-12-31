@@ -1,6 +1,8 @@
 // Two ranks on one host: a small all-gather as one-shot stores into the peer's memory (cuda/p2p_gather.zig).
 #pragma once
 
+#include "glm_pdl.cuh"
+
 #include <stdint.h>
 
 namespace glm_p2p {
@@ -40,6 +42,7 @@ extern "C" __global__ void __launch_bounds__(512) tf_glm_p2p_gather(const uint4*
                                                                      uint32_t epoch, uint64_t timeout_ns,
                                                                      uint32_t* status) {
   using namespace glm_p2p;
+  glm_pdl::enter(); // the gather follows the stream's prior kernel; its writes (the staged partials) must be visible
   const int b = blockIdx.x;
   const int64_t per = (n16 + gridDim.x - 1) / gridDim.x;
   const int64_t lo = min(n16, (int64_t)b * per), hi = min(n16, lo + per);
