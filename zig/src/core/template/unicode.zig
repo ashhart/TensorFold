@@ -93,6 +93,56 @@ fn mapped(runs: []const [4]i32, special: []const [4]u21, cp: u21, out: *[3]u21) 
     return 1;
 }
 
+/// Whether `cp` falls in one of a table's sorted non-overlapping [first, last, stride] runs.
+fn inStridedTable(t: []const [3]u21, cp: u21) bool {
+    var lo: usize = 0;
+    var hi: usize = t.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        const r = t[mid];
+        if (cp < r[0]) hi = mid else if (cp > r[1]) lo = mid + 1 else return (cp - r[0]) % r[2] == 0;
+    }
+    return false;
+}
+
+/// Whether `s` has at least one cased code point and every cased code point is lowercase (Python str.islower).
+pub fn isLower(s: []const u8) bool {
+    var has_cased = false;
+    var i: usize = 0;
+    while (i < s.len) {
+        if (s[i] < 0x80) {
+            const b = s[i];
+            i += 1;
+            if (b >= 'A' and b <= 'Z') return false;
+            if (b >= 'a' and b <= 'z') has_cased = true;
+            continue;
+        }
+        const cp = next(s, &i);
+        if (inStridedTable(&data.is_upper, cp) or inTable(&data.is_title, cp)) return false;
+        if (inStridedTable(&data.is_lower, cp)) has_cased = true;
+    }
+    return has_cased;
+}
+
+/// Whether `s` has at least one cased code point and every cased code point is uppercase (Python str.isupper).
+pub fn isUpper(s: []const u8) bool {
+    var has_cased = false;
+    var i: usize = 0;
+    while (i < s.len) {
+        if (s[i] < 0x80) {
+            const b = s[i];
+            i += 1;
+            if (b >= 'a' and b <= 'z') return false;
+            if (b >= 'A' and b <= 'Z') has_cased = true;
+            continue;
+        }
+        const cp = next(s, &i);
+        if (inStridedTable(&data.is_lower, cp) or inTable(&data.is_title, cp)) return false;
+        if (inStridedTable(&data.is_upper, cp)) has_cased = true;
+    }
+    return has_cased;
+}
+
 pub const CaseError = error{OutOfMemory};
 
 /// Python str.lower(), including the Final_Sigma rule for capital sigma.

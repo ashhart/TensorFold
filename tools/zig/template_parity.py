@@ -450,7 +450,7 @@ def compare(corpus, results, labels):
 
 
 def unicode_tables():
-    """Python's own str.isprintable, str.lower and str.upper as compact Zig tables."""
+    """Python's own str.isprintable, str.islower, str.isupper, str.lower and str.upper as compact Zig tables."""
     cps = [cp for cp in range(0x110000) if not 0xD800 <= cp <= 0xDFFF]
 
     def ranges(pred):
@@ -468,6 +468,25 @@ def unicode_tables():
     cased = ranges(lambda cp: cp not in surrogate and (chr(cp) + sigma).lower()[-1] == "\u03c2")
     ignorable = ranges(lambda cp: cp not in surrogate and ("A" + sigma + chr(cp)).lower()[1] == "\u03c2" and ("A" + sigma + chr(cp) + "a").lower()[1] != "\u03c2")
     bounds = ranges(lambda cp: cp in surrogate or not chr(cp).isprintable())
+
+    def strided(pred):
+        hit = {cp for cp in cps if pred(cp)}
+        out, keys, i = [], sorted(hit), 0
+        while i < len(keys):
+            first, best = keys[i], (keys[i], 1)
+            for stride in (1, 2):
+                last = first
+                while (last + stride) in hit and (stride == 1 or (last + 1) not in hit):
+                    last += stride
+                if last > best[0]:
+                    best = (last, stride)
+            out.append((first, best[0], best[1]))
+            i += (best[0] - first) // best[1] + 1 if best[1] == 1 else sum(1 for c in range(first, best[0] + 1, best[1]))
+        return out
+
+    is_lower = strided(lambda cp: chr(cp).islower())
+    is_upper = strided(lambda cp: chr(cp).isupper())
+    is_title = ranges(lambda cp: cp not in surrogate and chr(cp).istitle() and not chr(cp).isupper() and not chr(cp).islower())
 
     def runs(method):
         single, special = {}, []
@@ -503,6 +522,9 @@ def unicode_tables():
     def run_rows(table):
         return rows([f".{{ 0x{a:x}, 0x{b:x}, {d}, {s} }}," for a, b, d, s in table], 4)
 
+    def strided_rows(table):
+        return rows([f".{{ 0x{a:x}, 0x{b:x}, {s} }}," for a, b, s in table], 4)
+
     def special_rows(table):
         return rows(["." + "{ " + ", ".join(f"0x{c:x}" for c in row) + " }," for row in table], 4)
 
@@ -515,6 +537,12 @@ def unicode_tables():
         "pub const cased = [_]u21{", rows([f"0x{b:x}," for b in cased], 12), "};",
         "/// Code points Python's Final_Sigma rule skips as case-ignorable, as [first, last] pairs.",
         "pub const case_ignorable = [_]u21{", rows([f"0x{b:x}," for b in ignorable], 12), "};",
+        "/// Lowercase runs [first, last, stride] for str.islower().",
+        "pub const is_lower = [_][3]u21{", strided_rows(is_lower), "};",
+        "/// Uppercase runs [first, last, stride] for str.isupper().",
+        "pub const is_upper = [_][3]u21{", strided_rows(is_upper), "};",
+        "/// Titlecase-only [first, last] pairs that reject both str.islower() and str.isupper().",
+        "pub const is_title = [_]u21{", rows([f"0x{b:x}," for b in is_title], 12), "};",
         "/// Lowercase runs [first, last, delta, stride] for single code point mappings.",
         "pub const lower = [_][4]i32{", run_rows(lower), "};",
         "/// Code points whose lowercase is several code points, zero padded.",

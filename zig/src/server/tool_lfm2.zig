@@ -340,8 +340,16 @@ const Scanner = struct {
             const c = p.s[p.i];
             switch (c) {
                 '"', '\'' => {
-                    p.i += 1;
-                    while (p.i < p.s.len and p.s[p.i] != c) p.i += if (p.s[p.i] == '\\') 2 else 1;
+                    const triple = p.i + 2 < p.s.len and p.s[p.i + 1] == c and p.s[p.i + 2] == c;
+                    p.i += if (triple) 3 else 1;
+                    while (p.i < p.s.len) {
+                        if (p.s[p.i] == '\\') {
+                            p.i += 2;
+                        } else if (p.s[p.i] == c and (!triple or (p.i + 2 < p.s.len and p.s[p.i + 1] == c and p.s[p.i + 2] == c))) {
+                            if (triple) p.i += 2;
+                            break;
+                        } else p.i += 1;
+                    }
                     if (p.i >= p.s.len) return null;
                 },
                 '[', '(', '{' => depth += 1,
