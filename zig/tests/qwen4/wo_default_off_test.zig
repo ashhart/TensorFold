@@ -13,7 +13,7 @@ const c_env = if (builtin.os.tag == .windows) struct {
     extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 };
 
-const switches = [_][*:0]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_SG", "TF_WO_BF16_TILED", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64" };
+const switches = [_][*:0]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_SG", "TF_WO_BF16_TILED", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64", "TF_WO_MLX8_DEEPK_4R" };
 
 fn bf16(v: f32) u16 {
     const bits: u32 = @bitCast(v);
@@ -28,8 +28,9 @@ fn float(v: u16) f32 {
 const Arm = struct { name: []const u8, policy: Adapter.Policy, exact: bool, opt_in: bool };
 const arms = [_]Arm{
     .{ .name = "main", .policy = .{}, .exact = true, .opt_in = false },
-    .{ .name = "sg without fast", .policy = .{ .bf16_sg = true, .affine_sg = true, .affine_sg64 = true }, .exact = true, .opt_in = false },
+    .{ .name = "sg without fast", .policy = .{ .bf16_sg = true, .affine_sg = true, .affine_sg64 = true, .affine_deepk_4r = true }, .exact = true, .opt_in = false },
     .{ .name = "fast tiled", .policy = .{ .bf16_fast = true, .affine_fast = true }, .exact = true, .opt_in = true },
+    .{ .name = "fast deepk 4r", .policy = .{ .bf16_fast = true, .affine_fast = true, .affine_deepk_4r = true }, .exact = true, .opt_in = true },
     .{ .name = "fast untiled", .policy = .{ .bf16_fast = true, .bf16_tiled = false, .affine_fast = true, .affine_tiled = false }, .exact = true, .opt_in = true },
     .{ .name = "fast sg", .policy = .{ .bf16_fast = true, .bf16_sg = true, .affine_fast = true, .affine_sg = true }, .exact = false, .opt_in = true },
     .{ .name = "fast sg64", .policy = .{ .bf16_fast = true, .bf16_sg = true, .affine_fast = true, .affine_sg = true, .affine_sg64 = true }, .exact = false, .opt_in = true },

@@ -7,4 +7,5 @@ test {
     _ = @import("tests/qwen4/wo_policy_launch_test.zig");
     _ = @import("tests/qwen4/wo_route_launch_test.zig");
     _ = @import("tests/qwen4/wo_wide_launch_test.zig");
+    _ = @import("tests/qwen4/wo_deepk_4r_parity_test.zig");
 }

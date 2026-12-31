@@ -18,7 +18,7 @@ const c_env = if (builtin.os.tag == .windows) struct {
     extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 };
 
-const switches = [_][*:0]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_TILED", "TF_WO_BF16_SG", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64" };
+const switches = [_][*:0]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_TILED", "TF_WO_BF16_SG", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64", "TF_WO_MLX8_DEEPK_4R" };
 const main_text = @embedFile("../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../kernels/metal/core/weight_only_argmax.metal");
 const opt_text = @embedFile("../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../kernels/metal/core/weight_only_sg4.metal");
 
@@ -56,7 +56,7 @@ test "TF_WO launch: unset, or child switches without FAST, attempt only main's p
     const a = T.allocator;
     for ([_]bool{ false, true }) |children| for ([_]bool{ false, true }) |with_opt| {
         clear();
-        if (children) for ([_][*:0]const u8{ "TF_WO_BF16_SG", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64" }) |name| {
+        if (children) for ([_][*:0]const u8{ "TF_WO_BF16_SG", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64", "TF_WO_MLX8_DEEPK_4R" }) |name| {
             _ = c_env.setenv(name, "1", 1);
         };
         if (children) _ = c_env.setenv("TF_WO_BF16_TILED", "0", 1);

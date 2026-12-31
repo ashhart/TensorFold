@@ -11,7 +11,8 @@ const opt_text = @embedFile("../../kernels/metal/core/weight_only_gemv.metal") +
 const fast: M.Policy = .{ .bf16_fast = true, .affine_fast = true };
 const flat: M.Policy = .{ .bf16_fast = true, .bf16_tiled = false, .affine_fast = true, .affine_tiled = false };
 const sg: M.Policy = .{ .bf16_fast = true, .bf16_sg = true, .affine_fast = true, .affine_sg = true };
-const all: M.Policy = .{ .bf16_fast = true, .bf16_sg = true, .affine_fast = true, .affine_sg = true, .affine_sg64 = true };
+const deep4: M.Policy = .{ .bf16_fast = true, .affine_fast = true, .affine_deepk_4r = true };
+const all: M.Policy = .{ .bf16_fast = true, .bf16_sg = true, .affine_fast = true, .affine_sg = true, .affine_sg64 = true, .affine_deepk_4r = true };
 
 fn load(a: std.mem.Allocator, with_opt: bool, opts: M.Options) !M.Kernels {
     const t = try M.source(a, @embedFile("../../kernels/metal/core/weight_only.h"), if (with_opt) main_text ++ opt_text else main_text, false);
@@ -71,6 +72,12 @@ const cases = [_]Case{
     .{ .policy = fast, .format = .mlx8, .rows = 1, .n = 512, .k = 2048, .want = "tf_wo_mlx8_gemv_deepk", .gx = 512, .gy = 1, .threads = 256 },
     .{ .policy = fast, .format = .mlx4, .rows = 1, .n = 600, .k = 2048, .want = "tf_wo_mlx4_gemv_wide", .gx = 38, .gy = 1, .threads = 128 },
     .{ .policy = fast, .format = .mlx8, .rows = 9, .n = 512, .k = 2048, .want = "tf_wo_mlx8_gemm_wide_4r", .gx = 32, .gy = 3, .threads = 128 },
+    .{ .policy = deep4, .format = .mlx8, .rows = 4, .n = 256, .k = 8192, .want = "tf_wo_mlx8_gemm_deepk_4r", .gx = 256, .gy = 1, .threads = 256 },
+    .{ .policy = deep4, .format = .mlx8, .rows = 9, .n = 512, .k = 2048, .want = "tf_wo_mlx8_gemm_deepk_4r", .gx = 512, .gy = 3, .threads = 256 },
+    .{ .policy = deep4, .format = .mlx4, .rows = 4, .n = 256, .k = 8192, .want = "tf_wo_mlx4_gemm_deepk_4r", .gx = 256, .gy = 1, .threads = 256 },
+    .{ .policy = deep4, .format = .mlx4, .rows = 5, .n = 512, .k = 2048, .want = "tf_wo_mlx4_gemm_deepk_4r", .gx = 512, .gy = 2, .threads = 256 },
+    .{ .policy = deep4, .format = .mlx4, .rows = 4, .n = 40, .k = 2048, .want = "tf_wo_mlx4_gemm_wide_4r", .gx = 3, .gy = 1, .threads = 128 },
+    .{ .policy = deep4, .format = .mlx8, .rows = 4, .n = 600, .k = 2048, .want = "tf_wo_mlx8_gemm_wide_4r", .gx = 38, .gy = 1, .threads = 128 },
     .{ .policy = flat, .format = .mlx4, .rows = 9, .n = 512, .k = 2048, .want = "tf_wo_mlx4_gemv_wide", .gx = 32, .gy = 9, .threads = 128 },
     .{ .policy = all, .format = .mlx4, .rows = 1, .n = 512, .k = 2048, .want = "tf_wo_mlx4_gemv_deepk", .gx = 512, .gy = 1, .threads = 256 },
     .{ .policy = all, .format = .mlx8, .rows = 16, .n = 136, .k = 1024, .want = "tf_wo_mlx8_gemm_sg", .gx = 3, .gy = 1, .threads = 128 },
@@ -122,12 +129,14 @@ test "TF_WO launch: each policy attempts exactly the pipelines it can select" {
     const Want = struct { policy: M.Policy, count: usize };
     for ([_]Want{
         .{ .policy = .{}, .count = 0 },
-        .{ .policy = .{ .bf16_sg = true, .bf16_tiled = false, .affine_sg = true, .affine_sg64 = true }, .count = 0 },
+        .{ .policy = .{ .bf16_sg = true, .bf16_tiled = false, .affine_sg = true, .affine_sg64 = true, .affine_deepk_4r = true }, .count = 0 },
         .{ .policy = fast, .count = 10 },
         .{ .policy = flat, .count = 6 },
         .{ .policy = sg, .count = 16 },
-        .{ .policy = all, .count = 18 },
+        .{ .policy = deep4, .count = 12 },
+        .{ .policy = all, .count = 20 },
         .{ .policy = .{ .affine_fast = true, .affine_sg = true, .affine_sg64 = true }, .count = 12 },
+        .{ .policy = .{ .affine_fast = true, .affine_tiled = false, .affine_deepk_4r = true }, .count = 4 },
     }) |c| {
         metal.attempt_count = 0;
         var k = try load(a, true, .{ .wo = c.policy });
@@ -148,7 +157,7 @@ test "TF_WO launch: the strict reader takes exactly 0 or 1 for each setting and 
         }
     };
     try T.expectEqual(M.Policy{}, try M.policyFrom(Env{ .name = "", .raw = "" }));
-    const names = [_][]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_TILED", "TF_WO_BF16_SG", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64", "TF_WO_SPLIT" };
+    const names = [_][]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_TILED", "TF_WO_BF16_SG", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64", "TF_WO_MLX8_DEEPK_4R", "TF_WO_SPLIT" };
     inline for (@typeInfo(M.Policy).@"struct".field_names, names) |field, name| {
         for ([_][]const u8{ "0", "1" }) |raw| {
             const got = try M.policyFrom(Env{ .name = name, .raw = raw });
@@ -160,7 +169,7 @@ test "TF_WO launch: the strict reader takes exactly 0 or 1 for each setting and 
             try T.expectError(error.InvalidEnvironment, M.policyFrom(Env{ .name = name, .raw = raw }));
         }
     }
-    try T.expect(!(M.Policy{ .bf16_sg = true, .affine_sg = true, .affine_sg64 = true, .bf16_tiled = false }).any());
+    try T.expect(!(M.Policy{ .bf16_sg = true, .affine_sg = true, .affine_sg64 = true, .affine_deepk_4r = true, .bf16_tiled = false }).any());
 }
 
 test "TF_WO launch: the reader refuses TF_WO_SPLIT beside an active SG setting and takes it beside the rest" {

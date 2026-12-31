@@ -244,3 +244,63 @@
 #undef TF_MLX4_WIDE_ST
     }
 }
+
+// Bit-exact tiled 4-row 4-bit affine (mlx4, group 64, BF16 scale/bias) GEMM for narrow-N/deep-K (rows>=2, K%64==0).
+[[max_total_threads_per_threadgroup(256)]] [[kernel]] void tf_wo_mlx4_gemm_deepk_4r(
+    device const ushort* x [[buffer(0)]], device const uchar* w [[buffer(1)]],
+    device const uchar* s [[buffer(2)]], device const uchar* b [[buffer(3)]],
+    device ushort* out [[buffer(4)]], constant TfWeightOnly& p [[buffer(5)]],
+    constant int& repetition [[buffer(6)]], uint lid [[thread_index_in_threadgroup]],
+    uint2 group [[threadgroup_position_in_grid]]) {
+    (void)repetition;
+    const int col = int(group.x);
+    const int row0 = int(group.y) * 4;
+    if (col >= p.n || row0 >= p.rows) return;
+
+    const int lane = int(lid & 31u);
+    const int sg = int(lid >> 5);
+    const int K = p.k;
+    const int NG = K >> 6;
+    const int cnt = min(4, p.rows - row0);
+    const device uchar* wc = w + ulong(col) * ulong(K / 2);
+    const device ushort* sc = (const device ushort*)s + ulong(col) * ulong(NG);
+    const device ushort* bi = (const device ushort*)b + ulong(col) * ulong(NG);
+    const device ushort* xr0 = x + ulong(row0) * ulong(K);
+    const device ushort* xr1 = (cnt > 1) ? (xr0 + ulong(K)) : xr0;
+    const device ushort* xr2 = (cnt > 2) ? (xr0 + 2 * ulong(K)) : xr0;
+    const device ushort* xr3 = (cnt > 3) ? (xr0 + 3 * ulong(K)) : xr0;
+
+    threadgroup float grp_sum[4][256];
+    for (int g = sg; g < NG; g += 8) {
+        const int k0 = (g << 6) + lane;
+        const int k1 = k0 + 32;
+        const float scale = simd_broadcast(lane == 0 ? tf_wo_bf(sc[g]) : 0.0f, 0);
+        const float bias = simd_broadcast(lane == 0 ? tf_wo_bf(bi[g]) : 0.0f, 0);
+        const float w0 = fma(TF_MLX4_CODE(wc, k0), scale, bias);
+        const float w1 = fma(TF_MLX4_CODE(wc, k1), scale, bias);
+
+        float p0 = fma(tf_wo_bf(xr0[k1]), w1, fma(tf_wo_bf(xr0[k0]), w0, 0.0f));
+        float p1 = (cnt > 1) ? fma(tf_wo_bf(xr1[k1]), w1, fma(tf_wo_bf(xr1[k0]), w0, 0.0f)) : 0.0f;
+        float p2 = (cnt > 2) ? fma(tf_wo_bf(xr2[k1]), w1, fma(tf_wo_bf(xr2[k0]), w0, 0.0f)) : 0.0f;
+        float p3 = (cnt > 3) ? fma(tf_wo_bf(xr3[k1]), w1, fma(tf_wo_bf(xr3[k0]), w0, 0.0f)) : 0.0f;
+        for (ushort off = 16; off > 0; off >>= 1) {
+            p0 += simd_shuffle_xor(p0, off);
+            p1 += simd_shuffle_xor(p1, off);
+            p2 += simd_shuffle_xor(p2, off);
+            p3 += simd_shuffle_xor(p3, off);
+        }
+        if (lane == 0) {
+            grp_sum[0][g] = p0;
+            if (cnt > 1) grp_sum[1][g] = p1;
+            if (cnt > 2) grp_sum[2][g] = p2;
+            if (cnt > 3) grp_sum[3][g] = p3;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (int(lid) < cnt) {
+        const int r = int(lid);
+        float total = 0.0f;
+        for (int g = 0; g < NG; ++g) total += grp_sum[r][g];
+        out[ulong(row0 + r) * ulong(p.n) + ulong(col)] = tf_wo_round(total);
+    }
+}
