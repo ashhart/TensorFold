@@ -24,11 +24,11 @@
 //
 // Compile & run (NVIDIA CUDA, RTX 3060 sm_86):
 //   nvcc -O3 -arch=sm_86 tools/zerolattice_lm_head_shortlist.cu -o /tmp/zl_shortlist && /tmp/zl_shortlist
-//   Measured: 0/1024 CPU oracle, 0/200058 UB violations, 6/6 scenarios PASS,
+//   Measured: 0/1024 CPU oracle, 0/200058 UB violations, 7/7 scenarios PASS,
 //             1.361 ms -> 0.864 ms (1.58x), traffic 439.6 -> 234.3 MiB (1.88x).
 // Compile & run (AMD HIP, RX 9070 XT gfx1201, ROCm 7.2.1):
 //   hipcc -O3 --offload-arch=gfx1201 -x hip tools/zerolattice_lm_head_shortlist.cu -o /tmp/zl_shortlist && /tmp/zl_shortlist
-//   Measured: 0/1024 CPU oracle, 0/200058 UB violations, 6/6 scenarios PASS,
+//   Measured: 0/1024 CPU oracle, 0/200058 UB violations, 7/7 scenarios PASS,
 //             0.736 ms -> 0.453 ms (1.62x), traffic 439.6 -> 234.3 MiB (1.88x).
 
 #include "zerolattice_lm_head_shortlist.cuh"
@@ -133,23 +133,25 @@ int main(int argc, char** argv) {
     ZlDeviceBufs d;
     d.alloc(V, K, cap);
 
-    auto upload_and_build = [&](const std::vector<uint8_t>& w_h, const std::vector<uint16_t>& s_h) {
+    auto upload_and_build = [&](const std::vector<uint8_t>& w_h, const std::vector<uint16_t>& s_h,
+                                const std::vector<int8_t>& x_h) {
         CHECK_GPU(Memcpy(d.w, w_h.data(), w_h.size(), GPU(MemcpyHostToDevice)));
         CHECK_GPU(Memcpy(d.srow, s_h.data(), s_h.size() * sizeof(uint16_t), GPU(MemcpyHostToDevice)));
-        CHECK_GPU(Memcpy(d.xq, h_xq.data(), h_xq.size(), GPU(MemcpyHostToDevice)));
+        CHECK_GPU(Memcpy(d.xq, x_h.data(), x_h.size(), GPU(MemcpyHostToDevice)));
         zl_build_q4_kernel<<<std::min(vgrid, 4096), 256>>>(d.w, V, K, d.q4, d.sg, d.err);
         CHECK_LAUNCH();
         CHECK_GPU(DeviceSynchronize());
     };
 
-    auto run_scenario = [&](bool check_ub_all, const std::vector<uint8_t>& w_h,
-                            const std::vector<uint16_t>& s_h, std::vector<float>* base_out = nullptr) {
+    auto run_scenario = [&](float step_mg, bool check_ub_all, const std::vector<uint8_t>& w_h,
+                            const std::vector<uint16_t>& s_h, const std::vector<int8_t>& x_h,
+                            std::vector<float>* base_out = nullptr) {
         ScenarioResult res{};
         CHECK_GPU(Memset(d.base_best, 0, sizeof(unsigned long long)));
         CHECK_GPU(Memset(d.logits, 0xA5, size_t(V) * sizeof(float)));
         CHECK_GPU(Memset(d.out_tok, 0xDE, sizeof(uint32_t)));
         CHECK_GPU(Memset(d.out_logit, 0xDE, sizeof(float)));
-        baseline_plain8_gemv_argmax_kernel<<<vgrid, 256>>>(d.w, d.srow, d.xq, mg, V, K, d.logits, d.base_best);
+        baseline_plain8_gemv_argmax_kernel<<<vgrid, 256>>>(d.w, d.srow, d.xq, step_mg, V, K, d.logits, d.base_best);
         CHECK_LAUNCH();
         extract_winner_kernel<<<1, 32>>>(d.base_best, d.logits, nullptr, V, d.out_tok, d.out_logit);
         CHECK_LAUNCH();
@@ -169,15 +171,15 @@ int main(int argc, char** argv) {
         CHECK_GPU(Memset(d.out_tok, 0xAD, sizeof(uint32_t)));
         CHECK_GPU(Memset(d.out_logit, 0xAD, sizeof(float)));
 
-        zl_stage1_kernel<<<vgrid, 256>>>(d.q4, d.sg, d.err, d.srow, d.xq, mg, V, K, d.ub, d.best);
+        zl_stage1_kernel<<<vgrid, 256>>>(d.q4, d.sg, d.err, d.srow, d.xq, step_mg, V, K, d.ub, d.best);
         CHECK_LAUNCH();
         zl_exact_best_kernel<<<1, 32>>>(
-            d.w, d.srow, d.xq, mg, V, K, d.best, d.final_best, d.Lbest, d.best_row, d.surv_cnt, d.logits);
+            d.w, d.srow, d.xq, step_mg, V, K, d.best, d.final_best, d.Lbest, d.best_row, d.surv_cnt, d.logits);
         CHECK_LAUNCH();
         zl_filter_kernel<<<fgrid, 256>>>(d.ub, d.Lbest, d.best_row, V, cap, d.surv_idx, d.surv_cnt);
         CHECK_LAUNCH();
         zl_rescore_argmax_kernel<<<pgrid, 256>>>(
-            d.w, d.srow, d.xq, mg, V, K, cap, d.surv_idx, d.surv_cnt, d.logits, d.final_best);
+            d.w, d.srow, d.xq, step_mg, V, K, cap, d.surv_idx, d.surv_cnt, d.logits, d.final_best);
         CHECK_LAUNCH();
         extract_winner_kernel<<<1, 32>>>(d.final_best, d.logits, d.best_row, V, d.out_tok, d.out_logit);
         CHECK_LAUNCH();
@@ -191,7 +193,7 @@ int main(int argc, char** argv) {
             CHECK_GPU(Memcpy(h_ub.data(), d.ub, size_t(V) * sizeof(float), GPU(MemcpyDeviceToHost)));
             for (int r = 0; r < V; ++r) {
                 float pre_z = 0.0f;
-                cpu_exact_plain8_row(w_h.data(), h_xq.data(), s_h.data(), mg, K, r, &pre_z);
+                cpu_exact_plain8_row(w_h.data(), x_h.data(), s_h.data(), step_mg, K, r, &pre_z);
                 if (!std::isfinite(h_ub[r]) || pre_z > h_ub[r]) ++res.ub_violations;
             }
         }
@@ -199,9 +201,19 @@ int main(int argc, char** argv) {
     };
 
     int total_failures = 0;
-    upload_and_build(h_w, h_srow);
+    // Host monotonicity check on f2h_bits across [65504, 65536] carry boundary and +-Inf
+    {
+        const bool mono_ok = (f2h_bits(65504.0f) == 0x7BFFu) && (f2h_bits(65520.0f) == 0x7BFFu) &&
+                             (f2h_bits(65535.0f) == 0x7BFFu) && (f2h_bits(65536.0f) == 0x7BFFu) &&
+                             (f2h_bits(-65520.0f) == 0xFBFFu) && (f2h_bits(INFINITY) == 0x7C00u) &&
+                             (f2h_bits(-INFINITY) == 0xFC00u);
+        std::printf("ZL_F2H_MONOTONIC: %s\n", mono_ok ? "PASS" : "FAIL");
+        if (!mono_ok) ++total_failures;
+    }
+
+    upload_and_build(h_w, h_srow, h_xq);
     std::vector<float> base_logits;
-    ScenarioResult s1 = run_scenario(true, h_w, h_srow, &base_logits);
+    ScenarioResult s1 = run_scenario(mg, true, h_w, h_srow, h_xq, &base_logits);
 
     int cpu_mismatches = 0;
     const int oracle_rows = std::min(1024, V), half_o = oracle_rows / 2;
@@ -236,8 +248,8 @@ int main(int argc, char** argv) {
         auto s2 = h_srow;
         std::memcpy(w2.data() + size_t(V - 1) * K, w2.data() + size_t(peak_row) * K, K);
         s2[V - 1] = f2h_bits(h2f_bits(s2[peak_row]) * 1.003f);
-        upload_and_build(w2, s2);
-        verify("near_tie_tail", run_scenario(false, w2, s2), false, static_cast<uint32_t>(V - 1));
+        upload_and_build(w2, s2, h_xq);
+        verify("near_tie_tail", run_scenario(mg, false, w2, s2, h_xq), false, static_cast<uint32_t>(V - 1));
     }
     // Scenario 3: Exact bit-identical tie -> lowest token ID must win
     {
@@ -247,8 +259,8 @@ int main(int argc, char** argv) {
         std::memcpy(w3.data() + size_t(tie_lo) * K, w3.data() + size_t(peak_row) * K, K);
         std::memcpy(w3.data() + size_t(V - 1) * K, w3.data() + size_t(peak_row) * K, K);
         s3[tie_lo] = s3[V - 1] = s3[peak_row];
-        upload_and_build(w3, s3);
-        verify("exact_tie_lowest_id", run_scenario(false, w3, s3), false, static_cast<uint32_t>(tie_lo));
+        upload_and_build(w3, s3, h_xq);
+        verify("exact_tie_lowest_id", run_scenario(mg, false, w3, s3, h_xq), false, static_cast<uint32_t>(tie_lo));
     }
     // Scenario 4: Signed-zero tie (-0.0f at row 5 vs +0.0f at row 10, all others negative)
     {
@@ -261,8 +273,8 @@ int main(int argc, char** argv) {
         }
         s4[5] = f2h_bits(-0.015f);
         s4[10] = f2h_bits(+0.015f);
-        upload_and_build(w4, s4);
-        verify("signed_zero_tie", run_scenario(false, w4, s4), false, 5u);
+        upload_and_build(w4, s4, h_xq);
+        verify("signed_zero_tie", run_scenario(mg, false, w4, s4, h_xq), false, 5u);
     }
     // Scenario 5: All-negative vocabulary (L_best < 0)
     {
@@ -275,8 +287,8 @@ int main(int argc, char** argv) {
             for (int k = 0; k < K; ++k) dst[k] = static_cast<uint8_t>(128 + (h_xq[k] >= 0 ? -st : st));
             s5[r] = f2h_bits(0.020f);
         }
-        upload_and_build(w5, s5);
-        verify("all_negative_logits", run_scenario(false, w5, s5), false, static_cast<uint32_t>(neg_win));
+        upload_and_build(w5, s5, h_xq);
+        verify("all_negative_logits", run_scenario(mg, false, w5, s5, h_xq), false, static_cast<uint32_t>(neg_win));
     }
     // Scenario 6: Survivor-cap overflow (> cap) exercises full-vocab exact fallback
     {
@@ -284,8 +296,37 @@ int main(int argc, char** argv) {
         std::vector<uint16_t> s6(V, f2h_bits(0.001f));
         uint8_t* dst = w6.data() + size_t(V - 3) * K;
         for (int k = 0; k < 64; ++k) dst[k] = static_cast<uint8_t>(128 + (h_xq[k] >= 0 ? 1 : -1));
-        upload_and_build(w6, s6);
-        verify("overflow_fallback", run_scenario(false, w6, s6), true, static_cast<uint32_t>(V - 3));
+        upload_and_build(w6, s6, h_xq);
+        verify("overflow_fallback", run_scenario(mg, false, w6, s6, h_xq), true, static_cast<uint32_t>(V - 3));
+    }
+    // Scenario 7: Zero-residual opposing-sign FP32 cancellation crossing 2^24 (err2 == 0)
+    {
+        std::vector<uint8_t> w7(size_t(V) * K, 128u);
+        std::vector<uint16_t> s7(V, f2h_bits(0.5f));
+        std::vector<int8_t> x7(K, 127);
+        x7[0] = 1;
+        x7[8] = 1;
+        x7[16] = 0;
+        const int r_win = 42, r_comp = 50;
+        // Winning row: exact 4-bit (err2 == 0) with opposing-sign groups cancelling above 2^24.
+        uint8_t* rw = w7.data() + size_t(r_win) * K;
+        rw[0] = 128 + 5;
+        rw[8] = 128 - 3;
+        rw[16] = 128 + 7;
+        for (int k = 64; k < K; ++k) {
+            const int sub = (k & 63) >> 3;
+            rw[k] = static_cast<uint8_t>(128 + ((sub & 1) ? -126 : 126));
+        }
+        // Competitor row: clean non-cancelling proxy winner with L_best = bf16(0.015f) < 0.020f.
+        w7[size_t(r_comp) * K + 0] = 128 + 1;
+        s7[r_comp] = f2h_bits(0.75f);
+        upload_and_build(w7, s7, x7);
+        ScenarioResult r7 = run_scenario(0.02f, true, w7, s7, x7);
+        if (r7.ub_violations != 0) {
+            std::printf("ZL_UB_SOUNDNESS[zero_err_fp32_cancel]: %d/%d violations FAIL\n", r7.ub_violations, V);
+            ++total_failures;
+        }
+        verify("zero_err_fp32_cancel", r7, false, static_cast<uint32_t>(r_win));
     }
 
     if (total_failures != 0) {
@@ -294,7 +335,7 @@ int main(int argc, char** argv) {
     }
 
     // Warmed 5-round alternating A/B/A micro-benchmark on Scenario 1 (peaked decode)
-    upload_and_build(h_w, h_srow);
+    upload_and_build(h_w, h_srow, h_xq);
     auto run_base = [&]() {
         CHECK_GPU(MemsetAsync(d.base_best, 0, sizeof(unsigned long long), 0));
         baseline_plain8_gemv_argmax_kernel<<<vgrid, 256>>>(d.w, d.srow, d.xq, mg, V, K, d.logits, d.base_best);
