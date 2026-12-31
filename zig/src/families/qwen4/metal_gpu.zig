@@ -106,6 +106,7 @@ pub fn Gpu(comptime M: type) type {
         hc_cascade: ?HcCascade = null,
         ple_readahead: bool = true,
         rope: ?M.Buffer = null,
+        copy_cols: @import("metal_copy_cols.zig").CopyCols(M) = .{},
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
         fn isMetal4(b: *const B) bool {
@@ -160,6 +161,7 @@ pub fn Gpu(comptime M: type) type {
                 out.rope = try b.upload(std.mem.sliceAsBytes(table));
             }
             if (c.ple_count > 0) out.lexical = try Ple.load(a, b.device, c);
+            out.copy_cols = @import("metal_copy_cols.zig").CopyCols(M).load(b.device);
             try @import("prefill_invariant.zig").apply(&out);
             return out;
         }
@@ -273,6 +275,7 @@ pub fn Gpu(comptime M: type) type {
                 }
             }
             if (g.pre_normed) |b| g.backend.release(b);
+            g.copy_cols.deinit();
             if (g.rope) |b| g.backend.release(b);
             g.* = undefined;
         }
@@ -344,6 +347,7 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub const projectColumns = @import("metal_gpu_columns.zig").Columns(*Self, Bf16, Q8, Exl3, Projection.View).project;
+        pub const copyCols = @import("metal_copy_cols.zig").CopyCols(M).runFor;
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
             return if (comptime Bf16 != void) (!w0.isUtq() and !w1.isUtq() and (Utq == void or g.utq == null) and try fast_ops.projectPair(g, w0, w1, x, y0, y1)) else false;
         }

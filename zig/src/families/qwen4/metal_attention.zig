@@ -10,6 +10,33 @@ const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
 pub const source = generation.source;
 pub const flash_nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/qsa_flash_nax.metal");
+/// Pure-copy QSA cache writer replacing per-row blit encoders on queues without Metal 4 BF16 pipelines.
+const default_cache_write_source: []const u8 =
+    \\#include <metal_stdlib>
+    \\using namespace metal;
+    \\struct CacheWriteArgs { uint rows; uint start; uint kv; uint proj_w; uint index_dim; uint v_off; uint ik_off; uint write_k; };
+    \\kernel void qwen4_qsa_cache_write_u16(const device ushort* GP [[buffer(0)]],
+    \\                                      const device ushort* Kin [[buffer(1)]],
+    \\                                      device ushort* Kc [[buffer(2)]],
+    \\                                      device ushort* Vc [[buffer(3)]],
+    \\                                      device ushort* Ic [[buffer(4)]],
+    \\                                      constant CacheWriteArgs& a [[buffer(5)]],
+    \\                                      uint3 tgid [[threadgroup_position_in_grid]],
+    \\                                      uint tid [[thread_index_in_threadgroup]]) {
+    \\    const uint h = tgid.x;
+    \\    const uint r = tgid.y;
+    \\    if (r >= a.rows) return;
+    \\    if (h < a.kv) {
+    \\        const ulong dst = (ulong(a.start + r) * a.kv + h) * 256u + tid;
+    \\        if (a.write_k != 0u) Kc[dst] = Kin[(ulong(r) * a.kv + h) * 256u + tid];
+    \\        Vc[dst] = GP[ulong(r) * a.proj_w + a.v_off + h * 256u + tid];
+    \\    } else {
+    \\        const ulong src = ulong(r) * a.proj_w + a.ik_off;
+    \\        const ulong dst = ulong(a.start + r) * a.index_dim;
+    \\        for (uint d = tid; d < a.index_dim; d += 256u) Ic[dst + d] = GP[src + d];
+    \\    }
+    \\}
+;
 const FlashArgs = extern struct { rows: u32, start: u32, heads: u32, kv: u32, proj_w: u32, round_mid: u32, scale: f32, pad0: u32 = 0 };
 const SparseArgs = extern struct { rows: u32, heads: u32, kv: u32, proj_w: u32, ids_stride: u32, round_mid: u32, scale: f32, row_off: u32 = 0 };
 const IdxScoresArgs = extern struct { rows: u32, nb: u32, widest: u32, top: u32 };
@@ -62,6 +89,7 @@ pub fn Kernels(comptime metal: type) type {
         flash_nax: ?metal.Pipeline = null,
         sparse_nax: ?metal.Pipeline = null,
         idx_scores_nax: ?metal.Pipeline = null,
+        default_cache_pipe: ?metal.Pipeline = null,
         prep_cache_batch: ?metal.Pipeline = null,
         batch_p16: ?metal.Pipeline = null,
         batch_h1: ?metal.Pipeline = null,
@@ -116,6 +144,14 @@ pub fn Kernels(comptime metal: type) type {
             }
             if (try stage.chosen()) try out.loadStage(a, g);
             if (try splitk.requested()) try out.loadSplitkAdapt();
+            if (comptime @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
+                if (metal.Library.fromSourceNoLog(device, default_cache_write_source, metal.CompileOptions.mlx())) |clib| {
+                    defer clib.deinit();
+                    if (metal.Pipeline.initOptional(device, clib, "qwen4_qsa_cache_write_u16", false)) |cp| {
+                        if (cp.maxThreads() >= 256 and cp.simdWidth() == 32) out.default_cache_pipe = cp else cp.deinit();
+                    } else |_| {}
+                } else |_| {}
+            }
             if (metal4) if (comptime @hasDecl(metal.Device, "tensorUnits") and @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
                 if (device.tensorUnits()) {
                     if (metal.Library.fromSourceNoLog(device, flash_nax_source, metal.CompileOptions.mlx())) |flib| {
@@ -160,6 +196,7 @@ pub fn Kernels(comptime metal: type) type {
             if (k.batch_h1) |p| p.deinit();
             if (k.batch_p16) |p| p.deinit();
             if (k.prep_cache_batch) |p| p.deinit();
+            if (k.default_cache_pipe) |cp| cp.deinit();
             if (k.idx_scores_nax) |ip| ip.deinit();
             if (k.sparse_nax) |sp| sp.deinit();
             if (k.flash_nax) |fp| fp.deinit();
@@ -244,7 +281,8 @@ pub fn Kernels(comptime metal: type) type {
                 return c.encode(try session.encoder(), k.pipes[3], &plan, z.score_stride, try g.ids(), v, gated_out, mrope);
             };
             const staged = stage.applies(k.stage_pipe != null, cache_pipe != null, mrope != null, need_scores);
-            const direct_k = (cache_pipe != null and !need_scores) or staged;
+            const eff_cache_pipe = cache_pipe orelse k.default_cache_pipe;
+            const direct_k = (eff_cache_pipe != null and !need_scores) or staged;
             const k_dst: View = if (direct_k) .{
                 .buffer = v[8].buffer,
                 .offset = v[8].offset + p.start * g.kv * 256 * 2,
@@ -275,7 +313,7 @@ pub fn Kernels(comptime metal: type) type {
             e.setBytes(std.mem.asBytes(&p.eps), 5);
             e.dispatchGroups(metal.Size.of(1, g.heads + g.kv + g.index_heads + extra, p.rows), metal.Size.of(256, 1, 1));
             if (!direct_k or staged) e.barrier();
-            if (staged) {} else if (cache_pipe) |cp| {
+            if (staged) {} else if (eff_cache_pipe) |cp| {
                 const ca: CacheArgs = .{
                     .rows = @intCast(p.rows),
                     .start = @intCast(p.start),
