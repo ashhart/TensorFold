@@ -309,6 +309,7 @@ fn runWithAccept(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup, comptime 
     if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
     if (@import("serve_limits.zig").raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
     if (s.early == null and owned_listener == null) owned_listener = serve_listener.open(a, args, authorized.address) orelse return 1;
+    if (owned_listener) |*listener| if (!serve_listener.activate(args.host, listener)) return 1;
     const lis = if (s.early) |e| e.listener else owned_listener.?;
     installSignals(store.enabled());
     const port = lis.port();
