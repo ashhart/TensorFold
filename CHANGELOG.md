@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
+
 - DeepSeek-V4.1 CUDA TP: agree DSpark draft enablement across all ranks at boot before opening checkpoint packs (#12809)
 
 - Core tests: ensure gated async writers fence active sliced gathers and exit before durable-point test fixtures return (#12766)
