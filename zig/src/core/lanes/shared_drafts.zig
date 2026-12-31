@@ -6,6 +6,7 @@ const Engine = @import("engine.zig").Engine;
 const depth = @import("depth.zig");
 const ctx = @import("ctx_bucket.zig");
 const blocks = @import("block_pay.zig");
+const kept_probes = @import("kept_probes.zig");
 
 /// Model.pair_drafts: a round whose head drafts go to exactly two readers caps each reader at `most` (0: off).
 pub fn pairCap(most: u32, depths: []i64) void {
@@ -82,10 +83,11 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     if (e.cfg.shared_most > 0 and limits == null and !blocks.pay(e, plans, fixed, probs, neural, counts)) @memset(out, 0);
     if (limits) |l| {
         if (e.cfg.granted_depth) {
-            if (e.rule.k.keep_probes and e.rule.plain_guard) for (l.who, heads, out) |w, i, *budget| if (neural[i] and w.granted == 0) {
-                budget.* = @intCast(probs[i].len);
-            };
-            try payReserved(e, l.who, probs, heads, sampled, bucket, out);
+            for (l.who, l.held, heads, out) |w, held, i, *budget| {
+                const most = if (neural[i]) probs[i].len else 0;
+                budget.* = kept_probes.reserve(&e.rule, w, held, @intCast(budget.*), most);
+            }
+            try payReserved(e, l, probs, heads, sampled, bucket, out);
         } else if (e.rule.k.hold_costs.len > 0) try payPass(e, l.who, probs, heads, sampled, out);
     }
 }
@@ -98,6 +100,7 @@ fn noCopy(_: *anyopaque, _: *const depth.Who) bool {
 const Limits = struct {
     depths: []const u32, // by plan: the most drafts the rule lets a head stream reserve
     who: []depth.Who, // by head: its last verified grant, repriced by payReserved to the rows reserved now
+    held: []const kept_probes.Wait, // by head, under granted depths: its wait before this round
 };
 
 /// What the depth rule lets each head stream reserve; `out` is its scratch, `budgets` overwrites it.
@@ -109,6 +112,8 @@ fn costLimits(e: *Engine, plans: []const win.Plan, heads: []const usize, sampled
         w.* = win.who(plans[i].stream);
         w.streams = plans.len;
     }
+    const held = try a.alloc(kept_probes.Wait, if (e.cfg.granted_depth) heads.len else 0);
+    for (held, who[0..held.len]) |*h, w| h.* = .of(w);
     const probe: depth.Probe = .{ .ptr = e, .copy = noCopy };
     const bucket = ctx.ofPlans(plans);
     if (e.cfg.granted_depth) {
@@ -119,7 +124,7 @@ fn costLimits(e: *Engine, plans: []const win.Plan, heads: []const usize, sampled
     const limits = try a.alloc(u32, plans.len);
     @memset(limits, e.cfg.most_drafts);
     for (heads, out) |i, d| limits[i] = @intCast(@max(0, d));
-    return .{ .depths = limits, .who = who };
+    return .{ .depths = limits, .who = who, .held = held };
 }
 
 /// Freshly observed rate at `at`, else prior-scaled miss rate from the nearest fresh shallower depth.
@@ -151,11 +156,12 @@ pub fn markTrimmed(who: depth.Who, kept: usize, offered: usize) void {
     for (kept..end) |j| st.seen[j] = st.depth_rounds;
 }
 
-/// Price only reserved holds; a zero-grant probe survives if it received fresh rows, or by `keep_probes`.
-fn payReserved(e: *Engine, who: []depth.Who, probs: []const []const f64, heads: []const usize, sampled: bool, bucket: u8, out: []i64) !void {
+/// Price only reserved holds: a zero-grant probe survives with fresh rows or by `keep_probes`, a refused one waits on.
+fn payReserved(e: *Engine, l: Limits, probs: []const []const f64, heads: []const usize, sampled: bool, bucket: u8, out: []i64) !void {
     depth.Rule.capPass(out, e.rule.batch_rows);
     if (e.rule.k.hold_costs.len == 0) return;
-    for (who, heads, out) |*w, i, d| {
+    const reserved = try e.arena.allocator().dupe(i64, out);
+    for (l.who, heads, out) |*w, i, d| {
         const last = w.granted orelse continue;
         if (last == 0 or d <= 0) continue;
         const kept: u32 = @intCast(@min(@as(i64, last), d)); // a grant prices no row that was not reserved
@@ -165,9 +171,12 @@ fn payReserved(e: *Engine, who: []depth.Who, probs: []const []const f64, heads: 
         w.gain = gain;
     }
     if (e.cfg.plain_guard)
-        try e.rule.payHoldsForAt(who, sampled, out, probs.len, bucket)
+        try e.rule.payHoldsForAt(l.who, sampled, out, probs.len, bucket)
     else
-        try e.rule.payHoldsForAt(who, sampled, out, who.len, bucket);
+        try e.rule.payHoldsForAt(l.who, sampled, out, l.who.len, bucket);
+    for (l.who, l.held, heads, reserved, out) |w, held, i, was, *d| {
+        if (was > 0 and d.* <= 0) d.* = @min(was, kept_probes.reserve(&e.rule, w, held, 0, probs[i].len));
+    }
 }
 
 /// A drafter's timed hold pass under a legacy cap: each head's reserved depth is the hold the rule prices.
