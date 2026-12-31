@@ -109,7 +109,7 @@ pub const Checkpoint = struct {
         var ck: Checkpoint = .{ .gpa = gpa, .io = io };
         errdefer ck.close();
         try ck.files.ensureTotalCapacityPrecise(gpa, plan.paths.len);
-        for (plan.paths) |p| ck.files.appendAssumeCapacity(try st.File.openPrefixes(gpa, io, p, prefixes));
+        try @import("checkpoint_open_shards.zig").openAll(gpa, io, plan.paths, prefixes, .mapped, &ck.files);
         try plan.bind(ck.files.items, prefixes);
         try entropy.attach(&ck, 0);
         return ck;
