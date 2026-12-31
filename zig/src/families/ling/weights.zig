@@ -28,6 +28,7 @@ pub const Kda = struct {
     g: Proj, // the output gate's full-rank projection
     o: Proj,
     conv: u64, // fp32 [3 heads dk][taps]: q_conv1d | k_conv1d | v_conv1d
+    conv_right: u64 = 0, // fp32 [3 heads dk][3]: LLaDA3 right conv1d (0 if absent)
     a_log: u64, // fp32 [heads]
     dt_bias: u64, // fp32 [heads dk]
     o_norm: u64, // bf16 [dk]
@@ -168,6 +169,10 @@ const Loader = struct {
         if (L.c.quant == .exl3 and L.r.ck.has(qkv_trellis)) return L.kdaFused(i, n);
         const pfx = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.", .{i});
         const cname = try std.fmt.bufPrint(&cb, "model.layers.{d}.attention.conv", .{i});
+        var rb: [128]u8 = undefined;
+        var crb: [128]u8 = undefined;
+        const has_r = L.c.has_soldiff and L.r.ck.has(try std.fmt.bufPrint(&rb, "{s}q_conv1d_right.weight", .{pfx}));
+        const crname = try std.fmt.bufPrint(&crb, "model.layers.{d}.attention.conv_right", .{i});
         if (L.opts.world > 1) return .{
             .q = try L.cutLin(i, .kda_q, true),
             .k = try L.cutLin(i, .kda_k, true),
@@ -177,6 +182,7 @@ const Loader = struct {
             .g = try L.cutLin(i, .kda_g, true),
             .o = try L.cutLin(i, .kda_o, false),
             .conv = try cuts.convsUnfused(&L.r, pfx, n, L.c.conv, L.share(n).?, cname),
+            .conv_right = if (has_r) try cuts.convsUnfusedRight(&L.r, pfx, n, L.share(n).?, crname) else 0,
             .a_log = try cuts.small(&L.r, try L.module(i, .kda_a_log), names.numel(L.c, .kda_a_log), .f32, L.share(L.c.kda_heads).?),
             .dt_bias = try cuts.small(&L.r, try L.module(i, .kda_dt_bias), n, .f32, L.share(n).?),
             .o_norm = try L.small(i, .kda_o_norm, .bf16),
@@ -190,6 +196,7 @@ const Loader = struct {
             .g = try L.lin(i, .kda_g),
             .o = try L.lin(i, .kda_o),
             .conv = try L.r.convs(pfx, n, cname),
+            .conv_right = if (has_r) try L.r.convsRight(pfx, n, crname) else 0,
             .a_log = try L.small(i, .kda_a_log, .f32),
             .dt_bias = try L.small(i, .kda_dt_bias, .f32),
             .o_norm = try L.small(i, .kda_o_norm, .bf16),

@@ -261,9 +261,16 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.graph.?.remote_moe = rdma_client;
     rdma_client = null;
     if (o.vision) |vo| {
-        h.vision = try LingVision.open(gpa, io, gpu.device, gpu.queue, o.dir, h.graph.?.c.hidden, streams, h.graph.?.c.hasCsaIndexer(), vo, problem);
+        h.vision = try LingVision.open(gpa, io, gpu.device, gpu.queue, o.dir, h.graph.?.c.hidden, streams, h.graph.?.c.centeredMrope(), vo, problem);
     }
-    const mtp_drafts: u32 = if (use_drafter or h.graph.?.mtp == null or !o.drafts) 0 else if (o.mtp_drafts) |d| @intCast(d) else family.backend.default_mtp_drafts;
+    const mtp_drafts: u32 = if (use_drafter or !o.drafts)
+        0
+    else if (h.graph.?.mtp != null)
+        (if (o.mtp_drafts) |d| @intCast(d) else family.backend.default_mtp_drafts)
+    else if (h.graph.?.hasLlada3SelfSpec())
+        (if (o.mtp_drafts) |d| @intCast(d) else h.graph.?.c.llada3_block_size - 1)
+    else
+        0;
     h.metal = try M.initOpts(gpa, &h.graph.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity), prefill_rows, false, yarn_factor, mtp_drafts);
     const m = h.metal.?;
     if (h.graph.?.hasTfq6()) {
@@ -285,6 +292,8 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         facts = h.wrap.?.facts(facts);
         active_backend = h.wrap.?.backend();
         std.log.info("ling: external DSpark drafter active ({s}, max_drafts={d})", .{ h.drafter_name.?, facts.drafts });
+    } else if (m.hasLlada3SelfSpec()) {
+        std.log.info("ling: native LLaDA3 self-spec block diffusion enabled (block={d}, max_drafts={d})", .{ h.graph.?.c.llada3_block_size, m.mtp_drafts });
     } else if (m.hasMtp()) {
         std.log.info("ling: native MTP speculative decoding enabled (max_drafts={d})", .{m.mtp_drafts});
     }
@@ -292,7 +301,14 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.config = try lanes.Config.init(gpa, facts, family.backend.window, family.backend.window - 1);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
-    const name: []const u8 = if (std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl")) "bailing_moe_v3_vl" else "bailing_hybrid";
+    const name: []const u8 = if (std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl"))
+        "bailing_moe_v3_vl"
+    else if (std.mem.eql(u8, o.model_type, "llada3_moe_vl"))
+        "llada3_moe_vl"
+    else if (std.mem.eql(u8, o.model_type, "llada3_moe"))
+        "llada3_moe"
+    else
+        "bailing_hybrid";
     h.host = api.LaneHost.init(gpa, io, &h.core.?, .{
         .name = name,
         .lanes = streams,

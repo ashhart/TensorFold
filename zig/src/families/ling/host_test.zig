@@ -4,6 +4,8 @@ const std = @import("std");
 test {
     _ = @import("config.zig");
     _ = @import("config_test.zig");
+    _ = @import("llada3_test.zig");
+    _ = @import("llada3_correction.zig");
     _ = @import("names.zig");
     _ = @import("names_test.zig");
     _ = @import("tiny_test.zig");

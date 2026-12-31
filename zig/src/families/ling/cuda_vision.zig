@@ -96,7 +96,7 @@ pub const Images = struct {
             .tower_cfg = tcfg,
             .out_hidden = tc.hidden,
             .max_pos = max_pos,
-            .centered_mrope = tc.hasCsaIndexer(),
+            .centered_mrope = tc.centeredMrope(),
             .hw_n = tc.mrope_section[1] + tc.mrope_section[2],
             .limits = limits,
             .marks = .{ .image = vc.image_token, .open = vc.vision_start, .close = vc.vision_end },

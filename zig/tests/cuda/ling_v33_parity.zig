@@ -552,5 +552,6 @@ pub fn run(gpu: check.Gpu) !void {
     try checkVisionAndCsaSplit(gpu, &m, s, &pack);
     try checkDsparkKernels(gpu, &m, s);
     try checkGrammarCuda(gpu);
-    check.pass("ling-v33-parity: vision M-RoPE, CSA split-chunk, DSpark kernels, and CUDA grammar verified", .{});
+    try @import("ling_llada3_parity.zig").run(gpu, &m, s);
+    check.pass("ling-v33-parity: vision M-RoPE, CSA split-chunk, DSpark kernels, CUDA grammar, and LLaDA3 kernels verified", .{});
 }

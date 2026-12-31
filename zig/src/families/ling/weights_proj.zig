@@ -325,6 +325,22 @@ pub const Reader = struct {
         return r.store.keep(host.items, out_name);
     }
 
+    /// LLaDA3 right-side BiKDA conv weights [n, 1, 3] as one fp32 [3n][3]: q|k|v channels.
+    pub fn convsRight(r: *Reader, prefix: []const u8, n: usize, out_name: []const u8) !u64 {
+        var host: std.ArrayList(u8) = .empty;
+        defer host.deinit(r.gpa);
+        inline for (.{ "q", "k", "v" }) |x| {
+            var b: [192]u8 = undefined;
+            const t = try r.ck.get(try std.fmt.bufPrint(&b, "{s}" ++ x ++ "_conv1d_right.weight", .{prefix}));
+            if (!t.is(t.dtype, &.{ n, 1, 3 }) or (t.dtype != .bf16 and t.dtype != .f32)) {
+                std.log.err("{s}" ++ x ++ "_conv1d_right: {t} {any}, expected [{d}, 1, 3]", .{ prefix, t.dtype, t.shape[0..t.rank], n });
+                return error.UnexpectedTensor;
+            }
+            try append(r.gpa, &host, t, .f32);
+        }
+        return r.store.keep(host.items, out_name);
+    }
+
     /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span.
     pub fn experts(r: *Reader, i: u32, count: usize, width: usize, dims: usize, limit: f32, cut: ?Span, rank: u32, world: u32) !Routed {
         if (r.c.quant == .fitq2 and r.ck.fitq != null) {

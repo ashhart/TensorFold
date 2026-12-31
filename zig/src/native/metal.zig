@@ -114,7 +114,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         return null;
     }
     const q27_yarn_ok = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
-    const ling_yarn_ok = std.mem.eql(u8, o.model_type, "bailing_hybrid") or std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl");
+    const ling_yarn_ok = metal_families.routeOf(o.model_type) == .ling;
     if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok and !ling_yarn_ok)) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;

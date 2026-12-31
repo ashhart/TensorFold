@@ -281,7 +281,7 @@ pub fn encodeBlock(d: *const Drafter, enc: mtl.ComputeEncoder, bi: usize, job: i
         enc.barrier();
 
         enc.useResource(lw.experts_slab, mtl.ResourceUsage.read);
-        k.bf16Moe(enc, d.ref("xin"), .{ .buf = lw.experts_desc }, d.ref("tids"), d.ref("tw"), d.ref("mact"), d.ref("sh"), d.ref("delta"), .{
+        k.bf16Moe(enc, d.ref("xin"), .{ .buf = lw.experts_desc }, d.ref("tids"), d.ref("tw"), d.ref("mact"), d.ref("sh"), d.ref("delta"), null, .{
             .rows = rows_n,
             .hidden = H,
             .inter = c.moe_inter,

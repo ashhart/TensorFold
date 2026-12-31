@@ -16,6 +16,8 @@ pub const KdaArgs = types.KdaArgs;
 pub const KdaSeg = types.KdaSeg;
 pub const KdaState = types.KdaState;
 pub const KdaWeights = types.KdaWeights;
+pub const BikdaWeights = types.BikdaWeights;
+pub const Llada3ShortlistArgs = types.Llada3ShortlistArgs;
 pub const MlaRow = types.MlaRow;
 pub const MlaArgs = types.MlaArgs;
 pub const CsaSeg = types.CsaSeg;
@@ -24,6 +26,7 @@ pub const Fp8ExpertDesc = types.Fp8ExpertDesc;
 pub const Fp8MoeArgs = types.Fp8MoeArgs;
 pub const Fp8Tile = types.Fp8Tile;
 pub const LingRouteArgs = types.LingRouteArgs;
+pub const VocabMaskArgs = types.VocabMaskArgs;
 pub const Fp8DequantArgs = types.Fp8DequantArgs;
 pub const Bf16ExpertDesc = types.Bf16ExpertDesc;
 pub const Bf16MoeArgs = types.Bf16MoeArgs;
@@ -35,6 +38,7 @@ pub const partFloats = types.partFloats;
 pub const validRdmaSplit = types.validRdmaSplit;
 pub const validWorkerRange = types.validWorkerRange;
 pub const validFp8MoeArgs = types.validFp8MoeArgs;
+pub const validBf16NaxMoeArgs = types.validBf16NaxMoeArgs;
 
 /// Whether Metal 4 NAX kernels are requested via `TF_METAL4` (defaults to `device.tensorUnits()`).
 pub fn wantMetal4(device: mtl.Device) !bool {
@@ -55,6 +59,8 @@ pub const Kernels = struct {
     kda_prefill_onorm: mtl.Pipeline,
     kda_vsplit2_scan: mtl.Pipeline,
     kda_dec_onorm: mtl.Pipeline,
+    bikda: mtl.Pipeline,
+    llada3_shortlist: mtl.Pipeline,
     mla_cache: mtl.Pipeline,
     mla_qlat: mtl.Pipeline,
     mla_attend: mtl.Pipeline,
@@ -65,6 +71,7 @@ pub const Kernels = struct {
     mla_gate_expand: mtl.Pipeline,
     ling_route: mtl.Pipeline,
     swiglu: mtl.Pipeline,
+    mask_vocab: mtl.Pipeline,
     fp8_dequant: mtl.Pipeline,
     bf16_moe_gu: mtl.Pipeline,
     bf16_moe_down_combine: mtl.Pipeline,
@@ -90,6 +97,8 @@ pub const Kernels = struct {
     bf16_gemv_f32: [5]mtl.Pipeline,
     bf16_ksplit_f32: [5]mtl.Pipeline,
     bf16_nax: ?Bf16NaxPipes = null,
+    bf16_moe_gu_nax: ?mtl.Pipeline = null,
+    bf16_moe_down_nax: ?mtl.Pipeline = null,
     mla_qlat_nax: ?mtl.Pipeline = null,
     sample_full: ?mtl.Pipeline = null,
     exl3: exl3_mod.Pipes,
@@ -145,7 +154,7 @@ pub const Kernels = struct {
     pub fn bf16NaxGemm(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, f32_out: bool, a: Bf16NaxArgs) void {
         if (a.rows == 0 or a.n == 0 or a.k == 0) return;
         const p = k.bf16_nax.?;
-        const small_n = f32_out or a.n < 1024;
+        const small_n = f32_out or a.n <= 4096;
         const bn: u32 = if (small_n) 64 else 128;
         e.setPipeline(if (f32_out) p.gemm_f32 else if (small_n) p.gemm_sn else p.gemm);
         bind(e, .{ x, w, y });
@@ -209,6 +218,21 @@ pub const Kernels = struct {
         e.setValue(count, 3);
         e.setValue(limit, 4);
         e.dispatchThreads(mtl.Size.of(count, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    pub fn maskVocab(k: *const Kernels, e: mtl.ComputeEncoder, logits: Ref, rows_n: u32, vocab: u32, valid_vocab: u32, mask_token: ?u32) void {
+        const a: VocabMaskArgs = .{
+            .rows = rows_n,
+            .vocab = vocab,
+            .valid_vocab = valid_vocab,
+            .mask_token = mask_token orelse std.math.maxInt(u32),
+        };
+        const n = types.vocabMaskCount(a);
+        if (n == 0) return;
+        e.setPipeline(k.mask_vocab);
+        bind(e, .{logits});
+        e.setValue(a, 1);
+        e.dispatchThreads(mtl.Size.of(n, rows_n, 1), mtl.Size.of(@min(n, 256), 1, 1));
     }
 
     pub fn kdaDecodeVsplit(k: *const Kernels, e: mtl.ComputeEncoder, proj: Ref, f: Ref, braw: Ref, g2: Ref, y: Ref, segs: Ref, tmp_buf: mtl.Buffer, rows_n: u32, nseg: u32, s: KdaState, w: KdaWeights, a: KdaArgs) void {
@@ -350,8 +374,45 @@ pub const Kernels = struct {
         e.dispatchGroups(mtl.Size.of(@intCast(a.rows), 1, 1), mtl.Size.of(32, 1, 1));
     }
 
-    pub fn bf16Moe(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, desc: Ref, picks: Ref, weights: Ref, act: Ref, shared: Ref, out: Ref, a: Bf16MoeArgs) void {
+    pub fn bf16Moe(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, desc: Ref, picks: Ref, weights: Ref, act: Ref, shared: Ref, out: Ref, sc: ?Fp8Scratch, a: Bf16MoeArgs) void {
+        if (a.rows == 0 or a.top_k == 0 or a.hidden == 0 or a.inter == 0) return;
         const pairs = a.rows * a.top_k;
+        if (sc != null and k.bf16_moe_gu_nax != null and k.bf16_moe_down_nax != null and validBf16NaxMoeArgs(a)) {
+            const fs = sc.?;
+            const max_tiles = @min(pairs, a.num_experts + pairs / 16);
+            const fa: Fp8MoeArgs = .{
+                .rows = a.rows,
+                .hidden = a.hidden,
+                .inter = a.inter,
+                .num_experts = a.num_experts,
+                .expert_lo = 0,
+                .expert_hi = a.num_experts,
+                .top_k = a.top_k,
+                .has_shared = a.has_shared,
+                .limit = a.limit,
+                .ep_mid = a.num_experts / 2,
+            };
+            e.setPipeline(k.fp8_moe_plan);
+            bind(e, .{ picks, fs.tiles, fs.members, fs.tile_count });
+            e.setValue(fa, 4);
+            e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
+            e.barrier();
+            e.setPipeline(k.bf16_moe_gu_nax.?);
+            bind(e, .{ x, desc, fs.tiles, fs.members, fs.tile_count, act });
+            e.setValue(fa, 6);
+            e.dispatchGroups(mtl.Size.of(a.inter / 32, max_tiles, 1), mtl.Size.of(64, 1, 1));
+            e.barrier();
+            e.setPipeline(k.bf16_moe_down_nax.?);
+            bind(e, .{ act, desc, fs.tiles, fs.members, fs.tile_count, fs.slot_out });
+            e.setValue(fa, 6);
+            e.dispatchGroups(mtl.Size.of(a.hidden / 32, max_tiles, 1), mtl.Size.of(64, 1, 1));
+            e.barrier();
+            e.setPipeline(k.fp8_moe_reduce);
+            bind(e, .{ fs.slot_out, picks, weights, shared, out });
+            e.setValue(fa, 5);
+            e.dispatchThreads(mtl.Size.of(a.hidden, a.rows, 1), mtl.Size.of(256, 1, 1));
+            return;
+        }
         e.setPipeline(k.bf16_moe_gu);
         bind(e, .{ x, desc, picks, act });
         e.setValue(a, 4);
@@ -361,6 +422,24 @@ pub const Kernels = struct {
         bind(e, .{ act, desc, picks, weights, shared, out });
         e.setValue(a, 6);
         e.dispatchGroups(mtl.Size.of((a.hidden + 3) / 4, a.rows, 1), mtl.Size.of(128, 1, 1));
+    }
+
+    pub fn bikdaPreview(k: *const Kernels, e: mtl.ComputeEncoder, proj: Ref, fgate: Ref, braw: Ref, g2: Ref, y: Ref, segs: Ref, nseg: u32, st: KdaState, w: BikdaWeights, a: KdaArgs) void {
+        if (nseg == 0 or a.heads == 0) return;
+        e.setPipeline(k.bikda);
+        bind(e, .{ proj, fgate, braw, g2, y, segs });
+        e.setValue(st, 6);
+        e.setValue(w, 7);
+        e.setValue(a, 8);
+        e.dispatchGroups(mtl.Size.of(a.heads, nseg, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    pub fn llada3Shortlist(k: *const Kernels, e: mtl.ComputeEncoder, logits: Ref, out_ids: Ref, out_lp: Ref, a: Llada3ShortlistArgs) void {
+        if (a.rows == 0 or a.vocab < 512 or (a.vocab & 255) != 0) return;
+        e.setPipeline(k.llada3_shortlist);
+        bind(e, .{ logits, out_ids, out_lp });
+        e.setValue(a, 3);
+        e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn csaUpdateKeys(k: *const Kernels, e: mtl.ComputeEncoder, wk_out: Ref, wkg_out: Ref, wk_gate_ape: Ref, k_norm_w: Ref, k_norm_b: Ref, mrows: Ref, segs: Ref, angles: Ref, nseg: u32, a: CsaArgs) void {

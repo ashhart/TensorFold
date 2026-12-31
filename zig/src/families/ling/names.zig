@@ -16,6 +16,9 @@ pub const Role = enum {
     kda_q_conv,
     kda_k_conv,
     kda_v_conv,
+    kda_q_conv_right,
+    kda_k_conv_right,
+    kda_v_conv_right,
     kda_b,
     kda_f,
     kda_g,
@@ -56,6 +59,21 @@ pub const Role = enum {
     mtp_hnorm,
     mtp_eh,
     mtp_final_norm,
+    p_head_norm,
+    p_head_gate_up,
+    p_head_score,
+    corr_gate_w,
+    corr_gate_b,
+    corr_gru_ih,
+    corr_gru_hh,
+    corr_key,
+    corr_preview,
+    corr_proj,
+    corr_scale_weight,
+    corr_str0_w,
+    corr_str0_b,
+    corr_str2_w,
+    corr_str2_b,
 };
 
 /// One stored tensor: its role, layer (null for the model's own), routed expert, and whether it is a scale tensor.
@@ -85,6 +103,33 @@ const kda = [_]Part{
     .{ .role = .kda_dt_bias, .path = "attention.dt_bias", .form = .bare },
     .{ .role = .kda_o_norm, .path = "attention.o_norm", .form = .weight },
     .{ .role = .kda_o, .path = "attention.o_proj", .form = .linear },
+};
+
+const kda_right = [_]Part{
+    .{ .role = .kda_q_conv_right, .path = "attention.q_conv1d_right", .form = .weight },
+    .{ .role = .kda_k_conv_right, .path = "attention.k_conv1d_right", .form = .weight },
+    .{ .role = .kda_v_conv_right, .path = "attention.v_conv1d_right", .form = .weight },
+};
+
+const p_head_parts = [_]Part{
+    .{ .role = .p_head_norm, .path = "p_head.norm", .form = .weight },
+    .{ .role = .p_head_gate_up, .path = "p_head.gate_up", .form = .weight },
+    .{ .role = .p_head_score, .path = "p_head.score", .form = .weight },
+};
+
+const corr_parts = [_]Part{
+    .{ .role = .corr_gate_w, .path = "correction_head.gate", .form = .weight },
+    .{ .role = .corr_gate_b, .path = "correction_head.gate.bias", .form = .bare },
+    .{ .role = .corr_gru_ih, .path = "correction_head.gru.weight_ih_l0", .form = .bare },
+    .{ .role = .corr_gru_hh, .path = "correction_head.gru.weight_hh_l0", .form = .bare },
+    .{ .role = .corr_key, .path = "correction_head.key", .form = .weight },
+    .{ .role = .corr_preview, .path = "correction_head.preview", .form = .bare },
+    .{ .role = .corr_proj, .path = "correction_head.proj", .form = .weight },
+    .{ .role = .corr_scale_weight, .path = "correction_head.scale_weight", .form = .bare },
+    .{ .role = .corr_str0_w, .path = "correction_head.strength.0", .form = .weight },
+    .{ .role = .corr_str0_b, .path = "correction_head.strength.0.bias", .form = .bare },
+    .{ .role = .corr_str2_w, .path = "correction_head.strength.2", .form = .weight },
+    .{ .role = .corr_str2_b, .path = "correction_head.strength.2.bias", .form = .bare },
 };
 
 const mla_q_lora = [_]Part{
@@ -189,7 +234,7 @@ pub fn dims(c: *const Config, role: Role) Dims {
         .kda_q, .kda_k, .kda_v, .kda_f, .kda_g => .{ .linear = .{ n, d } },
         .kda_b => .{ .linear = .{ c.kda_heads, d } },
         .kda_o => .{ .linear = .{ d, n } },
-        .kda_q_conv, .kda_k_conv, .kda_v_conv => .{ .conv = .{ n, 1, c.conv } },
+        .kda_q_conv, .kda_k_conv, .kda_v_conv, .kda_q_conv_right, .kda_k_conv_right, .kda_v_conv_right => .{ .conv = .{ n, 1, c.conv } },
         .kda_a_log => .{ .values = c.kda_heads },
         .kda_dt_bias => .{ .values = n },
         .kda_o_norm => .{ .values = c.kda_dim },
@@ -219,6 +264,10 @@ pub fn dims(c: *const Config, role: Role) Dims {
         .shared_gate, .shared_up => .{ .linear = .{ c.shared_inter, d } },
         .shared_down => .{ .linear = .{ d, c.shared_inter } },
         .mtp_eh => .{ .linear = .{ d, 2 * d } },
+        .p_head_norm => .{ .values = d },
+        .p_head_gate_up => .{ .linear = .{ 1536, d } },
+        .p_head_score => .{ .linear = .{ 1, 768 } },
+        .corr_gate_w, .corr_gate_b, .corr_gru_ih, .corr_gru_hh, .corr_key, .corr_preview, .corr_proj, .corr_scale_weight, .corr_str0_w, .corr_str0_b, .corr_str2_w, .corr_str2_b => .{ .values = 0 },
     };
 }
 
@@ -231,7 +280,7 @@ pub fn numel(c: *const Config, role: Role) usize {
     };
 }
 
-const tables = [_][]const Part{ &norms, &kda, &mla_q_lora, &mla_q_whole, &mla, &mla_kv_b, &mla_csa_kv, &mla_gate, &mla_idx, &mla_idx_ln_bias, &mla_idx_pool, &dense, &router, &router_bias, &shared, &expert, &mtp };
+const tables = [_][]const Part{ &norms, &kda, &kda_right, &mla_q_lora, &mla_q_whole, &mla, &mla_kv_b, &mla_csa_kv, &mla_gate, &mla_idx, &mla_idx_ln_bias, &mla_idx_pool, &dense, &router, &router_bias, &shared, &expert, &mtp };
 
 /// Role's module in layer i (`e` for routed experts) as the map names it: the name before `.weight`.
 pub fn moduleName(buf: []u8, i: u32, role: Role, e: ?u32) ![]const u8 {
@@ -260,7 +309,10 @@ pub fn layer(c: *const Config, i: u32, sink: anytype) !void {
     const t: Tensor = .{ .role = .attn_norm, .layer = i };
     try emitAll(c, sink, prefix, &norms, t);
     switch (c.kind(i)) {
-        .kda => try emitAll(c, sink, prefix, &kda, t),
+        .kda => {
+            try emitAll(c, sink, prefix, &kda, t);
+            if (c.is_llada3) try emitAll(c, sink, prefix, &kda_right, t);
+        },
         .mla => {
             try emitAll(c, sink, prefix, if (c.q_lora > 0) &mla_q_lora else &mla_q_whole, t);
             try emitAll(c, sink, prefix, &mla, t);
@@ -285,11 +337,13 @@ pub fn layer(c: *const Config, i: u32, sink: anytype) !void {
     }
 }
 
-/// The model's own tensors: the embeddings, the final norm and, unless tied, the head.
+/// The model's own tensors: the embeddings, the final norm, head, and optional LLaDA3 self-spec heads.
 pub fn globals(c: *const Config, sink: anytype) !void {
     try emit(c, sink, "model.", .{ .role = .embed, .path = "word_embeddings", .form = .weight }, .{ .role = .embed });
     try emit(c, sink, "model.", .{ .role = .final_norm, .path = "norm", .form = .weight }, .{ .role = .final_norm });
     if (!c.tie) try emit(c, sink, "", .{ .role = .lm_head, .path = "lm_head", .form = .linear }, .{ .role = .lm_head });
+    if (c.has_soldiff) try emitAll(c, sink, "", &p_head_parts, .{ .role = .p_head_norm });
+    if (c.has_correction_head) try emitAll(c, sink, "", &corr_parts, .{ .role = .corr_gate_w });
 }
 
 /// Every tensor the config implies, backbone then MTP layers.
