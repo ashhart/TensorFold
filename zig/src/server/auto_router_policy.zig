@@ -583,3 +583,7 @@ fn sumAnchoredAndTail(anchored: CheckedSum, tail: []const Victim) ?u64 {
     for (tail) |v| sum = checkedAdd(sum, v.resident_bytes) orelse return null;
     return sum;
 }
+
+test {
+    _ = @import("auto_router_policy_test.zig");
+}

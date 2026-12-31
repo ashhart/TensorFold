@@ -4,8 +4,13 @@ pub fn tests(b: *std.Build, api: *std.Build.Module, all: *std.Build.Step) void {
     b.step("test-spill-age-idle-host", "Rows retention runs on an actual idle turn without writer work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"spill age idle:"} })).step);
     b.step("test-fork-prefill-host", "Scheduled and discovered prefix checkpoint sharing").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{ "prefix fork:", "prefix wait:", "prefix tree:", "whole fill:" } })).step);
     const agent_loop_wiring = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"agent loop wiring:"} }));
-    b.step("test-agent-loop-wiring-host", "Live agent_loop prefix sharing, partial resume, adaptive draft, and SPF wiring without a GPU").dependOn(&agent_loop_wiring.step);
+    const agent_loop_unit = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{ "inflight:", "partial resume:", "agent loop:", "adaptive draft:", "spf scheduler:", "scheduling:" } }));
+    const agent_loop_step = b.step("test-agent-loop-wiring-host", "Live agent_loop prefix sharing, partial resume, adaptive draft, and SPF wiring without a GPU");
+    agent_loop_step.dependOn(&agent_loop_wiring.step);
+    agent_loop_step.dependOn(&agent_loop_unit.step);
+    b.step("test-agent-loop-unit-host", "Unit tests for agent_loop inflight prefix, partial resume, adaptive draft, and SPF scheduling").dependOn(&agent_loop_unit.step);
     all.dependOn(&agent_loop_wiring.step);
+    all.dependOn(&agent_loop_unit.step);
     const elastic_filter = b.option([]const u8, "elastic-filter", "One elastic capacity host regression");
     const elastic_filters: []const []const u8 = if (elastic_filter) |one| &.{one} else &.{ "cache credits:", "cache pool:" };
     b.step("test-elastic-cache-host", "Interprocess snapshot reservations and idle release").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = elastic_filters })).step);
