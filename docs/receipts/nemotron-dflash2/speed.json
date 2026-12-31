@@ -1,0 +1,5662 @@
+{
+ "units": {
+  "decode_s": "seconds from the first to the last token of a reply alone",
+  "tok_s": "tokens a second: the mean of the replies' own rates at one stream, all streams together at more",
+  "first_token_s": "mean seconds to the first token",
+  "cold_first_token_s": "seconds"
+ },
+ "arms": {
+  "M": "main as by default (copies of the context)",
+  "C": "this head as by default",
+  "N": "this head, --no-drafts",
+  "E": "this head with --drafter",
+  "D": "cold_first_token_s only: this head with --drafter"
+ },
+ "decode_s": {
+  "natural: quicksort-raw": {
+   "N, launch 1": [
+    6.6434
+   ],
+   "E, launch 3": [
+    3.9486
+   ],
+   "C, launch 4": [
+    6.3952
+   ],
+   "C, launch 5": [
+    6.407
+   ],
+   "E, launch 6": [
+    3.9442
+   ],
+   "N, launch 8": [
+    6.6009
+   ]
+  },
+  "natural: rust-reverse-words": {
+   "N, launch 1": [
+    2.3945
+   ],
+   "E, launch 3": [
+    1.8954
+   ],
+   "C, launch 4": [
+    2.4458
+   ],
+   "C, launch 5": [
+    2.4501
+   ],
+   "E, launch 6": [
+    1.8926
+   ],
+   "N, launch 8": [
+    2.3838
+   ]
+  },
+  "natural: c-primes-raw": {
+   "N, launch 1": [
+    6.4299
+   ],
+   "E, launch 3": [
+    4.1296
+   ],
+   "C, launch 4": [
+    6.3604
+   ],
+   "C, launch 5": [
+    6.3785
+   ],
+   "E, launch 6": [
+    4.1299
+   ],
+   "N, launch 8": [
+    6.3937
+   ]
+  },
+  "natural: prime-221": {
+   "N, launch 1": [
+    2.6497
+   ],
+   "E, launch 3": [
+    1.6056
+   ],
+   "C, launch 4": [
+    2.7463
+   ],
+   "C, launch 5": [
+    2.7562
+   ],
+   "E, launch 6": [
+    1.6078
+   ],
+   "N, launch 8": [
+    2.6349
+   ]
+  },
+  "natural: heist-story": {
+   "N, launch 1": [
+    1.8955
+   ],
+   "E, launch 3": [
+    1.9243
+   ],
+   "C, launch 4": [
+    1.8906
+   ],
+   "C, launch 5": [
+    1.8961
+   ],
+   "E, launch 6": [
+    1.9281
+   ],
+   "N, launch 8": [
+    1.8854
+   ]
+  },
+  "natural: bash-line-count": {
+   "N, launch 1": [
+    0.3518
+   ],
+   "E, launch 3": [
+    0.377
+   ],
+   "C, launch 4": [
+    0.3517
+   ],
+   "C, launch 5": [
+    0.3528
+   ],
+   "E, launch 6": [
+    0.3782
+   ],
+   "N, launch 8": [
+    0.3496
+   ]
+  },
+  "natural: sum-1-250": {
+   "N, launch 1": [
+    0.0673
+   ],
+   "E, launch 3": [
+    0.0792
+   ],
+   "C, launch 4": [
+    0.0685
+   ],
+   "C, launch 5": [
+    0.0678
+   ],
+   "E, launch 6": [
+    0.08
+   ],
+   "N, launch 8": [
+    0.0677
+   ]
+  },
+  "natural: blue-sky": {
+   "N, launch 1": [
+    1.256
+   ],
+   "E, launch 3": [
+    1.1914
+   ],
+   "C, launch 4": [
+    1.2534
+   ],
+   "C, launch 5": [
+    1.2558
+   ],
+   "E, launch 6": [
+    1.1858
+   ],
+   "N, launch 8": [
+    1.2488
+   ]
+  },
+  "natural: multiply-17-23": {
+   "N, launch 1": [
+    0.9902
+   ],
+   "E, launch 3": [
+    1.028
+   ],
+   "C, launch 4": [
+    1.0215
+   ],
+   "C, launch 5": [
+    1.0257
+   ],
+   "E, launch 6": [
+    1.0272
+   ],
+   "N, launch 8": [
+    0.9837
+   ]
+  },
+  "natural: sleep-tips": {
+   "N, launch 1": [
+    2.562
+   ],
+   "E, launch 3": [
+    1.855
+   ],
+   "C, launch 4": [
+    2.5573
+   ],
+   "C, launch 5": [
+    2.5631
+   ],
+   "E, launch 6": [
+    1.8501
+   ],
+   "N, launch 8": [
+    2.5486
+   ]
+  },
+  "natural: js-debounce-raw": {
+   "N, launch 1": [
+    17.3102
+   ],
+   "E, launch 3": [
+    15.7854
+   ],
+   "C, launch 4": [
+    17.5188
+   ],
+   "C, launch 5": [
+    17.5662
+   ],
+   "E, launch 6": [
+    15.7699
+   ],
+   "N, launch 8": [
+    17.2142
+   ]
+  },
+  "natural: linear-equation": {
+   "N, launch 1": [
+    1.1746
+   ],
+   "E, launch 3": [
+    0.7446
+   ],
+   "C, launch 4": [
+    1.2706
+   ],
+   "C, launch 5": [
+    1.2745
+   ],
+   "E, launch 6": [
+    0.7436
+   ],
+   "N, launch 8": [
+    1.1671
+   ]
+  },
+  "natural: fishing-village": {
+   "N, launch 1": [
+    2.4284
+   ],
+   "E, launch 3": [
+    1.9766
+   ],
+   "C, launch 4": [
+    2.4236
+   ],
+   "C, launch 5": [
+    2.4309
+   ],
+   "E, launch 6": [
+    1.9678
+   ],
+   "N, launch 8": [
+    2.4154
+   ]
+  },
+  "natural: sql-left-join": {
+   "N, launch 1": [
+    1.307
+   ],
+   "E, launch 3": [
+    1.2123
+   ],
+   "C, launch 4": [
+    1.3186
+   ],
+   "C, launch 5": [
+    1.3236
+   ],
+   "E, launch 6": [
+    1.2152
+   ],
+   "N, launch 8": [
+    1.2996
+   ]
+  },
+  "natural: rectangle": {
+   "N, launch 1": [
+    2.2997
+   ],
+   "E, launch 3": [
+    1.1602
+   ],
+   "C, launch 4": [
+    2.3505
+   ],
+   "C, launch 5": [
+    2.3482
+   ],
+   "E, launch 6": [
+    1.1611
+   ],
+   "N, launch 8": [
+    2.2893
+   ]
+  },
+  "natural: dinner-idea": {
+   "N, launch 1": [
+    2.4957
+   ],
+   "E, launch 3": [
+    2.5388
+   ],
+   "C, launch 4": [
+    2.4839
+   ],
+   "C, launch 5": [
+    2.4901
+   ],
+   "E, launch 6": [
+    2.5382
+   ],
+   "N, launch 8": [
+    2.4809
+   ]
+  },
+  "requests: code 7cc5d5a3": {
+   "N, launch 1": [
+    1.6336
+   ],
+   "E, launch 3": [
+    0.9961
+   ],
+   "C, launch 4": [
+    1.633
+   ],
+   "C, launch 5": [
+    1.6353
+   ],
+   "E, launch 6": [
+    0.9949
+   ],
+   "N, launch 8": [
+    1.623
+   ]
+  },
+  "requests: code bd84ba33": {
+   "N, launch 1": [
+    8.6645
+   ],
+   "E, launch 3": [
+    6.1406
+   ],
+   "C, launch 4": [
+    8.6192
+   ],
+   "C, launch 5": [
+    8.6409
+   ],
+   "E, launch 6": [
+    6.1354
+   ],
+   "N, launch 8": [
+    8.6079
+   ]
+  },
+  "requests: code ee8ec696": {
+   "N, launch 1": [
+    8.7008
+   ],
+   "E, launch 3": [
+    5.8734
+   ],
+   "C, launch 4": [
+    7.4675
+   ],
+   "C, launch 5": [
+    7.4712
+   ],
+   "E, launch 6": [
+    5.8637
+   ],
+   "N, launch 8": [
+    8.6393
+   ]
+  },
+  "requests: code a185bf21": {
+   "N, launch 1": [
+    8.7082
+   ],
+   "E, launch 3": [
+    4.1821
+   ],
+   "C, launch 4": [
+    8.5695
+   ],
+   "C, launch 5": [
+    8.5851
+   ],
+   "E, launch 6": [
+    4.1824
+   ],
+   "N, launch 8": [
+    8.6434
+   ]
+  },
+  "requests: ja 8a596fd3": {
+   "N, launch 1": [
+    3.6992
+   ],
+   "E, launch 3": [
+    1.8839
+   ],
+   "C, launch 4": [
+    3.3655
+   ],
+   "C, launch 5": [
+    3.3734
+   ],
+   "E, launch 6": [
+    1.8707
+   ],
+   "N, launch 8": [
+    3.6699
+   ]
+  },
+  "requests: ja 38dd28a3": {
+   "N, launch 1": [
+    6.236
+   ],
+   "E, launch 3": [
+    3.6545
+   ],
+   "C, launch 4": [
+    6.4597
+   ],
+   "C, launch 5": [
+    6.4657
+   ],
+   "E, launch 6": [
+    3.6369
+   ],
+   "N, launch 8": [
+    6.1875
+   ]
+  },
+  "requests: ja 52757320": {
+   "N, launch 1": [
+    3.4998
+   ],
+   "E, launch 3": [
+    1.2451
+   ],
+   "C, launch 4": [
+    3.5137
+   ],
+   "C, launch 5": [
+    3.5242
+   ],
+   "E, launch 6": [
+    1.2411
+   ],
+   "N, launch 8": [
+    3.4714
+   ]
+  },
+  "requests: ja d80cb5d3": {
+   "N, launch 1": [
+    8.6472
+   ],
+   "E, launch 3": [
+    4.6698
+   ],
+   "C, launch 4": [
+    7.6685
+   ],
+   "C, launch 5": [
+    7.6769
+   ],
+   "E, launch 6": [
+    4.6413
+   ],
+   "N, launch 8": [
+    8.5767
+   ]
+  },
+  "requests: chat d5e893af": {
+   "N, launch 1": [
+    8.6595
+   ],
+   "E, launch 3": [
+    7.5049
+   ],
+   "C, launch 4": [
+    8.5023
+   ],
+   "C, launch 5": [
+    8.5235
+   ],
+   "E, launch 6": [
+    7.4933
+   ],
+   "N, launch 8": [
+    8.5892
+   ]
+  },
+  "requests: chat a25c6a4e": {
+   "N, launch 1": [
+    2.6069
+   ],
+   "E, launch 3": [
+    2.2116
+   ],
+   "C, launch 4": [
+    2.6342
+   ],
+   "C, launch 5": [
+    2.6373
+   ],
+   "E, launch 6": [
+    2.2163
+   ],
+   "N, launch 8": [
+    2.5842
+   ]
+  },
+  "requests: chat 7f5ab5ef": {
+   "N, launch 1": [
+    4.4111
+   ],
+   "E, launch 3": [
+    3.5882
+   ],
+   "C, launch 4": [
+    4.4661
+   ],
+   "C, launch 5": [
+    4.478
+   ],
+   "E, launch 6": [
+    3.5738
+   ],
+   "N, launch 8": [
+    4.3744
+   ]
+  },
+  "requests: chat c3faec20": {
+   "N, launch 1": [
+    3.5815
+   ],
+   "E, launch 3": [
+    2.8179
+   ],
+   "C, launch 4": [
+    3.5928
+   ],
+   "C, launch 5": [
+    3.6059
+   ],
+   "E, launch 6": [
+    2.8147
+   ],
+   "N, launch 8": [
+    3.5517
+   ]
+  },
+  "requests: stem 730946a2": {
+   "N, launch 1": [
+    1.2662
+   ],
+   "E, launch 3": [
+    0.9066
+   ],
+   "C, launch 4": [
+    1.279
+   ],
+   "C, launch 5": [
+    1.2818
+   ],
+   "E, launch 6": [
+    0.8973
+   ],
+   "N, launch 8": [
+    1.2558
+   ]
+  },
+  "requests: stem 81152b8d": {
+   "N, launch 1": [
+    7.9561
+   ],
+   "E, launch 3": [
+    5.0669
+   ],
+   "C, launch 4": [
+    7.9409
+   ],
+   "C, launch 5": [
+    7.9523
+   ],
+   "E, launch 6": [
+    5.0644
+   ],
+   "N, launch 8": [
+    7.8885
+   ]
+  },
+  "requests: stem ca79d31f": {
+   "N, launch 1": [
+    8.7146
+   ],
+   "E, launch 3": [
+    6.278
+   ],
+   "C, launch 4": [
+    8.3483
+   ],
+   "C, launch 5": [
+    8.359
+   ],
+   "E, launch 6": [
+    6.2749
+   ],
+   "N, launch 8": [
+    8.6424
+   ]
+  },
+  "requests: stem 258e9760": {
+   "N, launch 1": [
+    3.4845
+   ],
+   "E, launch 3": [
+    2.5486
+   ],
+   "C, launch 4": [
+    3.4213
+   ],
+   "C, launch 5": [
+    3.4351
+   ],
+   "E, launch 6": [
+    2.5283
+   ],
+   "N, launch 8": [
+    3.4562
+   ]
+  },
+  "requests: math d19c81fe": {
+   "N, launch 1": [
+    0.2048
+   ],
+   "E, launch 3": [
+    0.2239
+   ],
+   "C, launch 4": [
+    0.2023
+   ],
+   "C, launch 5": [
+    0.2034
+   ],
+   "E, launch 6": [
+    0.2259
+   ],
+   "N, launch 8": [
+    0.2013
+   ]
+  },
+  "requests: math 6d9215f0": {
+   "N, launch 1": [
+    0.4551
+   ],
+   "E, launch 3": [
+    0.2105
+   ],
+   "C, launch 4": [
+    0.3386
+   ],
+   "C, launch 5": [
+    0.3383
+   ],
+   "E, launch 6": [
+    0.2027
+   ],
+   "N, launch 8": [
+    0.4514
+   ]
+  },
+  "requests: math a4400b5a": {
+   "N, launch 1": [
+    0.1026
+   ],
+   "E, launch 3": [
+    0.0667
+   ],
+   "C, launch 4": [
+    0.102
+   ],
+   "C, launch 5": [
+    0.1038
+   ],
+   "E, launch 6": [
+    0.0646
+   ],
+   "N, launch 8": [
+    0.103
+   ]
+  },
+  "requests: math fde39d1f": {
+   "N, launch 1": [
+    8.4073
+   ],
+   "E, launch 3": [
+    4.6197
+   ],
+   "C, launch 4": [
+    7.7976
+   ],
+   "C, launch 5": [
+    7.8191
+   ],
+   "E, launch 6": [
+    4.6287
+   ],
+   "N, launch 8": [
+    8.3292
+   ]
+  },
+  "requests: code 7cc5d5a3, thinking": {
+   "N, launch 1": [
+    8.6876
+   ],
+   "E, launch 3": [
+    4.6855
+   ],
+   "C, launch 4": [
+    8.6441
+   ],
+   "C, launch 5": [
+    8.6634
+   ],
+   "E, launch 6": [
+    4.6829
+   ],
+   "N, launch 8": [
+    8.6024
+   ]
+  },
+  "requests: code bd84ba33, thinking": {
+   "N, launch 1": [
+    8.6926
+   ],
+   "E, launch 3": [
+    6.6461
+   ],
+   "C, launch 4": [
+    8.6031
+   ],
+   "C, launch 5": [
+    8.6172
+   ],
+   "E, launch 6": [
+    6.6373
+   ],
+   "N, launch 8": [
+    8.6072
+   ]
+  },
+  "requests: code ee8ec696, thinking": {
+   "N, launch 1": [
+    8.7265
+   ],
+   "E, launch 3": [
+    5.7965
+   ],
+   "C, launch 4": [
+    7.6359
+   ],
+   "C, launch 5": [
+    7.6517
+   ],
+   "E, launch 6": [
+    5.7817
+   ],
+   "N, launch 8": [
+    8.6396
+   ]
+  },
+  "requests: code a185bf21, thinking": {
+   "N, launch 1": [
+    8.7367
+   ],
+   "E, launch 3": [
+    5.4104
+   ],
+   "C, launch 4": [
+    8.7466
+   ],
+   "C, launch 5": [
+    8.7772
+   ],
+   "E, launch 6": [
+    5.383
+   ],
+   "N, launch 8": [
+    8.6441
+   ]
+  },
+  "requests: ja 8a596fd3, thinking": {
+   "N, launch 1": [
+    8.6896
+   ],
+   "E, launch 3": [
+    5.6257
+   ],
+   "C, launch 4": [
+    8.4685
+   ],
+   "C, launch 5": [
+    8.4847
+   ],
+   "E, launch 6": [
+    5.6028
+   ],
+   "N, launch 8": [
+    8.5986
+   ]
+  },
+  "requests: ja 38dd28a3, thinking": {
+   "N, launch 1": [
+    8.6968
+   ],
+   "E, launch 3": [
+    4.2986
+   ],
+   "C, launch 4": [
+    8.2871
+   ],
+   "C, launch 5": [
+    8.3047
+   ],
+   "E, launch 6": [
+    4.2759
+   ],
+   "N, launch 8": [
+    8.5993
+   ]
+  },
+  "requests: ja 52757320, thinking": {
+   "N, launch 1": [
+    8.7228
+   ],
+   "E, launch 3": [
+    5.6889
+   ],
+   "C, launch 4": [
+    8.7534
+   ],
+   "C, launch 5": [
+    8.7626
+   ],
+   "E, launch 6": [
+    5.6781
+   ],
+   "N, launch 8": [
+    8.6262
+   ]
+  },
+  "requests: ja d80cb5d3, thinking": {
+   "N, launch 1": [
+    8.7175
+   ],
+   "E, launch 3": [
+    4.0277
+   ],
+   "C, launch 4": [
+    7.664
+   ],
+   "C, launch 5": [
+    7.6741
+   ],
+   "E, launch 6": [
+    4.0215
+   ],
+   "N, launch 8": [
+    8.6215
+   ]
+  },
+  "requests: chat d5e893af, thinking": {
+   "N, launch 1": [
+    8.6877
+   ],
+   "E, launch 3": [
+    7.0287
+   ],
+   "C, launch 4": [
+    8.7162
+   ],
+   "C, launch 5": [
+    8.7319
+   ],
+   "E, launch 6": [
+    7.045
+   ],
+   "N, launch 8": [
+    8.5864
+   ]
+  },
+  "requests: chat a25c6a4e, thinking": {
+   "N, launch 1": [
+    8.6705
+   ],
+   "E, launch 3": [
+    6.2439
+   ],
+   "C, launch 4": [
+    8.6822
+   ],
+   "C, launch 5": [
+    8.6875
+   ],
+   "E, launch 6": [
+    6.2326
+   ],
+   "N, launch 8": [
+    8.5675
+   ]
+  },
+  "requests: chat 7f5ab5ef, thinking": {
+   "N, launch 1": [
+    8.5451
+   ],
+   "E, launch 3": [
+    7.0423
+   ],
+   "C, launch 4": [
+    8.7394
+   ],
+   "C, launch 5": [
+    8.757
+   ],
+   "E, launch 6": [
+    7.0306
+   ],
+   "N, launch 8": [
+    8.4454
+   ]
+  },
+  "requests: chat c3faec20, thinking": {
+   "N, launch 1": [
+    8.6682
+   ],
+   "E, launch 3": [
+    6.4041
+   ],
+   "C, launch 4": [
+    8.7146
+   ],
+   "C, launch 5": [
+    8.7437
+   ],
+   "E, launch 6": [
+    6.3926
+   ],
+   "N, launch 8": [
+    8.5679
+   ]
+  },
+  "requests: stem 730946a2, thinking": {
+   "N, launch 1": [
+    2.2172
+   ],
+   "E, launch 3": [
+    1.1583
+   ],
+   "C, launch 4": [
+    1.9742
+   ],
+   "C, launch 5": [
+    1.9793
+   ],
+   "E, launch 6": [
+    1.1583
+   ],
+   "N, launch 8": [
+    2.1948
+   ]
+  },
+  "requests: stem 81152b8d, thinking": {
+   "N, launch 1": [
+    4.1521
+   ],
+   "E, launch 3": [
+    3.0035
+   ],
+   "C, launch 4": [
+    4.2504
+   ],
+   "C, launch 5": [
+    4.2627
+   ],
+   "E, launch 6": [
+    3.0247
+   ],
+   "N, launch 8": [
+    4.1019
+   ]
+  },
+  "requests: stem ca79d31f, thinking": {
+   "N, launch 1": [
+    7.2505
+   ],
+   "E, launch 3": [
+    5.5472
+   ],
+   "C, launch 4": [
+    7.2519
+   ],
+   "C, launch 5": [
+    7.2522
+   ],
+   "E, launch 6": [
+    5.5272
+   ],
+   "N, launch 8": [
+    7.1688
+   ]
+  },
+  "requests: stem 258e9760, thinking": {
+   "N, launch 1": [
+    2.5931
+   ],
+   "E, launch 3": [
+    1.8341
+   ],
+   "C, launch 4": [
+    2.4688
+   ],
+   "C, launch 5": [
+    2.4755
+   ],
+   "E, launch 6": [
+    1.835
+   ],
+   "N, launch 8": [
+    2.5648
+   ]
+  },
+  "requests: math d19c81fe, thinking": {
+   "N, launch 1": [
+    8.6929
+   ],
+   "E, launch 3": [
+    4.9106
+   ],
+   "C, launch 4": [
+    8.2886
+   ],
+   "C, launch 5": [
+    8.3
+   ],
+   "E, launch 6": [
+    4.8906
+   ],
+   "N, launch 8": [
+    8.5879
+   ]
+  },
+  "requests: math 6d9215f0, thinking": {
+   "N, launch 1": [
+    8.6858
+   ],
+   "E, launch 3": [
+    4.6516
+   ],
+   "C, launch 4": [
+    8.4992
+   ],
+   "C, launch 5": [
+    8.5158
+   ],
+   "E, launch 6": [
+    4.6389
+   ],
+   "N, launch 8": [
+    8.5822
+   ]
+  },
+  "requests: math a4400b5a, thinking": {
+   "N, launch 1": [
+    8.7041
+   ],
+   "E, launch 3": [
+    5.4777
+   ],
+   "C, launch 4": [
+    8.1111
+   ],
+   "C, launch 5": [
+    8.1286
+   ],
+   "E, launch 6": [
+    5.4275
+   ],
+   "N, launch 8": [
+    8.5953
+   ]
+  },
+  "requests: math fde39d1f, thinking": {
+   "N, launch 1": [
+    8.7046
+   ],
+   "E, launch 3": [
+    3.8158
+   ],
+   "C, launch 4": [
+    7.9793
+   ],
+   "C, launch 5": [
+    7.996
+   ],
+   "E, launch 6": [
+    3.7846
+   ],
+   "N, launch 8": [
+    8.5991
+   ]
+  },
+  "requests: code b32ef690": {
+   "N, launch 1": [
+    1.0677
+   ],
+   "E, launch 3": [
+    0.5333
+   ],
+   "C, launch 4": [
+    1.0014
+   ],
+   "C, launch 5": [
+    1.0066
+   ],
+   "E, launch 6": [
+    0.5291
+   ],
+   "N, launch 8": [
+    1.0539
+   ]
+  },
+  "requests: code b32a5c4a": {
+   "N, launch 1": [
+    8.7414
+   ],
+   "E, launch 3": [
+    4.6283
+   ],
+   "C, launch 4": [
+    8.7044
+   ],
+   "C, launch 5": [
+    8.7374
+   ],
+   "E, launch 6": [
+    4.6453
+   ],
+   "N, launch 8": [
+    8.6374
+   ]
+  },
+  "requests: code c7e94d32": {
+   "N, launch 1": [
+    8.7431
+   ],
+   "E, launch 3": [
+    5.1039
+   ],
+   "C, launch 4": [
+    8.6475
+   ],
+   "C, launch 5": [
+    8.6629
+   ],
+   "E, launch 6": [
+    5.1145
+   ],
+   "N, launch 8": [
+    8.6394
+   ]
+  },
+  "requests: code 2c66cef0": {
+   "N, launch 1": [
+    8.7402
+   ],
+   "E, launch 3": [
+    5.0047
+   ],
+   "C, launch 4": [
+    8.7824
+   ],
+   "C, launch 5": [
+    8.7928
+   ],
+   "E, launch 6": [
+    4.9837
+   ],
+   "N, launch 8": [
+    8.6359
+   ]
+  },
+  "requests: ja a47f8391": {
+   "N, launch 1": [
+    7.2762
+   ],
+   "E, launch 3": [
+    5.143
+   ],
+   "C, launch 4": [
+    7.1746
+   ],
+   "C, launch 5": [
+    7.1765
+   ],
+   "E, launch 6": [
+    5.1441
+   ],
+   "N, launch 8": [
+    7.1858
+   ]
+  },
+  "requests: ja b2d70968": {
+   "N, launch 1": [
+    8.6916
+   ],
+   "E, launch 3": [
+    3.8375
+   ],
+   "C, launch 4": [
+    8.5022
+   ],
+   "C, launch 5": [
+    8.5052
+   ],
+   "E, launch 6": [
+    3.8488
+   ],
+   "N, launch 8": [
+    8.5884
+   ]
+  },
+  "requests: ja d8e159c5": {
+   "N, launch 1": [
+    0.0174
+   ],
+   "E, launch 3": [
+    0.0285
+   ],
+   "C, launch 4": [
+    0.0177
+   ],
+   "C, launch 5": [
+    0.0173
+   ],
+   "E, launch 6": [
+    0.0286
+   ],
+   "N, launch 8": [
+    0.018
+   ]
+  },
+  "requests: ja 5d77f832": {
+   "N, launch 1": [
+    8.7417
+   ],
+   "E, launch 3": [
+    5.8406
+   ],
+   "C, launch 4": [
+    8.55
+   ],
+   "C, launch 5": [
+    8.5788
+   ],
+   "E, launch 6": [
+    5.8201
+   ],
+   "N, launch 8": [
+    8.6363
+   ]
+  },
+  "requests: chat e49c07fc": {
+   "N, launch 1": [
+    4.5436
+   ],
+   "E, launch 3": [
+    3.7178
+   ],
+   "C, launch 4": [
+    4.5575
+   ],
+   "C, launch 5": [
+    4.5661
+   ],
+   "E, launch 6": [
+    3.7133
+   ],
+   "N, launch 8": [
+    4.4882
+   ]
+  },
+  "requests: chat 324bf123": {
+   "N, launch 1": [
+    8.5795
+   ],
+   "E, launch 3": [
+    5.5911
+   ],
+   "C, launch 4": [
+    7.5954
+   ],
+   "C, launch 5": [
+    7.6104
+   ],
+   "E, launch 6": [
+    5.5985
+   ],
+   "N, launch 8": [
+    8.4796
+   ]
+  },
+  "requests: chat 82eabcde": {
+   "N, launch 1": [
+    6.6412
+   ],
+   "E, launch 3": [
+    5.8501
+   ],
+   "C, launch 4": [
+    6.6694
+   ],
+   "C, launch 5": [
+    6.6838
+   ],
+   "E, launch 6": [
+    5.8158
+   ],
+   "N, launch 8": [
+    6.5595
+   ]
+  },
+  "requests: chat 51793339": {
+   "N, launch 1": [
+    8.4719
+   ],
+   "E, launch 3": [
+    5.6012
+   ],
+   "C, launch 4": [
+    7.3133
+   ],
+   "C, launch 5": [
+    7.3213
+   ],
+   "E, launch 6": [
+    5.5785
+   ],
+   "N, launch 8": [
+    8.3749
+   ]
+  },
+  "requests: stem a451923e": {
+   "N, launch 1": [
+    0.0519
+   ],
+   "E, launch 3": [
+    0.0641
+   ],
+   "C, launch 4": [
+    0.053
+   ],
+   "C, launch 5": [
+    0.0513
+   ],
+   "E, launch 6": [
+    0.0663
+   ],
+   "N, launch 8": [
+    0.0509
+   ]
+  },
+  "requests: stem 0e477680": {
+   "N, launch 1": [
+    1.7105
+   ],
+   "E, launch 3": [
+    1.3315
+   ],
+   "C, launch 4": [
+    1.7385
+   ],
+   "C, launch 5": [
+    1.7428
+   ],
+   "E, launch 6": [
+    1.3306
+   ],
+   "N, launch 8": [
+    1.6903
+   ]
+  },
+  "requests: stem 8b77574e": {
+   "N, launch 1": [
+    8.7214
+   ],
+   "E, launch 3": [
+    6.0949
+   ],
+   "C, launch 4": [
+    8.7537
+   ],
+   "C, launch 5": [
+    8.7714
+   ],
+   "E, launch 6": [
+    6.0957
+   ],
+   "N, launch 8": [
+    8.6189
+   ]
+  },
+  "requests: stem f8443b31": {
+   "N, launch 1": [
+    2.1055
+   ],
+   "E, launch 3": [
+    1.5968
+   ],
+   "C, launch 4": [
+    2.0814
+   ],
+   "C, launch 5": [
+    2.0866
+   ],
+   "E, launch 6": [
+    1.5983
+   ],
+   "N, launch 8": [
+    2.0819
+   ]
+  },
+  "requests: math 5b088f3e": {
+   "N, launch 1": [
+    0.2545
+   ],
+   "E, launch 3": [
+    0.1847
+   ],
+   "C, launch 4": [
+    0.2699
+   ],
+   "C, launch 5": [
+    0.2697
+   ],
+   "E, launch 6": [
+    0.1847
+   ],
+   "N, launch 8": [
+    0.2519
+   ]
+  },
+  "requests: math ebd1c130": {
+   "N, launch 1": [
+    0.204
+   ],
+   "E, launch 3": [
+    0.18
+   ],
+   "C, launch 4": [
+    0.203
+   ],
+   "C, launch 5": [
+    0.2053
+   ],
+   "E, launch 6": [
+    0.1818
+   ],
+   "N, launch 8": [
+    0.2017
+   ]
+  },
+  "requests: math 47eb6d7d": {
+   "N, launch 1": [
+    0.1543
+   ],
+   "E, launch 3": [
+    0.1903
+   ],
+   "C, launch 4": [
+    0.1539
+   ],
+   "C, launch 5": [
+    0.1533
+   ],
+   "E, launch 6": [
+    0.1885
+   ],
+   "N, launch 8": [
+    0.1535
+   ]
+  },
+  "requests: math 048bca02": {
+   "N, launch 1": [
+    8.6738
+   ],
+   "E, launch 3": [
+    6.0147
+   ],
+   "C, launch 4": [
+    8.7139
+   ],
+   "C, launch 5": [
+    8.7336
+   ],
+   "E, launch 6": [
+    5.9793
+   ],
+   "N, launch 8": [
+    8.5758
+   ]
+  },
+  "requests: code b32ef690, thinking": {
+   "N, launch 1": [
+    3.5711
+   ],
+   "E, launch 3": [
+    1.6525
+   ],
+   "C, launch 4": [
+    3.6118
+   ],
+   "C, launch 5": [
+    3.6158
+   ],
+   "E, launch 6": [
+    1.6513
+   ],
+   "N, launch 8": [
+    3.5328
+   ]
+  },
+  "requests: code b32a5c4a, thinking": {
+   "N, launch 1": [
+    8.7338
+   ],
+   "E, launch 3": [
+    6.0673
+   ],
+   "C, launch 4": [
+    8.9214
+   ],
+   "C, launch 5": [
+    8.9456
+   ],
+   "E, launch 6": [
+    6.0342
+   ],
+   "N, launch 8": [
+    8.6373
+   ]
+  },
+  "requests: code c7e94d32, thinking": {
+   "N, launch 1": [
+    8.7363
+   ],
+   "E, launch 3": [
+    5.7967
+   ],
+   "C, launch 4": [
+    8.2827
+   ],
+   "C, launch 5": [
+    8.2818
+   ],
+   "E, launch 6": [
+    5.7782
+   ],
+   "N, launch 8": [
+    8.6377
+   ]
+  },
+  "requests: code 2c66cef0, thinking": {
+   "N, launch 1": [
+    8.7273
+   ],
+   "E, launch 3": [
+    6.0732
+   ],
+   "C, launch 4": [
+    8.631
+   ],
+   "C, launch 5": [
+    8.6594
+   ],
+   "E, launch 6": [
+    6.0666
+   ],
+   "N, launch 8": [
+    8.6312
+   ]
+  },
+  "requests: ja a47f8391, thinking": {
+   "N, launch 1": [
+    8.6665
+   ],
+   "E, launch 3": [
+    6.4937
+   ],
+   "C, launch 4": [
+    8.7233
+   ],
+   "C, launch 5": [
+    8.7501
+   ],
+   "E, launch 6": [
+    6.4819
+   ],
+   "N, launch 8": [
+    8.5664
+   ]
+  },
+  "requests: ja b2d70968, thinking": {
+   "N, launch 1": [
+    8.6845
+   ],
+   "E, launch 3": [
+    3.9534
+   ],
+   "C, launch 4": [
+    8.65
+   ],
+   "C, launch 5": [
+    8.6674
+   ],
+   "E, launch 6": [
+    3.9828
+   ],
+   "N, launch 8": [
+    8.5864
+   ]
+  },
+  "requests: ja d8e159c5, thinking": {
+   "N, launch 1": [
+    8.7081
+   ],
+   "E, launch 3": [
+    6.5032
+   ],
+   "C, launch 4": [
+    8.6608
+   ],
+   "C, launch 5": [
+    8.664
+   ],
+   "E, launch 6": [
+    6.4857
+   ],
+   "N, launch 8": [
+    8.6129
+   ]
+  },
+  "requests: ja 5d77f832, thinking": {
+   "N, launch 1": [
+    8.7308
+   ],
+   "E, launch 3": [
+    5.9486
+   ],
+   "C, launch 4": [
+    8.5918
+   ],
+   "C, launch 5": [
+    8.6049
+   ],
+   "E, launch 6": [
+    5.9369
+   ],
+   "N, launch 8": [
+    8.6356
+   ]
+  },
+  "requests: chat e49c07fc, thinking": {
+   "N, launch 1": [
+    8.6514
+   ],
+   "E, launch 3": [
+    6.9766
+   ],
+   "C, launch 4": [
+    8.627
+   ],
+   "C, launch 5": [
+    8.6398
+   ],
+   "E, launch 6": [
+    6.9644
+   ],
+   "N, launch 8": [
+    8.5591
+   ]
+  },
+  "requests: chat 324bf123, thinking": {
+   "N, launch 1": [
+    6.4748
+   ],
+   "E, launch 3": [
+    3.7797
+   ],
+   "C, launch 4": [
+    5.8358
+   ],
+   "C, launch 5": [
+    5.8361
+   ],
+   "E, launch 6": [
+    3.7946
+   ],
+   "N, launch 8": [
+    6.399
+   ]
+  },
+  "requests: chat 82eabcde, thinking": {
+   "N, launch 1": [
+    8.6689
+   ],
+   "E, launch 3": [
+    6.471
+   ],
+   "C, launch 4": [
+    8.764
+   ],
+   "C, launch 5": [
+    8.7774
+   ],
+   "E, launch 6": [
+    6.4488
+   ],
+   "N, launch 8": [
+    8.5711
+   ]
+  },
+  "requests: chat 51793339, thinking": {
+   "N, launch 1": [
+    8.7252
+   ],
+   "E, launch 3": [
+    4.1081
+   ],
+   "C, launch 4": [
+    7.2953
+   ],
+   "C, launch 5": [
+    7.3136
+   ],
+   "E, launch 6": [
+    4.0567
+   ],
+   "N, launch 8": [
+    8.6317
+   ]
+  },
+  "requests: stem a451923e, thinking": {
+   "N, launch 1": [
+    4.337
+   ],
+   "E, launch 3": [
+    3.0119
+   ],
+   "C, launch 4": [
+    4.2205
+   ],
+   "C, launch 5": [
+    4.2347
+   ],
+   "E, launch 6": [
+    3.0019
+   ],
+   "N, launch 8": [
+    4.2895
+   ]
+  },
+  "requests: stem 0e477680, thinking": {
+   "N, launch 1": [
+    2.9788
+   ],
+   "E, launch 3": [
+    1.5006
+   ],
+   "C, launch 4": [
+    2.6791
+   ],
+   "C, launch 5": [
+    2.6876
+   ],
+   "E, launch 6": [
+    1.5009
+   ],
+   "N, launch 8": [
+    2.9447
+   ]
+  },
+  "requests: stem 8b77574e, thinking": {
+   "N, launch 1": [
+    8.7106
+   ],
+   "E, launch 3": [
+    6.5513
+   ],
+   "C, launch 4": [
+    8.7478
+   ],
+   "C, launch 5": [
+    8.7532
+   ],
+   "E, launch 6": [
+    6.5235
+   ],
+   "N, launch 8": [
+    8.6115
+   ]
+  },
+  "requests: stem f8443b31, thinking": {
+   "N, launch 1": [
+    7.7308
+   ],
+   "E, launch 3": [
+    5.9543
+   ],
+   "C, launch 4": [
+    7.6648
+   ],
+   "C, launch 5": [
+    7.6819
+   ],
+   "E, launch 6": [
+    5.926
+   ],
+   "N, launch 8": [
+    7.6418
+   ]
+  },
+  "requests: math 5b088f3e, thinking": {
+   "N, launch 1": [
+    8.6764
+   ],
+   "E, launch 3": [
+    6.0095
+   ],
+   "C, launch 4": [
+    8.4075
+   ],
+   "C, launch 5": [
+    8.4265
+   ],
+   "E, launch 6": [
+    5.9738
+   ],
+   "N, launch 8": [
+    8.5785
+   ]
+  },
+  "requests: math ebd1c130, thinking": {
+   "N, launch 1": [
+    8.6791
+   ],
+   "E, launch 3": [
+    4.9801
+   ],
+   "C, launch 4": [
+    8.406
+   ],
+   "C, launch 5": [
+    8.4202
+   ],
+   "E, launch 6": [
+    4.9506
+   ],
+   "N, launch 8": [
+    8.5844
+   ]
+  },
+  "requests: math 47eb6d7d, thinking": {
+   "N, launch 1": [
+    8.6901
+   ],
+   "E, launch 3": [
+    5.5764
+   ],
+   "C, launch 4": [
+    8.7595
+   ],
+   "C, launch 5": [
+    8.7681
+   ],
+   "E, launch 6": [
+    5.5908
+   ],
+   "N, launch 8": [
+    8.5901
+   ]
+  },
+  "requests: math 048bca02, thinking": {
+   "N, launch 1": [
+    8.6684
+   ],
+   "E, launch 3": [
+    5.6376
+   ],
+   "C, launch 4": [
+    8.9302
+   ],
+   "C, launch 5": [
+    8.9479
+   ],
+   "E, launch 6": [
+    5.6264
+   ],
+   "N, launch 8": [
+    8.5682
+   ]
+  },
+  "requests: code 502530e6": {
+   "N, launch 1": [
+    1.2548
+   ],
+   "E, launch 3": [
+    0.6129
+   ],
+   "C, launch 4": [
+    1.2472
+   ],
+   "C, launch 5": [
+    1.2467
+   ],
+   "E, launch 6": [
+    0.6059
+   ],
+   "N, launch 8": [
+    1.2416
+   ]
+  },
+  "requests: code 0499c90d": {
+   "N, launch 1": [
+    8.2632
+   ],
+   "E, launch 3": [
+    5.3417
+   ],
+   "C, launch 4": [
+    8.2985
+   ],
+   "C, launch 5": [
+    8.3064
+   ],
+   "E, launch 6": [
+    5.3216
+   ],
+   "N, launch 8": [
+    8.1697
+   ]
+  },
+  "requests: code 9f2b7c42": {
+   "N, launch 1": [
+    1.9995
+   ],
+   "E, launch 3": [
+    1.2398
+   ],
+   "C, launch 4": [
+    2.0128
+   ],
+   "C, launch 5": [
+    2.0168
+   ],
+   "E, launch 6": [
+    1.2296
+   ],
+   "N, launch 8": [
+    1.9779
+   ]
+  },
+  "requests: code dfae9ef4": {
+   "N, launch 1": [
+    8.7202
+   ],
+   "E, launch 3": [
+    5.6216
+   ],
+   "C, launch 4": [
+    9.1571
+   ],
+   "C, launch 5": [
+    9.1726
+   ],
+   "E, launch 6": [
+    5.6103
+   ],
+   "N, launch 8": [
+    8.6251
+   ]
+  },
+  "requests: ja 56de3989": {
+   "N, launch 1": [
+    8.6855
+   ],
+   "E, launch 3": [
+    5.3842
+   ],
+   "C, launch 4": [
+    8.0651
+   ],
+   "C, launch 5": [
+    8.0674
+   ],
+   "E, launch 6": [
+    5.3604
+   ],
+   "N, launch 8": [
+    8.589
+   ]
+  },
+  "requests: ja 4551e584": {
+   "N, launch 1": [
+    8.7283
+   ],
+   "E, launch 3": [
+    6.3092
+   ],
+   "C, launch 4": [
+    8.8486
+   ],
+   "C, launch 5": [
+    8.8529
+   ],
+   "E, launch 6": [
+    6.3132
+   ],
+   "N, launch 8": [
+    8.6294
+   ]
+  },
+  "requests: ja 7b009ceb": {
+   "N, launch 1": [
+    8.7237
+   ],
+   "E, launch 3": [
+    6.2566
+   ],
+   "C, launch 4": [
+    8.8886
+   ],
+   "C, launch 5": [
+    8.8996
+   ],
+   "E, launch 6": [
+    6.2415
+   ],
+   "N, launch 8": [
+    8.6328
+   ]
+  },
+  "requests: ja 04b10d09": {
+   "N, launch 1": [
+    8.6776
+   ],
+   "E, launch 3": [
+    3.8923
+   ],
+   "C, launch 4": [
+    7.1921
+   ],
+   "C, launch 5": [
+    7.2017
+   ],
+   "E, launch 6": [
+    3.9077
+   ],
+   "N, launch 8": [
+    8.5781
+   ]
+  },
+  "requests: chat 6cdbcbc2": {
+   "N, launch 1": [
+    4.4602
+   ],
+   "E, launch 3": [
+    4.0242
+   ],
+   "C, launch 4": [
+    4.4316
+   ],
+   "C, launch 5": [
+    4.4382
+   ],
+   "E, launch 6": [
+    4.025
+   ],
+   "N, launch 8": [
+    4.4112
+   ]
+  },
+  "requests: chat 0133de8a": {
+   "N, launch 1": [
+    1.0435
+   ],
+   "E, launch 3": [
+    1.0518
+   ],
+   "C, launch 4": [
+    1.0353
+   ],
+   "C, launch 5": [
+    1.0374
+   ],
+   "E, launch 6": [
+    1.0507
+   ],
+   "N, launch 8": [
+    1.0305
+   ]
+  },
+  "requests: chat ac9f05fb": {
+   "N, launch 1": [
+    5.1608
+   ],
+   "E, launch 3": [
+    3.9917
+   ],
+   "C, launch 4": [
+    4.9397
+   ],
+   "C, launch 5": [
+    4.938
+   ],
+   "E, launch 6": [
+    4.0115
+   ],
+   "N, launch 8": [
+    5.1035
+   ]
+  },
+  "requests: chat 6d2eef32": {
+   "N, launch 1": [
+    8.6752
+   ],
+   "E, launch 3": [
+    7.8197
+   ],
+   "C, launch 4": [
+    8.6323
+   ],
+   "C, launch 5": [
+    8.653
+   ],
+   "E, launch 6": [
+    7.8012
+   ],
+   "N, launch 8": [
+    8.58
+   ]
+  },
+  "requests: stem 81065154": {
+   "N, launch 1": [
+    3.7644
+   ],
+   "E, launch 3": [
+    2.7763
+   ],
+   "C, launch 4": [
+    3.848
+   ],
+   "C, launch 5": [
+    3.8587
+   ],
+   "E, launch 6": [
+    2.778
+   ],
+   "N, launch 8": [
+    3.7231
+   ]
+  },
+  "requests: stem cc6e4456": {
+   "N, launch 1": [
+    1.0295
+   ],
+   "E, launch 3": [
+    0.9472
+   ],
+   "C, launch 4": [
+    1.0116
+   ],
+   "C, launch 5": [
+    1.0103
+   ],
+   "E, launch 6": [
+    0.9479
+   ],
+   "N, launch 8": [
+    1.0188
+   ]
+  },
+  "requests: stem c0fbd2ea": {
+   "N, launch 1": [
+    0.0357
+   ],
+   "E, launch 3": [
+    0.0334
+   ],
+   "C, launch 4": [
+    0.0347
+   ],
+   "C, launch 5": [
+    0.0353
+   ],
+   "E, launch 6": [
+    0.0337
+   ],
+   "N, launch 8": [
+    0.0344
+   ]
+  },
+  "requests: stem 3d77ce8c": {
+   "N, launch 1": [
+    6.9171
+   ],
+   "E, launch 3": [
+    4.045
+   ],
+   "C, launch 4": [
+    5.8806
+   ],
+   "C, launch 5": [
+    5.8962
+   ],
+   "E, launch 6": [
+    4.0477
+   ],
+   "N, launch 8": [
+    6.8348
+   ]
+  },
+  "requests: math bfc72dd9": {
+   "N, launch 1": [
+    8.6748
+   ],
+   "E, launch 3": [
+    4.7195
+   ],
+   "C, launch 4": [
+    8.0201
+   ],
+   "C, launch 5": [
+    8.0368
+   ],
+   "E, launch 6": [
+    4.704
+   ],
+   "N, launch 8": [
+    8.5765
+   ]
+  },
+  "requests: math 94a49791": {
+   "N, launch 1": [
+    0.1022
+   ],
+   "E, launch 3": [
+    0.1214
+   ],
+   "C, launch 4": [
+    0.1122
+   ],
+   "C, launch 5": [
+    0.1115
+   ],
+   "E, launch 6": [
+    0.1215
+   ],
+   "N, launch 8": [
+    0.1026
+   ]
+  },
+  "requests: math 89fad396": {
+   "N, launch 1": [
+    0.4923
+   ],
+   "E, launch 3": [
+    0.4739
+   ],
+   "C, launch 4": [
+    0.4882
+   ],
+   "C, launch 5": [
+    0.4895
+   ],
+   "E, launch 6": [
+    0.4722
+   ],
+   "N, launch 8": [
+    0.4836
+   ]
+  },
+  "requests: math 4e22c9a6": {
+   "N, launch 1": [
+    8.6719
+   ],
+   "E, launch 3": [
+    3.634
+   ],
+   "C, launch 4": [
+    7.9549
+   ],
+   "C, launch 5": [
+    7.949
+   ],
+   "E, launch 6": [
+    3.6383
+   ],
+   "N, launch 8": [
+    8.5747
+   ]
+  },
+  "requests: code 502530e6, thinking": {
+   "N, launch 1": [
+    8.6962
+   ],
+   "E, launch 3": [
+    5.8849
+   ],
+   "C, launch 4": [
+    8.7608
+   ],
+   "C, launch 5": [
+    8.7676
+   ],
+   "E, launch 6": [
+    5.8636
+   ],
+   "N, launch 8": [
+    8.6003
+   ]
+  },
+  "requests: code 0499c90d, thinking": {
+   "N, launch 1": [
+    8.7259
+   ],
+   "E, launch 3": [
+    5.5411
+   ],
+   "C, launch 4": [
+    8.5724
+   ],
+   "C, launch 5": [
+    8.5892
+   ],
+   "E, launch 6": [
+    5.5071
+   ],
+   "N, launch 8": [
+    8.627
+   ]
+  },
+  "requests: code 9f2b7c42, thinking": {
+   "N, launch 1": [
+    8.7206
+   ],
+   "E, launch 3": [
+    6.4226
+   ],
+   "C, launch 4": [
+    8.8406
+   ],
+   "C, launch 5": [
+    8.8509
+   ],
+   "E, launch 6": [
+    6.4069
+   ],
+   "N, launch 8": [
+    8.6233
+   ]
+  },
+  "requests: code dfae9ef4, thinking": {
+   "N, launch 1": [
+    8.7176
+   ],
+   "E, launch 3": [
+    5.8135
+   ],
+   "C, launch 4": [
+    8.7454
+   ],
+   "C, launch 5": [
+    8.764
+   ],
+   "E, launch 6": [
+    5.7549
+   ],
+   "N, launch 8": [
+    8.6212
+   ]
+  },
+  "requests: ja 56de3989, thinking": {
+   "N, launch 1": [
+    8.6846
+   ],
+   "E, launch 3": [
+    6.2287
+   ],
+   "C, launch 4": [
+    8.6461
+   ],
+   "C, launch 5": [
+    8.6722
+   ],
+   "E, launch 6": [
+    6.2103
+   ],
+   "N, launch 8": [
+    8.5885
+   ]
+  },
+  "requests: ja 4551e584, thinking": {
+   "N, launch 1": [
+    6.4715
+   ],
+   "E, launch 3": [
+    4.3617
+   ],
+   "C, launch 4": [
+    6.3928
+   ],
+   "C, launch 5": [
+    6.3988
+   ],
+   "E, launch 6": [
+    4.3437
+   ],
+   "N, launch 8": [
+    6.3985
+   ]
+  },
+  "requests: ja 7b009ceb, thinking": {
+   "N, launch 1": [
+    8.722
+   ],
+   "E, launch 3": [
+    6.3542
+   ],
+   "C, launch 4": [
+    8.5599
+   ],
+   "C, launch 5": [
+    8.5884
+   ],
+   "E, launch 6": [
+    6.3517
+   ],
+   "N, launch 8": [
+    8.6292
+   ]
+  },
+  "requests: ja 04b10d09, thinking": {
+   "N, launch 1": [
+    8.67
+   ],
+   "E, launch 3": [
+    4.2153
+   ],
+   "C, launch 4": [
+    7.4981
+   ],
+   "C, launch 5": [
+    7.5216
+   ],
+   "E, launch 6": [
+    4.1947
+   ],
+   "N, launch 8": [
+    8.5764
+   ]
+  },
+  "requests: chat 6cdbcbc2, thinking": {
+   "N, launch 1": [
+    2.7321
+   ],
+   "E, launch 3": [
+    2.1378
+   ],
+   "C, launch 4": [
+    2.7577
+   ],
+   "C, launch 5": [
+    2.7651
+   ],
+   "E, launch 6": [
+    2.1312
+   ],
+   "N, launch 8": [
+    2.7031
+   ]
+  },
+  "requests: chat 0133de8a, thinking": {
+   "N, launch 1": [
+    1.3774
+   ],
+   "E, launch 3": [
+    1.2428
+   ],
+   "C, launch 4": [
+    1.3794
+   ],
+   "C, launch 5": [
+    1.3818
+   ],
+   "E, launch 6": [
+    1.2397
+   ],
+   "N, launch 8": [
+    1.3637
+   ]
+  },
+  "requests: chat ac9f05fb, thinking": {
+   "N, launch 1": [
+    8.6911
+   ],
+   "E, launch 3": [
+    5.7018
+   ],
+   "C, launch 4": [
+    8.7453
+   ],
+   "C, launch 5": [
+    8.7537
+   ],
+   "E, launch 6": [
+    5.6904
+   ],
+   "N, launch 8": [
+    8.5897
+   ]
+  },
+  "requests: chat 6d2eef32, thinking": {
+   "N, launch 1": [
+    8.674
+   ],
+   "E, launch 3": [
+    6.5828
+   ],
+   "C, launch 4": [
+    8.6224
+   ],
+   "C, launch 5": [
+    8.6446
+   ],
+   "E, launch 6": [
+    6.562
+   ],
+   "N, launch 8": [
+    8.5771
+   ]
+  },
+  "requests: stem 81065154, thinking": {
+   "N, launch 1": [
+    2.6373
+   ],
+   "E, launch 3": [
+    1.8067
+   ],
+   "C, launch 4": [
+    2.5987
+   ],
+   "C, launch 5": [
+    2.5987
+   ],
+   "E, launch 6": [
+    1.8065
+   ],
+   "N, launch 8": [
+    2.6063
+   ]
+  },
+  "requests: stem cc6e4456, thinking": {
+   "N, launch 1": [
+    2.2773
+   ],
+   "E, launch 3": [
+    1.3419
+   ],
+   "C, launch 4": [
+    2.0951
+   ],
+   "C, launch 5": [
+    2.1014
+   ],
+   "E, launch 6": [
+    1.336
+   ],
+   "N, launch 8": [
+    2.2525
+   ]
+  },
+  "requests: stem c0fbd2ea, thinking": {
+   "N, launch 1": [
+    1.1341
+   ],
+   "E, launch 3": [
+    0.6455
+   ],
+   "C, launch 4": [
+    0.9841
+   ],
+   "C, launch 5": [
+    0.9872
+   ],
+   "E, launch 6": [
+    0.6447
+   ],
+   "N, launch 8": [
+    1.1206
+   ]
+  },
+  "requests: stem 3d77ce8c, thinking": {
+   "N, launch 1": [
+    6.6055
+   ],
+   "E, launch 3": [
+    3.1064
+   ],
+   "C, launch 4": [
+    6.5453
+   ],
+   "C, launch 5": [
+    6.556
+   ],
+   "E, launch 6": [
+    3.0941
+   ],
+   "N, launch 8": [
+    6.5305
+   ]
+  },
+  "requests: math bfc72dd9, thinking": {
+   "N, launch 1": [
+    8.6721
+   ],
+   "E, launch 3": [
+    4.7688
+   ],
+   "C, launch 4": [
+    7.7453
+   ],
+   "C, launch 5": [
+    7.7824
+   ],
+   "E, launch 6": [
+    4.7506
+   ],
+   "N, launch 8": [
+    8.5745
+   ]
+  },
+  "requests: math 94a49791, thinking": {
+   "N, launch 1": [
+    8.6713
+   ],
+   "E, launch 3": [
+    4.1565
+   ],
+   "C, launch 4": [
+    7.7852
+   ],
+   "C, launch 5": [
+    7.7897
+   ],
+   "E, launch 6": [
+    4.154
+   ],
+   "N, launch 8": [
+    8.5756
+   ]
+  },
+  "requests: math 89fad396, thinking": {
+   "N, launch 1": [
+    8.6827
+   ],
+   "E, launch 3": [
+    4.1
+   ],
+   "C, launch 4": [
+    8.4484
+   ],
+   "C, launch 5": [
+    8.4585
+   ],
+   "E, launch 6": [
+    4.0826
+   ],
+   "N, launch 8": [
+    8.586
+   ]
+  },
+  "requests: math 4e22c9a6, thinking": {
+   "N, launch 1": [
+    8.6714
+   ],
+   "E, launch 3": [
+    4.0594
+   ],
+   "C, launch 4": [
+    8.045
+   ],
+   "C, launch 5": [
+    8.0589
+   ],
+   "E, launch 6": [
+    4.0342
+   ],
+   "N, launch 8": [
+    8.5753
+   ]
+  },
+  "creative greedy: ja-morning": {
+   "N, launch 1": [
+    1.0578
+   ],
+   "E, launch 3": [
+    1.0886
+   ],
+   "C, launch 4": [
+    1.0492
+   ],
+   "C, launch 5": [
+    1.0542
+   ],
+   "E, launch 6": [
+    1.0888
+   ],
+   "N, launch 8": [
+    1.0462
+   ]
+  },
+  "creative greedy: ja-letter": {
+   "N, launch 1": [
+    1.0581
+   ],
+   "E, launch 3": [
+    1.0974
+   ],
+   "C, launch 4": [
+    1.0512
+   ],
+   "C, launch 5": [
+    1.0547
+   ],
+   "E, launch 6": [
+    1.0955
+   ],
+   "N, launch 8": [
+    1.0465
+   ]
+  },
+  "creative greedy: poem-winter": {
+   "N, launch 1": [
+    1.0614
+   ],
+   "E, launch 3": [
+    0.8938
+   ],
+   "C, launch 4": [
+    1.0505
+   ],
+   "C, launch 5": [
+    1.0568
+   ],
+   "E, launch 6": [
+    0.8906
+   ],
+   "N, launch 8": [
+    1.0473
+   ]
+  },
+  "creative greedy: surreal": {
+   "N, launch 1": [
+    1.0597
+   ],
+   "E, launch 3": [
+    0.7676
+   ],
+   "C, launch 4": [
+    1.0518
+   ],
+   "C, launch 5": [
+    1.0537
+   ],
+   "E, launch 6": [
+    0.7684
+   ],
+   "N, launch 8": [
+    1.0476
+   ]
+  },
+  "creative greedy: ja-kanji": {
+   "N, launch 1": [
+    1.06
+   ],
+   "E, launch 3": [
+    1.0287
+   ],
+   "C, launch 4": [
+    1.0449
+   ],
+   "C, launch 5": [
+    1.0471
+   ],
+   "E, launch 6": [
+    1.0051
+   ],
+   "N, launch 8": [
+    1.0473
+   ]
+  },
+  "creative greedy: names": {
+   "N, launch 1": [
+    1.0575
+   ],
+   "E, launch 3": [
+    0.9988
+   ],
+   "C, launch 4": [
+    1.0499
+   ],
+   "C, launch 5": [
+    1.0542
+   ],
+   "E, launch 6": [
+    0.995
+   ],
+   "N, launch 8": [
+    1.0463
+   ]
+  },
+  "creative greedy: dialogue": {
+   "N, launch 1": [
+    1.0599
+   ],
+   "E, launch 3": [
+    0.9091
+   ],
+   "C, launch 4": [
+    1.0375
+   ],
+   "C, launch 5": [
+    1.0423
+   ],
+   "E, launch 6": [
+    0.9038
+   ],
+   "N, launch 8": [
+    1.049
+   ]
+  },
+  "creative greedy: ja-news": {
+   "N, launch 1": [
+    1.0583
+   ],
+   "E, launch 3": [
+    1.0863
+   ],
+   "C, launch 4": [
+    1.0511
+   ],
+   "C, launch 5": [
+    1.0533
+   ],
+   "E, launch 6": [
+    1.0895
+   ],
+   "N, launch 8": [
+    1.0478
+   ]
+  },
+  "creative greedy: ja-haiku": {
+   "N, launch 1": [
+    1.0597
+   ],
+   "E, launch 3": [
+    1.0878
+   ],
+   "C, launch 4": [
+    1.0563
+   ],
+   "C, launch 5": [
+    1.0597
+   ],
+   "E, launch 6": [
+    1.0893
+   ],
+   "N, launch 8": [
+    1.048
+   ]
+  },
+  "creative greedy: ja-dream": {
+   "N, launch 1": [
+    1.0591
+   ],
+   "E, launch 3": [
+    1.0926
+   ],
+   "C, launch 4": [
+    1.0498
+   ],
+   "C, launch 5": [
+    1.0556
+   ],
+   "E, launch 6": [
+    1.0959
+   ],
+   "N, launch 8": [
+    1.0486
+   ]
+  },
+  "creative greedy: ja-smell": {
+   "N, launch 1": [
+    1.0586
+   ],
+   "E, launch 3": [
+    1.0946
+   ],
+   "C, launch 4": [
+    1.0516
+   ],
+   "C, launch 5": [
+    1.054
+   ],
+   "E, launch 6": [
+    1.0942
+   ],
+   "N, launch 8": [
+    1.0462
+   ]
+  },
+  "creative greedy: ja-monologue": {
+   "N, launch 1": [
+    1.0596
+   ],
+   "E, launch 3": [
+    1.0926
+   ],
+   "C, launch 4": [
+    1.0514
+   ],
+   "C, launch 5": [
+    1.0534
+   ],
+   "E, launch 6": [
+    1.0928
+   ],
+   "N, launch 8": [
+    1.0478
+   ]
+  },
+  "creative greedy: ja-names": {
+   "N, launch 1": [
+    1.058
+   ],
+   "E, launch 3": [
+    1.0888
+   ],
+   "C, launch 4": [
+    1.053
+   ],
+   "C, launch 5": [
+    1.0542
+   ],
+   "E, launch 6": [
+    1.0634
+   ],
+   "N, launch 8": [
+    1.0476
+   ]
+  },
+  "creative greedy: ja-diary": {
+   "N, launch 1": [
+    1.0582
+   ],
+   "E, launch 3": [
+    1.089
+   ],
+   "C, launch 4": [
+    1.0506
+   ],
+   "C, launch 5": [
+    1.053
+   ],
+   "E, launch 6": [
+    1.0877
+   ],
+   "N, launch 8": [
+    1.0461
+   ]
+  },
+  "creative greedy: ja-quarrel": {
+   "N, launch 1": [
+    1.0599
+   ],
+   "E, launch 3": [
+    1.0936
+   ],
+   "C, launch 4": [
+    1.076
+   ],
+   "C, launch 5": [
+    1.0806
+   ],
+   "E, launch 6": [
+    1.0944
+   ],
+   "N, launch 8": [
+    1.0468
+   ]
+  },
+  "creative greedy: ja-myth": {
+   "N, launch 1": [
+    1.059
+   ],
+   "E, launch 3": [
+    1.007
+   ],
+   "C, launch 4": [
+    1.0509
+   ],
+   "C, launch 5": [
+    1.0542
+   ],
+   "E, launch 6": [
+    1.0117
+   ],
+   "N, launch 8": [
+    1.0483
+   ]
+  },
+  "creative greedy: ja-rain": {
+   "N, launch 1": [
+    1.0592
+   ],
+   "E, launch 3": [
+    1.1048
+   ],
+   "C, launch 4": [
+    1.0508
+   ],
+   "C, launch 5": [
+    1.0542
+   ],
+   "E, launch 6": [
+    1.1062
+   ],
+   "N, launch 8": [
+    1.0478
+   ]
+  },
+  "creative greedy: ja-menu": {
+   "N, launch 1": [
+    1.0575
+   ],
+   "E, launch 3": [
+    1.0849
+   ],
+   "C, launch 4": [
+    1.0529
+   ],
+   "C, launch 5": [
+    1.0536
+   ],
+   "E, launch 6": [
+    1.0848
+   ],
+   "N, launch 8": [
+    1.0464
+   ]
+  },
+  "creative greedy: ja-elegy": {
+   "N, launch 1": [
+    1.0593
+   ],
+   "E, launch 3": [
+    1.0918
+   ],
+   "C, launch 4": [
+    1.0513
+   ],
+   "C, launch 5": [
+    1.0548
+   ],
+   "E, launch 6": [
+    1.0911
+   ],
+   "N, launch 8": [
+    1.0473
+   ]
+  },
+  "creative greedy: ja-train": {
+   "N, launch 1": [
+    1.057
+   ],
+   "E, launch 3": [
+    1.0903
+   ],
+   "C, launch 4": [
+    1.0507
+   ],
+   "C, launch 5": [
+    1.0524
+   ],
+   "E, launch 6": [
+    1.0904
+   ],
+   "N, launch 8": [
+    1.0468
+   ]
+  },
+  "creative greedy: en-elegy": {
+   "N, launch 1": [
+    1.0592
+   ],
+   "E, launch 3": [
+    1.0577
+   ],
+   "C, launch 4": [
+    1.0497
+   ],
+   "C, launch 5": [
+    1.0542
+   ],
+   "E, launch 6": [
+    1.0553
+   ],
+   "N, launch 8": [
+    1.0476
+   ]
+  },
+  "creative greedy: en-market": {
+   "N, launch 1": [
+    1.058
+   ],
+   "E, launch 3": [
+    1.0507
+   ],
+   "C, launch 4": [
+    1.0508
+   ],
+   "C, launch 5": [
+    1.0543
+   ],
+   "E, launch 6": [
+    1.0502
+   ],
+   "N, launch 8": [
+    1.0458
+   ]
+  },
+  "creative greedy: en-letters": {
+   "N, launch 1": [
+    1.0594
+   ],
+   "E, launch 3": [
+    1.0393
+   ],
+   "C, launch 4": [
+    1.0512
+   ],
+   "C, launch 5": [
+    1.0541
+   ],
+   "E, launch 6": [
+    1.0408
+   ],
+   "N, launch 8": [
+    1.0467
+   ]
+  },
+  "creative greedy: en-insults": {
+   "N, launch 1": [
+    1.0606
+   ],
+   "E, launch 3": [
+    0.7909
+   ],
+   "C, launch 4": [
+    1.0519
+   ],
+   "C, launch 5": [
+    1.0558
+   ],
+   "E, launch 6": [
+    0.7965
+   ],
+   "N, launch 8": [
+    1.0469
+   ]
+  },
+  "creative greedy: en-villain": {
+   "N, launch 1": [
+    1.0609
+   ],
+   "E, launch 3": [
+    0.9828
+   ],
+   "C, launch 4": [
+    1.0512
+   ],
+   "C, launch 5": [
+    1.0553
+   ],
+   "E, launch 6": [
+    0.9822
+   ],
+   "N, launch 8": [
+    1.0483
+   ]
+  },
+  "creative greedy: en-recipe": {
+   "N, launch 1": [
+    1.0597
+   ],
+   "E, launch 3": [
+    0.8474
+   ],
+   "C, launch 4": [
+    1.0523
+   ],
+   "C, launch 5": [
+    1.0538
+   ],
+   "E, launch 6": [
+    0.8453
+   ],
+   "N, launch 8": [
+    1.0469
+   ]
+  },
+  "creative greedy: en-words": {
+   "N, launch 1": [
+    1.0582
+   ],
+   "E, launch 3": [
+    0.9452
+   ],
+   "C, launch 4": [
+    1.0516
+   ],
+   "C, launch 5": [
+    1.0544
+   ],
+   "E, launch 6": [
+    0.9454
+   ],
+   "N, launch 8": [
+    1.0462
+   ]
+  },
+  "creative greedy: en-stream": {
+   "N, launch 1": [
+    1.0585
+   ],
+   "E, launch 3": [
+    1.0949
+   ],
+   "C, launch 4": [
+    1.0511
+   ],
+   "C, launch 5": [
+    1.0547
+   ],
+   "E, launch 6": [
+    1.097
+   ],
+   "N, launch 8": [
+    1.0479
+   ]
+  },
+  "creative greedy: en-prose-poem": {
+   "N, launch 1": [
+    1.0583
+   ],
+   "E, launch 3": [
+    1.102
+   ],
+   "C, launch 4": [
+    1.0509
+   ],
+   "C, launch 5": [
+    1.053
+   ],
+   "E, launch 6": [
+    1.1024
+   ],
+   "N, launch 8": [
+    1.0468
+   ]
+  },
+  "creative greedy: en-fable": {
+   "N, launch 1": [
+    1.061
+   ],
+   "E, launch 3": [
+    1.0488
+   ],
+   "C, launch 4": [
+    1.0639
+   ],
+   "C, launch 5": [
+    1.068
+   ],
+   "E, launch 6": [
+    1.0497
+   ],
+   "N, launch 8": [
+    1.0471
+   ]
+  },
+  "creative greedy: en-overheard": {
+   "N, launch 1": [
+    1.0596
+   ],
+   "E, launch 3": [
+    0.7964
+   ],
+   "C, launch 4": [
+    1.0518
+   ],
+   "C, launch 5": [
+    1.0543
+   ],
+   "E, launch 6": [
+    0.796
+   ],
+   "N, launch 8": [
+    1.049
+   ]
+  },
+  "creative greedy: en-weather": {
+   "N, launch 1": [
+    0.7755
+   ],
+   "E, launch 3": [
+    0.7639
+   ],
+   "C, launch 4": [
+    0.7674
+   ],
+   "C, launch 5": [
+    0.7722
+   ],
+   "E, launch 6": [
+    0.7626
+   ],
+   "N, launch 8": [
+    0.7646
+   ]
+  },
+  "creative sampled at 1: ja-morning": {
+   "N, launch 1": [
+    1.0608
+   ],
+   "E, launch 3": [
+    1.1015
+   ],
+   "C, launch 4": [
+    1.0521
+   ],
+   "C, launch 5": [
+    1.0545
+   ],
+   "E, launch 6": [
+    1.0989
+   ],
+   "N, launch 8": [
+    1.0467
+   ]
+  },
+  "creative sampled at 1: ja-letter": {
+   "N, launch 1": [
+    1.0607
+   ],
+   "E, launch 3": [
+    1.0833
+   ],
+   "C, launch 4": [
+    1.0511
+   ],
+   "C, launch 5": [
+    1.0555
+   ],
+   "E, launch 6": [
+    1.0824
+   ],
+   "N, launch 8": [
+    1.0482
+   ]
+  },
+  "creative sampled at 1: poem-winter": {
+   "N, launch 1": [
+    1.0596
+   ],
+   "E, launch 3": [
+    1.1097
+   ],
+   "C, launch 4": [
+    1.0542
+   ],
+   "C, launch 5": [
+    1.0552
+   ],
+   "E, launch 6": [
+    1.109
+   ],
+   "N, launch 8": [
+    1.0477
+   ]
+  },
+  "creative sampled at 1: surreal": {
+   "N, launch 1": [
+    1.0609
+   ],
+   "E, launch 3": [
+    0.8148
+   ],
+   "C, launch 4": [
+    1.0516
+   ],
+   "C, launch 5": [
+    1.0564
+   ],
+   "E, launch 6": [
+    0.8124
+   ],
+   "N, launch 8": [
+    1.0487
+   ]
+  },
+  "creative sampled at 1: ja-kanji": {
+   "N, launch 1": [
+    1.06
+   ],
+   "E, launch 3": [
+    0.9355
+   ],
+   "C, launch 4": [
+    1.0458
+   ],
+   "C, launch 5": [
+    1.0486
+   ],
+   "E, launch 6": [
+    0.9382
+   ],
+   "N, launch 8": [
+    1.0492
+   ]
+  },
+  "creative sampled at 1: names": {
+   "N, launch 1": [
+    1.0594
+   ],
+   "E, launch 3": [
+    1.0739
+   ],
+   "C, launch 4": [
+    1.0528
+   ],
+   "C, launch 5": [
+    1.0545
+   ],
+   "E, launch 6": [
+    1.0725
+   ],
+   "N, launch 8": [
+    1.0485
+   ]
+  },
+  "creative sampled at 1: dialogue": {
+   "N, launch 1": [
+    1.0607
+   ],
+   "E, launch 3": [
+    1.0222
+   ],
+   "C, launch 4": [
+    1.0831
+   ],
+   "C, launch 5": [
+    1.0849
+   ],
+   "E, launch 6": [
+    1.0265
+   ],
+   "N, launch 8": [
+    1.0478
+   ]
+  },
+  "creative sampled at 1: ja-news": {
+   "N, launch 1": [
+    1.0596
+   ],
+   "E, launch 3": [
+    1.0971
+   ],
+   "C, launch 4": [
+    1.0506
+   ],
+   "C, launch 5": [
+    1.0543
+   ],
+   "E, launch 6": [
+    1.0993
+   ],
+   "N, launch 8": [
+    1.0491
+   ]
+  },
+  "creative sampled at 1: ja-haiku": {
+   "N, launch 1": [
+    1.0604
+   ],
+   "E, launch 3": [
+    1.1072
+   ],
+   "C, launch 4": [
+    1.0341
+   ],
+   "C, launch 5": [
+    1.0377
+   ],
+   "E, launch 6": [
+    1.1078
+   ],
+   "N, launch 8": [
+    1.0483
+   ]
+  },
+  "creative sampled at 1: ja-dream": {
+   "N, launch 1": [
+    1.0595
+   ],
+   "E, launch 3": [
+    1.0952
+   ],
+   "C, launch 4": [
+    1.0525
+   ],
+   "C, launch 5": [
+    1.0544
+   ],
+   "E, launch 6": [
+    1.0935
+   ],
+   "N, launch 8": [
+    1.0472
+   ]
+  },
+  "creative sampled at 1: ja-smell": {
+   "N, launch 1": [
+    1.0603
+   ],
+   "E, launch 3": [
+    1.095
+   ],
+   "C, launch 4": [
+    1.0534
+   ],
+   "C, launch 5": [
+    1.0568
+   ],
+   "E, launch 6": [
+    1.0963
+   ],
+   "N, launch 8": [
+    1.0504
+   ]
+  },
+  "creative sampled at 1: ja-monologue": {
+   "N, launch 1": [
+    1.0608
+   ],
+   "E, launch 3": [
+    1.0745
+   ],
+   "C, launch 4": [
+    1.054
+   ],
+   "C, launch 5": [
+    1.0565
+   ],
+   "E, launch 6": [
+    1.0716
+   ],
+   "N, launch 8": [
+    1.0469
+   ]
+  },
+  "creative sampled at 1: ja-names": {
+   "N, launch 1": [
+    1.0604
+   ],
+   "E, launch 3": [
+    1.1234
+   ],
+   "C, launch 4": [
+    1.0512
+   ],
+   "C, launch 5": [
+    1.0555
+   ],
+   "E, launch 6": [
+    1.1227
+   ],
+   "N, launch 8": [
+    1.0473
+   ]
+  },
+  "creative sampled at 1: ja-diary": {
+   "N, launch 1": [
+    1.0602
+   ],
+   "E, launch 3": [
+    1.0935
+   ],
+   "C, launch 4": [
+    1.0516
+   ],
+   "C, launch 5": [
+    1.055
+   ],
+   "E, launch 6": [
+    1.0936
+   ],
+   "N, launch 8": [
+    1.0475
+   ]
+  },
+  "creative sampled at 1: ja-quarrel": {
+   "N, launch 1": [
+    1.0587
+   ],
+   "E, launch 3": [
+    1.1158
+   ],
+   "C, launch 4": [
+    1.0602
+   ],
+   "C, launch 5": [
+    1.0643
+   ],
+   "E, launch 6": [
+    1.1149
+   ],
+   "N, launch 8": [
+    1.0483
+   ]
+  },
+  "creative sampled at 1: ja-myth": {
+   "N, launch 1": [
+    1.0604
+   ],
+   "E, launch 3": [
+    0.7853
+   ],
+   "C, launch 4": [
+    1.0514
+   ],
+   "C, launch 5": [
+    1.0553
+   ],
+   "E, launch 6": [
+    0.7867
+   ],
+   "N, launch 8": [
+    1.048
+   ]
+  },
+  "creative sampled at 1: ja-rain": {
+   "N, launch 1": [
+    1.0592
+   ],
+   "E, launch 3": [
+    1.0956
+   ],
+   "C, launch 4": [
+    1.0511
+   ],
+   "C, launch 5": [
+    1.055
+   ],
+   "E, launch 6": [
+    1.0945
+   ],
+   "N, launch 8": [
+    1.0494
+   ]
+  },
+  "creative sampled at 1: ja-menu": {
+   "N, launch 1": [
+    1.0593
+   ],
+   "E, launch 3": [
+    1.0922
+   ],
+   "C, launch 4": [
+    1.0532
+   ],
+   "C, launch 5": [
+    1.0551
+   ],
+   "E, launch 6": [
+    1.0922
+   ],
+   "N, launch 8": [
+    1.0488
+   ]
+  },
+  "creative sampled at 1: ja-elegy": {
+   "N, launch 1": [
+    1.0603
+   ],
+   "E, launch 3": [
+    1.0987
+   ],
+   "C, launch 4": [
+    1.0525
+   ],
+   "C, launch 5": [
+    1.0554
+   ],
+   "E, launch 6": [
+    1.1044
+   ],
+   "N, launch 8": [
+    1.0483
+   ]
+  },
+  "creative sampled at 1: ja-train": {
+   "N, launch 1": [
+    1.0595
+   ],
+   "E, launch 3": [
+    1.1073
+   ],
+   "C, launch 4": [
+    1.0522
+   ],
+   "C, launch 5": [
+    1.0547
+   ],
+   "E, launch 6": [
+    1.109
+   ],
+   "N, launch 8": [
+    1.0477
+   ]
+  },
+  "creative sampled at 1: en-elegy": {
+   "N, launch 1": [
+    1.0601
+   ],
+   "E, launch 3": [
+    1.1053
+   ],
+   "C, launch 4": [
+    1.0542
+   ],
+   "C, launch 5": [
+    1.0549
+   ],
+   "E, launch 6": [
+    1.1054
+   ],
+   "N, launch 8": [
+    1.0483
+   ]
+  },
+  "creative sampled at 1: en-market": {
+   "N, launch 1": [
+    1.0592
+   ],
+   "E, launch 3": [
+    1.0544
+   ],
+   "C, launch 4": [
+    1.0522
+   ],
+   "C, launch 5": [
+    1.0556
+   ],
+   "E, launch 6": [
+    1.0563
+   ],
+   "N, launch 8": [
+    1.0482
+   ]
+  },
+  "creative sampled at 1: en-letters": {
+   "N, launch 1": [
+    1.0606
+   ],
+   "E, launch 3": [
+    1.0955
+   ],
+   "C, launch 4": [
+    1.027
+   ],
+   "C, launch 5": [
+    1.0287
+   ],
+   "E, launch 6": [
+    1.0937
+   ],
+   "N, launch 8": [
+    1.0492
+   ]
+  },
+  "creative sampled at 1: en-insults": {
+   "N, launch 1": [
+    1.0604
+   ],
+   "E, launch 3": [
+    0.9085
+   ],
+   "C, launch 4": [
+    1.0525
+   ],
+   "C, launch 5": [
+    1.0552
+   ],
+   "E, launch 6": [
+    0.9036
+   ],
+   "N, launch 8": [
+    1.0506
+   ]
+  },
+  "creative sampled at 1: en-villain": {
+   "N, launch 1": [
+    0.7575
+   ],
+   "E, launch 3": [
+    0.7963
+   ],
+   "C, launch 4": [
+    0.7533
+   ],
+   "C, launch 5": [
+    0.7532
+   ],
+   "E, launch 6": [
+    0.7962
+   ],
+   "N, launch 8": [
+    0.7489
+   ]
+  },
+  "creative sampled at 1: en-recipe": {
+   "N, launch 1": [
+    1.0598
+   ],
+   "E, launch 3": [
+    1.0898
+   ],
+   "C, launch 4": [
+    1.0521
+   ],
+   "C, launch 5": [
+    1.0559
+   ],
+   "E, launch 6": [
+    1.0877
+   ],
+   "N, launch 8": [
+    1.0501
+   ]
+  },
+  "creative sampled at 1: en-words": {
+   "N, launch 1": [
+    1.0607
+   ],
+   "E, launch 3": [
+    1.0754
+   ],
+   "C, launch 4": [
+    1.0537
+   ],
+   "C, launch 5": [
+    1.0563
+   ],
+   "E, launch 6": [
+    1.0765
+   ],
+   "N, launch 8": [
+    1.0469
+   ]
+  },
+  "creative sampled at 1: en-stream": {
+   "N, launch 1": [
+    1.0589
+   ],
+   "E, launch 3": [
+    1.0519
+   ],
+   "C, launch 4": [
+    1.0571
+   ],
+   "C, launch 5": [
+    1.0615
+   ],
+   "E, launch 6": [
+    1.0548
+   ],
+   "N, launch 8": [
+    1.0478
+   ]
+  },
+  "creative sampled at 1: en-prose-poem": {
+   "N, launch 1": [
+    1.0599
+   ],
+   "E, launch 3": [
+    1.078
+   ],
+   "C, launch 4": [
+    1.053
+   ],
+   "C, launch 5": [
+    1.0588
+   ],
+   "E, launch 6": [
+    1.0805
+   ],
+   "N, launch 8": [
+    1.0473
+   ]
+  },
+  "creative sampled at 1: en-fable": {
+   "N, launch 1": [
+    1.0601
+   ],
+   "E, launch 3": [
+    1.0985
+   ],
+   "C, launch 4": [
+    1.0512
+   ],
+   "C, launch 5": [
+    1.0541
+   ],
+   "E, launch 6": [
+    1.0991
+   ],
+   "N, launch 8": [
+    1.0485
+   ]
+  },
+  "creative sampled at 1: en-overheard": {
+   "N, launch 1": [
+    1.0611
+   ],
+   "E, launch 3": [
+    1.0207
+   ],
+   "C, launch 4": [
+    1.053
+   ],
+   "C, launch 5": [
+    1.0568
+   ],
+   "E, launch 6": [
+    1.0196
+   ],
+   "N, launch 8": [
+    1.0494
+   ]
+  },
+  "creative sampled at 1: en-weather": {
+   "N, launch 1": [
+    1.0617
+   ],
+   "E, launch 3": [
+    1.1096
+   ],
+   "C, launch 4": [
+    1.0699
+   ],
+   "C, launch 5": [
+    1.0723
+   ],
+   "E, launch 6": [
+    1.1066
+   ],
+   "N, launch 8": [
+    1.0493
+   ]
+  }
+ },
+ "tokens": {
+  "natural: quicksort-raw": 397,
+  "natural: rust-reverse-words": 145,
+  "natural: c-primes-raw": 384,
+  "natural: prime-221": 160,
+  "natural: heist-story": 115,
+  "natural: bash-line-count": 23,
+  "natural: sum-1-250": 6,
+  "natural: blue-sky": 77,
+  "natural: multiply-17-23": 61,
+  "natural: sleep-tips": 155,
+  "natural: js-debounce-raw": 1024,
+  "natural: linear-equation": 72,
+  "natural: fishing-village": 147,
+  "natural: sql-left-join": 80,
+  "natural: rectangle": 139,
+  "natural: dinner-idea": 151,
+  "requests: code 7cc5d5a3": 98,
+  "requests: code bd84ba33": 512,
+  "requests: code ee8ec696": 512,
+  "requests: code a185bf21": 512,
+  "requests: ja 8a596fd3": 220,
+  "requests: ja 38dd28a3": 369,
+  "requests: ja 52757320": 207,
+  "requests: ja d80cb5d3": 509,
+  "requests: chat d5e893af": 512,
+  "requests: chat a25c6a4e": 156,
+  "requests: chat 7f5ab5ef": 263,
+  "requests: chat c3faec20": 214,
+  "requests: stem 730946a2": 76,
+  "requests: stem 81152b8d": 469,
+  "requests: stem ca79d31f": 512,
+  "requests: stem 258e9760": 207,
+  "requests: math d19c81fe": 13,
+  "requests: math 6d9215f0": 28,
+  "requests: math a4400b5a": 7,
+  "requests: math fde39d1f": 496,
+  "requests: code 7cc5d5a3, thinking": 512,
+  "requests: code bd84ba33, thinking": 512,
+  "requests: code ee8ec696, thinking": 512,
+  "requests: code a185bf21, thinking": 512,
+  "requests: ja 8a596fd3, thinking": 512,
+  "requests: ja 38dd28a3, thinking": 512,
+  "requests: ja 52757320, thinking": 512,
+  "requests: ja d80cb5d3, thinking": 512,
+  "requests: chat d5e893af, thinking": 512,
+  "requests: chat a25c6a4e, thinking": 512,
+  "requests: chat 7f5ab5ef, thinking": 505,
+  "requests: chat c3faec20, thinking": 512,
+  "requests: stem 730946a2, thinking": 132,
+  "requests: stem 81152b8d, thinking": 245,
+  "requests: stem ca79d31f, thinking": 425,
+  "requests: stem 258e9760, thinking": 154,
+  "requests: math d19c81fe, thinking": 512,
+  "requests: math 6d9215f0, thinking": 512,
+  "requests: math a4400b5a, thinking": 512,
+  "requests: math fde39d1f, thinking": 512,
+  "requests: code b32ef690": 64,
+  "requests: code b32a5c4a": 512,
+  "requests: code c7e94d32": 512,
+  "requests: code 2c66cef0": 512,
+  "requests: ja a47f8391": 430,
+  "requests: ja b2d70968": 512,
+  "requests: ja d8e159c5": 2,
+  "requests: ja 5d77f832": 512,
+  "requests: chat e49c07fc": 270,
+  "requests: chat 324bf123": 503,
+  "requests: chat 82eabcde": 393,
+  "requests: chat 51793339": 497,
+  "requests: stem a451923e": 4,
+  "requests: stem 0e477680": 102,
+  "requests: stem 8b77574e": 512,
+  "requests: stem f8443b31": 125,
+  "requests: math 5b088f3e": 16,
+  "requests: math ebd1c130": 13,
+  "requests: math 47eb6d7d": 10,
+  "requests: math 048bca02": 512,
+  "requests: code b32ef690, thinking": 212,
+  "requests: code b32a5c4a, thinking": 512,
+  "requests: code c7e94d32, thinking": 512,
+  "requests: code 2c66cef0, thinking": 512,
+  "requests: ja a47f8391, thinking": 512,
+  "requests: ja b2d70968, thinking": 512,
+  "requests: ja d8e159c5, thinking": 512,
+  "requests: ja 5d77f832, thinking": 512,
+  "requests: chat e49c07fc, thinking": 512,
+  "requests: chat 324bf123, thinking": 380,
+  "requests: chat 82eabcde, thinking": 512,
+  "requests: chat 51793339, thinking": 512,
+  "requests: stem a451923e, thinking": 257,
+  "requests: stem 0e477680, thinking": 177,
+  "requests: stem 8b77574e, thinking": 512,
+  "requests: stem f8443b31, thinking": 455,
+  "requests: math 5b088f3e, thinking": 512,
+  "requests: math ebd1c130, thinking": 512,
+  "requests: math 47eb6d7d, thinking": 512,
+  "requests: math 048bca02, thinking": 512,
+  "requests: code 502530e6": 75,
+  "requests: code 0499c90d": 485,
+  "requests: code 9f2b7c42": 118,
+  "requests: code dfae9ef4": 512,
+  "requests: ja 56de3989": 512,
+  "requests: ja 4551e584": 512,
+  "requests: ja 7b009ceb": 512,
+  "requests: ja 04b10d09": 512,
+  "requests: chat 6cdbcbc2": 265,
+  "requests: chat 0133de8a": 63,
+  "requests: chat ac9f05fb": 305,
+  "requests: chat 6d2eef32": 512,
+  "requests: stem 81065154": 222,
+  "requests: stem cc6e4456": 62,
+  "requests: stem c0fbd2ea": 3,
+  "requests: stem 3d77ce8c": 408,
+  "requests: math bfc72dd9": 512,
+  "requests: math 94a49791": 7,
+  "requests: math 89fad396": 30,
+  "requests: math 4e22c9a6": 512,
+  "requests: code 502530e6, thinking": 512,
+  "requests: code 0499c90d, thinking": 512,
+  "requests: code 9f2b7c42, thinking": 512,
+  "requests: code dfae9ef4, thinking": 512,
+  "requests: ja 56de3989, thinking": 512,
+  "requests: ja 4551e584, thinking": 380,
+  "requests: ja 7b009ceb, thinking": 512,
+  "requests: ja 04b10d09, thinking": 512,
+  "requests: chat 6cdbcbc2, thinking": 163,
+  "requests: chat 0133de8a, thinking": 83,
+  "requests: chat ac9f05fb, thinking": 512,
+  "requests: chat 6d2eef32, thinking": 512,
+  "requests: stem 81065154, thinking": 156,
+  "requests: stem cc6e4456, thinking": 136,
+  "requests: stem c0fbd2ea, thinking": 68,
+  "requests: stem 3d77ce8c, thinking": 390,
+  "requests: math bfc72dd9, thinking": 512,
+  "requests: math 94a49791, thinking": 512,
+  "requests: math 89fad396, thinking": 512,
+  "requests: math 4e22c9a6, thinking": 512,
+  "creative greedy: ja-morning": 64,
+  "creative greedy: ja-letter": 64,
+  "creative greedy: poem-winter": 64,
+  "creative greedy: surreal": 64,
+  "creative greedy: ja-kanji": 64,
+  "creative greedy: names": 64,
+  "creative greedy: dialogue": 64,
+  "creative greedy: ja-news": 64,
+  "creative greedy: ja-haiku": 64,
+  "creative greedy: ja-dream": 64,
+  "creative greedy: ja-smell": 64,
+  "creative greedy: ja-monologue": 64,
+  "creative greedy: ja-names": 64,
+  "creative greedy: ja-diary": 64,
+  "creative greedy: ja-quarrel": 64,
+  "creative greedy: ja-myth": 64,
+  "creative greedy: ja-rain": 64,
+  "creative greedy: ja-menu": 64,
+  "creative greedy: ja-elegy": 64,
+  "creative greedy: ja-train": 64,
+  "creative greedy: en-elegy": 64,
+  "creative greedy: en-market": 64,
+  "creative greedy: en-letters": 64,
+  "creative greedy: en-insults": 64,
+  "creative greedy: en-villain": 64,
+  "creative greedy: en-recipe": 64,
+  "creative greedy: en-words": 64,
+  "creative greedy: en-stream": 64,
+  "creative greedy: en-prose-poem": 64,
+  "creative greedy: en-fable": 64,
+  "creative greedy: en-overheard": 64,
+  "creative greedy: en-weather": 47,
+  "creative sampled at 1: ja-morning": 64,
+  "creative sampled at 1: ja-letter": 64,
+  "creative sampled at 1: poem-winter": 64,
+  "creative sampled at 1: surreal": 64,
+  "creative sampled at 1: ja-kanji": 64,
+  "creative sampled at 1: names": 64,
+  "creative sampled at 1: dialogue": 64,
+  "creative sampled at 1: ja-news": 64,
+  "creative sampled at 1: ja-haiku": 64,
+  "creative sampled at 1: ja-dream": 64,
+  "creative sampled at 1: ja-smell": 64,
+  "creative sampled at 1: ja-monologue": 64,
+  "creative sampled at 1: ja-names": 64,
+  "creative sampled at 1: ja-diary": 64,
+  "creative sampled at 1: ja-quarrel": 64,
+  "creative sampled at 1: ja-myth": 64,
+  "creative sampled at 1: ja-rain": 64,
+  "creative sampled at 1: ja-menu": 64,
+  "creative sampled at 1: ja-elegy": 64,
+  "creative sampled at 1: ja-train": 64,
+  "creative sampled at 1: en-elegy": 64,
+  "creative sampled at 1: en-market": 64,
+  "creative sampled at 1: en-letters": 64,
+  "creative sampled at 1: en-insults": 64,
+  "creative sampled at 1: en-villain": 46,
+  "creative sampled at 1: en-recipe": 64,
+  "creative sampled at 1: en-words": 64,
+  "creative sampled at 1: en-stream": 64,
+  "creative sampled at 1: en-prose-poem": 64,
+  "creative sampled at 1: en-fable": 64,
+  "creative sampled at 1: en-overheard": 64,
+  "creative sampled at 1: en-weather": 64
+ },
+ "tok_s": {
+  "a text asked back, 320 tokens; 1 stream; temperature 0": {
+   "N, launch 1": [
+    58.5158
+   ],
+   "E, launch 3": [
+    335.253
+   ],
+   "C, launch 4": [
+    336.2382
+   ],
+   "C, launch 5": [
+    336.0057
+   ],
+   "E, launch 6": [
+    336.0503
+   ],
+   "N, launch 8": [
+    59.1612
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0": {
+   "N, launch 1": [
+    143.0
+   ],
+   "E, launch 3": [
+    216.0
+   ],
+   "C, launch 4": [
+    236.3
+   ],
+   "C, launch 5": [
+    236.1
+   ],
+   "E, launch 6": [
+    216.3
+   ],
+   "N, launch 8": [
+    143.1
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0": {
+   "N, launch 1": [
+    209.7
+   ],
+   "E, launch 3": [
+    247.2
+   ],
+   "C, launch 4": [
+    288.9
+   ],
+   "C, launch 5": [
+    287.0
+   ],
+   "E, launch 6": [
+    247.6
+   ],
+   "N, launch 8": [
+    209.8
+   ]
+  },
+  "a text asked back, 320 tokens; 1 stream; temperature 0.8": {
+   "N, launch 1": [
+    58.3008
+   ],
+   "E, launch 3": [
+    343.2386
+   ],
+   "C, launch 4": [
+    334.1992
+   ],
+   "C, launch 5": [
+    334.9846
+   ],
+   "E, launch 6": [
+    344.7245
+   ],
+   "N, launch 8": [
+    58.9466
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0.8": {
+   "N, launch 1": [
+    143.1
+   ],
+   "E, launch 3": [
+    325.7
+   ],
+   "C, launch 4": [
+    348.9
+   ],
+   "C, launch 5": [
+    349.0
+   ],
+   "E, launch 6": [
+    326.0
+   ],
+   "N, launch 8": [
+    143.3
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0.8": {
+   "N, launch 1": [
+    210.3
+   ],
+   "E, launch 3": [
+    276.8
+   ],
+   "C, launch 4": [
+    293.4
+   ],
+   "C, launch 5": [
+    294.3
+   ],
+   "E, launch 6": [
+    276.0
+   ],
+   "N, launch 8": [
+    210.4
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0": {
+   "N, launch 1": [
+    59.4086
+   ],
+   "E, launch 3": [
+    58.2165
+   ],
+   "C, launch 4": [
+    59.8353
+   ],
+   "C, launch 5": [
+    59.7708
+   ],
+   "E, launch 6": [
+    58.2103
+   ],
+   "N, launch 8": [
+    60.0019
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0": {
+   "N, launch 1": [
+    90.8
+   ],
+   "E, launch 3": [
+    88.5
+   ],
+   "C, launch 4": [
+    91.2
+   ],
+   "C, launch 5": [
+    91.1
+   ],
+   "E, launch 6": [
+    88.4
+   ],
+   "N, launch 8": [
+    91.2
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0": {
+   "N, launch 1": [
+    133.1
+   ],
+   "E, launch 3": [
+    131.7
+   ],
+   "C, launch 4": [
+    133.5
+   ],
+   "C, launch 5": [
+    133.2
+   ],
+   "E, launch 6": [
+    131.8
+   ],
+   "N, launch 8": [
+    133.4
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0": {
+   "N, launch 1": [
+    179.9
+   ],
+   "E, launch 3": [
+    177.0
+   ],
+   "C, launch 4": [
+    179.4
+   ],
+   "C, launch 5": [
+    179.4
+   ],
+   "E, launch 6": [
+    177.2
+   ],
+   "N, launch 8": [
+    179.8
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0.8": {
+   "N, launch 1": [
+    59.356
+   ],
+   "E, launch 3": [
+    57.2476
+   ],
+   "C, launch 4": [
+    59.7363
+   ],
+   "C, launch 5": [
+    59.5792
+   ],
+   "E, launch 6": [
+    57.2427
+   ],
+   "N, launch 8": [
+    59.9794
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0.8": {
+   "N, launch 1": [
+    90.4
+   ],
+   "E, launch 3": [
+    85.7
+   ],
+   "C, launch 4": [
+    89.8
+   ],
+   "C, launch 5": [
+    89.7
+   ],
+   "E, launch 6": [
+    85.7
+   ],
+   "N, launch 8": [
+    90.9
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0.8": {
+   "N, launch 1": [
+    132.7
+   ],
+   "E, launch 3": [
+    132.9
+   ],
+   "C, launch 4": [
+    131.9
+   ],
+   "C, launch 5": [
+    131.8
+   ],
+   "E, launch 6": [
+    132.7
+   ],
+   "N, launch 8": [
+    132.5
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0.8": {
+   "N, launch 1": [
+    180.2
+   ],
+   "E, launch 3": [
+    177.4
+   ],
+   "C, launch 4": [
+    178.5
+   ],
+   "C, launch 5": [
+    178.3
+   ],
+   "E, launch 6": [
+    177.7
+   ],
+   "N, launch 8": [
+    180.8
+   ]
+  },
+  "256-token replies; 1 stream; temperature 1": {
+   "N, launch 1": [
+    59.0445,
+    59.0126,
+    59.0379,
+    58.8943
+   ],
+   "E, launch 3": [
+    94.4075,
+    59.7082,
+    61.8511,
+    117.9193
+   ],
+   "C, launch 4": [
+    61.2055,
+    62.0217,
+    58.668,
+    58.2101
+   ],
+   "C, launch 5": [
+    61.0422,
+    61.7835,
+    58.5551,
+    57.9776
+   ],
+   "E, launch 6": [
+    93.074,
+    58.821,
+    61.8208,
+    117.805
+   ],
+   "N, launch 8": [
+    59.7786,
+    59.656,
+    59.7158,
+    59.5779
+   ]
+  },
+  "256-token replies; 8 streams; temperature 1": {
+   "N, launch 1": [
+    190.5,
+    189.0,
+    189.9,
+    188.7
+   ],
+   "E, launch 3": [
+    193.1,
+    190.7,
+    189.2,
+    189.2
+   ],
+   "C, launch 4": [
+    189.3,
+    187.7,
+    185.7,
+    184.8
+   ],
+   "C, launch 5": [
+    189.4,
+    187.5,
+    185.1,
+    184.8
+   ],
+   "E, launch 6": [
+    193.1,
+    190.7,
+    189.5,
+    189.4
+   ],
+   "N, launch 8": [
+    190.2,
+    188.8,
+    189.8,
+    188.7
+   ]
+  },
+  "256-token replies; 2 streams; temperature 0": {
+   "N, launch 1": [
+    92.8,
+    93.0,
+    92.2,
+    92.3,
+    93.0,
+    92.2,
+    92.4,
+    92.5
+   ],
+   "E, launch 3": [
+    110.8,
+    101.5,
+    96.2,
+    92.2,
+    98.9,
+    92.7,
+    92.9,
+    92.7
+   ],
+   "C, launch 4": [
+    101.4,
+    92.5,
+    94.1,
+    91.0,
+    90.2,
+    87.7,
+    92.0,
+    89.7
+   ],
+   "C, launch 5": [
+    101.2,
+    92.3,
+    94.0,
+    90.7,
+    89.9,
+    87.4,
+    91.8,
+    89.6
+   ],
+   "E, launch 6": [
+    112.2,
+    100.4,
+    95.1,
+    91.3,
+    93.9,
+    91.6,
+    91.6,
+    91.3
+   ],
+   "N, launch 8": [
+    93.6,
+    93.5,
+    92.6,
+    92.8,
+    93.4,
+    92.7,
+    92.8,
+    92.7
+   ]
+  },
+  "256-token replies; 4 streams; temperature 0": {
+   "N, launch 1": [
+    137.5,
+    136.6,
+    135.7,
+    136.7,
+    137.6,
+    136.5,
+    136.5,
+    137.1
+   ],
+   "E, launch 3": [
+    138.4,
+    137.5,
+    136.6,
+    140.0,
+    137.2,
+    136.5,
+    136.7,
+    137.5
+   ],
+   "C, launch 4": [
+    136.4,
+    134.6,
+    134.3,
+    137.4,
+    130.4,
+    132.3,
+    132.7,
+    133.4
+   ],
+   "C, launch 5": [
+    136.6,
+    134.0,
+    133.9,
+    136.8,
+    130.4,
+    132.0,
+    132.6,
+    133.1
+   ],
+   "E, launch 6": [
+    137.4,
+    136.5,
+    135.4,
+    138.7,
+    136.1,
+    135.7,
+    135.7,
+    137.0
+   ],
+   "N, launch 8": [
+    137.6,
+    136.7,
+    135.7,
+    136.8,
+    138.2,
+    136.5,
+    136.6,
+    137.1
+   ]
+  },
+  "256-token replies; 8 streams; temperature 0": {
+   "N, launch 1": [
+    191.2,
+    189.8,
+    189.5,
+    190.3,
+    190.2,
+    190.2,
+    189.8,
+    189.1
+   ],
+   "E, launch 3": [
+    190.3,
+    193.0,
+    191.9,
+    191.7,
+    189.6,
+    189.9,
+    190.4,
+    190.0
+   ],
+   "C, launch 4": [
+    189.0,
+    190.6,
+    189.5,
+    187.7,
+    185.3,
+    185.4,
+    187.5,
+    186.8
+   ],
+   "C, launch 5": [
+    188.7,
+    190.0,
+    189.5,
+    187.6,
+    185.2,
+    185.2,
+    187.2,
+    186.8
+   ],
+   "E, launch 6": [
+    190.2,
+    191.7,
+    190.8,
+    190.2,
+    188.6,
+    188.8,
+    189.4,
+    189.0
+   ],
+   "N, launch 8": [
+    191.2,
+    189.6,
+    189.3,
+    190.1,
+    190.8,
+    190.5,
+    189.5,
+    189.3
+   ]
+  }
+ },
+ "first_token_s": {
+  "a text asked back, 320 tokens; 1 stream; temperature 0": {
+   "N, launch 1": [
+    0.108
+   ],
+   "E, launch 3": [
+    0.1091
+   ],
+   "C, launch 4": [
+    0.1082
+   ],
+   "C, launch 5": [
+    0.109
+   ],
+   "E, launch 6": [
+    0.1099
+   ],
+   "N, launch 8": [
+    0.1083
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0": {
+   "N, launch 1": [
+    0.2683
+   ],
+   "E, launch 3": [
+    0.2818
+   ],
+   "C, launch 4": [
+    0.2649
+   ],
+   "C, launch 5": [
+    0.2663
+   ],
+   "E, launch 6": [
+    0.2819
+   ],
+   "N, launch 8": [
+    0.2668
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0": {
+   "N, launch 1": [
+    0.4786
+   ],
+   "E, launch 3": [
+    0.5107
+   ],
+   "C, launch 4": [
+    0.4738
+   ],
+   "C, launch 5": [
+    0.4753
+   ],
+   "E, launch 6": [
+    0.5073
+   ],
+   "N, launch 8": [
+    0.4764
+   ]
+  },
+  "a text asked back, 320 tokens; 1 stream; temperature 0.8": {
+   "N, launch 1": [
+    0.1089
+   ],
+   "E, launch 3": [
+    0.1087
+   ],
+   "C, launch 4": [
+    0.1083
+   ],
+   "C, launch 5": [
+    0.1101
+   ],
+   "E, launch 6": [
+    0.1092
+   ],
+   "N, launch 8": [
+    0.1094
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0.8": {
+   "N, launch 1": [
+    0.2676
+   ],
+   "E, launch 3": [
+    0.2818
+   ],
+   "C, launch 4": [
+    0.2665
+   ],
+   "C, launch 5": [
+    0.2671
+   ],
+   "E, launch 6": [
+    0.2793
+   ],
+   "N, launch 8": [
+    0.268
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0.8": {
+   "N, launch 1": [
+    0.4763
+   ],
+   "E, launch 3": [
+    0.5082
+   ],
+   "C, launch 4": [
+    0.475
+   ],
+   "C, launch 5": [
+    0.4776
+   ],
+   "E, launch 6": [
+    0.5092
+   ],
+   "N, launch 8": [
+    0.4763
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0": {
+   "N, launch 1": [
+    0.0561
+   ],
+   "E, launch 3": [
+    0.0559
+   ],
+   "C, launch 4": [
+    0.0558
+   ],
+   "C, launch 5": [
+    0.0568
+   ],
+   "E, launch 6": [
+    0.0562
+   ],
+   "N, launch 8": [
+    0.0562
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0": {
+   "N, launch 1": [
+    0.081
+   ],
+   "E, launch 3": [
+    0.0846
+   ],
+   "C, launch 4": [
+    0.0811
+   ],
+   "C, launch 5": [
+    0.081
+   ],
+   "E, launch 6": [
+    0.0855
+   ],
+   "N, launch 8": [
+    0.0814
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0": {
+   "N, launch 1": [
+    0.1383
+   ],
+   "E, launch 3": [
+    0.1494
+   ],
+   "C, launch 4": [
+    0.1397
+   ],
+   "C, launch 5": [
+    0.1378
+   ],
+   "E, launch 6": [
+    0.1482
+   ],
+   "N, launch 8": [
+    0.1382
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0": {
+   "N, launch 1": [
+    0.2507
+   ],
+   "E, launch 3": [
+    0.2755
+   ],
+   "C, launch 4": [
+    0.2531
+   ],
+   "C, launch 5": [
+    0.2525
+   ],
+   "E, launch 6": [
+    0.2744
+   ],
+   "N, launch 8": [
+    0.2477
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0.8": {
+   "N, launch 1": [
+    0.0565
+   ],
+   "E, launch 3": [
+    0.0556
+   ],
+   "C, launch 4": [
+    0.0562
+   ],
+   "C, launch 5": [
+    0.056
+   ],
+   "E, launch 6": [
+    0.0562
+   ],
+   "N, launch 8": [
+    0.0565
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0.8": {
+   "N, launch 1": [
+    0.0813
+   ],
+   "E, launch 3": [
+    0.0849
+   ],
+   "C, launch 4": [
+    0.0811
+   ],
+   "C, launch 5": [
+    0.0813
+   ],
+   "E, launch 6": [
+    0.0859
+   ],
+   "N, launch 8": [
+    0.0816
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0.8": {
+   "N, launch 1": [
+    0.1415
+   ],
+   "E, launch 3": [
+    0.1496
+   ],
+   "C, launch 4": [
+    0.1396
+   ],
+   "C, launch 5": [
+    0.1412
+   ],
+   "E, launch 6": [
+    0.1505
+   ],
+   "N, launch 8": [
+    0.1381
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0.8": {
+   "N, launch 1": [
+    0.2483
+   ],
+   "E, launch 3": [
+    0.273
+   ],
+   "C, launch 4": [
+    0.2513
+   ],
+   "C, launch 5": [
+    0.2503
+   ],
+   "E, launch 6": [
+    0.2723
+   ],
+   "N, launch 8": [
+    0.2536
+   ]
+  },
+  "256-token replies; 1 stream; temperature 1": {
+   "N, launch 1": [
+    0.0434,
+    0.0718,
+    0.0488,
+    0.067
+   ],
+   "E, launch 3": [
+    0.043,
+    0.0711,
+    0.0479,
+    0.0675
+   ],
+   "C, launch 4": [
+    0.0433,
+    0.0716,
+    0.0474,
+    0.0663
+   ],
+   "C, launch 5": [
+    0.0428,
+    0.0702,
+    0.048,
+    0.0663
+   ],
+   "E, launch 6": [
+    0.0423,
+    0.0709,
+    0.048,
+    0.0678
+   ],
+   "N, launch 8": [
+    0.0442,
+    0.0722,
+    0.0482,
+    0.0671
+   ]
+  },
+  "256-token replies; 8 streams; temperature 1": {
+   "N, launch 1": [
+    0.234,
+    0.2364,
+    0.2394,
+    0.2489
+   ],
+   "E, launch 3": [
+    0.2491,
+    0.2593,
+    0.2642,
+    0.2737
+   ],
+   "C, launch 4": [
+    0.2253,
+    0.2313,
+    0.2456,
+    0.248
+   ],
+   "C, launch 5": [
+    0.2277,
+    0.2318,
+    0.2391,
+    0.2486
+   ],
+   "E, launch 6": [
+    0.2589,
+    0.2571,
+    0.2769,
+    0.2811
+   ],
+   "N, launch 8": [
+    0.2231,
+    0.2323,
+    0.2386,
+    0.2494
+   ]
+  },
+  "256-token replies; 2 streams; temperature 0": {
+   "N, launch 1": [
+    0.0714,
+    0.0811,
+    0.1037,
+    0.0828,
+    0.0779,
+    0.0847,
+    0.0821,
+    0.0936
+   ],
+   "E, launch 3": [
+    0.0758,
+    0.0843,
+    0.1067,
+    0.0858,
+    0.0818,
+    0.087,
+    0.0916,
+    0.0957
+   ],
+   "C, launch 4": [
+    0.071,
+    0.081,
+    0.1002,
+    0.0834,
+    0.077,
+    0.0836,
+    0.0823,
+    0.0868
+   ],
+   "C, launch 5": [
+    0.0713,
+    0.0802,
+    0.1008,
+    0.0837,
+    0.077,
+    0.0837,
+    0.0829,
+    0.0868
+   ],
+   "E, launch 6": [
+    0.0746,
+    0.0862,
+    0.1044,
+    0.0869,
+    0.0804,
+    0.1001,
+    0.0855,
+    0.0975
+   ],
+   "N, launch 8": [
+    0.0778,
+    0.0794,
+    0.1012,
+    0.0832,
+    0.0761,
+    0.0852,
+    0.0828,
+    0.0866
+   ]
+  },
+  "256-token replies; 4 streams; temperature 0": {
+   "N, launch 1": [
+    0.1202,
+    0.1485,
+    0.1459,
+    0.1304,
+    0.1318,
+    0.135,
+    0.1432,
+    0.1366
+   ],
+   "E, launch 3": [
+    0.1379,
+    0.1538,
+    0.1623,
+    0.1395,
+    0.1391,
+    0.1446,
+    0.1492,
+    0.1451
+   ],
+   "C, launch 4": [
+    0.1202,
+    0.1521,
+    0.1452,
+    0.1291,
+    0.133,
+    0.1408,
+    0.1373,
+    0.1358
+   ],
+   "C, launch 5": [
+    0.1259,
+    0.1439,
+    0.1457,
+    0.1246,
+    0.1454,
+    0.1409,
+    0.1385,
+    0.1361
+   ],
+   "E, launch 6": [
+    0.1356,
+    0.156,
+    0.1557,
+    0.1363,
+    0.1393,
+    0.1535,
+    0.1478,
+    0.1462
+   ],
+   "N, launch 8": [
+    0.1196,
+    0.148,
+    0.1464,
+    0.1269,
+    0.145,
+    0.1345,
+    0.145,
+    0.1362
+   ]
+  },
+  "256-token replies; 8 streams; temperature 0": {
+   "N, launch 1": [
+    0.2406,
+    0.2435,
+    0.2337,
+    0.226,
+    0.2358,
+    0.2464,
+    0.261,
+    0.2489
+   ],
+   "E, launch 3": [
+    0.2483,
+    0.2686,
+    0.2555,
+    0.2672,
+    0.2603,
+    0.2637,
+    0.2747,
+    0.272
+   ],
+   "C, launch 4": [
+    0.2239,
+    0.2477,
+    0.2316,
+    0.227,
+    0.2355,
+    0.2373,
+    0.249,
+    0.2486
+   ],
+   "C, launch 5": [
+    0.2229,
+    0.2362,
+    0.234,
+    0.2402,
+    0.2352,
+    0.24,
+    0.2485,
+    0.2612
+   ],
+   "E, launch 6": [
+    0.252,
+    0.2628,
+    0.2573,
+    0.2493,
+    0.2625,
+    0.2635,
+    0.2735,
+    0.274
+   ],
+   "N, launch 8": [
+    0.2256,
+    0.2348,
+    0.2305,
+    0.2222,
+    0.244,
+    0.245,
+    0.2552,
+    0.2604
+   ]
+  }
+ },
+ "cold_first_token_s": {
+  "2,048 tokens": {
+   "M, launch 1": [
+    0.316,
+    0.3153,
+    0.3181
+   ],
+   "C, launch 2": [
+    0.3158,
+    0.3186,
+    0.3171
+   ],
+   "D, launch 3": [
+    0.3213,
+    0.3188,
+    0.321
+   ],
+   "D, launch 4": [
+    0.3207,
+    0.3198,
+    0.3214
+   ],
+   "C, launch 5": [
+    0.3149,
+    0.3162,
+    0.3174
+   ],
+   "M, launch 6": [
+    0.3172,
+    0.3174,
+    0.3165
+   ]
+  },
+  "32,768 tokens": {
+   "M, launch 1": [
+    5.2994,
+    5.3045,
+    5.3017
+   ],
+   "C, launch 2": [
+    5.2994,
+    5.3027,
+    5.3013
+   ],
+   "D, launch 3": [
+    5.2885,
+    5.3028,
+    5.2973
+   ],
+   "D, launch 4": [
+    5.3033,
+    5.2977,
+    5.3189
+   ],
+   "C, launch 5": [
+    5.2942,
+    5.2925,
+    5.3003
+   ],
+   "M, launch 6": [
+    5.2991,
+    5.2868,
+    5.2976
+   ]
+  },
+  "8,192 tokens": {
+   "M, launch 1": [
+    1.1559,
+    1.1584,
+    1.1522
+   ],
+   "C, launch 2": [
+    1.1551,
+    1.1456,
+    1.1542
+   ],
+   "D, launch 3": [
+    1.1589,
+    1.1634,
+    1.1643
+   ],
+   "D, launch 4": [
+    1.1623,
+    1.1617,
+    1.1644
+   ],
+   "C, launch 5": [
+    1.1571,
+    1.1522,
+    1.1505
+   ],
+   "M, launch 6": [
+    1.1551,
+    1.1563,
+    1.1531
+   ]
+  }
+ },
+ "without_the_flag_tok_s": {
+  "1 stream, sampled at 1": {
+   "M, launch 1": [
+    61.5195,
+    62.2449,
+    58.9507,
+    58.6326
+   ],
+   "C, launch 2": [
+    61.6245,
+    62.3008,
+    59.0863,
+    58.4724
+   ],
+   "C, launch 3": [
+    61.3683,
+    62.2105,
+    58.9071,
+    58.5783
+   ],
+   "M, launch 4": [
+    61.4144,
+    62.2784,
+    58.8652,
+    58.3047
+   ]
+  },
+  "8 streams, sampled at 1": {
+   "M, launch 1": [
+    190.5,
+    188.8,
+    186.2,
+    186.0
+   ],
+   "C, launch 2": [
+    190.4,
+    188.9,
+    186.4,
+    186.2
+   ],
+   "C, launch 3": [
+    189.9,
+    188.4,
+    185.9,
+    185.5
+   ],
+   "M, launch 4": [
+    190.7,
+    189.1,
+    186.4,
+    186.2
+   ]
+  },
+  "1 stream, greedy": {
+   "M, launch 1": [
+    63.451,
+    87.0569,
+    60.0547,
+    66.4809,
+    83.4557,
+    58.7554,
+    60.7679,
+    60.1535,
+    63.222,
+    60.0252,
+    59.7286,
+    58.6425,
+    60.0577,
+    60.9561,
+    60.2656,
+    59.5125
+   ],
+   "C, launch 2": [
+    63.4691,
+    87.1647,
+    60.1807,
+    66.554,
+    83.586,
+    58.826,
+    60.7675,
+    60.2969,
+    63.1792,
+    60.0545,
+    59.7408,
+    58.9081,
+    60.1194,
+    60.9968,
+    60.4963,
+    59.5587
+   ],
+   "C, launch 3": [
+    63.2638,
+    86.919,
+    59.9787,
+    66.421,
+    83.3527,
+    58.5703,
+    60.6619,
+    60.0828,
+    62.9922,
+    59.92,
+    59.5623,
+    58.6036,
+    59.9181,
+    60.8545,
+    60.2171,
+    59.3877
+   ],
+   "M, launch 4": [
+    63.3264,
+    87.042,
+    60.0465,
+    66.4943,
+    83.4722,
+    58.6533,
+    60.6365,
+    60.0723,
+    62.9931,
+    59.9149,
+    59.5865,
+    58.8656,
+    59.9092,
+    60.8982,
+    60.3411,
+    59.4415
+   ]
+  },
+  "2 streams, greedy": {
+   "M, launch 1": [
+    101.9,
+    93.1,
+    94.8,
+    91.3,
+    90.3,
+    88.0,
+    92.4,
+    90.3
+   ],
+   "C, launch 2": [
+    102.4,
+    93.0,
+    94.6,
+    91.4,
+    90.5,
+    88.3,
+    92.6,
+    90.1
+   ],
+   "C, launch 3": [
+    101.7,
+    92.8,
+    94.3,
+    91.2,
+    90.3,
+    87.9,
+    92.3,
+    90.0
+   ],
+   "M, launch 4": [
+    101.8,
+    92.7,
+    94.5,
+    91.2,
+    90.2,
+    87.7,
+    92.5,
+    89.9
+   ]
+  },
+  "4 streams, greedy": {
+   "M, launch 1": [
+    137.2,
+    134.9,
+    134.7,
+    137.5,
+    130.9,
+    132.3,
+    133.3,
+    134.2
+   ],
+   "C, launch 2": [
+    137.5,
+    135.5,
+    135.5,
+    137.9,
+    131.7,
+    132.7,
+    134.0,
+    134.2
+   ],
+   "C, launch 3": [
+    136.8,
+    134.6,
+    134.6,
+    137.9,
+    130.7,
+    132.3,
+    133.2,
+    133.8
+   ],
+   "M, launch 4": [
+    137.4,
+    135.2,
+    134.8,
+    138.1,
+    131.0,
+    132.6,
+    133.5,
+    134.1
+   ]
+  },
+  "8 streams, greedy": {
+   "M, launch 1": [
+    189.7,
+    191.2,
+    190.7,
+    188.5,
+    186.1,
+    186.1,
+    188.4,
+    187.6
+   ],
+   "C, launch 2": [
+    189.9,
+    191.4,
+    191.1,
+    188.9,
+    186.5,
+    186.4,
+    188.7,
+    187.6
+   ],
+   "C, launch 3": [
+    189.7,
+    190.6,
+    190.4,
+    188.0,
+    185.8,
+    185.8,
+    187.9,
+    187.1
+   ],
+   "M, launch 4": [
+    190.1,
+    191.3,
+    190.6,
+    188.6,
+    186.3,
+    186.3,
+    188.8,
+    187.7
+   ]
+  }
+ },
+ "replies": 3260,
+ "requests": 280,
+ "requests_with_two_token_lists": 0
+}
