@@ -1,5 +1,7 @@
 //! Mistral-Multimodal-Embed-1B (mistral_contrastive) config and HF processor schemas.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.InvalidConfig);
 
 pub const Transform = enum { keep_ratio, squash, center_crop };
 pub const max_image_size: u32 = 4096;
@@ -89,25 +91,20 @@ pub const Spec = struct {
 };
 
 fn positiveU32(v: std.json.Value) !u32 {
-    return switch (v) {
-        .integer => |n| if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else error.InvalidConfig,
-        else => error.InvalidConfig,
-    };
+    var p: config_fields.Problem = .{};
+    return config_fields.int(u32, v, config_fields.positive_u32, .{ .source = "", .key = "" }, &p) catch error.InvalidConfig;
 }
 
 fn getU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) !u32 {
-    const v = obj.get(key) orelse return fallback;
-    if (v == .integer and v.integer == 0 and std.mem.eql(u8, key, "temporal_num_hidden_layers")) return 0;
-    return positiveU32(v);
+    const range: config_fields.Ints = if (std.mem.eql(u8, key, "temporal_num_hidden_layers"))
+        .{ .min = 0, .max = std.math.maxInt(u32) }
+    else
+        config_fields.positive_u32;
+    return cf.optInt(u32, obj, key, .refused, range, fallback);
 }
 
 fn getF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) !f32 {
-    const v = obj.get(key) orelse return fallback;
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |n| @floatFromInt(n),
-        else => error.InvalidConfig,
-    };
+    return @floatCast(try cf.optFloat(obj, key, .refused, fallback));
 }
 
 fn parseTransform(obj: std.json.ObjectMap, key: []const u8, fallback: Transform) !Transform {
@@ -161,7 +158,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Spec {
     const o = doc.value.object;
     const mt = o.get("model_type") orelse return error.InvalidConfig;
     if (mt != .string or !std.mem.eql(u8, mt.string, "mistral_contrastive")) return error.UnsupportedModelType;
-    const ln_pre = if (o.get("ln_pre")) |v| (if (v == .bool) v.bool else return error.InvalidConfig) else true;
+    const ln_pre = try cf.optFlag(o, "ln_pre", .refused, true);
     const s: Spec = .{
         .eos_token_id = try getU32(o, "eos_token_id", 2),
         .ln_pre = ln_pre,

@@ -1,5 +1,7 @@
 //! HC-Cascade v4.0 config, tokenizer think-tag resolution, and per-slot phase-gate tracker.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadHcCascadeConfig);
 
 pub const version_v40 = "hc-cascade-v4.0";
 pub const default_base_model_id = "Qwen/Qwen4-35B-A3B";
@@ -101,33 +103,20 @@ pub const Adapter = struct {
 };
 
 fn readUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) Error!usize {
-    const v = obj.get(key) orelse return default;
-    if (v != .integer or v.integer < 0) return error.BadHcCascadeConfig;
-    return std.math.cast(usize, v.integer) orelse error.BadHcCascadeConfig;
+    return cf.optInt(usize, obj, key, .refused, .{}, default);
 }
 
 fn readOptionalU32(obj: std.json.ObjectMap, key: []const u8) Error!?u32 {
-    const v = obj.get(key) orelse return null;
-    if (v == .null) return null;
-    if (v != .integer or v.integer < 0) return error.BadHcCascadeConfig;
-    return std.math.cast(u32, v.integer) orelse error.BadHcCascadeConfig;
+    return cf.maybeInt(u32, obj, key, .absent, .{ .min = 0, .max = std.math.maxInt(u32) });
 }
 
 fn readF32(obj: std.json.ObjectMap, key: []const u8, default: f32) Error!f32 {
-    const v = obj.get(key) orelse return default;
-    const raw: f64 = switch (v) {
-        .float => |x| x,
-        .integer => |n| @floatFromInt(n),
-        else => return error.BadHcCascadeConfig,
-    };
-    if (!std.math.isFinite(raw)) return error.BadHcCascadeConfig;
-    return @floatCast(raw);
+    const raw = try cf.optFloat(obj, key, .refused, default);
+    return if (std.math.isFinite(raw)) @floatCast(raw) else error.BadHcCascadeConfig;
 }
 
 fn readBool(obj: std.json.ObjectMap, key: []const u8, default: bool) Error!bool {
-    const v = obj.get(key) orelse return default;
-    if (v != .bool) return error.BadHcCascadeConfig;
-    return v.bool;
+    return cf.optFlag(obj, key, .refused, default);
 }
 
 fn parseObjectInto(base: Adapter, obj: std.json.ObjectMap, require_version: bool) Error!Adapter {
