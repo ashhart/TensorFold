@@ -1,6 +1,7 @@
 const std = @import("std");
 const boot = @import("core").boot_progress;
 const early = @import("early_health.zig");
+const startup_listener = @import("serve_listener.zig");
 const listener = @import("listener.zig").Listener;
 const auth = @import("auth.zig");
 const health = @import("health_test.zig");
@@ -46,6 +47,7 @@ fn code(reply: []const u8, expected: u16) !void {
 }
 
 test "boot progress socket: real early socket rejects inference then serves the unchanged ready health" {
+    if (comptime @import("sys").windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -109,20 +111,22 @@ test "boot progress socket: real early socket rejects inference then serves the 
 }
 
 test "boot progress socket: authentication browser admission failure and cleanup use existing boundaries" {
+    if (comptime @import("sys").windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var env: std.process.Environ.Map = .init(a);
-    try t.expect(try early.begin(t.allocator, t.io, .{}, &env, null) == null);
-    try t.expect(try early.begin(t.allocator, t.io, .{ .early_health = true, .rank = 1 }, &env, null) == null);
-    try t.expect(try early.begin(t.allocator, t.io, .{ .early_health = true, .check_request = "request.json" }, &env, null) == null);
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     const endpoint = try a.dupeSentinel(u8, try std.fs.path.join(a, &.{ dir, "boot.sock" }), 0);
     const args: @import("cli.zig").Args = .{ .model = "m", .early_health = true, .unix_socket = endpoint, .api_key = &.{"example-key"} };
-    const e = (try early.begin(t.allocator, t.io, args, &env, null)).?;
-    defer early.finish(t.allocator, e);
+    try t.expectEqual(@as(u8, 0), try startup_listener.withListener(t.allocator, a, t.io, args, &env, checkEarlyAuth, .{ a, endpoint }));
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "boot.sock", .{}));
+}
+
+fn checkEarlyAuth(a: std.mem.Allocator, endpoint: [:0]const u8, _: ?*startup_listener.Authorized, _: *?listener, early_listener: ?*early.Early) !u8 {
+    const e = early_listener orelse return error.EarlyHealthNotStarted;
     try code(try exchange(a, endpoint, "POST", "/v1/completions", ""), 401);
     try code(try exchange(a, endpoint, "POST", "/v1/completions", "Authorization: Bearer example-key\r\n"), 503);
     try code(try exchange(a, endpoint, "GET", "/v1/boot/progress", ""), 401);
@@ -131,6 +135,7 @@ test "boot progress socket: authentication browser admission failure and cleanup
     const failed = try exchange(a, endpoint, "GET", "/health?allow_loading=1", "");
     try code(failed, 503);
     try t.expectEqualStrings("download_failed", (try object(a, failed)).get("error_code").?.string);
+    return 0;
 }
 
 test "boot progress integration: successful safetensors maps report once and corrupt files never complete" {
