@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk: share DFlash2 config parser and backend-neutral `TapPlan` between Metal and CUDA (#12857).
+
 - Reject overflowing and zero `config.json` geometry and out-of-range tap IDs in `hy4_flash` and `muse_glimmer` config parsers
 
 - GLM (CUDA): admit stored FITQ 2.0 checkpoints and select their CUDA loader (#12818).
