@@ -80,6 +80,7 @@ test {
     _ = @import("cuda_formats_csf0_test.zig");
     _ = @import("cuda_tile.zig");
     _ = @import("config_dsa.zig");
+    _ = @import("cuda_fitq_config_test.zig");
     _ = config_loop;
     _ = loop;
     _ = loop_plan;

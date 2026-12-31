@@ -41,7 +41,7 @@ pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64
     const shards = c.dsa and @import("cuda_tfq6.zig").has(a, io, dir, &c) and (@import("cuda_oproj.zig").has(io, dir) catch false);
     const thin = @import("cuda_thin_bytes.zig");
     const setting = ranks.environment("TF_GLM_LAYERS");
-    const whole = thin.count(a, io, dir, total, setting, .{ .prefix = @import("cuda_weights.zig").prefixOf(&c), .layers = c.layers, .mtp = drafts and c.mtp > 0, .oproj = !shards });
+    const whole = thin.count(a, io, dir, total, setting, .{ .prefix = @import("cuda_weights.zig").prefixOf(&c), .layers = c.layers, .mtp = drafts and @import("cuda_mtp_load.zig").local(&c, @import("cuda_tfq3.zig").isTfq3(a, io, dir)), .oproj = !shards });
     const own = if (shards) heldShards(&c, p, thin.kept(setting, c.layers) orelse c.layers) catch |err|
         return if (err == error.Overflow) std.math.maxInt(u64) else total else 0; // a world its shares do not fit is refused by the load
     return std.math.cast(u64, @as(u128, whole) * f[0] / f[1] + own) orelse std.math.maxInt(u64);
