@@ -135,8 +135,11 @@ pub fn setNax41(raw: ?[:0]const u8) !void {
     try std.testing.expectEqual(@as(c_int, 0), rc);
 }
 
-/// Malformed TF_METAL_FP8_NAX41 texts every family must refuse by name before building a library.
-pub const nax41_refused = [_][:0]const u8{ "", " ", "true", "on", "2", " 1", "01" };
+/// Malformed TF_METAL_FP8_NAX41 texts refused before loading (Windows _putenv_s deletes empty vars).
+pub const nax41_refused = if (@import("builtin").os.tag == .windows)
+    [_][:0]const u8{ " ", "true", "on", "2", " 1", "01" }
+else
+    [_][:0]const u8{ "", " ", "true", "on", "2", " 1", "01" };
 
 test "TF_METAL_FP8_NAX41: Ling FP8 MoE loads its nax41 pipelines only when it is exactly 1" {
     const t = std.testing;
