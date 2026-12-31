@@ -3,11 +3,12 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const moe_geometry = @import("moe_geometry.zig");
 const qsa = @import("cuda_attention.zig");
-pub const Backend = enum { metal, cuda, vulkan };
+const utq_manifest = @import("utq_manifest_serve.zig");
+pub const Backend = utq_manifest.Backend;
 /// True once the CUDA UTQ serving backend is wired; prevents admitting UTQ without an active backend.
-pub const cuda_utq_enabled = true;
+pub const cuda_utq_enabled = utq_manifest.cuda_utq_enabled;
 /// True once the Metal UTQ serving backend is wired; prevents admitting UTQ without an active backend.
-pub const metal_utq_enabled = true;
+pub const metal_utq_enabled = utq_manifest.metal_utq_enabled;
 /// The most serving lanes (--parallel) one engine opens.
 pub const max_streams = 128;
 pub const metal4_moe_refusal = moe_geometry.metal4_moe_refusal;
@@ -22,34 +23,7 @@ pub fn checkBackendExl3(comptime backend: Backend, b: anytype, c: *const cfg.Con
     }
 }
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
-    if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
-    if (c.quant.mode == .utq and !((cuda_utq_enabled and backend == .cuda) or (metal_utq_enabled and backend == .metal))) return p.reject("UTQ backend");
-    if (c.streams < 2 or c.streams > 8) return p.reject("hc_count");
-    if (c.hidden == 0 or c.hidden % 256 != 0 or c.hidden > std.math.maxInt(i32) / (128 * c.streams)) return p.reject("hidden_size");
-    if (c.key_dim != 128) return p.reject("linear_key_head_dim");
-    if (c.value_dim != 128) return p.reject("linear_value_head_dim");
-    if (c.conv != 4) return p.reject("linear_conv_kernel_dim");
-    if (c.experts != 0) {
-        try @import("moe_quant.zig").geometry(c);
-        if (requiresMetal4Exl3(c) and (backend != .metal or c.quant.mode != .exl3)) return p.reject(metal4_moe_refusal);
-    }
-    const g = try qsa.Geometry.of(c, p);
-    if (backend != .cuda and g.top > 512) return p.reject("indexer_budget");
-    if (backend == .vulkan) {
-        if (c.layers != 40 or c.hidden != 2048 or c.streams != 4 or c.lowrank != 256 or c.vocab != 248320 or c.experts != 256 or c.top_k != 8 or c.intermediate != 512)
-            return p.reject("Vulkan Qwen4 Ultra layer geometry");
-        if (g.heads != 16 or g.kv != 2 or g.index_heads != 4 or g.rotary != 64 or g.ratio != 4 or g.top != 512 or c.key_heads != 16 or c.value_heads != 32)
-            return p.reject("Vulkan Qwen4 Ultra attention geometry");
-        if (c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or c.ngram_parts != 128 or c.quant.mode != .bf16)
-            return p.reject("Vulkan Qwen4 Ultra lexical and BF16 storage geometry");
-    }
-    if (g.top > std.math.maxInt(i32) / (2 * 1024)) return p.reject("indexer_budget");
-    if (c.ple_count > 0) {
-        const tail = std.math.mul(usize, c.ple_conv - 1, c.ngram) catch return p.reject("ple_conv_kernel_size");
-        if (tail > std.math.maxInt(i32) / c.wide()) return p.reject("ple_conv_kernel_size");
-        if (backend == .cuda) _ = try @import("cuda_ple_rows.zig").stagingLimit(c.ple_dim, p);
-    }
-    return g;
+    return utq_manifest.checkNativeGeometry(c, backend, p);
 }
 /// The lane host steps 16 rows a stream; the engine and the draft charge size rings from it.
 pub const serving_window: usize = 16;
