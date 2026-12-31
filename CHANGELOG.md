@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- bench(agent_traces): verify rendered reply content, reasoning, tool functions, and finish reason independently of token IDs on repeat runs (#12778). Thanks to @jishnuvenugopal.
+
 - tools(exact_restarts): refuse overwriting the selected `--prompts` or `--recording` input with `--output` before running the matrix (#12777). Thanks to @jishnuvenugopal.
 
 - flashnext(metal): keep older attention rows on SSD with --horizon-kv (#12243). Thanks to @fchaudhryspear.
