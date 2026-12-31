@@ -17,6 +17,7 @@ pub const Key = struct {
     slot_agnostic: bool = false,
     total_rows: u16 = 0,
     m8: bool = false,
+    greedy_screen: bool = false,
 };
 
 /// Whether a multi-stream window round has slot-agnostic launches across QSA, GDN, PLE, and taps.

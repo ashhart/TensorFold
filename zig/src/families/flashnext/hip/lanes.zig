@@ -471,11 +471,6 @@ pub const Fx = struct {
                 try f.msg.appendSlice(f.gpa, tokens[i][0..n]);
             }
         }
-        const pick = try e.choose(segs[0..windows.len]);
-        if (f.link != null) {
-            f.msg.items[2] = @backingInt(pick);
-            try f.send(f.msg.items);
-        }
         if (total > e.drawer.rows) return error.WindowTooWide;
         var reqs: [forward.max_segs * cache.max_window]draw.Request = undefined;
         var drawn: [forward.max_segs * cache.max_window]u32 = undefined;
@@ -491,6 +486,12 @@ pub const Fx = struct {
             off += n;
         }
         @import("head_screen.zig").stageK(e, reqs[0..total]);
+        const pick = try e.choose(segs[0..windows.len]);
+        if (f.link != null) {
+            const screen_bit: u32 = if (e.weights.model.head_screen != null and e.drawer.greedy_round and !e.drawer.full_round) 0x100 else 0;
+            f.msg.items[2] = @as(u32, @backingInt(pick)) | screen_bit;
+            try f.send(f.msg.items);
+        }
         const done = try e.round(segs[0..windows.len], pick);
         if (e.tail == null) {
             const fw = done.out;

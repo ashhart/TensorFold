@@ -44,8 +44,8 @@ const staging_bytes = 64 << 20;
 
 pub const Key = @import("graph_key.zig").Key;
 
-/// What a round's launches leave: the forward's rows, the logits and where the arena stands after them.
-pub const Done = struct { out: forward.Out, logits: hip.ops.Tensor, used: usize };
+/// What a round's launches leave: the forward's rows, the logits, arena mark, and whether head_screen argmaxed.
+pub const Done = struct { out: forward.Out, logits: hip.ops.Tensor, used: usize, screen_argmaxed: bool = false };
 
 /// A round's replay: graphs cut at its collectives, which run between them (RCCL calls record slowly in a graph).
 pub const Graphs = hip.graph_cache.CacheOf(Key, Done, hip.graph_split.Split);
@@ -179,7 +179,7 @@ pub const Engine = struct {
         e.pool = .{}; // before the scratch's dry run makes caches (unpaged: no pages yet)
         const live = try e.tables.spans(e.keep.allocator());
         e.ck.releaseExcept(live);
-        if (o.world == 1 and o.policy.head_screen and o.policy.kernels != .reference) e.weights.model.head_screen = try @import("head_screen.zig").build(gpa, &e.driver, &e.lib, e.stream, e.weights.model.head, &e.weights.buffers);
+        if (o.policy.head_screen and o.policy.kernels != .reference) e.weights.model.head_screen = try @import("head_screen.zig").build(gpa, &e.driver, &e.lib, e.stream, e.weights.model.head, &e.weights.buffers);
         e.arena = try hip.Arena.init(&e.driver, try e.fittedScratch());
         errdefer e.arena.deinit();
         if (exl3) if (e.weights.model.mtp) |*h| {
@@ -447,9 +447,14 @@ pub const Engine = struct {
     /// The graph choice for a round of windows `segs`, from its shape's history; every rank makes it in the same order.
     pub fn choose(e: *Engine, segs: []const forward.Seg) !Pick {
         e.chosen = null;
-        if (!e.graphed or e.weights.model.head_screen != null) return .eager;
+        if (!e.graphed) return .eager;
+        const hs_on = e.weights.model.head_screen != null;
+        const hs_greedy = hs_on and e.drawer.greedy_round and !e.drawer.full_round;
+        if (hs_on and !hs_greedy and e.weights.model.tp == null) return .eager;
+        var key = try keyOf(e, segs);
+        key.greedy_screen = hs_greedy;
         const before = e.graphs.entries.items.len;
-        const entry = try e.graphs.find(try keyOf(e, segs));
+        const entry = try e.graphs.find(key);
         e.chosen = entry;
         // a shape is recorded the second time it is met: a stream's first rounds of each width run eagerly
         if (e.graphs.entries.items.len > before) return .eager;
@@ -495,6 +500,7 @@ pub const Engine = struct {
             .replay => {
                 if (entry.state != .ready) return error.GraphsDisagree;
                 e.arena.used = entry.out.used;
+                e.drawer.screen_argmaxed = entry.out.screen_argmaxed;
                 try entry.exec.?.launchOn(e.stream);
                 e.graphs.replayed += 1;
                 return entry.out;
@@ -507,6 +513,7 @@ pub const Engine = struct {
                 if (got.split) |split| e.graphs.hold(entry, split, got.out);
                 const all = if (e.votes) |*v| try v.agree(e.comm.?, got.vote, e.stream) else got.vote;
                 if (all == .kept) {
+                    e.drawer.screen_argmaxed = entry.out.screen_argmaxed;
                     try entry.exec.?.launchOn(e.stream);
                     return entry.out;
                 }
@@ -548,7 +555,7 @@ fn body(ctx: Body) anyerror!Done {
     var rows: usize = 0;
     for (ctx.segs) |g| rows += g.tokens.len;
     const logits = try @import("head_screen.zig").roundLogits(e, o, out.mixed, rows);
-    return .{ .out = out, .logits = logits, .used = e.arena.used };
+    return .{ .out = out, .logits = logits, .used = e.arena.used, .screen_argmaxed = e.drawer.screen_argmaxed };
 }
 
 fn keyOf(e: *const Engine, segs: []const forward.Seg) !Key {

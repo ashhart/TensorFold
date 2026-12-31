@@ -434,3 +434,62 @@ TF_EXL3_LINEAR_LIST(16, 8)
 #undef TF_EXL3_LINEAR_LIST
 
 #include "exl3_grouped.hpp"
+
+#if TF_DEVICE_WMMA_GFX12
+// Direct 1-pass dequant+FWHT of K-group g (128 rows, 8 K-tiles) into w [128, N] fp32 (0-ULP match to linear(eye, 1)).
+template <int K2>
+__device__ __forceinline__ void head_screen_dequant_body(const uint32_t* T, long long stride_k, long long stride_nb,
+                                                         float* w, int g, int N) {
+    constexpr int TW = 4 * K2, LW = 8 * TW / 32;
+    __shared__ __attribute__((aligned(16))) uint32_t st[8 * TW];
+    __shared__ __attribute__((aligned(16))) float buf[16 * 128];
+    const int nb = blockIdx.x, kt = blockIdx.y, lane = threadIdx.x;
+    const int h = lane >> 4, c = lane & 15;
+    const uint32_t* p = T + (long long)nb * stride_nb + (long long)(8 * g + kt) * stride_k;
+#pragma unroll
+    for (int i = 0; i < LW; ++i) st[i * 32 + lane] = __builtin_nontemporal_load(gl(p) + i * 32 + lane);
+    lds_fence();
+    const LaneWin<K2> win(lane);
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+        uint32_t own[4];
+        decode_own<K2>(st + t * TW, win, own);
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            const h2 hv = __builtin_bit_cast(h2, own[q]);
+            buf[(8 * h + 2 * q) * 128 + t * 16 + c] = static_cast<float>(hv[0]);
+            buf[(8 * h + 2 * q + 1) * 128 + t * 16 + c] = static_cast<float>(hv[1]);
+        }
+    }
+    lds_fence();
+    const int col = nb * 128 + 4 * lane;
+    for (int r = 0; r < 16; ++r) {
+        const float4 u = *reinterpret_cast<const float4*>(buf + r * 128 + 4 * lane);
+        float v[4] = {u.x, u.y, u.z, u.w};
+        fwht128(v, lane);
+        const long long row = (long long)(kt * 16 + r) * N + col;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) w[row + j] = v[j] * kHadScale;
+    }
+}
+#endif
+
+#if TF_DEVICE_WMMA_GFX12
+#define TF_EXL3_HS_DEQUANT_BODY(K2_) head_screen_dequant_body<K2_>(T, stride_k, stride_nb, w, g, N);
+#else
+#define TF_EXL3_HS_DEQUANT_BODY(K2_) (void)T, (void)stride_k, (void)stride_nb, (void)w, (void)g, (void)N, __builtin_trap();
+#endif
+
+#define TF_EXL3_HS_DEQUANT(K2_)                                                                                        \
+    extern "C" __global__ void __launch_bounds__(32) tf_exl3_head_screen_dequant_k##K2_(                               \
+        const uint32_t* T, long long stride_k, long long stride_nb, float* w, int g, int N) {                          \
+        TF_EXL3_HS_DEQUANT_BODY(K2_)                                                                                   \
+    }
+TF_EXL3_HS_DEQUANT(4)
+TF_EXL3_HS_DEQUANT(6)
+TF_EXL3_HS_DEQUANT(8)
+TF_EXL3_HS_DEQUANT(10)
+TF_EXL3_HS_DEQUANT(12)
+TF_EXL3_HS_DEQUANT(16)
+#undef TF_EXL3_HS_DEQUANT
+#undef TF_EXL3_HS_DEQUANT_BODY

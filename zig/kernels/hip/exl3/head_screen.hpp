@@ -436,5 +436,163 @@ extern "C" __global__ void __launch_bounds__(256)
     __builtin_trap();
 #endif
 }
+
+// Tighten per-row best_val across gathered ranks (NaN/-inf stays -inf) and recompute local need_s2 wave masks.
+extern "C" __global__ void __launch_bounds__(512)
+    tf_exl3_head_screen_tp_tighten(const float* __restrict__ gathered_best, const float* __restrict__ bub4,
+                                   const int* __restrict__ list0, float* __restrict__ best_val,
+                                   uint8_t* __restrict__ need_s2, int M, int nb, int hot, int world) {
+#if TF_DEVICE_WMMA_GFX12
+    __shared__ float best_s[tf_exl3::kScreenMaxRows];
+    __shared__ uint8_t done[tf_exl3::kScreenMaxBlocks];
+    const int tid = static_cast<int>(threadIdx.x);
+    if (tid < M) {
+        const float ninf = __int_as_float(0xff800000);
+        float gm = ninf;
+        bool any_bad = false;
+        for (int rk = 0; rk < world; ++rk) {
+            const float v = gathered_best[rk * M + tid];
+            if (!(v == v) || v == ninf) {
+                any_bad = true;
+                break;
+            }
+            if (rk == 0 || v > gm) gm = v;
+        }
+        const float thr = any_bad ? ninf : gm;
+        best_s[tid] = thr;
+        best_val[tid] = thr;
+    }
+    for (int b = tid; b < nb; b += 512) done[b] = 0u;
+    tf_exl3::lds_barrier();
+    const int total_hot = M * hot;
+    for (int i = tid; i < total_hot; i += 512) {
+        const int b = list0[i];
+        if (b >= 0 && b < nb) done[b] = 1u;
+    }
+    tf_exl3::lds_barrier();
+    for (int b = tid; b < nb; b += 512) {
+        uint8_t mask4 = 0u;
+        if (!done[b]) {
+#pragma unroll
+            for (int w = 0; w < 4; ++w) {
+                for (int r = 0; r < M; ++r) {
+                    if (!(bub4[((long long)r * nb + b) * 4 + w] < best_s[r])) {
+                        mask4 |= static_cast<uint8_t>(1u << w);
+                        break;
+                    }
+                }
+            }
+        }
+        need_s2[b] = mask4;
+    }
+#else
+    (void)gathered_best, (void)bub4, (void)list0, (void)best_val, (void)need_s2, (void)M, (void)nb, (void)hot,
+        (void)world;
+    __builtin_trap();
+#endif
+}
+
+// Local screened argmax writing (float_bits(val), global_idx) pairs per row for multi-rank global merge.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_exl3_head_screen_argmax_pair(const void* __restrict__ y, const int* __restrict__ list0,
+                                    const int* __restrict__ surv_list, int y_kind, int vocab, int nb, int hot,
+                                    int vocab_offset, uint32_t* __restrict__ out_pairs) {
+#if TF_DEVICE_WMMA_GFX12
+    __shared__ int s_surv[tf_exl3::kScreenMaxBlocks];
+    __shared__ int s_cnt;
+    __shared__ float sv[8];
+    __shared__ int si[8];
+    const int row = static_cast<int>(blockIdx.x);
+    const int tid = static_cast<int>(threadIdx.x), wave = tid >> 5, lane = tid & 31;
+    const long long rbase = static_cast<long long>(row) * vocab;
+    if (tid == 0) s_cnt = 0;
+    tf_exl3::lds_barrier();
+    for (int b = tid; b < nb; b += 256) {
+        const int sb = surv_list[b];
+        if (sb >= 0) s_surv[atomicAdd(&s_cnt, 1)] = sb;
+    }
+    float best_v = 0.0f;
+    int best_i = -1;
+    const int total_hot = static_cast<int>(gridDim.x) * hot;
+    for (int h = tid >> 7; h < total_hot; h += 2) {
+        const int blk = list0[h];
+        if (blk >= 0 && blk < nb) {
+            const int col = blk * 128 + (tid & 127);
+            const float v = tf_exl3::screen_load_y(y, y_kind, rbase + col);
+            if (best_i < 0 || tf_exl3::screen_argmax_better(v, col, best_v, best_i)) {
+                best_v = v;
+                best_i = col;
+            }
+        }
+    }
+    tf_exl3::lds_barrier();
+    const int n_s = s_cnt;
+    for (int s = tid >> 7; s < n_s; s += 2) {
+        const int blk = s_surv[s];
+        const int col = blk * 128 + (tid & 127);
+        const float v = tf_exl3::screen_load_y(y, y_kind, rbase + col);
+        if (best_i < 0 || tf_exl3::screen_argmax_better(v, col, best_v, best_i)) {
+            best_v = v;
+            best_i = col;
+        }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float ov = __shfl_xor(best_v, o, 32);
+        const int oi = __shfl_xor(best_i, o, 32);
+        if (oi >= 0 && (best_i < 0 || tf_exl3::screen_argmax_better(ov, oi, best_v, best_i))) {
+            best_v = ov;
+            best_i = oi;
+        }
+    }
+    if (lane == 0) {
+        sv[wave] = best_v;
+        si[wave] = best_i;
+    }
+    tf_exl3::lds_barrier();
+    if (tid == 0) {
+        float tv = sv[0];
+        int ti = si[0];
+#pragma unroll
+        for (int w = 1; w < 8; ++w) {
+            if (si[w] >= 0 && (ti < 0 || tf_exl3::screen_argmax_better(sv[w], si[w], tv, ti))) {
+                tv = sv[w];
+                ti = si[w];
+            }
+        }
+        out_pairs[2 * row + 0] = __float_as_uint(tv);
+        out_pairs[2 * row + 1] = static_cast<uint32_t>(ti >= 0 ? ti + vocab_offset : -1);
+    }
+#else
+    (void)y, (void)list0, (void)surv_list, (void)y_kind, (void)vocab, (void)nb, (void)hot, (void)vocab_offset,
+        (void)out_pairs;
+    __builtin_trap();
+#endif
+}
+
+// Merge gathered per-rank (float_bits(val), global_idx) pairs into exact global argmax token ids.
+extern "C" __global__ void __launch_bounds__(32)
+    tf_exl3_head_screen_tp_argmax_merge(const uint32_t* __restrict__ gathered_pairs, int M, int world,
+                                        int* __restrict__ out) {
+#if TF_DEVICE_WMMA_GFX12
+    for (int row = static_cast<int>(threadIdx.x); row < M; row += 32) {
+        float best_v = 0.0f;
+        int best_i = -1;
+        for (int rk = 0; rk < world; ++rk) {
+            const int base = (rk * M + row) * 2;
+            const float v = __uint_as_float(gathered_pairs[base + 0]);
+            const int idx = static_cast<int>(gathered_pairs[base + 1]);
+            if (idx >= 0 && (best_i < 0 || tf_exl3::screen_argmax_better(v, idx, best_v, best_i))) {
+                best_v = v;
+                best_i = idx;
+            }
+        }
+        out[row] = best_i;
+    }
+#else
+    (void)gathered_pairs, (void)M, (void)world, (void)out;
+    __builtin_trap();
+#endif
+}
 #undef TF_EXL3_SCREEN4_BODY
 #undef TF_EXL3_REFINE2_BODY

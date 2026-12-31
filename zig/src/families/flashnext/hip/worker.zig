@@ -86,7 +86,8 @@ pub fn follow(gpa: std.mem.Allocator, e: *Engine, link: hip.collective.Link) !vo
                 var segs: [forward.max_segs]forward.Seg = undefined;
                 const count = w[1];
                 if (count > segs.len) return error.TooManyWindows;
-                const pick = std.enums.fromInt(@import("engine.zig").Pick, w[2]) orelse return error.UnknownStep;
+                const pick = std.enums.fromInt(@import("engine.zig").Pick, w[2] & 0xff) orelse return error.UnknownStep;
+                const greedy_screen = (w[2] & 0x100) != 0;
                 var at: usize = 3;
                 for (segs[0..count]) |*g| {
                     if (w.len - at < 2) return error.ShortMessage;
@@ -97,6 +98,9 @@ pub fn follow(gpa: std.mem.Allocator, e: *Engine, link: hip.collective.Link) !vo
                     g.* = .{ .c = &lane.caches, .tokens = lane.pending[0..n], .pos = lane.caches.len };
                     at += 2 + n;
                 }
+                e.drawer.greedy_round = greedy_screen;
+                e.drawer.full_round = !greedy_screen;
+                e.drawer.screen_argmaxed = false;
                 // every rank meets the same shapes in the same order: its own choice is rank 0's
                 _ = try e.choose(segs[0..count]);
                 _ = try e.round(segs[0..count], pick);

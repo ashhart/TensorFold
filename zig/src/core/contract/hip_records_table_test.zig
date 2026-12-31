@@ -16,7 +16,8 @@ test "table rows: HIP base records retain all original values and order" {
     const mg_vis = @import("hip_records_muse_glimmer_vision.zig").records;
     const exl3_grp = @import("hip_records_exl3_grouped.zig").records;
     const p2p = @import("hip_records_p2p.zig").records;
-    try std.testing.expectEqual(@as(usize, 458 + fnd.len + hs.len + m24.len + sioq.len + nvfp4_wmma.len + mg_prefill.len + draft_ext.len + mg_txt.len + mg_attn.len + mg_vis.len + exl3_grp.len + p2p.len), hip.records.len);
+    const hs_ext = @import("hip_records_head_screen_ext.zig").records;
+    try std.testing.expectEqual(@as(usize, 458 + fnd.len + hs.len + m24.len + sioq.len + nvfp4_wmma.len + mg_prefill.len + draft_ext.len + mg_txt.len + mg_attn.len + mg_vis.len + exl3_grp.len + p2p.len + hs_ext.len), hip.records.len);
     const bytes = try std.json.Stringify.valueAlloc(std.testing.allocator, hip.records[0..hip.base_records.len], .{});
     defer std.testing.allocator.free(bytes);
     var digest: [32]u8 = undefined;
@@ -44,7 +45,8 @@ test "table rows: EXL3 extensions follow the frozen base exactly once in symbol 
     const mg_vis = @import("hip_records_muse_glimmer_vision.zig").records;
     const exl3_grp = @import("hip_records_exl3_grouped.zig").records;
     const p2p = @import("hip_records_p2p.zig").records;
-    try std.testing.expectEqual(hip.base_records.len + extensions.len + fnd.len + hs.len + m24.len + sioq.len + nvfp4_wmma.len + mg_prefill.len + draft_ext.len + mg_txt.len + mg_attn.len + mg_vis.len + exl3_grp.len + p2p.len, hip.records.len);
+    const hs_ext = @import("hip_records_head_screen_ext.zig").records;
+    try std.testing.expectEqual(hip.base_records.len + extensions.len + fnd.len + hs.len + m24.len + sioq.len + nvfp4_wmma.len + mg_prefill.len + draft_ext.len + mg_txt.len + mg_attn.len + mg_vis.len + exl3_grp.len + p2p.len + hs_ext.len, hip.records.len);
     for (symbols, extensions, hip.records[hip.base_records.len..][0..extensions.len]) |symbol, expected, actual| {
         try std.testing.expectEqualStrings(symbol, actual.launch.symbol);
         try std.testing.expect(std.meta.eql(expected, actual));
@@ -84,10 +86,11 @@ test "table rows: head screen and exl3_mul24/exl3_hc extensions follow flashnext
     const mg_vis = @import("hip_records_muse_glimmer_vision.zig").records;
     const exl3_grp = @import("hip_records_exl3_grouped.zig").records;
     const p2p = @import("hip_records_p2p.zig").records;
+    const hs_ext = @import("hip_records_head_screen_ext.zig").records;
     const hs_start = hip.base_records.len + routed.len + fnd.len;
     const m24_start = hs_start + hs.len;
     const sioq_start = m24_start + m24.len;
-    try std.testing.expectEqual(sioq_start + sioq.len + nvfp4_wmma.len + mg_prefill.len + draft_ext.len + mg_txt.len + mg_attn.len + mg_vis.len + exl3_grp.len + p2p.len, hip.records.len);
+    try std.testing.expectEqual(sioq_start + sioq.len + nvfp4_wmma.len + mg_prefill.len + draft_ext.len + mg_txt.len + mg_attn.len + mg_vis.len + exl3_grp.len + p2p.len + hs_ext.len, hip.records.len);
     for (hs, hip.records[hs_start..m24_start]) |expected, actual| {
         try std.testing.expect(std.meta.eql(expected, actual));
         var count: usize = 0;
@@ -120,6 +123,7 @@ test "table rows: SiOQ v0.9.8, NVFP4 WMMA, mg_prefill, draft_ext and muse_glimme
     const mg_vis = @import("hip_records_muse_glimmer_vision.zig").records;
     const exl3_grp = @import("hip_records_exl3_grouped.zig").records;
     const p2p = @import("hip_records_p2p.zig").records;
+    const hs_ext = @import("hip_records_head_screen_ext.zig").records;
     const start = hip.base_records.len + routed.len + fnd.len + hs.len + m24.len;
     const wmma_start = start + sioq.len;
     const mg_start = wmma_start + nvfp4_wmma.len;
@@ -129,8 +133,9 @@ test "table rows: SiOQ v0.9.8, NVFP4 WMMA, mg_prefill, draft_ext and muse_glimme
     const vis_start = attn_start + mg_attn.len;
     const grp_start = vis_start + mg_vis.len;
     const p2p_start = grp_start + exl3_grp.len;
-    try std.testing.expectEqual(p2p_start + p2p.len, hip.records.len);
-    inline for (.{ .{ sioq, start }, .{ nvfp4_wmma, wmma_start }, .{ mg_prefill, mg_start }, .{ draft_ext, draft_start }, .{ mg_txt, txt_start }, .{ mg_attn, attn_start }, .{ mg_vis, vis_start }, .{ exl3_grp, grp_start }, .{ p2p, p2p_start } }) |pair| {
+    const hs_ext_start = p2p_start + p2p.len;
+    try std.testing.expectEqual(hs_ext_start + hs_ext.len, hip.records.len);
+    inline for (.{ .{ sioq, start }, .{ nvfp4_wmma, wmma_start }, .{ mg_prefill, mg_start }, .{ draft_ext, draft_start }, .{ mg_txt, txt_start }, .{ mg_attn, attn_start }, .{ mg_vis, vis_start }, .{ exl3_grp, grp_start }, .{ p2p, p2p_start }, .{ hs_ext, hs_ext_start } }) |pair| {
         for (pair[0], hip.records[pair[1]..][0..pair[0].len]) |expected, actual| {
             try std.testing.expect(std.meta.eql(expected, actual));
             var count: usize = 0;
