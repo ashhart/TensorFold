@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add priced comb planner and bit-exact Ricursive DFlash2 `walkComb` runner-up selection (refs #5954)
+
 - **Flash Next CUDA grouped TFQ3 decode:** Preserve exact per-pair accumulation order in grouped TFQ3 MoE decode (#10239).
 
 - core: a spill store that waits for its lock in tests waits in every call (#12814). Thanks to @Bizuayeu.
