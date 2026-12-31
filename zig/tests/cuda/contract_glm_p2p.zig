@@ -121,7 +121,7 @@ pub const Gather = struct {
             const at = 2 * cap_words * 16 + line * 128;
             std.mem.writeInt(u32, region[at..][0..4], epoch, .little);
         }
-        var flags = [_]u8{0} ** (2 * max_blocks * 128);
+        var flags: [2 * max_blocks * 128]u8 = @splat(0);
         for (0..2 * max_blocks) |line| std.mem.writeInt(u32, flags[line * 128..][0..4], epoch, .little);
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.peer_region, .len = region_bytes }).upload(0, region);
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.my_flags, .len = flags.len }).upload(0, &flags);
