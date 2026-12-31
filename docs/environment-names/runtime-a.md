@@ -146,6 +146,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_TP` | release, tool, test | loads |
 | `TF_FLASHNEXT_TP_HOST_NAP` | release, tool, test | other |
 | `TF_FLASHNEXT_TP_SHARED_DRAWS` | release, tool, test | other |
+| `TF_FLASHNEXT_TP_SHARED_MTP` | release, tool, test | other |
 | `TF_FLASHNEXT_VERIFY_HOST_LOGITS` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_AHEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_ASYNC` | release, tool, test | other |

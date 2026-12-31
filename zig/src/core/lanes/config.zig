@@ -94,7 +94,13 @@ pub const Model = struct {
 
     /// Served facts: untimed CUDA MTP needs one rank and lanes != 1, else shared heads stay off.
     pub fn servedBy(m: Model, ranks: usize, lanes: usize) Model {
-        if (m.shared_price_policy != .flashnext_cuda_mtp or (ranks == 1 and lanes != 1)) return m;
+        return m.servedByWith(ranks, lanes, false);
+    }
+
+    /// Served facts: untimed CUDA MTP allows one rank (or two when `tp2_shared_mtp` is true) and lanes != 1.
+    pub fn servedByWith(m: Model, ranks: usize, lanes: usize, tp2_shared_mtp: bool) Model {
+        const ranks_ok = ranks == 1 or (tp2_shared_mtp and ranks == 2);
+        if (m.shared_price_policy != .flashnext_cuda_mtp or (ranks_ok and lanes != 1)) return m;
         var out = m;
         out.shared_heads = false;
         out.shared_price_policy = .require_table;
