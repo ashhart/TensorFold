@@ -350,16 +350,6 @@ test "Qwen4 CUDA: graph PLE staging cap matches Staging.plan and TF_QWEN4_PLE_ST
     try t.expectEqual(@as(usize, 0), dg.pleStagingRows(2048, 2048));
     try t.expectEqual(@as(usize, 0), dg.pleStagingRows(4096, 0));
     try t.expectEqual(@as(usize, 0), dg.pleStagingRows(4096, std.math.maxInt(usize)));
-
-    var measured: S = .{};
-    var first: [4096]u8 = undefined;
-    var second: [8192]u8 = undefined;
-    measured.slots[0].buf = .{ .bytes = &first };
-    measured.observe();
-    try t.expectEqual(@as(usize, first.len), measured.highWater());
-    measured.slots[1].buf = .{ .bytes = &second };
-    measured.observe();
-    try t.expectEqual(@as(usize, first.len + second.len), measured.highWater());
 }
 
 test "Qwen4 CUDA: per-width decode graph stats track captures, updates, and replays across w=1..8" {

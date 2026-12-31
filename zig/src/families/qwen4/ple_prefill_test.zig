@@ -12,6 +12,52 @@ const Snapshot = @import("snapshot.zig").Snapshot(frames.Backend);
 const width = 5;
 const prompt = [_]u32{ 3, 7, 11, 5, 19, 23, 2, 9, 3, 17, 29, 13, 5, 11, 7, 2, 2, 3, 19, 13, 23, 5, 11, 17, 9, 3, 29, 7, 19, 5, 13, 2, 23, 17, 3, 11, 29, 7, 9, 5, 19 };
 
+const MockPleDriver = struct {};
+const MockPleStream = struct { d: *MockPleDriver };
+const MockPleDeviceBuffer = struct { d: *MockPleDriver, bytes: []u8 };
+const MockPleCopyStage = struct {
+    pub const Buffer = struct { bytes: []align(2) u8 };
+    pub const minimum_capacity: usize = 4096;
+    storage: [8192]u8 align(2) = undefined,
+    buf: ?Buffer = null,
+    used: usize = 0,
+
+    pub fn take(s: *@This(), _: *MockPleDriver, len: usize) error{CopySourceLimit}![]align(2) u8 {
+        if (len > s.storage.len) return error.CopySourceLimit;
+        const capacity = @max(len, minimum_capacity);
+        if (s.buf == null or s.buf.?.bytes.len < capacity) s.buf = .{ .bytes = s.storage[0..capacity] };
+        s.used = len;
+        return s.storage[0..len];
+    }
+
+    pub fn copyTo(s: *@This(), dst: MockPleDeviceBuffer, offset: usize, _: MockPleStream) error{CopySourceLimit}!void {
+        const source = s.buf orelse return error.CopySourceLimit;
+        if (offset > dst.bytes.len or s.used > dst.bytes.len - offset or s.used > source.bytes.len) return error.CopySourceLimit;
+        @memcpy(dst.bytes[offset..][0..s.used], source.bytes[0..s.used]);
+    }
+
+    pub fn deinit(s: *@This()) void {
+        s.buf = null;
+        s.used = 0;
+    }
+};
+const MockPleCuda = struct {
+    pub const Driver = MockPleDriver;
+    pub const Stream = MockPleStream;
+    pub const DeviceBuffer = MockPleDeviceBuffer;
+    pub const copy_source = struct {
+        pub const Stage = MockPleCopyStage;
+        pub fn admit(_: *MockPleDriver) !void {}
+        pub fn current() usize {
+            return 0;
+        }
+        pub fn spareCount() usize {
+            return 0;
+        }
+        pub fn dropSpares(_: *MockPleDriver, _: usize) void {}
+    };
+};
+
 const Table = struct {
     bytes: []u8,
     shards: [2][]const u8,
@@ -308,6 +354,116 @@ test "Qwen4 CUDA PLE staging: read-ahead cap is shared across chunks without cha
     try t.expectEqualSlices(u16, want, got);
     try t.expectEqual(cap, b.stats.advised);
     try t.expect(b.stats.advised <= b.cap);
+}
+
+test "Qwen4 CUDA PLE staging: production window shares read-ahead cap across chunks and reports pinned high water" {
+    const t = std.testing;
+    var policy = try ngram.Policy.init(t.allocator, 2, 2, 512, 2, 17, 7, 0);
+    defer policy.deinit();
+    const view = policy.view();
+    var table = try Table.open(t.allocator, view, false);
+    defer t.allocator.free(table.bytes);
+
+    const token_count = 4096;
+    const heads = 2;
+    const stride = (heads * width) * @sizeOf(u16);
+    var tokens: [token_count]u32 = undefined;
+    var random: u32 = 0x12345678;
+    for (&tokens) |*token| {
+        random = random *% 1664525 +% 1013904223;
+        token.* = random >> 24;
+    }
+    const ids = try t.allocator.alloc(usize, token_count * heads);
+    defer t.allocator.free(ids);
+    var history: prefill.History = .{};
+    try history.ids(view, 0, &tokens, ids);
+
+    const output_len = token_count * heads * width;
+    const want = try t.allocator.alloc(u16, output_len);
+    defer t.allocator.free(want);
+    try staging.fill(t.allocator, &table, "t", ids, token_count, heads, width, want, {}, null, null);
+    const output = try t.allocator.alloc(u8, output_len * @sizeOf(u16));
+    defer t.allocator.free(output);
+
+    const C = .{ .ngram = @as(usize, 2), .ngram_heads = @as(usize, 2), .ple_dim = @as(usize, heads * width) };
+    var driver: MockPleDriver = .{};
+    var backend = struct {
+        driver: *MockPleDriver,
+        stream: MockPleStream,
+        pub fn enter(_: *@This()) !void {}
+    }{ .driver = &driver, .stream = .{ .d = &driver } };
+    const Release = struct {
+        fn call(_: ?*anyopaque, _: usize, _: usize) error{Qwen4PleHostRelease}!void {}
+    };
+    const cap = 2 * bound.granule();
+    var host_bound = try bound.Bound.init(t.allocator, cap, .{ .call = Release.call });
+    defer host_bound.deinit();
+    const Gpu = struct {
+        c: *const @TypeOf(C),
+        backend: *@TypeOf(backend),
+        ple_history: prefill.History = .{},
+        ple_staging: staging.Staging(MockPleCuda) = .{ .limit = 8192 },
+        ple_bound: ?*bound.Bound,
+        ple_readahead: bool = true,
+    };
+    var gpu: Gpu = .{ .c = &C, .backend = &backend, .ple_bound = &host_bound };
+    const weights = .{ .table = "t", .policy = view };
+    const embedding = .{ .buffer = MockPleDeviceBuffer{ .d = &driver, .bytes = output }, .offset = 0 };
+    var problem: cfg.Problem = .{};
+
+    try staging.stage(MockPleCuda, &gpu, t.allocator, &table, weights, &tokens, embedding, 0, &problem);
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), output);
+    try t.expectEqual(cap, host_bound.stats.advised);
+    try t.expect(host_bound.stats.advised <= host_bound.cap);
+    try t.expectEqual(@as(usize, 2 * @max(8192 / 2 / stride * stride, MockPleCopyStage.minimum_capacity)), gpu.ple_staging.highWater());
+    try t.expect(gpu.ple_staging.highWater() <= gpu.ple_staging.limit);
+
+    var no_ahead_bound = try bound.Bound.init(t.allocator, cap, .{ .call = Release.call });
+    defer no_ahead_bound.deinit();
+    var no_ahead_gpu: Gpu = .{ .c = &C, .backend = &backend, .ple_bound = &no_ahead_bound, .ple_readahead = false };
+    try staging.stage(MockPleCuda, &no_ahead_gpu, t.allocator, &table, weights, &tokens, embedding, 0, &problem);
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), output);
+    try t.expectEqual(@as(usize, 0), no_ahead_bound.stats.advised);
+    try t.expect(no_ahead_bound.stats.peak <= no_ahead_bound.cap);
+    try t.expect(no_ahead_gpu.ple_staging.highWater() <= no_ahead_gpu.ple_staging.limit);
+}
+
+test "Qwen4 CUDA PLE decode graph staging: stageRowsTo records actual pinned high water" {
+    const t = std.testing;
+    var policy = try ngram.Policy.init(t.allocator, 2, 2, 32, 2, 17, 7, 0);
+    defer policy.deinit();
+    const view = policy.view();
+    var table = try Table.open(t.allocator, view, false);
+    defer t.allocator.free(table.bytes);
+    const C = .{ .ngram = @as(usize, 2), .ngram_heads = @as(usize, 2), .ple_dim = @as(usize, 2 * width) };
+    var driver: MockPleDriver = .{};
+    const stream: MockPleStream = .{ .d = &driver };
+    const Gpu = struct {
+        c: *const @TypeOf(C),
+        ple_staging: staging.Staging(MockPleCuda) = .{ .limit = 8192 },
+        ple_bound: ?*bound.Bound = null,
+    };
+    var gpu: Gpu = .{ .c = &C };
+    const count = 100;
+    const heads = 2;
+    const ids = try t.allocator.alloc(usize, count * heads);
+    defer t.allocator.free(ids);
+    for (ids, 0..) |*id, i| id.* = i;
+    const output_len = count * heads * width;
+    const want = try t.allocator.alloc(u16, output_len);
+    defer t.allocator.free(want);
+    try staging.fill(t.allocator, &table, "t", ids, count, heads, width, want, {}, null, null);
+    const first = try t.allocator.alloc(u8, output_len * @sizeOf(u16));
+    defer t.allocator.free(first);
+    const second = try t.allocator.alloc(u8, output_len * @sizeOf(u16));
+    defer t.allocator.free(second);
+
+    try staging.stageRowsTo(MockPleCuda, &gpu, t.allocator, &table, "t", ids, count, heads, width, .{ .d = &driver, .bytes = first }, stream, {}, null);
+    try staging.stageRowsTo(MockPleCuda, &gpu, t.allocator, &table, "t", ids, count, heads, width, .{ .d = &driver, .bytes = second }, stream, {}, null);
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), first);
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), second);
+    try t.expectEqual(@as(usize, 2 * @max(count * C.ple_dim * @sizeOf(u16), MockPleCopyStage.minimum_capacity)), gpu.ple_staging.highWater());
+    try t.expect(gpu.ple_staging.highWater() <= gpu.ple_staging.limit);
 }
 
 fn wideGather(a: std.mem.Allocator, invalid: bool, wrong_count: bool) !void {

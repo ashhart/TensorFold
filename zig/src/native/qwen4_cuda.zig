@@ -365,6 +365,40 @@ test "Qwen4 PLE host admission: combined cap boundary and named refusal" {
     try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_PLE_STAGING_BYTES") != null);
 }
 
+test "Qwen4 CUDA PLE host admission refuses in Native.open before CUDA platform open" {
+    const t = std.testing;
+    const sys = @import("sys");
+    const io = t.io;
+    const names = [_][:0]const u8{ "TF_QWEN4_PLE_HOST_MIB", "TF_QWEN4_PLE_STAGING_BYTES", "TF_QWEN4_LAZY_MAPS" };
+    var saved: [names.len]?[:0]u8 = @splat(null);
+    for (names, &saved) |name, *value| {
+        if ((sys.environment.Process{}).get(name)) |raw| value.* = try t.allocator.dupeSentinel(u8, raw, 0);
+        _ = sys.env.unsetenv(name);
+    }
+    defer for (names, saved) |name, value| {
+        if (value) |raw| {
+            _ = sys.env.setenv(name, raw.ptr, 1);
+            t.allocator.free(raw);
+        } else _ = sys.env.unsetenv(name);
+    };
+    _ = sys.env.setenv("TF_QWEN4_PLE_HOST_MIB", "1048576", 1);
+    _ = sys.env.setenv("TF_QWEN4_PLE_STAGING_BYTES", "4096", 1);
+
+    var dir = t.tmpDir(.{});
+    defer dir.cleanup();
+    try dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = @embedFile("../families/qwen4/fixtures/native-dense.json") });
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try dir.dir.realPathFileAlloc(io, ".", a);
+    const request: Api.Open = .{ .dir = path, .model_type = "qwen4" };
+    var problem: F.Problem = .{};
+
+    try t.expectError(error.UnsupportedQwen4, Native.open(a, io, request, &problem));
+    try t.expect(std.mem.indexOf(u8, problem.name(), "Qwen4 PLE host-memory admission") != null);
+    try t.expect(std.mem.indexOf(u8, problem.name(), "TF_QWEN4_PLE_HOST_MIB") != null);
+}
+
 test "Qwen4 PLE populate reaches the CUDA engine's GPU type" {
     try std.testing.expect(F.ple_populate.applies(G));
     try std.testing.expect(@hasDecl(P, "pinnedRoom") and @hasDecl(P, "pinnedRoomForPle") and @hasDecl(P, "roomForPle") and @hasDecl(P, "sharedPool") and @hasDecl(P, "pleAdmission"));
