@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: share capped load_budget helpers across minimax_m3 and inkling2 native hosts (#12712, #6895). Thanks to @lxman.
+
 - qwen4: catalog NVFP4 routed experts and read them past the OS file cache (#11339). Thanks to @ThinkOffApp.
 
 - hip_serve/draft: lossless DFlash-2 HIP kernels, runtime, shortlist widening, and GPU-event calibration (#12448). Thanks to @jayleaton.
