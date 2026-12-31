@@ -35,6 +35,23 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) *std.Build.Step {
         moe_step.dependOn(&moe_run.step);
         step.dependOn(&moe_run.step);
     }
+    const exact_step = b.step("test-metal-fitq2-exact-nax-host", "FITQ 2.0 exact NAX host ABI, MockEnc, and symbol tests");
+    for ([_]std.builtin.OptimizeMode{ .debug, .safe, .fast }) |mode| {
+        const fitq = b.createModule(.{ .root_source_file = b.path("zig/src/core/fitq.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+        const exact_records = b.createModule(.{ .root_source_file = b.path("zig/src/core/contract/fitq2_exact_nax_records.zig"), .target = b.graph.host });
+        const exact_root = b.createModule(.{
+            .root_source_file = b.path("zig/src/metal/fitq2_exact_nax_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "fitq", .module = fitq }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "exact_records", .module = exact_records } },
+        });
+        const exact_run = b.addRunArtifact(b.addTest(.{ .root_module = exact_root, .filters = &.{"FITQ2 EXACT NAX"} }));
+        exact_run.setCwd(b.path("."));
+        exact_step.dependOn(&exact_run.step);
+        step.dependOn(&exact_run.step);
+    }
     return step;
 }
 

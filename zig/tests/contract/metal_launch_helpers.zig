@@ -112,6 +112,21 @@ pub fn onThisGpu(a: std.mem.Allocator, device: mtl.Device, l: Launch, control: b
     return n;
 }
 
+/// Resolves a registered exact-rounded FITQ 2.0 Metal launch to its dense or grouped-MoE library source.
+pub fn fitq2ExactNaxLaunch(d: limits.MetalLaunch, fun: []const u8) Launch {
+    const is_moe = std.mem.indexOf(u8, d.name, " MOE ") != null;
+    const is_nax = std.mem.startsWith(u8, d.name, "Metal FITQ2 NAX ");
+    const src = if (is_moe) sources.core_fitq2_exact_nax_moe else sources.core_fitq2_exact_nax;
+    return .{
+        .decl = d,
+        .function = fun,
+        .here = src,
+        .pre_m5 = if (is_nax) "" else src,
+        .language = if (is_nax) .{ 4, 0 } else .{ 3, 2 },
+        .math_functions = .precise,
+    };
+}
+
 /// Resolves a registered FITQ 2.0 Metal launch to its MSL 3.2 lossless decode GEMV library source.
 pub fn fitq2Launch(d: limits.MetalLaunch, fun: []const u8) Launch {
     const src = if (std.mem.startsWith(u8, fun, "tf_fitq2_moe_")) sources.core_fitq2_moe_gemv else sources.core_fitq2_gemv;
