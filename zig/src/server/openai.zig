@@ -251,10 +251,7 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     cancel_ids.registry.add(srv.io, &names, &asked);
     defer cancel_ids.registry.remove(srv.io, &names, &asked);
     p.input.cancel = &asked.asked;
-    p.input.cache_salt = if (p.input.keep_seconds > 0)
-        @import("keep_seconds.zig").keepSalt(&srv.tool_ids, p.input.cache_salt, gone.conn.key_digest)
-    else
-        @import("cache_salt.zig").ofRequest(srv, p.input.cache_salt, gone.conn.key_digest);
+    p.input.cache_salt = @import("cache_salt.zig").resolve(srv, p.input.cache_salt, p.input.keep_seconds, gone.conn.key_digest);
     if (p.prompts.len > 0) return prompt_list.run(srv, a, observed, gone, p, p.prompts, raw);
     if (p.choices > 1) return @import("choices.zig").run(srv, a, observed, gone, is_chat, p, raw);
     if (srv.config.journal != null or srv.config.request_log_replies) p.input.trace = &trace;

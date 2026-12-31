@@ -25,6 +25,12 @@ pub fn withKey(secret: *const Key, per_key: bool, salt: u64, digest: ?[32]u8) u6
     return mix(secret, salt, "key", &d);
 }
 
+/// Request cache salt shared across routes: keep_seconds never yields 0, else follows --cache-salt-per-key.
+pub fn resolve(srv: *const Server, raw_salt: u64, keep_seconds: u32, digest: ?[32]u8) u64 {
+    if (keep_seconds > 0) return @import("keep_seconds.zig").keepSalt(&srv.tool_ids, raw_salt, digest);
+    return ofRequest(srv, raw_salt, digest);
+}
+
 /// The request's salt as this server keys it: the field's hash, mixed with the matched API key's under the option.
 pub fn ofRequest(srv: *const Server, salt: u64, digest: ?[32]u8) u64 {
     return withKey(&srv.tool_ids, srv.config.cache_salt_per_key, salt, digest);
