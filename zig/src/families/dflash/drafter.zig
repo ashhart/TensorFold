@@ -61,7 +61,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
     return struct {
         const Self = @This();
         /// A stream's draft context: committed taps [begin, end); its pending token sits at `end`.
-        const Entry = struct { stream: ?*L.Stream = null, context: op.Context = .{ .cache = 0, .begin = 0, .end = 0 }, held: [15]u32 = undefined, count: u32 = 0 };
+        const Entry = struct { stream: ?*L.Stream = null, context: op.Context = .{ .cache = 0, .begin = 0, .end = 0 }, held: [15]u32 = undefined, scores: [15]f64 = undefined, count: u32 = 0 };
         gpa: std.mem.Allocator,
         ops: op.Ops,
         graph: *const dw.Graph,
@@ -102,7 +102,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         pub fn drafter(d: *Self) dr.Drafter {
             return .{ .kind = "DFlash2", .lazy = d.lazy_rows > 0, .ptr = d, .vtable = &vtable };
         }
-        const vtable: dr.Drafter.VTable = .{ .taps = taps, .facts = facts, .open = open, .absorb = absorb, .hold = hold, .draft_round = draftRound, .held = held, .release = release };
+        const vtable: dr.Drafter.VTable = .{ .taps = taps, .facts = facts, .open = open, .absorb = absorb, .hold = hold, .draft_round = draftRound, .held = held, .chances = chances, .release = release };
         fn of(p: *anyopaque) *Self {
             return @ptrCast(@alignCast(p));
         }
@@ -198,9 +198,10 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
             var tree = try selector.propose(d.gpa, d.graph, lattice, pending, position, opts);
             defer tree.deinit();
             // one child a node: a chain, each draft under the one before it
-            for (tree.tokens, tree.parents, 0..) |token, parent, i| {
+            for (tree.tokens, tree.parents, tree.scores, 0..) |token, parent, score, i| {
                 if (parent != @as(i32, @intCast(i)) - 1) break;
                 e.held[i] = token;
+                e.scores[i] = score;
                 e.count += 1;
             }
         }
@@ -382,6 +383,13 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 if (o.len > e.count) return error.DFlash2HeldFewer;
                 @memcpy(o, e.held[0..o.len]);
             }
+        }
+        /// Each held draft's chance to land with every one before it, as the selector scored the chain.
+        fn chances(p: *anyopaque, s: *L.Stream, out: []f64) !bool {
+            const e = try of(p).entry(s);
+            if (out.len > e.count) return false;
+            for (out, e.scores[0..out.len]) |*o, score| o.* = @exp(score);
+            return true;
         }
         fn release(p: *anyopaque, s: *L.Stream) void {
             const e = of(p).entry(s) catch return;

@@ -275,7 +275,9 @@ tensorfold-native serve third-intelligence/edama-petit-0.1-31b-a3b-nvfp4 --paral
   drafts is built on its own, also when streams share a round.
 - Drafts copied from the context stay on. A stream with a copy ahead asks for no block.
 - The server times a block, an absorbed row and the verify windows while it starts, and a round asks for blocks only
-  where they should pay. Tokens are those of `"draft": false`.
+  where a stream's drafts have landed often enough to pay. A stream alone asks while its last blocks saved more time
+  than they took, and verifies the drafts whose own scores say they will pay; after blocks that did not, it rests and
+  tries one again every 8 to 128 rounds. Tokens are those of `"draft": false`.
 - The drafter loads in BF16, as stored: `--drafter-bits 0` and `4` do the same here.
 - These are refused by name: a drafter whose width, vocabulary or layer count is not the target's, a config field the
   server does not know, a checkpoint in another format or with an MTP head of its own, and `--segments`, `--mtp-drafts`

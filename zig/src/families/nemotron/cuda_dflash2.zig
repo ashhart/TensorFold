@@ -72,8 +72,7 @@ pub const Draft = struct {
         x.inner.step_ms = block / @as(f64, @floatFromInt(c.depth()));
         x.hold = .{.{ .streams = 1, .depth = c.depth(), .ms = block }};
         std.log.info("nemotron: DFlash2 drafts {d} a block, {d:.2} ms a pass, {d:.2} ms an absorb", .{ c.depth(), block, x.absorb_ms });
-        x.table = x.inner.drafter().vtable.*;
-        x.table.facts = facts;
+        x.wire();
         try taps.arm(e, x.graph.config.tapIds(), ringRows(c));
         x.inner.stream_bytes = Ops.slotBytes(c) + e.tapBytes();
         return x;
@@ -88,6 +87,12 @@ pub const Draft = struct {
         x.graph.deinit();
         x.file.close(x.io);
         x.gpa.destroy(x);
+    }
+
+    /// The shared drafter's calls with this family's facts: `inner` is made before it.
+    pub fn wire(x: *Draft) void {
+        x.table = x.inner.drafter().vtable.*;
+        x.table.facts = facts;
     }
 
     pub fn drafter(x: *Draft) lanes.drafter.Drafter {
@@ -114,6 +119,7 @@ pub const Draft = struct {
         f.zero_streams = true;
         f.limit_shared_drafts = true;
         f.hold_costs = &x.hold;
+        f.lone_chances = true; // the block's own; shared rounds, whose blocks run one after another, price them by the rates
         return f;
     }
 
