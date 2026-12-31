@@ -135,6 +135,13 @@ pub fn decodeSection(
     }
     const stride = elemBytes(layout);
     if (raw_len % stride != 0) return error.InvalidKvBytes;
+    if (page_count == 0) return error.InvalidSnapshotHeader;
+    if (page_count > max_pages) return error.TooManySnapshotPages;
+    if (layout == .f32_split16 and page_count % 2 != 0) return error.InvalidSnapshotHeader;
+    if (raw_len > @as(u64, page_count) * kv.max_page_bytes) return error.InvalidSnapshotHeader;
+    if (cursor.* > src.len) return error.TruncatedSnapshot;
+    const min_src = std.math.mul(usize, page_count, 4 + kv.HEADER_BYTES) catch return error.TruncatedSnapshot;
+    if (min_src > src.len - cursor.*) return error.TruncatedSnapshot;
     const out = try gpa.alloc(u8, raw_len);
     errdefer gpa.free(out);
     const dtype = pageDtype(layout);
@@ -142,10 +149,10 @@ pub fn decodeSection(
     if (layout != .f32_split16) {
         var written: usize = 0;
         for (0..page_count) |idx| {
-            if (cursor.* + 4 > src.len) return error.TruncatedSnapshot;
+            if (src.len - cursor.* < 4) return error.TruncatedSnapshot;
             const flen = std.mem.readInt(u32, src[cursor.*..][0..4], .little);
             cursor.* += 4;
-            if (cursor.* + flen > src.len) return error.TruncatedSnapshot;
+            if (src.len - cursor.* < flen) return error.TruncatedSnapshot;
             const frame = src[cursor.* .. cursor.* + flen];
             cursor.* += flen;
             const rec = try kv.decodePage(frame, dtype, pageTag(section_id, @intCast(idx), layout, 0), out[written..]);
@@ -155,7 +162,6 @@ pub fn decodeSection(
         return out;
     }
 
-    if (page_count % 2 != 0) return error.InvalidSnapshotHeader;
     const hi_buf = try gpa.alloc(u8, kv.max_page_bytes);
     defer gpa.free(hi_buf);
     const lo_buf = try gpa.alloc(u8, kv.max_page_bytes);
@@ -165,23 +171,23 @@ pub fn decodeSection(
     const total_elems = raw_len / 4;
     var idx: u32 = 0;
     while (idx < page_count) : (idx += 2) {
-        if (cursor.* + 4 > src.len) return error.TruncatedSnapshot;
+        if (src.len - cursor.* < 4) return error.TruncatedSnapshot;
         const flen_hi = std.mem.readInt(u32, src[cursor.*..][0..4], .little);
         cursor.* += 4;
-        if (cursor.* + flen_hi > src.len) return error.TruncatedSnapshot;
+        if (src.len - cursor.* < flen_hi) return error.TruncatedSnapshot;
         const rec_hi = try kv.decodePage(src[cursor.* .. cursor.* + flen_hi], .bf16, pageTag(section_id, idx, layout, 1), hi_buf);
         cursor.* += flen_hi;
 
-        if (cursor.* + 4 > src.len) return error.TruncatedSnapshot;
+        if (src.len - cursor.* < 4) return error.TruncatedSnapshot;
         const flen_lo = std.mem.readInt(u32, src[cursor.*..][0..4], .little);
         cursor.* += 4;
-        if (cursor.* + flen_lo > src.len) return error.TruncatedSnapshot;
+        if (src.len - cursor.* < flen_lo) return error.TruncatedSnapshot;
         const rec_lo = try kv.decodePage(src[cursor.* .. cursor.* + flen_lo], .bf16, pageTag(section_id, idx + 1, layout, 2), lo_buf);
         cursor.* += flen_lo;
 
         if (rec_hi.raw_bytes != rec_lo.raw_bytes or rec_hi.raw_bytes % 2 != 0) return error.InvalidKvBytes;
         const n = rec_hi.raw_bytes / 2;
-        if (elem_written + n > total_elems) return error.InvalidKvBytes;
+        if (total_elems - elem_written < n) return error.InvalidKvBytes;
         for (0..n) |i| {
             const hi = std.mem.readInt(u16, hi_buf[2 * i ..][0..2], .little);
             const lo = std.mem.readInt(u16, lo_buf[2 * i ..][0..2], .little);
