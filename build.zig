@@ -295,6 +295,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cosmos3_host.zig").tests(b, target, test_step);
     @import("zig/build/flashnext_loop_host.zig").tests(b, target, test_step);
     @import("zig/build/inkling2_host.zig").tests(b, target, test_step);
+    @import("zig/build/metal_fp8_nax41_host.zig").tests(b, target, selected_optimize orelse .debug, test_step);
     @import("zig/build/inkling2_kv8_host.zig").tests(b, target, test_step);
     @import("zig/build/forced_paths.zig").hosts(b, test_step, target, optimize);
     @import("zig/build/ernie5_5_host.zig").tests(b, target, test_step);

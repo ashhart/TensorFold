@@ -343,6 +343,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_METAL4` | release, tool, test | other |
 | `TF_METAL4_SPIN_US` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
+| `TF_METAL_FP8_NAX41` | release, tool, test | other |
 | `TF_METAL_IDLE_RESIDENCY_HOLD` | release, tool, test | other |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |

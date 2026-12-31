@@ -186,7 +186,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "inclusive layer range FIRST:LAST for Muse-Glimmer control vector (default 1:51)" },
     .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables Metal 4 NAX GQA=16 multi-row tree/linear Split-K attention for Muse-Glimmer EXL3; non-exact; refused before M5 or on non-EXL3)" },
     .{ .name = "TF_Q35_DFLASH_DIRECT_ABSORB", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
-} ++ @import("environment_metal_idle_hold_rules.zig").rules ++ @import("environment_diffusion_rules.zig").rules;
+} ++ @import("environment_metal_idle_hold_rules.zig").rules ++ @import("environment_diffusion_rules.zig").rules ++
+    @import("environment_metal_fp8_nax41_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
     return Cases(Case).all;
@@ -219,7 +220,7 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .raw = "1:51", .n = 0 },
             .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .raw = "0", .n = 0 },
             .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .raw = "1", .n = 1 },
-        };
+        } ++ @import("environment_metal_fp8_nax41_valid.zig").cases(Case);
     };
 }
 
@@ -233,4 +234,5 @@ test "environment: Ling rank and world reject out-of-range values" {
 
 test {
     _ = @import("environment_message_starts_test.zig");
+    _ = @import("environment_metal_fp8_nax41_rules.zig");
 }

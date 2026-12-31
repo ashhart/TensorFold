@@ -34,6 +34,8 @@ pub const process_resident = @import("process_resident.zig");
 pub const memory_policy = @import("memory_policy.zig");
 /// TF_METAL_IDLE_RESIDENCY_HOLD's startup gate, shared by the server and the native and direct CUDA starts.
 pub const metal_idle_hold = @import("environment_metal_idle_hold_rules.zig");
+/// TF_METAL_FP8_NAX41: the opt-in for the Metal 4.1 FP8 `*_nax41` pipelines of Ling, Dory and Inkling 2 (default 0).
+pub const metal_fp8_nax41 = @import("environment_metal_fp8_nax41_rules.zig");
 pub const machine = @import("machine.zig");
 pub const working_set = @import("working_set.zig");
 pub const optional_libraries = @import("optional_libraries.zig");
