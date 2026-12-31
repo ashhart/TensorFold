@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tool parsing (MiniMax): deduplicate repeated DSML parameter keys with last-write-wins in first-insertion order while validating overwritten values.
+
 - Qwen3 Metal: use an O(1) single-layer shared KV cache for hidden-forward passes with bounded allocation and clean teardown.
 
 - Prompt cache: preflight on-disk family headers before RAM eviction, record bounded `restore_failed` diagnostics, and enforce `cache_salt` and `confidential_keep` isolation.
