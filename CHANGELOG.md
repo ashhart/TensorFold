@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip_serve/draft: lossless DFlash-2 HIP kernels, runtime, shortlist widening, and GPU-event calibration (#12448). Thanks to @jayleaton.
+
 - ernie5_5: test that rank 1 keeps an open purpose (#12701).
 
 - vulkan: move Pipeline descriptor ring and cache onto the heap (#12719). Thanks to @ThinkOffApp.
