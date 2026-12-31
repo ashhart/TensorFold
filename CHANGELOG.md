@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (weight-only): add opt-in (`TF_WO_MLX8_DEEPK_4R=1`, default-off) exact 4-row deep-K kernels for `mlx8` and `mlx4` affine projections.
+
 - **GLM-5.3 Metal MLX affine 4-bit/64 config contract**: classified uniform affine 4-bit/64 vs mixed-width MLX checkpoints ahead of weight load with named refusals, preserving EXLR8 and split-TFQ precedence (#12858).
 
 - NemoChonk: share DFlash2 config parser and backend-neutral `TapPlan` between Metal and CUDA (#12857).
