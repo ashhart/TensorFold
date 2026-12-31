@@ -13,6 +13,7 @@ const Disk = disk_mod.Disk;
 const jobs = @import("jobs.zig");
 const Job = jobs.Job;
 const miss = @import("store_miss.zig");
+const delta = @import("store_delta.zig");
 
 pub const none = prefix.none;
 
@@ -55,6 +56,10 @@ pub const Extra = struct {
     file: bool = false,
     used: u64 = 0,
     origin: ?pool_mod.Origin = null,
+    /// RAM ancestor whose full pages this entry adopted (for bit-exact delta lineage)
+    parent: ?pool_mod.Parent = null,
+    gen: u64 = 0,
+    file_gen: u64 = 0,
     /// a newer entry of its chain was parked from RAM: writing this one again is redundant
     covered_by: bool = false,
     kind: u32 = 0,
@@ -117,6 +122,7 @@ pub const Store = struct {
     removed_next: u8 = 0,
     /// The last `find`'s miss account; a request attaches it to its reply.
     last: Miss = .{},
+    delta: delta.State = .{},
 
     pub fn init(gpa: std.mem.Allocator, io: Io, pool: *Pool, pages: PageStore, d: ?*Disk, policy: Policy) !Store {
         var s: Store = .{ .gpa = gpa, .io = io, .pool = pool, .pages = pages, .index = Index.init(gpa, pool.page), .disk = d, .policy = policy };
@@ -137,9 +143,7 @@ pub const Store = struct {
             for (s.pending.items) |j| {
                 r.wait(j);
                 if (s.disk) |d| {
-                    if (j.kind == .restore) d.pinExtents(j.extents, -1) else if (j.src.base) |b| if (d.get(b)) |rec| {
-                        rec.refs -= 1;
-                    };
+                    if (j.kind == .restore) d.pinExtents(j.extents, -1) else delta.unpinBase(d, j);
                 }
             }
             r.deinit();
@@ -296,40 +300,29 @@ pub const Store = struct {
         if (d.opts.world > 1 and e.extra.bounded.?.logical_bytes == null) return error.MissingLogicalCharge;
         const page = s.pool.page;
         const npages = pool_mod.pagesFor(e.pos, page);
-        var base: ?Digest = null;
-        var first: u32 = 0;
-        if (s.policy.delta) if (e.extra.origin) |o| if (o.pages > 0) {
-            var r = d.get(o.key);
-            while (r) |rec| : (r = if (rec.base == disk_mod.none) null else &d.recs.items[rec.base]) {
-                if (rec.first_page < o.pages) break;
-            }
-            if (r) |rec| if (rec.depth < d.opts.max_chain) {
-                base = rec.key;
-                first = o.pages;
-            };
-        };
+        const choice = delta.choose(s, d, id);
         const j = try s.gpa.create(Job);
-        j.* = .{ .kind = .park, .entry = id };
+        j.* = .{ .kind = .park, .entry = id, .depth = choice.depth, .base_pending = choice.base_job != null };
         errdefer j.deinit(s.gpa);
         j.ids = try s.gpa.alloc(i32, e.pos);
         try s.index.idsOf(id, j.ids);
-        j.lists = try s.familyLists(e.extra.pages, first, true);
+        j.lists = try s.familyLists(e.extra.pages, choice.first_page, true);
         j.blobs = try e.extra.bounded.?.vtable.blobs(e.extra.bounded.?.ptr, s.gpa);
-        j.src = .{ .key = e.key, .base = base, .tag = e.tag, .kind = e.extra.kind, .page = page, .pos = e.pos, .first_page = first, .npages = npages, .ids = j.ids[first * page ..], .store = s.pages, .fence = try s.pages.fence(), .families = s.pool.layout.families, .pages = j.lists, .blobs = j.blobs, .measure = e.extra.bounded.?.logical_bytes orelse e.extra.bounded.?.vtable.nbytes(e.extra.bounded.?.ptr) };
+        j.src = .{ .key = e.key, .base = choice.base, .tag = e.tag, .kind = e.extra.kind, .page = page, .pos = e.pos, .first_page = choice.first_page, .npages = npages, .ids = j.ids[choice.first_page * page ..], .store = s.pages, .fence = try s.pages.fence(), .families = s.pool.layout.families, .pages = j.lists, .blobs = j.blobs, .measure = e.extra.bounded.?.logical_bytes orelse e.extra.bounded.?.vtable.nbytes(e.extra.bounded.?.ptr) };
         try s.pending.append(s.gpa, j);
         errdefer _ = s.pending.pop(); // a job the tier never queued must not stay where settle and deinit wait on it
-        if (base) |b| d.get(b).?.refs += 1; // held while the job runs: a trim cannot take the base
-        errdefer if (base) |b| {
-            d.get(b).?.refs -= 1;
-        };
+        delta.pinBase(d, j);
+        errdefer delta.unpinBase(d, j);
         e.extra.job = j;
         errdefer e.extra.job = null;
-        try s.runner.?.submit(j);
+        try s.runner.?.submitAfter(j, choice.base_job);
+        delta.notePark(s, d, id, choice);
         return j;
     }
 
     /// Settles a finished job at the plan's point: a park registers its file, a restore returns the bounded state.
-    pub fn settle(s: *Store, j: *Job) !?disk_mod.Restored {
+    pub fn settle(s: *Store, j: *Job) anyerror!?disk_mod.Restored {
+        if (j.kind == .park and j.base_pending) if (j.src.base) |b| try delta.settleBase(s, b);
         s.runner.?.wait(j);
         defer {
             for (s.pending.items, 0..) |p, i| if (p == j) {
@@ -341,17 +334,15 @@ pub const Store = struct {
         const d = s.disk.?;
         switch (j.kind) {
             .park => {
-                if (j.src.base) |b| d.get(b).?.refs -= 1;
+                delta.unpinBase(d, j);
                 const e = s.index.get(j.entry);
                 e.extra.job = null;
-                if (j.err) |err| {
-                    // a file the disk refused: the entry leaves the cache, the request goes on (the .tmp is gone)
-                    if (!@import("store_spill.zig").isWriteFault(err)) return err;
-                    try @import("store_spill.zig").dropRefused(s, j.entry, err);
-                    return null;
-                }
+                if (try delta.dropFailedPark(s, d, j)) return null;
+                errdefer delta.failPendingChildren(s, j.src.key);
                 _ = try d.register(&j.src, j.size);
+                delta.pinPendingChildren(s, d, j.src.key);
                 e.extra.file = true;
+                e.extra.file_gen = e.extra.gen;
                 s.stats.parks += 1;
                 if (j.src.base != null) s.stats.delta_parks += 1;
                 s.stats.park_ns += j.elapsed_ns;
@@ -376,6 +367,7 @@ pub const Store = struct {
                 d.touch(e.key);
                 s.touch(j.entry);
                 s.pool.slots.items[j.slot].origin = .{ .key = e.key, .pages = @intCast(e.pos / s.pool.page) };
+                s.pool.slots.items[j.slot].parent = null;
                 s.stats.hits_disk += 1;
                 s.stats.restore_ns += j.elapsed_ns;
                 const r = j.restored;
