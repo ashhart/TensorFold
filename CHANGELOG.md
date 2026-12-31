@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: a spill store that waits for its lock in tests waits in every call (#12814). Thanks to @Bizuayeu.
+
 inkling2(metal): serve BF16 Semi-AR drafts through the Metal lane (#12354)
 
 - Gate opt-in Flash Next CUDA TP=2 untimed shared MTP drafting behind `TF_FLASHNEXT_TP_SHARED_MTP=1` (refs #7090)
