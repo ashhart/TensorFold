@@ -3,8 +3,8 @@ const std = @import("std");
 const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
 const tp = @import("tp");
 
-/// 6: boot agrees every rank's DSpark drafts setting over the plan channel before pack load.
-pub const identity = [2]i64{ 0x4453563431534553, 6 };
+/// 7: TP=2 boot exchanges execution witness peer facts over PlanLink when rank 0 enables --execution-witness.
+pub const identity = [2]i64{ 0x4453563431534553, 7 };
 const timeout_ns = 5 * std.time.ns_per_s;
 
 pub fn preflight(plan: *tp.planlink.PlanLink) !void {

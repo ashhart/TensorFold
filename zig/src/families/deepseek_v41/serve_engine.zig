@@ -57,7 +57,7 @@ pub fn chip(_: Allocator) ?[]const u8 {
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const assets = try startable(a, o, problem) orelse return null;
     const w = try cuda_witness.opened(gpa, io, o, assets); // stamped before the load reads them, bound after it
-    const s = Served.openWithLanes(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.lanes, o.lanes_fixed, null, Place.of(o)) catch |e| {
+    const s = Served.openWithWitness(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.lanes, o.lanes_fixed, null, Place.of(o), w != null) catch |e| {
         cuda_witness.Witness.release(w);
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
@@ -163,6 +163,23 @@ pub const Served = struct {
         bound: ?*const @import("core").checkpoint_identity.Bound,
         place: ?Place,
     ) !*Served {
+        return openWithWitness(gpa, io, dir, assets, drafts, context, prompt_cache_gib, lanes_n, lanes_fixed, bound, place, false);
+    }
+
+    fn openWithWitness(
+        gpa: Allocator,
+        io: std.Io,
+        dir: []const u8,
+        assets: []const u8,
+        drafts: bool,
+        context: ?i64,
+        prompt_cache_gib: ?f64,
+        lanes_n: u32,
+        lanes_fixed: bool,
+        bound: ?*const @import("core").checkpoint_identity.Bound,
+        place: ?Place,
+        witness_on: bool,
+    ) !*Served {
         const m = try model.Model.open(gpa, io, dir, assets, .{
             .drafts = drafts,
             .own_prefill = (try model.ownPrefillEnv()),
@@ -173,6 +190,7 @@ pub const Served = struct {
             .prompt_cache_gib = prompt_cache_gib,
             .bound = bound,
             .place = place,
+            .witness = witness_on,
         });
         errdefer m.close();
         if (m.rank() != 0) return error.NotRankZero; // the other ranks run `tf-dsv41 follow`
