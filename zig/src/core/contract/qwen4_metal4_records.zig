@@ -274,7 +274,12 @@ const exl3_i8 = [_]M{
     .{ .name = "qwen4-native nax exl3-i8 q4im_down_i8_mul1_8bpw", .threads = 128, .reserved = 128, .tg_memory = 8192, .offline = false },
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax ++ mtp_chain ++ qsa_splitk ++ sf_moe ++ exl3_router_fused ++ lm_head_argmax_p2 ++ hc_i8 ++ exl3_i8;
+const copy_cache = [_]M{
+    .{ .name = "qwen4-native qsa-cache qwen4_qsa_cache_write_u16", .threads = 256, .reserved = 256, .tg_memory = 0 },
+    .{ .name = "qwen4-native copy-cols qwen4_copy_cols_u16", .threads = 256, .reserved = 256, .tg_memory = 0 },
+};
+
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ ple_batch ++ qsa_batch ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ exl3_nax_r1_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax ++ mtp_chain ++ qsa_splitk ++ sf_moe ++ exl3_router_fused ++ lm_head_argmax_p2 ++ hc_i8 ++ exl3_i8 ++ copy_cache;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {

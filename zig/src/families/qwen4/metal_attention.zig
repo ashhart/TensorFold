@@ -11,18 +11,19 @@ const wo = @import("core").weight_only;
 pub const source = generation.source;
 pub const flash_nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/qsa_flash_nax.metal");
 /// Pure-copy QSA cache writer replacing per-row blit encoders on queues without Metal 4 BF16 pipelines.
-const default_cache_write_source: []const u8 =
+pub const default_cache_write_source: []const u8 =
     \\#include <metal_stdlib>
     \\using namespace metal;
     \\struct CacheWriteArgs { uint rows; uint start; uint kv; uint proj_w; uint index_dim; uint v_off; uint ik_off; uint write_k; };
-    \\kernel void qwen4_qsa_cache_write_u16(const device ushort* GP [[buffer(0)]],
-    \\                                      const device ushort* Kin [[buffer(1)]],
-    \\                                      device ushort* Kc [[buffer(2)]],
-    \\                                      device ushort* Vc [[buffer(3)]],
-    \\                                      device ushort* Ic [[buffer(4)]],
-    \\                                      constant CacheWriteArgs& a [[buffer(5)]],
-    \\                                      uint3 tgid [[threadgroup_position_in_grid]],
-    \\                                      uint tid [[thread_index_in_threadgroup]]) {
+    \\[[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_qsa_cache_write_u16(
+    \\    const device ushort* GP [[buffer(0)]],
+    \\    const device ushort* Kin [[buffer(1)]],
+    \\    device ushort* Kc [[buffer(2)]],
+    \\    device ushort* Vc [[buffer(3)]],
+    \\    device ushort* Ic [[buffer(4)]],
+    \\    constant CacheWriteArgs& a [[buffer(5)]],
+    \\    uint3 tgid [[threadgroup_position_in_grid]],
+    \\    uint tid [[thread_index_in_threadgroup]]) {
     \\    const uint h = tgid.x;
     \\    const uint r = tgid.y;
     \\    if (r >= a.rows) return;

@@ -154,6 +154,12 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         spec_len.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = unit, .filters = &.{"Qwen4 spec prompt lengths:"} })).step);
     }
     b.step("test-qwen4-metal-outgate-host", "Qwen4 Metal attention output gate in 128-row launches, each element as one launch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal output gate:"} })).step);
+    const copy_cols_step = b.step("test-qwen4-copy-cols-host", "Qwen4 Metal copyCols bounds, barrier recording and fallback parity in Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
+        const cc_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/metal_copy_cols.zig"), .target = b.graph.host, .optimize = opt });
+        copy_cols_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cc_mod })).step);
+    }
+    parent.dependOn(copy_cols_step);
     b.step("test-qwen4-metal-sf-experts-host", "Qwen4 zero-copy mmap Metal NVFP4/FP8 experts, 0-ULP decode/prefill parity, and residency teardown").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal SF experts:"} })).step);
     b.step("test-qwen4-mtp-sampled-host", "MTP drafts on sampled streams under the target's keyed draw").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP sampled drafts:"} })).step);
     b.step("test-qwen4-capacity-estimates-host", "Qwen4 capacity estimates beside the admission plan and --decode-gap at startup").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 stream capacity:", "Qwen4 native admission:", "Qwen4 native host: advertised" } })).step);

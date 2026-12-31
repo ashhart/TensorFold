@@ -213,7 +213,7 @@ test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launc
             try std.testing.expect(launches.supported(.{ .units = false }, d, false));
             try std.testing.expect(launches.supported(.{ .units = true }, d, false));
             q8_count += 1;
-        } else if (std.mem.startsWith(u8, d.name, "qwen4-native bf16 ") or std.mem.startsWith(u8, d.name, "qwen4-native gdn-fast ") or std.mem.startsWith(u8, d.name, "qwen4-native ple-batch ") or std.mem.startsWith(u8, d.name, "qwen4-native qsa-batch ") or std.mem.startsWith(u8, d.name, "qwen4-native exl3") or std.mem.startsWith(u8, d.name, "qwen4-native draw ") or std.mem.startsWith(u8, d.name, "qwen4-native lm-head-argmax-p2 ")) {
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native bf16 ") or std.mem.startsWith(u8, d.name, "qwen4-native gdn-fast ") or std.mem.startsWith(u8, d.name, "qwen4-native ple-batch ") or std.mem.startsWith(u8, d.name, "qwen4-native qsa-batch ") or std.mem.startsWith(u8, d.name, "qwen4-native qsa-cache ") or std.mem.startsWith(u8, d.name, "qwen4-native copy-cols ") or std.mem.startsWith(u8, d.name, "qwen4-native exl3") or std.mem.startsWith(u8, d.name, "qwen4-native draw ") or std.mem.startsWith(u8, d.name, "qwen4-native lm-head-argmax-p2 ")) {
             try launches.requireMapped(d);
             try std.testing.expect(launches.supported(.{ .units = false }, d, false));
             try std.testing.expect(launches.supported(.{ .units = true }, d, false));
@@ -222,7 +222,7 @@ test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launc
     }
     try std.testing.expectEqual(@as(usize, 81), nax_count);
     try std.testing.expectEqual(@as(usize, 41), q8_count);
-    try std.testing.expectEqual(@as(usize, 56), base_count);
+    try std.testing.expectEqual(@as(usize, 58), base_count);
     try std.testing.expectEqual(@as(usize, 1), df_nax_count);
     try std.testing.expectEqual(@as(usize, 11), df_base_count);
 }

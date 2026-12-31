@@ -42,6 +42,7 @@ pub const family = struct {
     pub const metal_experts = @import("src/families/qwen4/metal_experts.zig");
     pub const metal_nvfp4_experts = @import("src/families/qwen4/metal_nvfp4_experts.zig");
     pub const metal_gpu = @import("src/families/qwen4/metal_gpu.zig");
+    pub const metal_copy_cols = @import("src/families/qwen4/metal_copy_cols.zig");
     pub const cuda_tfq6_pack = @import("src/families/qwen4/cuda_tfq6_pack.zig");
     pub const exl3_checkpoint = @import("src/families/qwen4/exl3_checkpoint.zig");
     pub const safetensors_moe = @import("src/families/qwen4/safetensors_moe.zig");

@@ -3,14 +3,15 @@ const std = @import("std");
 
 const CopyColsArgs = extern struct { src_stride: u64, dst_stride: u64, width: u32, rows: u32 };
 
-const copy_cols_source: []const u8 =
+pub const source: []const u8 =
     \\#include <metal_stdlib>
     \\using namespace metal;
     \\struct CopyColsArgs { ulong src_stride; ulong dst_stride; uint width; uint rows; };
-    \\kernel void qwen4_copy_cols_u16(const device ushort* src [[buffer(0)]],
-    \\                                device ushort* dst [[buffer(1)]],
-    \\                                constant CopyColsArgs& a [[buffer(2)]],
-    \\                                uint2 tid [[thread_position_in_grid]]) {
+    \\[[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_copy_cols_u16(
+    \\    const device ushort* src [[buffer(0)]],
+    \\    device ushort* dst [[buffer(1)]],
+    \\    constant CopyColsArgs& a [[buffer(2)]],
+    \\    uint2 tid [[thread_position_in_grid]]) {
     \\    if (tid.y >= a.rows) return;
     \\    const ulong srow = ulong(tid.y) * a.src_stride;
     \\    const ulong drow = ulong(tid.y) * a.dst_stride;
@@ -37,7 +38,7 @@ pub fn CopyCols(comptime M: type) type {
 
         pub fn load(device: M.Device) Self {
             if (comptime has_pipe and @hasDecl(M.Library, "fromSourceNoLog") and @hasDecl(M.Pipeline, "initOptional")) {
-                if (M.Library.fromSourceNoLog(device, copy_cols_source, M.CompileOptions.mlx())) |lib| {
+                if (M.Library.fromSourceNoLog(device, source, M.CompileOptions.mlx())) |lib| {
                     defer lib.deinit();
                     if (M.Pipeline.initOptional(device, lib, "qwen4_copy_cols_u16", false)) |p| {
                         if (p.maxThreads() >= 256) return .{ .pipe = p };
@@ -73,6 +74,7 @@ pub fn CopyCols(comptime M: type) type {
                 const aligned_vec = (((y.width | out.width) & 7) == 0) and (((y.offset | (out.offset + col * 2)) & 15) == 0);
                 const x_threads: usize = if (aligned_vec) (y.width >> 3) else y.width;
                 enc.dispatchThreads(M.Size.of(x_threads, y.rows, 1), M.Size.of(@min(x_threads, 256), 1, 1));
+                enc.barrier();
                 return;
             };
             for (0..y.rows) |r| try g.backend.copy(out.buffer, out.offset + (r * out.width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
@@ -110,4 +112,79 @@ test "CopyCols validates shape and bounds and copies rows in fallback mode" {
     try std.testing.expectEqual(@as(usize, 64 + (1 * 16 + 4) * 2), g.backend.last_dst);
     try std.testing.expectEqual(@as(usize, 16 + 1 * 8 * 2), g.backend.last_src);
     try std.testing.expectEqual(@as(usize, 16), g.backend.last_len);
+}
+
+test "CopyCols compute path dispatches aligned uint4, scalar ushort, and single-row fallback with barrier" {
+    const FakeBuf = struct { id: u8 };
+    const FakeSize = struct {
+        width: usize,
+        height: usize,
+        depth: usize,
+        pub fn of(w: usize, h: usize, d: usize) @This() {
+            return .{ .width = w, .height = h, .depth = d };
+        }
+    };
+    const FakeEncoder = struct {
+        pipelines: usize = 0,
+        buffers: usize = 0,
+        bytes: usize = 0,
+        dispatches: usize = 0,
+        barriers: usize = 0,
+        last_grid: FakeSize = FakeSize.of(0, 0, 0),
+        last_tg: FakeSize = FakeSize.of(0, 0, 0),
+        fn setPipeline(self: *@This(), _: u8) void {
+            self.pipelines += 1;
+        }
+        fn setBuffer(self: *@This(), _: FakeBuf, _: usize, _: usize) void {
+            self.buffers += 1;
+        }
+        fn setBytes(self: *@This(), _: []const u8, _: usize) void {
+            self.bytes += 1;
+        }
+        fn dispatchThreads(self: *@This(), grid: FakeSize, tg: FakeSize) void {
+            self.dispatches += 1;
+            self.last_grid = grid;
+            self.last_tg = tg;
+        }
+        fn barrier(self: *@This()) void {
+            self.barriers += 1;
+        }
+    };
+    const FakeBackend = struct {
+        copies: usize = 0,
+        fn copy(self: *@This(), _: FakeBuf, _: usize, _: FakeBuf, _: usize, _: usize) !void {
+            self.copies += 1;
+        }
+    };
+    const FakeM = struct {
+        pub const Device = void;
+        pub const Pipeline = u8;
+        pub const Size = FakeSize;
+    };
+    const FakeGpu = struct {
+        backend: FakeBackend = .{},
+        enc: FakeEncoder = .{},
+        fn encoder(self: *@This()) !*FakeEncoder {
+            return &self.enc;
+        }
+    };
+    const Kind = enum { bf16 };
+    const Tensor = struct { buffer: FakeBuf = .{ .id = 0 }, offset: usize = 0, rows: usize, width: usize, kind: Kind = .bf16 };
+    const cc = CopyCols(FakeM){ .pipe = 7 };
+    var g = FakeGpu{};
+    try cc.run(&g, Tensor{ .rows = 4, .width = 32 }, 8, Tensor{ .rows = 4, .width = 16 });
+    try std.testing.expectEqual(@as(usize, 0), g.backend.copies);
+    try std.testing.expectEqual(@as(usize, 1), g.enc.dispatches);
+    try std.testing.expectEqual(@as(usize, 1), g.enc.barriers);
+    try std.testing.expectEqual(FakeSize.of(2, 4, 1), g.enc.last_grid);
+    try std.testing.expectEqual(FakeSize.of(2, 1, 1), g.enc.last_tg);
+    try cc.run(&g, Tensor{ .rows = 4, .width = 32 }, 1, Tensor{ .rows = 4, .width = 16 });
+    try std.testing.expectEqual(@as(usize, 2), g.enc.dispatches);
+    try std.testing.expectEqual(@as(usize, 2), g.enc.barriers);
+    try std.testing.expectEqual(FakeSize.of(16, 4, 1), g.enc.last_grid);
+    try std.testing.expectEqual(FakeSize.of(16, 1, 1), g.enc.last_tg);
+    try cc.run(&g, Tensor{ .rows = 1, .width = 32 }, 8, Tensor{ .rows = 1, .width = 16 });
+    try std.testing.expectEqual(@as(usize, 2), g.enc.dispatches);
+    try std.testing.expectEqual(@as(usize, 2), g.enc.barriers);
+    try std.testing.expectEqual(@as(usize, 1), g.backend.copies);
 }
