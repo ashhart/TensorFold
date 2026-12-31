@@ -148,6 +148,7 @@ pub fn Engine(comptime G: type) type {
             const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
             const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
             const effective_cache_bytes: u64 = if (use_exl3) (if (!use_fitq) try @import("metal_exl3_lru.zig").resolveCacheBytes(&e.c, G.kind, bytes, o, placement.embedding, p) else 0) else if (@hasDecl(G, "expertPoolLimit")) try G.expertPoolLimit(&e.reader, &e.c, io, dir, use_fitq or packed_expert_bytes != null or units != null, hc_plan != null, bytes, b.longestBuffer(), o, placement.embedding, p) else 0;
+            if (!use_exl3 and effective_cache_bytes > 0 and @hasDecl(@TypeOf(loader), "checkExpertPool")) try loader.checkExpertPool(b, p);
             const expert_bytes = if (use_fitq and @hasDecl(G, "fitqBytes")) try G.fitqBytes(b, a, &e.reader, &e.c, try admission.maxBatchRows(o), p) else if (use_exl3) blk: {
                 const max_rows = try admission.maxBatchRows(o);
                 if (effective_cache_bytes > 0 and @hasDecl(G, "exl3BytesBudgeted")) break :blk try G.exl3BytesBudgeted(&e.reader, &e.c, max_rows, effective_cache_bytes);
@@ -162,10 +163,7 @@ pub fn Engine(comptime G: type) type {
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
-            const mapped = if (G.kind == .metal and o.mapped != null)
-                try @import("core").safetensors.mapped_tables.bytes(e.reader.header)
-            else
-                0;
+            const mapped = if (G.kind == .metal and o.mapped != null) try @import("core").safetensors.mapped_tables.bytes(e.reader.header) else 0;
             if (loop_plan == null and hc_plan == null and G.kind == .metal and o.mapped != null and @import("mapped_admission.zig").room(o.mapped.?, mapped) < o.mapped.?.room) {
                 const row_scratch = if (use_tfp6) @import("metal_tfq6.zig").scratchBytes(try admission.maxBatchRows(o)) else 0;
                 const selection = try @import("mapped_admission.zig").select(&e.c, G.kind, .{ .fixed = total - row_scratch, .tfp6 = use_tfp6 }, placed_options, o.mapped.?, mapped, p);

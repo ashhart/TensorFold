@@ -22,6 +22,7 @@ const images: native.Images = .{
         .mix = &image.mix,
         .act = &image.expert_act,
     },
+    .nvfp4_experts = &image.nvfp4_experts,
     .greedy = .{ .finite_logits = &image.finite_logits, .argreduce_chunk = &image.argreduce_chunk, .argreduce_combine = &image.argreduce_combine },
 };
 
