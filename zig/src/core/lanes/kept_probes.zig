@@ -1,4 +1,4 @@
-//! A sampled drafter supplies no chances. Keep its due probes in verification so their outcomes can update its rates.
+//! keep_probes: a stream whose drafts stop asks again after a wait, and a sampled one's probe is verified.
 const depth = @import("depth.zig");
 const Plan = @import("windows.zig").Plan;
 
@@ -22,6 +22,31 @@ pub fn ask(r: *const depth.Rule, who: depth.Who, most: i64, slack: i64) i64 {
     const asks = @min(most, r.k.draft_slack);
     if (r.k.keep_probes and r.plain_guard and who.sampled and st.probes <= r.k.depth_probe_every) st.probe = asks;
     return asks;
+}
+
+/// A stream's wait as a shared round finds it: the depth rule starts it over at every positive grant.
+pub const Wait = struct {
+    plain: ?u64 = null,
+    wait: ?u64 = null,
+
+    pub fn of(who: depth.Who) Wait {
+        const st = if (who.state.*) |*s| s else return .{};
+        return .{ .plain = st.plain, .wait = st.wait };
+    }
+};
+
+/// The drafts a shared round reserves for a stream: those that pay, else a probe's once its wait `held` has run.
+pub fn reserve(r: *depth.Rule, who: depth.Who, held: Wait, priced: u32, most: usize) i64 {
+    const granted = who.granted orelse return priced;
+    if (!r.k.keep_probes or !r.plain_guard) return priced;
+    if (granted == 0) return @intCast(most); // the depth rule has run its wait
+    if (priced > 0) return priced;
+    const st = if (who.state.*) |*s| s else return 0;
+    st.plain = held.plain;
+    st.wait = held.wait;
+    limitWait(r, who);
+    if (most == 0 or !r.probePlain(st)) return 0;
+    return @intCast(@min(most, r.k.draft_slack));
 }
 
 fn spare(plans: []const Plan, counts: []const u32, rows: u64) usize {
