@@ -24,10 +24,16 @@ pub const Inputs = struct {
 
 /// Drafts after `anchor` into `out` (rows to walk) as rc_df_walk; the count made before a row with no candidate.
 pub fn walk(in: Inputs, anchor: u32, out: []u32) usize {
+    return walkComb(in, anchor, out, null);
+}
+
+/// Like `walk`, also recording each depth's distinct runner-up candidate into `second` for comb verification (#5954).
+pub fn walkComb(in: Inputs, anchor: u32, out: []u32, second: ?[]u32) usize {
     const rank: usize = in.rank;
     const top: usize = in.top;
     std.debug.assert(rank % lane_group == 0 and rank <= 1024 and in.hidden.len >= out.len * rank);
     std.debug.assert(in.values.len >= out.len * top and in.ids.len >= out.len * top);
+    if (second) |sec| std.debug.assert(sec.len >= out.len);
     std.debug.assert(anchor < in.vocab);
     var ah: [1024]f32 = undefined;
     var prev: usize = anchor;
@@ -37,7 +43,9 @@ pub fn walk(in: Inputs, anchor: u32, out: []u32) usize {
         // candidate c scores bf16(logit + bf16(sum_r bf16(A[prev][r] H[e][r]) B[c][r])), a tie to the lower c
         for (ah[0..rank], a, h) |*x, p, q| x.* = bf.round32(bf.value(p) * bf.value(q));
         var best: f32 = -std.math.inf(f32);
-        var pick: usize = 0;
+        var best_id: u32 = in.vocab;
+        var second_best: f32 = -std.math.inf(f32);
+        var second_id: u32 = in.vocab;
         for (0..top) |c| {
             const id = in.ids[e * top + c];
             if (id >= in.vocab) continue;
@@ -50,17 +58,24 @@ pub fn walk(in: Inputs, anchor: u32, out: []u32) usize {
                 for (ah[g..][0..lane_group], b[g..][0..lane_group]) |x, y| part += x * bf.value(y);
                 pair += part;
             }
-            const s = bf.round32(in.values[e * top + c] + bf.round32(pair));
-            if (s > best) {
-                best = s;
-                pick = c;
+            const sc = bf.round32(in.values[e * top + c] + bf.round32(pair));
+            if (sc > best) {
+                if (best_id < in.vocab and best_id != id) {
+                    second_best = best;
+                    second_id = best_id;
+                }
+                best = sc;
+                best_id = id;
+            } else if (id != best_id and sc > second_best) {
+                second_best = sc;
+                second_id = id;
             }
         }
-        const id = in.ids[e * top + pick];
         // the chain stops (the Metal walk goes on, and the caller refuses the id)
-        if (id >= in.vocab) return e;
-        o.* = id;
-        prev = id;
+        if (best_id >= in.vocab) return e;
+        o.* = best_id;
+        if (second) |sec| sec[e] = if (second_id < in.vocab) second_id else best_id;
+        prev = best_id;
     }
     return out.len;
 }
@@ -202,4 +217,69 @@ test "ricursive dflash2 walk: ids past the vocabulary are skipped, a row with no
     metalWalk(inputs(r), 2, &seq);
     try testing.expectEqualSlices(u32, out[0..3], seq[0..3]);
     try testing.expect(seq[3] >= T_VOCAB);
+}
+
+test "ricursive dflash2 comb walk: primary equals walk and metalWalk, runner-ups match exact reference and feed lanes.comb" {
+    const lanes = @import("lanes");
+    const a = testing.allocator;
+    const r = try rows(a);
+    defer r.free(a);
+    const in = inputs(r);
+    var ref_metal: [T_SLOTS]u32 = undefined;
+    metalWalk(in, 42, &ref_metal);
+    var got_walk: [T_SLOTS]u32 = undefined;
+    var got_comb: [T_SLOTS]u32 = undefined;
+    var got_sec: [T_SLOTS]u32 = undefined;
+    try testing.expectEqual(@as(usize, T_SLOTS), walk(in, 42, &got_walk));
+    try testing.expectEqual(@as(usize, T_SLOTS), walkComb(in, 42, &got_comb, &got_sec));
+    try testing.expectEqualSlices(u32, &ref_metal, &got_walk);
+    try testing.expectEqualSlices(u32, &got_walk, &got_comb);
+
+    // Independent brute-force runner-up check at every depth (tie goes to lower candidate index).
+    var prev: usize = 42;
+    for (0..T_SLOTS) |e| {
+        var scores: [T_TOP]f32 = undefined;
+        for (0..T_TOP) |c| {
+            const id = in.ids[e * T_TOP + c];
+            var pair: f32 = 0;
+            var g: usize = 0;
+            while (g < T_RANK) : (g += lane_group) {
+                var part: f32 = 0;
+                for (0..lane_group) |k| {
+                    const t_i = g + k;
+                    const ah = bf.round32(bf.value(in.pred[prev * T_RANK + t_i]) * bf.value(in.hidden[e * T_RANK + t_i]));
+                    part += ah * bf.value(in.succ[@as(usize, id) * T_RANK + t_i]);
+                }
+                pair += part;
+            }
+            scores[c] = bf.round32(in.values[e * T_TOP + c] + bf.round32(pair));
+        }
+        var ref_sec_score: f32 = -std.math.inf(f32);
+        var ref_sec_id: u32 = got_comb[e];
+        for (0..T_TOP) |c| {
+            const id = in.ids[e * T_TOP + c];
+            if (id == got_comb[e]) continue;
+            if (scores[c] > ref_sec_score) {
+                ref_sec_score = scores[c];
+                ref_sec_id = id;
+            }
+        }
+        try testing.expectEqual(ref_sec_id, got_sec[e]);
+        try testing.expect(got_sec[e] != got_comb[e]);
+        prev = got_comb[e];
+    }
+
+    // Output feeds directly into lanes.comb.plan with valid parent-closed tree and zero duplicate siblings.
+    const tree = try lanes.comb.plan(a, &got_comb, &got_sec, 15);
+    defer a.free(tree.tokens);
+    defer a.free(tree.parents);
+    try testing.expectEqual(@as(usize, 15), tree.tokens.len);
+    try testing.expectEqualSlices(u32, &got_comb, tree.tokens);
+
+    const wide = try lanes.comb.plan(a, got_comb[0..4], got_sec[0..4], 8);
+    defer a.free(wide.tokens);
+    defer a.free(wide.parents);
+    try testing.expectEqual(@as(usize, 8), wide.tokens.len);
+    try testing.expectEqualSlices(u32, got_comb[0..4], wide.tokens[0..4]);
+    try testing.expectEqualSlices(u32, got_sec[0..4], wide.tokens[4..8]);
 }
