@@ -5,16 +5,22 @@
 //   - Pipelined (double-buffered): overlaps async H2D prefetch of expert e+1 on a copy stream
 //     with BF16 GEMV compute of expert e on a compute stream using two VRAM staging buffers and
 //     device-side stream events (zero host sync between experts).
-// Guarantees 100% bit-exact float32 output parity vs synchronous baseline AND vs an independent
-// CPU std::fmaf reference matching the kernel's column walk and 16/8/4/2/1 shuffle sum tree.
+// Guarantees 100% bit-exact float32 output parity across all 16,384 outputs (8 experts x 2048 rows)
+// vs synchronous baseline AND vs an independent CPU std::fmaf reference matching the kernel's
+// column walk and 16/8/4/2/1 shuffle sum tree.
 //
 // Compile & run (AMD Radeon RX 9070 XT, gfx1201, ROCm 7.2.1):
 //   hipcc -O3 --offload-arch=gfx1201 -x hip tools/pipelined_moe_paging.cu -o /tmp/moe_pipe && /tmp/moe_pipe
-//   (or nvcc -O3 tools/pipelined_moe_paging.cu -o /tmp/moe_pipe && /tmp/moe_pipe)
-// Measured output on RX 9070 XT:
-//   PIPELINED_MOE_CPU_REF: 0/256 output bit mismatches vs CPU std::fmaf reference
+// Compile & run (NVIDIA CUDA, e.g. RTX 3060 sm_86):
+//   nvcc -O3 -arch=sm_86 tools/pipelined_moe_paging.cu -o /tmp/moe_pipe && /tmp/moe_pipe
+// Measured output on RX 9070 XT (gfx1201, ROCm 7.2.1):
+//   PIPELINED_MOE_CPU_REF: 0/16384 output bit mismatches vs CPU std::fmaf reference
 //   PIPELINED_MOE_BIT_EXACT: 0/16384 output bit mismatches
-//   PIPELINED_MOE_ABA_8EXP_128MIB: sync1=3.934 ms | pipe=3.507 ms | sync2=4.000 ms (1.13x vs sync mean)
+//   PIPELINED_MOE_ABA_8EXP_128MIB: sync1=4.105 ms | pipe=3.674 ms | sync2=3.998 ms (1.10x vs sync mean)
+// Measured output on RTX 3060 (sm_86, CUDA nvcc):
+//   PIPELINED_MOE_CPU_REF: 0/16384 output bit mismatches vs CPU std::fmaf reference
+//   PIPELINED_MOE_BIT_EXACT: 0/16384 output bit mismatches
+//   PIPELINED_MOE_ABA_8EXP_128MIB: sync1=10.570 ms | pipe=10.158 ms | sync2=10.567 ms (1.04x vs sync mean)
 
 #include <chrono>
 #include <cmath>
@@ -28,6 +34,12 @@
 #ifdef __HIPCC__
 #include <hip/hip_runtime.h>
 #define GPU(fn) hip##fn
+static inline hipError_t gpu_host_malloc(void **ptr, size_t bytes) {
+    return hipHostMalloc(ptr, bytes);
+}
+static inline hipError_t gpu_host_free(void *ptr) {
+    return hipHostFree(ptr);
+}
 __device__ __forceinline__ float warp_sum32(float v) {
     for (int offset = 16; offset > 0; offset >>= 1)
         v += __shfl_down(v, offset, 32);
@@ -36,6 +48,12 @@ __device__ __forceinline__ float warp_sum32(float v) {
 #else
 #include <cuda_runtime.h>
 #define GPU(fn) cuda##fn
+static inline cudaError_t gpu_host_malloc(void **ptr, size_t bytes) {
+    return cudaMallocHost(ptr, bytes);
+}
+static inline cudaError_t gpu_host_free(void *ptr) {
+    return cudaFreeHost(ptr);
+}
 __device__ __forceinline__ float warp_sum32(float v) {
     for (int offset = 16; offset > 0; offset >>= 1)
         v += __shfl_down_sync(0xffffffffu, v, offset);
@@ -43,14 +61,15 @@ __device__ __forceinline__ float warp_sum32(float v) {
 }
 #endif
 
-#define CHECK_GPU(call) do {                                                        \
-    auto _e = (GPU(call));                                                          \
+#define CHECK_GPU_ERR(err) do {                                                     \
+    auto _e = (err);                                                                \
     if (_e != GPU(Success)) {                                                       \
         fprintf(stderr, "GPU error %s:%d: %s\n", __FILE__, __LINE__,                \
                 GPU(GetErrorString)(_e));                                           \
         exit(1);                                                                    \
     }                                                                               \
 } while (0)
+#define CHECK_GPU(call) CHECK_GPU_ERR(GPU(call))
 
 constexpr int N_EXPERTS = 8;    // 8 cold experts streamed from pinned host RAM (128 MiB total)
 constexpr int N_OUT     = 2048; // Expert output rows
@@ -107,7 +126,7 @@ int main() {
     // Pinned host expert pool (varies across exponents and signs to exercise rounding)
     uint16_t *h_experts[N_EXPERTS];
     for (int e = 0; e < N_EXPERTS; ++e) {
-        CHECK_GPU(HostMalloc(&h_experts[e], exp_bytes));
+        CHECK_GPU_ERR(gpu_host_malloc(reinterpret_cast<void **>(&h_experts[e]), exp_bytes));
         for (size_t i = 0; i < exp_elems; ++i)
             h_experts[e][i] = f2bf16(std::ldexp(dist_w(rng), dist_exp(rng)));
     }
@@ -172,11 +191,10 @@ int main() {
     CHECK_GPU(Memcpy(os.data(), d_out_sync, total_out * sizeof(float), GPU(MemcpyDeviceToHost)));
     CHECK_GPU(Memcpy(op.data(), d_out_pipe, total_out * sizeof(float), GPU(MemcpyDeviceToHost)));
 
-    // Independent CPU std::fmaf reference across ALL N_EXPERTS (32 rows/expert = 256 outputs)
-    constexpr int CPU_ROWS_PER_EXP = 32;
+    // Exhaustive independent CPU std::fmaf reference across ALL N_EXPERTS x N_OUT (16,384 outputs)
     int cpu_mismatches = 0;
     for (int e = 0; e < N_EXPERTS; ++e) {
-        for (int r = 0; r < CPU_ROWS_PER_EXP; ++r) {
+        for (int r = 0; r < N_OUT; ++r) {
             const uint16_t *w_row = h_experts[e] + (size_t)r * K_IN;
             float lane_acc[32];
             for (int lane = 0; lane < 32; ++lane) {
@@ -211,8 +229,8 @@ int main() {
     };
     double c1 = bench(run_sync), cand = bench(run_pipelined), c2 = bench(run_sync);
 
-    printf("PIPELINED_MOE_CPU_REF: %d/%d output bit mismatches vs CPU std::fmaf reference\n",
-           cpu_mismatches, N_EXPERTS * CPU_ROWS_PER_EXP);
+    printf("PIPELINED_MOE_CPU_REF: %d/%zu output bit mismatches vs CPU std::fmaf reference\n",
+           cpu_mismatches, total_out);
     printf("PIPELINED_MOE_BIT_EXACT: %d/%zu output bit mismatches\n", bit_mismatches, total_out);
     printf("PIPELINED_MOE_ABA_8EXP_128MIB: sync1=%.3f ms | pipe=%.3f ms | sync2=%.3f ms (%.2fx vs sync mean)\n",
            c1, cand, c2, ((c1 + c2) * 0.5) / cand);
@@ -225,6 +243,6 @@ int main() {
     CHECK_GPU(StreamDestroy(s_comp));
     CHECK_GPU(Free(d_buf[0])); CHECK_GPU(Free(d_buf[1]));
     CHECK_GPU(Free(d_out_pipe)); CHECK_GPU(Free(d_out_sync)); CHECK_GPU(Free(d_x));
-    for (int e = 0; e < N_EXPERTS; ++e) CHECK_GPU(HostFree(h_experts[e]));
+    for (int e = 0; e < N_EXPERTS; ++e) CHECK_GPU_ERR(gpu_host_free(h_experts[e]));
     return (bit_mismatches || cpu_mismatches) ? 1 : 0;
 }
