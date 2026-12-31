@@ -18,6 +18,13 @@ pub const HeadShape = struct {
     pub fn kvRows(self: HeadShape) u32 {
         return self.heads * (self.non_rotary + self.value);
     }
+
+    fn checkOverflow(self: HeadShape) !void {
+        const q_dim = std.math.add(u32, self.non_rotary, self.rotary) catch return error.BadArchitecture;
+        const kv_dim = std.math.add(u32, self.non_rotary, self.value) catch return error.BadArchitecture;
+        _ = std.math.mul(u32, self.heads, q_dim) catch return error.BadArchitecture;
+        _ = std.math.mul(u32, self.heads, kv_dim) catch return error.BadArchitecture;
+    }
 };
 
 pub const Text = struct {
@@ -186,6 +193,8 @@ pub const Model = struct {
         const t = self.text_config;
         _ = try t.rotary(.sliding_attention);
         _ = try t.rotary(.deepseek_sparse_attention);
+        try (HeadShape{ .heads = t.swa_num_attention_heads, .non_rotary = t.swa_qk_nope_head_dim, .rotary = t.swa_qk_rope_head_dim, .value = t.swa_v_head_dim }).checkOverflow();
+        try (HeadShape{ .heads = t.num_attention_heads, .non_rotary = t.qk_nope_head_dim, .rotary = t.qk_rope_head_dim, .value = t.v_head_dim }).checkOverflow();
         if (t.layer_types.len == 0 or t.layer_types.len != t.num_hidden_layers or
             t.mlp_layer_types.len != t.num_hidden_layers or t.hidden_size == 0 or
             t.q_lora_rank == 0 or t.kv_lora_rank == 0 or t.sliding_window == 0 or
@@ -382,4 +391,17 @@ test "Hy4 config takes DFly2.1 whole and refuses a mix of the two drafters" {
     const old = try std.mem.replaceOwned(u8, a, fixture, "\"speculative_config\"", "\"other_config\"");
     defer a.free(old);
     try std.testing.expectError(error.BadDraftGeometry, parse(a, old));
+}
+
+test "Hy4 config refuses overflowing attention head row dimensions" {
+    const a = std.testing.allocator;
+    const fixture = @embedFile("config_fixture.json");
+    const over_sum = try std.mem.replaceOwned(u8, a, fixture, "\"qk_nope_head_dim\": 192", "\"qk_nope_head_dim\": 4294967295");
+    defer a.free(over_sum);
+    try std.testing.expectError(error.BadArchitecture, parse(a, over_sum));
+    try std.testing.expect(!std.mem.eql(u8, fixture, over_sum));
+    const over_mul = try std.mem.replaceOwned(u8, a, fixture, "\"swa_num_attention_heads\": 64", "\"swa_num_attention_heads\": 100000000");
+    try std.testing.expect(!std.mem.eql(u8, fixture, over_mul));
+    defer a.free(over_mul);
+    try std.testing.expectError(error.BadArchitecture, parse(a, over_mul));
 }

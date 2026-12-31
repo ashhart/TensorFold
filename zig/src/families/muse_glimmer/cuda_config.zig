@@ -252,6 +252,8 @@ fn validateGeometry(c: *const Config) !void {
     if (c.max_position == 0 or c.max_position > max_position_cap) return error.InvalidConfig;
     if (c.sliding_window == 0 or c.sliding_window > c.max_position) return error.InvalidConfig;
     if (c.head_dim != 128) return error.HeadDim;
+    if (c.heads == 0 or c.heads > max_heads or c.kv_heads == 0 or c.kv_heads > max_heads) return error.GroupSize;
+    if (c.heads % c.kv_heads != 0 or c.heads / c.kv_heads > 32) return error.GroupSize;
     if (c.quant == .fractional_q4) {
         if (c.dtype != .bf16) return error.UnsupportedDtype;
         if (c.hidden % q4_group_size != 0 or c.intermediate % q4_group_size != 0) return error.InvalidConfig;
@@ -266,8 +268,6 @@ fn validateGeometry(c: *const Config) !void {
         if (c.hidden % nvfp4_lane_inputs != 0 or c.intermediate % nvfp4_lane_inputs != 0) return error.InvalidConfig;
         if ((c.heads * c.head_dim) % nvfp4_lane_inputs != 0) return error.InvalidConfig;
     }
-    if (c.heads == 0 or c.heads > max_heads or c.kv_heads == 0 or c.kv_heads > max_heads) return error.GroupSize;
-    if (c.heads % c.kv_heads != 0 or c.heads / c.kv_heads > 32) return error.GroupSize;
     if (!(c.rms_norm_eps > 0.0 and std.math.isFinite(c.rms_norm_eps))) return error.InvalidConfig;
     if (!(c.post_norm_eps > 0.0 and std.math.isFinite(c.post_norm_eps))) return error.InvalidConfig;
     if (!(c.qk_scale_factor > 0.0 and std.math.isFinite(c.qk_scale_factor))) return error.InvalidConfig;
@@ -386,4 +386,17 @@ fn parseModelOpt(qo: std.json.ObjectMap) !Quant {
     if (!std.mem.eql(u8, algo, "NVFP4") and !std.mem.eql(u8, algo, "W4A16_NVFP4")) return error.UnsupportedDtype;
     if (qo.get("group_size") != null and jsonUsize(qo, "group_size") != nvfp4_group_size) return error.UnsupportedDtype;
     return .modelopt_nvfp4;
+}
+
+test "Config.parse refuses overflowing head counts before quantized dim checks" {
+    const hostile =
+        \\{"model_type": "muse_glimmer", "quantization_config": {"quant_method": "exl3"}, "text_config": {
+        \\  "torch_dtype": "bfloat16", "hidden_activation": "silu",
+        \\  "num_hidden_layers": 2, "hidden_size": 128, "intermediate_size": 128,
+        \\  "num_attention_heads": 200000000000000000, "num_key_value_heads": 2, "head_dim": 128,
+        \\  "vocab_size": 1024, "max_position_embeddings": 2048, "sliding_window": 1024,
+        \\  "rms_norm_eps": 1e-5, "layer_types": ["sliding_attention", "full_attention"]
+        \\}}
+    ;
+    try std.testing.expectError(error.GroupSize, Config.parse(std.testing.allocator, hostile, null));
 }
