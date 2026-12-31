@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer HIP: add lossless DFlash-2 speculative drafter with tail-KV isolation and 8-wave verification (#12449). Thanks to @jayleaton.
+
 - tools: add bit-exact Page Parcels BF16 GEMV HIP/CUDA prototype (#12762). Thanks to @discochuck.
 
 - tools: add bit-exact PanoSpec interval-conditioned BF16 KV recovery prototype (#12758). Thanks to @discochuck.
