@@ -209,10 +209,8 @@ test "MLX affine 6-bit and 4-bit g64 widen bit-identically into BF16 lane tiles 
     var expected_bf16: [n * k]u16 = undefined;
     for (0..n) |r| {
         for (0..2) |g| {
-            const s_val: f32 = 0.0625 * @as(f32, @floatFromInt(1 + (r + g) % 4));
-            const b_val: f32 = -1.5 + 0.25 * @as(f32, @floatFromInt(g));
-            const s16 = core.bf16_round.bits(s_val);
-            const b16 = core.bf16_round.bits(b_val);
+            const s16: u16 = if (r == 0 and g == 0) 0x3F81 else core.bf16_round.bits(0.0625 * @as(f32, @floatFromInt(1 + (r + g) % 4)));
+            const b16: u16 = if (r == 0 and g == 0) 0x3C01 else core.bf16_round.bits(-1.5 + 0.25 * @as(f32, @floatFromInt(g)));
             scales[r * 2 + g] = s16;
             biases[r * 2 + g] = b16;
             const sf = core.bf16_round.value(s16);
@@ -237,6 +235,17 @@ test "MLX affine 6-bit and 4-bit g64 widen bit-identically into BF16 lane tiles 
         .group = 64,
     };
     var row_bf16: [k]u16 = undefined;
+    names.dequantAffineRow(aff, 0, 0, k, &row_bf16);
+    try testing.expectEqualSlices(u16, expected_bf16[0..k], &row_bf16);
+    // Verify row 0 group 0 (s=0x3F81, b=0x3C01) genuinely exercises BF16 RNE vs truncation.
+    var rne_differs: usize = 0;
+    for (0..64) |col| {
+        const code: u32 = @intCast((col * 5) % 64);
+        const f = @mulAdd(f32, @floatFromInt(code), core.bf16_round.value(0x3F81), core.bf16_round.value(0x3C01));
+        const trunc: u16 = @truncate(@as(u32, @bitCast(f)) >> 16);
+        if (row_bf16[col] != trunc) rne_differs += 1;
+    }
+    try testing.expect(rne_differs > 0);
     names.dequantAffineRow(aff, 3, 0, k, &row_bf16);
     try testing.expectEqualSlices(u16, expected_bf16[3 * k ..][0..k], &row_bf16);
 
