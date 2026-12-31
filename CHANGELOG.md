@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core tests: add multi-threaded `wait_lock` regression test for spill store `pending()` and `hasPending()` (#12851).
+
 - **Nemotron CUDA explicit-precision TFQ refusal**: separated default vs requested precision so explicit precision flags on TFQ-sharded folders print actionable folder instructions before tensor load (#12832).
 
 - Tightened the unwired-island baseline for already-wired stream-load and tfimage modules (#12875).
