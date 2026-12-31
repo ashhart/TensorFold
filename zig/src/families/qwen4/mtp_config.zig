@@ -129,12 +129,19 @@ fn evaluate(c: *const cfg.Config) RefusalKind {
         return .{ .validated = .{ .err = err, .diag = diag } };
     };
 
-    const t_ple: dm.PleMetadata = if (c.ple_count > 0) .{
-        .enabled = true,
-        .ple_heads = @intCast((c.ngram - 1) * c.ngram_heads),
-        .ple_head_dim = 0,
-        .ple_width = @intCast(c.ple_dim),
-        .ple_layer_count = @intCast(c.ple_count),
+    const t_ple: dm.PleMetadata = if (c.ple_count > 0) blk: {
+        const ple_width = std.math.cast(u32, c.ple_dim) orelse {
+            var diag: dm.Diagnostic = .{};
+            diag.set("ple_embed_dim exceeds u32", .{});
+            return .{ .validated = .{ .err = error.DimensionOverflow, .diag = diag } };
+        };
+        break :blk .{
+            .enabled = true,
+            .ple_heads = @intCast((c.ngram - 1) * c.ngram_heads),
+            .ple_head_dim = 0,
+            .ple_width = ple_width,
+            .ple_layer_count = @intCast(c.ple_count),
+        };
     } else .{};
     const t_meta: dm.TargetMetadata = .{
         .family = .qwen4,
@@ -289,4 +296,17 @@ test "Qwen4 MTP config: absent or null mtp object still validates target mrope a
     var c7 = try cfg.parse(a, good_hd_text, &p);
     defer c7.deinit();
     try check(&c7, &why);
+}
+
+test "qwen4 mtp config: ple_embed_dim exceeding u32 fails closed with DimensionOverflow" {
+    const a = std.testing.allocator;
+    const base = try @import("mtp_fixture.zig").config(a, "\"mtp_num_hidden_layers\": 1");
+    defer a.free(base);
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, base, &p);
+    defer c.deinit();
+    c.ple_dim = @as(usize, std.math.maxInt(u32)) + 1;
+    var why: cfg.Problem = .{};
+    try std.testing.expectError(error.UnsupportedQwen4, check(&c, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why.name(), "DimensionOverflow") != null);
 }

@@ -306,6 +306,7 @@ fn lexicalChecks(c: *const Config, p: *Problem) !void {
     if (c.ngram > 16) return p.reject("ngram_size");
     if (c.ngram_heads > 16) return p.reject("heads_per_ngram");
     if (c.ngram_vocab > std.math.maxInt(u32)) return p.reject("ngram_vocab_size_base");
+    if (c.ple_dim > std.math.maxInt(u32)) return p.reject("ple_embed_dim");
     if (c.ngram_parts > 65536 or c.ngram_divisor > 65536) return p.reject("ngram_vocab_size_base");
     const ng = std.math.mul(usize, c.ngram - 1, c.ngram_heads) catch return p.reject("heads_per_ngram");
     if (c.ple_dim % ng != 0) return p.reject("ple_embed_dim");

@@ -110,3 +110,9 @@ test "Qwen DFlash2 config: the on-disk reader refuses a mixed layer without any 
     try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = mixed });
     try t.expectError(error.UnsupportedDraftConfig, Config.read(a, t.io, dir, target(5120, 64)));
 }
+
+test "Qwen DFlash2 config: out-of-range u32 mask_token_id is refused cleanly" {
+    const wide = try std.mem.replaceOwned(u8, a, fixture, "\"mask_token_id\":248070", "\"mask_token_id\":4294967296");
+    defer a.free(wide);
+    try t.expectError(error.BadDraftConfig, Config.parse(a, wide, target(5120, 64)));
+}

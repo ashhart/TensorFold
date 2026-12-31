@@ -33,6 +33,7 @@ pub const Config = struct {
     /// config.json's vision_config and image token ids, processor_config.json's image processor; null: no tower.
     pub fn parse(arena: std.mem.Allocator, config_json: []const u8, processor_json: ?[]const u8) !?Config {
         const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena, config_json, .{});
+        if (doc != .object) return error.VisionConfig;
         const vc = doc.object.get("vision_config") orelse return null;
         if (vc != .object) return null;
         const want = .{ .{ "depth", depth }, .{ "hidden_size", hidden }, .{ "num_heads", heads }, .{ "intermediate_size", mlp_inter }, .{ "out_hidden_size", out_hidden }, .{ "projection_intermediate_size", merger_inter }, .{ "patch_size", patch }, .{ "temporal_patch_size", temporal }, .{ "spatial_merge_size", merge }, .{ "in_channels", 3 } };
@@ -54,16 +55,21 @@ pub const Config = struct {
         inline for (.{ .{ "image_token_id", "image_token" }, .{ "image_start_token_id", "image_start" }, .{ "image_end_token_id", "image_end" } }) |kv| {
             const v = doc.object.get(kv[0]) orelse return error.VisionConfig;
             if (v != .integer or v.integer < 0 or v.integer >= vocab) return error.VisionConfig; // a prompt row's id
-            @field(c, kv[1]) = @intCast(v.integer);
+            @field(c, kv[1]) = std.math.cast(u32, v.integer) orelse return error.VisionConfig;
         }
         if (doc.object.get("video_start_token_id")) |s| if (doc.object.get("video_token_id")) |t| if (doc.object.get("video_end_token_id")) |e| {
             if (s == .integer and t == .integer and e == .integer) {
                 for ([_]i64{ s.integer, t.integer, e.integer }) |id| if (id < 0 or id >= vocab) return error.VisionConfig;
-                c.video = .{ @intCast(s.integer), @intCast(t.integer), @intCast(e.integer) };
+                c.video = .{
+                    std.math.cast(u32, s.integer) orelse return error.VisionConfig,
+                    std.math.cast(u32, t.integer) orelse return error.VisionConfig,
+                    std.math.cast(u32, e.integer) orelse return error.VisionConfig,
+                };
             }
         };
         const pj = processor_json orelse return c;
         const pdoc = try std.json.parseFromSliceLeaky(std.json.Value, arena, pj, .{});
+        if (pdoc != .object) return error.VisionConfig;
         const ip = pdoc.object.get("image_processor") orelse return c;
         if (ip != .object) return error.VisionConfig;
         inline for (.{ .{ "patch_size", patch }, .{ "temporal_patch_size", temporal }, .{ "merge_size", merge } }) |kv| {
@@ -74,8 +80,14 @@ pub const Config = struct {
             if (v != .array or v.array.items.len != 3) return error.VisionConfig;
             for (v.array.items, 0..) |x, i| dst[i] = @floatCast(number(x) orelse return error.VisionConfig);
         };
-        if (ip.object.get("min_image_tokens")) |v| c.min_tokens = @intCast(v.integer);
-        if (ip.object.get("max_image_tokens")) |v| c.max_tokens = @intCast(v.integer);
+        if (ip.object.get("min_image_tokens")) |v| {
+            if (v != .integer) return error.VisionConfig;
+            c.min_tokens = std.math.cast(u32, v.integer) orelse return error.VisionConfig;
+        }
+        if (ip.object.get("max_image_tokens")) |v| {
+            if (v != .integer) return error.VisionConfig;
+            c.max_tokens = std.math.cast(u32, v.integer) orelse return error.VisionConfig;
+        }
         return c;
     }
 
@@ -87,3 +99,36 @@ pub const Config = struct {
         };
     }
 };
+
+test "glm vision config: hostile root, out-of-range u32 ids and malformed token bounds refuse cleanly" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, "[]", null));
+    const base =
+        \\{"vocab_size":151552,"image_token_id":10,"image_start_token_id":11,"image_end_token_id":12,
+        \\"vision_config":{"depth":24,"hidden_size":1024,"num_heads":16,"intermediate_size":4096,
+        \\"out_hidden_size":4096,"projection_intermediate_size":10240,"patch_size":14,
+        \\"temporal_patch_size":2,"spatial_merge_size":2,"in_channels":3,"hidden_act":"silu"}}
+    ;
+    try std.testing.expect((try Config.parse(a, base, null)) != null);
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, base, "[]"));
+    const wide_img =
+        \\{"vocab_size":5000000000,"image_token_id":4294967296,"image_start_token_id":11,"image_end_token_id":12,
+        \\"vision_config":{"depth":24,"hidden_size":1024,"num_heads":16,"intermediate_size":4096,
+        \\"out_hidden_size":4096,"projection_intermediate_size":10240,"patch_size":14,
+        \\"temporal_patch_size":2,"spatial_merge_size":2,"in_channels":3,"hidden_act":"silu"}}
+    ;
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, wide_img, null));
+    const wide_vid =
+        \\{"vocab_size":5000000000,"image_token_id":10,"image_start_token_id":11,"image_end_token_id":12,
+        \\"video_start_token_id":13,"video_token_id":4294967296,"video_end_token_id":15,
+        \\"vision_config":{"depth":24,"hidden_size":1024,"num_heads":16,"intermediate_size":4096,
+        \\"out_hidden_size":4096,"projection_intermediate_size":10240,"patch_size":14,
+        \\"temporal_patch_size":2,"spatial_merge_size":2,"in_channels":3,"hidden_act":"silu"}}
+    ;
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, wide_vid, null));
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, base, "{\"image_processor\":{\"min_image_tokens\":\"bad\"}}"));
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, base, "{\"image_processor\":{\"min_image_tokens\":-1}}"));
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, base, "{\"image_processor\":{\"max_image_tokens\":4294967296}}"));
+}
