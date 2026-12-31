@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM (CUDA): admit stored FITQ 2.0 checkpoints and select their CUDA loader (#12818).
+
 - TP RoCE: add `--encrypt-link` (AES-256-GCM sealed tensor link) so `--confidential` admits DeepSeek-V4.1 `--tp 2` with `--rank-secret` (#12836, carries #12754, closes #12686). Thanks to @kotevcode.
 
 - Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
