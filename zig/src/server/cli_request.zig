@@ -72,6 +72,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .given = .{ .tp = args.tp_given, .rank = args.rank_given },
         .master = args.master,
         .master_port = args.master_port,
+        .encrypt_link = args.encrypt_link,
         .policy = args.policy,
         .vision = if (args.vision) .{ .image_tokens = args.vision_image_tokens, .image_tokens_set = args.vision_image_tokens_set, .max_images = args.vision_max_images, .max_videos = args.vision_max_videos, .video_tokens = args.vision_video_tokens, .image_share = args.vision_image_share } else null,
         .myelin = args.myelin,

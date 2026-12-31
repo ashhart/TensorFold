@@ -119,6 +119,8 @@ pub const Open = struct {
     launch_from: []const u8 = "",
     master: []const u8 = "",
     master_port: u16 = 29551,
+    /// --encrypt-link: the ranks' tensor traffic crosses sealed, or the start fails.
+    encrypt_link: bool = false,
     /// --policy: the engine's policy as `key=value,...`; empty: its defaults.
     policy: []const u8 = "",
     /// --vision: load the checkpoint's image tower (null: text only; an engine without one refuses).

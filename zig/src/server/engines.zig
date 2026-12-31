@@ -67,8 +67,18 @@ pub fn servesFamily(model_type: []const u8) bool {
     return false;
 }
 
+/// --encrypt-link is refused by a backend that does not seal its ranks' traffic: it would send it in cleartext.
+pub fn linkRefusal(args: cli.Args) ?[]const u8 {
+    const seals = @hasDecl(native, "encrypts_link");
+    return if (args.encrypt_link and !seals) "--encrypt-link: this engine does not seal its ranks' traffic (DeepSeek-V4.1 on CUDA does)" else null;
+}
+
 /// The engine for the checkpoint in ``dir``, or null with ``problem`` set.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: cli.Args, problem: *[]const u8) !?Opened {
+    if (linkRefusal(args)) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try environment(a, args)) |why| {
         problem.* = why;
         return null;
@@ -114,6 +124,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
 
 /// A tensor-parallel rank above 0 runs rank 0's steps until it stops; false with ``problem`` set when it cannot.
 pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: cli.Args, problem: *[]const u8) !bool {
+    if (linkRefusal(args)) |why| {
+        problem.* = why;
+        return false;
+    }
     if (try environment(a, args)) |why| {
         problem.* = why;
         return false;
@@ -177,4 +191,9 @@ fn listGpus(a: Allocator) ?[]const Gpu {
     const out = a.alloc(Gpu, listed.len) catch return null;
     for (out, listed) |*g, l| g.* = .{ .vendor = .nvidia, .name = l.name, .sm = l.sm, .memory = if (l.integrated) 0 else l.memory, .unified = l.integrated, .source = .driver };
     return out;
+}
+
+test "engines: --encrypt-link is refused by a backend that does not seal its ranks' traffic" {
+    try std.testing.expectEqual(@as(?[]const u8, null), linkRefusal(.{}));
+    if (!@hasDecl(native, "encrypts_link")) try std.testing.expect(linkRefusal(.{ .encrypt_link = true }) != null);
 }
