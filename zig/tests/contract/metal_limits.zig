@@ -56,6 +56,8 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch, fp8_nax41: bool) boo
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (@import("metal_limits_inkling2_exl3.zig").tensorOnly(d.name))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (std.mem.startsWith(u8, d.name, "Metal FITQ2 NAX "))
+        return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "dory nax "))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "core exl3 nax int8 tf_exl3_nax_i8_mm64_"))
@@ -69,6 +71,7 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch, fp8_nax41: bool) boo
 }
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool, comptime static_only: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "Metal FITQ2 EXACT ") or std.mem.startsWith(u8, d.name, "Metal FITQ2 NAX ")) return if (!assemble) undefined else launch_helpers.fitq2ExactNaxLaunch(d, fun);
     if (std.mem.startsWith(u8, d.name, "Metal FITQ2 ")) {
         if (std.mem.startsWith(u8, fun, "tf_fitq2_")) return if (assemble) launch_helpers.fitq2Launch(d, fun) else undefined;
         if (!std.mem.startsWith(u8, fun, "tf_metal_fitq2_")) return error.UnknownLaunch;
@@ -551,9 +554,11 @@ pub fn gate(a: std.mem.Allocator, io: std.Io, device: mtl.Device, offline: ?[]co
     return n;
 }
 
-test "Metal launch map: every FITQ2 symbol exists in its resolved library" {
+test "Metal launch map: every baseline FITQ2 symbol exists in its resolved library" {
     for (registry.all_metal) |d| {
         if (!std.mem.startsWith(u8, d.name, "Metal FITQ2 ")) continue;
+        // Exact NAX records have their own shader-symbol and launch-map tests in fitq2_exact_nax_test.zig.
+        if (std.mem.indexOf(u8, d.name, " EXACT ") != null or std.mem.indexOf(u8, d.name, " NAX ") != null) continue;
         const symbol = d.name["Metal FITQ2 ".len..];
         const launch = try resolve(undefined, undefined, d, true, true);
         try std.testing.expectEqualStrings(symbol, launch.function);

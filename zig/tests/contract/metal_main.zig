@@ -84,7 +84,9 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (o.gates) try @import("metal_fitq.zig").run(a, device, queue, o.only);
     const fitq2_moe_custom = if (o.only) |s| std.mem.indexOf(u8, s, "Metal FITQ2 tf_fitq2_moe_") != null else false;
+    const fitq2_exact_custom = if (o.only) |s| std.mem.eql(u8, s, "fitq2_exact_nax") or std.mem.startsWith(u8, s, "Metal FITQ2 EXACT") or std.mem.startsWith(u8, s, "Metal FITQ2 NAX") else false;
     if (o.gates) try @import("metal_fitq2_moe.zig").run(a, device, queue, o.only);
+    if (o.gates) try @import("metal_fitq2_exact_nax.zig").run(a, device, queue, o.only);
     if (o.gates) try @import("metal_delta_slots.zig").run(a, device, queue, o.only, o.seed);
     if (o.gates) try @import("metal_qwen4_dflash2.zig").run(a, device, queue, o.only);
     try gemma.requireComplete(gemma.entries);
@@ -557,7 +559,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer sioq_hi6.destroy();
     const fitq2_suite = try @import("metal_fitq2.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer fitq2_suite.destroy();
-    if (!(fitq2_moe_custom and kernels.items.len == 0)) try @import("metal_selection.zig").validate(o.only, kernels.items);
+    if (!((fitq2_moe_custom or fitq2_exact_custom) and kernels.items.len == 0)) try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
     if (o.gates) {

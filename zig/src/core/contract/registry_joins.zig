@@ -160,6 +160,7 @@ pub const metal_before = @import("fitq_metal_records.zig").metal ++
     @import("fitq2_metal_records.zig").metal ++
     @import("fitq_metal_records.zig").v2_metal ++
     @import("fitq2_moe_records.zig").metal ++
+    @import("fitq2_exact_nax_records.zig").metal ++
     @import("sioq_metal_records.zig").metal ++
     @import("w4a8_metal_records.zig").records ++ @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++

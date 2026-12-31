@@ -121,6 +121,7 @@ pub const utq_metal = @import("metal/utq/utq.zig");
 pub const utq_metal_layout = @import("metal/utq/layout.zig");
 pub const fitq2_metal = @import("metal/fitq2_metal.zig");
 pub const fitq2_moe_metal = @import("metal/fitq2_moe_metal.zig");
+pub const fitq2_exact_nax_metal = @import("metal/fitq2_exact_nax_metal.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_nax_int8 = @import("core/exl3_nax_int8.zig");
