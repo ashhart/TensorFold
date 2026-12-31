@@ -4,7 +4,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Qwen4 CUDA: add an opt-in FP8 QSA indexer cache for the 35B Flash Next route (#12885, fixes #6378).
 
 - Docs: credit all 47 community contributors in `docs/releases/1.5.2.md`.
 
@@ -25,6 +24,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Nanbeige4.3-3B on CUDA: `--drafter-bits 4` (default) rounds the DFlash2 drafter's fusion and layer projections to NVFP4 at load (`0` keeps BF16), with served tokens unchanged (#12691). Thanks to @Bizuayeu.
 
 - qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE rates, and non-text exclusion (#12827, @swbiggart)
+
+- Qwen4 CUDA: add an opt-in FP8 QSA indexer cache for the 35B Flash Next route (#12885, fixes #6378).
 
 - Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
 
