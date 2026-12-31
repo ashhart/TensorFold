@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 (CUDA): add two-rank TP=2 execution witness peer agreement over authenticated `PlanLink` (refs #10687)
+
 - GLM (Metal): add native execution witness support with backbone-scoped eligibility and clean drafted-load exclusion (#5177).
 
 - Qwen4 Metal (UTQ): specialize common per-expert codebooks outside the narrow dot loop and skip padded dot products for 1-3 assignment groups (#12876, @swbiggart)
