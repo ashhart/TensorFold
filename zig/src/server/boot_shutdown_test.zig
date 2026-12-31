@@ -56,6 +56,7 @@ const Fixture = struct {
 };
 
 test "boot progress integration: stop during download and shard load cancels I/O and joins the listener" {
+    if (comptime @import("sys").windows) return error.SkipZigTest;
     defer signals.reset();
     for ([_]boot.Phase{ .downloading, .loading_shards }) |phase| {
         for ([_]std.c.SIG{ .TERM, .INT }) |sig| {
@@ -74,6 +75,7 @@ test "boot progress integration: stop during download and shard load cancels I/O
 }
 
 test "boot progress integration: serving preserves a stop pending across handoff and a second signal" {
+    if (comptime @import("sys").windows) return error.SkipZigTest;
     defer signals.reset();
     signals.reset();
     const Scope = struct {
@@ -97,6 +99,7 @@ test "boot progress integration: serving preserves a stop pending across handoff
 }
 
 test "boot progress integration: cancellation unwinds both parallel startup branches" {
+    if (comptime @import("sys").windows) return error.SkipZigTest;
     defer signals.reset();
     const Pair = struct {
         freed: std.atomic.Value(u32) = .init(0),

@@ -79,35 +79,27 @@ pub fn now(io: std.Io) i64 {
     return std.Io.Clock.awake.now(io).toMilliseconds();
 }
 
-pub fn spawnFailed(early: ?*Early, socket: Listener) u8 {
-    if (early) |e| _ = e.state.fail(.startup_failed);
-    socket.close();
-    return 1;
+pub fn isFollower(args: cli.Args, env: *const std.process.Environ.Map) bool {
+    const stage = @import("sys").environment.value(u32, "TF_STAGE_RANK", env.get("TF_STAGE_RANK"), 0) catch 0;
+    return args.rank > 0 or stage > 0;
 }
 
-pub fn enabled(args: cli.Args) bool {
-    const follower = (@import("sys").environment.read(u32, "TF_STAGE_RANK", 0) catch 0) > 0;
-    return args.early_health and args.check_request == null and args.rank == 0 and !follower;
+pub fn servesSocket(args: cli.Args, env: *const std.process.Environ.Map) bool {
+    return args.check_request == null and !isFollower(args, env);
 }
 
-pub fn begin(gpa: Allocator, io: std.Io, args: cli.Args, env: *const std.process.Environ.Map, inherited: ?Listener) !?*Early {
-    if (!enabled(args)) return null;
+/// Takes ownership of the reserved listener when the health thread starts.
+pub fn begin(gpa: Allocator, io: std.Io, args: cli.Args, env: *const std.process.Environ.Map, listener: Listener, address: ?std.Io.net.IpAddress) !*Early {
     const e = try gpa.create(Early);
     errdefer gpa.destroy(e);
     var problem: []const u8 = "";
     var keys = try auth.Store.init(gpa, args.api_key, env.get("TENSORFOLD_API_KEY") orelse "", args.api_key_file, args.metrics_open, &problem);
     errdefer keys.deinit();
-    const host = auth.loopback_policy.unwrapBracketedHost(args.host);
-    const address = if (std.ascii.eqlIgnoreCase(host, "localhost")) std.Io.net.IpAddress{ .ip4 = .loopback(args.port) } else std.Io.net.IpAddress.parse(host, args.port) catch try std.Io.net.IpAddress.resolve(io, host, args.port);
-    const unix_path = if (args.unix_socket) |path| try gpa.dupeSentinel(u8, path, 0) else null;
-    errdefer if (unix_path) |path| gpa.free(path);
-    const listener = inherited orelse if (unix_path) |path| try Listener.openUnix(path) else try Listener.open(address);
-    errdefer listener.close();
     e.* = .{
         .state = .{ .started_ms = now(io) },
         .listener = listener,
         .keys = keys,
-        .browser = .{ .loopback_bind = args.unix_socket != null or inherited != null or auth.loopbackAddress(address), .allowed_hosts = args.allowed_host, .allowed_origins = args.allowed_origin, .cors_origins = args.cors_origin },
+        .browser = .{ .loopback_bind = if (address) |ip| auth.loopbackAddress(ip) else true, .allowed_hosts = args.allowed_host, .allowed_origins = args.allowed_origin, .cors_origins = args.cors_origin },
         .gpa = gpa,
         .io = io,
     };
@@ -117,9 +109,7 @@ pub fn begin(gpa: Allocator, io: std.Io, args: cli.Args, env: *const std.process
 
 pub fn finish(gpa: Allocator, early: ?*Early) void {
     if (early) |e| {
-        const unix_path = e.listener.unix_path;
         e.deinit();
-        if (unix_path) |path| gpa.free(path);
         gpa.destroy(e);
     }
 }
