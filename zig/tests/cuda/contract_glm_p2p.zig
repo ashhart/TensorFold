@@ -1,5 +1,4 @@
-//! tf_glm_p2p_gather under the contract on CUDA: one rank's half of a two-rank gather, bytes moved exactly.
-//! The peer is simulated: its inbox preloaded, its flags preset to the call's epoch, so the kernel's wait passes.
+//! tf_glm_p2p_gather under the contract on CUDA: one rank's half of a two-rank gather against a simulated peer.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -40,8 +39,7 @@ pub fn spec() c.Spec {
     };
 }
 
-/// The kernel's device view for one prepared call. Layouts from p2p_gather.zig: a rank's region is
-/// inbox [2 parities][cap bytes] then flags [2 parities][32 blocks][128 bytes]; `all` is [rank 0's][rank 1's].
+/// The kernel's device view for one prepared call; layouts from p2p_gather.zig (a rank's region, then `all`).
 pub const Gather = struct {
     rig: rig_.Rig,
     f: cuda.Function,
@@ -111,8 +109,7 @@ pub const Gather = struct {
         self.peer_region = try self.rig.scratch(region_bytes); // the kernel stores into its inbox and flags
         self.all = try self.rig.output(2 * words * 16);
         self.status = try self.rig.scratch(16);
-        // The peer already wrote this call's epoch: its inbox slot (the parity the epoch names) holds `theirs`,
-        // its flag lines hold the epoch on both parities, so the kernel's wait passes without spinning.
+        // The peer already wrote this call's epoch: the slot it names holds `theirs`, its flag lines hold it.
         const epoch: u32 = 5;
         const par: usize = epoch & 1; // the kernel's slot parity for this call
         var region = try a.alloc(u8, region_bytes);
@@ -184,8 +181,7 @@ pub const Gather = struct {
     }
 };
 
-/// The clean case and the planted control, from the glm_glue image: the control hands the kernel the inbox
-/// slot one parity over (what a stale epoch would name), so its stores land where the copy does not read.
+/// The clean case and the control: the control hands the kernel the slot one parity over, as a stale epoch would.
 pub fn pair(rig: rig_.Rig, glm_glue: cuda.Module) ![2]Gather {
     const f = try glm_glue.function("tf_glm_p2p_gather");
     return .{ .{ .rig = rig, .f = f }, .{ .rig = rig, .f = f, .bad_parity = true } };

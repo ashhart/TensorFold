@@ -25,8 +25,9 @@ pub const Settings = struct {
     }
 };
 
+/// A setting by name (null when unset): a registered switch through the profile registry, the rest as before.
 fn environment(name: [:0]const u8) ?[]const u8 {
-    return std.mem.span(std.c.getenv(name) orelse return null);
+    return @import("profile").lookup(name);
 }
 
 /// Both ranks call it after NCCL and the engine are up; a rank that wants it off, or cannot map it, keeps both on NCCL.

@@ -1,6 +1,7 @@
 //! GLM's KV page kernels under the contract on CUDA: the latent write and the pooled keys onto pages out of order.
 const std = @import("std");
 const cuda = @import("cuda");
+const check = @import("check.zig");
 const core = @import("core");
 const rig_ = @import("contract_rig.zig");
 
@@ -386,5 +387,27 @@ pub const PoolKeys = struct {
         for (0..self.pools) |i| for (0..dk) |d| {
             out[i * dk + d] = c.fromBf16(c.toBf16(@floatCast(self.pool(self.first + i, d, acc, order, &mag))));
         };
+    }
+};
+
+/// The page kernels' cases onto `kernels`: the latent write and the pooled keys, from the glm_glue image.
+pub const Pages = struct {
+    lat: LatWrite,
+    pool: PoolKeys,
+
+    /// On the heap, so the kernels' contexts keep their address; registered into `kernels`.
+    pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, f: @import("glm_cuda").glue.Kernels, kernels: *std.ArrayList(g.Kernel)) !*Pages {
+        const self = try a.create(Pages);
+        errdefer a.destroy(self);
+        self.* = .{ .lat = .{ .rig = .{ .gpu = gpu, .s = s }, .f = f.lat_write }, .pool = .{ .rig = .{ .gpu = gpu, .s = s }, .f = f.pool_keys } };
+        try kernels.append(a, self.lat.kernel());
+        try kernels.append(a, self.pool.kernel());
+        return self;
+    }
+
+    pub fn destroy(self: *Pages, a: std.mem.Allocator) void {
+        self.lat.deinit();
+        self.pool.deinit();
+        a.destroy(self);
     }
 };
