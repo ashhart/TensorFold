@@ -2,6 +2,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const plan_ = @import("plan.zig");
+pub const shared_kv = @import("loop_shared_kv.zig");
 
 pub fn validateLoad(c: *const config.Config, rank: usize, images: bool) !void {
     if (rank != 1) return error.Inkling2LoopOneRankOnly;
@@ -29,15 +30,17 @@ pub const CacheLayout = struct {
         var out: CacheLayout = undefined;
         out.n = p.n_visits;
         out.bytes = 0;
-        const conv_values = 3 * (2 * @as(u64, c.local.kv * c.local.dim) + 2 * @as(u64, c.hidden));
+        const conv_values = 3 * (2 * @as(u64, c.local.kv) * @as(u64, c.local.dim) + 2 * @as(u64, c.hidden));
         for (p.visits[0..p.n_visits], 0..) |visit, i| {
             const layer = p.layers[visit.layer];
             const rows: u32 = @intCast(@min(2048, context));
-            const tokens = if (layer.kind == .global)
-                std.mem.alignForward(u32, context, 64)
+            const raw_tokens: u64 = if (layer.kind == .global)
+                @as(u64, context)
             else
-                std.mem.alignForward(u32, c.window + rows - 1, 64);
-            const kv = try std.math.mul(u64, tokens, 2 * @as(u64, layer.heads.kv * layer.heads.dim * 2));
+                @as(u64, c.window) + @as(u64, rows) - 1;
+            const tokens = std.mem.alignForward(u64, raw_tokens, 64);
+            if (tokens > std.math.maxInt(u32)) return error.BadLoopCache;
+            const kv = try std.math.mul(u64, tokens, 4 * @as(u64, layer.heads.kv) * @as(u64, layer.heads.dim));
             // The recurrence rounds each site then widens its complete state to FP32 before the FMAs.
             const conv = try std.math.mul(u64, conv_values, 4);
             out.slots[i] = .{ .kv_offset = out.bytes, .kv_bytes = kv, .conv_offset = 0, .conv_bytes = conv };
@@ -188,4 +191,37 @@ test "Mini loop load refuses EXL3 Mini v1 and v2 checkpoints with UnsupportedQua
         try t.expectEqual(config.Quant.exl3_mini_v1, c.quant);
         try t.expectError(error.UnsupportedQuant, validateLoad(&c, 1, false));
     }
+}
+
+test "CacheLayout.init fails closed instead of overflowing u32 alignment at context/window boundaries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var why: config.Why = .{};
+    const c = try config.parse(arena.allocator(), @import("config_test.zig").mini, &why);
+    var prec: [24]plan_.Precision = @splat(.nvfp4);
+    const p = try plan_.build(&c.text, &prec);
+
+    // context >= 2^32 - 63 overflows u32 alignForward(64): must fail closed, never panic or wrap to 0.
+    var wide_ctx = c.text;
+    wide_ctx.max_context = std.math.maxInt(u32);
+    try std.testing.expectError(error.BadLoopCache, CacheLayout.init(&wide_ctx, &p, std.math.maxInt(u32) - 10));
+    try std.testing.expectError(error.BadLoopCache, shared_kv.SplitLayout.init(&wide_ctx, &p, std.math.maxInt(u32) - 10, 64));
+
+    // Exact highest 64-aligned u32 context still succeeds cleanly without wrapping.
+    const max_aligned = std.math.maxInt(u32) - 63;
+    const ok_layout = try CacheLayout.init(&wide_ctx, &p, max_aligned);
+    try std.testing.expect(ok_layout.bytes > 0);
+
+    // window + rows - 1 overflowing u32 or its 64-alignment must fail closed.
+    var wide_win = c.text;
+    wide_win.window = std.math.maxInt(u32) - 100;
+    try std.testing.expectError(error.BadLoopCache, CacheLayout.init(&wide_win, &p, 256));
+    try std.testing.expectError(error.BadLoopCache, shared_kv.SplitLayout.init(&wide_win, &p, 256, 64));
+    var tight_win = c.text;
+    tight_win.window = std.math.maxInt(u32) - 10;
+    try std.testing.expectError(error.BadLoopCache, CacheLayout.init(&tight_win, &p, 1));
+}
+
+test {
+    _ = shared_kv;
 }

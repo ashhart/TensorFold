@@ -63,4 +63,13 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     const conv_host = b.addRunArtifact(b.addTest(.{ .root_module = conv_bytes, .filters = &.{"Inkling conv byte oracle"} }));
     step.dependOn(&conv_host.step);
     all.dependOn(&conv_host.step);
+    const shared_kv_dbg = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/loop_shared_kv.zig"), .target = host, .optimize = .debug });
+    const shared_kv_safe = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/loop_shared_kv.zig"), .target = host, .optimize = .safe });
+    const shared_kv_dbg_run = b.addRunArtifact(b.addTest(.{ .root_module = shared_kv_dbg }));
+    const shared_kv_safe_run = b.addRunArtifact(b.addTest(.{ .root_module = shared_kv_safe }));
+    const shared_kv_step = b.step("test-inkling2-loop-shared-kv-host", "Inkling 2 Mini lossless BF16 shared-KV VMM, host-RAM swap, and exact block verify");
+    shared_kv_step.dependOn(&shared_kv_dbg_run.step);
+    shared_kv_step.dependOn(&shared_kv_safe_run.step);
+    step.dependOn(shared_kv_step);
+    all.dependOn(shared_kv_step);
 }
