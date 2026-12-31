@@ -26,6 +26,23 @@ pub const Graph = struct {
         return .{ .c = c, .model = model };
     }
 
+    pub fn loadFitq2(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        dir: []const u8,
+        device: mtl.Device,
+        queue: mtl.Queue,
+        lib: mtl.Library,
+        opts: weights.LoadOptions,
+    ) !Graph {
+        const c = try config.Config.loadFromDir(gpa, io, dir);
+        var o = opts;
+        o.dir = dir;
+        o.io = io;
+        const model = try @import("weights_fitq2.zig").load(gpa, io, dir, device, queue, lib, c, o);
+        return .{ .c = c, .model = model };
+    }
+
     pub fn buffers(g: *const Graph, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try g.model.buffers(out, a);
     }

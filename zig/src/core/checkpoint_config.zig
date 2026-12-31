@@ -39,14 +39,20 @@ pub fn canonicalModelType(model_type: []const u8) []const u8 {
     return model_type;
 }
 
-/// True when `dir/params.json` identifies a Mistral 5 / NemoChonk checkpoint (no config.json required).
+/// True when `dir` holds a Mistral 5 / NemoChonk `params.json` or HF `config.json`.
 pub fn isMistralLarge5Dir(io: std.Io, dir: []const u8) bool {
     var buf: [4096]u8 = undefined;
-    const path = std.fmt.bufPrint(&buf, "{s}/params.json", .{dir}) catch return false;
-    const raw = std.Io.Dir.cwd().readFileAlloc(io, path, std.heap.page_allocator, .limited(2 * 1024 * 1024)) catch return false;
+    const p_path = std.fmt.bufPrint(&buf, "{s}/params.json", .{dir}) catch return false;
+    if (std.Io.Dir.cwd().readFileAlloc(io, p_path, std.heap.page_allocator, .limited(2 * 1024 * 1024))) |raw| {
+        defer std.heap.page_allocator.free(raw);
+        return std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") != null and
+            std.mem.indexOf(u8, raw, "\"gdp\"") != null;
+    } else |_| {}
+    const c_path = std.fmt.bufPrint(&buf, "{s}/config.json", .{dir}) catch return false;
+    const raw = std.Io.Dir.cwd().readFileAlloc(io, c_path, std.heap.page_allocator, .limited(2 * 1024 * 1024)) catch return false;
     defer std.heap.page_allocator.free(raw);
-    return std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") != null and
-        std.mem.indexOf(u8, raw, "\"gdp\"") != null;
+    return std.mem.indexOf(u8, raw, "\"mistral_large5\"") != null and
+        std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") != null;
 }
 
 /// Metadata callers that intentionally have an optional label still use the same file path and bound.

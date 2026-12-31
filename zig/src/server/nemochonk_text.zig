@@ -15,11 +15,20 @@ const Segment = struct {
 
 pub fn present(io: std.Io, dir: []const u8) bool {
     var buf: [4096]u8 = undefined;
-    const p_params = std.fmt.bufPrint(&buf, "{s}/params.json", .{dir}) catch return false;
-    const raw = std.Io.Dir.cwd().readFileAlloc(io, p_params, std.heap.page_allocator, .limited(2 * 1024 * 1024)) catch return false;
-    defer std.heap.page_allocator.free(raw);
-    if (std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") == null) return false;
-    if (std.mem.indexOf(u8, raw, "\"gdp\"") == null) return false;
+    const ok = blk: {
+        const p_params = std.fmt.bufPrint(&buf, "{s}/params.json", .{dir}) catch return false;
+        if (std.Io.Dir.cwd().readFileAlloc(io, p_params, std.heap.page_allocator, .limited(2 * 1024 * 1024))) |raw| {
+            defer std.heap.page_allocator.free(raw);
+            break :blk std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") != null and
+                std.mem.indexOf(u8, raw, "\"gdp\"") != null;
+        } else |_| {}
+        const p_cfg = std.fmt.bufPrint(&buf, "{s}/config.json", .{dir}) catch return false;
+        const raw = std.Io.Dir.cwd().readFileAlloc(io, p_cfg, std.heap.page_allocator, .limited(2 * 1024 * 1024)) catch return false;
+        defer std.heap.page_allocator.free(raw);
+        break :blk std.mem.indexOf(u8, raw, "\"mistral_large5\"") != null and
+            std.mem.indexOf(u8, raw, "\"hybrid_layer_pattern\"") != null;
+    };
+    if (!ok) return false;
     const p_tek = std.fmt.bufPrint(&buf, "{s}/tekken.json", .{dir}) catch return false;
     std.Io.Dir.cwd().access(io, p_tek, .{}) catch return false;
     return true;

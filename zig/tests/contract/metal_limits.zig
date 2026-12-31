@@ -47,6 +47,13 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch, fp8_nax41: bool) boo
     if (std.mem.startsWith(u8, d.name, "q27 out sums ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "lfm2 masked prompt "))
         return @import("metal_support.zig").tensor(tf.lfm2_moe.source.optionalAvailable(device), d.name);
+    if (std.mem.startsWith(u8, d.name, "nemochonk fitq2 ")) {
+        const tensor_only = std.mem.startsWith(u8, d.name, "nemochonk fitq2 exact_nax ") or
+            std.mem.startsWith(u8, d.name, "nemochonk fitq2 exact_nax_fast ") or
+            std.mem.startsWith(u8, d.name, "nemochonk fitq2 fp16_dense ") or
+            std.mem.startsWith(u8, d.name, "nemochonk fitq2 fp16_moe ");
+        return if (tensor_only) device.tensorUnits() else true;
+    }
     if (std.mem.startsWith(u8, d.name, "metal dory ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "hy4 units "))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
@@ -565,5 +572,19 @@ test "Metal launch map: every FITQ2 symbol exists in its resolved library" {
                 return error.TestUnexpectedResult;
             }
         }
+    }
+}
+
+test "Metal launch map: every NemoChonk FITQ2 symbol exists in its resolved library" {
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "nemochonk fitq2 ")) continue;
+        const source = try @import("metal_family_limits.zig").fitq2Source(std.testing.allocator, d.name);
+        defer std.testing.allocator.free(source.body);
+        const name = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+        var direct: [256]u8 = undefined;
+        var macro: [256]u8 = undefined;
+        const dstr = try std.fmt.bufPrint(&direct, "void {s}(", .{name});
+        const mstr = try std.fmt.bufPrint(&macro, "({s},", .{name});
+        try std.testing.expect(std.mem.indexOf(u8, source.body, dstr) != null or std.mem.indexOf(u8, source.body, mstr) != null);
     }
 }
