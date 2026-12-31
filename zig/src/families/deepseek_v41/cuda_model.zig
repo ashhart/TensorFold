@@ -246,6 +246,7 @@ pub const Model = struct {
         if (o.stage_rank != null) so.enabled = false;
         // rank 0's --prompt-cache-gib (or variable) on every rank: one resident limit, the same evictions
         so.resident_bytes = try @import("session_budget.zig").agree(&m.session.plan, so.resident_bytes, o.prompt_cache_gib);
+        try @import("session_protocol.zig").agreeDrafts(&m.session.plan, o.drafts);
         var prepared_boot = try @import("prepared_only.zig").fromEnv(gpa, io, m.tcfg.rank, world, cuda_stage.isStaged(o));
         defer if (prepared_boot) |*b| b.deinit();
         var cache: ?prepared.Cache = if (prepared_boot) |*b| b.takeCache() else null;
