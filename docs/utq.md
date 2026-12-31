@@ -24,7 +24,7 @@ Directory verification checks scale shapes and hashes the shard bytes. It does n
 
 ## Check a published layer
 
-The regular tests use all 39 pinned vectors. For a separate full-layer check, set `SHARD` to the downloaded [Qwen4 layer 0 source](https://huggingface.co/swbiggart/Qwen4-35B-A3B-UTQ-Sources/blob/ff4b37dfcd414df5801646dcf091ca069ca10ff6/model-utq-L000.safetensors) (423,572,352 bytes). Allow several GiB of free RAM for the decoded buffers.
+The regular tests use all 48 pinned vectors. For a separate full-layer check, set `SHARD` to the downloaded [Qwen4 layer 0 source](https://huggingface.co/swbiggart/Qwen4-35B-A3B-UTQ-Sources/blob/ff4b37dfcd414df5801646dcf091ca069ca10ff6/model-utq-L000.safetensors) (423,572,352 bytes). Allow several GiB of free RAM for the decoded buffers.
 
 ```sh
 zig run -O ReleaseFast --dep utq_format \

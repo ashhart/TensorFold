@@ -172,9 +172,50 @@ test "utq 0.3.0: rate_1p0 is presence-only on rectangular shards and manifest ra
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"quantization_config\":{\"quant_method\":\"utq\",\"required_features\":[\"lsb_ring\"]}}" });
     try std.testing.expectError(error.UnsupportedRequiredFeature, utq.manifest.verifyDir(gpa, io, dir, .{ .allow_empty_passthrough = true }));
 
+    // Explicit null quantization_config on a rate_high checkpoint -> fails closed.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"quantization_config\":null}" });
+    try std.testing.expectError(error.UnsupportedRequiredFeature, utq.manifest.verifyDir(gpa, io, dir, .{ .allow_empty_passthrough = true }));
+
     // Present in both -> passes.
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"quantization_config\":{\"quant_method\":\"utq\",\"required_features\":[\"lsb_ring\",\"rate_high\"]}}" });
     const summary = try utq.manifest.verifyDir(gpa, io, dir, .{ .allow_empty_passthrough = true });
     try std.testing.expectEqual(@as(u8, 14), summary.min_bpw_x2);
     try std.testing.expectEqual(@as(u8, 14), summary.max_bpw_x2);
+}
+
+test "utq 0.3.0: complete non-rate_high checkpoint accepts explicit null quantization_config" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const s_raw = try buildShard(gpa, 6, .gauss128_i8, "[\\\"lsb_ring\\\"]");
+    defer gpa.free(s_raw);
+    const s_sha = utq.luts.sha256Hex(s_raw);
+    try tmp.dir.writeFile(io, .{ .sub_path = "s0.safetensors", .data = s_raw });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data = "{}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "LICENSE", .data = "Apache-2.0" });
+    const idx =
+        "{\"metadata\":{\"packaging_mode\":\"complete\",\"utq_quantized_shards_only\":false}," ++
+        "\"weight_map\":{\"proj.trellis\":\"s0.safetensors\",\"proj.scales\":\"s0.safetensors\",\"proj.signs\":\"s0.safetensors\"}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx });
+
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const prov = "\"base_revision\":\"rev0\",\"base_manifest_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",";
+    const cfg = try std.fmt.allocPrint(
+        gpa,
+        "{{\"schema_version\":\"utq.v1\",\"min_reader_version\":1,\"mul_const\":\"0x6B859E4D\"," ++
+            "\"bit_order\":\"lsb_ring\",\"tile_shape\":\"32x8\",\"hadamard_block\":128,\"rot_out\":false," ++
+            "\"tail_bite\":true,\"signs_dtype\":\"packed_1bit_u32\",\"packaging_mode\":\"complete\",{s}" ++
+            "\"required_features\":[\"lsb_ring\"],\"shard_sha256\":{{\"s0.safetensors\":\"{s}\"}}," ++
+            "\"tensors\":{{\"proj\":{{\"kind\":\"dense\",\"bpw_x2\":6,\"codebook_id\":0,\"shard\":\"s0.safetensors\"}}}}}}",
+        .{ prov, s_sha },
+    );
+    defer gpa.free(cfg);
+    try tmp.dir.writeFile(io, .{ .sub_path = "utq_config.json", .data = cfg });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":null}" });
+    const summary = try utq.manifest.verifyDir(gpa, io, dir, .{ .allow_empty_passthrough = true });
+    try std.testing.expectEqual(@as(u8, 6), summary.min_bpw_x2);
+    try std.testing.expectEqual(@as(u8, 6), summary.max_bpw_x2);
 }

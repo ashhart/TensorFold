@@ -10,6 +10,7 @@ const tracked_fixtures = [_][]const u8{
     "manifest.json",
     "negative/neg_bpw_x2_1.safetensors",
     "negative/neg_bpw_x2_13.safetensors",
+    "negative/neg_bpw_x2_17.safetensors",
     "negative/neg_bpw_x2_mismatch.safetensors",
     "negative/neg_broken_signs_alias.safetensors",
     "negative/neg_codebook_map_conflict.safetensors",
@@ -66,6 +67,14 @@ const tracked_fixtures = [_][]const u8{
     "positive/pair_cb1_r11.safetensors",
     "positive/pair_cb1_r12.json",
     "positive/pair_cb1_r12.safetensors",
+    "positive/pair_cb1_r13.json",
+    "positive/pair_cb1_r13.safetensors",
+    "positive/pair_cb1_r14.json",
+    "positive/pair_cb1_r14.safetensors",
+    "positive/pair_cb1_r15.json",
+    "positive/pair_cb1_r15.safetensors",
+    "positive/pair_cb1_r16.json",
+    "positive/pair_cb1_r16.safetensors",
     "positive/pair_cb2_r08.json",
     "positive/pair_cb2_r08.safetensors",
     "positive/pair_cb2_r09.json",
@@ -76,6 +85,14 @@ const tracked_fixtures = [_][]const u8{
     "positive/pair_cb2_r11.safetensors",
     "positive/pair_cb2_r12.json",
     "positive/pair_cb2_r12.safetensors",
+    "positive/pair_cb2_r13.json",
+    "positive/pair_cb2_r13.safetensors",
+    "positive/pair_cb2_r14.json",
+    "positive/pair_cb2_r14.safetensors",
+    "positive/pair_cb2_r15.json",
+    "positive/pair_cb2_r15.safetensors",
+    "positive/pair_cb2_r16.json",
+    "positive/pair_cb2_r16.safetensors",
 };
 
 pub fn wire(b: *std.Build, parent: *std.Build.Step) void {
@@ -95,7 +112,7 @@ pub fn wire(b: *std.Build, parent: *std.Build.Step) void {
     const run = b.addRunArtifact(inspect);
     run.addPassthruArgs();
     b.step("utq-inspect", "Inspect a UTQ shard header or verify a checkpoint directory on CPU").dependOn(&run.step);
-    const step = b.step("test-utq-format", "UTQ v1 format, pinned LUTs, and 36-vector L1/L2/L3 conformance suite");
+    const step = b.step("test-utq-format", "UTQ v1 format, pinned LUTs, and 48-vector L1/L2/L3 conformance suite");
     parent.dependOn(step);
     const valid = b.addRunArtifact(inspect);
     valid.addArg("shard");
