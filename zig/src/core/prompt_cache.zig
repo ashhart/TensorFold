@@ -202,7 +202,7 @@ pub const Store = struct {
 
     pub fn remove(s: *Store, i: usize) void {
         std.debug.assert(s.entries.items[i].borrowers == 0);
-        s.ring.note(s.entries.items[i].tokens, s.entries.items[i].at, s.entries.items[i].removed_as);
+        if (!s.confidential_keep) s.ring.note(s.entries.items[i].salt, s.entries.items[i].tokens, s.entries.items[i].at, s.entries.items[i].removed_as);
         index.remove(s, s.entries.items[i]);
         const e = s.entries.orderedRemove(i);
         policy.unlink(s, e);
@@ -314,26 +314,27 @@ pub const Store = struct {
         var l = try s.lookupUser(a, prompt, @intCast(prompt.len), history_len, rewind_len, user_end, shared, starts, spans);
         // the first lookup's marks, kept for the pass from the start if no shorter kept state resumes
         var fresh_marks: ?[]const u32 = null;
-        var refused_restore = false;
+        var failed_at: u32 = 0;
         while (l.entry) |e| {
             if (s.family.vtable.restore(s.family.ptr, owner, e.saved)) |_| {
                 const at = e.at; // read before the reserve may evict the entry
                 s.resumedWithReason(e, prompt, null);
                 if (fresh_marks) |m| if (m.ptr != l.marks.ptr) a.free(m);
+                if (failed_at > at) @import("prompt_cache_miss.zig").applyRestoreFailure(s, &l, failed_at);
                 // Restored: this state may go too; a peer restores before it drops.
                 s.reserve(prompt, @intCast(prompt.len), null, l.marks, spans, @import("prompt_cache_reserve.zig").endpointFor(s, prompt, at, history_len, starts, spans));
                 return .{ .from = at, .marks = l.marks, .miss = l.miss, .why = l.why };
             } else |err| {
                 // a refused state is dropped, then the next shorter RAM state is tried before the pass from the start
                 if (fresh_marks == null) fresh_marks = l.marks else a.free(l.marks);
+                failed_at = @max(failed_at, e.at);
                 s.resumedWithReason(e, prompt, err);
-                refused_restore = true;
                 l = try s.lookupUserAt(a, prompt, @intCast(prompt.len), history_len, rewind_len, user_end, shared, starts, spans, false);
             }
         }
         const marks_ = fresh_marks orelse l.marks;
         if (fresh_marks != null and l.marks.ptr != marks_.ptr) a.free(l.marks);
-        if (refused_restore and l.miss != null) l.miss.?.reason = .restore_failed; // a state was chosen and its restore refused
+        if (failed_at > 0) @import("prompt_cache_miss.zig").applyRestoreFailure(s, &l, failed_at);
         s.reserve(prompt, @intCast(prompt.len), null, marks_, spans, @import("prompt_cache_reserve.zig").endpointFor(s, prompt, 0, history_len, starts, spans));
         return .{ .marks = marks_, .miss = l.miss, .why = l.why };
     }
