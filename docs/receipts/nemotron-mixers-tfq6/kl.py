@@ -10,6 +10,7 @@ USAGE = """python3 kl.py run TOOLS/quality_receipt run --paths prompt --tokens 1
 python3 kl.py table OUT...
 
 run: quality_receipt, less its second pass, which asks again for tokens only one side lists and stops at a near tie.
+Its own receipt needs that pass, so it ends by refusing one; run succeeds when both sides' answers are there.
 table: a row is one position of A's own greedy answer, scored by both. Tokens both list keep their probability and the
 rest is one bin on each side, so the KL is a lower bound. Means and standard errors are over prompts,
 and each kind of prompt has its own mean."""
@@ -57,7 +58,11 @@ def run(tool, *args):
     import qr_collect
     qr_collect.fill = lambda server, pack, doc, other, log=None: doc
     sys.argv = [tool, *args]
-    runpy.run_path(tool + "/__main__.py", run_name="__main__")
+    out = args[args.index("--out") + 1]
+    try:
+        runpy.run_path(tool + "/__main__.py", run_name="__main__")
+    except SystemExit:
+        print(f"{out}: {len(rows(out + '/reference.json'))} and {len(rows(out + '/optin.json'))} prompts scored, no receipt of its own")
 
 
 if __name__ == "__main__":
