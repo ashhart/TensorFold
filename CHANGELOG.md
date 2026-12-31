@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core page disk: run read-ahead on a dedicated worker thread with writer-generation guarding (#12741)
+
 - Vulkan: cover compute hazards across in-batch buffer transfers (#12720)
 
 - Hunyuan-4 Flash Metal: add FITQ 2.0 routed experts, EXL3 NAX h5 (2.5 bpw), and 4/6-bit MLX affine backbone and DFly2.1 support (#12646)
