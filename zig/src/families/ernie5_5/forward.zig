@@ -74,7 +74,17 @@ pub const HcaBufs = struct {
     y: u64,
     halves: u64, // fp32 [2][n][hidden]
     parts: cuda.mla.Partials,
+    spans: []const HcaSpan = &.{}, // a round's streams, each turned from its own first position; none: the one above
+
+    fn streams(b: *const HcaBufs, one: *[1]HcaSpan, p0: u64, n: usize, nch: usize) []const HcaSpan {
+        if (b.spans.len != 0) return b.spans;
+        one.* = .{.{ .store = b.store, .st = b.st, .block_pos = b.block_pos, .p0 = p0, .n = n, .nch = nch }};
+        return one;
+    }
 };
+
+/// A stream's rows in an HCA call: its state, its first position and its chunks, and its first row among the call's.
+pub const HcaSpan = struct { store: u64, st: u64, block_pos: u64, p0: u64, offset: usize = 0, n: usize, nch: usize };
 
 /// The list width and chunks an HCA call over `n` rows from p0 takes.
 pub const Lists = struct { w: usize, nch: usize };
@@ -85,34 +95,43 @@ pub fn hcaShared(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights
     const hidden: usize = c.hidden;
     const hd: usize = a.head_dim;
     const eps: f32 = @floatCast(c.eps);
-    if (hd != hca.head_dim or p0 + n > store.positions or (store.chunk != 0 and n > store.chunk)) return error.HcaShape;
+    var one: [1]HcaSpan = undefined;
+    const spans = b.streams(&one, p0, n, 0);
+    if (hd != hca.head_dim) return error.HcaShape;
+    // the rings hold a stream's own call; the work rows, all n
+    for (spans) |v| if (v.p0 + v.n > store.positions or v.offset + v.n > n or (store.chunk != 0 and v.n > store.chunk)) return error.HcaShape;
     try k.mm(s, h, hidden, n, w.q_down, b.qr, .bf16);
     try k.mm(s, h, hidden, n, w.kv, b.kv, .bf16);
     try k.norms.rms(s, b.qr, .bf16, w.q_norm, b.qrn, .bf16, n, a.q_lora, eps);
     try k.norms.rms(s, b.kv, .bf16, w.kv_norm, b.kvn, .bf16, n, hd, eps);
     // the window's keys: kvn's rows at their positions' ring rows, their rope dims turned
-    for (state.pieces(p0, n, store.windowRing())) |pc| {
+    for (spans) |v| for (state.pieces(v.p0, v.n, store.windowRing())) |pc| {
         if (pc.n == 0) continue;
-        const win = b.store + (store.compressed() + pc.at) * hd * 2;
-        try k.copy2d(s, b.kvn + pc.off * hd * 2, pc.n * hd * 2, win, pc.n * hd * 2, pc.n * hd * 2, 1);
-        try k.mla.rope(s, .{ .x = win + hca.nope * 2, .x_row = hd, .x_head = 0, .out = win + hca.nope * 2, .o_row = hd, .o_head = 0 }, pc.n, 1, b.pos + pc.off * 4, b.freq, 1);
-    }
-    // the compressor: kv and score in fp32 at their positions' ring rows (one product, its rows moved if they wrap)
+        const off = v.offset + pc.off;
+        const win = v.store + (store.compressed() + pc.at) * hd * 2;
+        try k.copy2d(s, b.kvn + off * hd * 2, pc.n * hd * 2, win, pc.n * hd * 2, pc.n * hd * 2, 1);
+        try k.mla.rope(s, .{ .x = win + hca.nope * 2, .x_row = hd, .x_head = 0, .out = win + hca.nope * 2, .o_row = hd, .o_head = 0 }, pc.n, 1, b.pos + off * 4, b.freq, 1);
+    };
+    // the compressor: kv and score in fp32 at their positions' ring rows (one product, its rows moved if not one run)
     const row = 2 * hd * 4;
-    const sp = state.pieces(p0, n, store.stRing());
-    if (sp[1].n == 0) {
-        try k.mm(s, h, hidden, n, w.ckv, b.st + sp[0].at * row, .f32);
+    const run = state.pieces(spans[0].p0, spans[0].n, store.stRing());
+    if (spans.len == 1 and run[1].n == 0) {
+        try k.mm(s, h, hidden, n, w.ckv, spans[0].st + run[0].at * row, .f32);
     } else {
         if (b.st_wrap == 0) return error.HcaShape;
         try k.mm(s, h, hidden, n, w.ckv, b.st_wrap, .f32);
-        for (sp) |pc| try k.copy2d(s, b.st_wrap + pc.off * row, pc.n * row, b.st + pc.at * row, pc.n * row, pc.n * row, 1);
+        for (spans) |v| for (state.pieces(v.p0, v.n, store.stRing())) |pc| {
+            if (pc.n != 0) try k.copy2d(s, b.st_wrap + (v.offset + pc.off) * row, pc.n * row, v.st + pc.at * row, pc.n * row, pc.n * row, 1);
+        };
     }
     // each block the rows finish, from its 128 ring rows (whole blocks lie in a row: the ring is whole blocks)
-    const done = state.blocks(p0, n);
-    for (state.pieces(done.first * hca.ratio, done.count * hca.ratio, store.stRing())) |pc| {
-        if (pc.n == 0) continue;
-        const j = pc.off / hca.ratio;
-        try k.hca.compress(s, b.st + pc.at * row, w.ape, w.c_norm, b.freq, b.block_pos + pc.off * 4, b.store + (done.first + j) * hd * 2, .{ .rows = pc.n / hca.ratio }, eps);
+    for (spans) |v| {
+        const done = state.blocks(v.p0, v.n);
+        for (state.pieces(done.first * hca.ratio, done.count * hca.ratio, store.stRing())) |pc| {
+            if (pc.n == 0) continue;
+            const j = pc.off / hca.ratio;
+            try k.hca.compress(s, v.st + pc.at * row, w.ape, w.c_norm, b.freq, v.block_pos + pc.off * 4, v.store + (done.first + j) * hd * 2, .{ .rows = pc.n / hca.ratio }, eps);
+        }
     }
 }
 
@@ -198,7 +217,17 @@ pub const DsaBufs = struct {
     y: u64,
     halves: u64, // fp32 [2][n][hidden]
     parts: cuda.mla.Partials,
+    spans: []const DsaSpan = &.{}, // a round's streams; none: the one stream above, over all n rows
+
+    fn streams(b: *const DsaBufs, one: *[1]DsaSpan, p0: u64, n: usize) []const DsaSpan {
+        if (b.spans.len != 0) return b.spans;
+        one.* = .{.{ .cache = b.cache, .pages = b.pages, .ids = b.ids, .ixk = b.ixk, .icnt = b.icnt, .p0 = p0, .n = n }};
+        return one;
+    }
 };
+
+/// A stream's rows in a DSA call: its state (DsaBufs' own fields), its first position, its first row among the call's.
+pub const DsaSpan = struct { cache: u64, pages: window.Pages, ids: []const u32, ixk: u64, icnt: u64, p0: u64, offset: usize = 0, n: usize };
 
 /// The rows [first, first + count) of a call whose indexer scores and picks a rank makes: all, or its share at world 2.
 pub const Rows = struct { first: usize, count: usize };
@@ -229,28 +258,34 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     const kl: usize = m.kv_lora;
     const row: usize = kl + m.rope;
     const eps: f32 = @floatCast(c.eps);
-    if (p0 + n > positions or ix.dim != key.head_dim or own.first + own.count > n) return error.DsaShape;
+    var one: [1]DsaSpan = undefined;
+    const spans = b.streams(&one, p0, n);
+    if (ix.dim != key.head_dim or own.first + own.count > n or (spans.len > 1 and own.count != n)) return error.DsaShape;
+    for (spans) |v| if (v.p0 + v.n > positions or v.offset + v.n > n) return error.DsaShape;
     try k.mm(s, h, hidden, n, w.q_a, b.qr, .bf16);
     try k.mm(s, h, hidden, n, w.kv_a, b.kv, .bf16);
     try k.norms.rms(s, b.qr, .bf16, w.q_norm, b.qrn, .bf16, n, ql, eps);
     // the latent rows: kv_a's first kv_lora normed, its rope dims turned at the row's position, a page's run at a time
     try k.copy2d(s, b.kv, row * 2, b.kvc, kl * 2, kl * 2, n);
     try k.norms.rms(s, b.kvc, .bf16, w.kv_norm, b.kvn, .bf16, n, kl, eps);
-    const pg = b.pages;
-    if (pg.pt != 0 and (pg.rows == 0 or b.ids.len * pg.rows < p0 + n)) return error.DsaShape;
-    var off: usize = 0;
-    while (off < n) {
-        const p = p0 + off;
-        const run = if (pg.pt == 0) n else @min(n - off, pg.rows - p % pg.rows);
-        const at = if (pg.pt == 0) p else b.ids[p / pg.rows] * pg.step + p % pg.rows;
-        const crow = b.cache + at * row * 2;
-        try k.copy2d(s, b.kvn + off * kl * 2, kl * 2, crow, row * 2, kl * 2, run);
-        try k.mla.rope(s, .{ .x = b.kv + (off * row + kl) * 2, .x_row = row, .x_head = 0, .out = crow + kl * 2, .o_row = row, .o_head = 0 }, run, 1, b.pos + off * 4, b.inv, 1);
-        off += run;
+    for (spans) |v| {
+        const pg = v.pages;
+        if (pg.pt != 0 and (pg.rows == 0 or v.ids.len * pg.rows < v.p0 + v.n)) return error.DsaShape;
+        var off: usize = 0;
+        while (off < v.n) {
+            const p = v.p0 + off;
+            const from = v.offset + off;
+            const run = if (pg.pt == 0) v.n else @min(v.n - off, pg.rows - p % pg.rows);
+            const at = if (pg.pt == 0) p else v.ids[p / pg.rows] * pg.step + p % pg.rows;
+            const crow = v.cache + at * row * 2;
+            try k.copy2d(s, b.kvn + from * kl * 2, kl * 2, crow, row * 2, kl * 2, run);
+            try k.mla.rope(s, .{ .x = b.kv + (from * row + kl) * 2, .x_row = row, .x_head = 0, .out = crow + kl * 2, .o_row = row, .o_head = 0 }, run, 1, b.pos + from * 4, b.inv, 1);
+            off += run;
+        }
     }
     // the indexer: keys at their positions, q turned, fp32 weights, scores over every key so far, top-k, window
     try k.mm(s, h, hidden, n, w.ix_k, b.ixk_raw, .bf16);
-    try x.index.keys(s, b.ixk_raw, w.k_w, w.k_b, b.ixk + p0 * ix.dim * 2, b.pos, b.inv, .{ .rows = n });
+    for (spans) |v| try x.index.keys(s, b.ixk_raw + v.offset * ix.dim * 2, w.k_w, w.k_b, v.ixk + v.p0 * ix.dim * 2, b.pos + v.offset * 4, b.inv, .{ .rows = v.n });
     try k.mm(s, b.qrn, ql, n, w.ix_q, b.qi_raw, .bf16);
     const src: cuda.qk_rows.Src = .{ .q = b.qi_raw, .q_ld = @intCast(ix.heads * ix.dim), .q_hs = @intCast(ix.dim), .k = 0, .k_ld = 0, .k_hs = 0 };
     try x.qk.rowsFrom(s, src, .{ .h = ix.heads, .hk = 0, .dim = ix.dim }, .{ .inv = b.inv, .rot = cuda.mla.rope_width }, b.pos, null, .{ .q = b.qi, .k = 0, .v = 0 }, n);
@@ -258,29 +293,36 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     const ix_scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(@as(usize, ix.dim) * ix.heads))));
     // score_rows rows a turn, each over the keys its rows count (a row's scores and picks do not depend on the others)
     const step = if (b.score_rows == 0) n else b.score_rows;
-    const end = own.first + own.count;
-    var r0: usize = own.first;
-    while (r0 < end) : (r0 += step) {
-        const nr = @min(step, end - r0);
-        const ln = p0 + r0 + nr;
-        const sh: cuda.sparse_index.Scores = .{ .rows = nr, .n = ln, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = ln, .scale = ix_scale };
-        const q = b.qi + r0 * ix.heads * ix.dim * 2;
-        const wq = b.wts + r0 * ix.heads * 4;
-        const cnt = b.icnt + r0 * 4;
-        // A prompt chunk shares each key across heads and rows, a long conversation's verify window across heads.
-        if (nr > cuda.sparse_index.r8_rows) {
-            try x.si.runScoresR8(s, q, b.ixk, wq, cnt, b.scores, sh);
-        } else {
-            try if (ln < index_cuda.long_keys) x.si.runScores(s, q, b.ixk, wq, cnt, b.scores, sh) else x.si.runScoresR1(s, q, b.ixk, wq, cnt, b.scores, sh);
+    for (spans) |v| {
+        const end = if (spans.len == 1) own.first + own.count else v.n;
+        var r0: usize = if (spans.len == 1) own.first else 0;
+        while (r0 < end) : (r0 += step) {
+            const nr = @min(step, end - r0);
+            const ln = v.p0 + r0 + nr;
+            const at = v.offset + r0;
+            const sh: cuda.sparse_index.Scores = .{ .rows = nr, .n = ln, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = ln, .scale = ix_scale };
+            const q = b.qi + at * ix.heads * ix.dim * 2;
+            const wq = b.wts + at * ix.heads * 4;
+            const cnt = v.icnt + r0 * 4;
+            // A prompt chunk shares each key across heads and rows, a long conversation's verify window across heads.
+            if (nr > cuda.sparse_index.r8_rows) {
+                try x.si.runScoresR8(s, q, v.ixk, wq, cnt, b.scores, sh);
+            } else {
+                try if (ln < index_cuda.long_keys) x.si.runScores(s, q, v.ixk, wq, cnt, b.scores, sh) else x.si.runScoresR1(s, q, v.ixk, wq, cnt, b.scores, sh);
+            }
+            try x.topk.run(s, b.scores, cnt, b.picks + at * window.topk * 4, b.picked + at * 4, .{ .rows = nr, .ld = ln, .k = window.topk });
         }
-        try x.topk.run(s, b.scores, cnt, b.picks + r0 * window.topk * 4, b.picked + r0 * 4, .{ .rows = nr, .ld = ln, .k = window.topk });
     }
 }
 
 /// The n rows' key lists from every row's picks (dsaShared's, gathered at world 2) and the window before each row.
 pub fn dsaLists(x: DsaKernels, s: cuda.Stream, b: DsaBufs, n: usize) !void {
     const list = window.topk + window.window;
-    try x.index.merge(s, b.picks, b.picked, b.pos, b.tok, b.cnt, .{ .rows = n, .k = window.topk, .w = list }, b.pages, b.pool_pages);
+    var one: [1]DsaSpan = undefined;
+    for (b.streams(&one, 0, n)) |v| {
+        const at = v.offset * 4;
+        try x.index.merge(s, b.picks + at * window.topk, b.picked + at, b.pos + at, b.tok + at * list, b.cnt + at, .{ .rows = v.n, .k = window.topk, .w = list }, v.pages, b.pool_pages);
+    }
 }
 
 /// The sparse attention's chunks a full list takes.
@@ -333,10 +375,16 @@ pub fn dsaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Confi
     const nch = dsaChunks();
     try k.mm(s, b.qrn, m.q_lora, n, w.q_b_ranks[i], r.q, .bf16);
     try k.mla.absorbQ(s, r.q, qh, w.wk + i * rh * nope * kl * 2, r.qa, row, n, rh, nope, kl);
-    try k.mla.rope(s, .{ .x = r.q + nope * 2, .x_row = rh * qh, .x_head = qh, .out = r.qa + kl * 2, .o_row = rh * row, .o_head = row }, n, rh, b.pos, b.inv, 1);
     const scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(qh))));
-    try k.mla.chunksOn(s, r.qa, b.cache, b.pos, .{ .tokens = b.tok, .counts = b.cnt, .w = window.topk + window.window, .sparse = true }, r.parts, n, rh, nch, scale);
-    try k.mla.mergeSink(s, r.parts, w.sinks + i * rh * 4, r.ol, n, rh, nch);
+    const list = window.topk + window.window;
+    var one: [1]DsaSpan = undefined;
+    for (b.streams(&one, 0, n)) |v| {
+        const at = v.offset * 4;
+        const qa = r.qa + v.offset * rh * row * 2;
+        try k.mla.rope(s, .{ .x = r.q + (v.offset * rh * qh + nope) * 2, .x_row = rh * qh, .x_head = qh, .out = qa + kl * 2, .o_row = rh * row, .o_head = row }, v.n, rh, b.pos + at, b.inv, 1);
+        try k.mla.chunksOn(s, qa, v.cache, b.pos + at, .{ .tokens = b.tok + at * list, .counts = b.cnt + at, .w = list, .sparse = true }, r.parts, v.n, rh, nch, scale);
+        try k.mla.mergeSink(s, r.parts, w.sinks + i * rh * 4, r.ol + v.offset * rh * kl * 2, v.n, rh, nch);
+    }
     try k.mla.expandV(s, r.ol, w.wv + i * rh * vd * kl * 2, r.o, n, rh, vd, kl);
     if (sp) |t| try hca_cuda.vhaZPartWith(x.z, s, r.o, w.u + i * rh * hca.vha_rank * 2, t.zparts + i * n * vd * hca.vha_rank * 4, n, vd, rh);
 }
@@ -424,11 +472,15 @@ pub fn hcaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Confi
     const eps: f32 = @floatCast(c.eps);
     try k.mm(s, b.qrn, a.q_lora, n, w.q_up_ranks[i], r.q, .bf16);
     try k.norms.rms(s, r.q, .bf16, null, r.qn, .bf16, n * rh, hd, eps);
-    const qrope = r.qn + hca.nope * 2;
-    try k.mla.rope(s, .{ .x = qrope, .x_row = rh * hd, .x_head = hd, .out = qrope, .o_row = rh * hd, .o_head = hd }, n, rh, b.pos, b.freq, 1);
     const attn = k.attn orelse return error.NoHcaAttention;
     const scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(hd))));
-    try attn.attend(k.mla, s, r.qn, b.store, b.tok, b.cnt, w.sinks + i * rh * 4, r.parts, r.o, .{ .rows = n, .heads = rh, .w = l.w, .nch = l.nch }, scale);
+    var one: [1]HcaSpan = undefined;
+    for (b.streams(&one, 0, n, l.nch)) |v| {
+        const at = v.offset * rh * hd * 2;
+        const qrope = r.qn + at + hca.nope * 2;
+        try k.mla.rope(s, .{ .x = qrope, .x_row = rh * hd, .x_head = hd, .out = qrope, .o_row = rh * hd, .o_head = hd }, v.n, rh, b.pos + v.offset * 4, b.freq, 1);
+        try attn.attend(k.mla, s, r.qn + at, v.store, b.tok + v.offset * l.w * 4, b.cnt + v.offset * 4, w.sinks + i * rh * 4, r.parts, r.o + at, .{ .rows = v.n, .heads = rh, .w = l.w, .nch = v.nch }, scale);
+    }
     if (sp) |t| try hca_cuda.vhaZPartWith(x.z, s, r.o, w.u + i * rh * hca.vha_rank * 2, t.zparts + i * n * hd * hca.vha_rank * 4, n, hd, rh);
 }
 
@@ -454,7 +506,11 @@ pub fn hcaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config
     switch (z) {
         .sum => |single| {
             try hca_cuda.vhaOutPartWith(x.out, s, r.o, v, single, r.ov, n, hd, rh);
-            try hca_cuda.invRopeHeadsWith(x.inv, s, r.ov, b.freq, b.pos, r.oi, n, rh);
+            var one: [1]HcaSpan = undefined;
+            for (b.streams(&one, 0, n, 0)) |t| {
+                const at = t.offset * rh * hd * 2;
+                try hca_cuda.invRopeHeadsWith(x.inv, s, r.ov + at, b.freq, b.pos + t.offset * 4, r.oi + at, t.n, rh);
+            }
         },
         .slots => try hca_cuda.gatheredWith(x.back, s, r.o, v, sp.zparts, r.oi, n, hd, rh, .{ .freq = b.freq, .pos = b.pos }),
         .done => {},
