@@ -172,12 +172,6 @@ fn draw(m: *Metal, s: *lanes.Stream, logits_: []const u16, pos: u64, mask: []con
     return lanes.gpu_full.sampleGreedyHost(u16, m.a, logits_, m.values, s.sampling, null, pos, mask);
 }
 
-fn answer(m: *Metal, token: u32) !u64 {
-    m.next = try std.math.add(u64, m.next, 1);
-    m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
-    return m.next;
-}
-
 fn first(ptr: *anyopaque, s: *lanes.Stream, pos: u64) !u64 {
     return firstMasked(ptr, s, pos, &.{});
 }
@@ -186,7 +180,7 @@ fn firstMasked(ptr: *anyopaque, s: *lanes.Stream, pos: u64, mask: []const u32) !
     const m = self(ptr);
     const slot = try m.find(s);
     if (pos != m.state.streams[slot].pos) return error.LingPosition;
-    return answer(m, try draw(m, s, m.logits(slot), pos, mask));
+    return m.answers.push(try draw(m, s, m.logits(slot), pos, mask));
 }
 
 fn writeSampleRow(m: *Metal, row: usize, sample: lanes.Sampling, pos: u64) void {
@@ -214,20 +208,17 @@ fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64 {
         writeSampleRow(m, 0, s.sampling.?, pos);
         try m.runModeSampled(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, .all, &.{.{ .first = 0, .count = 1 }}, 0);
         m.state.advance(slot, 1, true, 1);
-        return answer(m, m.scratch.tokens.slice(u32, 1)[0]);
+        return m.answers.push(m.scratch.tokens.slice(u32, 1)[0]);
     }
     try m.run(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token});
     m.state.advance(slot, 1, true, 1);
-    if (is_greedy) return answer(m, m.scratch.tokens.slice(u32, 1)[0]);
+    if (is_greedy) return m.answers.push(m.scratch.tokens.slice(u32, 1)[0]);
     storeLast(m, slot, 0);
-    return answer(m, try draw(m, s, m.logits(slot), pos, &.{}));
+    return m.answers.push(try draw(m, s, m.logits(slot), pos, &.{}));
 }
 
 fn read(ptr: *anyopaque, handle: u64) !u32 {
-    const m = self(ptr);
-    const value = m.answers[handle % m.answers.len];
-    if (handle == 0 or value.handle != handle) return error.LingStaleDraw;
-    return value.token;
+    return self(ptr).answers.read(handle) orelse error.LingStaleDraw;
 }
 
 fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {

@@ -219,3 +219,22 @@ pub fn sampleGreedyHost(comptime T: type, gpa: Allocator, logits: []const T, val
     if (t) |st| return sample(gpa, values, st, @intCast(position), null);
     return greedy(values);
 }
+
+/// Fixed ring mapping monotonic draw handles (`>= 1`) to drawn token IDs.
+pub const AnswerRing = struct {
+    pub const Entry = struct { handle: u64 = 0, token: u32 = 0 };
+    entries: [4096]Entry = @splat(.{}),
+    next: u64 = 0,
+
+    pub fn push(r: *AnswerRing, token: u32) error{Overflow}!u64 {
+        r.next = try std.math.add(u64, r.next, 1);
+        r.entries[r.next % r.entries.len] = .{ .handle = r.next, .token = token };
+        return r.next;
+    }
+
+    pub fn read(r: *const AnswerRing, handle: u64) ?u32 {
+        const value = r.entries[handle % r.entries.len];
+        if (handle == 0 or value.handle != handle) return null;
+        return value.token;
+    }
+};
