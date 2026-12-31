@@ -119,6 +119,7 @@ pub const qsa_paged_layout = @import("qsa_paged_layout.zig");
 pub const qsa_select_contract = @import("qsa_select_contract.zig");
 pub const qsa_attn_contract = @import("qsa_attn_contract.zig");
 pub const qsa_backward = @import("qsa_backward.zig");
+pub const living_backward = @import("living_backward.zig");
 pub const qsa_control_source = @import("qsa_control_source.zig");
 pub const cuda_ple = @import("cuda_ple.zig");
 pub const metal_ple = @import("metal_ple.zig");
@@ -158,6 +159,7 @@ test {
     _ = cuda_tfq6_pack;
     _ = qsa_backward;
     _ = @import("utq_embed_test.zig");
+    _ = living_backward;
     _ = metal_control;
     if (@hasDecl(@import("core"), "tfq6_format")) _ = metal_tfq6_layout;
     _ = @import("ane_policy.zig");
