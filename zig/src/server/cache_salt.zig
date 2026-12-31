@@ -30,6 +30,12 @@ pub fn ofRequest(srv: *const Server, salt: u64, digest: ?[32]u8) u64 {
     return withKey(&srv.tool_ids, srv.config.cache_salt_per_key, salt, digest);
 }
 
+/// Request cache salt shared across routes: keep_seconds never yields 0, else follows --cache-salt-per-key.
+pub fn resolve(srv: *const Server, raw_salt: u64, keep_seconds: u32, digest: ?[32]u8) u64 {
+    if (keep_seconds > 0) return @import("keep_seconds.zig").keepSalt(&srv.tool_ids, raw_salt, digest);
+    return ofRequest(srv, raw_salt, digest);
+}
+
 /// HMAC-SHA-256 under the server's secret over a domain, the earlier salt and one part; never 0 (0 is no salt).
 fn mix(secret: *const Key, prior: u64, comptime tag: []const u8, part: []const u8) u64 {
     var h = secret.mac; // the tool-call ids' key (ids.zig): a salt can't be tested offline against an exposed cache key

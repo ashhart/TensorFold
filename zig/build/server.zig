@@ -225,6 +225,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const mem_refusal = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"memory refusal contract:"} }));
     b.step("test-memory-refusal-contract-host", "Fail-closed HTTP 500/503/413 JSON refusal contracts under OOM and memory pressure").dependOn(&mem_refusal.step);
     all.dependOn(&mem_refusal.step);
+    const prefill_route = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "prefill route:", "auth scopes:" } }));
+    b.step("test-prefill-route-host", "POST /v1/prefill: opt-in prefill-ahead, per-key cache isolation, refusals and auth scopes").dependOn(&prefill_route.step);
+    all.dependOn(&prefill_route.step);
     b.step("test-muse-glimmer-schema-host", "Muse Glimmer chat templates get a json response_format; HfText and the chat route, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"muse_schema_test."} })).step);
     b.step("test-recipient-grammar-host", "Muse replies under response_format: the grammar the engine gets and the reply read back, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "recipient grammar:", "recipient replies:", "recipient cut:", "structure field:", "tool_grammar.", "tool_grammar_auto_test." } })).step);
     b.step("test-tool-grammar-xml-host", "XML tool parameter schema sanitization and style isolation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "tool_grammar.", "tool_grammar_xml_schema." } })).step);
