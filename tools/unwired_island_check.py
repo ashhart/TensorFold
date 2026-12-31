@@ -68,7 +68,7 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/scope", "core/shared_kv.zig", "core/shared_kv_digest.zig",
     "core/sioq_loader.zig", "core/sioq_v098_c12.zig", "core/sioq_v098_hi.zig",
     "core/sioq_v098_reader.zig", "core/sioq_v098_tier_sizes.zig", "core/sioq_v098_types.zig",
-    "core/sioq_v098_validate.zig", "core/stream_load", "core/stream_load_files.zig",
+    "core/sioq_v098_validate.zig",
     "core/suffix_drafter", "core/tfq5_moe_group_emu.zig", "core/tier_hud",
     "core/tier_residency", "core/tp_reduce", "core/tune_runner.zig",
     "core/tune_select.zig", "core/ue8m0_codec", "core/verify_seal",
@@ -77,7 +77,7 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/w4a8_nax.zig", "core/warm_pool", "core/weight_only_cuda.zig",
     "core/weight_only_metal.zig", "core/weight_readout", "core/workspace_draft",
     "core/wsp_metal.zig", "core/wsp_metal_contract.zig", "core/wsp_readout.zig",
-    "core/y4m.zig", "core/zero_trust", "formats/tfimage",
+    "core/y4m.zig", "core/zero_trust",
 })
 
 
