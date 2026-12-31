@@ -120,6 +120,7 @@ pub const Entry = struct {
     remote: bool = false, // built on another machine's prefix (#1594 step 2b): a stream resuming it is remote too
     spliced: bool = false, // compacted via zero-RoPE KV splice: non-shared across conversations, never disk-written
     anchor: bool = false, // pre-reasoning or mutated-turn complete-message boundary anchor: protected from supersession
+    recalled: bool = false, // freshly recalled from disk for this lookup; cleared once resumedWithReason commits it
 };
 pub const Counts = struct { hits: u64 = 0, misses: u64 = 0, kept: u64 = 0, evicted: u64 = 0, refused: u64 = 0, failed: u64 = 0, trimmed: u64 = 0, lookup_failed: u64 = 0, spliced: u64 = 0 };
 pub const RestoreDetails = @import("prompt_cache_restore.zig").Details;
@@ -550,38 +551,7 @@ pub const Store = struct {
     pub const keepBorn = @import("prompt_cache_keep.zig").keepBorn;
 
     /// A learned state on disk longer than `have`, read back as a shared entry; else `have` (none, or reading failed).
-    pub fn recall(s: *Store, prompt: []const u32, born: u32, starts: []const u32, spans: []const modes.Span, have: ?*Entry) ?*Entry {
-        const im = s.imprint orelse return have;
-        const read = s.family.vtable.read orelse return have;
-        const m = im.best(prompt, starts, s.rules.planned, if (have) |x| x.at else 0) orelse return have;
-        if (s.image_frame != 0 or !images.diskSafe(m.tokens) or !images.equal(&.{}, s.image_query orelse &.{}, @intCast(m.tokens.len))) return have;
-        if (!modes.equal(&.{}, spans, m.at)) return have; // the request decodes rows the learned prompt pass prefilled
-        const bytes = s.family.vtable.bytes(s.family.ptr, m.at);
-        while (bytes <= s.budget and (s.held + s.spare() + bytes > s.budget or s.entries.items.len >= s.most)) {
-            s.remove(@import("rows_pin.zig").victimOthers(s, have, prompt, born, bytes, 1) orelse return have);
-            s.counts.evicted += 1;
-        }
-        if (bytes > s.budget) return have;
-        const e = s.gpa.create(Entry) catch return have;
-        e.* = .{ .tokens = &.{}, .at = m.at, .saved = undefined, .bytes = bytes, .born = born, .used = s.clock, .seen = .of(s, m.tokens, &.{}, m.starts, m.at), .last = &.{}, .shared = true };
-        e.tokens = s.gpa.dupe(u32, m.tokens) catch return s.drop(e, have, false);
-        e.last = s.gpa.dupe(u32, prompt) catch return s.drop(e, have, false);
-        const key = m.key;
-        e.saved = read(s.family.ptr, im.dir, key, m.at) catch |err| {
-            note("reading the learned {d} tokens failed ({s}); forgotten, a later pass learns them again", .{ e.at, @errorName(err) });
-            learned.unlearn(s, im, key);
-            return s.drop(e, have, false);
-        };
-        im.touch(key);
-        index.add(s, e) catch return s.drop(e, have, true);
-        policy.link(s, e);
-        s.held += bytes;
-        if (!@import("builtin").is_test) std.log.info("prompt cache: read {d} learned tokens from disk", .{m.at});
-        return e;
-    }
-
-    /// A half-made recalled entry undone (`saved` once read); the lookup goes on with `have`.
-    const drop = @import("prompt_anchors.zig").dropRecalled;
+    pub const recall = @import("prompt_cache_recall.zig").recall;
     /// One log line after a prompt pass: where it resumed, how many states it kept, and what the store holds.
     pub const report = @import("prompt_cache_report.zig").report;
     pub const fail = @import("prompt_cache_note.zig").fail;

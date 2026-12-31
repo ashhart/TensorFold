@@ -55,7 +55,7 @@ pub const State = struct {
 };
 
 /// A block file's bytes, and how many states name it.
-pub const Block = struct { bytes: u64, refs: u32 = 0 };
+pub const Block = struct { bytes: u64, refs: u32 = 0, held: bool = false };
 
 pub const Counts = struct { written: u64 = 0, read: u64 = 0, reads: u64 = 0, writes: u64 = 0, skipped: u64 = 0, failed: u64 = 0, evicted: u64 = 0, verified: u64 = 0, differed: u64 = 0, waited: u64 = 0 };
 
@@ -145,6 +145,7 @@ pub const Rows = struct {
     compress_ratio: @import("rows_compress_io.zig").Ratio = .{},
     forget_pending: @import("rows_forget.zig").Pending = .{},
     pinned_disk: ?Name = null, // disk state being restored: skipped by disk eviction while making RAM room
+    home: u64 = 0, // the token this open wrote to the root's `home-<id>` (rows_home.zig); 0: none could be written
 
     /// The store under `o.root` for `o.identity` (made 0700 when missing); its files are read, unreferenced blocks go.
     pub fn open(gpa: Allocator, family: pc.Snapshots, o: Options) !*Rows {
@@ -153,10 +154,11 @@ pub const Rows = struct {
         try makePath(gpa, r.dir);
         var dropped: @import("rows_dropped.zig").Dropped = .{};
         defer dropped.flush(); // said even when the open fails part way
-        try r.scan(&dropped);
-        try r.settle(&dropped);
+        const unavailable = try r.scan(&dropped);
+        try r.settle(&dropped, unavailable);
         r.expire(true);
         r.stamp();
+        r.home = @import("rows_home.zig").claim(r);
         r.sync_writes = o.sync_writes or try platform.environment.read(bool, "TENSORFOLD_ROWS_SYNC", false);
         r.reclaim_others = o.reclaim_others;
         r.staging_bytes = o.staging_bytes;
@@ -168,7 +170,7 @@ pub const Rows = struct {
     }
 
     /// A store holding only its names, nothing read: from here `deinit` alone owns `r` and its strings.
-    fn init(gpa: Allocator, family: pc.Snapshots, o: Options) !*Rows {
+    pub fn init(gpa: Allocator, family: pc.Snapshots, o: Options) !*Rows {
         const img = family.vtable.rows orelse return error.RowsUnsupported;
         const cadence_policy = o.cadence orelse try cadence.Policy.fromEnv();
         const r = try gpa.create(Rows);
@@ -300,7 +302,7 @@ pub const Rows = struct {
         var gone: std.ArrayList(chain.Stem) = .empty;
         defer gone.deinit(r.gpa);
         var it = r.blocks.iterator();
-        while (it.next()) |kv| if (kv.value_ptr.refs == 0 and !write.wanted(r, kv.key_ptr.*)) gone.append(r.gpa, kv.key_ptr.*) catch {};
+        while (it.next()) |kv| if (kv.value_ptr.refs == 0 and !kv.value_ptr.held and !write.wanted(r, kv.key_ptr.*)) gone.append(r.gpa, kv.key_ptr.*) catch {};
         if (gone.items.len > 0) write.fence(r);
         for (gone.items) |n| {
             r.file_io.unlinkName(r.dir, n, ".blk") catch continue;
@@ -393,33 +395,9 @@ pub const Rows = struct {
         return w.bytes + bytes <= r.daily;
     }
 
-    const Day = struct { day: u64, bytes: u64 };
-
-    pub fn written(r: *const Rows) Day {
-        const today = dayNow();
-        var buf: [1100]u8 = undefined;
-        const p = std.fmt.bufPrintSentinel(&buf, "{s}/written", .{r.root}, 0) catch return .{ .day = today, .bytes = std.math.maxInt(u64) };
-        const fd = platform.c.open(p, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, @as(platform.c.mode_t, 0));
-        if (fd < 0) return .{ .day = today, .bytes = 0 };
-        defer _ = platform.c.close(fd);
-        var d: Day = undefined;
-        if (platform.c.pread(fd, std.mem.asBytes(&d), @sizeOf(Day), 0) != @sizeOf(Day) or d.day != today) return .{ .day = today, .bytes = 0 };
-        return d;
-    }
-
-    /// `bytes` written now count against today's budget.
-    pub fn spent(r: *Rows, bytes: u64) void {
-        r.counts.written += bytes;
-        r.turn += bytes;
-        var d = r.written();
-        d.bytes +|= bytes;
-        var buf: [1100]u8 = undefined;
-        const p = std.fmt.bufPrintSentinel(&buf, "{s}/written", .{r.root}, 0) catch return;
-        const fd = platform.c.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0o600));
-        if (fd < 0) return;
-        defer _ = platform.c.close(fd);
-        _ = platform.c.pwrite(fd, std.mem.asBytes(&d), @sizeOf(Day), 0);
-    }
+    pub const Day = @import("rows_home.zig").Day;
+    pub const written = @import("rows_home.zig").written;
+    pub const spent = @import("rows_home.zig").spent;
 
     /// Every state and block of this identity forgotten (DELETE /v1/imprint); the queue too. The bytes freed.
     pub fn forgetAll(r: *Rows) u64 {
@@ -451,7 +429,13 @@ pub const Rows = struct {
     pub const expire = expiry.expire;
 
     /// The files under the store's directory: states read back and checked by name, blocks by size; leftovers go.
-    fn scan(r: *Rows, dropped: *@import("rows_dropped.zig").Dropped) !void {
+    fn scan(r: *Rows, dropped: *@import("rows_dropped.zig").Dropped) !bool {
+        return r.scanWith(dropped, readState);
+    }
+
+    /// Startup scan with an injectable state reader; returns true when any state failed with RowsUnavailable.
+    pub fn scanWith(r: *Rows, dropped: *@import("rows_dropped.zig").Dropped, reader: *const fn (*Rows, [:0]const u8) anyerror!void) !bool {
+        var unavailable = false;
         const d = platform.c.opendir(r.dir) orelse return error.RowsDir;
         defer _ = platform.c.closedir(d);
         while (platform.c.readdir(d)) |ent| {
@@ -468,17 +452,22 @@ pub const Rows = struct {
                 const bytes = dirs.fileBytes(p) catch continue;
                 try r.blocks.put(r.gpa, n, .{ .bytes = bytes });
             } else if (std.mem.endsWith(u8, name, ".st")) {
-                r.readState(p) catch |err| {
-                    if (err == error.OutOfMemory) return err;
+                reader(r, p) catch |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    if (err == error.RowsUnavailable) {
+                        unavailable = true;
+                        continue;
+                    }
                     _ = platform.c.unlink(p);
                     dropped.add(err);
                 };
             }
         }
+        return unavailable;
     }
 
     /// A state file's metadata checked against its name, kept for lookups (its payload is checked when read).
-    fn readState(r: *Rows, p: [:0]const u8) !void {
+    pub fn readState(r: *Rows, p: [:0]const u8) !void {
         var o = try file.open(p, .state, null);
         defer o.close();
         const m = try file.meta(&o, r.gpa);
@@ -504,7 +493,7 @@ pub const Rows = struct {
     }
 
     /// Each state's blocks counted; a state missing one, or that its family cannot lay out, goes; then idle blocks.
-    fn settle(r: *Rows, dropped: *@import("rows_dropped.zig").Dropped) !void {
+    pub fn settle(r: *Rows, dropped: *@import("rows_dropped.zig").Dropped, unavailable: bool) !void {
         var i: usize = 0;
         while (i < r.states.items.len) {
             const s = &r.states.items[i];
@@ -525,20 +514,18 @@ pub const Rows = struct {
             for (wants.items) |w| s.rows += if (r.blocks.get(chain.stem(w.name))) |b| b.bytes else w.bytes;
             i += 1;
         }
-        const named = r.blocks.count();
-        r.collect();
-        dropped.blocks += named - r.blocks.count();
+        if (unavailable) {
+            var it = r.blocks.valueIterator();
+            while (it.next()) |b| b.held = true;
+        } else {
+            const named = r.blocks.count();
+            r.collect();
+            dropped.blocks += named - r.blocks.count();
+        }
     }
 
     /// This identity was opened (and wrote): the newest under the root for every identity's sweep.
-    pub fn stamp(r: *const Rows) void {
-        var path_buf: [1100]u8 = undefined;
-        const clock_path = std.fmt.bufPrintSentinel(&path_buf, "{s}/clock", .{r.root}, 0) catch return;
-        const now = readWord(clock_path) +| 1;
-        writeWord(clock_path, now);
-        var used: [1100]u8 = undefined;
-        writeWord(std.fmt.bufPrintSentinel(&used, "{s}/used", .{r.dir}, 0) catch return, now);
-    }
+    pub const stamp = @import("rows_home.zig").stamp;
 };
 
 /// A planned request's chunk starts below `at`: its own, else its family's grid's (from `grid`) when it names none.
@@ -557,8 +544,6 @@ pub fn startsBelow(r: *const Rows, a: Allocator, starts: []const u32, at: u32) !
 pub const withAt = chain.withAt;
 pub const wallSeconds = expiry.wallSeconds;
 
-const dayNow = expiry.dayNow;
-
 /// A file's stem: the first 16 bytes of its name in hex (32 digits), then `.blk` or `.st`.
 fn parseName(name: []const u8) ?chain.Stem {
     if (name.len < 33 or name[32] != '.') return null;
@@ -572,23 +557,6 @@ pub fn unlinkName(dir: []const u8, n: anytype, ext: []const u8) void {
     var buf: [1200]u8 = undefined;
     const p = file.path(&buf, dir, &chain.hex(n), ext, false) catch return;
     _ = platform.c.unlink(p);
-}
-
-fn readWord(p: [:0]const u8) u64 {
-    const fd = platform.c.open(p, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
-    if (fd < 0) return 0;
-    defer _ = platform.c.close(fd);
-    var w: u64 = 0;
-    return if (platform.c.pread(fd, std.mem.asBytes(&w), 8, 0) == 8) w else 0;
-}
-
-fn writeWord(p: [:0]const u8, w: u64) void {
-    var buf: [1200]u8 = undefined;
-    const part = std.fmt.bufPrintSentinel(&buf, "{s}.part", .{p}, 0) catch return;
-    const fd = platform.c.open(part, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0o600));
-    if (fd < 0) return;
-    defer _ = platform.c.close(fd);
-    if (platform.c.write(fd, std.mem.asBytes(&w), 8) == 8) _ = platform.c.rename(part, p) else _ = platform.c.unlink(part);
 }
 
 const makePath = expiry.makePath;
