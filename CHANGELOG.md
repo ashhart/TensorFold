@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `hy4_flash` (Metal): skip DFly2 draft state allocation under `--no-drafts`, add LIFO `errdefer` rollback, and isolate drafted/no-drafts snapshot headers.
+
 - **GLM-5.3 Metal MLX affine 4-bit/64 config contract**: classified uniform affine 4-bit/64 vs mixed-width MLX checkpoints ahead of weight load with named refusals, preserving EXLR8 and split-TFQ precedence (#12858).
 
 - NemoChonk: share DFlash2 config parser and backend-neutral `TapPlan` between Metal and CUDA (#12857).
