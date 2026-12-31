@@ -19,6 +19,8 @@ One GB10 (sm_121, 128 GB), CUDA 13.3, Zig 0.17.0. `third-intelligence/edama-peti
 | Prompt of 8,192 tokens, cold, tok/s | 7,103, 7,084 | 7,531, 7,544 | 1.06x |
 | Prompt of 32,768 tokens, cold, tok/s | 6,203, 6,201 | 6,534, 6,540 | 1.05x |
 | Prompt of 65,536 tokens, cold, tok/s | 5,189, 5,198 | 5,428, 5,431 | 1.05x |
+| Eight prompts together, cold, 14,617 tokens in all, tok/s | 6,228, 6,185 | 6,567, 6,581 | 1.06x |
+| Eight prompts together, cold, 58,947 tokens in all, tok/s | 6,900, 6,882 | 7,363, 7,375 | 1.07x |
 | These matrices on the GPU | 1.93 GiB | 0.72 GiB | |
 | KL from the released matrices' answers, a lower bound | 0 | 0.026 ± 0.003 | best token the same: 96.98 % |
 
@@ -26,7 +28,7 @@ Two values are two launches, in launch order; the servers took turns, `main` fir
 
 Sampled at 1, one stream is four replies a launch, and 33% of the drafts were kept on the shards against 13% on `main`. Copies pay on few of the 16 greedy prompts: with the same `--parallel 1` (`--context` 40,960 with drafts, 73,728 without), 14 of them decode slower with drafts than with `--no-drafts` on the shards, by 7.8% at most, and 7 on `main`, by 2.6% at most. We read it so: a round is shorter with the shards, and a draft that misses costs more of it.
 
-1,176 replies of 48 requests, 16 greedy and 32 sampled. On each checkpoint a request has one token list over all we ran: greedy with drafts at 1, 2, 4 and 8 streams and without them at one, sampled at 8 streams and four of the 32 at one stream too, over every launch. FP8 ran without drafts at one stream only. Sampled without drafts was not run here.
+1,176 replies of 48 requests, 16 greedy and 32 sampled. On each checkpoint a request has one token list over all we ran: greedy with drafts at 1, 2, 4 and 8 streams and without them at one, sampled at 8 streams and four of the 32 at one stream too, over every launch. FP8 ran without drafts at one stream only. Sampled without drafts was not run here. The eight long prompts got 8 tokens each: 288 replies, one token list a prompt on each checkpoint.
 
 The answers differ between the two columns: they are two checkpoints.
 
@@ -64,6 +66,8 @@ Each number is the median of one shape's launch times the layers that have it, s
 | Prompt of 8,192 tokens, cold, tok/s | 7,103, 7,084 | 7,111, 7,131 | +0.4% |
 | Prompt of 32,768 tokens, cold, tok/s | 6,203, 6,201 | 6,209, 6,204 | +0.1% |
 | Prompt of 65,536 tokens, cold, tok/s | 5,189, 5,198 | 5,195, 5,202 | +0.1% |
+| Eight prompts together, cold, 14,617 tokens in all, tok/s | 6,228, 6,185 | 6,215, 6,184 | -0.1% |
+| Eight prompts together, cold, 58,947 tokens in all, tok/s | 6,900, 6,882 | 6,887, 6,885 | -0.1% |
 
 `standard-pack.json`: 49.89 to 49.94 tok/s, +0.10 %, `main` against itself 0.77 %. Tokens are equal on every prompt, 5 in all, and `verify --allow-no-speedup` passes.
 
@@ -92,6 +96,9 @@ python3 tools/bench_cache.py URL MODEL --tokens 8 --repeats 1 --streams 1 --prom
 tensorfold-native serve CHECKPOINT --context 8192 --parallel 8 --prompt-cache-gib 0
 python3 tools/bench_concurrent.py URL MODEL --levels 1,2,4,8 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
 python3 tools/bench_concurrent.py URL MODEL --levels 1,8 --temperatures 1 --tokens 256 --reps 1 --prompts PROMPTS
+# eight long prompts together
+tensorfold-native serve CHECKPOINT --context 16384 --parallel 8 --prompt-cache-gib 0
+python3 tools/bench_concurrent.py URL MODEL --levels 8 --temperatures 0 --tokens 8 --reps 3 --prompts LONG
 # drafts against --no-drafts prompt by prompt, both at --parallel 1
 tensorfold-native serve CHECKPOINT --context 40960 --parallel 1 --prompt-cache-gib 0
 python3 tools/bench_concurrent.py URL MODEL --levels 1 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
@@ -103,5 +110,6 @@ python3 kl.py table tfq6 fp8
 - `tfq6-convert-cuda` is https://github.com/ashhart/TFQ at `c12ca747cd9fb97f54f9649bd7956900e4954c38`. Its shard has sha256 `758fcb43d09f5befe6d619b2e311aaf0d88eef2f7fd7854566a22785f91b43fd`; a second cut and conversion gave the same bytes.
 - PROMPTS is `tools/bench_prompts.json`, rotated: 16 rotations at one stream, so that each prompt runs alone; every second one at 2, 4 and 8 streams; every fourth one at temperature 1.
 - IDS is a JSON list of N ids, three a length: `r = random.Random(N + k); [r.randrange(1000, 60000) for _ in range(N)]` for k = 0, 1, 2. The speed is N over the seconds to the first token, and `speed.json` holds each.
+- LONG is eight prompts, "List k words that appear below." and 1,500 or 6,100 words drawn from a list of twenty with a seed of their own. The speed is all their tokens over the seconds to the last stream's first token, and the servers took turns as M H S S H M.
 - The FP8 folder is made here too: one scale a matrix (q, k and v share theirs), the largest weight at 448, e4m3's largest value, and the nearest value for the rest, ties to the even code; `weight` and `weight_scale` as ModelOpt stores them.
 - The KL is over the 20 prompts of `tools/quality_receipt`'s own pack that force a reply (code, JSON, mathematics, prose, other languages, tool calls), 192 tokens each: the released checkpoint's greedy answers scored by both, through `kl.py`. Tokens that both list in their top 20 keep their probability and the rest is one bin a side, so it is a lower bound; ± is the standard error over prompts.
