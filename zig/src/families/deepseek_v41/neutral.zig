@@ -1,6 +1,8 @@
 //! The family's backend-neutral host files as one module, for a backend package built beside them (metal/).
 pub const non_bos_guard = @import("non_bos_guard.zig");
 pub const config = @import("config.zig");
+pub const vision_config = @import("vision_config.zig");
+pub const vision_prep = @import("vision_prep.zig");
 pub const pack = @import("pack.zig");
 pub const plan = @import("plan.zig");
 pub const ssd_expert_manifest = @import("ssd_expert_manifest.zig");

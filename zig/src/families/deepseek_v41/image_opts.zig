@@ -4,7 +4,7 @@ const block = @import("block.zig");
 const Forward = @import("forward.zig").Forward;
 
 /// The first virtual id of an image position; text ids sit below it.
-pub const VBASE: u32 = 1 << 24;
+pub const VBASE: u32 = @import("vision_prep.zig").vbase;
 
 pub fn isVid(t: u32) bool {
     return t >= VBASE;
