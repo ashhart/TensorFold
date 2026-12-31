@@ -112,7 +112,7 @@ pub const Client = struct {
     pub fn connect(gpa: std.mem.Allocator, cfg: RdmaConfig, my_meta: EpMeta) !*Client {
         const c = try gpa.create(Client);
         errdefer gpa.destroy(c);
-        c.link = try T.ClientLink.open(gpa, .{
+        try c.link.init(gpa, .{
             .device = cfg.device,
             .peer_ip = cfg.peer_ip,
             .secret_file = cfg.secret_file,
