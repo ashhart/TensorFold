@@ -230,3 +230,12 @@ test "bf16 rounding is torch's: nearest even, NaN kept quiet" {
     try std.testing.expectEqual(@as(u32, 0x3F82_0000), @as(u32, @bitCast(bf16Round(@bitCast(@as(u32, 0x3F81_8000))))));
     try std.testing.expect(std.math.isNan(bf16Round(std.math.nan(f32))));
 }
+
+test "cut refuses an unpadded lm_head's last rank at TP=2 instead of dropping its tail rows" {
+    const a = std.testing.allocator;
+    const n = 202048; // 1578 blocks + 64 rows
+    const hc = config.headCut(n, 1, 2);
+    try std.testing.expectEqual(@as(usize, n), hc.hi); // a truncated cut would read past this empty trellis
+    const m: Mat = .{ .trellis = try a.alloc(i16, 0), .suh = try a.alloc(f16, 0), .svh = try a.alloc(f16, 0), .tk = 1, .tn = n / 16, .k2 = 2 };
+    try std.testing.expectError(error.CutNotOnBlock, cut(a, m, hc));
+}
