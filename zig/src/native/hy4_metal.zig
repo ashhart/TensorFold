@@ -88,7 +88,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const capacity = hy4.cache_slots.of(asked);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity, .vision = pictureLimits(o.vision) }) catch |err| {
+    const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity, .vision = pictureLimits(o.vision), .drafts = o.drafts }) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the native Hy4-flash engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
     };
@@ -101,7 +101,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.gpa = gpa;
     h.metal = metal;
     h.cache = null;
-    h.config = try lanes.Config.init(gpa, metal.facts(), hy4.max_window, hy4.max_window - 1);
+    h.config = try lanes.Config.init(gpa, metal.facts(), if (o.drafts) hy4.max_window else 1, if (o.drafts) hy4.max_window - 1 else 0);
     errdefer h.config.deinit(gpa);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, metal.backend(), h.clock.clock());
@@ -183,8 +183,7 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.metal.capacity = capacity;
         self.metal.chunk = 512;
         self.metal.vocab = 8;
-        self.metal.draft.width = 2;
-        self.metal.draft.first = 1;
+        self.metal.draft_state = hy4.serve_draft.State.stub(2, 1);
         self.metal.sliding = try a.dupe(bool, &.{ true, false });
         errdefer a.free(self.metal.sliding);
         self.metal.caches = .empty;
@@ -238,7 +237,6 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.cache.nheld = 0;
     }
 } else struct {};
-
 fn lifecycleSnapshots(metal: *hy4.Metal, comptime with_rows: bool) pc.Snapshots {
     return .{ .ptr = metal, .vtable = &.{
         .bytes = hy4.snapshot.snapBytes,
@@ -248,11 +246,9 @@ fn lifecycleSnapshots(metal: *hy4.Metal, comptime with_rows: bool) pc.Snapshots 
         .rows = if (with_rows) &disk.image else null,
     } };
 }
-
 fn lifecycleRules() pc.Rules {
     return .{ .lookahead = 1, .chunk = hy4.prompt_rows, .warm = .on, .min_prompt = 0 };
 }
-
 fn replyLifecycle() !void {
     const a = std.testing.allocator;
     const tokens = [5]u32{ 10, 20, 30, 40, 50 };
@@ -488,8 +484,8 @@ fn fullDraftsLifecycle(first: u32, most: u32) !void {
     var f: LifecycleFixture = undefined;
     try f.init(std.testing.allocator);
     defer f.deinit();
-    f.metal.draft.first = first;
-    try std.testing.expectEqual(most, f.metal.draft.drafts()); // of the fixture's two slots
+    f.metal.draft_state.?.draft.first = first;
+    try std.testing.expectEqual(most, f.metal.draftCount()); // of the fixture's two slots
     try f.stand(&.{ 10, 20, 30, 40, 50 });
     f.cache.held[0..2].* = .{ 77, 78 };
     f.cache.nheld = most;
@@ -596,4 +592,7 @@ test {
     if (comptime @hasDecl(mtl, "Record")) {
         _ = @import("hy4_metal_lifecycle_test.zig");
     }
+}
+test {
+    _ = @import("hy4_draft_lifecycle_test.zig");
 }

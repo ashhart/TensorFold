@@ -82,11 +82,11 @@ const Fixture = struct {
         f.m.sparse_ranges = try f.keep(try dev.buffer(cap * 8, 0));
         f.m.tiles = try f.keep(try dev.buffer(4, 0));
         f.m.scores = try f.keep(try dev.buffer(256, 0));
-        rawZero(@TypeOf(f.m.draft), &f.m.draft);
-        f.m.draft.width = 2;
-        f.m.draft.first = 1;
-        f.m.draft.blocks = &.{};
-        f.m.d_caches = &.{};
+        var ds: hy4.serve_draft.State = undefined;
+        rawZero(hy4.serve_draft.State, &ds);
+        ds.draft.width = 2;
+        ds.draft.first = 1;
+        f.m.draft_state = ds;
         f.m.caches = .empty;
         f.m.kept = null;
         rawZero(Model, &f.m.model);
