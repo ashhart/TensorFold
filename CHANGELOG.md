@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer Metal: yield warm passes with 150ms warm_quiet and disable decoded reply keeps (#12525)
+
 - Vulkan: compile Qwen4 shader images with the existing -Dglslang build option (#12751)
 
 - Tools: add double-buffered pinned-RAM MoE expert paging prototype (#12750)
