@@ -346,39 +346,26 @@ inline short2 ling_ks4_frag_home(ushort l) {
     auto right = op.template get_right_input_cooperative_tensor<bfloat, bfloat, float>();
     auto acc   = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
 
-    // a step's inputs are on their way while the two steps before it are summed; k_per is a multiple of 64
     const bfloat4 z4 = bfloat4(bfloat(0.0f));
-    struct Step { bfloat4 x[4], w[4]; };
-    auto fetch = [&](uint at) {
-        const uint k = min(at, k1_s - 32u);
-        Step s;
-        s.x[0] = ok0 ? *(const device bfloat4*)(x0 + k) : z4;
-        s.x[1] = ok1 ? *(const device bfloat4*)(x1 + k) : z4;
-        s.x[2] = ok0 ? *(const device bfloat4*)(x0 + k + 16u) : z4;
-        s.x[3] = ok1 ? *(const device bfloat4*)(x1 + k + 16u) : z4;
-        s.w[0] = *(const device bfloat4*)(w0 + k);
-        s.w[1] = *(const device bfloat4*)(w1 + k);
-        s.w[2] = *(const device bfloat4*)(w0 + k + 16u);
-        s.w[3] = *(const device bfloat4*)(w1 + k + 16u);
-        return s;
-    };
-    auto fill = [&](thread const Step& s) {
-        #pragma unroll
-        for (ushort j = 0; j < 16; ++j) {
-            left[j] = s.x[j >> 2][j & 3];
-            right[j] = s.w[j >> 2][j & 3];
-        }
-    };
-    Step now0 = fetch(k0_s), now1 = fetch(k0_s + 32u);
-    for (uint k = k0_s; k < k1_s; k += 64u) {
-        const Step next0 = fetch(k + 64u), next1 = fetch(k + 96u);
-        fill(now0);
+    for (uint k = k0_s; k < k1_s; k += 32u) {
+        const bfloat4 lx0a = ok0 ? *(const device bfloat4*)(x0 + k) : z4;
+        const bfloat4 lx1a = ok1 ? *(const device bfloat4*)(x1 + k) : z4;
+        const bfloat4 lx0b = ok0 ? *(const device bfloat4*)(x0 + k + 16u) : z4;
+        const bfloat4 lx1b = ok1 ? *(const device bfloat4*)(x1 + k + 16u) : z4;
+        left[0] = lx0a[0]; left[1] = lx0a[1]; left[2] = lx0a[2]; left[3] = lx0a[3];
+        left[4] = lx1a[0]; left[5] = lx1a[1]; left[6] = lx1a[2]; left[7] = lx1a[3];
+        left[8] = lx0b[0]; left[9] = lx0b[1]; left[10] = lx0b[2]; left[11] = lx0b[3];
+        left[12] = lx1b[0]; left[13] = lx1b[1]; left[14] = lx1b[2]; left[15] = lx1b[3];
+        const bfloat4 rw0a = *(const device bfloat4*)(w0 + k);
+        const bfloat4 rw1a = *(const device bfloat4*)(w1 + k);
+        const bfloat4 rw0b = *(const device bfloat4*)(w0 + k + 16u);
+        const bfloat4 rw1b = *(const device bfloat4*)(w1 + k + 16u);
+        right[0] = rw0a[0]; right[1] = rw0a[1]; right[2] = rw0a[2]; right[3] = rw0a[3];
+        right[4] = rw1a[0]; right[5] = rw1a[1]; right[6] = rw1a[2]; right[7] = rw1a[3];
+        right[8] = rw0b[0]; right[9] = rw0b[1]; right[10] = rw0b[2]; right[11] = rw0b[3];
+        right[12] = rw1b[0]; right[13] = rw1b[1]; right[14] = rw1b[2]; right[15] = rw1b[3];
         if (k == k0_s) op0.run(left, right, acc);
         else op.run(left, right, acc);
-        fill(now1);
-        op.run(left, right, acc);
-        now0 = next0;
-        now1 = next1;
     }
     threadgroup float part[4][16][16];
     #pragma unroll

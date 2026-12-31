@@ -126,7 +126,9 @@ inline LingCsaKeys ling_csa_keys(constant LingCsaArgs& a, LingCsaRow mr, const d
 #pragma clang loop unroll(full)
         for (uint j = 0u; j < 8u; ++j) {
             const float score = v[j >> 2][j & 3u], e = precise::exp(-abs(m - score));
-            x[j] = as_type<float>((as_type<uint>(e) & 0x7FFFFFFFu) | (score > m ? 0x80000000u : 0u));
+            // a new maximum of +inf weighs NaN, as in the kernel this stands for
+            const uint sign = score > m ? 0x80000000u : 0u, inf = score > m && as_type<uint>(score) == 0x7F800000u;
+            x[j] = as_type<float>(inf ? 0x7FC00000u : (as_type<uint>(e) & 0x7FFFFFFFu) | sign);
             m = max(m, score);
         }
 #pragma clang loop unroll(full)
