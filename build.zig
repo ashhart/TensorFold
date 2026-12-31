@@ -535,7 +535,7 @@ pub fn build(b: *std.Build) void {
     contract_build.hostTests(b, gemma4_contract_host, selected_optimize orelse .Debug);
     @import("zig/build/startup_states_timing.zig").step(b);
     // the CPU-only fake server and engine-less CLI (zig build server-cpu), behind zig/tests/server/build.sh
-    @import("zig/build/server.zig").cpuArtefacts(b, b.graph.host, optimize, build_options);
+    @import("zig/build/server.zig").cpuArtefacts(b, b.graph.host, optimize, build_options, test_step);
     @import("zig/build/mcdma_pair.zig").add(b, target);
     @import("zig/build/cache_index_timing.zig").step(b);
     @import("zig/build/host_draw_timing.zig").step(b);
@@ -551,7 +551,7 @@ pub fn build(b: *std.Build) void {
     myelin_opt.steps(b, optimize, test_step);
     @import("zig/build/mem_governor_host.zig").wire(b);
     @import("zig/build/ane_cache_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/boot_progress.zig").steps(b);
+    @import("zig/build/boot_progress.zig").steps(b, test_step);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);

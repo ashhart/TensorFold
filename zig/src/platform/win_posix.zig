@@ -28,7 +28,7 @@ pub const AF = struct {
 };
 pub const SOCK = struct {
     pub const STREAM: u32 = 1;
-    pub const CLOEXEC: u32 = 0; // Winsock handles are not inherited by children unless asked
+    pub const CLOEXEC: u32 = 1 << 31; // local marker for WSA_FLAG_NO_HANDLE_INHERIT
 };
 pub const SOL = struct {
     pub const SOCKET: i32 = 0xffff;
@@ -76,6 +76,7 @@ const ws = struct {
     extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;
     extern "ws2_32" fn WSAPoll(fds: [*]pollfd, n: u32, timeout: c_int) callconv(.winapi) c_int;
     extern "ws2_32" fn socket(af: c_int, kind: c_int, proto: c_int) callconv(.winapi) isize;
+    extern "ws2_32" fn WSASocketW(af: c_int, kind: c_int, proto: c_int, info: ?*anyopaque, group: u32, flags: u32) callconv(.winapi) isize;
     extern "ws2_32" fn bind(s: isize, addr: *const anyopaque, len: c_int) callconv(.winapi) c_int;
     extern "ws2_32" fn listen(s: isize, backlog: c_int) callconv(.winapi) c_int;
     extern "ws2_32" fn connect(s: isize, addr: *const anyopaque, len: c_int) callconv(.winapi) c_int;
@@ -137,7 +138,12 @@ fn len32(n: usize) c_int {
 pub const system = struct {
     pub fn socket(family: u32, kind: u32, proto: u32) isize {
         start();
-        const fd = ws.socket(@intCast(family), @intCast(kind), @intCast(proto));
+        const overlapped = 0x01;
+        const no_handle_inherit = 0x80;
+        const fd = if (kind & SOCK.CLOEXEC != 0)
+            ws.WSASocketW(@intCast(family), @intCast(kind & ~SOCK.CLOEXEC), @intCast(proto), null, 0, overlapped | no_handle_inherit)
+        else
+            ws.socket(@intCast(family), @intCast(kind), @intCast(proto));
         return if (fd == -1) failed() else fd;
     }
     /// `len` as std.Io.Threaded's addressToPosix gives it (its socklen_t is unsigned on Windows).

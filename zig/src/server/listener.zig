@@ -8,6 +8,7 @@ const log = @import("log.zig");
 const file_meta = @import("file_meta.zig").meta;
 const boot = @import("profile").boot_profile;
 const Threaded = std.Io.Threaded;
+const cloexec = if (builtin.os.tag.isDarwin()) 0 else posix.SOCK.CLOEXEC;
 
 /// The run has said once that accepts ran out of descriptors; a successful accept arms it again.
 var nofile_logged = std.atomic.Value(bool).init(false);
@@ -28,10 +29,11 @@ pub const Listener = struct {
         var storage: Threaded.PosixAddress = undefined;
         const len = Threaded.addressToPosix(&address, &storage);
         const family: u32 = if (address == .ip4) posix.AF.INET else posix.AF.INET6;
-        const rc = posix.system.socket(family, posix.SOCK.STREAM, 0);
+        const rc = posix.system.socket(family, posix.SOCK.STREAM | cloexec, 0);
         if (posix.errno(rc) != .SUCCESS) return error.SocketFailed;
         const fd: posix.socket_t = @intCast(rc);
         errdefer _ = posix.system.close(fd);
+        if (builtin.os.tag.isDarwin() and !setCloseOnExec(fd)) return error.SocketFailed;
         const one: c_int = 1;
         try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, std.mem.asBytes(&one));
         switch (posix.errno(posix.system.bind(fd, &storage.any, len))) {
@@ -60,9 +62,10 @@ pub const Listener = struct {
         const dir = try std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{std.fs.path.dirnamePosix(path) orelse "."}, 0);
         const parent = file_meta(-1, dir) orelse return error.NoParentDirectory;
         if (parent.mode & 0o022 != 0 and parent.mode & 0o1000 == 0) return error.ParentWritableByOthers; // 0o1000: sticky
-        const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+        const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM | cloexec, 0);
         if (fd < 0) return error.SocketFailed;
         errdefer _ = c.close(fd);
+        if (builtin.os.tag.isDarwin() and !setCloseOnExec(fd)) return error.SocketFailed;
         switch (posix.errno(c.bind(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.un)))) {
             .SUCCESS => {},
             .ADDRINUSE => return error.PathExists,
@@ -189,6 +192,11 @@ pub const Listener = struct {
         };
     }
 };
+
+fn setCloseOnExec(fd: posix.socket_t) bool {
+    const c = platform.c;
+    return c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC)) == 0;
+}
 
 /// A path's device and inode.
 fn fileId(path: [:0]const u8) ?[2]u64 {
