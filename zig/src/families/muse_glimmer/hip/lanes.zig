@@ -291,6 +291,9 @@ pub const Hip = struct {
             vb.buf.free();
             h.gpa.destroy(vb);
             h.retained_vis.freeAll(h.gpa);
+            if (h.tower) |t| if (t.retained_upload != null) {
+                _ = t.drainRetainedUploads();
+            };
             _ = h.retained.drain(h.gpa, h.e.stream);
         } else |_| {
             h.retained_vis.keep(vb);
