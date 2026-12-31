@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: add an opt-in FP8 QSA indexer cache for the 35B Flash Next route (#12885, fixes #6378).
+
 - Removed dead unwired modules and tightened the unwired-island baseline (\#12878).
 
 - Core tests: add multi-threaded `wait_lock` regression test for spill store `pending()` and `hasPending()` (#12851).
@@ -307,7 +309,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Release CUDA checkpoint sizing scratch before loading weights (#12403). Thanks to @volfco.
 
 - Server (Ollama): normalize multi-turn assistant tool calls and tool_name results in `/api/chat` so TensorFold's own tool-call responses round-trip cleanly (#12533, fixes #12527).
-- Qwen4 CUDA: add an opt-in FP8 QSA indexer cache for the 35B Flash Next route (#12885, fixes #6378).
 
 - Qwen4 CUDA: split final-only GDN prompt into preparation, warp recurrence, and gated norm (#8394). Thanks to @jschmied.
 
