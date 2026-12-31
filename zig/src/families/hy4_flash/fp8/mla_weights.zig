@@ -88,7 +88,8 @@ pub fn pack(d: *const cuda.Driver, gpa: std.mem.Allocator, p: names.Proj, n_all:
             return .{ .w = fp8.weight(codes.ptr, scales.ptr, n, k), .codes = codes, .scales = scales };
         },
         .affine => |aff| {
-            if (aff.group != 64 or cols.lo % qmmf.group != 0) return error.ProjectionShape;
+            if (aff.group != 64 or cols.lo % 64 != 0 or k % 64 != 0 or cols.lo + k > k_all) return error.ProjectionShape;
+            if (rows.lo + n > aff.words.dim(0) or cols.lo + k > aff.scales.dim(1) * 64) return error.ProjectionShape;
             const words = try gpa.alloc(u16, n * k);
             defer gpa.free(words);
             for (0..n) |dst_r| {
@@ -124,7 +125,7 @@ fn packPairSlice(d: *const cuda.Driver, gpa: std.mem.Allocator, a: names.Proj, n
         return .{ .w = .{ .mode = .bf16, .codes = codes.ptr, .scales = 0, .n = @intCast(row_len), .k = @intCast(k), .npad = @intCast(npad) }, .codes = codes };
     }
     if (a == .affine and b == .affine) {
-        if (a.affine.group != 64 or b.affine.group != 64) return error.ProjectionShape;
+        if (a.affine.group != 64 or b.affine.group != 64 or k % 64 != 0) return error.ProjectionShape;
         const words = try gpa.alloc(u16, row_len * k);
         defer gpa.free(words);
         var dst_r: usize = 0;
@@ -211,6 +212,7 @@ pub const Weights = struct {
         w.o.w = try qmmf.pinned(w.o.w, 1);
         {
             const kvb_tmp: ?[]u16 = if (t.kv_b == .affine) blk: {
+                if (t.kv_b.affine.group != 64 or latent % 64 != 0) return error.ProjectionShape;
                 const buf = try gpa.alloc(u16, share.kv_rows.len * latent);
                 for (0..share.kv_rows.len) |i| {
                     names.dequantAffineRow(t.kv_b.affine, share.kv_rows.lo + i, 0, latent, buf[i * latent ..][0..latent]);

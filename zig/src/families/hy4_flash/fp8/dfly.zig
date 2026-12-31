@@ -103,6 +103,20 @@ pub const Weights = struct {
         return @import("sys").environment.read(bool, "TF_HY4_DFLY_FP8_LAYERS", false);
     }
 
+    fn quantizeGroup64(src_bf16: []const u8, src_base: usize, dst_raw: []u8, dst_base: usize) f32 {
+        var vals: [64]f32 = undefined;
+        var amax: f32 = 0.0;
+        for (0..64) |j| {
+            const v = bf16ToF32(src_bf16, src_base + j);
+            vals[j] = v;
+            const av = @abs(v);
+            if (av > amax) amax = av;
+        }
+        const inv: f32 = if (amax > 0.0) 448.0 / amax else 0.0;
+        for (0..64) |j| dst_raw[dst_base + j] = core.exlr8.codec.e4m3FromF32(vals[j] * inv);
+        return if (amax > 0.0) amax / 448.0 else 1.0;
+    }
+
     /// Quantizes BF16 `[n, k]` (`k % 64 == 0`) into 1x64 FP8G for DFly2 drafts; target verify uses BF16 `lm_head`.
     fn packBf16AsFp8g(gpa: std.mem.Allocator, store: *cuda_weights.Weights, bf16_bytes: []const u8, n: usize, k: usize) !qmmf.Weight {
         const npad = cuda.fp8.padded(n);
@@ -116,21 +130,7 @@ pub const Weights = struct {
             const t = r / 64;
             const c = r % 64;
             for (0..kg) |g| {
-                const base = r * k + g * 64;
-                var vals: [64]f32 = undefined;
-                var amax: f32 = 0.0;
-                for (0..64) |j| {
-                    const v = bf16ToF32(bf16_bytes, base + j);
-                    vals[j] = v;
-                    const av = @abs(v);
-                    if (av > amax) amax = av;
-                }
-                const sc: f32 = if (amax > 0.0) amax / 448.0 else 1.0;
-                const inv: f32 = if (amax > 0.0) 448.0 / amax else 0.0;
-                scales[(t * kg + g) * 64 + c] = sc;
-                for (0..64) |j| {
-                    raw[base + j] = core.exlr8.codec.e4m3FromF32(vals[j] * inv);
-                }
+                scales[(t * kg + g) * 64 + c] = quantizeGroup64(bf16_bytes, r * k + g * 64, raw, r * k + g * 64);
             }
         }
         const packed_codes = try gpa.alloc(u8, npad * k);
@@ -184,20 +184,7 @@ pub const Weights = struct {
                 const t = at / 64;
                 const c = at % 64;
                 for (0..kg) |g| {
-                    const src_base = src_r * width + cols.lo + g * 64;
-                    const dst_base = at * k + g * 64;
-                    var vals: [64]f32 = undefined;
-                    var amax: f32 = 0.0;
-                    for (0..64) |j| {
-                        const v = bf16ToF32(src_t.bytes, src_base + j);
-                        vals[j] = v;
-                        const av = @abs(v);
-                        if (av > amax) amax = av;
-                    }
-                    const sc: f32 = if (amax > 0.0) amax / 448.0 else 1.0;
-                    const inv: f32 = if (amax > 0.0) 448.0 / amax else 0.0;
-                    scales[(t * kg + g) * 64 + c] = sc;
-                    for (0..64) |j| raw[dst_base + j] = core.exlr8.codec.e4m3FromF32(vals[j] * inv);
+                    scales[(t * kg + g) * 64 + c] = quantizeGroup64(src_t.bytes, src_r * width + cols.lo + g * 64, raw, at * k + g * 64);
                 }
                 at += 1;
             }
