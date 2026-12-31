@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA TP: agree DSpark draft enablement across all ranks at boot before opening checkpoint packs (#12809)
+
 - `hy4_flash` (CUDA): add DFly2.1 `fuse012` and logit-correction drafter support with exactness contract checks (#12645). Thanks to @cantkow.
 
 - CLI pull: propagate cancellation cleanly through managed revision, tree, and small-file downloads without publishing partial refs (#12649)
