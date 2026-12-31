@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: update glm-lanes-cover cancellation-count and snapshot-budget expectations (#12726)
+
 - Core page disk: run read-ahead on a dedicated worker thread with writer-generation guarding (#12741)
 
 - core(rows_file): stage Linux drop_cache writes through O_DIRECT to avoid page-cache churn (#12740). Thanks to @discochuck.
