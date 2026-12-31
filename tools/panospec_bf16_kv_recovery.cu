@@ -5,16 +5,19 @@
 //   - GPU VRAM holds a 4-bit symmetric draft KV cache (group=32, 0.5 B/elem + 8 B BlockMeta).
 //   - Each nonzero 4-bit draft code q in {+-1..+-7} defines an exact BF16 ordinal interval [ord_lo, ord_hi]
 //     of width <= 207 (< 256), so its exact residual fits in a single coalesced uint8_t byte (8 bits/elem).
-//   - Because (q +- 0.5) * bf16(scale) has <= 11 mantissa bits, interval endpoints are exact in FP32
-//     across CPU, HIP, and CUDA. Elements with q == 0 (or non-finite / wide-span blocks) store their low
+//   - Interval endpoints (q +- 0.5) * bf16(scale) have <= 11 mantissa bits and are exact in FP32 when
+//     in range; extreme scales near max-finite BF16 (0x7F7F, where 7.5 * scale overflows FP32) are
+//     explicitly clamped to [-bf16(0x7F7F), +bf16(0x7F7F)] identically on CPU, HIP, and CUDA as part
+//     of the codec contract. Elements with q == 0 (or non-finite / wide-span blocks) store their low
 //     byte in the coalesced uint8_t stream and their high byte in a compact escape stream indexed in
 //     parallel via a single warp ballot + popc (~9.07 bits/elem total, 1.77x smaller PCIe H2D than BF16).
 //   - Baseline and PanoSpec share the identical 4-warp GQA Split-K FlashDecode math & reduction tree so
 //     the A/B/A benchmark isolates H2D bandwidth + bit-exact recovery with 0/2048 bit mismatches.
 //
 // Guarantees:
-//   1. Exhaustive 65,536-pattern BF16 codec + 32-element block GPU round-trip (including -0.0, +0.0,
-//      all 254 nonzero subnormals, +-Inf, and all NaN payloads): 0/65536 bit mismatches.
+//   1. Exhaustive 131,136-word BF16 GPU codec round-trip: all 65,536 ordered patterns + all 65,536
+//      shuffled patterns + 2 mixed-scale blocks (normal ~1.0 and max-finite 0x7F7F with escaped
+//      zeros and nonzero subnormals 0x0001..0x807F): 0/131136 bit mismatches.
 //   2. Exhaustive independent FP64 CPU attention oracle across ALL H_Q * D outputs (2,048 outputs).
 //   3. 100% bit-exact GPU output parity vs raw BF16 PCIe H2D baseline (memcmp + std::isfinite).
 //
@@ -23,13 +26,13 @@
 // Compile & run (NVIDIA CUDA, e.g. RTX 3060 sm_86):
 //   nvcc -O3 -arch=sm_86 tools/panospec_bf16_kv_recovery.cu -o /tmp/panospec && /tmp/panospec
 // Measured output on RX 9070 XT (gfx1201, ROCm 7.2.1):
-//   PANOSPEC_CODEC_65536: 0/65536 GPU round-trip bit mismatches
+//   PANOSPEC_CODEC_131136: 0/131136 GPU round-trip bit mismatches (seq+shuf 65536 + mixed-scale 64)
 //   PANOSPEC_GPU_BIT_EXACT: 0/2048 output bit mismatches vs raw BF16 baseline
 //   PANOSPEC_CPU_FP64_REF: 0/2048 outputs exceeding 1e-5 (max_abs_err=1.93e-10)
 //   PANOSPEC_PCIE_TRAFFIC: raw=128.00 MiB | panospec=72.52 MiB (9.07 bits/elem, 1.77x smaller H2D)
 //   PANOSPEC_ABA_64K_KV: base1=3.001 ms | panospec=2.820 ms | base2=3.001 ms (1.06x vs base mean)
 // Measured output on RTX 3060 (sm_86, CUDA nvcc):
-//   PANOSPEC_CODEC_65536: 0/65536 GPU round-trip bit mismatches
+//   PANOSPEC_CODEC_131136: 0/131136 GPU round-trip bit mismatches (seq+shuf 65536 + mixed-scale 64)
 //   PANOSPEC_GPU_BIT_EXACT: 0/2048 output bit mismatches vs raw BF16 baseline
 //   PANOSPEC_CPU_FP64_REF: 0/2048 outputs exceeding 1e-5 (max_abs_err=1.72e-10)
 //   PANOSPEC_PCIE_TRAFFIC: raw=128.00 MiB | panospec=72.52 MiB (9.07 bits/elem, 1.77x smaller H2D)
@@ -127,7 +130,8 @@ __host__ __device__ __forceinline__ uint16_t f32_to_bf16_ceil_ord(float f) {
     return o;
 }
 
-// Exact in FP32: (q +- 0.5) has <= 4 mantissa bits, bf16(scale) has 7 (4 + 7 <= 24).
+// Exact in FP32 when in range ((q +- 0.5) has <= 4 mantissa bits, bf16(scale) has 7); extreme
+// scales near max-finite BF16 (0x7F7F) rely on the explicit finite-range clamp in floor/ceil_ord.
 __host__ __device__ __forceinline__ uint16_t panospec_ord_lo(int q, uint16_t scale_bf16) {
     float lo_m = (q == -7) ? -7.5f : (float(q) - 0.5f);
     uint16_t lo = f32_to_bf16_floor_ord(lo_m * bf162f(scale_bf16));
@@ -320,10 +324,27 @@ __global__ void flash_decode_combine(
 }
 
 static int run_exhaustive_65536_gpu_test() {
+    // 65,536 ordered + 65,536 shuffled + 2 mixed-scale blocks (normal + max-finite with escaped subnormals).
     constexpr size_t N_ALL = 65536;
-    std::vector<uint16_t> all_bf16(N_ALL);
-    for (size_t i = 0; i < N_ALL; ++i) all_bf16[i] = uint16_t(i);
-    PanoSpecPacked pk = encode_panospec(all_bf16.data(), N_ALL);
+    constexpr size_t N_TOT = N_ALL * 2 + BLK * 2;
+    std::vector<uint16_t> all_bf16(N_TOT);
+    for (size_t i = 0; i < N_ALL; ++i) { all_bf16[i] = uint16_t(i); all_bf16[N_ALL + i] = uint16_t(i); }
+    std::mt19937 perm_rng(12345u);
+    std::shuffle(all_bf16.begin() + N_ALL, all_bf16.begin() + N_ALL * 2, perm_rng);
+    // Mixed-scale block 0: normal values (~1.0) + escaped zeros and nonzero subnormals (0x0001..0x807F).
+    for (size_t i = 0; i < BLK; ++i) all_bf16[N_ALL * 2 + i] = uint16_t(0x3F80u + (i & 7u) * 8u);
+    const uint16_t sub_esc[6] = {0x0000u, 0x8000u, 0x0001u, 0x007Fu, 0x8001u, 0x807Fu};
+    for (size_t i = 0; i < 6; ++i) all_bf16[N_ALL * 2 + 1 + i * 5] = sub_esc[i];
+    // Mixed-scale block 1: max-finite 0x7F7F (scale 0x7E12 -> 7.5*scale FP32 overflow clamp) + subnormals.
+    for (size_t i = 0; i < BLK; ++i) all_bf16[N_ALL * 2 + BLK + i] = (i & 1u) ? 0x7F7Fu : 0xFF7Fu;
+    for (size_t i = 0; i < 6; ++i) all_bf16[N_ALL * 2 + BLK + i * 5] = sub_esc[i];
+
+    PanoSpecPacked pk = encode_panospec(all_bf16.data(), N_TOT);
+    const size_t mix_b0 = (N_ALL * 2) / BLK;
+    if (pk.meta[mix_b0].scale_bf16 == 0u || pk.meta[mix_b0 + 1].scale_bf16 == 0u) {
+        fprintf(stderr, "Mixed-scale blocks unexpectedly fell back to raw scale=0\n");
+        return -1;
+    }
 
     uint8_t *d_q4 = nullptr, *d_ru8 = nullptr, *d_ehi = nullptr;
     BlockMeta *d_meta = nullptr;
@@ -332,21 +353,21 @@ static int run_exhaustive_65536_gpu_test() {
     CHECK_GPU(Malloc(&d_meta, pk.meta.size() * sizeof(BlockMeta)));
     CHECK_GPU(Malloc(&d_ru8, pk.res_u8.size()));
     CHECK_GPU(Malloc(&d_ehi, pk.esc_hi.size()));
-    CHECK_GPU(Malloc(&d_out, N_ALL * sizeof(uint16_t)));
-    CHECK_GPU(Memset(d_out, 0xA5, N_ALL * sizeof(uint16_t)));
+    CHECK_GPU(Malloc(&d_out, N_TOT * sizeof(uint16_t)));
+    CHECK_GPU(Memset(d_out, 0xA5, N_TOT * sizeof(uint16_t)));
     CHECK_GPU(Memcpy(d_q4, pk.q4.data(), pk.q4.size(), GPU(MemcpyHostToDevice)));
     CHECK_GPU(Memcpy(d_meta, pk.meta.data(), pk.meta.size() * sizeof(BlockMeta), GPU(MemcpyHostToDevice)));
     CHECK_GPU(Memcpy(d_ru8, pk.res_u8.data(), pk.res_u8.size(), GPU(MemcpyHostToDevice)));
     CHECK_GPU(Memcpy(d_ehi, pk.esc_hi.data(), pk.esc_hi.size(), GPU(MemcpyHostToDevice)));
 
-    panospec_roundtrip_kernel<<<int(N_ALL / BLK), 32>>>(d_q4, d_meta, d_ru8, d_ehi, d_out, int(N_ALL / BLK));
+    panospec_roundtrip_kernel<<<int(N_TOT / BLK), 32>>>(d_q4, d_meta, d_ru8, d_ehi, d_out, int(N_TOT / BLK));
     CHECK_GPU(GetLastError());
     CHECK_GPU(DeviceSynchronize());
 
-    std::vector<uint16_t> got(N_ALL);
-    CHECK_GPU(Memcpy(got.data(), d_out, N_ALL * sizeof(uint16_t), GPU(MemcpyDeviceToHost)));
+    std::vector<uint16_t> got(N_TOT);
+    CHECK_GPU(Memcpy(got.data(), d_out, N_TOT * sizeof(uint16_t), GPU(MemcpyDeviceToHost)));
     int mismatches = 0;
-    for (size_t i = 0; i < N_ALL; ++i) if (got[i] != all_bf16[i]) ++mismatches;
+    for (size_t i = 0; i < N_TOT; ++i) if (got[i] != all_bf16[i]) ++mismatches;
     CHECK_GPU(Free(d_out)); CHECK_GPU(Free(d_ehi)); CHECK_GPU(Free(d_ru8));
     CHECK_GPU(Free(d_meta)); CHECK_GPU(Free(d_q4));
     return mismatches;
@@ -489,7 +510,7 @@ int main() {
     };
     double c1 = bench(run_base), cand = bench(run_panospec), c2 = bench(run_base);
 
-    printf("PANOSPEC_CODEC_65536: %d/65536 GPU round-trip bit mismatches\n", codec_mismatches);
+    printf("PANOSPEC_CODEC_131136: %d/131136 GPU round-trip bit mismatches (seq+shuf 65536 + mixed-scale 64)\n", codec_mismatches);
     printf("PANOSPEC_GPU_BIT_EXACT: %d/%zu output bit mismatches vs raw BF16 baseline\n", gpu_mismatches, out_elems);
     printf("PANOSPEC_CPU_FP64_REF: %d/%zu outputs exceeding 1e-5 (max_abs_err=%.2e)\n", cpu_mismatches, out_elems, max_abs_err);
     printf("PANOSPEC_PCIE_TRAFFIC: raw=%.2f MiB | panospec=%.2f MiB (%.2f bits/elem, %.2fx smaller H2D)\n",
