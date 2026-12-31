@@ -457,7 +457,12 @@ pub const Streamer = struct {
             return true;
         }
         switch (try tool_glm_stream.feed(s, text, out)) {
-            .wait => return false,
+            .wait => {
+                if (s.finished and !s.cutting and (s.glm.stage == .json_header or tool_glm_stream.isJsonStage(s.glm.stage))) {
+                    return s.textAtEnd();
+                }
+                return false;
+            },
             .outside => return true,
             .unstreamable => {
                 s.buffered_close = "</tool_call>";
