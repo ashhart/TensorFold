@@ -84,8 +84,10 @@ pub fn extend(c: *Config, o: std.json.ObjectMap, why: *Why) !void {
         why.set("index_num_heads {d}: this engine scores with one KV group's {d} query heads", .{ c.index.heads, c.heads / c.kv_heads });
         return error.UnsupportedLayer;
     }
-    if (c.index.topk + c.index.local + c.index.sink > c.index.pool) {
-        why.set("index_topk + local + sink {d} past index_pool_size {d}", .{ c.index.topk + c.index.local + c.index.sink, c.index.pool });
+    const topk_local = std.math.add(usize, c.index.topk, c.index.local) catch null;
+    const total_keep = if (topk_local) |v| std.math.add(usize, v, c.index.sink) catch null else null;
+    if (total_keep == null or total_keep.? > c.index.pool) {
+        why.set("index_topk + local + sink past index_pool_size {d}", .{c.index.pool});
         return error.BadConfig;
     }
     if (c.index.pool % c.index.compression != 0) { // the first stage keeps whole blocks (pool.keptBlocks, T2 L146)
@@ -208,4 +210,15 @@ test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad
     const bf16 = try replaced("\"kv_cache_qat\": true", "\"kv_cache_qat\": false");
     defer std.testing.allocator.free(bf16);
     try refused(bf16, error.UnsupportedQuantization, "kv_cache_qat false");
+}
+
+test "kolibri1_1 config: overflowing index_topk + local + sink sum refuses cleanly" {
+    const a = std.testing.allocator;
+    const s1 = try replaced("\"index_topk\": 2048", "\"index_topk\": 9223372036854775807");
+    defer a.free(s1);
+    const s2 = try std.mem.replaceOwned(u8, a, s1, "\"index_num_local_tokens\": 128", "\"index_num_local_tokens\": 9223372036854775807");
+    defer a.free(s2);
+    const s3 = try std.mem.replaceOwned(u8, a, s2, "\"index_num_sink_tokens\": 8", "\"index_num_sink_tokens\": 9223372036854775807");
+    defer a.free(s3);
+    try refused(s3, error.BadConfig, "past index_pool_size 16384");
 }
