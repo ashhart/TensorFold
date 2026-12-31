@@ -48,9 +48,9 @@ pub const Set = struct {
     dfly_norm_n: usize = 0,
     dfly_exact_cases: [4]dfly_k.ExactCase = undefined,
     dfly_exact_n: usize = 0,
-    dfly21_fusion_cases: [2]dfly21_k.Fusion012Case = undefined,
+    dfly21_fusion_cases: [3]dfly21_k.Fusion012Case = undefined,
     dfly21_fusion_n: usize = 0,
-    dfly21_lc_cases: [2]dfly21_k.LcPrepCase = undefined,
+    dfly21_lc_cases: [3]dfly21_k.LcPrepCase = undefined,
     dfly21_lc_n: usize = 0,
     dfly21_add_cases: [2]dfly21_k.AddScaledCase = undefined,
     dfly21_add_n: usize = 0,
@@ -146,10 +146,12 @@ pub const Set = struct {
             set.kv_paged_n = 2;
             set.dfly_exact_cases[3] = .{ .rig = .{ .gpu = gpu, .s = s }, .k = &set.dfly, .kind = .extend_topk, .control = try m.function("tf_ctl_hy4_dfly_extend_topk_stale_causal") };
             set.dfly_exact_n = 4;
-            set.dfly21_fusion_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_f012, .fn_ctl = set.dfly.fusion };
-            set.dfly21_fusion_n = 2;
-            set.dfly21_lc_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lc, .fn_ctl = try m.function("tf_ctl_hy4_dfly_lc_prep_skip_lc") };
-            set.dfly21_lc_n = 2;
+            set.dfly21_fusion_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_f012, .fn_ctl = set.dfly.fusion, .ctl_mode = .drop_slots_12 };
+            set.dfly21_fusion_cases[2] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_f012, .fn_ctl = try m.function("tf_ctl_hy4_dfly_fusion_012_qw6"), .ctl_mode = .hardcoded_qw6 };
+            set.dfly21_fusion_n = 3;
+            set.dfly21_lc_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lc, .fn_ctl = try m.function("tf_ctl_hy4_dfly_lc_prep_skip_lc"), .ctl_mode = .skip_lc };
+            set.dfly21_lc_cases[2] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lc, .fn_ctl = try m.function("tf_ctl_hy4_dfly_lc_prep_trunc_64"), .ctl_mode = .trunc_64 };
+            set.dfly21_lc_n = 3;
             set.dfly21_add_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_add, .fn_ctl = try m.function("tf_ctl_hy4_dfly_add_scaled_no_scale") };
             set.dfly21_add_n = 2;
         }
