@@ -261,6 +261,8 @@ sessions: chain delta parks across RAM-adopted lineage, in-flight parents, and s
 
 - Desktop app: type `engineShaped` as `ParsedBenchmarkReceipt` in `receipt.test.ts` so `npm run typecheck` passes (#12504).
 
+- core(utq): support UTQ 0.3.0 `rate_1p0` (`1.0 bpw`), `rate_high` (`6.5-8.0 bpw`), encoder provenance tags, and pinned v0.3.0 conformance vectors (#12743).
+
 ## 1.5.1
 
 - **Native CUDA draft tests:** initialized `wide_rounds`, DFlash2 block size, and `prices` in `draft_sources_cuda_test.zig` before `facts()` and lane pricing inspect them (#12496).

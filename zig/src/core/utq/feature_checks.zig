@@ -50,10 +50,11 @@ fn objectHasFeature(obj: std.json.ObjectMap, name: []const u8) bool {
 pub fn checkManifestRateHigh(cfg: std.json.ObjectMap, model: ?std.json.ObjectMap, has_rate_high: bool) !void {
     if (has_rate_high != objectHasFeature(cfg, "rate_high")) return error.UnsupportedRequiredFeature;
     const m = model orelse return;
-    const qv = m.get("quantization_config") orelse {
+    const qv = m.get("quantization_config") orelse .null;
+    if (qv == .null) {
         if (has_rate_high) return error.UnsupportedRequiredFeature;
         return;
-    };
+    }
     if (qv != .object) return error.UnsupportedRequiredFeature;
     if (has_rate_high != objectHasFeature(qv.object, "rate_high")) return error.UnsupportedRequiredFeature;
 }
@@ -76,6 +77,9 @@ test "feature_checks: shard and manifest rate_high iff rejects missing and unuse
     const empty_model = (try std.json.parseFromSliceLeaky(std.json.Value, a, "{}", .{})).object;
     try std.testing.expectError(error.UnsupportedRequiredFeature, checkManifestRateHigh(cfg_hi, empty_model, true));
     try checkManifestRateHigh(cfg_lo, empty_model, false);
+    const null_q_model = (try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"quantization_config\":null}", .{})).object;
+    try checkManifestRateHigh(cfg_lo, null_q_model, false);
+    try std.testing.expectError(error.UnsupportedRequiredFeature, checkManifestRateHigh(cfg_hi, null_q_model, true));
     const model_other = (try std.json.parseFromSliceLeaky(
         std.json.Value,
         a,
