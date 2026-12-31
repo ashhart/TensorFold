@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(metal): keep older attention rows on SSD with --horizon-kv (#12243). Thanks to @fchaudhryspear.
+
 - tools: add bit-exact Page Parcels BF16 GEMV HIP/CUDA prototype (#12762). Thanks to @discochuck.
 
 - tools: add bit-exact PanoSpec interval-conditioned BF16 KV recovery prototype (#12758). Thanks to @discochuck.
