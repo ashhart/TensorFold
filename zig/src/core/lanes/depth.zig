@@ -34,6 +34,7 @@ pub const State = struct {
     depth_rounds: u64 = 0,
     adjusted: u64 = 0, // TF_ADAPTIVE_DEPTH's forecasts in place of the fixed-rate step (#8034's adjusted_estimates)
     reprobe: @import("shared_reprobe.zig").Track = .{},
+    gain: @import("block_gain.zig").Gain = .{},
 
     pub fn deinit(st: *State, gpa: Allocator) void {
         gpa.free(st.p);
@@ -235,17 +236,16 @@ pub const Rule = struct {
             return @max(1, @min(most, want));
         }
         const st = try r.state(who);
+        if (r.k.lone_chances) return @import("block_gain.zig").ask(r, st, most);
         var best = (try r.bestRows(who, p, most, st.last)).rows;
         st.rounds += 1;
         if (best == 0) {
-            st.last = null; // plain holds no depth: the next drafted depth is chosen fresh
-            st.probe = null;
+            st.last, st.probe = .{ null, null }; // plain holds no depth: the next drafted depth is chosen fresh
             return @intFromBool(r.probePlain(st));
         }
         st.plain = 0;
         st.wait = r.k.depth_probe_every;
-        st.last = best;
-        st.probe = null;
+        st.last, st.probe = .{ best, null };
         if (best < most and st.rounds % r.k.depth_probe_every == 0) {
             best += 1;
             st.probe = best;
@@ -301,7 +301,7 @@ pub const Rule = struct {
     }
 
     /// One draft after `wait` plain rounds in a row; each probe doubles the wait until drafting wins again.
-    fn probePlain(r: *Rule, st: *State) bool {
+    pub fn probePlain(r: *const Rule, st: *State) bool {
         st.plain = (st.plain orelse 0) + 1;
         const wait = st.wait orelse r.k.depth_probe_every;
         if (st.plain.? < wait) return false;

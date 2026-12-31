@@ -132,6 +132,9 @@ const Run = struct {
 /// The drafter's Facts.slack for following runs; fresh reservations still cap each hold.
 var slack: u32 = 0;
 
+/// Who is priced by the drafter's chances: every stream (Facts.chances), a lone one (lone_chances) or none.
+var asks: enum { all, lone, none } = .all;
+
 /// Sampled streams, which get no chances: their depths' first rates and last grant, with keep_probes or without.
 const Rated = struct {
     keep: bool,
@@ -153,7 +156,7 @@ const Head = enum { flat, knows };
 fn run(prompts: []const []const u32, drafts: bool, floor: ?f64, head: Head) !Run {
     var target: fake.Fake = .{ .gpa = gpa };
     defer target.deinit();
-    var p: Priced = .{ .head = .{ .facts_ = .{ .depth = 9, .step_ms = 0.5, .batched = true, .chances = true, .confidence_floor = floor, .slack = slack } } };
+    var p: Priced = .{ .head = .{ .facts_ = .{ .depth = 9, .step_ms = 0.5, .batched = true, .chances = asks == .all, .lone_chances = asks == .lone, .confidence_floor = floor, .slack = slack } } };
     if (rated) |r| {
         p.head.facts_.keep_probes = r.keep;
         p.head.facts_.prior = r.prior;
@@ -235,6 +238,61 @@ test "a drafter's chances price its chain's rows, and drafted replies equal one-
         const fixed = try run(ps, true, 0, .flat);
         try expectSame(plain, fixed, ps.len);
         try std.testing.expect(fixed.drafted > priced.drafted); // a fixed window verifies every draft the rows fit
+    }
+}
+
+test "lone_chances: a lone stream's rows go by the drafter's chances, two streams' never do" {
+    defer asks = .all;
+    const two = [_][]const u32{ &dt.p1, &dt.p1 }; // the same reply twice: neither is left alone
+    for ([_]usize{ 1, 2 }) |n| {
+        const plain = try run(two[0..n], false, null, .knows);
+        asks = .lone;
+        const got = try run(two[0..n], true, null, .knows);
+        try expectSame(plain, got, n);
+        try std.testing.expect(got.drafted > 0 and (got.asked > 0) == (n == 1));
+    }
+}
+
+test "lone_chances: a hold is whole or none, and a stream whose blocks do not pay rests" {
+    var costs_: Table = .{};
+    defer costs_.deinit(gpa);
+    for (1..11) |w| try costs_.put(gpa, @intCast(w), 5 + 0.8 * @as(f64, @floatFromInt(w)));
+    const empty: Table = .{};
+    var rule: depth.Rule = .{ .gpa = gpa, .k = .{ .lone_chances = true, .fixed_draft_block = true }, .prior = &.{0.8}, .most_drafts = 9, .family_costs = &costs_, .shared_costs = &empty, .mtp_step_ms = 0.5, .plain_guard = true, .node_probabilities = false, .batch_rows = 32 };
+    defer rule.deinit();
+    var state: ?depth.State = null;
+    defer if (state) |*st| st.deinit(gpa);
+    var who: depth.Who = .{ .state = &state, .draft_room = 4, .finished = false, .forced = false };
+    try std.testing.expectEqual(3, try rule.depth(who)); // the reply's last tokens
+    who.draft_room = 64;
+    const gain = @import("block_gain.zig");
+    for ([_]usize{ 0, 1 }) |again| {
+        try gain.landed(&rule, who, 4, 4); // three plain rounds saved: they pay for two misses after it, not for three
+        for ([_]usize{ 0, 1, 1 }) |miss| {
+            try std.testing.expectEqual(9, try rule.depth(who));
+            try gain.landed(&rule, who, 1 + miss, 1); // no row verified costs the block's own time
+        }
+        for ([_]usize{ 7, 15 }) |rest| { // then a probe, after a wait that doubles until one pays
+            for (0..rest) |_| try std.testing.expectEqual(0, try rule.depth(who));
+            try std.testing.expectEqual(9, try rule.depth(who));
+            if (rest == 7) try gain.landed(&rule, who, 2, 1 + again);
+            if (again == 1) break;
+        }
+    }
+    try std.testing.expectEqual(9, try rule.depth(who));
+}
+
+test "lone_chances: a lone reply whose first drafts never land holds a few blocks, their rows verified or priced away" {
+    defer asks = .all;
+    defer rated = null;
+    asks = .lone;
+    for ([_][]const f64{ &.{0.9}, &.{0.05} }) |prior| {
+        rated = .{ .keep = false, .prior = prior, .wrong = 0 };
+        const plain = try run(&.{&dt.p1}, false, null, .flat);
+        const got = try run(&.{&dt.p1}, true, null, .flat);
+        try expectSame(plain, got, 1);
+        try std.testing.expect(got.holds > 1 and got.holds * 6 < got.lens[0]);
+        try std.testing.expectEqual(prior[0] == 0.9, got.drafted > 0);
     }
 }
 
