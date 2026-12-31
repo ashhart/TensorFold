@@ -8,10 +8,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     // the HTTP server's unit tests (zig/src/server/root.zig), which the macOS build runs, on Linux hosts too
     b.step("test-qwen35-probe-cache-host", "Actual startup probe cache identity parity, misses and verify controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"probe cache:"} })).step);
     {
-        // zig/src/server/engines.zig is never a build module elsewhere (only a sibling @import of main.zig,
-        // idle_unload.zig and device_cli.zig), so its own test block (linkRefusal) never compiled or ran.
-        // Give it the same minimal shape as the engine-less CLI build (server.zig's "none" engines module),
-        // so --encrypt-link's refusal-when-unsealed gate actually runs on every host, CUDA or not.
+        // No other test root imports engines.zig, so its linkRefusal test is built here over the engine-less `none` module.
         const no_engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/none.zig"), .target = host, .optimize = test_optimize, .imports = &.{.{ .name = "engine_api", .module = native_modules.api }} });
         const link_refusal_tests = b.createModule(.{
             .root_source_file = b.path("zig/src/server/engines.zig"),

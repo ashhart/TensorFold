@@ -220,8 +220,7 @@ test "--encrypt-link forces the sealed path, refuses what it cannot seal, and bo
     const t = std.testing;
     const key = try auth.Secret.fromBytes("a fictional group key of 32 bytes!!");
     const asked: config.Config = .{ .encrypt_link = true, .secret = key, .failfast = false };
-    // `hardware: true` here stands in for a CPU built with AES instructions, so this test exercises the
-    // sealed success path on every CI shard, including `-Dfixed-cpu` builds that have no real AES support.
+    // `hardware: true` stands in for an AES CPU, so the sealed path is tested on `-Dfixed-cpu` shards too.
     const c = try asked.sealedLink(true, false, true);
     try t.expectEqual(config.Backend.roce, c.backend);
     try t.expectEqual(config.Fallback.@"error", c.roce_fallback);
