@@ -68,6 +68,8 @@ cuda: read TFQ v6 expert width cuts directly on load threads with per-tensor che
 
 - Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
 
+- LTX-2.5 (Metal and CUDA): add native `LTX2Pipeline` audio-video engine (Gemma 4 12B text encoder, 22B dual-stream DiT, 2x spatial upsampler, Diffusion/Conv Video VAEs, Audio VAE, 48 kHz stereo vocoder, and `libtfvideo` MP4/AAC muxing) behind `/v1/videos` (#12908).
+
 - Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
 
 hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#12787)
