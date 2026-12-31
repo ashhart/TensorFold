@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools(exact_restarts): refuse overwriting the selected `--prompts` or `--recording` input with `--output` before running the matrix (#12777). Thanks to @jishnuvenugopal.
+
 - flashnext(metal): keep older attention rows on SSD with --horizon-kv (#12243). Thanks to @fchaudhryspear.
 
 - server: resolve unambiguous hashed MCP tool names across buffered and streaming tool parsers, and add opt-in `TF_PASS_UNOFFERED_TOOLS=1` passthrough for well-formed unoffered tool envelopes (#12775).
