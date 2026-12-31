@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
+
 - Server: reserve TCP and Unix serve listeners with `bind()` before checkpoint loading and defer `listen()` until plain serve is ready (#12819).
 
 - Docs: credit all 47 community contributors in `docs/releases/1.5.2.md`.
