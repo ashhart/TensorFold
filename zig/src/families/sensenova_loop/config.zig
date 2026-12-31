@@ -351,9 +351,10 @@ fn parseRope(tower: std.json.ObjectMap, root: std.json.ObjectMap, head_dim: u32,
     var sum: u32 = 0;
     for (ms.array.items, &sec) |item, *dst| {
         dst.* = nonNegU32Val(item) catch return error.BadRopeConfig;
-        sum += dst.*;
+        sum = std.math.add(u32, sum, dst.*) catch return error.BadRopeConfig;
     }
-    if (sum * 2 != rotary_dim) return error.BadRopeConfig;
+    const doubled = std.math.mul(u32, sum, 2) catch return error.BadRopeConfig;
+    if (doubled != rotary_dim) return error.BadRopeConfig;
     return .{
         .rope_theta = theta,
         .partial_rotary_factor = prf,
@@ -534,4 +535,13 @@ test "sensenova_loop config: one-layer mHC role is .both and fixed_identity/4-st
     const c2 = try Config.parse(a, fi);
     try std.testing.expect(c2.mhc.?.fixed_identity);
     try std.testing.expectEqual(@as(u8, 4), c2.mhc.?.streams);
+}
+
+test "sensenova_loop config: overflowing mrope_section sum or doubling refuses cleanly" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "[4294967295,1,0]", "[2147483648,0,0]" }) |sec| {
+        const bad = try std.mem.replaceOwned(u8, a, sample_cfg, "[11,11,10]", sec);
+        defer a.free(bad);
+        try std.testing.expectError(error.BadRopeConfig, Config.parse(a, bad));
+    }
 }

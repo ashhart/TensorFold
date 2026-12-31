@@ -138,12 +138,19 @@ fn readStack(o: Object) !Stack {
     if (width == 0 or heads == 0 or width % heads != 0) return error.BadConfig;
     const dim = width / heads;
     const fraction = if (o.get("rotary_fraction")) |v| try float(v) else 1.0;
-    const rot: usize = @intFromFloat(@as(f64, @floatFromInt(dim)) * fraction);
+    if (!std.math.isFinite(fraction) or fraction <= 0 or fraction > 1.0) return error.UnsupportedAudio;
+    const rot_f = @as(f64, @floatFromInt(dim)) * fraction;
+    if (!std.math.isFinite(rot_f) or rot_f < 0 or rot_f > @as(f64, @floatFromInt(std.math.maxInt(u32)))) return error.UnsupportedAudio;
+    const rot: usize = @intFromFloat(rot_f);
     if (!eql(o.get("self_attention_model"), "rope") or !eql(o.get("attn_mode"), "full") or !truthy(o.get("pre_block_norm"))) return error.UnsupportedAudio;
     if ((try size(o.get("subsampling_factor"))) != Config.stack or truthy(o.get("qkv_bias")) or truthy(o.get("xscaling"))) return error.UnsupportedAudio;
     if (rot != 64 or rot > dim or (dim != 64 and dim != 128)) return error.UnsupportedAudio; // nemo_audio.cu turns 64 dims
+    const expansion = try float(o.get("ff_expansion"));
+    if (!std.math.isFinite(expansion) or expansion <= 0) return error.BadConfig;
+    const ffn_f = @as(f64, @floatFromInt(width)) * expansion;
+    if (!std.math.isFinite(ffn_f) or ffn_f < 1.0 or ffn_f > @as(f64, @floatFromInt(std.math.maxInt(u32)))) return error.BadConfig;
     const base = if (o.get("rope_base")) |v| try float(v) else 10000.0;
-    return .{ .width = width, .heads = heads, .layers = try size(o.get("n_layers")), .ffn = @intFromFloat(@as(f64, @floatFromInt(width)) * try float(o.get("ff_expansion"))), .rot = rot, .qk_norm = truthy(o.get("qk_norm")), .base = @floatCast(base) };
+    return .{ .width = width, .heads = heads, .layers = try size(o.get("n_layers")), .ffn = @intFromFloat(ffn_f), .rot = rot, .qk_norm = truthy(o.get("qk_norm")), .base = @floatCast(base) };
 }
 
 fn object(v: ?Value) ?Object {
@@ -227,5 +234,25 @@ test "nemo audio windows: the kept rows cover every row once" {
             next += w.hi - w.lo;
         }
         try std.testing.expectEqual(std.math.divCeil(usize, valid, 8) catch unreachable, next);
+    }
+}
+
+test "nemo audio config: negative or huge rotary_fraction and ff_expansion refuse cleanly" {
+    const a = std.testing.allocator;
+    const base =
+        \\{"d_model":512,"n_heads":8,"n_layers":2,"self_attention_model":"rope","attn_mode":"full",
+        \\"pre_block_norm":true,"subsampling_factor":8,"ff_expansion":4.0,"rotary_fraction":1.0}
+    ;
+    for ([_][2][]const u8{
+        .{ "\"rotary_fraction\":1.0", "\"rotary_fraction\":-1.0" },
+        .{ "\"rotary_fraction\":1.0", "\"rotary_fraction\":1e30" },
+        .{ "\"ff_expansion\":4.0", "\"ff_expansion\":-1.0" },
+        .{ "\"ff_expansion\":4.0", "\"ff_expansion\":1e30" },
+    }) |case| {
+        const raw = try std.mem.replaceOwned(u8, a, base, case[0], case[1]);
+        defer a.free(raw);
+        const doc = try std.json.parseFromSlice(Value, a, raw, .{});
+        defer doc.deinit();
+        try std.testing.expect(std.meta.isError(readStack(doc.value.object)));
     }
 }
