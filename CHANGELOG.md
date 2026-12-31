@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: add `.shared` (`DEVICE_LOCAL | HOST_VISIBLE`) buffer kind, `isDevice()`/`isMapped()` binding helpers, and an opt-in roundtrip probe (#12831). Thanks to @ThinkOffApp.
+
 - Add priced comb planner and bit-exact Ricursive DFlash2 `walkComb` runner-up selection (refs #5954)
 
 - **Flash Next CUDA grouped TFQ3 decode:** Preserve exact per-pair accumulation order in grouped TFQ3 MoE decode (#10239).
