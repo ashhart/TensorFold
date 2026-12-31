@@ -79,7 +79,7 @@ pub fn identity(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, di
         .config = config.finalResult(),
         .weights = try weightsDigest(a, io, dir),
         .program = try fileHash(a, io, prog),
-        .env = try envDigest(),
+        .env = try envDigest(a),
         .cvec = try cvecDigest(a, io),
         .world = world,
         .quant = @backingInt(cfg.quant),
@@ -161,13 +161,20 @@ fn hostOwn(setting: []const u8) bool {
     return false;
 }
 
+/// This process's environment, "NAME=value" each: libc's `environ`, or on Windows, which lacks it, the system's own.
+fn environment(a: std.mem.Allocator) ![:null]const ?[*:0]const u8 {
+    if (!@import("sys").windows) return std.mem.span(std.c.environ);
+    const map = try std.process.Environ.createMap(.{ .block = .global }, a);
+    return (try map.createPosixBlock(a, .{})).slice;
+}
+
 /// Every other TF_* setting, sorted: one may change a kernel's sums.
-fn envDigest() ![32]u8 {
+fn envDigest(a: std.mem.Allocator) ![32]u8 {
     var h = Sha.init(.{});
     var names: [256][*:0]const u8 = undefined;
     var n: usize = 0;
-    var i: usize = 0;
-    while (std.c.environ[i]) |e| : (i += 1) {
+    for (try environment(a)) |entry| {
+        const e = entry.?;
         const s = std.mem.span(e);
         if (!std.mem.startsWith(u8, s, "TF_") or hostOwn(s)) continue;
         if (n == names.len) return error.TooManyTfSettings; // past the table a difference would go unseen
@@ -257,6 +264,24 @@ pub fn follow(l: *tp.Link, e: *fwd.Engine) !void {
 test "tp identity: the key's path, NCCL's library and the GPU may differ between hosts; other settings may not" {
     for ([_][]const u8{ "TF_RANK_SECRET_FILE=/a", "TF_NCCL_LIB=/b/libnccl.so.2", "TF_CUDA_DEVICE=1" }) |s| try std.testing.expect(hostOwn(s));
     for ([_][]const u8{ "TF_QMMF_HALF_BELOW=32", "TF_NCCL_LIBRARY=/b", "TF_CUDA_PEER_RING=1" }) |s| try std.testing.expect(!hostOwn(s));
+}
+
+test "tp identity: the settings digest reads this process's environment, but not the host's own settings" {
+    const env = @import("sys").env;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const none = try envDigest(a);
+    defer _ = env.unsetenv("TF_QMMF_HALF_BELOW");
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_QMMF_HALF_BELOW", "31", 1));
+    const set = try envDigest(a);
+    try std.testing.expect(!std.mem.eql(u8, &none, &set));
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_QMMF_HALF_BELOW", "33", 1));
+    try std.testing.expect(!std.mem.eql(u8, &set, &try envDigest(a)));
+    defer _ = env.unsetenv("TF_CUDA_DEVICE");
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_QMMF_HALF_BELOW", "31", 1));
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_CUDA_DEVICE", "1", 1));
+    try std.testing.expectEqualSlices(u8, &set, &try envDigest(a));
 }
 
 test "tp identity: equal identities agree, and the first differing field is named" {
