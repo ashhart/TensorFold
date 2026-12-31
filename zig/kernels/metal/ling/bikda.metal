@@ -245,7 +245,16 @@ struct Llada3ShortlistArgs {
   uint pad;
 };
 
-// Exact LLaDA3 TVCE top-20 shortlist + full-vocab logsumexp (2 halves x 128 buckets -> top-2 -> top-20).
+inline bool shortlist_better(float av, uint aid, float bv, uint bid) {
+  if (bid == 0xFFFFFFFFu) return aid != 0xFFFFFFFFu;
+  if (aid == 0xFFFFFFFFu) return false;
+  const bool an = isnan(av), bn = isnan(bv);
+  if (an != bn) return !an;
+  if (an) return aid < bid;
+  return (av > bv) || (av == bv && aid < bid);
+}
+
+// Exact LLaDA3 TVCE global top-20 shortlist + full-vocab logsumexp (per-simdgroup top-20 + 8-way merge).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_llada3_shortlist(
     device const bfloat* logits [[buffer(0)]],
     device uint* out_ids [[buffer(1)]],
@@ -257,44 +266,53 @@ struct Llada3ShortlistArgs {
     uint lane [[thread_index_in_simdgroup]]) {
   if (row >= a.rows || a.vocab < 512u || (a.vocab & 255u) != 0u) return;
 
-  threadgroup float cand_v[512];
-  threadgroup uint cand_id[512];
+  constexpr uint POOL = 20u;
+  threadgroup float w_val[8][POOL];
+  threadgroup uint w_id[8][POOL];
   threadgroup float sg_max[8];
   threadgroup float sg_sum[8];
-  threadgroup float pick_v[8];
-  threadgroup uint pick_i[8];
 
-  const uint half_idx = tid >> 7u;
-  const uint bucket = tid & 127u;
-  const uint rows_per_bucket = a.vocab >> 8u;
-  const uint half_off = half_idx * (a.vocab >> 1u);
-  device const bfloat* src = logits + ulong(row + a.row_offset) * a.vocab;
-
-  float v1 = -INFINITY, v2 = -INFINITY;
-  uint r1 = 0u, r2 = 0u;
-  float local_max = -INFINITY;
-  for (uint r = 0u; r < rows_per_bucket; ++r) {
-    const uint id = half_off + r * 128u + bucket;
-    const float v = float(src[id]);
-    if (v > local_max) local_max = v;
-    if (v > v1) {
-      v2 = v1;
-      r2 = r1;
-      v1 = v;
-      r1 = r;
-    } else if (v > v2) {
-      v2 = v;
-      r2 = r;
+  if (lane == 0u) {
+    for (uint j = 0u; j < POOL; ++j) {
+      w_val[sg][j] = -INFINITY;
+      w_id[sg][j] = 0xFFFFFFFFu;
     }
   }
-  if (r2 == r1) {
-    r2 = (r1 == 0u) ? 1u : 0u;
-    v2 = float(src[half_off + r2 * 128u + bucket]);
+  float sg_min = -INFINITY;
+  uint sg_min_id = 0xFFFFFFFFu;
+
+  device const bfloat* src = logits + ulong(row + a.row_offset) * a.vocab;
+  const uint steps = a.vocab >> 8u;
+
+  // Pass 1: coalesced full-vocab scan; each simdgroup maintains its exact sorted top-20 and local max.
+  float local_max = -INFINITY;
+  for (uint k = 0u; k < steps; ++k) {
+    const uint gid = k * 256u + tid;
+    const float v = float(src[ulong(gid)]);
+    if (v > local_max) local_max = v;
+    const bool hit = shortlist_better(v, gid, sg_min, sg_min_id);
+    uint mask = uint(ulong(simd_vote::vote_t(simd_ballot(hit))));
+    if (mask != 0u) {
+      while (mask != 0u) {
+        const uint src_lane = ctz(mask);
+        mask &= (mask - 1u);
+        const float cv = simd_shuffle(v, ushort(src_lane));
+        const uint cid = simd_shuffle(gid, ushort(src_lane));
+        if (lane == 0u && shortlist_better(cv, cid, w_val[sg][POOL - 1u], w_id[sg][POOL - 1u])) {
+          uint pos = POOL - 1u;
+          while (pos > 0u && shortlist_better(cv, cid, w_val[sg][pos - 1u], w_id[sg][pos - 1u])) {
+            w_val[sg][pos] = w_val[sg][pos - 1u];
+            w_id[sg][pos] = w_id[sg][pos - 1u];
+            --pos;
+          }
+          w_val[sg][pos] = cv;
+          w_id[sg][pos] = cid;
+        }
+      }
+      sg_min = simd_shuffle((lane == 0u) ? w_val[sg][POOL - 1u] : 0.0f, ushort(0u));
+      sg_min_id = simd_shuffle((lane == 0u) ? w_id[sg][POOL - 1u] : 0u, ushort(0u));
+    }
   }
-  cand_v[2u * tid] = v1;
-  cand_id[2u * tid] = half_off + r1 * 128u + bucket;
-  cand_v[2u * tid + 1u] = v2;
-  cand_id[2u * tid + 1u] = half_off + r2 * 128u + bucket;
 
   const float sm = simd_max(local_max);
   if (lane == 0u) sg_max[sg] = sm;
@@ -302,68 +320,42 @@ struct Llada3ShortlistArgs {
   float gmax = -INFINITY;
   for (uint i = 0u; i < 8u; ++i) gmax = max(gmax, sg_max[i]);
 
+  // Pass 2: full-vocabulary logsumexp across all 256 threads.
   float local_sum = 0.0f;
-  for (uint r = 0u; r < rows_per_bucket; ++r) {
-    const uint id = half_off + r * 128u + bucket;
-    const float v = float(src[id]);
+  for (uint k = 0u; k < steps; ++k) {
+    const float v = float(src[ulong(k) * 256ul + tid]);
     if (isfinite(v)) local_sum += precise::exp(v - gmax);
   }
   const float ss = simd_sum(local_sum);
   if (lane == 0u) sg_sum[sg] = ss;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  float gsum = 0.0f;
-  for (uint i = 0u; i < 8u; ++i) gsum += sg_sum[i];
-  const float lse = gmax + precise::log(gsum);
 
-  // Select top-20 out of 512 bucket winners, breaking ties by lower global token ID.
-  for (uint k = 0u; k < 20u; ++k) {
-    const float va = cand_v[2u * tid];
-    const uint ia = cand_id[2u * tid];
-    const float vb = cand_v[2u * tid + 1u];
-    const uint ib = cand_id[2u * tid + 1u];
-    float bv = va;
-    uint bi = 2u * tid;
-    uint bid = ia;
-    if (vb > bv || (vb == bv && ib < bid)) {
-      bv = vb;
-      bi = 2u * tid + 1u;
-      bid = ib;
-    }
-    for (ushort off = 16u; off > 0u; off >>= 1u) {
-      const float ov = simd_shuffle_down(bv, off);
-      const uint oi = simd_shuffle_down(bi, off);
-      const uint oid = simd_shuffle_down(bid, off);
-      if (ov > bv || (ov == bv && oid < bid)) {
-        bv = ov;
-        bi = oi;
-        bid = oid;
-      }
-    }
-    if (lane == 0u) {
-      pick_v[sg] = bv;
-      pick_i[sg] = bi;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid == 0u) {
+  // Exact 8-way merge of the 8 sorted per-simdgroup top-20 lists (160 comparisons total).
+  if (tid == 0u) {
+    float gsum = 0.0f;
+    for (uint i = 0u; i < 8u; ++i) gsum += sg_sum[i];
+    const float lse = gmax + precise::log(gsum);
+    uint head[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    for (uint k = 0u; k < POOL; ++k) {
+      uint best_w = 0u;
+      bool has_best = false;
       float best_v = -INFINITY;
-      uint best_i = 0u;
       uint best_id = 0xFFFFFFFFu;
-      for (uint g = 0u; g < 8u; ++g) {
-        const uint ci = pick_i[g];
-        const float cv = pick_v[g];
-        const uint cid = cand_id[ci];
-        if (cid == 0xFFFFFFFFu) continue;
-        if (cv > best_v || (cv == best_v && cid < best_id)) {
+      for (uint w = 0u; w < 8u; ++w) {
+        const uint h = head[w];
+        if (h >= POOL) continue;
+        const float cv = w_val[w][h];
+        const uint cid = w_id[w][h];
+        if (!has_best || shortlist_better(cv, cid, best_v, best_id)) {
+          has_best = true;
+          best_w = w;
           best_v = cv;
-          best_i = ci;
           best_id = cid;
         }
       }
-      out_ids[ulong(row) * 20u + k] = best_id;
-      out_lp[ulong(row) * 20u + k] = best_v - lse;
-      cand_v[best_i] = -INFINITY;
-      cand_id[best_i] = 0xFFFFFFFFu;
+      head[best_w]++;
+      out_ids[ulong(row) * POOL + k] = best_id;
+      out_lp[ulong(row) * POOL + k] = best_v - lse;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 }

@@ -500,3 +500,7 @@ test "Ling-3.3 Metal 3 and Metal 4 NAX 0-ULP exactness (drafted, chunk-seam, res
     try runExactnessMode(a, io, dir, false);
     try runExactnessMode(a, io, dir, true);
 }
+
+test {
+    _ = @import("llada3_shortlist_test.zig");
+}
