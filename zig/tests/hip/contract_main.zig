@@ -24,6 +24,7 @@ const kv_k = @import("contract_kv_write.zig");
 const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
 const draft_fused_k = @import("contract_draft_fused.zig");
+const draft_w12_k = @import("contract_draft_wmma12.zig");
 const exl3_k = @import("contract_exl3.zig");
 // The image entries in contract_families also run EXL3 list/screen, exl3_hc, and exl3_mul24.
 const exl3_routed_k = @import("contract_exl3_routed.zig");
@@ -167,7 +168,7 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     }
     var s = try hip.Stream.init(&r);
     defer s.deinit();
-    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .products = .{ .gfx12 = true } }, hip.kernels.images);
+    var l = try hip.Launcher.load(&r, .{ .idx_wmma = true, .draft_wmma = true, .products = .{ .gfx12 = true } }, hip.kernels.images);
     defer l.unload();
     var ctl = try hip.Module.load(&r, &controls.bytes);
     defer ctl.unload();
@@ -405,6 +406,12 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         }
         for (&affine12) |*x| try kernels.append(a, x.kernel());
     } else std.debug.print("N/A  hip affine_wmma12_gemm: not served off gfx12\n", .{});
+    var draft_w12_g12: [draft_w12_k.gfx12_registrations.len]draft_w12_k.Case = undefined;
+    for (&draft_w12_g12, draft_w12_k.gfx12_registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&draft_w12_g12) |*m| m.deinit();
+    if (wmma12) {
+        for (&draft_w12_g12) |*m| try kernels.append(a, m.kernel());
+    } else std.debug.print("N/A  hip draft wmma12 fused operators: not served off gfx12\n", .{});
     var nv4_wmma: [std.enums.values(nvfp4_wmma_k.Mode).len]nvfp4_wmma_k.Nv4 = undefined;
     for (&nv4_wmma, std.enums.values(nvfp4_wmma_k.Mode)) |*x, mode| x.* = .init(a, &r, s, &l, mode);
     defer for (&nv4_wmma) |*x| x.deinit();

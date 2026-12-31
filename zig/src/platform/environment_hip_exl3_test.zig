@@ -10,7 +10,7 @@ const One = struct {
 };
 test "environment: registered candidate setting rejects blank and malformed startup input" {
     const a = std.testing.allocator;
-    for ([_][:0]const u8{ "TF_FLASHNEXT_HIP_EXL3", "TF_HIP_ASYNC_PLE" }) |name| {
+    for ([_][:0]const u8{ "TF_FLASHNEXT_HIP_EXL3", "TF_HIP_ASYNC_PLE", "TF_HIP_DRAFT_WMMA" }) |name| {
         try std.testing.expectEqual(@as(?u64, null), try e.parse(name, null));
         try std.testing.expect(!try e.value(bool, name, null, false));
         try std.testing.expect(!try e.value(bool, name, "0", true));
