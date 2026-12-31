@@ -76,9 +76,10 @@ pub const Recorder = struct {
         r.capturing = true;
     }
 
-    /// The communicator the step uses while it records: each call ends a graph and starts the next.
+    /// The communicator the step uses while it records: each call ends a graph and starts the next unless graph-safe.
     pub fn comm(r: *Recorder) ?collective.Comm {
         const c = r.inner orelse return null;
+        if (c.graph_capturable) return c;
         return .{ .ptr = r, .vtable = &vtable, .rank = c.rank, .world = c.world };
     }
 
@@ -172,3 +173,45 @@ pub const Recorder = struct {
 
     fn close(_: *anyopaque) void {}
 };
+
+test "Recorder.comm passes graph-capturable communicators through without splitting" {
+    const Fake = struct {
+        calls: usize = 0,
+        fn reduce(ptr: *anyopaque, _: u64, _: u64, _: usize, _: collective.Dtype, _: abi.Stream) collective.Error!void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).calls += 1;
+        }
+        fn gather(ptr: *anyopaque, _: u64, _: u64, _: usize, _: collective.Dtype, _: abi.Stream) collective.Error!void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).calls += 1;
+        }
+        fn cast(ptr: *anyopaque, _: u64, _: u64, _: usize, _: collective.Dtype, _: usize, _: abi.Stream) collective.Error!void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).calls += 1;
+        }
+        fn shut(_: *anyopaque) void {}
+    };
+    var f: Fake = .{};
+    const vt: collective.Comm.VTable = .{
+        .all_reduce = Fake.reduce,
+        .all_gather = Fake.gather,
+        .broadcast = Fake.cast,
+        .close = Fake.shut,
+    };
+    var rec_graph: Recorder = .{
+        .gpa = std.testing.allocator,
+        .stream = undefined,
+        .inner = .{ .ptr = &f, .vtable = &vt, .rank = 0, .world = 2, .graph_capturable = true },
+    };
+    const direct = rec_graph.comm().?;
+    try std.testing.expect(direct.graph_capturable);
+    try std.testing.expectEqual(@intFromPtr(&f), @intFromPtr(direct.ptr));
+    try direct.allGather(0, 0, 1, .f32, null);
+    try std.testing.expectEqual(@as(usize, 1), f.calls);
+
+    var rec_split: Recorder = .{
+        .gpa = std.testing.allocator,
+        .stream = undefined,
+        .inner = .{ .ptr = &f, .vtable = &vt, .rank = 0, .world = 2, .graph_capturable = false },
+    };
+    const wrapped = rec_split.comm().?;
+    try std.testing.expect(!wrapped.graph_capturable);
+    try std.testing.expectEqual(@intFromPtr(&rec_split), @intFromPtr(wrapped.ptr));
+}

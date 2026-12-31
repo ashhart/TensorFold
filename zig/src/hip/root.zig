@@ -88,12 +88,14 @@ test {
     _ = Device;
     _ = collective;
     _ = graph_cache;
+    _ = graph_split;
     _ = moe;
     _ = moe_exl3;
     _ = @import("ops/exl3.zig");
     _ = moe_nemotron;
     _ = reduce;
     _ = @import("comm/rccl.zig");
+    _ = @import("comm/p2p.zig");
     _ = @import("comm/link.zig");
     _ = @import("comm/link_test.zig");
     _ = @import("comm/group.zig");
