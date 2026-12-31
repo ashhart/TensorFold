@@ -62,7 +62,21 @@ pub const qwen3_5: Family = .{
     .experts = .every,
 };
 
-pub const all = [_]Family{ nemotron_h, nemotron_h_omni, qwen4_exp, qwen3_5 };
+/// Qwen3.6-35B-A3B (qwen3_5_moe): a gated SwiGLU shared expert at every layer, 4-bit groups of 64.
+pub const qwen3_5_moe: Family = .{
+    .model_type = "qwen3_5_moe",
+    .names = .{
+        .layers = "language_model.model.layers.",
+        .expert = "mlp.shared_expert.",
+        .inputs = &.{ "gate_proj", "up_proj" },
+    },
+    .neuron = .{ .act = .swiglu, .gated = true, .margin = 0.5, .sharp = 16 },
+    .quant = .{ .bits = 4, .group = 64 },
+    .keys = .{ .scope = "text_config", .width = "shared_expert_intermediate_size" },
+    .experts = .every,
+};
+
+pub const all = [_]Family{ nemotron_h, nemotron_h_omni, qwen4_exp, qwen3_5, qwen3_5_moe };
 
 /// The family of a checkpoint's top-level model_type, or null.
 pub fn byModelType(model_type: []const u8) ?Family {
@@ -111,6 +125,11 @@ pub fn intField(o: std.json.ObjectMap, key: []const u8) ?usize {
 test "each family's model type finds it; a pattern family's letters come from its pattern, an every-layer one's are E" {
     try std.testing.expectEqualStrings("nemotron_h", byModelType("nemotron_h").?.model_type);
     try std.testing.expectEqualStrings("qwen4_exp", byModelType("qwen4_exp").?.model_type);
+    const moe = byModelType("qwen3_5_moe").?;
+    try std.testing.expectEqualStrings("qwen3_5_moe", moe.model_type);
+    try std.testing.expectEqual(@as(usize, 64), moe.quant.group);
+    try std.testing.expect(moe.neuron.gated);
+    try std.testing.expectEqual(@as(?usize, 3), moe.expertLayer("language_model.model.layers.3.mlp.shared_expert.gate_proj.weight"));
     try std.testing.expect(byModelType("glm") == null);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -119,4 +138,5 @@ test "each family's model type finds it; a pattern family's letters come from it
     try std.testing.expectEqualStrings("ME*", try kinds(a, nemotron_h, n.object));
     const q = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"text_config\": {\"num_hidden_layers\": 3}}", .{});
     try std.testing.expectEqualStrings("EEE", try kinds(a, qwen4_exp, scoped(qwen4_exp, q.object).?));
+    try std.testing.expectEqualStrings("EEE", try kinds(a, qwen3_5_moe, scoped(qwen3_5_moe, q.object).?));
 }

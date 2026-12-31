@@ -298,3 +298,31 @@ test "a qwen4_moe config, transformers' name for qwen4_exp, names Flash Next's f
     const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
     try std.testing.expectEqualStrings(families.qwen4_exp.model_type, familyOf(doc.object).?.model_type);
 }
+
+test "slide_model: scans qwen3_5_moe checkpoint shared-expert pocket and shards" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg =
+        \\{"model_type":"qwen3_5_moe","text_config":{"hidden_size":2048,"num_hidden_layers":2,"shared_expert_intermediate_size":544,"tensorfold_learned_neurons":32}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cfg });
+    var gate: [64 * 2]u8 = @splat(0);
+    var up: [64 * 2]u8 = @splat(0);
+    for ([_]usize{ 0, 1, 2 }) |r| gate[(32 + r) * 2 + 1] = 0x3f;
+    for ([_]usize{ 0, 1 }) |r| up[(32 + r) * 2 + 1] = 0x3f;
+    try writeShard(io, tmp.dir, "model.safetensors", &.{
+        .{ "language_model.model.layers.0.mlp.shared_expert.gate_proj.scales", "BF16", .{ 64, 1 }, &gate },
+        .{ "language_model.model.layers.0.mlp.shared_expert.up_proj.scales", "BF16", .{ 64, 1 }, &up },
+    });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const m = try scan(a, io, dir);
+    try std.testing.expectEqualStrings("EE", m.kinds);
+    try std.testing.expectEqual(@as(usize, 32), m.pocket);
+    try std.testing.expectEqualSlices(u16, &.{ 0, 1 }, m.moe);
+    try std.testing.expectEqualSlices(u16, &.{ 2, 0 }, m.used);
+    try std.testing.expectEqual(@as(usize, 1), m.shards.len);
+}
