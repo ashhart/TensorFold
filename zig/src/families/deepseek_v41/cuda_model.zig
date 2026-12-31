@@ -170,7 +170,6 @@ pub const Model = struct {
         m.arena = std.heap.ArenaAllocator.init(gpa);
         errdefer if (!keep_owner) m.arena.deinit();
         const a = m.arena.allocator();
-        const cwd = std.Io.Dir.cwd();
         m.tcfg = if (o.place) |p| try p.config() else try tp.Config.fromEnv();
         // Replay and cone join the TP agreement; full retains the default digest.
         const pk = @import("serve_knobs.zig");
@@ -196,10 +195,7 @@ pub const Model = struct {
         m.stream = try cuda.Stream.init(&m.driver, true);
         m.kernels = try dk.Kernels.load(&m.ctx);
         // TF_TP_KERNEL_IMAGE: the mailbox / RoCE kernels (TF_COMM_BACKEND=roce: the hybrid); unset: NCCL alone
-        const image: []const u8 = if (@import("sys").environment.Process.get(.{}, "TF_TP_KERNEL_IMAGE")) |p|
-            try cwd.readFileAllocOptions(io, p, a, .limited(1 << 26), .@"16", null)
-        else
-            &.{};
+        const image = try @import("rank_place.zig").kernelImage(a, io, m.tcfg.encrypt_link, o.stage_rank != null or o.front_stage);
         try m.session.open(&m.driver, m.tcfg, image);
         var inventory_group: cuda.tp_group.Group = .{ .lib = m.session.lib, .comm = m.session.nccl.comm, .rank = m.session.nccl.me, .world = m.session.nccl.size };
         m.benchmark_group = try @import("core").benchmark_group.cuda(a, io, &m.ctx, &inventory_group, m.stream);

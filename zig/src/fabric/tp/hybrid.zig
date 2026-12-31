@@ -75,6 +75,8 @@ pub const Hybrid = struct {
     chunked_bytes: usize = 0,
     /// Every rank's `varFits(16)`, agreed at `Session.open` (the bootstrap's all-gather): `varAgreed`'s answer.
     var_agreed: bool = false,
+    /// --encrypt-link: request data crosses on the sealed RoCE path only; anything NCCL would carry aborts.
+    sealed: bool = false,
 
     pub fn iface(h: *Hybrid) collective.Collective {
         return .{ .ptr = h, .vtable = if (h.small == .mailbox) &mailbox_vtable else &roce_vtable };
@@ -110,6 +112,14 @@ pub const Hybrid = struct {
         return n <= h.max_bytes and h.small.fits(n);
     }
 
+    /// --encrypt-link has no path for this call but NCCL, which is cleartext: the transport aborts.
+    fn refuse(h: *Hybrid, what: []const u8) Error {
+        std.log.err("--encrypt-link: {s} has no sealed path and would cross in cleartext over NCCL; aborting", .{what});
+        h.small.abort();
+        Nccl.iface(h.nccl).abort();
+        return error.Unsupported;
+    }
+
     fn rankOf(ptr: *anyopaque) u32 {
         return self_(ptr).nccl.me;
     }
@@ -121,12 +131,17 @@ pub const Hybrid = struct {
     fn allReduce(ptr: *anyopaque, s: DevicePtr, r: DevicePtr, count: usize, t: DType, op: Op, stream: collective.Stream) Error!void {
         const h = self_(ptr);
         if (h.small != .roce_multi and op == .sum and (t == .f32 or t == .bf16) and h.routed(count * t.size())) return h.small.sum(s, r, count, t, stream);
+        if (h.sealed) return h.refuse("this all-reduce");
         return Nccl.allReduce(h.nccl, s, r, count, t, op, stream);
     }
 
     fn allGather(ptr: *anyopaque, s: DevicePtr, r: DevicePtr, count: usize, t: DType, stream: collective.Stream) Error!void {
         const h = self_(ptr);
         if (h.routed(count * t.size())) return h.small.gather(s, r, count * t.size(), stream);
+        if (h.sealed) return switch (h.small) {
+            .roce => |p| p.allGatherChunked(s, r, count * t.size(), stream),
+            else => h.refuse("this all-gather"),
+        };
         return Nccl.allGather(h.nccl, s, r, count, t, stream);
     }
 
@@ -173,14 +188,17 @@ pub const Hybrid = struct {
         const h = self_(ptr);
         try collective.checkPeer(h.nccl.me, h.nccl.size, peer);
         if (h.small.pairs() and h.routed(count * t.size())) return h.small.exchange(s, r, count * t.size(), stream);
+        if (h.sealed) return h.refuse("this exchange");
         return Nccl.exchange(h.nccl, s, r, count, t, peer, stream);
     }
 
     fn send(ptr: *anyopaque, buf: DevicePtr, count: usize, t: DType, peer: u32, stream: collective.Stream) Error!void {
+        if (self_(ptr).sealed) return self_(ptr).refuse("a send");
         return Nccl.iface(self_(ptr).nccl).send(buf, count, t, peer, stream);
     }
 
     fn recv(ptr: *anyopaque, buf: DevicePtr, count: usize, t: DType, peer: u32, stream: collective.Stream) Error!void {
+        if (self_(ptr).sealed) return self_(ptr).refuse("a receive");
         return Nccl.iface(self_(ptr).nccl).recv(buf, count, t, peer, stream);
     }
 
