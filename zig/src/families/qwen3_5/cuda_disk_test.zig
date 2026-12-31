@@ -348,3 +348,27 @@ test "looped states: saved-state facts bind depth, core range and adapter; a pla
     f.e.lp = null;
     try std.testing.expectEqualSlices(u64, &plain, &disk.facts(&f.t));
 }
+
+test "cuda_disk_test: one_rank is enforced and facts bind layer count, stage offset, and linear/attention split" {
+    try std.testing.expect(disk.one_rank);
+    var f: Fixture = undefined;
+    f.init(false);
+    f.e.g.rope = .plain;
+    f.e.int8 = .{};
+    f.e.n_taps = 0;
+    const base = disk.facts(&f.t);
+
+    f.e.g.layers = 6;
+    try std.testing.expect(!std.mem.eql(u64, &base, &disk.facts(&f.t)));
+    f.e.g.layers = 8;
+    try std.testing.expectEqualSlices(u64, &base, &disk.facts(&f.t));
+
+    f.e.g.first = 2;
+    try std.testing.expect(!std.mem.eql(u64, &base, &disk.facts(&f.t)));
+    f.e.g.first = 0;
+
+    f.e.g.linear[3] = true;
+    try std.testing.expect(!std.mem.eql(u64, &base, &disk.facts(&f.t)));
+    f.e.g.linear[3] = false;
+    try std.testing.expectEqualSlices(u64, &base, &disk.facts(&f.t));
+}

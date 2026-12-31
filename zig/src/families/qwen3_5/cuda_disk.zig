@@ -14,6 +14,7 @@ const Allocator = std.mem.Allocator;
 
 /// The store's view of a kept state: its words, then the host copy as cuda_reuse.zig lays it out.
 pub const image: rows.Image = .{ .parts = parts, .gather = gather, .blank = blank, .scatter = scatter, .whole = whole };
+pub const one_rank = true; // Qwen3.5 disk images hold one rank only
 
 const words = 16; // the position, the rotary shift and the cache format
 const Words = extern struct { at: u32, delta: i32, format: u32, pad: u32 = 0 };
@@ -189,6 +190,9 @@ pub fn facts(t: *const Target) [4]u64 {
     // one EXLR8 folder serves each stored width; its weights live under dense/, outside the checkpoint hash
     if (t.e.exlr8) |k| if (k.reader.plan.unselected != 0) rope.update(std.mem.asBytes(&k.reader.fingerprint));
     if (t.e.lp) |lp| @import("looped_identity.zig").bind(&rope, lp.identity); // a looped state: its depth, adapter and arithmetic
+    const topo = [_]u64{ t.e.g.layers, t.e.g.first, t.e.g.whole };
+    rope.update(std.mem.sliceAsBytes(&topo));
+    rope.update(std.mem.sliceAsBytes(t.e.g.linear[0..@min(t.e.g.layers, t.e.g.linear.len)]));
     return .{ @backingInt(reuse.formatOf(t.e)), @intFromBool(t.e.n_taps > 0), @intFromBool(t.e.int8.on), rope.final() };
 }
 
