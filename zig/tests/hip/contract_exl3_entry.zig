@@ -4,6 +4,7 @@ const hip = @import("hip");
 const core = @import("core");
 const dense = @import("contract_exl3.zig");
 const routed = @import("contract_exl3_routed.zig");
+const grouped = @import("contract_exl3_grouped.zig");
 const listed = @import("contract_exl3_list.zig");
 const screen = @import("contract_exl3_screen.zig");
 const Profile = @import("contract_entry.zig").Profile;
@@ -28,6 +29,10 @@ pub fn run(a: std.mem.Allocator, _: std.Io, _: Profile) anyerror!g.Tally {
     for (&routes, routed.registrations) |*item, reg| item.* = .init(a, &r, s, &l, reg);
     defer for (&routes) |*item| item.deinit();
     for (&routes) |*item| try kernels.append(a, item.kernel());
+    var groups: [grouped.registrations.len]grouped.Case = undefined;
+    for (&groups, grouped.registrations) |*item, reg| item.* = .init(a, &r, s, &l, reg);
+    defer for (&groups) |*item| item.deinit();
+    for (&groups) |*item| try kernels.append(a, item.kernel());
     var lists: [hip.launches.exl3.widths.len * 2 + 1]listed.Case = undefined;
     for (hip.launches.exl3.widths, 0..) |width, i| {
         lists[i * 2] = .init(a, &r, s, &l, width, false, false);
