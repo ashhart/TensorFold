@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal (UTQ): specialize common per-expert codebooks outside the narrow dot loop and skip padded dot products for 1-3 assignment groups (#12876, @swbiggart)
+
 - Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
 
 - Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
@@ -35,8 +37,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 - Nanbeige4.3-3B on CUDA: `--drafter-bits 4` (default) rounds the DFlash2 drafter's fusion and layer projections to NVFP4 at load (`0` keeps BF16), with served tokens unchanged (#12691). Thanks to @Bizuayeu.
 
 - qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE rates, and non-text exclusion (#12827, @swbiggart)
-
-- Qwen4 Metal (UTQ): specialize common per-expert codebooks outside the narrow dot loop and skip padded dot products for 1-3 assignment groups (#12876).
 
 - Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
 
