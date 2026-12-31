@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Specialize Flash Next sparse-lanes rounds and add sparse-merge kernel on HIP (#7886)
+
 - tools: add standalone bit-exact ZeroLattice 4-bit Cauchy-Schwarz lm_head shortlist CUDA/HIP prototype with 7-scenario verifier (#12772)
 
 - **Nemotron CUDA explicit-precision TFQ refusal**: separated default vs requested precision so explicit precision flags on TFQ-sharded folders print actionable folder instructions before tensor load (#12832).
