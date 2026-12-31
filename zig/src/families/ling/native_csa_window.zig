@@ -26,7 +26,7 @@ pub const Pipes = struct {
         return a.rows <= 16 and a.ratio == 4 and 2 * @as(usize, a.rows) * a.heads * room(a) <= floats;
     }
 
-    /// The attention over each row's picked keys. A window takes three steps, which reuse the block scores' buffer.
+    /// The attention over each row's picked keys. A window takes three steps, in the block scores' buffer.
     pub fn attend(p: *const Pipes, k: anytype, e: mtl.ComputeEncoder, work: Ref, floats: usize, q: Ref, qlat: Ref, mrows: Ref, top_blocks: Ref, top_counts: Ref, olat: Ref, a: types.CsaArgs) void {
         if (p.takes(a, floats)) return p.encode(e, q, qlat, mrows, top_blocks, top_counts, work, olat, a);
         k.mlaSparseAttend(e, q, qlat, mrows, top_blocks, top_counts, olat, a);
