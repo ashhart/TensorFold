@@ -220,20 +220,24 @@ test "--encrypt-link forces the sealed path, refuses what it cannot seal, and bo
     const t = std.testing;
     const key = try auth.Secret.fromBytes("a fictional group key of 32 bytes!!");
     const asked: config.Config = .{ .encrypt_link = true, .secret = key, .failfast = false };
-    const c = try asked.sealedLink(true, false);
+    // `hardware: true` here stands in for a CPU built with AES instructions, so this test exercises the
+    // sealed success path on every CI shard, including `-Dfixed-cpu` builds that have no real AES support.
+    const c = try asked.sealedLink(true, false, true);
     try t.expectEqual(config.Backend.roce, c.backend);
     try t.expectEqual(config.Fallback.@"error", c.roce_fallback);
     try t.expectEqual(@as(usize, std.math.maxInt(usize)), c.roce_chunked_bytes);
     try t.expect(c.failfast and c.encrypt_link);
     var other = asked;
     other.world = 4;
-    try t.expectError(error.BadSetting, other.sealedLink(true, false));
+    try t.expectError(error.BadSetting, other.sealedLink(true, false, true));
     other = asked;
     other.secret = .none;
     other.own_key = true;
-    try t.expectError(error.BadSetting, other.sealedLink(true, false));
-    try t.expectError(error.BadSetting, asked.sealedLink(false, false));
-    try t.expectError(error.BadSetting, asked.sealedLink(true, true));
+    try t.expectError(error.BadSetting, other.sealedLink(true, false, true));
+    try t.expectError(error.BadSetting, asked.sealedLink(false, false, true));
+    try t.expectError(error.BadSetting, asked.sealedLink(true, true, true));
+    // hardware=false refuses even when every other fact is satisfied: a build without AES never seals the link.
+    try t.expectError(error.BadSetting, asked.sealedLink(true, false, false));
     var plain = asked;
     plain.encrypt_link = false;
     try t.expect(!std.mem.eql(u8, &asked.digest(), &plain.digest()));

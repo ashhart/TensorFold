@@ -211,8 +211,10 @@ pub const Config = struct {
     }
 
     /// --encrypt-link's settings whatever the variables say: RoCE, chunked, no NCCL fallback, fail-fast; or a refusal.
-    pub fn sealedLink(c: Config, kernel_image: bool, force_host: bool) Error!Config {
-        if (link_seal.refusal(.{ .world = c.world, .keyed = c.secret.keyed, .secret_file = !c.own_key, .kernel_image = kernel_image, .force_host = force_host, .relay = c.roce_relay, .slot_bytes = c.mailbox_max_bytes, .max_write = max_rdma_write })) |why| {
+    /// `hardware` is injectable so a test can exercise both the sealed and the no-AES refusal path on one build;
+    /// real callers pass `link_seal.hardware`, the comptime-detected value for the binary's own CPU target.
+    pub fn sealedLink(c: Config, kernel_image: bool, force_host: bool, hardware: bool) Error!Config {
+        if (link_seal.refusal(.{ .world = c.world, .keyed = c.secret.keyed, .secret_file = !c.own_key, .kernel_image = kernel_image, .force_host = force_host, .relay = c.roce_relay, .slot_bytes = c.mailbox_max_bytes, .max_write = max_rdma_write, .hardware = hardware })) |why| {
             log.warn("--encrypt-link: refusing to start: {s}", .{why});
             return error.BadSetting;
         }
