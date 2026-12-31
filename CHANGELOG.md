@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hunyuan-4 Flash Metal: add FITQ 2.0 routed experts, EXL3 NAX h5 (2.5 bpw), and 4/6-bit MLX affine backbone and DFly2.1 support (#12646)
+
 - GLM CUDA: run a full prompt chunk's TFQ v6 experts in one launch (#12673)
 
 - core(rows_file): stage Linux drop_cache writes through O_DIRECT to avoid page-cache churn (#12740). Thanks to @discochuck.
