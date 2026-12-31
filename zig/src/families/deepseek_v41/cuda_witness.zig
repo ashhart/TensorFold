@@ -9,12 +9,14 @@ const quiet = @import("builtin").is_test; // a test's stderr is the build runner
 
 /// Before the load: the flag, one rank and text, nothing learned or steered (`Excluded` is checked once loaded).
 pub fn wanted(o: api.Open) bool {
-    return weights_witness.wanted(o);
+    if (weights_witness.wanted(o)) return true;
+    return o.execution_witness and o.tp == 2 and o.rank == 0 and o.vision == null and o.drafter == null and
+        o.glp == null and !o.slide and o.record == null and o.learn == null and !o.recall and (o.mtp_drafts orelse 0) == 0;
 }
 
 /// The path an EXL3 checkpoint at one rank takes, from config.json's `avg_bits`; null: no supported path.
 pub fn pathOf(a: Allocator, config_json: []const u8, world: u32) !?[]const u8 {
-    if (world != 1) return null;
+    if (world != 1 and world != 2) return null;
     const parsed = parseConfig(a, config_json) catch |e| return if (e == error.OutOfMemory) e else null;
     if (parsed != .object) return null;
     const model_type = parsed.object.get("model_type") orelse return null;
@@ -30,7 +32,7 @@ pub fn pathOf(a: Allocator, config_json: []const u8, world: u32) !?[]const u8 {
     };
     if (!(bits > 0 and bits <= 16)) return null;
     var buf: [64]u8 = undefined;
-    return try interned(std.fmt.bufPrint(&buf, "deepseek_v41-flash/cuda/tp1/exl3-{d:.2}bpw/text", .{bits}) catch return null);
+    return try interned(std.fmt.bufPrint(&buf, "deepseek_v41-flash/cuda/tp{d}/exl3-{d:.2}bpw/text", .{ world, bits }) catch return null);
 }
 
 fn parseConfig(a: Allocator, config_json: []const u8) !std.json.Value {
@@ -77,6 +79,9 @@ pub const Backend = struct {
     /// The files `stamp` added, hashed by `keep` in this order.
     files: []const []const u8 = &.{},
     device: Device = .{},
+    /// The world size (1 or 2) and rank-ordered TP=2 peer facts digest (null at TP=1).
+    world: u32 = 1,
+    peers_digest: ?[32]u8 = null,
     /// The SM count, the context limit, the live slots and the world.
     words: [4]u64 = @splat(0),
     /// Set by the engine's close: a hash in progress stops at its next block.
@@ -90,7 +95,7 @@ pub const Backend = struct {
         if (b.engram) |dir| {
             const config = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ b.dir, "config.json" }), a, .limited(1 << 24));
             const layers = try engramLayers(a, config) orelse return error.NoEngramLayers;
-            for (layers) |l| try own.append(a, try std.fmt.allocPrint(a, "{s}/engram-l{d}-r0of1.bin", .{ dir, l }));
+            for (layers) |l| try own.append(a, try std.fmt.allocPrint(a, "{s}/engram-l{d}-r0of{d}.bin", .{ dir, l, b.world }));
         }
         try paths.appendSlice(a, own.items);
         b.files = own.items;
@@ -106,6 +111,7 @@ pub const Backend = struct {
         }
         field(h, b.device.name);
         field(h, std.mem.asBytes(&[2]u64{ b.device.capability, b.device.driver }));
+        if (b.peers_digest) |pd| field(h, &pd);
     }
 
     pub fn tail(b: *const Backend) []const u8 {
@@ -137,8 +143,17 @@ pub const Excluded = enum {
 
 /// After the load: the path, or feature_excluded when `excluded` names a part; false: no path (unsupported_path).
 pub fn bind(w: *Witness, config_json: []const u8, world: u32, excluded: ?Excluded, device: Device, words: [4]u64) !bool {
+    return bindWithPeers(w, config_json, world, excluded, device, words, null);
+}
+
+/// `bind` with optional rank-ordered TP=2 peer facts digest (required at world 2; fails closed if null).
+pub fn bindWithPeers(w: *Witness, config_json: []const u8, world: u32, excluded: ?Excluded, device: Device, words: [4]u64, peers_digest: ?[32]u8) !bool {
     if (w.backend.engram == null) { // synthetic Engram rows are not the model's table
         if (!quiet) std.log.warn("execution witness: no Engram tables (--dsv41-engram-dir); the witness reads unsupported_path", .{});
+        return false;
+    }
+    if (world == 2 and peers_digest == null) {
+        if (!quiet) std.log.warn("execution witness: TP=2 peer facts missing or unauthenticated; the witness reads unsupported_path", .{});
         return false;
     }
     w.path = try pathOf(w.arena.allocator(), config_json, world) orelse return false;
@@ -149,6 +164,7 @@ pub fn bind(w: *Witness, config_json: []const u8, world: u32, excluded: ?Exclude
         return true;
     }
     w.backend.device = .{ .name = try w.arena.allocator().dupe(u8, device.name), .capability = device.capability, .driver = device.driver };
+    w.backend.peers_digest = if (world == 2) peers_digest else null;
     w.backend.words = words;
     return true;
 }
@@ -157,7 +173,9 @@ pub fn bind(w: *Witness, config_json: []const u8, world: u32, excluded: ?Exclude
 pub fn opened(gpa: Allocator, io: std.Io, o: api.Open, assets: []const u8) !?*Witness {
     if (!wanted(o)) return null;
     const engram = @import("sys").environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR");
-    return try Witness.openOrFailed(gpa, io, o.dir, .{ .assets = assets, .engram = engram, .dir = o.dir });
+    const world: u32 = if (@import("rank_place.zig").Place.of(o)) |p| p.world else if (@import("tp").Config.fromEnv()) |c| c.world else |_| o.tp;
+    if (world != 1 and world != 2) return null;
+    return try Witness.openOrFailed(gpa, io, o.dir, .{ .assets = assets, .engram = engram, .dir = o.dir, .world = world });
 }
 
 /// The served engine's witness, bound to its loaded model and published; else closed, so it reads unsupported_path.
@@ -193,7 +211,7 @@ fn bindLoaded(w: *Witness, m: anytype, io: std.Io, dir: []const u8) !bool {
     const device: Device = .{ .name = m.ctx.name(&name) catch "GPU", .capability = try m.ctx.capability(), .driver = @intCast(try m.ctx.d.version()) };
     const sms: u64 = @intCast(try m.ctx.attribute(.multiprocessor_count));
     const world: u32 = @intCast(m.f.comm.world());
-    return bind(w, config, world, .of(m.prepared, m.draftPass() != null), device, .{ sms, @intCast(m.f.opts.limit), m.slots, world });
+    return bindWithPeers(w, config, world, .of(m.prepared or m.witness_peer_prepared, m.draftPass() != null), device, .{ sms, @intCast(m.f.opts.limit), m.slots, world }, m.witness_peers);
 }
 
 /// A captured set's manifest and each cubin it names, as the native CUDA witness reads them.
@@ -229,7 +247,9 @@ test "DeepSeek execution witness: the path names EXL3 at one rank with its bits,
         \\{"model_type":"deepseek_v41","quantization_config":{"quant_method":"exl3","avg_bits":2.92}}
     ;
     try std.testing.expectEqualStrings("deepseek_v41-flash/cuda/tp1/exl3-2.92bpw/text", (try pathOf(a, exl3, 1)).?);
-    try std.testing.expectEqual(@as(?[]const u8, null), try pathOf(a, exl3, 2));
+    try std.testing.expectEqualStrings("deepseek_v41-flash/cuda/tp2/exl3-2.92bpw/text", (try pathOf(a, exl3, 2)).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), try pathOf(a, exl3, 3));
+    try std.testing.expectEqual(@as(?[]const u8, null), try pathOf(a, exl3, 4));
     const fp8 =
         \\{"model_type":"deepseek_v41","quantization_config":{"quant_method":"fp8"}}
     ;
@@ -340,4 +360,8 @@ test "DeepSeek execution witness: boot marks prepared-only and any image read ba
         .{ .prepared = true, .drafting = false, .want = .prepared },
         .{ .prepared = true, .drafting = true, .want = .prepared },
     }) |l| try std.testing.expectEqual(l.want, Excluded.of(l.prepared, l.drafting));
+}
+
+test {
+    _ = @import("cuda_witness_peers_test.zig");
 }
