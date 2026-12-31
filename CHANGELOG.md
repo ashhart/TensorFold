@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: a spill store that waits for its lock in tests waits in every call (#12814). Thanks to @Bizuayeu.
+
 inkling2(metal): serve BF16 Semi-AR drafts through the Metal lane (#12354)
 
 nemotron cuda: load Mamba and attention matrices from TFQ v6 shards (#12729)
