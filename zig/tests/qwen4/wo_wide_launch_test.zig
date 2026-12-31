@@ -32,7 +32,7 @@ fn launch(k: *const W.Kernels, format: wo.Format, rows: c_int, cols: c_int) !voi
 }
 
 test "TF_WO wide launch: unset, zero and child-only policies retain main's pipeline list and row routes" {
-    for ([_]W.Policy{ .{}, .{ .bf16_tiled = false, .affine_tiled = false }, .{ .bf16_sg = true, .affine_sg = true, .affine_sg64 = true } }) |policy| {
+    for ([_]W.Policy{ .{}, .{ .bf16_tiled = false, .affine_tiled = false }, .{ .bf16_sg = true, .affine_sg = true, .affine_sg64 = true, .affine_deepk_4r = true } }) |policy| {
         metal.attempt_count = 0;
         var k = try load(policy, policy.any());
         try T.expectEqual(@as(usize, 2), metal.attempt_count);
