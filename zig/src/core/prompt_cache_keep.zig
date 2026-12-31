@@ -81,7 +81,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     const bytes = s.family.vtable.bytes(s.family.ptr, at);
     if ((!s.family.vtable.compressed_ram and bytes > s.budget) or s.most == 0 or s.budget == 0) {
         s.counts.refused += 1;
-        s.ring.note(prompt[0..n], at, .not_kept);
+        if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
         note("kept nothing at {d} tokens: {d} MiB passes the {d} MiB budget{s}", .{ at, bytes >> 20, s.budget >> 20, if (bytes > s.budget) s.over else "" });
         return false;
     }
@@ -96,7 +96,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         if (bytes > limit or slots == 0 or (!reuse and s.held -| can.bytes + bytes > limit) or
             s.entries.items.len - can.slots >= slots)
         {
-            s.ring.note(prompt[0..n], at, .not_kept);
+            if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
             return s.fail(at, error.CachePromised);
         }
     }
@@ -110,13 +110,13 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
             if (s.spare() < free_) continue;
         }
         s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, bytes, 1) orelse {
-            s.ring.note(prompt[0..n], at, .not_kept);
+            if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
             return if (s.keep_others) others.refuse(s, at, bytes) else s.fail(at, error.CacheBorrowed);
         });
         s.counts.evicted += 1;
     }
     if (bytes > limit or slots == 0) {
-        s.ring.note(prompt[0..n], at, .not_kept);
+        if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
         return s.fail(at, error.CachePromised);
     }
     if (s.entries.items.len == 0) if (s.family.vtable.trim) |f| f(s.family.ptr, limit -| bytes);
@@ -173,14 +173,14 @@ fn placeCompressed(
     if (charged > s.budget) {
         s.family.vtable.drop(s.family.ptr, saved);
         s.counts.refused += 1;
-        s.ring.note(prompt[0..n], at, .not_kept);
+        if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
         return false;
     }
     if (s.reservation_guard != null) {
         const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt, .after_fence);
         if (charged > limit or slots == 0 or s.held -| can.bytes + charged > limit or s.entries.items.len - can.slots >= slots) {
             s.family.vtable.drop(s.family.ptr, saved);
-            s.ring.note(prompt[0..n], at, .not_kept);
+            if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
             return s.fail(at, error.CachePromised);
         }
     }
@@ -193,14 +193,14 @@ fn placeCompressed(
         }
         s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, charged, 1) orelse {
             s.family.vtable.drop(s.family.ptr, saved);
-            s.ring.note(prompt[0..n], at, .not_kept);
+            if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
             return if (s.keep_others) others.refuse(s, at, charged) else s.fail(at, error.CacheBorrowed);
         });
         s.counts.evicted += 1;
     }
     if (charged > limit or slots == 0) {
         s.family.vtable.drop(s.family.ptr, saved);
-        s.ring.note(prompt[0..n], at, .not_kept);
+        if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
         return s.fail(at, error.CachePromised);
     }
     const e = s.gpa.create(Entry) catch {

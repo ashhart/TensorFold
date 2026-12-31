@@ -58,6 +58,7 @@ pub fn free(s: *pc.Store, e: *pc.Entry) void {
 pub fn confide(s: *pc.Store) void {
     s.confidential_keep = true;
     forgetGone(s);
+    s.ring.wipe();
 }
 
 /// Zero the removal ring, whose records carry two token ids of each removed prefix, and restart it.
