@@ -221,6 +221,10 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-cli-wiring-ux-host", "Interactive picker, refusal hints, fit recommend, and auto serve defaults CLI wiring").dependOn(&ux_run.step);
     cli_step.dependOn(&ux_run.step);
     step.dependOn(&ux_run.step);
+    const cli_ops = b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "subnet matcher", "capped exponential backoff", "transient carrier drop", "authoritative hardware identity", "MTU minimum", "permanent config mismatches", "OS remediation hints", "renderDecision", "top CLI:", "top HUD:" } }));
+    b.step("test-cli-ops-host", "CLI cluster reconnect diagnostics and top HUD host tests without devices").dependOn(&cli_ops.step);
+    cli_step.dependOn(&cli_ops.step);
+    step.dependOn(&cli_ops.step);
     const loop_cli = b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"--loop-cd-"} }));
     b.step("test-flashnext-loop-cli-host", "LoopCD flag parsing and request forwarding without devices").dependOn(&loop_cli.step);
     cli_step.dependOn(&loop_cli.step);
