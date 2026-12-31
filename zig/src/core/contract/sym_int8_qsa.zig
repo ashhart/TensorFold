@@ -221,6 +221,9 @@ pub fn outputBound(dropped: f64, vmax: f64) f64 {
     return up(up(2 * dropped) * vmax);
 }
 
+pub const g16 = @import("sym_int8_qsa_g16.zig");
+
 test {
     _ = @import("sym_int8_qsa_test.zig");
+    _ = g16;
 }

@@ -69,6 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.heads = .full;
             engine.loop = null;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
             var pair: [2]std.posix.socket_t = undefined;
             if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
             defer _ = std.c.close(pair[0]);
@@ -166,6 +167,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.loop = null;
             engine.round_graph = .{};
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
             var pair: [2]std.posix.socket_t = undefined;
             if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
             defer _ = std.c.close(pair[0]);

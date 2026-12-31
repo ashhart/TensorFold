@@ -83,6 +83,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
 
             // A whole free carveout of 256 MiB, the load plan fitted to this engine's window (cuda_lanes_load's shape).
             const host_buf = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), 256 << 20);
@@ -137,6 +138,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
 
             var block = try cuda.DeviceBuffer.alloc(&d, seq_parts.seqPartsBytes(engine.heads));
             defer block.free();
@@ -398,6 +400,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
 
             var parts: Parts = .{ .on = true };
             var ps1: ?cuda.DeviceBuffer = null;
@@ -470,6 +473,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
 
             var parts: Parts = .{ .on = true };
             // Long-to-short within 2x (1024 -> 600) reuses the same KV block; >2x (1024 -> 256) allocates fresh.
@@ -561,6 +565,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.graphs = .{};
             engine.heads = .full;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
 
             const block: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0x1000_0000, .len = seq_parts.seqPartsBytes(.full), .borrowed = true };
             const kv_block: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0x2000_0000, .len = seq_parts.kvPartsBytes(256, .full), .borrowed = true };

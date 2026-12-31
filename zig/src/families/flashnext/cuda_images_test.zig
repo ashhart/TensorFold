@@ -49,6 +49,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.heads = .full;
             engine.loop = null;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
             var ids = [_]u32{1};
             var head: mtp.Head = undefined;
             head.ids = &ids;
@@ -154,6 +155,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.heads = .full;
             engine.loop = null;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
             var self: Cuda = undefined;
             self.gpa = a;
             self.context = 64;
