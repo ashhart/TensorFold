@@ -186,9 +186,9 @@ const DenseBatchCase = struct {
             .b8_w8 => accel.batch8,
         };
         const expected = self.mode.width();
-        if (handle == null or cuda.utq_reuse.denseBatch(&[_]uc.DenseWeight{self.single}, self.rows, self.split) != expected)
+        if (handle == null or cuda.utq.reuse.denseBatch(&[_]uc.DenseWeight{self.single}, self.rows, self.split) != expected)
             return error.AcceleratorNotUsed;
-        if (self.out_len > self.plane and cuda.utq_reuse.denseBatch(&self.fused, self.rows, self.split) != expected)
+        if (self.out_len > self.plane and cuda.utq.reuse.denseBatch(&self.fused, self.rows, self.split) != expected)
             return error.AcceleratorNotUsed;
         accel.dense_rot1 = @splat(.{ .d = self.rig.gpu.d, .handle = null });
         accel.dense_rot2 = @splat(.{ .d = self.rig.gpu.d, .handle = null });

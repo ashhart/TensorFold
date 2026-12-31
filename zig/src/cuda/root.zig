@@ -79,7 +79,6 @@ pub const affine_experts = @import("affine_experts.zig");
 /// GPTQ int4 g128 routed experts and the dense head (fn_int4.cu): the packer and the launches.
 pub const int4 = @import("int4.zig");
 pub const utq = @import("utq.zig");
-pub const utq_reuse = @import("utq_reuse.zig");
 pub const utq_store = @import("utq_store.zig");
 /// FITQ A8 CUDA kernels (fitq_*.cu): repack, producer, dense decode/prefill, fused producers, routed experts.
 pub const fitq = @import("fitq.zig");
@@ -143,7 +142,6 @@ pub const round_attribution = @import("round_attribution.zig");
 
 test {
     _ = one_row;
-    _ = @import("utq_reuse.zig");
     _ = priority_copies;
     _ = nccl;
     _ = @import("p2p_nvml.zig");
