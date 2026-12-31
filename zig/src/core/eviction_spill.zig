@@ -18,7 +18,7 @@ pub const Options = struct {
     load: *const fn (?*anyopaque, []const u8, data.Name, u64) anyerror!*data.Blob = loadDefault,
     staging_limit: ?u64 = null,
     ttl_s: u32 = @intCast(lifetime_s),
-    /// For tests that ask once: offer, plan and recall wait for the worker's lock. Serving leaves it off.
+    /// For tests that ask once: a call that needs the worker's lock waits for it. Serving leaves it off.
     wait_lock: bool = false,
     fn loadDefault(_: ?*anyopaque, dir: []const u8, name: data.Name, cap: u64) !*data.Blob {
         return data.load(dir, name, cap);
@@ -165,7 +165,7 @@ pub const Store = struct {
     }
     pub fn pending(s: *Store, name: data.Name) bool {
         if (s.disabled.load(.acquire)) return false;
-        if (!s.mutex.tryLock()) return true;
+        if (!s.enter()) return true;
         defer s.mutex.unlock();
         const flight = s.flight orelse return false;
         return std.mem.eql(u8, &flight, &name) and s.ready == null;
@@ -173,7 +173,7 @@ pub const Store = struct {
     /// Whether any staged blob, queued write, or in-flight spill I/O is still pending.
     pub fn hasPending(s: *Store) bool {
         if (s.staged.load(.acquire) > 0) return true;
-        if (!s.mutex.tryLock()) return true;
+        if (!s.enter()) return true;
         defer s.mutex.unlock();
         if (s.reading) return true;
         if (s.disabled.load(.acquire)) return false;
@@ -183,7 +183,7 @@ pub const Store = struct {
     }
     /// Cancelled or admitted waiters release their ready buffer without any filesystem operation.
     pub fn sweep(s: *Store, ctx: anytype, comptime named: fn (@TypeOf(ctx), data.Name) bool) void {
-        if (!s.mutex.tryLock()) return;
+        if (!s.enter()) return;
         const flight = s.flight orelse {
             s.mutex.unlock();
             return;
@@ -214,7 +214,7 @@ pub const Store = struct {
     }
     pub fn snapshot(s: *Store) Snapshot {
         var count: usize = 0;
-        if (s.mutex.tryLock()) {
+        if (s.enter()) {
             for (s.records) |record| {
                 if (record != null) count += 1;
             }
