@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk: share DFlash2 config parser and backend-neutral `TapPlan` between Metal and CUDA (#12857).
+
 - TP RoCE: add `--encrypt-link` (AES-256-GCM sealed tensor link) so `--confidential` admits DeepSeek-V4.1 `--tp 2` with `--rank-secret` (#12836, carries #12754, closes #12686). Thanks to @kotevcode.
 
 - Clef-2 CUDA: spread the opt-in fused gated delta-net across 1, 2, or 4 CTAs per value head to fill all GB10 SMs bit-identically (#9158)
