@@ -473,3 +473,106 @@ test "Mistral bare pending scan caps a tool-name prefix at 256 bytes and keeps s
     }
     try std.testing.expectEqual(@as(usize, "Text.\nlooked".len), bare.pendingStart("Text.\nlooked", tools));
 }
+
+test "tool stream: closing tags inside escaped JSON strings and unclosed JSON envelopes recover cleanly byte-by-byte" {
+    const parse = @import("tool_parse.zig");
+    const open_call = @import("tool_open_call.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}}}]")).ok.array;
+
+    const Case = struct {
+        text: []const u8,
+        want: []const [2][]const u8,
+        want_open: bool = false,
+        want_open_call: ?usize = null,
+    };
+    const cases = [_]Case{
+        // Closing tags inside JSON string with escaped quotes and trailing backslashes.
+        .{
+            .text = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"a \\\"</tool_call>\\\" \\\\</function></parameter><|call|></invoke>\\\\\"}}</tool_call>",
+            .want = &.{.{ "lookup", "{\"q\":\"a \\\"</tool_call>\\\" \\\\</function></parameter><|call|></invoke>\\\\\"}" }},
+        },
+        .{
+            .text = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"</tool_call>\\\\\"}}</tool_call>",
+            .want = &.{.{ "lookup", "{\"q\":\"</tool_call>\\\\\"}" }},
+        },
+        // Malformed JSON call with unclosed quote + closer followed by valid call 2: never silently drops call 2.
+        .{
+            .text = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"unclosed}</tool_call>\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"ok\"}}</tool_call>",
+            .want = &.{.{ "lookup", "{\"q\":\"ok\"}" }},
+        },
+        // Malformed JSON call with unclosed quote and no closer followed by valid call 2: recovers call 2 cleanly.
+        .{
+            .text = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"unclosed}\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"ok\"}}</tool_call>",
+            .want = &.{.{ "lookup", "{\"q\":\"ok\"}" }},
+        },
+        // Unclosed JSON string followed by closer and trailing prose is bounded.
+        .{
+            .text = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"unclosed}</tool_call> tail",
+            .want = &.{},
+        },
+        // Valid call 1 followed by unclosed JSON call 2: call 1 streams and s.open() is false.
+        .{
+            .text = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"first\"}}</tool_call>\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"second\"}}",
+            .want = &.{.{ "lookup", "{\"q\":\"first\"}" }},
+            .want_open_call = 67,
+        },
+    };
+
+    for (cases) |c| {
+        // Whole-reply parser parity.
+        const whole = try parse.parse(a, c.text, tools, null);
+        const w_calls = whole.calls orelse &.{};
+        try std.testing.expectEqual(c.want.len, w_calls.len);
+        for (c.want, w_calls) |w, got| {
+            try std.testing.expectEqualStrings(w[0], got.get("function").?.strField("name").?);
+            try std.testing.expectEqualStrings(w[1], got.get("function").?.strField("arguments").?);
+        }
+        try std.testing.expectEqual(c.want_open_call, open_call.openCall(c.text));
+
+        // Byte-by-byte streaming parity across chunk splits.
+        var s = try Streamer.init(a, tools);
+        var out: std.ArrayList(Value) = .empty;
+        for (1..c.text.len + 1) |n| try s.feed(c.text[0..n], &out);
+        try s.finish(c.text, &out);
+        try std.testing.expectEqual(c.want_open, s.open());
+        var s_calls: std.ArrayList([2][]const u8) = .empty;
+        for (out.items) |d| for (d.get("tool_calls").?.array) |one| {
+            const idx: usize = @intCast(one.get("index").?.int64().?);
+            const f = one.get("function").?;
+            if (idx == s_calls.items.len) try s_calls.append(a, .{ f.strField("name").?, "" });
+            s_calls.items[idx][1] = try std.mem.concat(a, u8, &.{ s_calls.items[idx][1], f.strField("arguments") orelse "" });
+        };
+        try std.testing.expectEqual(c.want.len, s_calls.items.len);
+        for (c.want, s_calls.items) |w, got| {
+            try std.testing.expectEqualStrings(w[0], got[0]);
+            try std.testing.expectEqualStrings(w[1], got[1]);
+        }
+    }
+
+    // Also verify finishCut() still recovers the trailing unclosed JSON call on max_tokens cut.
+    const cut_text = "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"first\"}}</tool_call>\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"second\"}}";
+    var sc = try Streamer.init(a, tools);
+    var cout: std.ArrayList(Value) = .empty;
+    for (1..cut_text.len + 1) |n| try sc.feed(cut_text[0..n], &cout);
+    try sc.finishCut(cut_text, &cout);
+    var c_calls: std.ArrayList([2][]const u8) = .empty;
+    for (cout.items) |d| for (d.get("tool_calls").?.array) |one| {
+        const idx: usize = @intCast(one.get("index").?.int64().?);
+        const f = one.get("function").?;
+        if (idx == c_calls.items.len) try c_calls.append(a, .{ f.strField("name").?, "" });
+        c_calls.items[idx][1] = try std.mem.concat(a, u8, &.{ c_calls.items[idx][1], f.strField("arguments") orelse "" });
+    };
+    try std.testing.expectEqual(@as(usize, 2), c_calls.items.len);
+    try std.testing.expectEqualStrings("{\"q\":\"second\"}", c_calls.items[1][1]);
+
+    // A closed string's literal opener must not leak across a later unclosed string before a closer.
+    const bounds = @import("tool_parse_bounds.zig");
+    const reply_code = @import("reply_code.zig");
+    var code: reply_code.Scanner = .{};
+    const closed_stray = "{\"a\":\"<tool_call>\",\"b\":\"unclosed}</tool_call>";
+    const closer_at = std.mem.indexOf(u8, closed_stray, "</tool_call>").?;
+    try std.testing.expectEqual(@as(?usize, null), bounds.openedBefore(closed_stray, 0, closer_at, "<tool_call>", true, .json, &code));
+}
