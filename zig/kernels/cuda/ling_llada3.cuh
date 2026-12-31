@@ -118,6 +118,15 @@ __device__ __forceinline__ float warp_max_f(float v) {
   for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, off));
   return v;
 }
+
+__device__ __forceinline__ bool shortlist_better(float av, uint32_t aid, float bv, uint32_t bid) {
+  if (bid == 0xffffffffu) return aid != 0xffffffffu;
+  if (aid == 0xffffffffu) return false;
+  const bool an = (av != av), bn = (bv != bv);
+  if (an != bn) return !an;
+  if (an) return aid < bid;
+  return (av > bv) || (av == bv && aid < bid);
+}
 }  // namespace ling_llada3
 
 // Read-only 2-pass BiKDA over T <= 16 preview rows: fwd from state_in + rev from 0 (read before update).
@@ -289,7 +298,7 @@ extern "C" __global__ void __launch_bounds__(256)
   }
 }
 
-// LLaDA3 TVCE top-20 shortlist + full-vocab logsumexp (2 halves x 128 interleaved buckets = 256 threads).
+// Exact LLaDA3 TVCE global top-20 shortlist + full-vocab logsumexp (per-warp top-20 + 8-way merge).
 extern "C" __global__ void __launch_bounds__(256)
     tf_ling_llada3_shortlist(const __nv_bfloat16* __restrict__ logits, uint32_t* __restrict__ out_ids,
                              float* __restrict__ out_lp, int64_t rows, int64_t vocab) {
@@ -300,55 +309,55 @@ extern "C" __global__ void __launch_bounds__(256)
   const int lane = t & 31;
   if (r >= rows || vocab < 512 || (vocab & 255) != 0) return;
 
-  __shared__ float cand_val[512];
-  __shared__ uint32_t cand_id[512];
+  __shared__ float w_val[8][POOL];
+  __shared__ uint32_t w_id[8][POOL];
   __shared__ float wmax[8];
   __shared__ float wsum[8];
-  __shared__ float row_lse;
+  __shared__ int head[8];
 
-  const __nv_bfloat16* row = logits + r * vocab;
-  const int64_t half_v = vocab >> 1;
-  const int64_t half_idx = t >> 7;
-  const int64_t bucket = t & 127;
-  const int64_t base = half_idx * half_v + bucket;
-  const int64_t count = half_v >> 7;
-
-  float v1 = -INFINITY, v2 = -INFINITY;
-  uint32_t id1 = static_cast<uint32_t>(base);
-  uint32_t id2 = static_cast<uint32_t>(base + 128);
-  bool has1 = false;
-
-  for (int64_t k = 0; k < count; ++k) {
-    const uint32_t gid = static_cast<uint32_t>(base + k * 128);
-    const float v = ling_llada3::bf(row[gid]);
-    if (!has1 || v > v1) {
-      if (has1) {
-        v2 = v1;
-        id2 = id1;
-      }
-      v1 = v;
-      id1 = gid;
-      has1 = true;
-    } else if (v > v2) {
-      v2 = v;
-      id2 = gid;
+  if (lane == 0) {
+    for (int j = 0; j < POOL; ++j) {
+      w_val[warp][j] = -INFINITY;
+      w_id[warp][j] = 0xffffffffu;
     }
   }
-  if (id2 == id1) {
-    id2 = static_cast<uint32_t>(base + ((id1 == static_cast<uint32_t>(base)) ? 128 : 0));
-    v2 = ling_llada3::bf(row[id2]);
-  }
-  cand_val[2 * t] = v1;
-  cand_id[2 * t] = id1;
-  cand_val[2 * t + 1] = v2;
-  cand_id[2 * t + 1] = id2;
+  float warp_min = -INFINITY;
+  uint32_t warp_min_id = 0xffffffffu;
 
-  // Full-vocabulary logsumexp across all 256 threads.
+  const __nv_bfloat16* row = logits + r * vocab;
+  const int64_t steps = vocab >> 8;
+
+  // Pass 1: coalesced full-vocab scan; each warp maintains its exact sorted top-20 and local max.
   float tmax = -INFINITY;
-  for (int64_t k = 0; k < count; ++k) {
-    const float v = ling_llada3::bf(row[base + k * 128]);
+  for (int64_t k = 0; k < steps; ++k) {
+    const int64_t gid64 = k * 256 + t;
+    const uint32_t gid = static_cast<uint32_t>(gid64);
+    const float v = ling_llada3::bf(row[gid64]);
     if (v > tmax) tmax = v;
+    const bool hit = ling_llada3::shortlist_better(v, gid, warp_min, warp_min_id);
+    uint32_t mask = __ballot_sync(0xffffffffu, hit);
+    if (mask != 0u) {
+      while (mask != 0u) {
+        const int src = __ffs(mask) - 1;
+        mask &= (mask - 1u);
+        const float cv = __shfl_sync(0xffffffffu, v, src);
+        const uint32_t cid = __shfl_sync(0xffffffffu, gid, src);
+        if (lane == 0 && ling_llada3::shortlist_better(cv, cid, w_val[warp][POOL - 1], w_id[warp][POOL - 1])) {
+          int pos = POOL - 1;
+          while (pos > 0 && ling_llada3::shortlist_better(cv, cid, w_val[warp][pos - 1], w_id[warp][pos - 1])) {
+            w_val[warp][pos] = w_val[warp][pos - 1];
+            w_id[warp][pos] = w_id[warp][pos - 1];
+            --pos;
+          }
+          w_val[warp][pos] = cv;
+          w_id[warp][pos] = cid;
+        }
+      }
+      warp_min = __shfl_sync(0xffffffffu, (lane == 0) ? w_val[warp][POOL - 1] : 0.0f, 0);
+      warp_min_id = __shfl_sync(0xffffffffu, (lane == 0) ? w_id[warp][POOL - 1] : 0u, 0);
+    }
   }
+
   const float wm = ling_llada3::warp_max_f(tmax);
   if (lane == 0) wmax[warp] = wm;
   __syncthreads();
@@ -356,41 +365,43 @@ extern "C" __global__ void __launch_bounds__(256)
 #pragma unroll
   for (int w = 0; w < 8; ++w) gmax = fmaxf(gmax, wmax[w]);
 
+  // Pass 2: full-vocabulary logsumexp across all 256 threads.
   float tsum = 0.0f;
-  for (int64_t k = 0; k < count; ++k) {
-    const float v = ling_llada3::bf(row[base + k * 128]);
+  for (int64_t k = 0; k < steps; ++k) {
+    const float v = ling_llada3::bf(row[k * 256 + t]);
     if (isfinite(v)) tsum += expf(v - gmax);
   }
   const float ws = ling_llada3::warp_sum_f(tsum);
   if (lane == 0) wsum[warp] = ws;
   __syncthreads();
+
+  // Exact 8-way merge of the 8 sorted per-warp top-20 lists (160 comparisons total).
   if (t == 0) {
     float total = 0.0f;
 #pragma unroll
-    for (int w = 0; w < 8; ++w) total += wsum[w];
-    row_lse = gmax + logf(total);
-  }
-  __syncthreads();
-
-  if (t == 0) {
-    const float lse = row_lse;
+    for (int w = 0; w < 8; ++w) {
+      total += wsum[w];
+      head[w] = 0;
+    }
+    const float lse = gmax + logf(total);
     uint32_t* dst_id = out_ids + r * POOL;
     float* dst_lp = out_lp + r * POOL;
     for (int k = 0; k < POOL; ++k) {
-      int best_i = -1;
+      int best_w = -1;
       float best_v = -INFINITY;
       uint32_t best_id = 0xffffffffu;
-      for (int i = 0; i < 512; ++i) {
-        const uint32_t cid = cand_id[i];
-        if (cid == 0xffffffffu) continue;
-        const float cv = cand_val[i];
-        if (best_i < 0 || cv > best_v || (cv == best_v && cid < best_id)) {
-          best_i = i;
+      for (int w = 0; w < 8; ++w) {
+        const int h = head[w];
+        if (h >= POOL) continue;
+        const float cv = w_val[w][h];
+        const uint32_t cid = w_id[w][h];
+        if (best_w < 0 || ling_llada3::shortlist_better(cv, cid, best_v, best_id)) {
+          best_w = w;
           best_v = cv;
           best_id = cid;
         }
       }
-      cand_id[best_i] = 0xffffffffu;
+      head[best_w] = head[best_w] + 1;
       dst_id[k] = best_id;
       dst_lp[k] = best_v - lse;
     }

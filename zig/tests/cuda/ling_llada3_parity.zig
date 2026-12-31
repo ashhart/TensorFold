@@ -22,6 +22,98 @@ fn sigmoid64(x: f64) f64 {
     return 1.0 / (1.0 + @exp(-x));
 }
 
+fn refShortlistRow(row: []const u16, want_ids: *[20]u32, want_lp: *[20]f64) void {
+    var top_v: [20]f64 = @splat(-std.math.inf(f64));
+    var top_id: [20]u32 = @splat(0xFFFF_FFFF);
+    var gmax: f64 = -std.math.inf(f64);
+    for (row, 0..) |hv, idx| {
+        const v = bfToF64(hv);
+        const id: u32 = @intCast(idx);
+        if (v > gmax) gmax = v;
+        if (top_id[19] == 0xFFFF_FFFF or v > top_v[19] or (v == top_v[19] and id < top_id[19])) {
+            var pos: usize = 19;
+            while (pos > 0 and (top_id[pos - 1] == 0xFFFF_FFFF or v > top_v[pos - 1] or (v == top_v[pos - 1] and id < top_id[pos - 1]))) : (pos -= 1) {
+                top_v[pos] = top_v[pos - 1];
+                top_id[pos] = top_id[pos - 1];
+            }
+            top_v[pos] = v;
+            top_id[pos] = id;
+        }
+    }
+    var sum_e: f64 = 0;
+    for (row) |hv| {
+        const v = bfToF64(hv);
+        if (std.math.isFinite(v)) sum_e += @exp(v - gmax);
+    }
+    const lse = gmax + @log(sum_e);
+    for (0..20) |k| {
+        want_ids[k] = top_id[k];
+        want_lp[k] = top_v[k] - lse;
+    }
+}
+
+fn checkShortlistVocab(gpa: std.mem.Allocator, store: *proj.Store, o: ling.graph.Ops, s: cuda.Stream, vocab: usize, valid_v: usize, mask_tok: u32) !void {
+    const sl_rows: usize = 4;
+    const hlog = try gpa.alloc(u16, sl_rows * vocab);
+    defer gpa.free(hlog);
+    var rng = std.Random.DefaultPrng.init(0x11aDA3 ^ vocab);
+    // Row 0: same-bucket stride-128 collision (IDs 0, 128, 256 -> logits 10, 9, 8; rest 0).
+    @memset(hlog[0..vocab], f32ToBf(0.0));
+    hlog[0] = f32ToBf(10.0);
+    hlog[128] = f32ToBf(9.0);
+    hlog[256] = f32ToBf(8.0);
+    // Row 1: all 20 global top-20 tokens inside warp 0 (same lane when vocab >= 5120, else 4/lane).
+    @memset(hlog[vocab .. 2 * vocab], f32ToBf(-1.0));
+    for (0..20) |i| {
+        const id: usize = if (vocab >= 5120) i * 256 else (i / 4) + (i % 4) * 256;
+        hlog[vocab + id] = f32ToBf(6.0 + @as(f32, @floatFromInt(i)) * 0.5);
+    }
+    // Row 2: random full-vocab logits + cross-warp exact ties.
+    for (hlog[2 * vocab .. 3 * vocab]) |*v| v.* = f32ToBf((rng.random().float(f32) * 2.0 - 1.0) * 6.0);
+    for ([_]usize{ 3, 259, 32, 288, 64, 511 }) |tid| hlog[2 * vocab + tid] = f32ToBf(12.0);
+    // Row 3: degenerate all -INFINITY row.
+    @memset(hlog[3 * vocab .. 4 * vocab], 0xFF80);
+    for (0..3) |r| {
+        hlog[r * vocab + mask_tok] = f32ToBf(40.0);
+        for (valid_v..vocab) |j| hlog[r * vocab + j] = f32ToBf(35.0);
+    }
+
+    const dlog = try store.keep(std.mem.sliceAsBytes(hlog), "sl_log");
+    const log_idx = store.buffers.items.len - 1;
+    try o.maskVocab(dlog, sl_rows, vocab, valid_v, mask_tok);
+    const d_ids = try store.alloc(sl_rows * 20 * 4, "sl_ids");
+    const ids_idx = store.buffers.items.len - 1;
+    const d_lp = try store.alloc(sl_rows * 20 * 4, "sl_lp");
+    const lp_idx = store.buffers.items.len - 1;
+    try o.llada3Shortlist(dlog, d_ids, d_lp, sl_rows, vocab);
+    try s.synchronize();
+
+    const got_log = try gpa.alloc(u16, hlog.len);
+    defer gpa.free(got_log);
+    try store.buffers.items[log_idx].download(0, std.mem.sliceAsBytes(got_log));
+    for (0..sl_rows) |r| {
+        try check.expect(got_log[r * vocab + mask_tok] == 0xFF80, "mask_token suppressed to -inf", .{});
+        for (valid_v..vocab) |j| try check.expect(got_log[r * vocab + j] == 0xFF80, "tail token {d} suppressed", .{j});
+    }
+    var got_ids: [sl_rows * 20]u32 = undefined;
+    var got_lp: [sl_rows * 20]f32 = undefined;
+    try store.buffers.items[ids_idx].download(0, std.mem.sliceAsBytes(&got_ids));
+    try store.buffers.items[lp_idx].download(0, std.mem.sliceAsBytes(&got_lp));
+    for (0..sl_rows) |r| {
+        var want_ids: [20]u32 = undefined;
+        var want_lp: [20]f64 = undefined;
+        refShortlistRow(got_log[r * vocab ..][0..vocab], &want_ids, &want_lp);
+        for (0..20) |k| {
+            const got = got_ids[r * 20 + k];
+            try check.expect(got == want_ids[k], "shortlist V={d} row {d} k={d}: got id {d}, want {d}", .{ vocab, r, k, got, want_ids[k] });
+            if (r < 3) {
+                try check.expect(got < valid_v and got != mask_tok, "shortlist excludes masked id {d}", .{got});
+                try check.expect(@abs(@as(f64, got_lp[r * 20 + k]) - want_lp[k]) < 1e-3, "shortlist lp err V={d} row {d} k {d}", .{ vocab, r, k });
+            }
+        }
+    }
+}
+
 /// Live GPU verification of LLaDA3 CUDA kernels (called from `tf-cuda-test ling-v33-parity`).
 pub fn run(gpu: check.Gpu, m: *const ling.graph.Modules, s: cuda.Stream) !void {
     const gpa = gpu.gpa;
@@ -64,61 +156,9 @@ pub fn run(gpu: check.Gpu, m: *const ling.graph.Modules, s: cuda.Stream) !void {
     }
     try check.expect(worst_rn < 0.02, "tf_ling_rmsnorm_2560 max abs err {e:.3} vs f64", .{worst_rn});
 
-    // 2. tf_ling_mask_vocab + tf_ling_llada3_shortlist exact match vs CPU reference.
-    const V: usize = 1024;
-    const valid_v: usize = 1019;
-    const mask_tok: u32 = 894;
-    const sl_rows: usize = 2;
-    const hlog = try gpa.alloc(u16, sl_rows * V);
-    defer gpa.free(hlog);
-    for (hlog) |*v| v.* = f32ToBf((rng.random().float(f32) * 2.0 - 1.0) * 6.0);
-    // Plant high values on masked positions so shortlist proves masking suppressed them.
-    for (0..sl_rows) |r| {
-        hlog[r * V + mask_tok] = f32ToBf(40.0);
-        for (valid_v..V) |j| hlog[r * V + j] = f32ToBf(35.0);
-    }
-    const dlog = try store.keep(std.mem.sliceAsBytes(hlog), "sl_log");
-    const log_idx = store.buffers.items.len - 1;
-    try o.maskVocab(dlog, sl_rows, V, valid_v, mask_tok);
-    const d_ids = try store.alloc(sl_rows * 20 * 4, "sl_ids");
-    const ids_idx = store.buffers.items.len - 1;
-    const d_lp = try store.alloc(sl_rows * 20 * 4, "sl_lp");
-    const lp_idx = store.buffers.items.len - 1;
-    try o.llada3Shortlist(dlog, d_ids, d_lp, sl_rows, V);
-    try s.synchronize();
-
-    const got_log = try gpa.alloc(u16, hlog.len);
-    defer gpa.free(got_log);
-    try store.buffers.items[log_idx].download(0, std.mem.sliceAsBytes(got_log));
-    for (0..sl_rows) |r| {
-        try check.expect(got_log[r * V + mask_tok] == 0xFF80, "mask_token suppressed to -inf", .{});
-        for (valid_v..V) |j| try check.expect(got_log[r * V + j] == 0xFF80, "tail token {d} suppressed", .{j});
-    }
-    var got_ids: [sl_rows * 20]u32 = undefined;
-    var got_lp: [sl_rows * 20]f32 = undefined;
-    try store.buffers.items[ids_idx].download(0, std.mem.sliceAsBytes(&got_ids));
-    try store.buffers.items[lp_idx].download(0, std.mem.sliceAsBytes(&got_lp));
-    for (0..sl_rows) |r| {
-        const row = got_log[r * V ..][0..V];
-        var gmax: f64 = -std.math.inf(f64);
-        for (row) |hv| {
-            const fv = bfToF64(hv);
-            if (fv > gmax) gmax = fv;
-        }
-        var sum_e: f64 = 0;
-        for (row) |hv| {
-            const fv = bfToF64(hv);
-            if (std.math.isFinite(fv)) sum_e += @exp(fv - gmax);
-        }
-        const lse = gmax + @log(sum_e);
-        for (0..20) |k| {
-            const id = got_ids[r * 20 + k];
-            try check.expect(id < valid_v and id != mask_tok, "shortlist excludes masked id {d}", .{id});
-            const want_lp = bfToF64(row[id]) - lse;
-            try check.expect(@abs(@as(f64, got_lp[r * 20 + k]) - want_lp) < 1e-3, "shortlist lp err row {d} k {d}", .{ r, k });
-            if (k > 0) try check.expect(got_lp[r * 20 + k] <= got_lp[r * 20 + k - 1] + 1e-6, "shortlist sorted", .{});
-        }
-    }
+    // 2. tf_ling_mask_vocab + tf_ling_llada3_shortlist exact full-vocab top-20 match (V=1024 and V=157184).
+    try checkShortlistVocab(gpa, &store, o, s, 1024, 1019, 894);
+    try checkShortlistVocab(gpa, &store, o, s, 157184, 157179, 156894);
 
     // 3. tf_ling_bikda: 2 heads x 4 rows vs FP64 bidirectional reference + read-only state invariance.
     const H: usize = 2;
