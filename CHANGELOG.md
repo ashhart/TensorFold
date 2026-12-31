@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: test that rank 1 keeps an open purpose (#12701).
+
 - sessions: carry every NVMe-resident admission entry in the round restore message and touch all held files before trimming spills on full tiers (#12672). Thanks to @Xza85hrf.
 
 - **DeepSeek-V4.1 hybrid rows:** Guard hybrid `max_rows` against `rowtab.seg_max` at boot and cover 17..32-row windows (#12467).
