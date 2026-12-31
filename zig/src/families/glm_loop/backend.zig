@@ -308,32 +308,8 @@ pub const Metal = struct {
         m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
         return m.next;
     }
-    fn greedy(logits_f32: []const f32) u32 {
-        var best_i: u32 = 0;
-        var best_v: f32 = -std.math.inf(f32);
-        for (logits_f32, 0..) |v, i| {
-            if (!std.math.isNan(v) and v > best_v) {
-                best_v = v;
-                best_i = @intCast(i);
-            }
-        }
-        return best_i;
-    }
     fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
-        const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
-        if (is_greedy and mask.len == 0) {
-            if (gpu_argmax) |tok| return tok;
-            return greedy(logits_f32);
-        }
-        @memcpy(m.values, logits_f32);
-        if (mask.len > 0) {
-            for (m.values, 0..) |*out, i| {
-                if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-            }
-        }
-        if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-        return greedy(m.values);
+        return lanes.gpu_full.sampleGreedyHost(f32, m.a, logits_f32, m.values, s.sampling, gpu_argmax, pos, mask);
     }
     fn prefill(ptr: *anyopaque, s: *lanes.Stream) !void {
         while (!try prefillStep(ptr, s, 0)) {}

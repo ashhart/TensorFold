@@ -195,13 +195,7 @@ pub const Metal = struct {
     }
 
     fn draw(m: *Metal, s: *lanes.Stream, logits_: []const u16, pos: u64, mask: []const u32) !u32 {
-        for (logits_, m.values, 0..) |bits, *out, i| {
-            out.* = @bitCast(@as(u32, bits) << 16);
-            if (mask.len > 0 and !lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-        }
-        if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-        return greedy(m.values);
+        return lanes.gpu_full.sampleGreedyHost(u16, m.a, logits_, m.values, s.sampling, null, pos, mask);
     }
     fn answer(m: *Metal, token: u32) !u64 {
         m.next = try std.math.add(u64, m.next, 1);
@@ -304,15 +298,7 @@ pub const Metal = struct {
 };
 
 // Match k3_argmax: ignore NaNs, start at -infinity, and keep the lower id on a tie.
-fn greedy(values: []const f32) u32 {
-    var best: f32 = -std.math.inf(f32);
-    var id: u32 = 0;
-    for (values, 0..) |v, i| if (v > best) {
-        best = v;
-        id = @intCast(i);
-    };
-    return id;
-}
+const greedy = lanes.gpu_full.greedy;
 
 test "Kimi host greedy follows the GPU's NaN, infinity and lower-id tie rule" {
     const nan = std.math.nan(f32);
