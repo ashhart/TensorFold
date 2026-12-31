@@ -58,7 +58,7 @@ fn add(a: usize, b: usize) !usize {
 
 pub fn layout(spec: Spec, at: u32) !Layout {
     if (at == 0 or at > spec.capacity or spec.layers == 0 or spec.sparse > spec.layers or spec.vocab == 0 or
-        spec.draft_width == 0 or spec.drafts > spec.draft_width or spec.drafts > max_held) return error.DiskLayout;
+        spec.drafts > spec.draft_width or spec.drafts > max_held) return error.DiskLayout;
     const history = try mul(at, @sizeOf(u32));
     const logits = try mul(spec.vocab, @sizeOf(u16));
     const metadata = std.mem.alignForward(usize, try add(try add(@sizeOf(Header), history), logits), 4);

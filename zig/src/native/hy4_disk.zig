@@ -76,7 +76,7 @@ pub fn identity(self: *hy4.Metal, io: std.Io, a: Allocator, dir: []const u8) !u6
         self.capacity,
         self.vocab,
         self.sliding.len,
-        self.draft.width,
+        self.draftWidth(),
         @intFromBool(self.device.tensorUnits()),
         @intFromBool(self.model.common.rows != null),
     };
