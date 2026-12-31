@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: add bit-exact PanoSpec interval-conditioned BF16 KV recovery prototype (#12758). Thanks to @discochuck.
+
 - lanes: test which table prices a shared round's drafts (#12702). Thanks to @Bizuayeu.
 
 - DeepSeek-V4.1 Metal: add fused one-row EXL3 ROUND kernel (+14.8% plain decode with TF_DSV41_EXL3_ROUND=1) (#12725)
