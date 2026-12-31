@@ -85,6 +85,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const here = if (device.tensorUnits()) m.inkling2_dspark else m.inkling2_dspark_pre_m5;
         return .{ .decl = d, .function = fun, .here = here, .pre_m5 = m.inkling2_dspark_pre_m5 };
     }
+    if (std.mem.startsWith(u8, d.name, "metal inkling2 semiar ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const body = @import("inkling2_metal").inkling2_semiar;
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body, .math_functions = .precise };
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 ")) {
         if (!assemble) return @as(Launch, undefined);
         const body = if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark "))
