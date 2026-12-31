@@ -23,13 +23,6 @@
       "reason": "Fatbin-pinned clef_cuda unit: int pos*8192 wraps at 262144 rows (256K ctx); widen to size_t and re-seal on Spark GPU host."
     },
     {
-      "path": "tools/clef2_cuda/delta_fused.cuh",
-      "kind": "static_single_device_cache",
-      "fingerprint": "e91f9747273387ebdd9944ae9ed3ca275630319e3d9c5a03cbd9bea4074bc9f7",
-      "count": 1,
-      "reason": "Fatbin-pinned clef_cuda unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on Spark GPU host."
-    },
-    {
       "path": "tools/clef2_cuda/experts.cuh",
       "kind": "int32_index_overflow",
       "fingerprint": "29741921840c552f3ab211e47473be14eef625b9cb39e96a2c42d805a6976be9",
