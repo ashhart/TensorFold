@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Advertise FITQ 2.0 `manifest_version`, `tile_order`, and supported `required_features` in `capabilities --json` (refs #12224)
+
 lanes: share masked host draw and greedy helpers in gpu_full across 11 families (#12797)
 
 - Add opt-in warm-L3 residency tier, L3 bandwidth costing, and Linux sysfs L3 budget helper in `core/moe_hetero` (#12783)
