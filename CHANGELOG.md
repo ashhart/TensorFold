@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enable the Qwen4 NVFP4 expert reader on Linux and Android with raw `statx` file identity checks (#12823)
+
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
 - Fix Metal Qwen27 contract test suite lifetimes, comptime probe hooks, and frozen reference ABI (#12774)
