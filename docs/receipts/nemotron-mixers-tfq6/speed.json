@@ -471,6 +471,82 @@
     185.0
    ]
   },
+  "default, 2 streams, temperature 1": {
+   "M, launch 11": [
+    98.5,
+    91.7,
+    87.2,
+    87.1
+   ],
+   "H, launch 12": [
+    98.5,
+    91.8,
+    87.0,
+    87.0
+   ],
+   "S, launch 13": [
+    121.6,
+    136.2,
+    116.4,
+    117.2
+   ],
+   "S, launch 14": [
+    121.6,
+    136.3,
+    115.8,
+    116.9
+   ],
+   "H, launch 15": [
+    97.9,
+    91.4,
+    86.7,
+    86.9
+   ],
+   "M, launch 16": [
+    98.0,
+    91.6,
+    86.9,
+    86.8
+   ]
+  },
+  "default, 4 streams, temperature 1": {
+   "M, launch 11": [
+    144.7,
+    137.7,
+    132.1,
+    126.6
+   ],
+   "H, launch 12": [
+    144.5,
+    137.7,
+    131.9,
+    126.4
+   ],
+   "S, launch 13": [
+    163.8,
+    169.4,
+    163.3,
+    152.8
+   ],
+   "S, launch 14": [
+    162.9,
+    169.2,
+    162.8,
+    152.4
+   ],
+   "H, launch 15": [
+    143.8,
+    137.1,
+    131.3,
+    126.0
+   ],
+   "M, launch 16": [
+    143.4,
+    137.2,
+    131.6,
+    126.1
+   ]
+  },
   "default, 1 stream, temperature 0": {
    "M, launch 1": [
     62.84,
@@ -1033,6 +1109,42 @@
    "rounds": 1754,
    "drafted": 868,
    "accepted": 286
+  },
+  "default, samp runs, 2 streams, temperature 1, H": {
+   "tokens": 4096,
+   "rounds": 3722,
+   "drafted": 1628,
+   "accepted": 358
+  },
+  "default, samp runs, 2 streams, temperature 1, M": {
+   "tokens": 4096,
+   "rounds": 3722,
+   "drafted": 1628,
+   "accepted": 358
+  },
+  "default, samp runs, 2 streams, temperature 1, S": {
+   "tokens": 4096,
+   "rounds": 3632,
+   "drafted": 1690,
+   "accepted": 448
+  },
+  "default, samp runs, 4 streams, temperature 1, H": {
+   "tokens": 8192,
+   "rounds": 7158,
+   "drafted": 3206,
+   "accepted": 1002
+  },
+  "default, samp runs, 4 streams, temperature 1, M": {
+   "tokens": 8192,
+   "rounds": 7158,
+   "drafted": 3206,
+   "accepted": 1002
+  },
+  "default, samp runs, 4 streams, temperature 1, S": {
+   "tokens": 8192,
+   "rounds": 7084,
+   "drafted": 3586,
+   "accepted": 1076
   },
   "default, samp runs, 8 streams, temperature 1, H": {
    "tokens": 16384,
