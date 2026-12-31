@@ -34,7 +34,7 @@ pub const Facts = struct {
     relay: bool,
     slot_bytes: usize,
     max_write: usize,
-    hardware: bool = hardware,
+    hardware: bool,
 };
 
 /// Why this mode may not start; null: it may.
