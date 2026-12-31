@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 (CUDA): add two-rank TP=2 execution witness peer agreement over authenticated `PlanLink` (refs #10687)
+
 - GLM (Metal): add native execution witness support with backbone-scoped eligibility and clean drafted-load exclusion (#5177).
 
 - Metal (weight-only): add opt-in (`TF_WO_MLX8_DEEPK_4R=1`, default-off) exact 4-row deep-K kernels for `mlx8` and `mlx4` affine projections.
