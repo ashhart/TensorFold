@@ -3,6 +3,7 @@ const std = @import("std");
 const host = @import("dsv41");
 const forward = @import("forward.zig");
 const pe = @import("prompt_engram.zig");
+const eng_st = @import("engram_safetensors.zig");
 const vrows = @import("vision_rows.zig");
 
 const Config = host.config.Config;
@@ -24,6 +25,7 @@ pub const PreIssuer = struct {
     stop: std.atomic.Value(bool) = .init(false),
     mutex: std.c.pthread_mutex_t = .{},
     cond: std.c.pthread_cond_t = .{},
+    ticket: u64 = 0,
     thread: ?std.Thread = null,
 
     pub fn init(c: *const Config, lookup: ?forward.Lookup, hist: []const u32, images: ?*const vrows.Rows, chunk: u32, start_a: u32, upto: u32) PreIssuer {
@@ -49,8 +51,11 @@ pub const PreIssuer = struct {
         self.lookup = l;
         self.cursor = initial_end;
         self.issued_to.store(initial_end, .release);
+        self.ticket = if (eng_st.SafetensorsRows.asSelf(l.source)) |sr| sr.beginTicket() else 0;
         self.want_chunks.store(lookahead_chunks, .release);
         self.thread = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, run, .{self}) catch {
+            if (self.ticket != 0) if (eng_st.SafetensorsRows.asSelf(l.source)) |sr| sr.endTicket(self.ticket);
+            self.ticket = 0;
             std.heap.page_allocator.free(self.ix);
             self.ix = &.{};
             return;
@@ -90,6 +95,10 @@ pub const PreIssuer = struct {
             _ = std.c.pthread_mutex_unlock(&self.mutex);
             th.join();
             self.thread = null;
+        }
+        if (self.ticket != 0) {
+            if (eng_st.SafetensorsRows.asSelf(self.lookup.source)) |sr| sr.endTicket(self.ticket);
+            self.ticket = 0;
         }
         if (self.ix.len > 0) {
             std.heap.page_allocator.free(self.ix);
@@ -139,7 +148,15 @@ pub const PreIssuer = struct {
                 _ = std.c.pthread_mutex_unlock(&self.mutex);
                 return;
             };
-            for (0..L) |li| pe.issue(self.ix, self.chunk, self.c, self.lookup, 0, li, 0, b - a);
+            for (0..L) |li| {
+                if (self.ticket != 0) if (eng_st.SafetensorsRows.asSelf(self.lookup.source)) |sr| {
+                    if (pe.hostIndex(self.lookup, self.c, li)) |hl| {
+                        sr.issueWithTicket(self.ticket, hl, pe.ixOf(self.ix, self.chunk, self.c, 0, hl, b - a)) catch {};
+                        continue;
+                    }
+                };
+                pe.issue(self.ix, self.chunk, self.c, self.lookup, 0, li, 0, b - a);
+            }
             done_chunks += 1;
             _ = std.c.pthread_mutex_lock(&self.mutex);
             self.cursor = b;

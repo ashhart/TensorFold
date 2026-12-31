@@ -3,6 +3,7 @@ const std = @import("std");
 const c = std.c;
 const host = @import("dsv41");
 const eio = @import("w12a_engram_io.zig");
+const plan = @import("engram_read_plan.zig");
 const layers_ = @import("engram_safetensors_layers.zig");
 
 const eh = host.engram_host;
@@ -20,7 +21,7 @@ pub const max_workers: u32 = 48;
 pub const resolvePinBudget = eio.resolvePinBudget;
 
 const num_stripes: usize = 512;
-const pop_batch: usize = 32;
+const pop_batch: usize = plan.pop_batch;
 const max_scan_slices: usize = 32;
 const max_engram_layers: usize = eh.max_layers;
 
@@ -61,7 +62,6 @@ pub fn hasIndexedEngram(pack: *const Pack, layer_ids: []const u32) bool {
     }
     return true;
 }
-
 pub const SafetensorsRows = struct {
     gpa: std.mem.Allocator,
     layers: []LayerReader,
@@ -87,6 +87,8 @@ pub const SafetensorsRows = struct {
     pref_active: [max_engram_layers]usize = @splat(0),
     urg_inflight: [max_engram_layers]usize = @splat(0),
     scan: ?*ScanJob = null,
+    tickets: plan.PrefetchTickets = .{},
+    inflight: plan.InFlightTable = .{},
     stop: bool = false,
     worker_count: usize = 0,
     workers: [max_workers]?std.Thread = @splat(null),
@@ -163,22 +165,18 @@ pub const SafetensorsRows = struct {
         }
         return self;
     }
-
     pub fn isPinned(self: *const SafetensorsRows, li: usize) bool {
         return li < self.layers.len and self.layers[li].pinned.len > 0;
     }
-
     pub fn cacheSlots(self: *const SafetensorsRows) usize {
         for (self.layers) |lr| if (lr.pinned.len == 0) return @as(usize, 1) << lr.cache_bits;
         return 0;
     }
-
     pub fn totalRamBytes(self: *const SafetensorsRows) u64 {
         var tot: u64 = 0;
         for (self.layers) |lr| tot += lr.scales.len + lr.pinned.len + lr.keys.len * @sizeOf(i64) + lr.packed_rows.len;
         return tot;
     }
-
     pub fn deinit(self: *SafetensorsRows) void {
         _ = c.pthread_mutex_lock(&self.q_mutex);
         self.stop = true;
@@ -202,41 +200,38 @@ pub const SafetensorsRows = struct {
         self.gpa.destroy(self.lut);
         self.gpa.destroy(self);
     }
-
     pub fn close(self: *SafetensorsRows) void {
         self.deinit();
     }
-
-    const source_vtable: eh.Source.VTable = .{
-        .issue = struct {
-            fn f(p: *anyopaque, li: usize, idx: []const i64) anyerror!void {
-                return (@as(*SafetensorsRows, @ptrCast(@alignCast(p)))).issue(li, idx);
-            }
-        }.f,
-        .rows = struct {
-            fn f(p: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void {
-                return (@as(*SafetensorsRows, @ptrCast(@alignCast(p)))).rows(li, idx, dim, out);
-            }
-        }.f,
-    };
-
+    fn vtableIssue(p: *anyopaque, li: usize, idx: []const i64) anyerror!void {
+        return (@as(*SafetensorsRows, @ptrCast(@alignCast(p)))).issue(li, idx);
+    }
+    fn vtableRows(p: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void {
+        return (@as(*SafetensorsRows, @ptrCast(@alignCast(p)))).rows(li, idx, dim, out);
+    }
+    const source_vtable: eh.Source.VTable = .{ .issue = vtableIssue, .rows = vtableRows };
+    pub fn asSelf(s: ?eh.Source) ?*SafetensorsRows {
+        const src = s orelse return null;
+        return if (src.vtable == &source_vtable) @ptrCast(@alignCast(src.ptr)) else null;
+    }
     pub fn isAsyncSafe(s: ?eh.Source) bool {
-        return if (s) |src| src.vtable == &source_vtable else false;
+        return asSelf(s) != null;
     }
-
     pub fn isLayerPinned(s: ?eh.Source, li: usize) bool {
-        const src = s orelse return false;
-        return src.vtable == &source_vtable and @as(*const SafetensorsRows, @ptrCast(@alignCast(src.ptr))).isPinned(li);
+        return if (asSelf(s)) |self| self.isPinned(li) else false;
     }
-
+    pub fn beginTicket(self: *SafetensorsRows) u64 {
+        return self.tickets.acquire();
+    }
+    pub fn endTicket(self: *SafetensorsRows, ticket: u64) void {
+        self.tickets.complete(ticket);
+    }
     pub fn source(self: *SafetensorsRows) eh.Source {
         return .{ .ptr = self, .vtable = &source_vtable };
     }
-
     inline fn hashSlot(uid: u64, bits: u6) u32 {
         return @intCast((uid *% 0x9E3779B97F4A7C15) >> @intCast(64 - @as(u7, bits)));
     }
-
     inline fn nextSeenGen(cur: *u32, table: []SeenEntry) u32 {
         cur.* +%= 1;
         if (cur.* == 0) {
@@ -245,11 +240,9 @@ pub const SafetensorsRows = struct {
         }
         return cur.*;
     }
-
     fn executeBatch(self: *SafetensorsRows, jobs: []const Job) void {
-        eio.executeCoalescedBatch(self.lut, self.layers, &self.stripes, &self.pread_calls, jobs);
+        eio.executeCoalescedBatch(self.lut, self.layers, &self.stripes, &self.pread_calls, &self.tickets, &self.inflight, jobs);
     }
-
     fn popRingLocked(rg: *Ring, q_total: *usize, max_n: usize, out: *[pop_batch]Job) usize {
         const want = @min(rg.count, max_n);
         for (0..want) |k| {
@@ -260,7 +253,6 @@ pub const SafetensorsRows = struct {
         q_total.* -= want;
         return want;
     }
-
     fn popBatchLocked(self: *SafetensorsRows, out: *[pop_batch]Job) ?struct { li: u8, n: usize, urgent: bool } {
         var best_li: ?usize = null;
         var best_seq: u64 = std.math.maxInt(u64);
@@ -292,7 +284,6 @@ pub const SafetensorsRows = struct {
         self.pref_active[li] += 1;
         return .{ .li = @intCast(li), .n = n, .urgent = false };
     }
-
     fn hasWorkLocked(self: *const SafetensorsRows) bool {
         if (self.scan) |st| if (st.next_slice < st.num_slices) return true;
         for (0..self.layers.len) |li| {
@@ -301,7 +292,6 @@ pub const SafetensorsRows = struct {
         }
         return false;
     }
-
     fn scanSlice(self: *SafetensorsRows, st: *ScanJob, si: usize) void {
         const lr = &self.layers[st.li];
         const dim = st.dim;
@@ -329,7 +319,6 @@ pub const SafetensorsRows = struct {
         }
         st.counts[si] = .{ hits, misses };
     }
-
     fn workerMain(self: *SafetensorsRows) void {
         while (true) {
             _ = c.pthread_mutex_lock(&self.q_mutex);
@@ -370,7 +359,6 @@ pub const SafetensorsRows = struct {
             _ = c.pthread_mutex_unlock(&self.q_mutex);
         }
     }
-
     fn pausePrefetch(self: *SafetensorsRows, li: usize) void {
         const bit: u32 = @as(u32, 1) << @intCast(li);
         _ = c.pthread_mutex_lock(&self.q_mutex);
@@ -378,7 +366,6 @@ pub const SafetensorsRows = struct {
         while (self.pref_active[li] > 0 or self.urg_inflight[li] > 0) _ = c.pthread_cond_wait(&self.done_cond, &self.q_mutex);
         _ = c.pthread_mutex_unlock(&self.q_mutex);
     }
-
     fn resumePrefetch(self: *SafetensorsRows, li: usize) void {
         const bit: u32 = @as(u32, 1) << @intCast(li);
         _ = c.pthread_mutex_lock(&self.q_mutex);
@@ -386,7 +373,6 @@ pub const SafetensorsRows = struct {
         if (self.pref_rings[li].count > 0) _ = c.pthread_cond_broadcast(&self.q_cond);
         _ = c.pthread_mutex_unlock(&self.q_mutex);
     }
-
     fn drainUrgent(self: *SafetensorsRows, li: usize) void {
         _ = c.pthread_mutex_lock(&self.q_mutex);
         while (self.urg_inflight[li] > 0) {
@@ -405,7 +391,6 @@ pub const SafetensorsRows = struct {
         }
         _ = c.pthread_mutex_unlock(&self.q_mutex);
     }
-
     fn enqueueInto(self: *SafetensorsRows, li: usize, urgent: bool, batch: []const Job) usize {
         _ = c.pthread_mutex_lock(&self.q_mutex);
         const rg = if (urgent) &self.urg_rings[li] else &self.pref_rings[li];
@@ -439,15 +424,17 @@ pub const SafetensorsRows = struct {
         _ = c.pthread_mutex_unlock(&self.q_mutex);
         return added;
     }
-
     pub fn issue(self: *SafetensorsRows, li: usize, idx: []const i64) !void {
+        return self.issueWithTicket(0, li, idx);
+    }
+    pub fn issueWithTicket(self: *SafetensorsRows, ticket: u64, li: usize, idx: []const i64) !void {
         if (li >= self.layers.len) return error.BadEngramRows;
         const lr = &self.layers[li];
         for (idx) |raw_id| if (raw_id < 0 or @as(u64, @intCast(raw_id)) >= lr.num_rows) return error.EngramRowOutsideShard;
         if (idx.len == 0 or lr.pinned.len > 0 or self.worker_count == 0) return;
         _ = c.pthread_mutex_lock(&self.issue_mutex);
         defer _ = c.pthread_mutex_unlock(&self.issue_mutex);
-        lr.issue_gen +%= 1;
+        if (ticket == 0) lr.issue_gen +%= 1;
         const igen = lr.issue_gen;
         const gen = nextSeenGen(&lr.issue_seen_cur, lr.issue_seen);
         var off: usize = 0;
@@ -461,7 +448,7 @@ pub const SafetensorsRows = struct {
                 const se = &lr.issue_seen[hashSlot(uid, lr.seen_bits)];
                 if (se.gen == gen and se.key == raw_id) continue;
                 se.* = .{ .key = raw_id, .gen = gen, .first = 0 };
-                self.issue_buf[n_jobs] = .{ .li = @intCast(li), .dim = er.values, .slot = slot, .gen = igen, .raw_id = raw_id, .out_ptr = null, .err_flag = null };
+                self.issue_buf[n_jobs] = .{ .li = @intCast(li), .dim = er.values, .slot = slot, .gen = igen, .raw_id = raw_id, .out_ptr = null, .err_flag = null, .ticket = ticket };
                 n_jobs += 1;
             }
             if (n_jobs > 0) {
@@ -471,7 +458,20 @@ pub const SafetensorsRows = struct {
             off = end;
         }
     }
-
+    /// Decodes `idx` using a whole-prompt unique-row coalesced plan (bit-exact with `rows`).
+    pub fn rowsPlanned(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16) !void {
+        if (li >= self.layers.len or dim == 0 or dim > er.values or dim % 32 != 0) return error.BadEngramRows;
+        var rp = try plan.WholePromptPlan.build(self.gpa, idx, self.layers[li].num_rows, plan.max_run_rows);
+        defer rp.deinit(self.gpa);
+        const urows = try self.gpa.alloc(u16, try std.math.mul(usize, rp.unique_ids.len, dim));
+        defer self.gpa.free(urows);
+        for (rp.extents) |ext| {
+            const lo: usize = ext.first_unique;
+            const n: usize = ext.count;
+            try self.rows(li, rp.unique_ids[lo..][0..n], dim, urows[lo * dim ..][0 .. n * dim]);
+        }
+        try rp.gatherRows(urows, dim, out);
+    }
     fn runScan(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16) [2]u64 {
         const ns: usize = if (idx.len >= 2048 and self.worker_count >= 2) @min(max_scan_slices, @max(2, idx.len / 2048)) else 1;
         var st = ScanJob{ .li = li, .dim = dim, .idx = idx, .out = out, .num_slices = ns };
@@ -501,7 +501,6 @@ pub const SafetensorsRows = struct {
         }
         return tot;
     }
-
     pub fn rows(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16) !void {
         if (li >= self.layers.len or dim == 0 or dim > er.values or dim % 32 != 0) return error.BadEngramRows;
         if (out.len != (std.math.mul(usize, idx.len, dim) catch return error.BadEngramRows)) return error.BadEngramRows;
@@ -527,7 +526,6 @@ pub const SafetensorsRows = struct {
         _ = c.pthread_mutex_unlock(&self.issue_mutex);
         if (err_flag.load(.acquire)) return error.EngramReadFailed;
     }
-
     fn rowsChunk(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16, err_flag: *std.atomic.Value(bool)) void {
         const lr = &self.layers[li];
         const scanned = self.runScan(li, idx, dim, out);

@@ -36,6 +36,7 @@ pub const dspark_stage = @import("dspark_stage.zig");
 pub const dspark_weights = @import("dspark_weights.zig");
 pub const engram = pipelines.engram;
 pub const engram_safetensors = @import("engram_safetensors.zig");
+pub const engram_read_plan = @import("engram_read_plan.zig");
 pub const snapshots = @import("snapshots.zig");
 pub const picks = @import("picks.zig");
 pub const pick = @import("pick.zig");
@@ -77,6 +78,7 @@ test {
     _ = @import("engram_safetensors_test.zig");
     _ = @import("w12a_engram_io_test.zig");
     _ = @import("w12a_engram_preissue.zig");
+    _ = @import("engram_read_plan.zig");
     _ = @import("prompt_sets_test.zig");
     _ = @import("engram_fallback_test.zig");
     _ = @import("exact_dispatch_test.zig");
