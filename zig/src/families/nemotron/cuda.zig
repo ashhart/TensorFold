@@ -62,6 +62,9 @@ test {
     _ = @import("cuda_draft_config.zig");
     _ = @import("cuda_draft_config_test.zig");
     _ = @import("cuda_tfq6.zig");
+    _ = @import("cuda_taps.zig");
+    _ = @import("cuda_dflash2.zig");
+    _ = @import("cuda_dflash2_config.zig");
     _ = @import("cuda_lilicorr_nvfp4.zig");
     _ = @import("cuda_lilicorr_head.zig");
     _ = @import("cuda_lilicorr_walk.zig");

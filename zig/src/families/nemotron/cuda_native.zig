@@ -75,6 +75,23 @@ pub const Opened = drafter_open.Opened;
 pub const openDrafter = drafter_open.openDrafter;
 pub const finishDrafterOpen = drafter_open.finishDrafterOpen;
 
+/// What --drafter adds to the weights before the load is admitted.
+pub fn drafterWeightBytes(gpa: std.mem.Allocator, io: std.Io, o: anytype) !u64 {
+    return if (o.drafts and o.rank == 0 and o.drafter != null) drafter_open.weightBytes(gpa, io, o.drafter.?) else 0;
+}
+
+/// The target's window ms by rows, timed once its pool is made: a DFlash2 round's prices (LiLiCorr brings its own).
+pub fn priceWindows(p: *anyopaque, io: std.Io, _: *const cuda.Context, dir: []const u8, facts: lanes.Model) !lanes.Model {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    if (!own.e.tap_rings) return facts;
+    own.e.bind(&own.e.own);
+    var m = facts;
+    m.window_costs = try @import("cuda_costs.zig").windows(own.gpa, io, own.e, dir, &own.lanes.costs);
+    own.lanes.cost_count = m.window_costs.len;
+    for (m.window_costs) |c| std.log.info("nemotron: a verify window of {d} rows: {d:.2} ms", .{ c.width, c.ms });
+    return m;
+}
+
 comptime {
     // force full analysis of the drafter surface: lazy analysis skips uncalled paths,
 
@@ -171,6 +188,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         };
         std.process.exit(0);
     }
+    const draft_kind = if (o.drafter) |x| drafter_open.kind(gpa, io, x) else null;
+    try besideDrafter(draft_kind, o);
     const carve = try openCarveout(gpa, ctx);
     errdefer if (carve) |c| closeCarveout(gpa, c);
     const e = try engine.Engine.init(gpa, io, ctx, dir, kernels, .{ .context = o.context, .mtp = o.drafts, .graphs = true, .sampling = null, .segments = o.segments, .carveout = carve, .slide = o.slide, .vision = o.vision, .precision = o.precision, .place = .{ .rank = o.rank, .world = o.tp } });
@@ -192,7 +211,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer gpa.destroy(own);
     own.* = .{ .gpa = gpa, .e = e, .head = head, .lanes = try Lanes.init(gpa, e, head), .target = .{ .e = e, .head = head }, .carve = carve };
     errdefer own.lanes.deinit();
-    own.lanes.copy_drafts = o.drafts and !e.c.salm and o.drafter == null; // a copied <|audio|> has no audio row
+    own.lanes.copy_drafts = o.drafts and !e.c.salm and copiesBeside(draft_kind); // a copied <|audio|> has no audio row
     own.lanes.usage_enabled = usageEnabled(o, e.c.bolt, e.c.latent);
     own.lanes.mtp_drafts = o.mtp_drafts;
     own.lanes.mtp_confidence = o.mtp_confidence;
@@ -201,6 +220,10 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     try own.lanes.measure(io, dir);
     own.taps = .{engine.finalTap(e.c)};
     var facts = own.lanes.facts();
+    if (draft_kind != null) { // a copy and the drafter's block take different rounds
+        facts.root_copies = false;
+        facts.context_copies = false;
+    }
     facts.draft_kv = if (head) |h| .{ .bytes = 2 * h.kvBytes(), .dtype = .bf16 } else null;
     return .{
         .backend = own.lanes.backend(),
@@ -220,8 +243,20 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .host_snaps = e.k.discrete, // a card with its own memory may keep prompt states in the host's (GB10 shares one)
         .layout = if (o.slide or e.k.triton != null or paging() == .off) null else pages_mod.layout(e), // our glue pages; the learner reads windows
         .snap_bytes = reuse.mambaBytes(e.c),
-        .draft_kind = if (o.drafter != null) "LiLiCorr" else null,
+        .draft_kind = draft_kind,
     };
+}
+
+/// What a DFlash2 drafter is refused beside, before anything loads: split prompt chunks and the MTP head's own flags.
+pub fn besideDrafter(draft_kind: ?[]const u8, o: Options) !void {
+    if (draft_kind == null or !std.mem.eql(u8, draft_kind.?, "DFlash2")) return;
+    if (o.segments > 1) return error.TapsNeedOneSegment;
+    if (o.mtp_drafts != null or o.mtp_confidence != null) return error.DFlash2MtpFlags;
+}
+
+/// Whether rounds verify the lanes' copies: without a drafter, and beside DFlash2, whose block a copy ahead saves.
+pub fn copiesBeside(draft_kind: ?[]const u8) bool {
+    return if (draft_kind) |k| std.mem.eql(u8, k, "DFlash2") else true;
 }
 
 /// What a learner over the loaded engine `p` learns into; `dir` must outlive it.
@@ -251,7 +286,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.CheckpointMathNeedsBlackwell => "--precision checkpoint: NVIDIA's FP4 math runs on Blackwell (compute capability 12.x); serve with --precision full",
         error.RendezvousDisagree => "NCCL_COMM_ID differs from --master:--master-port: give one of them, or equal values",
         error.MasterTooLong => "--master: too long for NCCL's root address (host:port in 320 bytes); give rank 0's address",
-        else => @import("cuda_tfq6.zig").words(err),
+        else => @import("cuda_tfq6.zig").words(err) orelse @import("cuda_dflash2.zig").words(err),
     };
 }
 

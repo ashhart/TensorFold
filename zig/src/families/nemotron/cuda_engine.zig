@@ -18,6 +18,7 @@ const train_ops = @import("cuda_train_ops.zig");
 const lesson_route = @import("living").lesson_route;
 const heat = @import("heat");
 const seq_graphs = @import("cuda_seq_graphs.zig");
+const drafter_taps = @import("cuda_taps.zig");
 const prompt_rows = @import("cuda_prompt_rows.zig");
 const prompt_pass = @import("cuda_prompt.zig");
 const marks = @import("cuda_marks.zig");
@@ -128,6 +129,8 @@ pub const Engine = struct {
     n_draft_taps: usize = 0,
     tap_rows: usize = 0, // the drafter ring's rows (the draft config's window and a block more)
     tap_ring: u64 = 0, // the drafter's ring (it owns the bytes; stable before the graphs capture)
+    tap_rings: bool = false, // every sequence keeps its own ring instead (cuda_taps.arm), so streams draft together
+    tap_zero: ?cuda.DeviceBuffer = null, // zero rows beside a mixture's residual, which its next norm made whole
     armed: marks.Armed = .{}, // the marks inside the prompt chunk about to run (cuda_marks.zig)
     spares: marks.Spares = .{},
     snaps_configured: bool = false,
@@ -319,6 +322,8 @@ pub const Engine = struct {
         e.snaps.deinit();
         e.spares.deinit();
         if (e.serial) |*g| g.deinit();
+        if (e.own.taps) |*t| t.free();
+        if (e.tap_zero) |*z| z.free();
         seq_graphs.free(e.gpa, &e.own.graphs); // masked windows'
         for (&e.windows) |*set| for (set) |*g| if (g.*) |*x| x.deinit();
         if (e.seg) |*s| s.deinit();
@@ -356,6 +361,11 @@ pub const Engine = struct {
         var head: [head_fields.len]usize = undefined;
         if (e.head) |h| head = h.seqSizes();
         s.* = try state.Seq.init(e.ctx.d, e.c, e.max_len, if (e.head != null) &head else &.{}, e.stream, e.carve);
+        errdefer {
+            cuda.completion.drain(e.ctx.d, e.stream, "a sequence did not drain before a failed drafter ring freed it");
+            s.deinit();
+        }
+        try drafter_taps.give(e, s);
         const free = @ctz(~e.slots);
         if (free >= lesson_route.max_slots) return error.TooManySequences;
         e.slots |= @as(u64, 1) << @intCast(free);
@@ -381,9 +391,10 @@ pub const Engine = struct {
     /// Act on sequence `s` from here on: its buffers replace the bound one's, which keeps where it stands.
     pub fn bind(e: *Engine, s: *state.Seq) void {
         const old = e.bound;
-        old.* = .{ .arena = old.arena, .carved = old.carved, .ptr = old.ptr, .table = old.table, .pages = old.pages, .cap = old.cap, .head = old.head, .graphs = old.graphs, .epoch = old.epoch, .pos = e.pos, .parity = e.parity, .prev_keep = e.prev_keep, .rows = e.rows, .head_pos = if (e.head) |h| h.pos else 0, .sampling = e.sampling, .slot = old.slot, .decide = e.decide, .untaught = old.untaught };
+        old.* = .{ .arena = old.arena, .carved = old.carved, .ptr = old.ptr, .table = old.table, .taps = old.taps, .pages = old.pages, .cap = old.cap, .head = old.head, .graphs = old.graphs, .epoch = old.epoch, .pos = e.pos, .parity = e.parity, .prev_keep = e.prev_keep, .rows = e.rows, .head_pos = if (e.head) |h| h.pos else 0, .sampling = e.sampling, .slot = old.slot, .decide = e.decide, .untaught = old.untaught };
         inline for (state.seq_fields, s.ptr) |name, p| @field(e.b, name) = p;
         e.b.table = s.table;
+        e.b.tap_ring = if (s.taps) |t| t.ptr else 0;
         e.pos = s.pos;
         e.parity = s.parity;
         e.prev_keep = s.prev_keep;
@@ -425,7 +436,8 @@ pub const Engine = struct {
         f.draft_taps = e.draft_taps;
         f.n_draft_taps = e.n_draft_taps;
         f.tap_rows = e.tap_rows;
-        f.tap_ring = e.tap_ring;
+        f.tap_ring = if (e.b.tap_ring != 0) e.b.tap_ring else e.tap_ring;
+        f.tap_zero = if (e.tap_zero) |z| z.ptr else 0;
         if (dump == null and (e.c.latent > 0 or (e.c.experts <= 128 and e.c.slots() <= 8))) f.side = e.side; // tf_plan_routed's bounds; a latent MoE plans without it
         return f;
     }
@@ -437,7 +449,8 @@ pub const Engine = struct {
         if (taps.len == 0 or taps.len > e.draft_taps.len) return error.BadTap;
         for (taps) |t| {
             if (t >= e.c.layers) return error.BadTap;
-            if (e.c.kinds[t] == .moe and e.w.blocks[t].moe.bolt == null) return error.BadTap; // Bolt's MoE adds its delta on the bf16 plane (forward: delta = .dense), so its residual taps fine; any other MoE reads fp32 slots
+            // a mixture's fp32 slots join its residual in the next norm, read there; a latent one's delta is bf16
+            if (e.c.kinds[t] == .moe and e.w.blocks[t].moe.bolt == null and e.w.blocks[t].moe.latent == null) try drafter_taps.zeros(e);
         }
         @memcpy(e.draft_taps[0..taps.len], taps);
         e.n_draft_taps = taps.len;

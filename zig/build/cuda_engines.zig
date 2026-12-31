@@ -116,7 +116,8 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const canon = canonModule(b, target, optimize);
     const qwen4 = @import("qwen4.zig").module(b, target, optimize, core);
     @import("qwen_contract.zig").q4wide(b, qwen4, cuda);
-    const dense = @import("cuda_dense.zig").module(b, target, optimize, cuda, core, lanes, qwen4.import_table.get("qwen27_dflash").?);
+    const dense = nemotron.import_table.get("cuda_dense").?; // family()'s: a file belongs to one module of a build
+    qwen4.addImport("qwen27_dflash", dense.import_table.get("dflash").?);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);
     // the hand-off's producer (#1594 step 2b) and the cluster commands share this one module (one file, one module)
