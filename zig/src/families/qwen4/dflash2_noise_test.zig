@@ -140,6 +140,43 @@ fn check(path: Path) !void {
     try t.expect(control_misses > 0);
 }
 
+test "Qwen4 DFlash2 chances: a draft's is its chain's so far, greedy or in the sampled race; a draft not held has none" {
+    var store = try shared.fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var ops: lt.Ops = .{};
+    var source: Source = .{};
+    var d = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &source, .taps = Source.taps, .cache = Source.cache }, 4, 0.01, 1);
+    defer d.deinit();
+    const dr = d.drafter();
+    try t.expect(!dr.facts().chances and !dr.facts().lone_chances); // a family that wants them says so in its own facts
+    var s = try L.Stream.init(a, .{ .id = "a", .prompt = &.{ 1, 2 }, .max_new = 8 });
+    defer s.deinit(a);
+    try dr.open(&s);
+    try dr.absorb(&.{.{ .stream = &s, .start = 0, .features = .{ .buffer = 1, .rows = 1, .row_bytes = lt.draftConfig().tapWidth() * 2, .space = .host, .dtype = .bf16 }, .follow = &.{2} }});
+    var got: [5]f64 = undefined;
+    try t.expect(!try dr.chances(&s, got[0..1])); // nothing held yet
+    const tau = (shared.selector.Options{}).tau;
+    const each = 1 / (1 + @exp(-1.0 / tau)); // scores {1, 0}, no edges
+    for ([_]?L.Sampling{ null, .{ .temperature = 0, .seed = 35 } }) |sampling| {
+        try dr.hold(&.{.{ .stream = &s, .pending = 2, .position = 2, .depth = 4, .sampling = sampling }});
+        try t.expect(try dr.chances(&s, got[0..4]) and !try dr.chances(&s, &got));
+        for (got[0..4], 1..) |chance, n| try t.expectApproxEqAbs(std.math.pow(f64, each, @floatFromInt(n)), chance, 1e-12);
+    }
+    try dr.hold(&.{.{ .stream = &s, .pending = 2, .position = 2, .depth = 4, .sampling = .{ .temperature = 1, .seed = 35, .top_k = 0, .top_p = 1 } }});
+    var ids: [4]u32 = undefined;
+    try dr.held(&.{&s}, &.{&ids});
+    try t.expect(try dr.chances(&s, got[0..4]));
+    var reach: f64 = 1;
+    for (ids, got[0..4], 2..) |token, chance, at| {
+        var race: [2]f64 = undefined; // tokens 1 and 2 with their keyed draws, as the target races them
+        for (&race, 1..) |*r, id| r.* = @as(f64, @floatFromInt(2 - id)) - @log(-@log(@as(f64, L.gpu_full.raceUniform(35, @intCast(at), @intCast(id)))));
+        reach /= 1 + @exp((race[2 - token] - race[token - 1]) / tau);
+        try t.expectApproxEqAbs(reach, chance, 1e-9);
+    }
+}
+
 test "Qwen4 DFlash2 noise: ordinary hold matches target at every depth and absolute position" {
     try check(.hold);
 }

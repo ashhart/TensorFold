@@ -71,6 +71,11 @@ fn keptTreeIndices(a: std.mem.Allocator, token_len: usize, parents: []const i32,
     return out.items;
 }
 
+/// Where a window's own rows end: a grammar's or a hint's drafts after them are neither the proposer's nor the head's.
+pub fn ownRows(p: anytype, rows: usize) usize {
+    return if (p.grammar_from > 0) p.grammar_from else if (p.hint_from > 0) p.hint_from else rows;
+}
+
 fn clampMeta(p: anytype) void {
     const n: u32 = @intCast(p.count());
     if (p.branch_from > n) p.branch_from = 0;
