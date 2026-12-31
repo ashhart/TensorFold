@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk Metal: rank prefix keys and live ancestors jointly in tree verification across the 2,048-key NAX boundary.
+
 - DeepSeek-V4.1 (CUDA): add opt-in (`TF_DSV41_DRAFT_FULL_MARKOV=1`, default-off) exact full-vocab Markov draft transition kernel and TP bootstrap digest agreement.
 
 - DeepSeek-V4.1 Metal: add whole-prompt Engram SSD read planner, single-flight row deduplication, and per-request prefetch tickets.
