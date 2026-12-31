@@ -61,7 +61,7 @@ output.
    For checkpoints with `"engram_fp8_embedding": true`, pack the four Engram tables once with `zig build hy4-engram-pack`
    and `./zig-out/bin/tf-hy4-engram-pack pack /path/to/Hy4-flash-FP8 /path/to/hy4-engram`, then pass
    `TF_HY4_ENGRAM_DIR=/path/to/hy4-engram`.
-   On a switchless 4-rank ConnectX-7 ring, add `TF_TP_ROCE_RELAY=1` and a ring `NCCL_GRAPH_FILE`; optionally set
+   On a switchless 4-rank ConnectX-7 ring, add `TF_CUDA_PEER_RING=1`, `TF_TP_ROCE_RELAY=1` and a ring `NCCL_GRAPH_FILE` on every rank; optionally set
    `TF_HY4_ENGRAM_MODE=resident` on `TP=4` to keep each rank's Engram slice resident in RAM.
 
 ## ModelOpt NVFP4 build
