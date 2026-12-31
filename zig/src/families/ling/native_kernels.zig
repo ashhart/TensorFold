@@ -434,8 +434,8 @@ pub const Kernels = struct {
         e.dispatchGroups(mtl.Size.of(a.heads, nseg, 1), mtl.Size.of(256, 1, 1));
     }
 
-    pub fn llada3Shortlist(k: *const Kernels, e: mtl.ComputeEncoder, logits: Ref, out_ids: Ref, out_lp: Ref, a: Llada3ShortlistArgs) void {
-        if (a.rows == 0 or a.vocab < 512 or (a.vocab & 255) != 0) return;
+    pub fn llada3Shortlist(k: *const Kernels, e: mtl.ComputeEncoder, logits: Ref, out_ids: Ref, out_lp: Ref, a: Llada3ShortlistArgs) !void {
+        if (a.rows == 0 or a.vocab < 512 or (a.vocab & 255) != 0) return error.BadVocabMask;
         e.setPipeline(k.llada3_shortlist);
         bind(e, .{ logits, out_ids, out_lp });
         e.setValue(a, 3);

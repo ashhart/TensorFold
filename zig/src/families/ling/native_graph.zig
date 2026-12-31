@@ -432,7 +432,7 @@ pub const Graph = struct {
     }
 
     pub fn hasLlada3SelfSpec(g: *const Graph) bool {
-        if (!g.c.is_llada3 or !g.c.has_soldiff or g.c.llada3_block_size < 2 or g.c.llada3_mask_token == null) return false;
+        if (!llada3_spec.admitsConfig(&g.c)) return false;
         for (g.layers) |*w| {
             if (w.attn == .kda and w.attn.kda.bikda_ptrs == null) return false;
         }

@@ -151,6 +151,10 @@ pub fn loadCorrWeights(
     return .{ .token_w = token_w, .context_w = context_w, .gate_w = gate_w, .key_w = key_w, .host = host };
 }
 
+pub fn admitsConfig(c: *const Config) bool {
+    return corr.admitsSelfSpecConfig(c.is_llada3, c.has_soldiff, c.llada3_block_size, c.llada3_mask_token, c.vocab);
+}
+
 /// Per-backend scratch buffers for LLaDA3 self-spec preview + TVCE correction (~14 MiB).
 pub const SelfSpec = struct {
     a: std.mem.Allocator,
@@ -166,6 +170,7 @@ pub const SelfSpec = struct {
     tok_norms: []f32, // [262] f32
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !*SelfSpec {
+        if (!admitsConfig(c)) return error.LingNoDraftHead;
         const s = try a.create(SelfSpec);
         errdefer a.destroy(s);
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -231,15 +236,16 @@ pub fn draft(m: *Metal, requests: []const be.DraftRequest, readFn: *const fn (*M
     const c = &m.graph.c;
     const max_block: u32 = @min(c.llada3_block_size, backend_mod.window);
     const mask_tok: u32 = c.llada3_mask_token orelse return error.LingNoDraftHead;
-    if (max_block < 2 or mask_tok >= c.vocab) return error.LingNoDraftHead;
+    if (!admitsConfig(c) or max_block < 2) return error.LingNoDraftHead;
     const H: usize = c.hidden;
 
     for (requests) |req| {
         const slot = try m.find(req.stream);
         if (req.lanes != null or req.early) return error.LingTreeUnsupported;
-        const block: u32 = if (req.depth <= 7 and max_block >= 8) 8 else max_block;
-        const n_mask: u32 = block - 1;
-        const req_depth: u32 = @min(req.depth, n_mask);
+        const plan = corr.planDraft(max_block, req.depth, m.graph.llada3_corr != null) catch return error.LingNoDraftHead;
+        const block: u32 = @intCast(plan.block);
+        const n_mask: u32 = @intCast(plan.n_mask);
+        const req_depth: u32 = @intCast(plan.want);
         if (req_depth == 0) {
             m.slots[slot].held_count = 0;
             continue;
@@ -290,7 +296,7 @@ pub fn draft(m: *Metal, requests: []const be.DraftRequest, readFn: *const fn (*M
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = m.queue.commandBuffer();
-            round.encodeBidirectionalPreview(
+            try round.encodeBidirectionalPreview(
                 m.k,
                 m.graph,
                 &m.scratch,
@@ -311,11 +317,12 @@ pub fn draft(m: *Metal, requests: []const be.DraftRequest, readFn: *const fn (*M
         const sl_lp = ss.shortlist_lp.slice(f32, @as(usize, n_mask) * corr.pool_size);
         const held_dst = &m.slots[slot].held;
 
-        // 3. Apply TVCE CorrectionHead if present, else fall back to native shortlist argmax.
-        if (m.graph.llada3_corr) |*cw| {
-            const n: usize = n_mask;
-            const n_tok: usize = 2 + (n - 2) * corr.pool_size;
-            const n_key: usize = (n - 1) * corr.pool_size;
+        // 3. Apply TVCE CorrectionHead when n_mask >= 2 and weights exist, else shortlist argmax.
+        if (plan.use_corr) {
+            const cw = &m.graph.llada3_corr.?;
+            const n: usize = plan.n_mask;
+            const n_tok: usize = plan.n_tok;
+            const n_key: usize = plan.n_key;
             const hidden_all = m.scratch.xin.slice(u16, @as(usize, block) * H);
             const hidden_mask = hidden_all[H..][0 .. n * H];
             const embed_all = m.graph.embed.slice(u16, @as(usize, c.vocab) * H);

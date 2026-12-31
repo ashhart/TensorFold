@@ -350,10 +350,12 @@ pub fn encode(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st
 }
 
 /// Encode LLaDA3 read-only bidirectional preview over `sc.rows` (`[anchor, MASK x (T-1)]`) + top-20 shortlist.
-pub fn encodeBidirectionalPreview(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, cb: mtl.CommandBuffer, out_ids: Ref, out_lp: Ref) void {
+pub fn encodeBidirectionalPreview(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, cb: mtl.CommandBuffer, out_ids: Ref, out_lp: Ref) !void {
     const c = &g.c;
+    if (sc.rows < 2 or c.vocab < 512 or (c.vocab & 255) != 0) return error.BadVocabMask;
     const H = c.hidden;
     const e = cb.compute(.concurrent);
+    defer e.end();
     k.embedRows(e, sc.ref("ids"), .{ .buf = g.embed }, sc.ref("x"), sc.rows, H);
     e.barrier();
     if (g.layers.len > 0) {
@@ -378,6 +380,5 @@ pub fn encodeBidirectionalPreview(k: *const kernels.Kernels, g: *const Graph, sc
         k.maskVocab(e, sc.ref("logits"), n_mask, c.vocab, c.effectiveValidVocab(), c.llada3_mask_token);
         e.barrier();
     }
-    k.llada3Shortlist(e, sc.ref("logits"), out_ids, out_lp, .{ .rows = n_mask, .vocab = c.vocab, .row_offset = 0 });
-    e.end();
+    try k.llada3Shortlist(e, sc.ref("logits"), out_ids, out_lp, .{ .rows = n_mask, .vocab = c.vocab, .row_offset = 0 });
 }
