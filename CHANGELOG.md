@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: compile Qwen4 shader images with the existing -Dglslang build option (#12751)
+
 - Tools: add double-buffered pinned-RAM MoE expert paging prototype (#12750)
 
 - Tests: update glm-lanes-cover cancellation-count and snapshot-budget expectations (#12726)
