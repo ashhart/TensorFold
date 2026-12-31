@@ -119,6 +119,66 @@ fn signBitsLen(idx: Index, name: []const u8, dim: usize) ![]const u8 {
     return sr.parts.bits;
 }
 
+const PartLens = struct { w: usize, s: usize, os: usize };
+
+/// Byte lengths of the weight, row-scale, and optional out-sign parts for one routed expert record.
+fn recordPartLens(r: *const Record, n: usize, k: usize) !PartLens {
+    if (r.rank != 2 or r.shape[0] != n or r.shape[1] != k) return error.BadFitqShape;
+    if (n == 0 or k == 0 or n % 16 != 0 or k % 16 != 0 or !r.s_row_f32) return error.BadFitqShape;
+    _ = try checkRot(r.rot_in, k);
+    const rot_out = try checkRot(r.rot_out, n);
+    const w_len: usize = switch (r.kind) {
+        .@"packed" => blk: {
+            if (!r.input_major) return error.BadFitqShape;
+            const c2 = r.code2 orelse return error.UnknownFitqCode;
+            break :blk (k / 16) * (n / 16) * @as(usize, c2.spec().W) * 4;
+        },
+        .plain8 => n * k,
+        else => return error.BadFitqShape,
+    };
+    return .{ .w = w_len, .s = n * 4, .os = if (rot_out > 1) ((n + 31) / 32) * 4 else 0 };
+}
+
+/// Exact GPU bytes `loadLayer` allocates for `rank`'s local routed experts in `layer` (blob, signs, descs).
+pub fn layerGpuBytes(idx: Index, layer: usize, total_experts: usize, inter: usize, latent: usize, rank: usize, world: usize) !usize {
+    if (inter % 32 != 0 or latent % 32 != 0) return error.BadFitqShape;
+    const rg = try rankRange(total_experts, rank, world);
+    var nb: [192]u8 = undefined;
+    var blob_bytes: usize = 0;
+    var has_gu_sign = false;
+    var has_dn_sign = false;
+    for (0..rg.count) |el| {
+        const e = rg.lo + el;
+        const gr = try findRec(idx, &nb, layer, e, "gate_proj");
+        const ur = try findRec(idx, &nb, layer, e, "up_proj");
+        const dr = try findRec(idx, &nb, layer, e, "down_proj");
+        const g = try recordPartLens(gr, inter, latent);
+        const u = try recordPartLens(ur, inter, latent);
+        const d = try recordPartLens(dr, latent, inter);
+        if (gr.rot_in > 1 or ur.rot_in > 1) has_gu_sign = true;
+        if (dr.rot_in > 1) has_dn_sign = true;
+        for ([_]PartLens{ g, u, d }) |pl| {
+            blob_bytes = align16(blob_bytes) + pl.w;
+            blob_bytes = align16(blob_bytes) + pl.s;
+            if (pl.os > 0) blob_bytes = align16(blob_bytes) + pl.os;
+        }
+    }
+    var total: usize = @max(blob_bytes, 16) + rg.count * @sizeOf(ExpertDesc);
+    if (has_gu_sign) total += ((latent + 31) / 32) * 4;
+    if (has_dn_sign) total += ((inter + 31) / 32) * 4;
+    return total;
+}
+
+/// Exact GPU bytes `loadLayer` allocates across every active MoE layer for `rank`'s local routed experts.
+pub fn localRoutedBytes(idx: Index, dense: []const bool, total_experts: usize, inter: usize, latent: usize, rank: usize, world: usize) !usize {
+    var total: usize = 0;
+    for (dense, 0..) |is_dense, layer| {
+        if (is_dense) continue;
+        total += try layerGpuBytes(idx, layer, total_experts, inter, latent, rank, world);
+    }
+    return total;
+}
+
 /// Expert range [e_lo, e_lo + count) for `rank` of `world`.
 pub fn rankRange(total: usize, rank: usize, world: usize) !struct { lo: usize, count: usize } {
     if (world == 0 or rank >= world or total == 0 or total % world != 0) return error.TpShape;
@@ -451,4 +511,43 @@ test "hy4 FITQ2 ExpertDesc ABI and fail-closed forwardChunk refusal with zero GP
     bad = base_fq;
     bad.inter = 1552;
     try std.testing.expectError(error.BadFitqShape, forwardChunk(&k, s, bad, base_sc, 1, 1536, 2, 3, 1, 16));
+}
+
+test "hy4 FITQ2 localRoutedBytes matches pass-1 per-tensor w/s/os bytes on mixed codes and plain8" {
+    const mk = struct {
+        fn rec(name: []const u8, kind: core.fitq.Kind, code2: ?codes.Code, n: usize, k: usize, rin: usize, rout: usize) Record {
+            return .{
+                .name = name,
+                .kind = kind,
+                .layer = 1,
+                .role = "experts",
+                .rank = 2,
+                .shape = .{ n, k, 0, 0, 0 },
+                .code2 = code2,
+                .s_row_f32 = true,
+                .input_major = kind == .@"packed",
+                .rot_in = rin,
+                .rot_out = rout,
+            };
+        }
+    }.rec;
+    // Layer 0 dense, layer 1 MoE with 2 experts: e0 = fq2/fq3p5/fq6, e1 = plain8 with rot_in=32 and rot_out=32.
+    const recs = [_]Record{
+        mk("model.layers.1.mlp.experts.0.down_proj.weight", .@"packed", .fq6, 64, 32, 1, 1),
+        mk("model.layers.1.mlp.experts.0.gate_proj.weight", .@"packed", .fq2, 32, 64, 1, 1),
+        mk("model.layers.1.mlp.experts.0.up_proj.weight", .@"packed", .fq3p5, 32, 64, 1, 1),
+        mk("model.layers.1.mlp.experts.1.down_proj.weight", .plain8, null, 64, 32, 32, 32),
+        mk("model.layers.1.mlp.experts.1.gate_proj.weight", .plain8, null, 32, 64, 32, 32),
+        mk("model.layers.1.mlp.experts.1.up_proj.weight", .plain8, null, 32, 64, 32, 32),
+    };
+    const idx: Index = .{ .records = &recs, .version = 2 };
+    const dense = [_]bool{ true, false };
+    // Rank 0 (e0): 8 tiles each; W={16,28,48} -> w={512,896,1536}, s={128,128,256}.
+    const want_r0: usize = (512 + 128 + 896 + 128 + 1536 + 256) + @sizeOf(ExpertDesc);
+    try std.testing.expectEqual(want_r0, try localRoutedBytes(idx, &dense, 2, 32, 64, 0, 2));
+    // Rank 1 (e1 plain8): w=2048, s={128,128,256}, os={4,4,8} aligned to 16, plus signs (8+4).
+    const blob_r1: usize = align16(align16(2048 + 128) + 4) + align16(2048 + 128) + 4;
+    const blob_r1_full: usize = align16(blob_r1) + 2048 + 256 + 8;
+    const want_r1: usize = blob_r1_full + @sizeOf(ExpertDesc) + 8 + 4;
+    try std.testing.expectEqual(want_r1, try localRoutedBytes(idx, &dense, 2, 32, 64, 1, 2));
 }
