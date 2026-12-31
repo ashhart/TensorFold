@@ -129,6 +129,12 @@ pub const Config = struct {
     /// A rank's view at two ranks (as `admit`): heads, KV heads and the expert width split; the latent stays whole.
     pub fn rankView(c: Config, world: usize) !Config {
         if (world != 2) return error.MuseSparkRequiresTwoRanks;
+        return c.rankViewFor(world);
+    }
+
+    /// A rank's view at an even power-of-two world (2 or 4 ranks): checks 128-element EXL3 alignment on every cut.
+    pub fn rankViewFor(c: Config, world: usize) !Config {
+        if (world != 2 and world != 4) return error.MuseSparkUnsupportedWorld;
         if (c.heads % world != 0 or c.kv_heads % world != 0) return error.HeadsSplit;
         if (c.width % (128 * world) != 0 or c.latent % (128 * world) != 0) return error.WidthSplit;
         if ((c.heads / world) * c.head_dim % 128 != 0 or (c.kv_heads / world) * c.head_dim % 128 != 0) return error.HeadsSplit;
@@ -186,19 +192,81 @@ pub fn layerCuts(full: Config, i: usize, rank: usize, world: usize, buf: *std.Ar
     }
 }
 
-/// lm_head's rows of a rank in 128-row blocks of the padded head (1579 blocks: 790 + 789 at TP=2).
+/// lm_head's rows of a rank in balanced 128-row blocks; the last ends at `n`, so `pack.cut` refuses an unpadded head.
 pub fn headCut(n: usize, rank: usize, world: usize) Cut {
-    if (world == 1) return .{ .prefix = "lm_head", .lo = 0, .hi = n };
+    if (world <= 1) return .{ .prefix = "lm_head", .lo = 0, .hi = n };
     const blocks = n / 128;
-    const first = (blocks + 1) / 2;
-    const lo = if (rank == 0) 0 else first * 128;
-    const hi = if (rank == 0) first * 128 else n;
-    return .{ .prefix = "lm_head", .axis = .n, .lo = lo, .hi = hi };
+    const q = blocks / world;
+    const rem = blocks % world;
+    const lo_b = rank * q + @min(rank, rem);
+    const count = q + @as(usize, if (rank < rem) 1 else 0);
+    const hi = if (rank + 1 == world) n else (lo_b + count) * 128;
+    return .{ .prefix = "lm_head", .axis = .n, .lo = lo_b * 128, .hi = hi };
 }
 
 /// Columns a rank's head slice occupies in the gather buffer: the widest rank's.
 pub fn headStride(n: usize, world: usize) usize {
-    return if (world == 1) n else ((n / 128 + 1) / 2) * 128;
+    if (world <= 1) return n;
+    const blocks = n / 128;
+    return ((blocks + world - 1) / world) * 128;
+}
+
+/// Verify that `world` ranks (2 or 4) form an exact disjoint partition of every EXL3 layer matrix and padded lm_head.
+pub fn verifyRankPartition(gpa: std.mem.Allocator, full: Config, world: usize, padded_head: usize) !void {
+    _ = try full.rankViewFor(world);
+    if (padded_head == 0 or padded_head % 128 != 0) return error.HeadSplit;
+    const stride = headStride(padded_head, world);
+    var head_pos: usize = 0;
+    for (0..world) |r| {
+        const hc = headCut(padded_head, r, world);
+        if (hc.axis != .n or hc.lo != head_pos or hc.hi <= hc.lo or hc.hi - hc.lo > stride or (hc.hi - hc.lo) % 128 != 0) {
+            return error.HeadSplit;
+        }
+        head_pos = hc.hi;
+    }
+    if (head_pos != padded_head) return error.HeadSplit;
+
+    var bufs = try gpa.alloc(std.ArrayList(u8), world);
+    @memset(bufs, .empty);
+    defer {
+        for (bufs) |*b| b.deinit(gpa);
+        gpa.free(bufs);
+    }
+    var cuts = try gpa.alloc(std.ArrayList(Cut), world);
+    @memset(cuts, .empty);
+    defer {
+        for (cuts) |*c_list| c_list.deinit(gpa);
+        gpa.free(cuts);
+    }
+    for (0..world) |r| {
+        try bufs[r].ensureTotalCapacity(gpa, 1 << 20);
+        try cuts[r].ensureTotalCapacity(gpa, attn_mats + latent_mats + full.experts * 3);
+        try layerCuts(full, 0, r, world, &bufs[r], gpa, &cuts[r]);
+    }
+    const n_cuts = cuts[0].items.len;
+    const expected_dims = [_]usize{
+        full.heads * full.head_dim,
+        full.kv_heads * full.head_dim,
+        full.kv_heads * full.head_dim,
+        full.heads * full.head_dim,
+        full.heads * full.head_dim,
+        full.latent,
+        full.latent,
+    };
+    for (0..n_cuts) |idx| {
+        const want = if (idx < expected_dims.len) expected_dims[idx] else full.width;
+        var pos: usize = 0;
+        const axis0 = cuts[0].items[idx].axis;
+        for (0..world) |r| {
+            const c = cuts[r].items[idx];
+            if (c.axis != axis0 or c.axis == .whole or c.lo != pos or c.hi <= c.lo or (c.hi - c.lo) % 128 != 0) {
+                return error.LayerPartitionMismatch;
+            }
+            if (!std.mem.eql(u8, c.prefix, cuts[0].items[idx].prefix)) return error.LayerPartitionMismatch;
+            pos = c.hi;
+        }
+        if (pos != want) return error.LayerPartitionMismatch;
+    }
 }
 
 const str = cf.optString;
@@ -357,4 +425,84 @@ test "rank cuts" {
     try std.testing.expectEqual(@as(usize, 101120), h1.lo);
     try std.testing.expectEqual(@as(usize, 202112), h1.hi);
     try std.testing.expectEqual(@as(usize, 101120), headStride(202112, 2));
+}
+
+test "four-rank partition: rankViewFor, layerCuts, and headCut partition every matrix cleanly at TP=4" {
+    const a = std.testing.allocator;
+    const c = try Config.parse(a, fixture, null);
+    // Live serving admission stays TP=2 until 4-rank GB10 qualification lands.
+    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, admit(121, 4));
+    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, c.rankView(4));
+
+    const v4 = try c.rankViewFor(4);
+    try std.testing.expectEqual(@as(usize, 32), v4.heads);
+    try std.testing.expectEqual(@as(usize, 4), v4.kv_heads);
+    try std.testing.expectEqual(@as(usize, 1024), v4.width);
+    try std.testing.expectEqual(@as(usize, 4096), v4.latent);
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, c.rankViewFor(3));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, c.rankViewFor(8));
+
+    // Padded Muse Spark Open head (202112 = 1579 * 128): 395 + 395 + 395 + 394 blocks at TP=4.
+    const stride4 = headStride(202112, 4);
+    try std.testing.expectEqual(@as(usize, 395 * 128), stride4);
+    const h0 = headCut(202112, 0, 4);
+    const h1 = headCut(202112, 1, 4);
+    const h2 = headCut(202112, 2, 4);
+    const h3 = headCut(202112, 3, 4);
+    try std.testing.expectEqual(@as(usize, 0), h0.lo);
+    try std.testing.expectEqual(@as(usize, 395 * 128), h0.hi);
+    try std.testing.expectEqual(h0.hi, h1.lo);
+    try std.testing.expectEqual(@as(usize, 790 * 128), h1.hi);
+    try std.testing.expectEqual(h1.hi, h2.lo);
+    try std.testing.expectEqual(@as(usize, 1185 * 128), h2.hi);
+    try std.testing.expectEqual(h2.hi, h3.lo);
+    try std.testing.expectEqual(@as(usize, 202112), h3.hi);
+
+    // Every EXL3 matrix of a layer; partition ranges are layer-independent. Plus the padded lm_head.
+    try verifyRankPartition(a, c, 2, 202112);
+    try verifyRankPartition(a, c, 4, 202112);
+    try std.testing.expectError(error.HeadSplit, verifyRankPartition(a, c, 4, 202048));
+
+    var bad = c;
+    bad.kv_heads = 6;
+    try std.testing.expectError(error.HeadsSplit, bad.rankViewFor(4));
+    var bad_w = c;
+    bad_w.width = 256;
+    try std.testing.expectError(error.WidthSplit, bad_w.rankViewFor(4));
+}
+
+test "unpadded lm_head: the last rank keeps hi = n, so the load refuses instead of dropping the tail rows" {
+    // 202048 = 1578 * 128 + 64: TP=2 gives rank 1 [100992, 202048), as main's two-rank split did.
+    const h0 = headCut(202048, 0, 2);
+    const h1 = headCut(202048, 1, 2);
+    try std.testing.expectEqual(@as(usize, 0), h0.lo);
+    try std.testing.expectEqual(@as(usize, 789 * 128), h0.hi);
+    try std.testing.expectEqual(@as(usize, 789 * 128), h1.lo);
+    try std.testing.expectEqual(@as(usize, 202048), h1.hi);
+    try std.testing.expect(h1.hi % 128 != 0); // pack.cut's CutNotOnBlock
+    try std.testing.expectEqual(@as(usize, 789 * 128), headStride(202048, 2));
+    try std.testing.expectEqual(@as(usize, 202048), headCut(202048, 3, 4).hi);
+    try std.testing.expectEqual(@as(usize, 1184 * 128), headCut(202048, 3, 4).lo);
+    // TP=2 equals main's two-rank split for every head size, padded or not.
+    for (1..1 << 16) |n| {
+        const first = (n / 128 + 1) / 2;
+        const a = headCut(n, 0, 2);
+        const b = headCut(n, 1, 2);
+        try std.testing.expect(a.axis == .n and b.axis == .n);
+        try std.testing.expectEqual(@as(usize, 0), a.lo);
+        try std.testing.expectEqual(first * 128, a.hi);
+        try std.testing.expectEqual(first * 128, b.lo);
+        try std.testing.expectEqual(n, b.hi);
+        try std.testing.expectEqual(first * 128, headStride(n, 2));
+    }
+}
+
+test "verifyRankPartition unwinds cleanly on every allocation failure" {
+    const c = try Config.parse(std.testing.allocator, fixture, null);
+    const run = struct {
+        fn f(a: std.mem.Allocator, cfg: Config) !void {
+            try verifyRankPartition(a, cfg, 4, 202112);
+        }
+    }.f;
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, run, .{c});
 }
