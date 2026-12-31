@@ -7,13 +7,13 @@ const fmt = cuda.tfq3_format.tfq6;
 
 const page = 16384;
 
-/// A layer's shard: `experts` of gate and up [inter, dims] and down [dims, inter], random words at 2.5 to 4 bits.
+/// A layer's A8 shard: `experts` of gate and up [inter, dims] and down [dims, inter], random words at 2.5 to 4 bits.
 pub fn write(gpa: std.mem.Allocator, io: std.Io, path: []const u8, experts: usize, dims: usize, inter: usize, rng: std.Random) !void {
     const n = experts * 3;
     const blocks = dims / 128 * (inter / 128);
     const meta_end = std.mem.alignForward(usize, 64 + n * @sizeOf(fmt.Tfp6TensorMeta), page);
     const susv_at = meta_end + std.mem.alignForward(usize, n * blocks * 2, page);
-    const words_at = susv_at + std.mem.alignForward(usize, experts * (2 * dims + inter) * 2, page);
+    const words_at = susv_at + std.mem.alignForward(usize, n * (dims + inter) * 2, page);
     var words: usize = 0;
     for (0..n) |t| words += blocks * 256 * rate(t);
     const out = try gpa.alloc(u8, std.mem.alignForward(usize, words_at + words * 4, page));
@@ -31,7 +31,8 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, path: []const u8, experts: usiz
         .total_scale_halfs = n * blocks,
         .total_weight_words = words,
     }));
-    var su: usize = 0;
+    var half_at: usize = 0;
+    var gate_su: usize = 0;
     var at: usize = 0;
     for (0..n) |t| {
         const down = t % 3 == 2;
@@ -47,18 +48,23 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, path: []const u8, experts: usiz
         m.orig_r = m.r;
         m.orig_c = m.c;
         m.rate_x2 = @intCast(rate(t));
-        m.flags = 1; // S_u, no S_v
+        const signed = t / 3 % 2 == 1; // odd experts have an S_v
+        const shared = t % 3 == 1 and t / 3 % 4 > 1; // half the experts share gate's S_u with up
+        m.flags = fmt.flag_has_su | fmt.flag_a8_hadamard | (if (signed) fmt.flag_has_sv else 0);
         m.sc_off = @intCast(t * blocks);
-        m.su_off = @intCast(su);
-        m.sv_off = fmt.no_vec;
+        m.su_off = @intCast(if (shared) gate_su else half_at);
+        if (t % 3 == 0) gate_su = half_at;
+        const su = half_at;
+        if (!shared) half_at += c;
+        m.sv_off = if (signed) @intCast(half_at) else fmt.no_vec;
+        if (signed) half_at += r;
         m.snr_db = 20;
         m.word_off = at;
         m.word_count = count;
         m.weight_xxh64 = std.hash.XxHash64.hash(0, w);
         @memcpy(out[64 + t * @sizeOf(fmt.Tfp6TensorMeta) ..][0..@sizeOf(fmt.Tfp6TensorMeta)], std.mem.asBytes(&m));
         for (0..blocks) |b| half(out[meta_end + (t * blocks + b) * 2 ..][0..2], 0.001 + 0.002 * rng.float(f32));
-        for (0..c) |k| half(out[susv_at + (su + k) * 2 ..][0..2], 0.5 + rng.float(f32));
-        su += c;
+        for (su..half_at) |k| half(out[susv_at + k * 2 ..][0..2], 0.5 + rng.float(f32));
         at += count;
     }
     _ = try fmt.validateTfp6Shard(out);
