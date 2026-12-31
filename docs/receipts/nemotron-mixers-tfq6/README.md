@@ -1,6 +1,6 @@
 # Nemotron's Mamba and attention matrices from TFQ v6 shards on CUDA
 
-Grades: `served_speed`, `served_exactness`. Date: 2026-12-31. Source commit: `72afb83e4e72cad886dea17b2a24c1f42a163a36`, on main at `b4c1777e9fef616a3c6334780f6b105232875d4f`.
+Grades: `served_speed`, `served_exactness`. Date: 2026-12-31. Source commit: `d6feea5182833699813a87abc74ace7625dd6caa`, on main at `b4c1777e9fef616a3c6334780f6b105232875d4f`. It moves an export and widens a device test over `72afb83e4e72cad886dea17b2a24c1f42a163a36`, the code commit before it; their machine code is byte for byte the same (`.text`, sha256 `49ba643c604c24a6…`). Every cell below is from `72afb83e4`, except 2 and 4 streams sampled. Those, `standard-pack.json`, `verify` and `gpu-tests.txt` are from the source commit.
 
 One GB10 (sm_121, 128 GB), CUDA 13.3, Zig 0.17.0. `third-intelligence/edama-petit-0.1-31b-a3b-nvfp4` at `0a91ae15d656f534bf12a52a15778ec50d080691`: 23 Mamba and 6 attention layers, whose matrices it stores in BF16.
 
@@ -14,6 +14,8 @@ One GB10 (sm_121, 128 GB), CUDA 13.3, Zig 0.17.0. `third-intelligence/edama-peti
 | 4 streams, all together | 133.6, 134.0 | 159.7, 159.3 | 1.19x |
 | 8 streams, all together | 187.4, 187.7 | 211.1, 210.9 | 1.13x |
 | One stream, sampled at 1 | 59.8, 60.1 | 94.5, 94.1 | 1.57x |
+| 2 streams, sampled at 1 | 91.1, 90.8 | 122.8, 122.7 | 1.35x |
+| 4 streams, sampled at 1 | 135.3, 134.6 | 162.3, 161.8 | 1.20x |
 | 8 streams, sampled at 1 | 186.7, 187.1 | 212.2, 212.6 | 1.14x |
 | Prompt of 2,048 tokens, cold, tok/s | 6,433, 6,463 | 6,710, 6,745 | 1.04x |
 | Prompt of 8,192 tokens, cold, tok/s | 7,103, 7,084 | 7,531, 7,544 | 1.06x |
@@ -28,7 +30,7 @@ Two values are two launches, in launch order; the servers took turns, `main` fir
 
 Sampled at 1, one stream is four replies a launch, and 33% of the drafts were kept on the shards against 13% on `main`. Copies pay on few of the 16 greedy prompts: with the same `--parallel 1` (`--context` 40,960 with drafts, 73,728 without), 14 of them decode slower with drafts than with `--no-drafts` on the shards, by 7.8% at most, and 7 on `main`, by 2.6% at most. We read it so: a round is shorter with the shards, and a draft that misses costs more of it.
 
-1,176 replies of 48 requests, 16 greedy and 32 sampled. On each checkpoint a request has one token list over all we ran: greedy with drafts at 1, 2, 4 and 8 streams and without them at one, sampled at 8 streams and four of the 32 at one stream too, over every launch. FP8 ran without drafts at one stream only. Sampled without drafts was not run here. The eight long prompts got 8 tokens each: 288 replies, one token list a prompt on each checkpoint.
+1,320 replies of 48 requests, 16 greedy and 32 sampled. On each checkpoint a request has one token list over all we ran: greedy with drafts at 1, 2, 4 and 8 streams and without them at one, sampled at 8 streams and parts of the 32 at 1, 2 and 4 too, over every launch. FP8 ran without drafts at one stream only. Sampled without drafts was not run here. The eight long prompts got 8 tokens each: 288 replies, one token list a prompt on each checkpoint.
 
 The answers differ between the two columns: they are two checkpoints.
 
@@ -43,11 +45,11 @@ The answers differ between the two columns: they are two checkpoints.
 
 | Launches for 58 matrices of these shapes, random weights, ms | BF16 | FP8 | TFQ v6 |
 | --- | --- | --- | --- |
-| 1 row | 9.3 | 5.0 | 4.0 |
-| 8 rows | 9.4 | 5.0 | 4.0 |
-| 16 rows | 9.5 | 5.0 | 4.5 |
-| 512 rows | 24.4 | 15.6 | 18.0 |
-| 4,096 rows | 183.7 | 112.3 | 141.1 |
+| 1 row | 9.1 | 4.8 | 3.9 |
+| 8 rows | 9.1 | 4.8 | 3.9 |
+| 16 rows | 9.2 | 4.9 | 4.5 |
+| 512 rows | 24.2 | 15.6 | 17.8 |
+| 4,096 rows | 186.4 | 111.4 | 139.7 |
 
 Each number is the median of one shape's launch times the layers that have it, summed over the four shapes.
 
@@ -61,6 +63,8 @@ Each number is the median of one shape's launch times the layers that have it, s
 | 4 streams, all together | 133.6, 134.0 | 134.3, 134.1 | +0.3% |
 | 8 streams, all together | 187.4, 187.7 | 188.1, 187.8 | +0.2% |
 | One stream, sampled at 1 | 59.8, 60.1 | 59.8, 60.0 | -0.1% |
+| 2 streams, sampled at 1 | 91.1, 90.8 | 91.1, 90.7 | -0.1% |
+| 4 streams, sampled at 1 | 135.3, 134.6 | 135.1, 134.6 | -0.1% |
 | 8 streams, sampled at 1 | 186.7, 187.1 | 187.1, 187.2 | +0.1% |
 | Prompt of 2,048 tokens, cold, tok/s | 6,433, 6,463 | 6,470, 6,437 | +0.1% |
 | Prompt of 8,192 tokens, cold, tok/s | 7,103, 7,084 | 7,111, 7,131 | +0.4% |
@@ -69,7 +73,7 @@ Each number is the median of one shape's launch times the layers that have it, s
 | Eight prompts together, cold, 14,617 tokens in all, tok/s | 6,228, 6,185 | 6,215, 6,184 | -0.1% |
 | Eight prompts together, cold, 58,947 tokens in all, tok/s | 6,900, 6,882 | 6,887, 6,885 | -0.1% |
 
-`standard-pack.json`: 49.89 to 49.94 tok/s, +0.10 %, `main` against itself 0.77 %. Tokens are equal on every prompt, 5 in all, and `verify --allow-no-speedup` passes.
+`standard-pack.json`: 50.29 to 50.45 tok/s, +0.32 %, `main` against itself 0.02 %. Tokens are equal on every prompt, 5 in all, and `verify --allow-no-speedup` passes.
 
 ## Files
 
@@ -87,7 +91,9 @@ mkdir cut shards
 python3 cut_mixers.py CHECKPOINT cut/model.safetensors
 tfq6-convert-cuda --input cut/model.safetensors --output shards --bits 6.0 --quality exact --eq sinkhorn --a8
 tf-cuda-test nemotron-tfq6 shards cut
-cp shards/*.tffp6 CHECKPOINT/
+# B: the released folder's files and the shard beside them; CHECKPOINT itself stays as released
+mkdir B && cp -L CHECKPOINT/* B/ && cp shards/*.tffp6 B/
+# every serve below ran on CHECKPOINT and on B
 # the rows without drafts and the cold prompts
 tensorfold-native serve CHECKPOINT --context 73728 --parallel 1 --prompt-cache-gib 0 --no-drafts
 python3 tools/bench_concurrent.py URL MODEL --levels 1 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
@@ -95,15 +101,17 @@ python3 tools/bench_cache.py URL MODEL --tokens 8 --repeats 1 --streams 1 --prom
 # the rows with drafts
 tensorfold-native serve CHECKPOINT --context 8192 --parallel 8 --prompt-cache-gib 0
 python3 tools/bench_concurrent.py URL MODEL --levels 1,2,4,8 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
-python3 tools/bench_concurrent.py URL MODEL --levels 1,8 --temperatures 1 --tokens 256 --reps 1 --prompts PROMPTS
+python3 tools/bench_concurrent.py URL MODEL --levels 1,2,4,8 --temperatures 1 --tokens 256 --reps 1 --prompts PROMPTS
 # eight long prompts together
 tensorfold-native serve CHECKPOINT --context 16384 --parallel 8 --prompt-cache-gib 0
 python3 tools/bench_concurrent.py URL MODEL --levels 8 --temperatures 0 --tokens 8 --reps 3 --prompts LONG
 # drafts against --no-drafts prompt by prompt, both at --parallel 1
 tensorfold-native serve CHECKPOINT --context 40960 --parallel 1 --prompt-cache-gib 0
 python3 tools/bench_concurrent.py URL MODEL --levels 1 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
-# the KL: B is the folder with the shards, then the FP8 one
-python3 kl.py run tools/quality_receipt run --out tfq6 --tokens 192 --paths prompt --bin tensorfold-native --ref-model CHECKPOINT --opt-model B --ref-args "--context 40960 --parallel 1 --no-drafts" --opt-args "--context 40960 --parallel 1 --no-drafts" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint tfq6
+# the KL, B and then F, the FP8 folder, each against CHECKPOINT
+A="--context 40960 --parallel 1 --no-drafts"
+python3 kl.py run tools/quality_receipt run --out tfq6 --tokens 192 --paths prompt --bin tensorfold-native --ref-model CHECKPOINT --opt-model B --ref-args "$A" --opt-args "$A" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint tfq6
+python3 kl.py run tools/quality_receipt run --out fp8 --tokens 192 --paths prompt --bin tensorfold-native --ref-model CHECKPOINT --opt-model F --ref-args "$A" --opt-args "$A" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint fp8
 python3 kl.py table tfq6 fp8
 ```
 

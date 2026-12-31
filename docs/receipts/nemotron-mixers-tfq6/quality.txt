@@ -10,9 +10,9 @@ TensorFold Bit-Exactness Verification
   [PASS] repeat_deterministic      256 tokens  0 diffs  sha256:9ad268be9dc9
   [PASS] drafted_equals_plain      256 tokens  0 diffs  sha256:9ad268be9dc9  (accepted: 236/236 drafted)
   [PASS] resumed_equals_fresh      256 tokens  0 diffs  sha256:f7da57fed860  (cached: 1724 tok)
-  [PASS] concurrent_equals_solo   2048 tokens  0 diffs  sha256:622b03716815  (shared decode >= 61516639 us)
+  [PASS] concurrent_equals_solo   2048 tokens  0 diffs  sha256:622b03716815  (shared decode >= 61882728 us)
 Verdict: PASS (4/4 checks passed, 0 token diffs)
-Seal SHA-256: f02cc6ec4e1725535c60078f59ae0a89cbdc751176dee66e7fa4c34ce42a38d8
+Seal SHA-256: 68ea716ec62a02d65262140a9ee576f1d70c0d2b11f458e9e444ec9ff8d5b301
 
 tfq6-convert-cuda
 TFQ6 CUDA (avg 6.00 bpw, range 6.0..6.0, mixed=0/58, quality=exact, eq=sinkhorn, polish2, A8) Plan: 58 tensor(s) (0.724 GiB across 1 shard(s)) + 0 residual (0.000 GiB)
