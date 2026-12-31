@@ -30,6 +30,7 @@ pub const Job = struct {
     discard: bool = false,
     failure: ?fs.Reason = null,
     charge: u64 = 0,
+    read_epoch: u64 = 0,
     fn deinit(j: *Job) void {
         a.free(j.payload);
         a.free(j.meta);
@@ -41,6 +42,7 @@ pub const Job = struct {
 pub const ReadGate = struct { entered: std.atomic.Value(bool) = .init(false), proceed: std.atomic.Value(bool) = .init(false) };
 pub const Worker = struct {
     read_gate: if (@import("builtin").is_test) ?*ReadGate else void = if (@import("builtin").is_test) null else {},
+    forget_gate: if (@import("builtin").is_test) ?*ReadGate else void = if (@import("builtin").is_test) null else {},
     owner: std.mem.Allocator = a,
     root: [:0]u8,
     dir: [:0]u8,
@@ -49,7 +51,8 @@ pub const Worker = struct {
     page_bytes: u64,
     mutex: std.atomic.Mutex = .unlocked,
     slots: [128]?*Job = @splat(null),
-    known: std.AutoHashMapUnmanaged(chain.Name, void) = .empty,
+    known: std.AutoHashMapUnmanaged(chain.Name, u64) = .empty,
+    known_epoch: u64 = 0,
     used: u64 = 0,
     read_used: u64 = 0,
     stopping: std.atomic.Value(bool) = .init(false),
@@ -228,7 +231,8 @@ pub const Worker = struct {
             w.nonce +%= 1;
             if (j.failure == null) {
                 w.lock();
-                w.known.put(a, j.name, {}) catch {};
+                w.known_epoch += 1;
+                w.known.put(a, j.name, w.known_epoch) catch {};
                 w.mutex.unlock();
             }
             w.lock();
@@ -270,12 +274,14 @@ pub const Worker = struct {
     fn read(w: *Worker, j: *Job) void {
         var failure: fs.Reason = .no_page;
         for (j.candidates) |c| {
-            const b = w.load(c) catch |err| {
-                w.forget(c.name);
+            const seen = w.epoch();
+            const b = w.load(c, seen) catch |err| {
+                w.forgetAt(c.name, seen);
                 if (failure == .no_page) failure = fs.reason(err);
                 continue;
             };
             j.at = c.at;
+            j.read_epoch = seen;
             j.bundle = b;
             j.charge = b.state.bytes.len + b.state.meta.len;
             for (b.pages) |p| j.charge += p.bytes.len + p.meta.len;
@@ -286,12 +292,12 @@ pub const Worker = struct {
         }
         j.failure = failure;
     }
-    fn load(w: *Worker, c: Candidate) !Bundle {
+    fn load(w: *Worker, c: Candidate, state_epoch: u64) !Bundle {
         w.lock();
         const available = w.limits.reads -| w.read_used;
         w.mutex.unlock();
         var state = fs.read(w.dir, c.name, .state, w.page, available) catch |err| {
-            w.forget(c.name);
+            w.forgetAt(c.name, state_epoch);
             return err;
         };
         errdefer state.deinit();
@@ -307,17 +313,24 @@ pub const Worker = struct {
             const ref = std.mem.bytesToValue(Ref, state.meta[i * @sizeOf(Ref) ..][0..@sizeOf(Ref)]);
             const name = ref.name;
             if (ref.bytes == 0 or ref.bytes > w.page_bytes) return error.Corrupt;
+            const block_epoch = w.epoch();
             p.* = fs.read(w.dir, name, .block, w.page, w.page_bytes) catch |err| {
-                w.forget(name);
+                if (comptime @import("builtin").is_test) if (w.forget_gate) |g| {
+                    g.entered.store(true, .release);
+                    while (!g.proceed.load(.acquire)) clock.nap();
+                };
+                w.forgetAt(name, block_epoch);
                 return err;
             };
             done += 1;
             if (p.len != ref.bytes or p.meta.len != 0 or p.at != 0) {
-                w.forget(name);
+                w.forgetAt(name, block_epoch);
                 return error.Corrupt;
             }
             w.lock();
-            w.known.put(a, name, {}) catch {};
+            if (w.known.getOrPut(a, name)) |gop| {
+                if (!gop.found_existing) gop.value_ptr.* = 0;
+            } else |_| {}
             w.mutex.unlock();
         }
         return .{ .state = state, .pages = pages };
@@ -327,15 +340,22 @@ pub const Worker = struct {
             const refs = b.state.meta;
             var i: usize = 0;
             while (i < refs.len / @sizeOf(Ref)) : (i += 1) {
-                w.forget(std.mem.bytesToValue(Ref, refs[i * @sizeOf(Ref) ..][0..@sizeOf(Ref)]).name);
+                w.forgetAt(std.mem.bytesToValue(Ref, refs[i * @sizeOf(Ref) ..][0..@sizeOf(Ref)]).name, j.read_epoch);
             }
         }
-        for (j.candidates) |c| if (c.at == j.at) w.forget(c.name);
+        for (j.candidates) |c| if (c.at == j.at) w.forgetAt(c.name, j.read_epoch);
     }
-    fn forget(w: *Worker, name: chain.Name) void {
+    fn epoch(w: *Worker) u64 {
         w.lock();
         defer w.mutex.unlock();
-        _ = w.known.remove(name);
+        return w.known_epoch;
+    }
+    fn forgetAt(w: *Worker, name: chain.Name, seen: u64) void {
+        w.lock();
+        defer w.mutex.unlock();
+        if (w.known.get(name)) |gen| {
+            if (gen <= seen) _ = w.known.remove(name);
+        }
     }
     pub fn idle(w: *Worker) bool {
         w.lock();
@@ -421,6 +441,7 @@ test "page disk: worker publishes dependencies before the manifest and reads aft
     w.slots = @splat(null);
     w.mutex = .unlocked;
     w.known = .empty;
+    w.known_epoch = 0;
     defer w.known.deinit(t.allocator);
     var ref: Ref = .{ .name = @splat(1), .bytes = 16 };
     var block: Job = .{ .tag = .write, .name = ref.name };
@@ -434,7 +455,7 @@ test "page disk: worker publishes dependencies before the manifest and reads aft
     try t.expect(w.next().? == &block);
     try t.expect(w.next() == null);
     block.done.store(true, .release);
-    try w.known.put(t.allocator, block.name, {});
+    try w.known.put(t.allocator, block.name, 1);
     try t.expect(w.next().? == &state);
     try t.expect(w.completeCut(&state));
     try t.expect(w.next() == null);
@@ -494,6 +515,8 @@ test "page disk: read-ahead completes on dedicated read lane while a write is bl
     locked = false;
     const drain_deadline = clock.nowNs() + 2 * std.time.ns_per_s;
     while ((!wj.done.load(.acquire) or !rj.done.load(.acquire)) and clock.nowNs() < drain_deadline) clock.nap();
+    try t.expect(wj.done.load(.acquire));
+    try t.expect(rj.done.load(.acquire));
     const read_ok = rj.failure == null and rj.bundle != null and
         std.mem.eql(u8, rj.bundle.?.state.bytes[0..rj.bundle.?.state.len], &st_data) and
         rj.bundle.?.pages.len == 1 and
@@ -505,4 +528,65 @@ test "page disk: read-ahead completes on dedicated read lane while a write is bl
     try t.expect(write_still_blocked);
     try t.expect(read_ok);
     try t.expect(w.read_io_thread != 0 and w.read_io_thread != w.io_thread and w.read_io_thread != std.Thread.getCurrentId());
+}
+
+test "page disk: stale read miss does not erase a newer writer dependency record" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const rz = try t.allocator.dupeSentinel(u8, root, 0);
+    defer t.allocator.free(rz);
+    const dir = try std.fmt.allocPrintSentinel(t.allocator, "{s}/0123456789abcdef", .{root}, 0);
+    defer t.allocator.free(dir);
+    try fs.mkdir(dir);
+    const lim: fs.Limits = .{ .cap = 1 << 20, .daily = 1 << 20, .floor = 0, .staging = 1 << 20, .reads = 1 << 20 };
+
+    const blk_name: chain.Name = @splat(0x31);
+    const st_name: chain.Name = @splat(0x32);
+    const blk_data: [16]u8 = @splat(0x6b);
+    const st_data: [16]u8 = @splat(0x4d);
+    var ref: Ref = .{ .name = blk_name, .bytes = blk_data.len };
+    try fs.write(rz, dir, lim, st_name, .state, 4, 4, &st_data, std.mem.asBytes(&ref), 1);
+
+    var gate: ReadGate = .{};
+    const w = try Worker.open(root, dir, lim, 4, 16);
+    defer w.close();
+    w.forget_gate = &gate;
+    defer gate.proceed.store(true, .release);
+
+    const rj = try a.create(Job);
+    rj.* = .{ .tag = .read, .name = @splat(0x33), .candidates = try a.dupe(Candidate, &.{.{ .name = st_name, .at = 4, .pages = 1 }}) };
+    try t.expect(w.submit(rj));
+    const gate_deadline = clock.nowNs() + 2 * std.time.ns_per_s;
+    while (!gate.entered.load(.acquire) and clock.nowNs() < gate_deadline) clock.nap();
+    try t.expect(gate.entered.load(.acquire));
+
+    const wj = try a.create(Job);
+    wj.* = .{ .tag = .write, .name = blk_name, .kind = .block, .payload = try a.dupe(u8, &blk_data) };
+    try t.expect(w.submit(wj));
+    const write_deadline = clock.nowNs() + 2 * std.time.ns_per_s;
+    while (!wj.done.load(.acquire) and clock.nowNs() < write_deadline) clock.nap();
+    try t.expect(wj.done.load(.acquire));
+    try t.expectEqual(@as(?fs.Reason, null), wj.failure);
+    _ = w.reap();
+
+    gate.proceed.store(true, .release);
+    const read_deadline = clock.nowNs() + 2 * std.time.ns_per_s;
+    while (!rj.done.load(.acquire) and clock.nowNs() < read_deadline) clock.nap();
+    try t.expect(rj.done.load(.acquire));
+    try t.expectEqual(@as(?fs.Reason, .no_page), rj.failure);
+    w.remove(rj);
+
+    var next_cut: Job = .{ .tag = .write, .name = @splat(0x34), .kind = .state, .meta = std.mem.asBytes(&ref) };
+    try t.expect(w.completeCut(&next_cut));
+    var back = try fs.read(dir, blk_name, .block, 4, blk_data.len);
+    defer back.deinit();
+    try t.expectEqualSlices(u8, &blk_data, back.bytes[0..back.len]);
+
+    // A non-stale miss after the last publication still forgets the entry.
+    w.forgetAt(blk_name, w.epoch());
+    try t.expect(!w.completeCut(&next_cut));
 }
