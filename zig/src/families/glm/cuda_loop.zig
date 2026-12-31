@@ -30,6 +30,7 @@ pub fn refused(c: *const cfg.Config, layers: usize, o: anytype) !void {
     if (s.pages or s.kv8 or s.solo or s.pair or s.graphs or s.kv_host != 0 or s.kv_split) return error.LoopSetting;
     if (s.dense_bits != 16 or s.head_bits != 16) return error.LoopSetting;
     if (layers != c.layers and layers > c.loop.prelude + c.loop.body) return error.LoopCutShort; // a cut inside the coda
+    if (o.drafter) try @import("dflash.zig").loop.reached(c.loop, c.layers, layers);
 }
 
 /// The two cycles' gates, each uploaded as [hidden weights | bias] bf16; zeros without a loop.
@@ -319,12 +320,15 @@ test "GLM-5.4 config: each looped layer finds its indexed layer's picks, seven l
 }
 
 test "GLM-5.4 config: each setting the loop does not carry is refused, weights packed at load too; GLM-5.3 keeps them" {
-    const O = struct { settings: @import("cuda_ranks.zig").Settings = .{ .pair = false } };
+    const O = struct { drafter: bool = false, settings: @import("cuda_ranks.zig").Settings = .{ .pair = false } };
     const c: cfg.Config = .{ .layers = 78, .loop = .{ .prelude = 26, .body = 28, .coda = 24 } };
     const flash: cfg.Config = .{ .layers = 78 };
     try refused(&c, 78, &O{});
     try refused(&c, 54, &O{});
     try std.testing.expectError(error.LoopCutShort, refused(&c, 55, &O{}));
+    try refused(&c, 78, &O{ .drafter = true });
+    try std.testing.expectError(error.DrafterCutShort, refused(&c, 54, &O{ .drafter = true }));
+    try refused(&flash, 54, &O{ .drafter = true });
     var each: [9]O = @splat(.{});
     each[0].settings.dense_bits = 4;
     each[1].settings.head_bits = 8;

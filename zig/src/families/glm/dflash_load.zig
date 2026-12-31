@@ -434,4 +434,11 @@ test "GLM-5.4 drafter: its published config is taken, and a wrong size, tap or r
         try std.testing.expect(!std.mem.eql(u8, bad, good));
         try std.testing.expectError(error.DrafterConfigUnexpected, speculators(try std.json.parseFromSliceLeaky(std.json.Value, a, bad, .{}), df.loop));
     }
+    // read from its folder, by the shape the target asks for: Flash's drafter is not this one
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = good });
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    try checkConfig(std.testing.allocator, std.testing.io, path, df.loop);
+    try std.testing.expectError(error.NotDFlash2, checkConfig(std.testing.allocator, std.testing.io, path, df.flash));
 }

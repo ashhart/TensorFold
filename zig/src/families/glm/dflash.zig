@@ -6,6 +6,7 @@ const q4 = @import("cuda_q4.zig");
 const taps_mod = @import("cuda_taps.zig");
 const select = @import("dflash_select.zig");
 const block = @import("dflash_block.zig");
+const Loop = @import("config_loop.zig").Loop;
 
 pub const BLOCK: usize = 8;
 pub const MASK: u32 = 154856;
@@ -57,6 +58,11 @@ pub const Shape = struct {
     /// Weights in the largest linear as stored: fc, or gate and up stacked.
     pub fn largest(s: Shape, ff: usize) usize {
         return @max(s.taps.len * s.d * s.d, 2 * ff * s.d);
+    }
+    /// Refuses a loop these taps do not fit: one that is never run, or runs before the last gate, spoils drafts unseen.
+    pub fn reached(s: Shape, l: Loop, stored: usize, held: usize) error{ DrafterCutShort, DrafterTapOutside }!void {
+        if (held != stored) return error.DrafterCutShort;
+        for (s.taps) |t| if (t + 1 < l.prelude + l.body * l.cycles or t >= l.runs()) return error.DrafterTapOutside;
     }
 };
 pub const flash: Shape = .{};
@@ -394,6 +400,19 @@ pub fn ingestPrompt(dr: anytype, e: anytype, i: u32, start: usize, rows: usize, 
     const s = try dr.slot(i);
     const run = (try promptRun(s.ring.?.ptr, dr.taps_prefill, start, rows, len, row0, dr.tap_rows, dr.tap_row)) orelse return;
     try dr.ingest(e, &.{run});
+}
+
+test "GLM-5.4 drafter: only the release's loop, whole, is one its taps fit" {
+    const l: Loop = .{ .prelude = 26, .body = 28, .coda = 24 };
+    try loop.reached(l, 78, 78);
+    for ([_]usize{ 77, 54, 26, 1 }) |held| try std.testing.expectError(error.DrafterCutShort, loop.reached(l, 78, held));
+    const others = [_]Loop{
+        .{ .prelude = 25, .body = 28, .coda = 24 }, // the last tap is past the last run
+        .{ .prelude = 27, .body = 28, .coda = 23 }, // the first tap is before the last gate
+        .{ .prelude = 26, .body = 28, .coda = 24, .cycles = 1 },
+        .{ .prelude = 26, .body = 28, .coda = 24, .cycles = 3 },
+    };
+    for (others) |o| try std.testing.expectError(error.DrafterTapOutside, loop.reached(o, 78, 78));
 }
 
 test "GLM embedding: DFlash generated IDs are checked before their upload" {
