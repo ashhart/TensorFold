@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3 Metal: use an O(1) single-layer shared KV cache for hidden-forward passes with bounded allocation and clean teardown.
+
 - Prompt cache: preflight on-disk family headers before RAM eviction, record bounded `restore_failed` diagnostics, and enforce `cache_salt` and `confidential_keep` isolation.
 
 - Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
