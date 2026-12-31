@@ -581,6 +581,19 @@ test "agent loop wiring: opted-in SPF ages only actual lane admissions" {
     try t.expectEqual(@as(u64, 0), j_long.spf_wait_ticks);
 }
 
+test "agent loop wiring: kvLayoutTag keeps unsalted null distinct from explicit cache_salt 0 and isolates tenants" {
+    const info: api.Info = .{ .name = "test", .context_window = 4096, .lanes = 4, .prefill_step = 512 };
+    const unsalted = wiring.kvLayoutTag(info, null);
+    const salted_zero = wiring.kvLayoutTag(info, 0);
+    const salted_one = wiring.kvLayoutTag(info, 1);
+    const salted_two = wiring.kvLayoutTag(info, 2);
+    try t.expect(unsalted != salted_zero);
+    try t.expect(salted_zero != salted_one);
+    try t.expect(salted_one != salted_two);
+    try t.expectEqual(wiring.combineLayoutAndTenant(wiring.engineKvLayoutTag(info), 0), unsalted);
+    try t.expectEqual(wiring.combineLayoutAndTenant(wiring.engineKvLayoutTag(info), wiring.tenantSaltHash(0)), salted_zero);
+}
+
 test {
     _ = @import("resume_and_cut_test.zig");
 }

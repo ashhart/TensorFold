@@ -16,6 +16,7 @@ pub const Target = be.Backend;
 pub const State = snap.Saved;
 pub const Words = extern struct { at: u64, active_layers: u64, kv8: u32 = 0, mrope_delta: i32 = 0 };
 pub const probe_seed: u64 = 0x687934;
+pub const one_rank = true;
 
 pub fn bind(t: *Target, ctx: *const cuda.Context) void {
     t.ctx = ctx;
@@ -104,15 +105,43 @@ pub fn drop(t: *Target, st: *State) void {
     t.dropState(st);
 }
 
-/// KV layout facts beyond the probe: active layers, indexed count, sliding window, and TP world size.
-pub fn facts(t: *const Target) [5]u64 {
-    return .{ t.m.active_layers, t.m.n_indexed, t.m.c.window, t.m.at.world, @intFromBool(t.m.kv8) };
+fn layerSplitHash(layer_ids: []const usize) u64 {
+    var h = std.hash.Wyhash.init(0x6879_3453);
+    const len: u64 = layer_ids.len;
+    h.update(std.mem.asBytes(&len));
+    for (layer_ids) |id| {
+        const v: u64 = id;
+        h.update(std.mem.asBytes(&v));
+    }
+    return h.final();
 }
 
-pub const policy_domain = "hy4-cuda-policy-v2";
-pub fn policy(target: anytype) [4]u64 {
+/// KV layout facts beyond the probe: layers, split, window, TP world/rank, KV dtype, and paging.
+pub fn facts(t: *const Target) [8]u64 {
+    return .{
+        t.m.active_layers,
+        t.m.n_indexed,
+        t.m.c.window,
+        t.m.at.world,
+        t.m.at.rank,
+        layerSplitHash(t.m.layer_ids),
+        @intFromBool(t.m.kv8),
+        @intFromBool(t.m.pages != null),
+    };
+}
+
+pub const policy_domain = "hy4-cuda-policy-v3";
+pub fn policy(target: anytype) [7]u64 {
     const t: *const Target = @ptrCast(@alignCast(target));
-    return .{ t.m.at.world, t.m.active_layers, @intFromBool(t.m.engram_reader == null), @intFromBool(t.m.kv8) };
+    return .{
+        t.m.at.world,
+        t.m.at.rank,
+        t.m.active_layers,
+        layerSplitHash(t.m.layer_ids),
+        @intFromBool(t.m.engram_reader == null),
+        @intFromBool(t.m.kv8),
+        @intFromBool(t.m.pages != null),
+    };
 }
 
 const testing = std.testing;
@@ -153,14 +182,19 @@ test "hy4 disk: parts are valid 256-token block images and match snap.bytes at e
     try testing.expect(snap.bytes(&m, 131072) > (1 << 30)); // > 1 GiB past ~125K tokens under --kv-cache fp8
 }
 
-test "hy4 disk: changing TP world, active layers or Engram residency changes the policy key" {
+test "hy4 disk: changing TP world, rank, layer split, active layers or paging changes the identity key" {
+    try testing.expect(one_rank);
     var m: fwd.Model = undefined;
+    var split_a = [_]usize{ 0, 1, 2, 3 };
+    var split_b = [_]usize{ 4, 5, 6, 7 };
     m.c = try release();
-    m.active_layers = 42;
-    m.n_indexed = 12;
+    m.active_layers = 4;
+    m.layer_ids = &split_a;
+    m.n_indexed = 2;
     m.kv8 = false;
     m.at = .{ .rank = 0, .world = 2 };
     m.engram_reader = null;
+    m.pages = null;
     var b: Target = undefined;
     b.m = &m;
     const base_facts = facts(&b);
@@ -169,6 +203,18 @@ test "hy4 disk: changing TP world, active layers or Engram residency changes the
     try testing.expect(!std.mem.eql(u64, &base_facts, &facts(&b)));
     try testing.expect(!std.mem.eql(u64, &base_pol, &policy(&b)));
     m.at.world = 2;
+    m.at.rank = 1;
+    try testing.expect(!std.mem.eql(u64, &base_facts, &facts(&b)));
+    try testing.expect(!std.mem.eql(u64, &base_pol, &policy(&b)));
+    m.at.rank = 0;
+    m.layer_ids = &split_b;
+    try testing.expect(!std.mem.eql(u64, &base_facts, &facts(&b)));
+    try testing.expect(!std.mem.eql(u64, &base_pol, &policy(&b)));
+    m.layer_ids = &split_a;
     m.active_layers = 12;
+    try testing.expect(!std.mem.eql(u64, &base_pol, &policy(&b)));
+    m.active_layers = 4;
+    m.pages = @ptrFromInt(16);
+    try testing.expect(!std.mem.eql(u64, &base_facts, &facts(&b)));
     try testing.expect(!std.mem.eql(u64, &base_pol, &policy(&b)));
 }
