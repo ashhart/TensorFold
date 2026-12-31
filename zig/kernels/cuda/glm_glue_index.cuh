@@ -15,6 +15,7 @@ extern "C" __global__ void __launch_bounds__(32)
     tf_glm_index_write(const __nv_bfloat16* kr, int64_t k_stride, const float* gr, const __nv_bfloat16* lnw,
                        const __nv_bfloat16* lnb, __nv_bfloat16* ik, __nv_bfloat16* ig, const int* pos, float eps,
                        int rope, const float* inv) {
+  glm_pdl::enter();
 #define INDEX_AT(i) at
 #include "glm_index_write.cuh"
 #undef INDEX_AT
@@ -25,6 +26,7 @@ extern "C" __global__ void __launch_bounds__(32)
     tf_glm_index_write_axes(const __nv_bfloat16* kr, int64_t k_stride, const float* gr, const __nv_bfloat16* lnw,
                        const __nv_bfloat16* lnb, __nv_bfloat16* ik, __nv_bfloat16* ig, const int* pos, float eps,
                        int rope, const float* inv, const int* axes) {
+  glm_pdl::enter();
 #define INDEX_AT(i) at + axes[r * 3 + glm_rope::axis(i)]
 #include "glm_index_write.cuh"
 #undef INDEX_AT

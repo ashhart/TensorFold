@@ -186,3 +186,26 @@ test "GLM vision names: the plan refuses a missing, mistyped or misshapen tensor
         try std.testing.expectError(error.MissingTensor, vn.plan(Src, a, p, &srcs));
     }
 }
+
+test "GLM-5.4 config: its tower is wider, places its rows on three axes and has no clamp; Flash's is as it was" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{{"image_token_id":5,"image_start_token_id":6,"image_end_token_id":7,"video_token_id":8,"video_start_token_id":9,
+        \\"video_end_token_id":10,"text_config":{{"vocab_size":128}},"vision_config":{{"model_type":"{s}","out_hidden_size":{d}{s},
+        \\"depth":24,"hidden_size":1024,"num_heads":16,"intermediate_size":4096,"projection_intermediate_size":10240,
+        \\"patch_size":14,"temporal_patch_size":2,"spatial_merge_size":2,"in_channels":3,"hidden_act":"silu"}}}}
+    ;
+    const inf = std.math.inf(f32);
+    const limits = [_]struct { []const u8, f32 }{ .{ "", inf }, .{ ",\"swiglu_limit\":null", inf }, .{ ",\"swiglu_limit\":0", inf }, .{ ",\"swiglu_limit\":7.5", 7.5 } };
+    for (limits) |l| {
+        const c = (try vc.Config.parse(a, try std.fmt.allocPrint(a, text, .{ "glm_loop_vision", 6144, l[0] }), null)).?;
+        try std.testing.expect(c.axes and c.out == 6144 and c.limit == l[1]);
+        try std.testing.expectEqual([3]u32{ 9, 8, 10 }, c.video.?);
+    }
+    const flash = (try vc.Config.parse(a, try std.fmt.allocPrint(a, text, .{ "glm5_next_vision", 4096, "" }), null)).?;
+    try std.testing.expect(!flash.axes and flash.out == 4096 and flash.limit == 10);
+    // only GLM-5.4's may leave the clamp out
+    try std.testing.expectError(error.VisionConfig, vc.Config.parse(a, try std.fmt.allocPrint(a, text, .{ "glm5_next_vision", 4096, ",\"swiglu_limit\":null" }), null));
+}

@@ -2,11 +2,11 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const Images = @import("cuda_images.zig").Images;
-const Fake = struct {
-    var launches: usize = 0;
+pub const Fake = struct {
+    pub var launches: usize = 0;
     var feature: u64 = 0;
     var next: u64 = 0x10000;
-    var ordered_uploads: usize = 0;
+    pub var ordered_uploads: usize = 0;
     var upload_stream: cuda.abi.Stream = null;
     fn alloc(out: *u64, n: usize) callconv(.c) c_int {
         out.* = next;
@@ -52,6 +52,18 @@ const Fake = struct {
     fn eventDestroy(_: cuda.abi.Event) callconv(.c) c_int {
         return 0;
     }
+    /// `d` with every call these tests reach faked.
+    pub fn install(d: *cuda.Driver) void {
+        d.api.cuMemAlloc_v2 = alloc;
+        d.api.cuMemFree_v2 = free;
+        d.api.cuMemcpyHtoD_v2 = upload;
+        d.api.cuMemcpyHtoDAsync_v2 = uploadAsync;
+        d.api.cuStreamSynchronize = sync;
+        d.api.cuLaunchKernel = launch;
+        d.api.cuLaunchKernelEx = @import("cuda_pdl.zig").forwardEx(launch);
+        d.func_name = null;
+        owned(d);
+    }
     // the copy-source owner's pinned sources and events, on a driver whose launches and copies only count
     fn owned(d: *cuda.Driver) void {
         d.api.cuMemHostAlloc = hostAlloc;
@@ -70,20 +82,14 @@ const Fake = struct {
 fn run(other_media: bool) !void {
     const a = std.testing.allocator;
     var d: cuda.Driver = undefined;
-    d.api.cuMemAlloc_v2 = Fake.alloc;
-    d.api.cuMemFree_v2 = Fake.free;
-    d.api.cuMemcpyHtoD_v2 = Fake.upload;
-    d.api.cuMemcpyHtoDAsync_v2 = Fake.uploadAsync;
-    d.api.cuStreamSynchronize = Fake.sync;
-    d.api.cuLaunchKernel = Fake.launch;
-    d.api.cuLaunchKernelEx = @import("cuda_pdl.zig").forwardEx(Fake.launch);
-    d.func_name = null;
-    Fake.owned(&d);
+    Fake.install(&d);
     const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x55) };
     var map: [2049]i32 = undefined;
     var v: Images = undefined;
     v.gpa = a;
     v.d = &d;
+    v.width = 4096;
+    v.axes = null;
     v.limits = .{ .image_tokens = 4, .max_images = 2 };
     v.video_ids = null;
     v.spans = .empty;
@@ -143,20 +149,14 @@ test "a stream's media rows survive another stream's different media between its
 test "slot 0's stream released while another slot is bound leaves that slot's own release whole" {
     const a = std.testing.allocator;
     var d: cuda.Driver = undefined;
-    d.api.cuMemAlloc_v2 = Fake.alloc;
-    d.api.cuMemFree_v2 = Fake.free;
-    d.api.cuMemcpyHtoD_v2 = Fake.upload;
-    d.api.cuMemcpyHtoDAsync_v2 = Fake.uploadAsync;
-    d.api.cuStreamSynchronize = Fake.sync;
-    d.api.cuLaunchKernel = Fake.launch;
-    d.api.cuLaunchKernelEx = @import("cuda_pdl.zig").forwardEx(Fake.launch);
-    d.func_name = null;
-    Fake.owned(&d);
+    Fake.install(&d);
     const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x55) };
     var map: [2049]i32 = undefined;
     var v: Images = undefined;
     v.gpa = a;
     v.d = &d;
+    v.width = 4096;
+    v.axes = null;
     v.limits = .{ .image_tokens = 4, .max_images = 2 };
     v.video_ids = null;
     v.spans = .empty;

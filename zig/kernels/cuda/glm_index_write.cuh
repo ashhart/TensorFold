@@ -1,5 +1,4 @@
 // tf_glm_index_write's body, and tf_glm_index_write_axes': INDEX_AT(i) is the position pair i of the row turns at.
-  glm_pdl::enter();
   constexpr int D = 128;
   const int64_t r = blockIdx.x, at = (int64_t)pos[0] + r;
   const int d0 = threadIdx.x * 4;
