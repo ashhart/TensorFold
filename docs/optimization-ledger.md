@@ -243,7 +243,9 @@ never reads, both bit for bit. An opt-in fast tier, outside the exact receipts, 
 MXFP4 and full attention as one flash kernel. `TF_CLEF_FAST_DELTA=1` runs the gated delta-net in one launch a layer
 and `TF_CLEF_FAST_MIX=1` each hyper-connection mix in two fused passes. At `--tp 2|4` one record runs on two or four
 GB10s, bit for bit, the fast tier included. With the opt-in `TF_CLEF_FAST_TOKEN_SPLIT=1` the fast tier splits by
-tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens.
+tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens. The delta-net launch spreads each value
+head over up to four CTAs and fills all 48 SMs of a GB10, with the bytes of the one-CTA launch
+([receipt](receipts/clef2-delta-all-sm/README.md)).
 
 | Optimization | q27 | lfm2 | llama | step5 |
 | --- | --- | --- | --- | --- |
