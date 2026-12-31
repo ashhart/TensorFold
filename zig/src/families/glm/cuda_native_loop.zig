@@ -12,6 +12,7 @@ pub const default_context = native.default_context;
 pub const ceiling_switch = native.ceiling_switch;
 pub const raisedCeiling = native.raisedCeiling;
 pub const max_segments = native.max_segments;
+pub const requestedLanes = native.requestedLanes;
 pub const prompt_rows = native.prompt_rows;
 pub const snap_grid = native.snap_grid;
 pub const explains_open = native.explains_open;
@@ -100,4 +101,21 @@ test "GLM-5.4 config: images, shared rounds and batched prompts are refused befo
     }
     for ([_]anyerror{ error.LoopReadsText, error.LoopSetting, error.LoopCutShort, error.SharesNotOnRanks, error.SharesOneRankEach, error.SharesKeepNoStates }) |e|
         try std.testing.expect(std.mem.indexOf(u8, explain(null, e).?, "GLM-5.4") != null); // not another model's words
+}
+
+test "GLM-5.4 config: a cache over the ranks opens one stream, and --parallel past it is refused" {
+    const name = "TF_GLM_KV_RANKS";
+    const gpa = std.testing.allocator;
+    const had: ?[:0]u8 = if (std.c.getenv(name)) |x| try gpa.dupeSentinel(u8, std.mem.span(x), 0) else null;
+    defer if (had) |x| {
+        _ = env.setenv(name, x, 1);
+        gpa.free(x);
+    } else {
+        _ = env.unsetenv(name);
+    };
+    _ = env.setenv(name, "1", 1);
+    try std.testing.expectEqual(@as(u32, 1), try requestedLanes(4, false));
+    try std.testing.expectError(error.KvRanksOneStream, requestedLanes(4, true));
+    _ = env.unsetenv(name);
+    try std.testing.expectEqual(@as(u32, 4), try requestedLanes(4, true));
 }
