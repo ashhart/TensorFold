@@ -318,6 +318,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const tfq6 = b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{"Nemotron TFQ v6:"} }));
     b.step("test-nemotron-tfq6-host", "Nemotron's Mamba and attention matrices from TFQ v6 shards: names, forms and refusals, without a GPU").dependOn(&tfq6.step);
     step.dependOn(&tfq6.step);
+    const dflash2 = b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{"Nemotron DFlash2:"} }));
+    b.step("test-nemotron-dflash2-host", "Nemotron's DFlash2 drafter: its config by field, a ring a stream and a mixture's taps, without a GPU").dependOn(&dflash2.step);
+    step.dependOn(&dflash2.step);
     b.step("test-nemotron-draw-host", "Batched MTP and target draws without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{ "batched draws:", "shared draw:" } })).step);
     b.step("test-nemotron-subset-head-host", "Actual subset-head ownership and row gathering without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{"subset head:"} })).step);
     b.step("test-nemotron-tp-jobs-host", "Nemotron TP=2 job messages and header reads over a fake link").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{"Nemotron TP jobs:"} })).step);

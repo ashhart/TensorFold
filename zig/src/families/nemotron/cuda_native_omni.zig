@@ -40,6 +40,8 @@ pub const takes_drafter = native.takes_drafter;
 pub const Opened = native.Opened;
 pub const openDrafter = native.openDrafter;
 pub const finishDrafterOpen = native.finishDrafterOpen;
+pub const priceWindows = native.priceWindows;
+pub const drafterWeightBytes = native.drafterWeightBytes;
 
 /// NVFP4 bytes a parameter takes: a 4-bit code and an e4m3 scale a 16.
 const nvfp4_bytes: f64 = 0.5625;

@@ -6,6 +6,7 @@ const latent = @import("cuda_latent.zig");
 const kept = @import("cuda_marks.zig");
 const adapt = @import("cuda_lesson_trace.zig").adapt;
 const fwd = @import("cuda_forward.zig");
+const drafter_taps = @import("cuda_taps.zig");
 const Forward = fwd.Forward;
 const Walk = fwd.Walk;
 
@@ -40,12 +41,12 @@ fn lastState(blocks: anytype) usize {
     return i;
 }
 
-/// The last block any consumer needs: last non-MoE or the max tap index, whichever is greater.
+/// The last block any consumer needs: last non-MoE or the block the last tap is read in, whichever is greater.
 fn stopBlock(f: anytype) usize {
     var stop = lastState(f.w.blocks);
     var ti: usize = 0;
     while (ti < f.n_draft_taps) : (ti += 1) {
-        const t = f.draft_taps[ti];
+        const t = drafter_taps.reach(f, f.draft_taps[ti]);
         if (t > stop) stop = t;
     }
     return stop;
@@ -63,7 +64,9 @@ pub fn chunkBegin(f: *const Forward, w: *Walk) !void { // A chunk's embedding, f
 pub fn chunkPre(f: *const Forward, w: *Walk, i: usize) !void {
     const blk = f.w.blocks[i];
     const b = f.b;
+    const slots = f.tap_zero != 0 and w.delta == .moe;
     try f.norm(&w.x, w.delta, blk.norm, w.rows, false);
+    if (slots) try drafter_taps.folded(f, w, i - 1);
     switch (blk.kind) {
         .mamba => try f.ops.prefillDense(b.y, blk.mamba.in_proj, b.proj, w.rows),
         .attention => {
@@ -155,7 +158,7 @@ pub fn chunkPost(f: *const Forward, w: *Walk, i: usize) !void {
 /// The drafter's taps after block i: layer i's residual (x + this block's delta) into its ring slot.
 pub fn chunkTaps(f: anytype, w: anytype, i: usize) !void {
     const b = f.b;
-    // setTaps admits a tap only where the delta is the bf16 plane (dense blocks; Bolt's MoE).
+    // Where the delta is the bf16 plane (dense blocks; Bolt's MoE); a mixture's slots are read in the next norm.
 
     // Write taps in the prompt path (chunk) like in windowRows (cuda_forward.zig ~276-280)
     if (f.n_draft_taps > 0 and w.delta == .dense) for (f.draft_taps[0..f.n_draft_taps], 0..) |tp, ti| if (tp == i) {
@@ -210,6 +213,7 @@ pub fn chunkFinish(f: *const Forward, w: *Walk) !void {
     const o = f.ops;
     const rows = w.rows;
     try f.norm(&w.x, w.delta, f.w.norm_f, rows, false);
+    if (f.tap_zero != 0 and w.delta == .moe) try drafter_taps.folded(f, w, f.w.blocks.len - 1);
     try o.copy(b.p_hidden, b.y, @as(usize, rows) * c.hidden * 2);
     try o.prefillDense(b.y + @as(u64, rows - 1) * c.hidden * 2, f.w.head, b.p_logits, 1);
     try o.fill32(b.p_meta, @intCast(w.pos + rows - 1), 4); // sample_last: the chunk's last row is at pos + rows - 1
