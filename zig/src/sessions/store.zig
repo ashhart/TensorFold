@@ -145,7 +145,7 @@ pub const Store = struct {
             r.deinit();
             s.gpa.destroy(r);
         }
-        for (s.pending.items) |j| j.deinit(s.gpa);
+        for (s.pending.items) |j| j.discard(s.gpa, s.pool);
         s.pending.deinit(s.gpa);
         for (s.index.entries.items) |*e| if (e.live) {
             if (e.extra.bounded) |b| b.vtable.release(b.ptr);
@@ -368,8 +368,8 @@ pub const Store = struct {
             .restore => {
                 d.pinExtents(j.extents, -1);
                 if (j.err) |err| {
-                    // the slot as before the restore: empty, its reservation kept
-                    _ = try s.pool.slots.items[j.slot].truncate(0);
+                    // the slot as before the restore: empty, its reservation kept (quarantine if H2D drain failed)
+                    _ = if (j.writes_drained) try s.pool.slots.items[j.slot].truncate(0) else try s.pool.slots.items[j.slot].quarantine();
                     return err;
                 }
                 const e = s.index.get(j.entry);
