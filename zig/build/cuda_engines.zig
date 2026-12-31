@@ -174,6 +174,35 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     mod.addImport("moss_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } }));
     mod.addImport("ideogram46", b.createModule(.{ .root_source_file = b.path("zig/src/families/ideogram46/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod }, .{ .name = "diffusion_cuda", .module = diff_mod } } }));
     mod.addImport("qwen_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod }, .{ .name = "diffusion_cuda", .module = diff_mod } } }));
+    const tfvideo_shim = b.createModule(.{
+        .root_source_file = b.addWriteFiles().add("tfvideo_shim.zig",
+            \\const tv = @import("engine_api").tfvideo;
+            \\pub const Encoder = tv.Encoder;
+            \\pub const EncoderOptions = tv.EncoderOptions;
+            \\pub const AudioOptions = tv.AudioOptions;
+            \\pub const Container = tv.Container;
+            \\pub const EncError = tv.EncError;
+            \\pub const Video = tv.Video;
+            \\pub const version = tv.version;
+            \\
+        ),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "engine_api", .module = api }},
+    });
+    mod.addImport("ltx2_cuda", b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ltx2/cuda_pipeline.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda },
+            .{ .name = "core", .module = core },
+            .{ .name = "tokenizer", .module = tok_mod },
+            .{ .name = "tfvideo", .module = tfvideo_shim },
+            .{ .name = "diffusion_cuda", .module = diff_mod },
+        },
+    }));
     mod.addImport("tokenizer", core.import_table.get("tokenizer").?);
     mod.addImport("fabric", fabric);
     return .{ .api = api, .engines = mod, .canon = canon, .verbs = verbs, .fabric = fabric };

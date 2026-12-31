@@ -4,6 +4,7 @@ const std = @import("std");
 
 /// DeepSeek-V4.1's sources live beside their kernels: users say sources.dsv41.NAME.
 pub const dsv41 = @import("deepseek_v41/sources.zig");
+pub const ltx2 = @import("ltx2/sources.zig");
 
 pub const hy4_flash_indexpool = @embedFile("hy4_flash/indexpool.metal");
 pub const hy4_flash_index_recall = @embedFile("hy4_flash/index_recall.metal");

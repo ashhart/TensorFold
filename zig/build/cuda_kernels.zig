@@ -185,6 +185,9 @@ pub const kernels = [_]Kernel{
     .{ .name = "ideogram46_vae", .flags = glue }, // ours: Ideogram 4.6 Flux2 2D VAE GroupNorm32, im2col, softmax
     // ours: Ideogram 4.6 NVFP4 activation quantization and D=256 MXFP8 FA2
     .{ .name = "ideogram46_nvfp4", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 120 },
+    .{ .name = "ltx2_dit", .src = "ltx2/dit", .flags = glue, .min_sm = 80 }, // ours: LTX-2.5 Gemma4 TE, DiT, FA2
+    .{ .name = "ltx2_vae", .src = "ltx2/vae3d", .flags = glue, .min_sm = 80 }, // ours: LTX-2.5 Video VAE and NA3D
+    .{ .name = "ltx2_audio", .src = "ltx2/audio", .flags = glue, .min_sm = 80 }, // ours: LTX-2.5 Audio VAE and Vocoder
     .{ .name = "nemo_audio", .flags = glue }, // ours: Nemotron Transcribe's audio encoder glue and head-64 attention
     .{ .name = "moss_image_decoder", .flags = glue }, // ours: MOSS-Image's fp32 decoder (unpack, convolutions, norms)
     .{ .name = "moss_image_encoder", .flags = glue }, // ours: MOSS-Image's prompt encoder (Qwen3.5 norms, rotary, delta rule)

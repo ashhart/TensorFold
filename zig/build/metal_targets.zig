@@ -300,7 +300,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         .{ .name = "tf-qwen36-row-seam", .path = "zig/tests/qwen36_row_seam.zig", .about = "Model-free fixture: the row projection's bias sums stay fp32 at every width" },
     };
     // the tokenizer for the programs that tokenize prompts themselves (the engine module has none)
-    const tokenizer = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const tokenizer = engines.import_table.get("tokenizer") orelse b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true });
     for (engine_programs) |p| {
         const mod = b.createModule(.{
             .root_source_file = b.path(p.path),
@@ -323,7 +323,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     }
 
     glm_checks.sampler(b, target, optimize, metal, lanes, sources);
-
+    @import("ltx2_metal.zig").targets(b, target, optimize, metal, engine, sources, tokenizer);
     @import("h3_metal.zig").targets(b, target, optimize, metal, sources, test_step);
     @import("kolibri_metal.zig").targets(b, target, optimize, metal, sources, test_step);
     @import("dory.zig").metalParity(b, target, optimize, metal, engine);
@@ -523,6 +523,7 @@ pub fn attachNativeEngines(b: *std.Build, target: std.Build.ResolvedTarget, opti
     if (test_step) |ts| @import("metal_glm_loop.zig").addTargets(b, target, optimize, mods.metal, mods.engine, mods.lanes, engines, ts, m4_flags, shaders, no_shaders, no_compiler) else @import("metal_glm_loop.zig").addDist(b, target, mods.metal, mods.engine, mods.lanes, engines, base_flags, dual_m4, shaders, no_shaders);
     const ling = lingModule(b, target, optimize, mods.metal, mods.engine, mods.lanes);
     engines.addImport("ling", ling);
+    @import("ltx2_metal.zig").attach(b, target, optimize, mods.metal, mods.engine, mods.sources, engines);
     return .{ .api = api, .engines = engines, .kimi = kimi, .kimi_bytes = kimi_bytes, .nc_mod = nc_mod, .nc_bytes = nc_bytes, .ling = ling };
 }
 

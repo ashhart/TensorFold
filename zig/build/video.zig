@@ -80,6 +80,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *std.B
     const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true });
     mod.addIncludePath(root.path(b, "include"));
     mod.addCSourceFile(.{ .file = b.path("zig/src/video/tf_video.c"), .flags = &.{ "-std=c11", "-Wall" } });
+    mod.addCSourceFile(.{ .file = b.path("zig/src/video/tf_video_av.c"), .flags = &.{ "-std=c11", "-Wall" } });
     for ([_][]const u8{
         "libavformat.a",
         "libavcodec.a",

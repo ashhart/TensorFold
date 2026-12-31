@@ -21,7 +21,7 @@ test "Day-0 image dormant: FLUX.3 stays unregistered while Qwen-Image-2.1 serves
         }
         try t.expect(registry.find(e.transformer_class) == null);
     }
-    try t.expectEqual(@as(usize, 8), registry.pipelines.len);
+    try t.expectEqual(@as(usize, 9), registry.pipelines.len);
     try t.expect(!day0.detect.served);
 }
 

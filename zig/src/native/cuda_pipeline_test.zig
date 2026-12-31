@@ -131,3 +131,23 @@ test "cuda pipeline dispatch: Volta refuses dense Qwen4 and admits plain Qwen4-3
     try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "qwen4_exp", .device = 1, .drafts = false }, volta, noCapability, &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem, "ModelOpt NVFP4") != null);
 }
+
+test "cuda pipeline dispatch: official LTX-2.5 split directory dispatches to ltx2 and refuses on Volta" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "text_encoders");
+    try tmp.dir.createDirPath(io, "diffusion_models");
+    try tmp.dir.writeFile(io, .{ .sub_path = "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors", .data = "" });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const got = pipeline.detect(a, io, dir);
+    try std.testing.expect(got.image_host == .ltx2 and got.refusal == null);
+    var problem: []const u8 = "";
+    try std.testing.expectEqual(@as(?pipeline.ImageHost, .ltx2), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, targets, noCapability, &problem));
+    const volta: refusals.Targets = .{ .built_sm = 70, .sms = &.{70}, .with_kernels = true };
+    try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, volta, noCapability, &problem));
+}
