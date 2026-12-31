@@ -109,7 +109,8 @@ __host__ __device__ __forceinline__ uint16_t f2h_bits(float f) {
         const int sh = 14 - e;
         return uint16_t(sign | ((m + (1u << (sh - 1)) - 1u + ((m >> sh) & 1u)) >> sh));
     }
-    return uint16_t(sign | ((((uint32_t(e) << 23) | mant) + 0x0FFFu + ((mant >> 13) & 1u)) >> 13));
+    const uint32_t mag = (((uint32_t(e) << 23) | mant) + 0x0FFFu + ((mant >> 13) & 1u)) >> 13;
+    return uint16_t(sign | (mag >= 0x7C00u ? 0x7BFFu : mag));
 }
 
 __host__ __device__ __forceinline__ uint16_t f2bf_bits(float f) {
@@ -235,6 +236,7 @@ __global__ void __launch_bounds__(256) zl_build_q4_kernel(
     for (int r = warp; r < V; r += total_warps) {
         const uint4* row_w = w4 + size_t(r) * jmax;
         double err2 = 0.0;
+        double w2 = 0.0;
         for (int it = 0; it < nit; ++it) {
             const int grp = (it << 2) + (lane >> 3);
             const uint4 wv = ldg_u4(row_w + (grp << 2) + (sub >> 1));
@@ -256,8 +258,10 @@ __global__ void __launch_bounds__(256) zl_build_q4_kernel(
             for (int t = 0; t < 8; ++t) {
                 int qi = sg > 0.0f ? __float2int_rn(float(v[t]) * inv) : 0;
                 q[t] = max(-7, min(7, qi));
-                const double diff = double(v[t]) - double(q[t]) * double(sg);
+                const double wh = double(q[t]) * double(sg);
+                const double diff = double(v[t]) - wh;
                 err2 += diff * diff;
+                w2 += wh * wh;
             }
             uint32_t packed = 0u;
 #pragma unroll
@@ -267,7 +271,13 @@ __global__ void __launch_bounds__(256) zl_build_q4_kernel(
             q4[size_t(r) * words_row + (it << 5) + lane] = packed;
         }
         err2 = warp_sum32(err2);
-        if (lane == 0) err_out[r] = 1.005f * sqrtf(static_cast<float>(err2)) + 1e-4f;
+        w2 = warp_sum32(w2);
+        // Bound both quantization residual ||E_r||_2 and Stage-1 FP32 accumulation rounding
+        // (gamma_70 * ||w_hat_r||_2 * ||x_q||_2 across up to 64 groups + 5 warp-shuffle steps).
+        if (lane == 0) {
+            err_out[r] = 1.005f * sqrtf(static_cast<float>(err2)) +
+                         1e-5f * sqrtf(static_cast<float>(w2)) + 1e-4f;
+        }
     }
 }
 
