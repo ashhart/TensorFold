@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE rates, and non-text exclusion (#12827, @swbiggart)
+
 - Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
 
 lanes: share masked host draw and greedy helpers in gpu_full across 11 families (#12797)
@@ -297,7 +299,6 @@ cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
 
 - core(utq): support UTQ 0.3.0 `rate_1p0` (`1.0 bpw`), `rate_high` (`6.5-8.0 bpw`), encoder provenance tags, and pinned v0.3.0 conformance vectors (#12743).
 
-- qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE checkpoints, and non-text tensor exclusion (#12827).
 
 ## 1.5.1
 
