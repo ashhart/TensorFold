@@ -162,3 +162,18 @@ test "serve --router: the config file is opened as serve opens its own: no link,
     try t.expectError(error.Usage, config.load(a, link, &u));
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "argument --router-config: cannot open {s} (SymLinkLoop); name an existing file, not a link", .{link}), u.message);
 }
+
+test "serve --router: --router-config refuses --confidential on child model tables" {
+    var f: Fixture = .{};
+    defer f.deinit();
+    try f.refused(
+        "[[models]]\nid = \"priv\"\nmodel = \"./w\"\nconfidential = true\n",
+        4,
+        "confidential is the router's: the router relays request bodies between processes: serve a confidential model directly with --confidential",
+    );
+    try f.refused(
+        "[[models]]\nid = \"priv\"\nmodel = \"./w\"\nconfidential_keep_seconds = 60\n",
+        4,
+        "confidential-keep-seconds is the router's: the router relays request bodies between processes: serve a confidential model directly with --confidential",
+    );
+}

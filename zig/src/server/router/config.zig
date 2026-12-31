@@ -25,6 +25,8 @@ const owned = [_][2][]const u8{
     .{ "idle-unload", "the router stops idle models: give it --idle-unload SECONDS" },
     .{ "allowed-host", "the router checks the Host header: give it --allowed-host" },
     .{ "allowed-origin", "the router checks the Origin header: give it --allowed-origin" },
+    .{ "confidential", "the router relays request bodies between processes: serve a confidential model directly with --confidential" },
+    .{ "confidential-keep-seconds", "the router relays request bodies between processes: serve a confidential model directly with --confidential" },
 };
 
 /// The models a router config file lists, read and checked as ``serve --config`` reads its file.

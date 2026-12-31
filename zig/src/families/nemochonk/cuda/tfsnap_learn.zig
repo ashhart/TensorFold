@@ -16,7 +16,8 @@ const VTable = api.prompt_cache.Snapshots.VTable;
 /// Why `--learn` cannot serve with these options (null: it can, or it was not asked for).
 pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.learn == null) return null;
-    if (o.tp != 1) return "NemoChonk CUDA: --learn serves one rank (--tp 1)";
+    if (o.confidential) return "NemoChonk CUDA: --learn writes prompt-cache states to disk and is refused under --confidential";
+    if (o.tp != 1 or o.rank != 0) return "NemoChonk CUDA: --learn serves one rank (--tp 1 --rank 0)";
     if (o.drafts and o.drafter != null) return "NemoChonk CUDA: --learn keeps no DFlash2 drafter state; serve without --drafter";
     if (o.prompt_cache_gib) |g| if (g == 0) return "NemoChonk CUDA: --learn writes prompt-cache states; serve with a prompt cache";
     return null;

@@ -97,7 +97,7 @@ pub fn combineLayoutAndTenant(layout_tag: u64, tenant_salt: u64) u64 {
 }
 
 /// Derives a deterministic KV/loop-gear layout tag from engine Info and cache salt.
-pub fn kvLayoutTag(info: api.Info, cache_salt: u64) u64 {
+pub fn kvLayoutTag(info: api.Info, cache_salt: ?u64) u64 {
     return combineLayoutAndTenant(engineKvLayoutTag(info), tenantSaltHash(cache_salt));
 }
 
