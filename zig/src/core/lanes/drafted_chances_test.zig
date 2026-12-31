@@ -21,6 +21,7 @@ const Priced = struct {
     head: dt.FakeDrafter,
     sure: f64 = 0.7,
     unsure: f64 = 0.7,
+    dull: [2]u64 = .{ 0, 0 }, // positions whose drafts have a chance of 0.4 each
     vtable: dr.Drafter.VTable = undefined,
     inner_hold: *const fn (*anyopaque, []const dr.Hold) anyerror!void = undefined,
     at: std.AutoHashMapUnmanaged(*sm.Stream, u64) = .empty, // each stream's last hold's position
@@ -61,7 +62,8 @@ const Priced = struct {
         var reach: f64 = 1;
         for (out, 0..) |*o, j| {
             const at = position + j;
-            reach *= if ((at *% 2654435761 + j) % 5 == 0) p.unsure else p.sure; // drafted_test's wrong guesses
+            const wrong = (at *% 2654435761 + j) % 5 == 0; // drafted_test's wrong guesses
+            reach *= if (at >= p.dull[0] and at < p.dull[1]) 0.4 else if (wrong) p.unsure else p.sure;
             o.* = reach;
         }
         return true;
@@ -149,6 +151,9 @@ const Rated = struct {
 };
 var rated: ?Rated = null; // null: greedy
 
+/// A drafter as ERNIE 5.5's: every depth runs one block of 2 ms, priced beside a plain round, with dull positions.
+var block: ?struct { keep: bool, dull: [2]u64 } = null;
+
 /// The drafter's chances: equal everywhere, or knowing its wrong guesses (a confidence head that ranks well).
 const Head = enum { flat, knows };
 
@@ -160,6 +165,12 @@ fn run(prompts: []const []const u32, drafts: bool, floor: ?f64, head: Head) !Run
     if (rated) |r| {
         p.head.facts_.keep_probes = r.keep;
         p.head.facts_.prior = r.prior;
+    }
+    if (block) |b| {
+        p.head.facts_.fixed_block = true;
+        p.head.facts_.batched = false;
+        p.head.facts_.keep_probes = b.keep;
+        p.dull = b.dull;
     }
     if (head == .knows) {
         p.sure = 0.95;
@@ -184,9 +195,15 @@ fn run(prompts: []const []const u32, drafts: bool, floor: ?f64, head: Head) !Run
     var cfg = try Config.init(gpa, if (drafts) wrapped.facts(base()) else base(), 16, 15);
     defer cfg.deinit(gpa);
     if (rated) |r| cfg.allocate_shared_drafts = cfg.allocate_shared_drafts and r.reserve;
+    if (block != null) cfg.timed = false; // the prices below stay
     var clock: fake.FixedClock = .{};
     var engine = Engine.init(gpa, &cfg, if (drafts) wrapped.backend() else target.backend(), clock.clock());
     defer engine.deinit();
+    if (block != null) {
+        const price = &engine.rule.shared_price;
+        for (0..2) |_| try price.observeHeadFor(gpa, prompts.len, 0, prompts.len, 0, 0, false, true, true);
+        try price.observeHeadFor(gpa, prompts.len, 0, prompts.len + 4, 0, 2, false, false, false);
+    }
     var streams: [most_streams]sm.Stream = undefined;
     const n = prompts.len;
     for (prompts, streams[0..n], 0..) |prompt, *s, i| {
@@ -194,7 +211,7 @@ fn run(prompts: []const []const u32, drafts: bool, floor: ?f64, head: Head) !Run
             .id = "s",
             .prompt = prompt,
             .max_new = 48,
-            .eos = &.{96},
+            .eos = if (block == null) &.{96} else &.{},
             .drafts = drafts and (i == 0 or rated == null or rated.?.others),
             .sampling = if (rated != null) .{ .seed = 7, .temperature = 1.0, .top_p = 0.95 } else null,
         });
@@ -389,6 +406,38 @@ test "keep_probes: a sampled stream whose rates pay for no draft drafts again on
         try expectSame(plain, kept, n);
         try std.testing.expect(stuck.drafted == 0 and kept.paid + kept.deep > n); // the price grants drafts again
     }
+}
+
+test "keep_probes: sampled streams whose drafts are priced at none after a positive grant draft again" {
+    var buf: [most_streams][]const u32 = undefined;
+    defer rated = null;
+    for ([_]usize{ 2, 4 }) |n| {
+        const ps = unequal(&buf, n);
+        rated = .{ .keep = false, .granted = 3, .sure = true };
+        const plain = try run(ps, false, null, .flat);
+        const stuck = try run(ps, true, null, .flat);
+        rated.?.keep = true;
+        const again = try run(ps, true, null, .flat);
+        try expectSame(plain, stuck, n);
+        try expectSame(plain, again, n);
+        try std.testing.expect(stuck.drafted == 0 and again.paid + again.deep > n);
+    }
+}
+
+test "keep_probes: two streams that a dull stretch stops, its verify still granting drafts, draft again after it" {
+    defer block = null;
+    var buf: [most_streams][]const u32 = undefined;
+    const ps = unequal(&buf, 2);
+    block = .{ .keep = false, .dull = .{ 0, 0 } };
+    const plain = try run(ps, false, null, .flat);
+    var got: [2][2]Run = undefined;
+    for (&got, [_]bool{ false, true }) |*g, keep| for (g, [_][2]u64{ .{ 0, 0 }, .{ 20, 27 } }) |*r, dull| {
+        block = .{ .keep = keep, .dull = dull };
+        r.* = try run(ps, true, null, .flat);
+        try expectSame(plain, r.*, 2);
+    };
+    try std.testing.expectEqual(got[0][0].drafted, got[1][0].drafted); // nothing stops, nothing changes
+    try std.testing.expect(got[1][1].drafted > 2 * got[0][1].drafted);
 }
 
 test "keep_probes: a sampled stream whose probes miss keeps the grant its price gave, and waits longer each time" {
