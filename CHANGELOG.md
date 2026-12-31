@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in Level Zero command-list replay (`XPU_L0_REPLAY=1`) for Flash Next XPU on BF16 KV (#6771, @tolewis)
+
 - Add priced comb planner and bit-exact Ricursive DFlash2 `walkComb` runner-up selection (refs #5954)
 
 - Gate opt-in Flash Next CUDA TP=2 untimed shared MTP drafting behind `TF_FLASHNEXT_TP_SHARED_MTP=1` (refs #7090)
