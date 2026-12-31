@@ -8,7 +8,7 @@ const session_cmd = @import("session_cmd.zig");
 
 const CliResult = struct { rc: u8, out: []const u8, err: []const u8 };
 
-fn call(a: std.mem.Allocator, io: std.Io, args: []const []const u8) !CliResult {
+pub fn call(a: std.mem.Allocator, io: std.Io, args: []const []const u8) !CliResult {
     var out: std.Io.Writer.Allocating = .init(a);
     var err_w: std.Io.Writer.Allocating = .init(a);
     const rc = try session_cmd.run(a, io, &out.writer, &err_w.writer, args);
@@ -164,7 +164,7 @@ test "session_cmd: chain freeze/thaw emit, append, verify, sign, and fail closed
     try t.expectEqualStrings(tampered, tampered_after);
 }
 
-fn buildTinyGguf(gpa: std.mem.Allocator) ![]u8 {
+pub fn buildTinyGguf(gpa: std.mem.Allocator) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -284,7 +284,7 @@ fn buildTinyGguf(gpa: std.mem.Allocator) ![]u8 {
 
 // ---- session receipt chain review-fix tests ----
 
-const REVIEW_TOKS = "1,2,3";
+pub const REVIEW_TOKS = "1,2,3";
 
 test "session_cmd: failing thaw (control-hash mismatch) skips the chain append" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -464,7 +464,7 @@ test "session_cmd: mixed signed and unsigned chain appends refuse with MixedSign
 
 // ---- leg30 seeded review-fix tests (TF PR #11852 second review round, 2026-12-28) ----
 
-fn l30Setup(a: std.mem.Allocator, io: std.Io, tmp: *t.TmpDir) !struct { model: []const u8, base: []const u8 } {
+pub fn l30Setup(a: std.mem.Allocator, io: std.Io, tmp: *t.TmpDir) !struct { model: []const u8, base: []const u8 } {
     const raw = try buildTinyGguf(a);
     try tmp.dir.writeFile(io, .{ .sub_path = "tiny.gguf", .data = raw });
     return .{
@@ -593,4 +593,8 @@ test "session_cmd: a new chain signing key file is created owner-only (0600)" {
     try t.expectEqual(@as(u8, 0), signed_freeze.rc);
     const st = try std.Io.Dir.cwd().statFile(io, key_path, .{});
     try t.expectEqual(@as(std.posix.mode_t, 0o600), @as(std.posix.mode_t, st.permissions.toMode()) & 0o777);
+}
+
+test {
+    _ = @import("session_cmd_r5_test.zig");
 }

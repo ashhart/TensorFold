@@ -59,15 +59,7 @@ const chain_max_bytes: usize = 16 << 20;
 fn checkChainSize(bytes: []const u8) !void {
     if (bytes.len > chain_max_bytes) return error.ChainTooLarge;
 }
-fn pathsSame(a: []const u8, b: []const u8) bool {
-    if (std.mem.eql(u8, a, b)) return true;
-    const na = std.fs.path.resolveAlloc(std.heap.page_allocator, &.{a}) catch return false;
-    defer std.heap.page_allocator.free(na);
-    const nb = std.fs.path.resolveAlloc(std.heap.page_allocator, &.{b}) catch return false;
-    defer std.heap.page_allocator.free(nb);
-    return std.mem.eql(u8, na, nb);
-}
-fn checkDistinctDestinations(err: *std.Io.Writer, cmd: []const u8, named: [3]struct { name: []const u8, path: ?[]const u8 }) !bool {
+fn checkDistinctDestinations(io: std.Io, err: *std.Io.Writer, cmd: []const u8, named: [3]struct { name: []const u8, path: ?[]const u8 }) !bool {
     const dests = [_]struct { name: []const u8, path: ?[]const u8 }{
         .{ .name = "--out", .path = named[0].path },
         .{ .name = "--receipt", .path = named[1].path },
@@ -76,7 +68,7 @@ fn checkDistinctDestinations(err: *std.Io.Writer, cmd: []const u8, named: [3]str
     for (dests, 0..) |d1, i| {
         if (d1.path == null) continue;
         for (dests[i + 1 ..]) |d2| {
-            if (d2.path != null and pathsSame(d1.path.?, d2.path.?)) {
+            if (d2.path != null and sub_mod.pathsSame(io, d1.path.?, d2.path.?)) {
                 try err.print("tensorfold session {s}: destination paths must be distinct: {s} and {s}\n", .{ cmd, d1.name, d2.name });
                 return false;
             }
@@ -165,7 +157,7 @@ fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Write
         try err.writeAll("tensorfold session freeze: requires --model, --out, and --prompt or --tokens\n");
         return 2;
     }
-    if (!try checkDistinctDestinations(err, "freeze", .{
+    if (!try checkDistinctDestinations(io, err, "freeze", .{
         .{ .name = "--out", .path = out_path },
         .{ .name = "--receipt", .path = receipt_path },
         .{ .name = "--chain", .path = chain_flags.chain_path },
@@ -365,7 +357,7 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
         try err.writeAll("tensorfold session thaw: requires --model and --in\n");
         return 2;
     }
-    if (!try checkDistinctDestinations(err, "thaw", .{
+    if (!try checkDistinctDestinations(io, err, "thaw", .{
         .{ .name = "--out", .path = out_path },
         .{ .name = "--receipt", .path = receipt_path },
         .{ .name = "--chain", .path = chain_flags.chain_path },
@@ -392,16 +384,16 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
                 return 2;
             }
         }
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, cp, gpa, .limited(chain_max_bytes)) catch |e| {
+        const old_bytes = std.Io.Dir.cwd().readFileAlloc(io, cp, gpa, .limited(chain_max_bytes)) catch |e| {
             try err.print("tensorfold session thaw: cannot read chain {s}: {s}\n", .{ cp, @errorName(e) });
             return 1;
         };
-        prior_turns = emit.chainTurnCount(gpa, bytes) catch |e| {
-            gpa.free(bytes);
+        prior_turns = emit.chainTurnCount(gpa, old_bytes) catch |e| {
+            gpa.free(old_bytes);
             try err.print("tensorfold session thaw: chain {s} refused: {s}\n", .{ cp, @errorName(e) });
             return 1;
         };
-        existing_chain = bytes;
+        existing_chain = old_bytes;
     } else if (chain_flags.session_id != null) {
         try err.writeAll("tensorfold session thaw: --session-id requires --chain\n");
         return 2;
@@ -496,30 +488,33 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
                 try err.print("tensorfold session thaw: chain append refused: {s}\n", .{@errorName(e)});
                 return 1;
             };
-            // One-owner cleanup: errdefer nets only a failing stderr write; refusals free after print.
-            errdefer if (new_chain == null) gpa.free(bytes);
+            new_chain = bytes;
             chain_head = emit.chainHead(a, bytes) catch |e| {
                 try err.print("tensorfold session thaw: chain head failed: {s}\n", .{@errorName(e)});
-                gpa.free(bytes);
                 return 1;
             };
             checkChainSize(bytes) catch |e| {
                 try err.print("tensorfold session thaw: chain refused: {s}\n", .{@errorName(e)});
-                gpa.free(bytes);
                 return 1;
             };
-            writeChainAtomic(io, chain_flags.chain_path.?, bytes) catch |e| {
-                try err.print("tensorfold session thaw: chain write failed: {s}\n", .{@errorName(e)});
-                gpa.free(bytes);
-                return 1;
-            };
-            new_chain = bytes;
         }
     }
     if (out_path) |op| if (res.branch_tfsnap) |b| {
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = op, .data = b.bytes });
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = op, .data = b.bytes }) catch |e| {
+            try err.print("tensorfold session thaw: cannot write --out {s}: {s}\n", .{ op, @errorName(e) });
+            return 1;
+        };
     };
-    if (receipt_path) |rp| try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = rp, .data = receipt_json });
+    if (receipt_path) |rp| std.Io.Dir.cwd().writeFile(io, .{ .sub_path = rp, .data = receipt_json }) catch |e| {
+        try err.print("tensorfold session thaw: cannot write --receipt {s}: {s}\n", .{ rp, @errorName(e) });
+        return 1;
+    };
+    if (new_chain) |bytes| {
+        writeChainAtomic(io, chain_flags.chain_path.?, bytes) catch |e| {
+            try err.print("tensorfold session thaw: chain write failed: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+    }
     const cont_text = try rt.decodeTokens(a, res.continuation_tokens);
     const s_hex = std.fmt.bytesToHex(res.header.state_sha256, .lower);
     try out.print(
