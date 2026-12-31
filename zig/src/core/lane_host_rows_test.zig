@@ -513,7 +513,7 @@ test "lane host idle: eviction spill and live imprint writes hold weight release
     var image: @import("rows_fake.zig").Fake = .{ .gpa = gpa };
     const family = image.snapshots();
     var store = pc.Store.init(gpa, family, .{ .lookahead = 1, .min_gap = 1, .min_prompt = 0 }, 1 << 20);
-    const disk = try pc.rows.attach(gpa, &store, .{ .root = root, .identity = 11, .cap = 1 << 24, .floor = 0, .daily = 1 << 24, .lookahead = 1, .spill = .evicted, .eviction = .{} });
+    const disk = try pc.rows.attach(gpa, &store, .{ .root = root, .identity = 11, .cap = 1 << 24, .floor = 0, .daily = 1 << 24, .lookahead = 1, .spill = .evicted, .eviction = .{ .wait_lock = true } });
     defer disk.deinit();
     defer store.deinit();
     const ev = disk.eviction.?;
