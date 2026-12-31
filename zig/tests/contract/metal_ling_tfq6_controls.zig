@@ -93,7 +93,7 @@ fn edit(w: Which) Edit {
         .split_out => .{ .from = "ys = Y + ulong(gid.y) * P.n + r0;", .to = "ys = Y + r0;" },
         .plan => .{ .from = "slots[slot + 1u] = before.x + done;", .to = "slots[slot + 1u] = done;" },
         .swiglu => .{ .from = "((ulong(a.n_pairs) + pos) * n_rb + rb)", .to = "(ulong(pos) * n_rb + rb)" },
-        .sum => .{ .from = "ulong(where[first + s]) * a.hidden", .to = "(first + s) * a.hidden" },
+        .sum => .{ .from = "eout[ulong(from[j]) * a.hidden", .to = "eout[(first + min(s + j, a.topk - 1u)) * a.hidden" },
         .window_dense => .{
             .from = "sc = scales + rb * n_bc;\n  const device float* x",
             .to = "sc = scales;\n  const device float* x",
