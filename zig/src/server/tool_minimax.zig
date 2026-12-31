@@ -120,6 +120,7 @@ pub const Memo = struct {
     /// The block's invokes and elements from `m.p`; with `out`, each also as DSML (the closed block's one pass).
     fn walk(m: *Memo, a: Allocator, text: []const u8, schemas: *const tool_params.Schemas, out: ?*std.ArrayList(u8)) Allocator.Error!Step {
         var p = m.p;
+        var params: ?*json.Object = null;
         while (true) {
             p = skipSpace(text, p);
             m.p = p;
@@ -137,14 +138,26 @@ pub const Memo = struct {
                     return if (window.len <= max_name) .more else .{ .refused = p });
                 if (q + 1 == text.len) return .more;
                 if (text[q + 1] != '>' or !safeName(text[n0..q])) return .{ .refused = p };
-                if (out) |o| try o.print(a, "\n<\u{ff5c}DSML\u{ff5c}invoke name=\"{s}\">", .{text[n0..q]});
+                if (out) |o| {
+                    try o.print(a, "\n<\u{ff5c}DSML\u{ff5c}invoke name=\"{s}\">", .{text[n0..q]});
+                    params = try json.newObject(a);
+                }
                 m.invoke = .{ n0, q };
                 m.owns = true;
                 p = q + 2;
                 continue;
             }
             if (std.mem.startsWith(u8, text[p..], invoke_end)) {
-                if (out) |o| try o.appendSlice(a, "</\u{ff5c}DSML\u{ff5c}invoke>");
+                if (out) |o| {
+                    if (params) |args| {
+                        for (args.keys(), args.values()) |k, v| {
+                            const spelled = json.stringify(a, v, .{ .ascii = true }) catch return error.OutOfMemory;
+                            try o.print(a, "<\u{ff5c}DSML\u{ff5c}parameter name=\"{s}\" string=\"false\">{s}</\u{ff5c}DSML\u{ff5c}parameter>", .{ k, spelled });
+                        }
+                        params = null;
+                    }
+                    try o.appendSlice(a, "</\u{ff5c}DSML\u{ff5c}invoke>");
+                }
                 m.invoke = null;
                 m.calls += 1;
                 p += invoke_end.len;
@@ -159,10 +172,9 @@ pub const Memo = struct {
                 .more => return .more,
                 .refused => |at| return .{ .refused = at },
             };
-            if (out) |o| {
+            if (out != null) {
                 if (!safeName(el.tag) or !safeValue(el.value)) return .{ .refused = p };
-                const spelled = json.stringify(a, el.value, .{ .ascii = true }) catch return error.OutOfMemory;
-                try o.print(a, "<\u{ff5c}DSML\u{ff5c}parameter name=\"{s}\" string=\"false\">{s}</\u{ff5c}DSML\u{ff5c}parameter>", .{ el.tag, spelled });
+                try params.?.put(a, el.tag, el.value);
             }
             p = el.end;
         }
@@ -386,4 +398,33 @@ test "tool_minimax: a nearer opener owns the closer, so a junk opener ahead of i
     const held = open ++ ns ++ "<invoke name=\"get_weather\">" ++ ns ++ "<city>holds " ++ open ++ " text" ++ ns ++ "</city>" ++ ns ++ "</invoke>" ++ close;
     const kept = try @import("tool_parse.zig").parse(a, try dsml(a, held, tools.array), tools.array, null);
     try std.testing.expectEqual(@as(usize, 1), kept.calls.?.len);
+}
+
+test "tool_minimax: repeated parameter tags deduplicate in DSML so streaming and non-streaming match" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a,
+        \\[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}}}}}]
+    )).ok;
+    const text = open ++ ns ++ "<invoke name=\"get_weather\">" ++
+        ns ++ "<city>Paris" ++ ns ++ "</city>" ++
+        ns ++ "<days>3" ++ ns ++ "</days>" ++
+        ns ++ "<city>Lyon" ++ ns ++ "</city>" ++
+        ns ++ "</invoke>" ++ close;
+    const got = try dsml(a, text, tools.array);
+    // Repeated parameter keys must emit once in DSML (last value wins, insertion order preserved).
+    const first_city = std.mem.indexOf(u8, got, "name=\"city\"") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(?usize, null), std.mem.indexOfPos(u8, got, first_city + 1, "name=\"city\""));
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"Paris\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"Lyon\"") != null);
+    const parsed = try @import("tool_parse.zig").parse(a, got, tools.array, null);
+    const call = parsed.calls.?[0];
+    try std.testing.expectEqualStrings("{\"city\":\"Lyon\",\"days\":3}", call.get("function").?.get("arguments").?.string);
+    // An invalid value in an earlier overwritten duplicate still refuses the block.
+    const bad_dup = open ++ ns ++ "<invoke name=\"get_weather\">" ++
+        ns ++ "<days>NaN" ++ ns ++ "</days>" ++
+        ns ++ "<days>2" ++ ns ++ "</days>" ++
+        ns ++ "</invoke>" ++ close;
+    try std.testing.expectEqualStrings(bad_dup, try dsml(a, bad_dup, tools.array));
 }
