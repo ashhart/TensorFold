@@ -19,11 +19,47 @@ pub fn project(o: Ops, x: Tensor, proj: Projection, h: Matrix, m: usize, f32_out
     const kind: t.Kind = if (f32_out or x.kind != .bf16) .f32 else .bf16;
     const out: Tensor = .{ .ptr = try o.arena.take(m * n * kind.size()), .kind = kind };
     try launch.rotIn(o.l, x.ptr, @backingInt(x.kind), h.suh, xh, m, k, o.stream);
-    try launch.linear(o.l, xh, launch.stored(h.trellis, h.halves, n), h.svh, out.ptr, @backingInt(kind), m, k, n, o.stream);
+    if (m > 16) {
+        try launch.linearGrid(o.l, xh, launch.stored(h.trellis, h.halves, n), h.svh, out.ptr, @backingInt(kind), n, m, k, n, false, o.stream);
+    } else {
+        try launch.linear(o.l, xh, launch.stored(h.trellis, h.halves, n), h.svh, out.ptr, @backingInt(kind), m, k, n, o.stream);
+    }
     if (f32_out or kind == x.kind or x.kind == .f32) return out;
     const narrow: Tensor = .{ .ptr = try o.arena.take(m * n * 2), .kind = x.kind };
     try o.cast(out, narrow, m * n);
     return narrow;
+}
+
+/// Batched single-expert trellis linear into strided fp32 `y` (`WK=4`, 0-ULP bit-exact with `routed`).
+pub fn sharedStrided(o: Ops, x: Tensor, proj: Projection, rows: usize, y: u64, y_stride: usize) Error!void {
+    const h = proj.exl3 orelse return error.BadShape;
+    if (rows == 0 or h.experts != 1 or proj.partial or h.mul24 or h.packed_nb) return error.BadShape;
+    const k: usize = proj.k;
+    const n: usize = proj.n;
+    const xh = try o.arena.take(rows * k * 2);
+    try launch.rotIn(o.l, x.ptr, @backingInt(x.kind), h.suh, xh, rows, k, o.stream);
+    try launch.linearGrid(o.l, xh, launch.stored(h.trellis, h.halves, n), h.svh, y, 0, y_stride, rows, k, n, true, o.stream);
+}
+
+/// Grouped routed trellis linear over compacted (items, members) into strided fp32 y.
+pub fn grouped(o: Ops, x: Tensor, x_div: usize, proj: Projection, items: u64, members: u64, count: usize, pairs: usize, max_rows: usize, y: u64, y_stride: usize) Error!void {
+    const h = proj.exl3 orelse return error.BadShape;
+    const k: usize = proj.k;
+    if (x_div == 0 or count == 0 or h.mul24 or h.packed_nb) return error.BadShape;
+    const xh = try o.arena.take(pairs * k * 2);
+    var it0: usize = 0;
+    while (it0 < count) : (it0 += most_yz) {
+        const g: launch.GroupPlan = .{
+            .items = items + it0 * 3 * 4,
+            .members = members,
+            .count = @min(most_yz, count - it0),
+            .experts = h.experts,
+            .pairs = pairs,
+            .max_rows = max_rows,
+        };
+        try launch.rotInGrouped(o.l, x.ptr, @backingInt(x.kind), x_div, h.suh, g, xh, k, o.stream);
+        try launch.linearGrouped(o.l, xh, h.trellis, h.halves, h.svh, g, y, 0, y_stride, k, proj.n, o.stream);
+    }
 }
 
 /// Each pair's product by its expert of a stack (`ids` int32 a pair, 0: expert 0 alone), fp32 at `y_stride` a row.
@@ -58,7 +94,11 @@ pub fn plain(o: Ops, x: Tensor, proj: Projection, w: u64, m: usize, f32_out: boo
     if (m == 0 or proj.partial) return error.BadShape;
     const kind: t.Kind = if (f32_out) .f32 else x.kind;
     const out: Tensor = .{ .ptr = try o.arena.take(m * proj.n * kind.size()), .kind = kind };
-    try launch.plain(o.l, x.ptr, @backingInt(x.kind), w, out.ptr, @backingInt(kind), m, proj.n, proj.k, o.stream);
+    if (m >= 32) {
+        try launch.plainRows(o.l, x.ptr, @backingInt(x.kind), w, out.ptr, @backingInt(kind), m, proj.n, proj.k, o.stream);
+    } else {
+        try launch.plain(o.l, x.ptr, @backingInt(x.kind), w, out.ptr, @backingInt(kind), m, proj.n, proj.k, o.stream);
+    }
     return out;
 }
 

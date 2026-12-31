@@ -76,6 +76,7 @@ test "HIP record counts stay pinned in their owning files" {
         @import("hip_records_vision.zig").records.len,
         @import("hip_records_sioq_v098.zig").records.len,
         @import("hip_records_draft_ext.zig").records.len,
+        @import("hip_records_exl3_grouped.zig").records.len,
     };
     var expected: usize = hip.own_count;
     inline for (counts) |count| expected += count;
