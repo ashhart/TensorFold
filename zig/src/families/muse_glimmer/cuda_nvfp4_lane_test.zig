@@ -273,25 +273,27 @@ const Target = struct {
         f.layers[0] = .{ .q_proj = try cut(.q, q, h, w), .k_proj = try cut(.k, kv, h, w), .v_proj = try cut(.v, kv, h, w), .gate_proj = try cut(.gate, q, h, w), .o_proj = try cut(.o, h, q, w), .mlp_gate_proj = try cut(.mlp_gate, i, h, w), .mlp_up_proj = try cut(.mlp_up, i, h, w), .mlp_down_proj = try cut(.down, h, i, w) };
         f.weights = .{ .gpa = t.allocator, .config = try config().local(place), .nvfp4 = .{ .gpa = t.allocator, .lm_head = proj(.head, 202048, h), .layers = &f.layers } };
         f.bufs[0] = .{ .d = &p.drv, .ptr = p.next, .len = 0, .borrowed = true };
-        f.kv.stream_bufs = &f.bufs;
-        f.kv.config = f.weights.config;
-        f.kv.plan = try layout.kvPlanForChunk(&f.weights.config, 4096, 64);
+        f.kv = .{ .gpa = t.allocator, .d = &p.drv, .config = f.weights.config, .plan = try layout.kvPlanForChunk(&f.weights.config, 4096, 64), .streams = 1, .max_chunk_rows = 64, .stream_bufs = &f.bufs };
         const e = &f.engine;
-        e.gpa = t.allocator;
-        e.d = &p.drv;
-        e.s = .{ .d = &p.drv, .handle = null };
-        e.ops = &f.glue;
-        e.w = &f.weights;
-        e.kv = &f.kv;
         var q4: @typeInfo(@typeInfo(@TypeOf(e.q4_ops)).optional.child).pointer.child = undefined;
-        e.q4_ops = &q4; // attach() asks for them at --tp; this pass has no taps to fuse
-        e.active_vis = null;
-        e.prompt_pass = false;
-        e.nv = .{};
-        e.max_batch_rows = 64;
-        e.max_logit_rows = 64;
-        e.buffers = .empty;
-        e.scratch_bytes = 0;
+        // One literal: what this fixture does not name (cvec, drafter, active_tree) takes the engine's own default.
+        e.* = .{
+            .gpa = t.allocator,
+            .d = &p.drv,
+            .s = .{ .d = &p.drv, .handle = null },
+            .ops = &f.glue,
+            .q4_ops = &q4, // attach() asks for them at --tp; this pass has no taps to fuse
+            .w = &f.weights,
+            .kv = &f.kv,
+            .lin = undefined, // the dense passes' alone
+            .max_batch_rows = 64,
+            .max_logit_rows = 64,
+            .normed_cap_rows = 64,
+            .logit_cap_rows = 64,
+            .host_ids = &.{},
+            .host_pos = &.{},
+            .sc = undefined, // filled below
+        };
         p.fill(&e.sc);
         try nv_fwd.attach(e, &f.ops, link);
         e.q4_ops = null;
