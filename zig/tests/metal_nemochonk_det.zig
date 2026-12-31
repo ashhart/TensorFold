@@ -520,3 +520,66 @@ test "nemochonk metal determinism: 16-row NAX prefix<=2048 guard and exact tie a
     const stale = simTreeJointMqa(scores[0..prefix_len], keys[0..prefix_len], vals[0..prefix_len], anc_mask, scores[2048..2050], keys[2048..2050], vals[2048..2050], topk, true, &stale_idx);
     try std.testing.expect(stale.bf16 != bf_serial);
 }
+
+test "nemochonk metal determinism: NAX DSA indexer and sparse MQA use dynamic heads and 2D head-tile offsets" {
+    const nax = read(root ++ "kernels/metal/nemochonk/dsa_nax.metal");
+    const prefill = read("zig/src/families/nemochonk/kernels_prefill.zig");
+
+    // Indexer NAX scoring must not hardcode Nano-95B 4-head constants or weight scale.
+    try std.testing.expect(overlaps(nax, "constant constexpr uint IDX_HEADS_MAX = 8u;"));
+    try std.testing.expect(!overlaps(nax, "IDX_HEADS = 4"));
+    try std.testing.expect(!overlaps(nax, "IDX_W_SCALE"));
+    try std.testing.expect(!overlaps(nax, "0.04419417382415922f"));
+
+    const ix = body(nax, "void nc_dsa_ix_scores_nax(");
+    try std.testing.expect(overlaps(ix, "const uint ih = a.ix_heads;"));
+    try std.testing.expect(overlaps(ix, "if (r0 >= a.rows || ih == 0u || ih > IDX_HEADS_MAX) return;"));
+    try std.testing.expect(overlaps(ix, "threadgroup float sm_w[64][IDX_HEADS_MAX];"));
+    try std.testing.expect(!overlaps(ix, "sm_w[64][4]"));
+    try std.testing.expect(overlaps(ix, "device const bfloat* wr = w_ix + ulong(r) * ih;"));
+    try std.testing.expect(overlaps(ix, "for (uint h = 0u; h < ih; ++h) sm_w[tid][h] = float(wr[h]) * a.ix_w_scale;"));
+    try std.testing.expect(overlaps(ix, "ulong(a.row_base + r0) * (ulong(ih) * IDX_DIM)"));
+    try std.testing.expect(overlaps(ix, "dextents<int32_t, 2>(int(ih * IDX_DIM), int(q_rem))"));
+    try std.testing.expect(overlaps(ix, "for (uint h = 0u; h < ih; ++h) {"));
+
+    // Sparse NAX MQA must accept the 2D (row, head_tile) grid and offset Q and output by h_base and a.n_heads.
+    const sp = body(nax, "void nc_dsa_mqa_nax_sparse(");
+    try std.testing.expect(overlaps(sp, "uint2 tg [[threadgroup_position_in_grid]],"));
+    try std.testing.expect(!overlaps(sp, "uint r [[threadgroup_position_in_grid]],"));
+    try std.testing.expect(overlaps(sp, "const uint r = tg.x;"));
+    try std.testing.expect(overlaps(sp, "const uint h_base = tg.y * N_HEADS;"));
+    try std.testing.expect(overlaps(sp, "if (r >= a.rows || h_base >= a.n_heads) return;"));
+    try std.testing.expect(overlaps(sp, "qkv + ulong(r) * a.qkv_stride + h_base * HEAD_DIM"));
+    try std.testing.expect(overlaps(sp, "out + ulong(r) * (a.n_heads * HEAD_DIM) + h_base * HEAD_DIM"));
+    try std.testing.expect(!overlaps(sp, "out + ulong(r) * (N_HEADS * HEAD_DIM);"));
+    // Scope the 2D launch assertion strictly to the dsa_mqa_nax_sparse branch (not the scalar fallback below it).
+    const fn_direct = function(prefill, "pub fn dsaMqaDirect(");
+    const sparse_start = at(fn_direct, "if (k.dsa_mqa_nax_sparse) |p| {");
+    const sparse_end = sparse_start + at(fn_direct[sparse_start..], "return;\n");
+    const sparse_branch = fn_direct[sparse_start..sparse_end];
+    try std.testing.expect(overlaps(sparse_branch, "e.setPipeline(p);"));
+    try std.testing.expect(overlaps(sparse_branch, "e.dispatchGroups(mtl.Size.of(a.rows, (a.n_heads + 15) / 16, 1), mtl.Size.of(256, 1, 1));"));
+}
+
+test "nemochonk metal determinism: partial MQA head tiles use bounded scalar loads and stores" {
+    const prefill = read("zig/src/families/nemochonk/kernels_prefill.zig");
+    const direct = function(prefill, "pub fn dsaMqaDirect(");
+    const full_tiles = "if (a.rows >= 32 and a.n_heads % 16 == 0) {";
+    const start = std.mem.indexOf(u8, direct, full_tiles) orelse return error.TestUnexpectedResult;
+    const branches = direct[start + full_tiles.len ..];
+    const end = at(branches, "\n    }\n");
+    for ([_][]const u8{ "if (k.dsa_mqa_nax_sparse)", "if (k.dsa_mqa_nax)" }) |pipeline| {
+        try std.testing.expectEqual(@as(usize, 1), count(direct, pipeline));
+        try std.testing.expect(overlaps(branches[0..end], pipeline));
+    }
+    const fallback = branches[end..];
+    try std.testing.expect(overlaps(fallback, "e.setPipeline(k.dsa_mqa_direct);"));
+    try std.testing.expect(overlaps(fallback, "mtl.Size.of(a.rows, (a.n_heads + 15) / 16, 1)"));
+
+    const scalar = body(read(root ++ "kernels/metal/nemochonk/dsa.metal"), "void nc_dsa_mqa_direct(");
+    try std.testing.expect(overlaps(scalar, "const bool valid0 = h0 < a.n_heads, valid1 = h1 < a.n_heads;"));
+    try std.testing.expect(overlaps(scalar, "q0[i] = valid0 ? float(q_base[h0 * HEAD_DIM + d]) * MQA_SCALE : 0.0f;"));
+    try std.testing.expect(overlaps(scalar, "q1[i] = valid1 ? float(q_base[h1 * HEAD_DIM + d]) * MQA_SCALE : 0.0f;"));
+    try std.testing.expect(overlaps(scalar, "if (valid0) y_row[h0 * HEAD_DIM + d] = bfloat(acc0[i] * inv0);"));
+    try std.testing.expect(overlaps(scalar, "if (valid1) y_row[h1 * HEAD_DIM + d] = bfloat(acc1[i] * inv1);"));
+}

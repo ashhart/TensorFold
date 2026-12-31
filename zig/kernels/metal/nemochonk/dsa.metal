@@ -340,13 +340,14 @@ inline uint nc_f32_ord(float v) {
 
   const uint h0 = h_base + sg * 2;
   const uint h1 = h0 + 1;
+  const bool valid0 = h0 < a.n_heads, valid1 = h1 < a.n_heads;
   device const bfloat* q_base = qkv + ulong(r) * a.qkv_stride;
   float q0[8], q1[8], acc0[8], acc1[8];
   #pragma clang loop unroll(full)
   for (int i = 0; i < 8; ++i) {
     const uint d = lane * 8 + i;
-    q0[i] = float(q_base[h0 * HEAD_DIM + d]) * MQA_SCALE;
-    q1[i] = float(q_base[h1 * HEAD_DIM + d]) * MQA_SCALE;
+    q0[i] = valid0 ? float(q_base[h0 * HEAD_DIM + d]) * MQA_SCALE : 0.0f;
+    q1[i] = valid1 ? float(q_base[h1 * HEAD_DIM + d]) * MQA_SCALE : 0.0f;
     acc0[i] = 0.0f;
     acc1[i] = 0.0f;
   }
@@ -404,12 +405,12 @@ inline uint nc_f32_ord(float v) {
 
   const float inv0 = (l0 > 0.0f) ? (1.0f / l0) : 0.0f;
   const float inv1 = (l1 > 0.0f) ? (1.0f / l1) : 0.0f;
-  device bfloat* y0 = out + ulong(r) * (a.n_heads * HEAD_DIM) + h0 * HEAD_DIM + lane * 8;
-  device bfloat* y1 = out + ulong(r) * (a.n_heads * HEAD_DIM) + h1 * HEAD_DIM + lane * 8;
+  device bfloat* y_row = out + ulong(r) * (a.n_heads * HEAD_DIM);
   #pragma clang loop unroll(full)
   for (int i = 0; i < 8; ++i) {
-    y0[i] = bfloat(acc0[i] * inv0);
-    y1[i] = bfloat(acc1[i] * inv1);
+    const uint d = lane * 8 + i;
+    if (valid0) y_row[h0 * HEAD_DIM + d] = bfloat(acc0[i] * inv0);
+    if (valid1) y_row[h1 * HEAD_DIM + d] = bfloat(acc1[i] * inv1);
   }
 }
 
