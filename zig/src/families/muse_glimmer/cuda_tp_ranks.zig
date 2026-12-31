@@ -119,7 +119,9 @@ fn fileHash(a: std.mem.Allocator, io: std.Io, path: []const u8) ![32]u8 {
 /// Each safetensors file in name order: its size, header and 64 sampled 4 KiB blocks of tensor bytes.
 fn weightsDigest(a: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    var it = (try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true })).iterate();
+    var opened = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+    defer opened.close(io);
+    var it = opened.iterate();
     while (try it.next(io)) |e| if (std.mem.endsWith(u8, e.name, ".safetensors")) try names.append(a, try a.dupe(u8, e.name));
     std.mem.sort([]const u8, names.items, {}, struct {
         fn less(_: void, x: []const u8, y: []const u8) bool {
@@ -151,7 +153,15 @@ fn weightsDigest(a: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
     return h.finalResult();
 }
 
-/// Every TF_* setting but the rank key's path (each host's own), sorted: a setting may change a kernel's sums.
+/// Settings each host has its own value of: the rank key's path, NCCL's library and the GPU.
+const host_own = [_][]const u8{ "TF_RANK_SECRET_FILE=", "TF_NCCL_LIB=", "TF_CUDA_DEVICE=" };
+
+fn hostOwn(setting: []const u8) bool {
+    for (host_own) |name| if (std.mem.startsWith(u8, setting, name)) return true;
+    return false;
+}
+
+/// Every other TF_* setting, sorted: one may change a kernel's sums.
 fn envDigest() ![32]u8 {
     var h = Sha.init(.{});
     var names: [256][*:0]const u8 = undefined;
@@ -159,7 +169,7 @@ fn envDigest() ![32]u8 {
     var i: usize = 0;
     while (std.c.environ[i]) |e| : (i += 1) {
         const s = std.mem.span(e);
-        if (!std.mem.startsWith(u8, s, "TF_") or std.mem.startsWith(u8, s, "TF_RANK_SECRET_FILE=")) continue;
+        if (!std.mem.startsWith(u8, s, "TF_") or hostOwn(s)) continue;
         if (n == names.len) return error.TooManyTfSettings; // past the table a difference would go unseen
         names[n] = e;
         n += 1;
@@ -242,6 +252,11 @@ pub fn follow(l: *tp.Link, e: *fwd.Engine) !void {
             },
         }
     }
+}
+
+test "tp identity: the key's path, NCCL's library and the GPU may differ between hosts; other settings may not" {
+    for ([_][]const u8{ "TF_RANK_SECRET_FILE=/a", "TF_NCCL_LIB=/b/libnccl.so.2", "TF_CUDA_DEVICE=1" }) |s| try std.testing.expect(hostOwn(s));
+    for ([_][]const u8{ "TF_QMMF_HALF_BELOW=32", "TF_NCCL_LIBRARY=/b", "TF_CUDA_PEER_RING=1" }) |s| try std.testing.expect(!hostOwn(s));
 }
 
 test "tp identity: equal identities agree, and the first differing field is named" {

@@ -1,4 +1,4 @@
-//! Muse-Glimmer NVFP4 at --tp 2|4: rank 0 broadcasts each forward and snapshot step on NCCL; the others replay it.
+//! Muse-Glimmer NVFP4 at --tp 2: rank 0 broadcasts each forward and snapshot step on NCCL; rank 1 replays it.
 const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");
@@ -10,7 +10,7 @@ pub const worlds = [_]u32{ 1, 2 };
 
 pub const Op = enum(u32) { stop = 1, forward, snap_save, snap_restore, idle };
 
-/// One step's header: the op and its numbers; `payload` bytes follow (chains, prompt or verify ids, dropped snapshots).
+/// One step's header: the op and its numbers; `payload` bytes follow (chains, their ids, dropped snapshots).
 pub const Header = extern struct {
     op: u32,
     prompt: u32 = 0,
@@ -35,7 +35,7 @@ pub const ChainWire = extern struct { slot: u32, len: u32, p0: u64 };
 pub const frame_bytes: usize = 8192;
 /// The longest payload: a full prompt chunk's ids, a round's chains and every dropped snapshot id.
 pub const max_payload: usize = 1 << 20;
-/// How long rank 0 waits for the others to take its stop step before it aborts the communicator (a rank is gone).
+/// How long rank 0 waits for the others to take its stop step before it ends without them (a rank is gone).
 pub const stop_ms: usize = 3000;
 
 /// Rank 0's steps to the others on NCCL, on the engine's stream; rank 0 also queues its dropped snapshots here.
@@ -50,7 +50,7 @@ pub const Link = struct {
     next_id: u64 = 1,
     mutex: std.atomic.Mutex = .unlocked,
     dropped: std.ArrayList(u64) = .empty,
-    asleep: bool = true, // rank 0: the others wait on their lines (tp_watch.sleep), not in NCCL, until its next step
+    asleep: bool = true, // rank 0: the others wait on their lines (tp_watch.sleep) until its next step
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, group: *cuda.tp_group.Group, s: cuda.Stream) !Link {
         var dev = try DeviceBuffer.alloc(d, frame_bytes + max_payload);
@@ -81,6 +81,18 @@ pub const Link = struct {
     fn broadcast(l: *Link, at: usize, bytes: usize) !void {
         const g = l.group;
         try g.lib.check(g.lib.api.ncclBroadcast(l.dev.ptr + at, l.dev.ptr + at, bytes, .u8, 0, g.comm, l.s.handle), "ncclBroadcast");
+    }
+
+    /// Every rank's `width` bytes of each row, side by side in rank order in `out`, by way of `block`.
+    pub fn join(l: *Link, mine: u64, block: u64, out: u64, width: usize, rows: usize) !void {
+        if (rows == 0) return;
+        const w = l.world();
+        if (rows == 1) return l.group.allGather(l.s, mine, out, width);
+        try l.group.allGather(l.s, mine, block, rows * width);
+        for (0..w) |r| {
+            const c: cuda.abi.Memcpy2D = .{ .src = block + r * rows * width, .src_pitch = width, .dst = out + r * width, .dst_pitch = w * width, .width = width, .height = rows };
+            try l.d.check(l.d.api.cuMemcpy2DAsync_v2(&c, l.s.handle), "cuMemcpy2DAsync");
+        }
     }
 
     /// Rank 0: `h` and `parts` (with snapshots dropped since the last step) to the other ranks, in step order.
@@ -187,18 +199,17 @@ pub const Link = struct {
     /// Rank 0 has no stream left: the others sleep on their lines until its next step wakes them.
     pub fn idle(l: *Link) void {
         if (l.rank() != 0 or l.asleep) return;
-        l.send(.{ .op = @backingInt(Op.idle) }, &.{}) catch return; // a failed put already stopped every rank (send)
+        l.send(.{ .op = @backingInt(Op.idle) }, &.{}) catch return; // send already stopped every rank
         l.asleep = true;
     }
 
-    /// Rank 0 ends: the others leave their loops; a stop they have not taken within stop_ms aborts the communicator.
+    /// Rank 0 ends: the others leave their loops; if one does not take the stop within stop_ms, the process ends here.
     pub fn stop(l: *Link) !void {
         try l.send(.{ .op = @backingInt(Op.stop) }, &.{});
         try l.ack();
         if (l.settled()) return;
-        std.log.err("--tp: a rank did not take rank 0's stop step within {d} ms: the ranks' communicator is aborted", .{stop_ms});
-        l.group.abort();
-        if (!l.settled()) cuda.tp_watch.stop(); // the stream still waits on the gone rank: a normal exit would join it
+        std.log.err("--tp: a rank did not take rank 0's stop step within {d} ms: rank 0 ends without it", .{stop_ms});
+        cuda.tp_watch.stop(); // captured graphs hold the communicator: its abort would wait on them for good
     }
 
     /// Every rank's byte after the stop step: once it completes, each rank took the step and nothing is in flight.
@@ -217,7 +228,7 @@ pub const Link = struct {
     }
 };
 
-/// The streams every rank serves: the fewest any rank fits or asks for; a --parallel some rank cannot fit is refused.
+/// The streams every rank serves: the fewest any rank fits or asks for; a --parallel past that is refused.
 pub fn served(asked: usize, fewest: u64, fixed: bool) !usize {
     if (fewest == 0) return if (fixed) error.ParallelPastMemory else error.NoStreamFits;
     if (fixed and fewest < asked) return error.ParallelPastMemory;
