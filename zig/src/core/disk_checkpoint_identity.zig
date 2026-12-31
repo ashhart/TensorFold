@@ -74,9 +74,11 @@ fn checkpointMode(h: anytype, a: Allocator, io: std.Io, dir: []const u8, root: ?
         if (names.items.len == 0) return error.NoSafetensors;
     } else {
         try names.appendSlice(scratch, indexed.keys());
+        // .tffp6: a verified key's one backend, Flash Next on Metal, reads none and records no digest of one.
+        const suffixes = [_][]const u8{ ".safetensors", ".tffpw" } ++ if (verified) .{} else .{".tffp6"};
         var it = d.iterate();
         while (try it.next(io)) |e| {
-            for ([_][]const u8{ ".safetensors", ".tffpw", ".tffp6" }) |suffix| {
+            for (suffixes) |suffix| {
                 if (std.mem.endsWith(u8, e.name, suffix)) try names.append(scratch, try scratch.dupe(u8, e.name));
             }
             if (std.mem.endsWith(u8, e.name, ".tffpw")) tfq3_records = true;
