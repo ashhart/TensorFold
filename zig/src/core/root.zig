@@ -255,6 +255,7 @@ test {
     _ = @import("checkpoint_coded_test.zig");
     _ = @import("checkpoint_entropy_test.zig");
     _ = @import("checkpoint_plan_test.zig");
+    _ = @import("checkpoint_open_shards_test.zig");
     _ = @import("checkpoint_fitq.zig");
     _ = checkpoint_identity;
     _ = artifact_resolution;
