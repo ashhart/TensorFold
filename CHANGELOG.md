@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI pull: propagate cancellation cleanly through managed revision, tree, and small-file downloads without publishing partial refs (#12649)
+
 - Metal (iOS): guard macOS ANE worker paths behind `ane.supported` and wire `compile-qwen4-ios` into macOS adapter CI checks (#12745). Thanks to @ThinkOffApp.
 
 - glm(cuda): shard GLM latent KV cache rows across three ranks behind opt-in `TF_GLM_KV_RANKS=1` (#12434). Thanks to @Bizuayeu.
