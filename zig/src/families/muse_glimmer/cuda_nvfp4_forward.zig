@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const fwd = @import("cuda_forward.zig");
 pub const nv = @import("cuda_nvfp4.zig");
 const wts = @import("cuda_weights.zig");
+const cfg_mod = @import("cuda_config.zig");
 const layout = @import("cuda_layout.zig");
 const tp = @import("cuda_tp.zig");
 const prefill_plan = @import("cuda_prefill_plan.zig");
@@ -12,8 +13,8 @@ const Engine = fwd.Engine;
 const Chain = fwd.Chain;
 const Proj = cuda.qlinear.Weight;
 
-/// The engine's NVFP4 state: kernels, lane partials (decode rounds up to `rows`), row ids, and at --tp the ranks' sums.
-pub const Nv = struct { ops: ?*const nv.Ops = null, part: u64 = 0, rows: usize = 0, iota: u64 = 0, tp: ?*tp.Link = null, gather: u64 = 0, tap_mask: u64 = 0 };
+/// The engine's NVFP4 state: kernels, lane partials (decode rounds up to `rows`), row ids, --tp's join buffers.
+pub const Nv = struct { ops: ?*const nv.Ops = null, part: u64 = 0, rows: usize = 0, iota: u64 = 0, tp: ?*tp.Link = null, block: u64 = 0, wide: u64 = 0, tap_mask: u64 = 0 };
 
 /// Lane slice partials the widest decode round (at most `rows`, capped at the logit rows) takes over every projection.
 fn partBytes(ops: *const nv.Ops, nw: *const nv.Nvfp4Weights, head: bool, rows: usize) usize {
@@ -25,15 +26,21 @@ fn partBytes(ops: *const nv.Ops, nw: *const nv.Nvfp4Weights, head: bool, rows: u
     return part;
 }
 
-/// Device scratch attach() adds over the dense scratch: lane partials and the row id table.
+/// Each of --tp's two join buffers: `rows` rows as wide as the widest the ranks join (0 on one GPU).
+fn joinBytes(cfg: *const cfg_mod.Config, rows: usize) u64 {
+    if (cfg.tp.world == 1) return 0;
+    const inputs = cfg.tp.world * @max(cfg.heads * cfg.head_dim, cfg.intermediate);
+    return @as(u64, rows) * @max(inputs, cfg.hidden) * cfg.dtype.byteSize();
+}
+
+/// Device scratch attach() adds over the dense scratch: lane partials, the row id table and --tp's join buffers.
 pub fn scratchBytes(ops: *const nv.Ops, w: *const wts.Weights, max_batch_rows: usize) u64 {
     const nw = &(w.nvfp4 orelse return 0);
     const cfg = &w.config;
-    const sums: u64 = if (cfg.tp.world > 1) @as(u64, cfg.tp.world) * max_batch_rows * cfg.hidden * @sizeOf(f32) else 0;
-    return partBytes(ops, nw, cfg.tp.rank == 0, @min(max_batch_rows, layout.max_logit_rows)) + max_batch_rows * @sizeOf(u32) + sums;
+    return partBytes(ops, nw, cfg.tp.rank == 0, @min(max_batch_rows, layout.max_logit_rows)) + max_batch_rows * @sizeOf(u32) + 2 * joinBytes(cfg, max_batch_rows);
 }
 
-/// Allocate the lane's slice partials for the engine's widest decode round, the row ids, and the ranks' sums at --tp.
+/// Allocate the lane's slice partials for the engine's widest decode round, the row ids, and --tp's join buffers.
 pub fn attach(e: *Engine, ops: *const nv.Ops, link: ?*tp.Link) !void {
     const nw = &(e.w.nvfp4 orelse return error.UnsupportedDtype);
     const cfg = &e.w.config;
@@ -41,7 +48,9 @@ pub fn attach(e: *Engine, ops: *const nv.Ops, link: ?*tp.Link) !void {
     if (link != null and e.q4_ops == null) return error.BuiltWithoutKernels;
     e.nv.rows = @min(e.max_batch_rows, e.max_logit_rows);
     e.nv.part = try e.allocBuf(partBytes(ops, nw, cfg.tp.rank == 0, e.nv.rows));
-    if (link) |l| e.nv.gather = try e.allocBuf(l.world() * e.max_batch_rows * cfg.hidden * @sizeOf(f32));
+    if (link != null) for ([_]*u64{ &e.nv.block, &e.nv.wide }) |b| {
+        b.* = try e.allocBuf(joinBytes(cfg, e.max_batch_rows));
+    };
     e.nv.tp = link;
     const iota = try e.gpa.alloc(u32, e.max_batch_rows);
     defer e.gpa.free(iota);
@@ -57,48 +66,31 @@ fn proj(e: *const Engine, ops: *const nv.Ops, w: Proj, x: u64, out: u64, rows: u
     return ops.linear().decode(e.s, w, in, out, rows);
 }
 
-/// This rank's unscaled FP32 partial for `w` (scale 1.0); returns the global scale to apply once after gather.
-pub fn rankPartial(s: cuda.Stream, ops: *const nv.Ops, w: Proj, x: u64, part: u64, out: u64, rows: u32, prompt_pass: bool) !f32 {
-    const q = switch (w) {
-        .nvfp4 => |q| q,
-        else => return error.UnsupportedDtype,
-    };
-    if (rows == 0) return q.scale;
-    var unscaled = q;
-    unscaled.scale = 1.0;
-    const in: cuda.qlinear.Rows = .{ .x = x, .part = part };
-    if (prompt_pass) try ops.linear().promptF32(s, .{ .nvfp4 = unscaled }, in, out, rows) else try ops.linear().decodeF32(s, .{ .nvfp4 = unscaled }, in, out, rows);
-    return q.scale;
+/// The rows o or down reads: `x`, with the ranks' columns (`width` bytes a rank) joined at --tp.
+fn joinIn(e: *const Engine, x: u64, width: u64, rows: u32) !u64 {
+    const t = e.nv.tp orelse return x;
+    try t.join(x, e.nv.block, e.nv.wide, width, rows);
+    return e.nv.wide;
 }
 
-/// Sum `world` gathered unscaled FP32 partials in rank order, multiply once by `scale`, and round to BF16.
-pub fn reduceRanks(s: cuda.Stream, ops: *const nv.Ops, gathered: u64, out: u64, total: u64, world: u32, scale: f32) !void {
-    if (total == 0) return;
-    if (world == 0) return error.UnsupportedTp;
-    var a: cuda.Args = .{};
-    a.add(gathered);
-    a.add(out);
-    a.add(@as(i64, @intCast(total)));
-    a.add(@as(i32, @intCast(world)));
-    a.add(scale);
-    try cuda.launch.launch(ops.lane.reduce[@backingInt(cuda.qmmf.Out.bf16)], .{
-        .grid = .{ .x = @intCast((total + 255) / 256), .y = 1, .z = 1 },
-        .block = .{ .x = 256, .y = 1, .z = 1 },
-        .pdl = false,
-    }, s, &a);
+/// Bytes of one o or down output row this rank computes.
+fn outWidth(e: *const Engine, world: usize) u64 {
+    return e.w.config.hidden / world * e.w.config.dtype.byteSize();
 }
 
-/// At --tp: this rank's unscaled FP32 partial of `w`, all-gathered, then summed and scaled once into BF16 `out`.
-fn rankedProj(e: *const Engine, ops: *const nv.Ops, t: *tp.Link, w: Proj, x: u64, out: u64, rows: u32) !void {
-    if (rows == 0) return;
-    const n: u64 = @as(u64, rows) * e.w.config.hidden;
-    const mine = e.nv.gather + t.rank() * n * @sizeOf(f32);
-    const scale = try rankPartial(e.s, ops, w, x, e.nv.part, mine, rows, e.prompt_pass);
-    try t.group.allGather(e.s, mine, e.nv.gather, n * @sizeOf(f32));
-    try reduceRanks(e.s, ops, e.nv.gather, out, n, @intCast(t.world()), scale);
+/// Where o or down writes: the sublayer rows, or this rank's place among the columns joinOut joins at --tp.
+fn outAt(e: *const Engine, rows: u32) u64 {
+    const t = e.nv.tp orelse return e.sc.sublayer;
+    return (if (rows == 1) e.sc.sublayer else e.nv.block) + t.rank() * rows * outWidth(e, t.world());
 }
 
-/// Bitmask of layers where rank 0's drafter taps fire at `total_rows`, so every rank picks the same post-norm path.
+/// The ranks' o or down columns side by side in the sublayer rows; each was summed whole on its own rank.
+fn joinOut(e: *const Engine, rows: u32) !void {
+    const t = e.nv.tp orelse return;
+    try t.join(outAt(e, rows), e.nv.block, e.sc.sublayer, outWidth(e, t.world()), rows);
+}
+
+/// Bitmask of layers where rank 0's drafter taps fire at `total_rows`: every rank picks the same post-norm path.
 pub fn drafterTapMask(e: *const Engine, total_rows: usize) u64 {
     const dr = e.drafter orelse return 0;
     if (total_rows > dr.max_ctx_rows) return 0;
@@ -139,13 +131,6 @@ pub fn stepped(e: *Engine, t: *tp.Link, chains: []const Chain, total_rows: usize
         cuda.tp_watch.fatal(@errorName(err));
         return err;
     };
-}
-
-/// forwardChains over prompt rows: NVFP4 takes its prompt GEMM, so a row's bits never depend on the chunk cut.
-pub fn forwardPrompt(e: *Engine, chains: []const Chain, emit_from: usize, emit_count: usize) !void {
-    e.prompt_pass = true;
-    defer e.prompt_pass = false;
-    return e.forwardChains(chains, emit_from, emit_count);
 }
 
 /// One batched NVFP4 pass over `chains`: prompt rows by the prompt GEMM, decode and verify rows by the lane.
@@ -206,13 +191,16 @@ pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usiz
             off += c_rows;
         }
 
-        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows) else try proj(e, ops, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows);
+        try proj(e, ops, ly.o_proj, try joinIn(e, e.sc.attn_out, q_row, rows), outAt(e, rows), rows);
+        try joinOut(e, rows);
         try e.ops.launchPostNormResidual(e.s, rows, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
         const gu = [_]Proj{ ly.mlp_gate_proj, ly.mlp_up_proj };
         try projMany(e, ops, &gu, e.sc.normed, &.{ e.sc.mlp_gate, e.sc.mlp_up }, rows);
         try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
+        try proj(e, ops, ly.mlp_down_proj, try joinIn(e, e.sc.mlp_act, @as(u64, inter) * elem, rows), outAt(e, rows), rows);
+        try joinOut(e, rows);
+
         const next_w = if (is_last) nw.final_norm else nw.layers[li + 1].input_layernorm;
-        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows) else try proj(e, ops, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows);
         const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
         const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;
         var tap_ptr: u64 = 0;
