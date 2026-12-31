@@ -5,7 +5,7 @@ unchanged, and no decode speedup is claimed.
 
 ## Environment and revision
 
-- Base revision `95723eff10d9978374aabb627e2933ca70f19298` (uncommitted worktree).
+- Base revision `95723eff10d9978374aabb627e2933ca70f19298`, head `a6a2e88ca54e6214a15a101a3a5a67b7f0758e0b`.
 - Apple M5 Ultra, `applegpu_g17`, macOS 27.0, Metal 4.1, Zig 0.17.0.
 - Checkpoint `Mia-AiLab/NemoChonk-Flash-422B-A24B-Preview-FITQ2-3.5bpw` at
   `382e7a98a2a53b4e49c1c2e84782aa638bafaaef` (52 blocks, 36 MoE, 160.71 GiB text).
