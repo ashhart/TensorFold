@@ -1,4 +1,4 @@
-//! Ling's window kernels: sparse attention's steps against the plain kernel, norm and router against float64.
+//! Ling's window kernels: sparse attention's steps against the plain kernel, the norm against float64.
 const std = @import("std");
 const mtl = @import("metal");
 const contract = @import("contract");
@@ -16,15 +16,17 @@ const BUDGET = 512;
 const EPS: f32 = 1e-6;
 const SCALE: f32 = 0.072;
 
+/// `inf_score`: the weights take a new maximum of +inf for any other.
+pub const Fault = enum { none, plain, inf_score };
+
 pub const Which = enum {
     scores,
     weights,
     sums,
     norm,
-    router,
 
     fn attends(w: Which) bool {
-        return w != .norm and w != .router;
+        return w != .norm;
     }
 
     fn function(w: Which) []const u8 {
@@ -33,7 +35,6 @@ pub const Which = enum {
             .weights => "tf_ling_csa_key_weights",
             .sums => "tf_ling_csa_key_sums",
             .norm => "tf_ling_add_rms_norm",
-            .router => "tf_ling_bf16_nax_ks4_f32",
         };
     }
 
@@ -41,18 +42,17 @@ pub const Which = enum {
         return switch (w) {
             .scores, .weights, .sums => sources.csa_indexer,
             .norm => sources.bf16_proj,
-            .router => sources.bf16_nax,
         };
     }
 
     /// The planted fault: a part of the inputs is left out, or the maximum never rises.
-    fn edit(w: Which) [2][]const u8 {
+    fn edit(w: Which, fault: Fault) [2][]const u8 {
+        if (fault == .inf_score) return .{ "inf ? 0x7FC00000u : ", "" };
         return switch (w) {
             .scores => .{ "dot[h] = fma(qr[h].y, float(kr[t].y), dot[h]);", "" },
-            .weights => .{ "(score > m ? 0x80000000u : 0u)", "0u" },
+            .weights => .{ "sign = score > m ? 0x80000000u : 0u", "sign = 0u" },
             .sums => .{ "if (b * 4u + t >= keys.count) break;", "if (b * 4u + t + 1u >= keys.count) break;" },
             .norm => .{ "for (uint i = 0u; i < 8u; ++i) total += part[i];\n    const float r = precise::rsqrt(total / float(a.D) + a.eps);\n    for (uint at = t;", "for (uint i = 0u; i < 7u; ++i) total += part[i];\n    const float r = precise::rsqrt(total / float(a.D) + a.eps);\n    for (uint at = t;" },
-            .router => .{ "const float v = part[0][r][cc] + part[1][r][cc] + part[2][r][cc] + part[3][r][cc];\n        Y[ulong(m0 + r) * a.ldy + a.col_off + n0 + cc] = v;", "const float v = part[0][r][cc] + part[1][r][cc] + part[2][r][cc];\n        Y[ulong(m0 + r) * a.ldy + a.col_off + n0 + cc] = v;" },
         };
     }
 };
@@ -78,7 +78,6 @@ pub fn spec(w: Which) c.Spec {
         .{ .rows = 5, .n = HEADS * LAT, .k = 2051 }, .{ .rows = 2, .n = HEADS * LAT, .k = 2048 }, .{ .rows = 16, .n = HEADS * LAT, .k = 257 },
     };
     const norm = [_]c.Shape{ .{ .rows = 5, .n = 4096, .k = 4096 }, .{ .rows = 1, .n = 4096, .k = 4096 }, .{ .rows = 8, .n = 8192, .k = 8192 }, .{ .rows = 2, .n = 1000, .k = 1000 } };
-    const router = [_]c.Shape{ .{ .rows = 5, .n = 512, .k = 4096 }, .{ .rows = 1, .n = 512, .k = 4096 }, .{ .rows = 8, .n = 512, .k = 256 }, .{ .rows = 17, .n = 256, .k = 512 } };
     return switch (w) {
         .scores, .weights, .sums => .{
             .name = switch (w) {
@@ -94,7 +93,6 @@ pub fn spec(w: Which) c.Spec {
             .served = &attend,
         },
         .norm => .{ .name = "metal ling window tf_ling_add_rms_norm", .accum = .f32, .depth = normDepth, .ops = 6, .mids = 1, .out = .bf16, .in_place = true, .served = &norm, .sums = .{ .f16 = 0, .bf16 = 0, .why = "the output's own BF16 rounding is wider than a sum's miss" } },
-        .router => .{ .name = "metal ling window tf_ling_bf16_nax_ks4_f32", .accum = .f32, .depth = onePerKey, .out = .f32, .served = &router },
     };
 }
 
@@ -125,12 +123,12 @@ pub const Probe = struct {
     a: std.mem.Allocator,
     rig: rig_.Rig,
     which: Which,
-    planted: bool,
+    fault: Fault,
     lib: mtl.Library,
     pipes: [4]?mtl.Pipeline = @splat(null),
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
     arena: std.heap.ArenaAllocator,
-    // attention: q, qlat, the keys; the norm: x, delta, w; the router: x, w
+    // attention: q, qlat, the keys; the norm: x, delta, w
     x: []u16 = &.{},
     y: []u16 = &.{},
     w: []u16 = &.{},
@@ -144,14 +142,14 @@ pub const Probe = struct {
     old: rig_.Ref = undefined,
     out: [2]rig_.Ref = undefined,
 
-    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, which: Which, planted: bool) !Probe {
+    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, which: Which, fault: Fault) !Probe {
         const plain = which.source();
-        const e = which.edit();
+        const e = which.edit(fault);
         if (std.mem.count(u8, plain, e[0]) != 1) return error.ControlEditMissing;
-        const text = if (planted) try std.mem.replaceOwned(u8, a, plain, e[0], e[1]) else try a.dupe(u8, plain);
+        const text = if (fault != .none) try std.mem.replaceOwned(u8, a, plain, e[0], e[1]) else try a.dupe(u8, plain);
         defer a.free(text);
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
-        var p: Probe = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .which = which, .planted = planted, .lib = lib, .arena = .init(a) };
+        var p: Probe = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .which = which, .fault = fault, .lib = lib, .arena = .init(a) };
         errdefer p.deinit();
         const names: []const []const u8 = if (which.attends()) &.{ Which.scores.function(), Which.weights.function(), Which.sums.function(), "tf_ling_mla_sparse_attend" } else &.{which.function()};
         for (names, 0..) |n, i| p.pipes[i] = try mtl.Pipeline.init(device, lib, n, false);
@@ -169,13 +167,15 @@ pub const Probe = struct {
 
     pub fn kernel(p: *Probe) g.Kernel {
         var k: g.Kernel = .{ .spec = spec(p.which), .ctx = p, .vt = if (p.which.attends()) &vt else &plain_vt };
-        if (p.planted) {
+        if (p.fault == .inf_score) {
+            k.spec.name = "control: metal ling window csa_key_weights, a +inf score weighs 1";
+            k.control = .nonfinite;
+        } else if (p.fault == .plain) {
             k.spec.name = switch (p.which) {
                 .scores => "control: metal ling window csa_key_scores, a rope dim is left out",
                 .weights => "control: metal ling window csa_key_weights, the maximum never rises",
                 .sums => "control: metal ling window csa_key_sums, the last key is left out",
                 .norm => "control: metal ling window add_rms_norm, a simdgroup's squares are left out",
-                .router => "control: metal ling window bf16_nax_ks4_f32, a quarter of the inputs is left out",
             };
             k.control = .shapes;
         }
@@ -222,29 +222,6 @@ pub const Probe = struct {
                 p.in[1] = try p.rig.input(std.mem.sliceAsBytes(p.w));
                 for (&p.out) |*o| o.* = try p.rig.output(p.x.len * 2);
             },
-            .router => {
-                p.x = try random(rng, a, s.rows * s.k);
-                p.w = try random(rng, a, s.n * s.k);
-                if (fill == .stress) {
-                    whole(rng, p.x, 64);
-                    const h = s.k / 2;
-                    for (0..s.rows) |r| for (0..h) |i| {
-                        const v = c.fromBf16(p.x[r * s.k + i]);
-                        p.x[r * s.k + h + i] = c.toBf16(@floatCast(v + @as(f64, if (i < 8) 1 else 0)));
-                    };
-                    for (0..s.n) |n| for (0..h) |i| {
-                        const v: f32 = @floatFromInt(1 + rng.uintLessThan(u32, 7));
-                        p.w[n * s.k + i] = c.toBf16(v);
-                        p.w[n * s.k + h + i] = c.toBf16(-v);
-                    };
-                }
-                if (fill == .nonfinite) for (put[0..@min(put.len, s.rows)], 0..) |v, r| {
-                    p.x[r * s.k + 77 * (r + 1)] = v;
-                };
-                p.in[0] = try p.rig.input(std.mem.sliceAsBytes(p.x));
-                p.in[1] = try p.rig.input(std.mem.sliceAsBytes(p.w));
-                p.out[0] = try p.rig.output(s.rows * s.n * 4);
-            },
         }
         return true;
     }
@@ -256,14 +233,14 @@ pub const Probe = struct {
         const visible: u32 = @intCast(if (picked) s.k + BUDGET * 4 else s.k);
         p.slot_keys = (visible + 3) / 4 * 4 + 8;
         p.x = try random(rng, a, s.rows * HEADS * QD);
-        p.w = try random(rng, a, 2 * @as(usize, p.slot_keys) * KEY);
+        p.w = try random(rng, a, 3 * @as(usize, p.slot_keys) * KEY);
         p.qlat = try a.alloc(f32, s.rows * HEADS * LAT);
         for (p.qlat) |*v| v.* = rng.float(f32) * 2 - 1;
         p.rows = try a.alloc(Row, s.rows);
         p.top = try a.alloc(u32, s.rows * BUDGET);
         p.counts = try a.alloc(u32, s.rows);
         for (p.rows, p.counts, 0..) |*r, *n, i| {
-            r.* = .{ .slot = @intCast(i % 2), .pos = visible - 1 };
+            r.* = .{ .slot = if (i == 3) 2 else @intCast(i % 2), .pos = visible - 1 };
             n.* = if (picked) BUDGET else 0;
             for (p.top[i * BUDGET ..][0..BUDGET], 0..) |*b, j| b.* = @intCast(2 * j + rng.uintLessThan(usize, 2));
         }
@@ -277,6 +254,10 @@ pub const Probe = struct {
             p.x[(r * HEADS + 3 + 9 * r) * QD + 128 + 63] = c.toBf16(v);
             p.qlat[(r * HEADS + 40 + r) * LAT + 100] = v;
         };
+        if (fill == .nonfinite and s.rows > 3) { // the last key of a slot of its own: one +inf score a head
+            p.w[(2 * @as(usize, p.slot_keys) + visible - 1) * KEY + 100] = c.toBf16(std.math.inf(f32));
+            for (0..HEADS) |h| p.qlat[(3 * HEADS + h) * LAT + 100] = 0.5;
+        }
         const slices = [_][]const u8{ std.mem.sliceAsBytes(p.x), std.mem.sliceAsBytes(p.qlat), std.mem.sliceAsBytes(p.rows), std.mem.sliceAsBytes(p.top), std.mem.sliceAsBytes(p.counts) };
         for (slices, &p.in) |b, *r| r.* = try p.rig.input(b);
         p.old = try p.rig.input(std.mem.sliceAsBytes(p.w));
@@ -328,12 +309,6 @@ pub const Probe = struct {
                 bind(e, &.{ p.out[0], p.in[0], p.in[1], p.out[1] });
                 e.setValue(extern struct { D: u32, x_stride: u32, y_stride: u32, eps: f32 }{ .D = k, .x_stride = k, .y_stride = k, .eps = EPS }, 4);
                 e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-            },
-            .router => {
-                bind(e, &.{ p.in[0], p.in[1], p.out[0] });
-                const n: u32 = @intCast(p.shape.n);
-                e.setValue([8]u32{ @intCast(rows), n, k, k, n, 0, 0, 0 }, 3);
-                e.dispatchGroups(mtl.Size.of(n / 16, (rows + 15) / 16, 1), mtl.Size.of(128, 1, 1));
             },
         }
         try p.rig.finish(pass);
@@ -396,15 +371,6 @@ pub const Probe = struct {
                 const scale = 1 / @sqrt(total(acc, order, t) / @as(f64, @floatFromInt(s.k)) + EPS);
                 for (0..s.k) |i| want[(s.rows + r) * s.k + i] = want[r * s.k + i] * scale * c.fromBf16(p.w[i]);
             },
-            .router => for (0..s.rows) |r| for (0..s.n) |n| {
-                var size: f64 = 0;
-                for (t, 0..) |*v, i| {
-                    v.* = @as(f64, c.fromBf16(p.x[r * s.k + i])) * c.fromBf16(p.w[n * s.k + i]);
-                    size += @abs(v.*);
-                }
-                want[r * s.n + n] = total(acc, order, t);
-                if (mag) |m| m[r * s.n + n] = size;
-            },
         }
         if (p.which == .norm) if (mag) |m| for (m, want) |*o, w| {
             o.* = @abs(w);
@@ -426,7 +392,7 @@ pub const Probe = struct {
             const s = dot * SCALE;
             const x = @exp(-@abs(m - s));
             const decay = if (m == -std.math.inf(f64)) 0 else if (s > m) x else 1;
-            const w = if (s > m) 1 else x;
+            const w = if (s > m) 1 + (s - s) else x;
             l = l * decay + w;
             for (o, mag, k[0..LAT]) |*v, *z, y| {
                 v.* = v.* * decay + w * c.fromBf16(y);
@@ -459,11 +425,11 @@ pub const Suite = struct {
     pub fn collect(s: *Suite, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !void {
         for (std.enums.values(Which)) |w| {
             if (only) |o| if (std.mem.indexOf(u8, spec(w).name, o) == null) continue;
-            if (w == .router and !s.device.tensorUnits()) continue;
-            for ([_]bool{ false, true }) |planted| {
+            for (std.enums.values(Fault)) |fault| {
+                if (fault == .inf_score and w != .weights) continue;
                 const p = try s.a.create(Probe);
                 errdefer s.a.destroy(p);
-                p.* = try Probe.init(s.a, s.device, s.queue, w, planted);
+                p.* = try Probe.init(s.a, s.device, s.queue, w, fault);
                 errdefer p.deinit();
                 try contract.register(s.a, &s.probes, kernels, p, p.kernel());
             }

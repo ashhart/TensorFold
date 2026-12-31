@@ -42,7 +42,7 @@ struct LingProjArgs {
     for (uint at = t; at < a.D; at += SPAN) {
 #pragma clang loop unroll(full)
         for (uint j = 0u; j < N; ++j) {
-            const uint i = min(at + j * 256u, a.D - 1u);
+            const uint i = at + j * 256u < a.D ? at + j * 256u : at;
             v[j] = x[i];
             u[j] = d[i];
             g[j] = w[i];
@@ -67,7 +67,7 @@ struct LingProjArgs {
         if (a.D > SPAN) {
 #pragma clang loop unroll(full)
             for (uint j = 0u; j < N; ++j) {
-                const uint i = min(at + j * 256u, a.D - 1u);
+                const uint i = at + j * 256u < a.D ? at + j * 256u : at;
                 v[j] = x[i];
                 g[j] = w[i];
             }
