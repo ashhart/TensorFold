@@ -34,13 +34,14 @@ test "served TP settings: each overlap and launch choice separates mismatched ra
     Fake.pairs = &.{};
     const base = try digest("TF_DSV41_PREFILL=cone");
     const choices = [_][2][]const u8{
-        .{ "TF_DSV41_PREFILL_CHUNK", "1024" }, .{ "TF_DSV41_PF_OVERLAP", "2" },
-        .{ "TF_DSV41_PF_OVERLAP_SITE", "1" },  .{ "TF_DSV41_PF_TBO", "1" },
-        .{ "TF_DSV41_BRANCHES", "1" },         .{ "TF_DSV41_MHC_SITE_ROWS", "256" },
-        .{ "TF_DSV41_STREAM_RB", "1" },        .{ "TF_DSV41_KV_NORM_STORE", "1" },
-        .{ "TF_DSV41_ROUTER_GROUP_ROT", "1" }, .{ "TF_DSV41_R1", "1" },
-        .{ "TF_DSV41_X3LD_EPI", "1" },         .{ "TF_DSV41_CUDA_FUSE_DEC", "1" },
-        .{ "TF_DSV41_INDEX_BOUND", "1" },      .{ "TF_DSV41_MHC_PFDEC", "16" },
+        .{ "TF_DSV41_PREFILL_CHUNK", "1024" },  .{ "TF_DSV41_PF_OVERLAP", "2" },
+        .{ "TF_DSV41_PF_OVERLAP_SITE", "1" },   .{ "TF_DSV41_PF_TBO", "1" },
+        .{ "TF_DSV41_BRANCHES", "1" },          .{ "TF_DSV41_MHC_SITE_ROWS", "256" },
+        .{ "TF_DSV41_STREAM_RB", "1" },         .{ "TF_DSV41_KV_NORM_STORE", "1" },
+        .{ "TF_DSV41_ROUTER_GROUP_ROT", "1" },  .{ "TF_DSV41_R1", "1" },
+        .{ "TF_DSV41_X3LD_EPI", "1" },          .{ "TF_DSV41_CUDA_FUSE_DEC", "1" },
+        .{ "TF_DSV41_INDEX_BOUND", "1" },       .{ "TF_DSV41_MHC_PFDEC", "16" },
+        .{ "TF_DSV41_DRAFT_FULL_MARKOV", "1" },
     };
     for (choices) |choice| {
         Fake.pairs = &.{choice};
