@@ -88,7 +88,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 13. MoE grouped | done [#605] | done [#1351] M[#2784]; C TFQ3 [#5602] | done [#864]; paired C prompt experiment; routed TFQ3 C prefill open | no (dense) | done [#558] |
 | 14. CUDA graphs | done¹ | done [#1786] | done [#2279] (opt-in) | done [#1174] | done [#615] |
 | 15. MTP | done [#1562]; dense C done [#3582] | done [#1925] | done [#1585]; wide C done [#2257] | done [#1385] | done [#997] |
-| 16. DFlash(2) | done [#1465] | yes | done C[#979] (prompt taps only), open M[#3152] | done C¹ M[#879] | yes |
+| 16. DFlash(2) | done [#1465] | yes | done C[#979] (prompt taps only), open M[#3152] | done C¹ M[#879] | done C (#11130), targets without an MTP head |
 | 17. DSpark | yes | yes | yes | yes | yes |
 | 18. Copy drafts | done [#1477] | done [#468]; wide C open | done [#2146]; wide C done [#2257] | done [#2022] | done [#1974] |
 | 19. Shared drafts | done [#1562] | no (null [#1762]) | done [#1779]; sampled CUDA windows share a logit gather; cap C done [#2257] | done [#1779] | done [#768] |
