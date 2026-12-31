@@ -1,4 +1,5 @@
 """KL of a checkpoint's answers from a reference checkpoint's, over the prompt rows tools/quality_receipt scores."""
+import itertools
 import json
 import math
 import runpy
@@ -10,7 +11,8 @@ python3 kl.py table OUT...
 
 run: quality_receipt, less its second pass, which asks again for tokens only one side lists and stops at a near tie.
 table: a row is one position of A's own greedy answer, scored by both. Tokens both list keep their probability and the
-rest is one bin on each side, so the KL is a lower bound. Means and standard errors are over prompts."""
+rest is one bin on each side, so the KL is a lower bound. Means and standard errors are over prompts,
+and each kind of prompt has its own mean."""
 
 
 def rows(path):
@@ -25,16 +27,29 @@ def divergence(a, b):
     return max(sum(p[t] * math.log(p[t] / q[t]) for t in both if p[t] > 0) + left[0] * math.log(left[0] / left[1]), 0.0)
 
 
+def error(values):
+    return statistics.stdev(values) / math.sqrt(len(values))
+
+
 def table(folders):
-    print("| run | prompts | KL | standard error | best token the same |\n| --- | --- | --- | --- | --- |")
+    kls, same = {}, {}
     for folder in folders:
         a, b = (rows(f"{folder}/{side}.json") for side in ("reference", "optin"))
         if a.keys() != b.keys() or any([r["id"] for r in a[n]] != [r["id"] for r in b[n]] for n in a):
             sys.exit(f"{folder}: the two sides scored different positions")
-        kl = [statistics.mean(map(divergence, a[n], b[n])) for n in a]
-        same = [statistics.mean(x["best"] == y["best"] for x, y in zip(a[n], b[n])) for n in a]
-        error = statistics.stdev(kl) / math.sqrt(len(kl))
-        print(f"| {folder} | {len(kl)} | {statistics.mean(kl):.5f} | {error:.5f} | {100 * statistics.mean(same):.2f} % |")
+        kls[folder] = {n: statistics.mean(map(divergence, a[n], b[n])) for n in a}
+        same[folder] = [statistics.mean(x["best"] == y["best"] for x, y in zip(a[n], b[n])) for n in a]
+    kinds = sorted({n.split("-")[0] for n in kls[folders[0]]})
+    print("| run | prompts | KL | standard error | best token the same | " + " | ".join(kinds) + " |")
+    print("| --- " * (5 + len(kinds)) + "|")
+    for folder, kl in kls.items():
+        by_kind = " | ".join(f"{statistics.mean(x for n, x in kl.items() if n.split('-')[0] == k):.5f}" for k in kinds)
+        values = list(kl.values())
+        print(f"| {folder} | {len(kl)} | {statistics.mean(values):.5f} | {error(values):.5f} | {100 * statistics.mean(same[folder]):.2f} % | {by_kind} |")
+    for a, b in itertools.combinations(folders, 2):
+        if kls[a].keys() == kls[b].keys():
+            apart = [kls[a][n] - kls[b][n] for n in kls[a]]
+            print(f"{a} less {b}, prompt by prompt: {statistics.mean(apart):+.5f}, standard error {error(apart):.5f}")
 
 
 def run(tool, *args):
