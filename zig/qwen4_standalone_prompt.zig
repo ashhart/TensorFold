@@ -45,6 +45,24 @@ test "qwen4 standalone prompt: default options give the engine options as before
     try t.expectEqualStrings("expert_cache_bytes", p.name());
 }
 
+test "qwen4 standalone prompt: Vulkan validates requested windows before short-context clamping" {
+    var p: cfg.Problem = .{};
+    for ([_]usize{ 1, 5, 16, 32 }) |context| {
+        for ([_]usize{ 0, 17, std.math.maxInt(usize) }) |window| {
+            const o: Vulkan = .{ .context = context, .max_tokens = 1, .device = null, .budget = null, .window = window };
+            try t.expectError(error.UnsupportedQwen4, o.check(&p));
+            try t.expectEqualStrings("--window", p.name());
+            try t.expectError(error.UnsupportedQwen4, o.engine(7, &p));
+            try t.expectEqualStrings("--window", p.name());
+        }
+        for ([_]usize{ 1, 16 }) |window| {
+            const o: Vulkan = .{ .context = context, .max_tokens = 1, .device = null, .budget = null, .window = window };
+            try o.check(&p);
+            try t.expectEqual(@min(window, context), (try o.engine(7, &p)).window);
+        }
+    }
+}
+
 test "qwen4 standalone prompt: each window is admitted at its own plan's bytes and refused one byte below" {
     var p: cfg.Problem = .{};
     var c = try cfg.parse(t.allocator, @embedFile("src/families/qwen4/fixtures/native-dense.json"), &p);
