@@ -52,7 +52,7 @@ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--early-h
     " [--compact-at COMPACT_AT] [--compact-keep COMPACT_KEEP]" ++
     " [--compact-memory COMPACT_MEMORY] [--precog-dir DIR] [--slide] [--slide-graph SLIDE_GRAPH] [--slide-drift-gate] [--slide-forget] [--parallel PARALLEL]" ++
     " [--cortheon] [--execution-witness] [--usage-spec] [--myelin] [--myelin-cache-dir DIR] [--myelin-no-cache] [--myelin-day0] [--allow-myelin-install]" ++
-    " [--no-pull] [--no-update-check] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
+    " [--no-pull] [--no-update-check] [--oom-score-adj N] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
     " [--segments SEGMENTS] model\n";
 const not_lanes = "--recall drafts from a record in the lane engine's rounds, " ++
     "which this model's engine does not run: serve it without --recall, --recall-dir, " ++
