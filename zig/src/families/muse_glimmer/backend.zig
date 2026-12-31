@@ -388,30 +388,10 @@ pub const Metal = struct {
         return m.next;
     }
 
-    fn greedy(values: []const f32) u32 {
-        var best: f32 = -std.math.inf(f32);
-        var id: u32 = 0;
-        for (values, 0..) |v, i| if (v > best) {
-            best = v;
-            id = @intCast(i);
-        };
-        return id;
-    }
-
     pub fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
-        if (backend_tree.isGreedySampling(s.sampling)) {
-            if (mask.len == 0) return gpu_argmax orelse greedy(logits_f32);
-            if (backend_tree.canSingleGpuDraw(m.model.c.vocab, s.sampling, true))
-                return backend_tree.drawSingleGpu(m, logits_f32, mask);
-        }
-        const values = if (mask.len == 0) logits_f32 else masked: {
-            for (m.values, logits_f32, 0..) |*out, logit, i|
-                out.* = if (lanes.grammar.allows(mask, i)) logit else -std.math.inf(f32);
-            break :masked m.values;
-        };
-        if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, values, sample, @intCast(pos), null);
-        return greedy(values);
+        if (backend_tree.isGreedySampling(s.sampling) and mask.len > 0 and backend_tree.canSingleGpuDraw(m.model.c.vocab, s.sampling, true))
+            return backend_tree.drawSingleGpu(m, logits_f32, mask);
+        return lanes.gpu_full.sampleGreedyHost(f32, m.a, logits_f32, m.values, s.sampling, gpu_argmax, pos, mask);
     }
 
     fn prefill(ptr: *anyopaque, s: *lanes.Stream) !void {

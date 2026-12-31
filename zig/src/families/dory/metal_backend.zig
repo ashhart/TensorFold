@@ -393,24 +393,10 @@ pub const Metal = struct {
         return cache.logits.slice(f32, self.model.config.vocab);
     }
 
-    pub fn sampled(sampling: ?lanes.Sampling) ?lanes.Sampling {
-        const t = sampling orelse return null;
-        return if (t.temperature > 0) t else null;
-    }
+    pub const sampled = gpu_full.activeSampling;
 
     pub fn draw(self: *Metal, l: []const f32, sampling: ?lanes.Sampling, position: u64, mask: []const u32) !u32 {
-        const t = sampled(sampling) orelse {
-            var best: ?usize = null;
-            for (l, 0..) |v, id| {
-                if (mask.len > 0 and !lanes.grammar.allows(mask, id)) continue;
-                if (best == null or v > l[best.?]) best = id;
-            }
-            return @intCast(best orelse 0);
-        };
-        for (l, self.values, 0..) |v, *dst, id| {
-            dst.* = if (mask.len > 0 and !lanes.grammar.allows(mask, id)) -std.math.inf(f32) else v;
-        }
-        return gpu_full.draw(self.gpa, self.values, t, @intCast(position), null);
+        return gpu_full.drawHost(f32, self.gpa, l, self.values, sampling, position, mask);
     }
 
     pub fn take(self: *Metal, n: usize) u64 {
