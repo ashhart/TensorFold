@@ -33,6 +33,18 @@ pub fn probe(host: memory.HostBuffer) runtime.Error!void {
     if (!std.mem.eql(u8, sentinel[0..n], host.bytes[0..n])) return error.Invalid;
 }
 
+/// Checks read-only GPU visibility of a registered host mapping via its translated device alias.
+pub fn probeRegistered(reg: @import("registered_host.zig").RegisteredHost) runtime.Error!void {
+    const n = @min(reg.len, 64);
+    if (n == 0 or reg.dev_base == 0) return error.Invalid;
+    var device = try memory.DeviceBuffer.alloc(reg.r, n);
+    defer device.free();
+    try device.copyFrom(0, reg.dev_base, n);
+    var readback: [64]u8 = undefined;
+    try device.download(0, readback[0..n]);
+    if (!std.mem.eql(u8, reg.host_ptr[0..n], readback[0..n])) return error.Invalid;
+}
+
 /// Validates GPU compute-kernel loads and stores through the translated device alias at both ends of `host`.
 pub fn probeKernel(host: memory.HostBuffer, l: *const Launcher, stream: Stream) runtime.Error!void {
     if (host.r != l.r or host.r != stream.r or stream.handle == counting) return error.Invalid;

@@ -24,6 +24,11 @@ pub fn account(held: usize, freed: usize) void {
     count(true, held, freed);
 }
 
+/// Host bytes held or freed outside HostBuffer (registered host mappings), in the same counts.
+pub fn accountHost(held: usize, freed: usize) void {
+    count(false, held, freed);
+}
+
 fn count(device: bool, held: usize, freed: usize) void {
     lock();
     defer counts_lock.unlock();
