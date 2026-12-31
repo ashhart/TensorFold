@@ -93,7 +93,16 @@ fn readF32(o: std.json.ObjectMap, k: []const u8) Error!f32 {
     };
 }
 
+pub const Limits = struct {
+    max_gqa_ratio: u32 = 16,
+    allow_wide_residual_readout: bool = true,
+};
+
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Config) Error!Config {
+    return parseWithLimits(gpa, bytes, target, .{});
+}
+
+pub fn parseWithLimits(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Config, limits: Limits) Error!Config {
     var doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return error.NotNemochonkDFlash2;
     defer doc.deinit();
     if (doc.value != .object) return error.NotNemochonkDFlash2;
@@ -109,7 +118,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Co
     var is_raw_tap_mode = false;
     if (dc.get("tap_mode")) |tm| {
         if (tm != .string) return error.UnsupportedNemochonkDFlash2;
-        if (std.mem.eql(u8, tm.string, "wide_residual_readout")) {
+        if (limits.allow_wide_residual_readout and std.mem.eql(u8, tm.string, "wide_residual_readout")) {
             is_raw_tap_mode = true;
         } else if (!std.mem.eql(u8, tm.string, "block_readout")) {
             return error.UnsupportedNemochonkDFlash2;
@@ -164,7 +173,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Co
     if (c.hidden != target.hidden or c.vocab != target.vocab) return error.UnsupportedNemochonkDFlash2;
     if (c.mask >= c.vocab) return error.UnsupportedNemochonkDFlash2;
     if (c.kv_heads == 0 or c.heads == 0 or (c.heads % c.kv_heads) != 0) return error.UnsupportedNemochonkDFlash2;
-    if (c.heads / c.kv_heads > 16) return error.UnsupportedNemochonkDFlash2;
+    if (c.heads / c.kv_heads > limits.max_gqa_ratio) return error.UnsupportedNemochonkDFlash2;
     if (c.ffn == 0 or (c.ffn % 64) != 0) return error.UnsupportedNemochonkDFlash2;
     if (c.block < 2 or c.block > max_block) return error.UnsupportedNemochonkDFlash2;
     if (c.window == 0 or c.window > global_window) return error.UnsupportedNemochonkDFlash2;
@@ -207,11 +216,15 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, target: *const nc_cfg.Co
 }
 
 pub fn loadFromDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, target: *const nc_cfg.Config) !Config {
+    return loadFromDirWithLimits(gpa, io, dir, target, .{});
+}
+
+pub fn loadFromDirWithLimits(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, target: *const nc_cfg.Config, limits: Limits) !Config {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
     defer gpa.free(bytes);
-    return parse(gpa, bytes, target);
+    return parseWithLimits(gpa, bytes, target, limits);
 }
 
 test "parse locked NemoChonk DFlash2DraftModel config.json and reject mismatched geometry" {
