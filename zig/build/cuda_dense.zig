@@ -1,7 +1,7 @@
 //! The shared CUDA dense engine (zig/src/cuda_dense) over the runtime, core and lane core; its host tests.
 const std = @import("std");
 
-/// The engine's module, once a compilation; `dflash`: the shared DFlash2 module (qwen4.zig's when Qwen4 is built).
+/// The engine's module, once a compilation; `dflash`: the shared DFlash2 module (dflashShared's).
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, dflash: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/src/cuda_dense/root.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "dflash", .module = dflash } } });
 }
@@ -9,6 +9,13 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 /// The shared DFlash2 files in a module of their own, for a compilation without Qwen4's.
 pub fn dflashShared(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/qwen4_qwen27_dflash.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
+}
+
+/// The dense engine and the DFlash2 files as a family's imports, for its drafter; engines() takes the build's from it.
+pub fn attach(b: *std.Build, family: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module) void {
+    const dflash = dflashShared(b, target, optimize, core);
+    family.addImport("dflash", dflash);
+    family.addImport("cuda_dense", module(b, target, optimize, cuda, core, lanes, dflash));
 }
 
 pub fn host(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {

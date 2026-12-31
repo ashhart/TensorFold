@@ -176,6 +176,7 @@ pub const Seq = struct {
     carved: ?Carved = null,
     ptr: [seq_fields.len]u64,
     table: u64 = 0, // its page table on the device (0: contiguous KV planes of max_len rows)
+    taps: ?cuda.DeviceBuffer = null, // its drafter's tap ring, where each stream keeps its own (cuda_taps.zig)
     pages: []const u32 = &.{}, // the pages the table names, as the host holds them (cuda_pages.zig)
     cap: usize = 0, // rows its caches hold (0: the engine's max_len)
     head: [3]u64 = @splat(0), // the MTP head's seq_fields (cuda_mtp.zig)
@@ -250,6 +251,7 @@ pub const Seq = struct {
     }
 
     pub fn deinit(s: *Seq) void {
+        if (s.taps) |*t| t.free();
         if (s.arena) |*a| a.buf.free();
         if (s.carved) |x| x.give();
         s.* = undefined;
@@ -306,6 +308,7 @@ pub const Buffers = struct {
     ymoe: u64,
     rule: u64, // the sequence's sampled rule, as sample.cu reads it
     table: u64, // the bound sequence's page table (0: contiguous KV planes)
+    tap_ring: u64, // the bound sequence's own tap ring (0: none, or the engine's one)
     shared: u64, // the shared expert's fixed plans: one initialized plan per row count
     wide_plans: bool = false, // their layout, the switch's at load (it can only turn off after, using fewer rows)
     pocket: u64, // the pocket's activations, fp32 [rows, pocket_width]
@@ -336,6 +339,7 @@ pub const Buffers = struct {
         b.wide_plans = c.wide_rounds;
         b.carved = carved;
         b.table = 0;
+        b.tap_ring = 0;
         b.state_bytes = own[0..7].*;
         inline for (seq_fields, own, 0..) |name, n, i| @field(b, name) = if (carved != null and i < 2) carved.?.kv[i].ptr else a.take(n);
         for (b.scratchPtrs(), scratch) |f, n| f.* = a.take(n);

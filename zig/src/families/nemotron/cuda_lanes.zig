@@ -343,7 +343,8 @@ pub const Cuda = struct {
             for (taps, self.e.draft_taps[0..taps.len]) |t, armed| if (t != armed) return error.TapsMismatch;
             // Ring view wraps at (start + i) % tap_rows, so a span wider than tap_rows aliases slots; refuse it.
             if (count > self.e.tap_rows) return error.RowsNotHeld;
-            return .{ .buffer = self.e.tap_ring, .offset = start, .rows = count, .row_bytes = @intCast(self.e.n_draft_taps * self.e.c.hidden * 2), .space = .device, .dtype = .bf16 };
+            const own = if (self.e.tap_rings) (self.lanes.getPtr(s) orelse return error.UnknownStream).seq.taps orelse return error.TapsNotArmed else null;
+            return .{ .buffer = if (own) |r| r.ptr else self.e.tap_ring, .offset = start, .rows = count, .row_bytes = @intCast(self.e.n_draft_taps * self.e.c.hidden * 2), .space = .device, .dtype = .bf16 };
         }
         if (self.tapped == null or taps.len != 1 or taps[0] != engine.finalTap(self.e.c)) return error.UnsupportedTaps;
         const l = self.lanes.getPtr(s) orelse return error.UnknownStream;
@@ -582,6 +583,7 @@ test "the drafter's ring view: bounded by the ring's rows, refused without its r
     e.draft_taps = .{ 5, 7, 0, 0, 0, 0, 0, 0 };
     e.tap_rows = 64;
     e.tap_ring = 0x9A0000;
+    e.tap_rings = false;
     var c: Cuda = undefined;
     c.e = &e;
     const taps = [_]u32{ 5, 7 };

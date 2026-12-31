@@ -39,7 +39,7 @@ fn familyWith(b: *std.Build, target: std.Build.ResolvedTarget, core_opt: std.bui
     // Transcribe's audio encoder, which the nemotron family's audio rows come from
     const nemo_audio = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemo_audio/nemo_audio.zig"), .target = target, .optimize = fam_opt, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
     nemotron.addImport("nemo_audio", nemo_audio);
-    nemotron.addImport("living", living);
+    @import("cuda_dense.zig").attach(b, nemotron, target, fam_opt, cuda, core, lanes);
     const qwen35 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda.zig"), .target = target, .optimize = fam_opt, .link_libc = true });
     qwen35.addImport("living", living);
     qwen35.addImport("nemotron", nemotron);
