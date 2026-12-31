@@ -30,6 +30,7 @@ fn bar(added: f64, tokens: f64, waiting: f64) f64 {
 
 /// Whether a shared stream asks for a block: with `room` for less than a whole one, only once a head draft landed.
 pub fn worthwhile(e: *const Engine, s: *const Stream, room: i64) bool {
+    // whole is most_drafts, also where the round grants fewer; `room` ends at a thinking budget's cut too (draftRoom)
     if (e.cfg.shared_most == 0 or room > e.cfg.most_drafts) return true;
     return if (s.depth) |state| state.reprobe.landed else false;
 }
