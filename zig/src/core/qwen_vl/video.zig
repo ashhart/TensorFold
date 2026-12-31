@@ -72,10 +72,14 @@ fn roundEven(x: f64) f64 {
 /// sample_frames: int(total / rate * fps) frames, clamped, at np.linspace(0, total - 1, n).round().
 pub fn sample(a: std.mem.Allocator, s: Source, most: u32) Error![]u32 {
     if (s.frames == 0 or s.rate_num == 0 or s.rate_den == 0) return error.VideoTooShort;
-    const want: u64 = @intFromFloat(@as(f64, @floatFromInt(s.frames)) / s.rate() * fps);
-    const n: u64 = @min(@max(want, min_frames), @min(max_frames, most), s.frames);
+    if (s.frames - 1 > std.math.maxInt(u32)) return error.VideoTooLarge;
+    const raw = @as(f64, @floatFromInt(s.frames)) / s.rate() * fps;
+    if (!std.math.isFinite(raw) or raw < 0) return error.BadVideo;
+    const cap: u64 = @min(@as(u64, @min(max_frames, most)), s.frames);
+    const want: u64 = if (raw >= @as(f64, @floatFromInt(cap))) cap else @intFromFloat(raw);
+    const n: u64 = @min(@max(want, min_frames), cap);
     if (n < 2) return error.VideoTooShort;
-    const out = try a.alloc(u32, n);
+    const out = try a.alloc(u32, @intCast(n));
     const last: f64 = @floatFromInt(s.frames - 1);
     const steps: f64 = @floatFromInt(n - 1);
     for (out, 0..) |*o, i| o.* = @intFromFloat(roundEven(if (i == n - 1) last else @as(f64, @floatFromInt(i)) * (last / steps)));
@@ -84,7 +88,9 @@ pub fn sample(a: std.mem.Allocator, s: Source, most: u32) Error![]u32 {
 
 /// The video processor's smart_resize(num_frames, height, width, temporal_factor=2, factor) at `min_px`..`max_px`.
 pub fn smartResize(frames: u64, height: u32, width: u32, factor: u32, temporal: u32, min_px: u64, max_px: u64) Error![2]u32 {
+    if (height == 0 or width == 0 or factor == 0 or temporal == 0) return error.BadVideo;
     if (frames < temporal) return error.VideoTooShort;
+    if (max_px == 0) return error.VideoTooLarge;
     const f: f64 = @floatFromInt(factor);
     var h: f64 = @floatFromInt(height);
     var w: f64 = @floatFromInt(width);
@@ -108,6 +114,8 @@ pub fn smartResize(frames: u64, height: u32, width: u32, factor: u32, temporal: 
         hb = @ceil(h * beta / f) * f;
         wb = @ceil(w * beta / f) * f;
     }
+    const max_dim: f64 = @floatFromInt(std.math.maxInt(u32));
+    if (!std.math.isFinite(hb) or !std.math.isFinite(wb) or hb < 1 or wb < 1 or hb > max_dim or wb > max_dim) return error.VideoTooLarge;
     return .{ @intFromFloat(hb), @intFromFloat(wb) };
 }
 
@@ -250,4 +258,20 @@ test "default video sizing keeps the sampled count; explicit video processor ret
     try std.testing.expectEqual(try smartResize(122, 480, 273, 32, 2, 4096, 25165824), [2]u32{ published.h, published.w });
     const bounded = try plan(a, source, c, 8192, 768);
     try std.testing.expectEqual([2]u32{ 480, 256 }, [2]u32{ bounded.h, bounded.w });
+}
+
+test "video sample and smartResize bound extreme rates, frame counts, and zero dimensions" {
+    const noop = struct {
+        fn decode(_: *anyopaque, _: []const u32, _: *Sink) anyerror!void {}
+    }.decode;
+    var ctx: u8 = 0;
+    const extreme_rate: Source = .{ .frames = 1_000_000, .rate_num = 1, .rate_den = 1 << 50, .width = 28, .height = 28, .ctx = &ctx, .decode = noop };
+    const idx = try sample(std.testing.allocator, extreme_rate, 8);
+    defer std.testing.allocator.free(idx);
+    try std.testing.expectEqual(@as(usize, 8), idx.len);
+    const huge_frames: Source = .{ .frames = (@as(u64, 1) << 32) + 10, .rate_num = 1 << 32, .rate_den = 1, .width = 28, .height = 28, .ctx = &ctx, .decode = noop };
+    try std.testing.expectError(error.VideoTooLarge, sample(std.testing.allocator, huge_frames, 8));
+    try std.testing.expectError(error.BadVideo, smartResize(4, 0, 28, 28, 2, 100, 10000));
+    try std.testing.expectError(error.BadVideo, smartResize(4, 28, 28, 0, 2, 100, 10000));
+    try std.testing.expectError(error.VideoTooLarge, smartResize(4, 28, 28, 28, 2, 100, 0));
 }
