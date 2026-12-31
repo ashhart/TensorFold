@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Gate opt-in Flash Next CUDA TP=2 untimed shared MTP drafting behind `TF_FLASHNEXT_TP_SHARED_MTP=1` (refs #7090)
+
 - tools: add bit-exact GhostCake split GPU/CPU SDM prototype (#12768). Thanks to @discochuck.
 
 nemotron cuda: load Mamba and attention matrices from TFQ v6 shards (#12729)
