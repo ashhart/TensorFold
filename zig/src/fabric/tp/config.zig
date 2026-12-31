@@ -4,6 +4,7 @@ const log = @import("log.zig");
 const graph_cache = @import("cuda").graph_cache;
 const nccl = @import("cuda").nccl;
 const auth = @import("sys").rank_auth;
+const link_seal = @import("link_seal.zig");
 
 pub const Backend = enum {
     /// NCCL for everything (the default).
@@ -79,6 +80,8 @@ pub const Config = struct {
     /// `shm` runs the RoCE protocol on one host without RDMA (tests); `verbs` is the real wire.
     roce_wire: enum { verbs, shm } = .verbs,
     roce_fallback: Fallback = .nccl,
+    /// serve --encrypt-link, never a variable: tensor traffic is sealed (`sealedLink`).
+    encrypt_link: bool = false,
     /// Four-rank neighbour relay only (TF_TP_ROCE_RELAY); mesh and two-rank defaults keep their wire.
     roce_relay: bool = false,
     /// TF_TP_ROCE_RELAY_MAX_KB: per-op relay limit; chunked ops up to TF_TP_ROCE_CHUNKED_KB fit if slot_bytes fits.
@@ -207,6 +210,20 @@ pub const Config = struct {
         return parseFor(&envGet, world, rank);
     }
 
+    /// --encrypt-link's settings whatever the variables say: RoCE, chunked, no NCCL fallback, fail-fast; or a refusal.
+    pub fn sealedLink(c: Config, kernel_image: bool, force_host: bool) Error!Config {
+        if (link_seal.refusal(.{ .world = c.world, .keyed = c.secret.keyed, .secret_file = !c.own_key, .kernel_image = kernel_image, .force_host = force_host, .relay = c.roce_relay, .slot_bytes = c.mailbox_max_bytes, .max_write = max_rdma_write })) |why| {
+            log.warn("--encrypt-link: refusing to start: {s}", .{why});
+            return error.BadSetting;
+        }
+        var out = c;
+        out.backend = .roce;
+        out.roce_fallback = .@"error";
+        out.roce_chunked_bytes = std.math.maxInt(usize);
+        out.failfast = true;
+        return out;
+    }
+
     pub fn resolved(c: Config) Config {
         var out = c;
         if (out.graph_cache_env == null) out.graph_cache_env = envGet("TF_GRAPH_CACHE");
@@ -237,6 +254,7 @@ pub const Config = struct {
             h.update(c.family_settings);
         }
         if (c.graph_cache) |g| h.update(&g.effective(c.graph_cache_env).digest());
+        if (c.encrypt_link) h.update("encrypt-link"); // a rank without it would read sealed bytes as tensors
         var out: [32]u8 = undefined;
         h.final(&out);
         return out;
