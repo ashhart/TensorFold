@@ -1,8 +1,11 @@
 //! The DFlash2 drafter's ops between projections; its q, k heads go through `qkRope` into fp32 rows these read.
 
+const std = @import("std");
 const t = @import("types.zig");
+const quant = @import("core").quant;
 const Ops = @import("ops.zig").Ops;
 const launches = @import("../launches/draft.zig");
+const aw12 = @import("../launches/affine_wmma12.zig");
 const Error = t.Error;
 const Tensor = t.Tensor;
 
@@ -11,6 +14,8 @@ pub const chunk = launches.chunk;
 pub const chunks = launches.chunks;
 pub const most_rows = launches.most_rows;
 pub const batch_max = launches.batch_max;
+/// Max hidden width supported by the cooperative spin-barrier conv/RMS WMMA12 kernels.
+pub const rms_dynconv_max_d = 2048;
 pub const Segment = launches.Segment;
 pub const GatherBatch = launches.GatherBatch;
 pub const RingPutBatch = launches.RingPutBatch;
@@ -122,4 +127,311 @@ pub fn chainProbs(
     status: u64,
 ) Error!void {
     try launches.chainProbs(o.l, frame_ids, top_ids, top_vals, hp, pred_book, succ_book, streams, block_rows, per, topk, rank, vocab, out_ids, out_probs, status, o.stream);
+}
+
+fn mlxArg(x: Tensor, proj: quant.Projection, out_ptr: u64, rows: usize) ?@import("../launches/affine.zig").Arg {
+    if (x.kind != .bf16 or x.ptr % 16 != 0 or proj.partial) return null;
+    const h = switch (proj.handle orelse return null) {
+        .mlx => |m| m,
+        .dense, .bf16 => return null,
+    };
+    if (h.tables == .f32 or h.words % 16 != 0 or !aw12.takes(rows, proj.k, h.bits, h.group, true)) return null;
+    const kind: c_int = if (h.packed_w12) 3 else switch (h.tables) {
+        .f32 => 0,
+        .bf16 => 1,
+        .f16 => 2,
+    };
+    return .{
+        .x = x.ptr,
+        .words = h.words,
+        .scale = .{ .p = h.scale, .kind = kind },
+        .bias = .{ .p = h.bias, .kind = kind },
+        .out = 0,
+        .out16 = out_ptr,
+        .m = @intCast(rows),
+        .n = @intCast(proj.n),
+        .k = @intCast(proj.k),
+        .bits = @intCast(h.bits),
+        .group = @intCast(h.group),
+        .fp16 = 0,
+    };
+}
+
+/// Fused DFlash2 conv projection (4-bit affine) + dyn_conv(branch=0) -> `xin`, writing branch=1 into `dyn`.
+pub fn projectDynConv(o: Ops, x: Tensor, conv_proj: quant.Projection, base: u64, xin: Tensor, rows: usize, hidden: usize, group: usize, block_rows: usize) Error!?Tensor {
+    const fs = if (o.l.affine.wmma12) |*f| f else return null;
+    if (o.prefill or o.window or !o.draftFused() or xin.kind != .bf16) return null;
+    if (rows == 0 or rows > 16 or group == 0 or hidden % group != 0 or block_rows == 0) return null;
+    const conv_groups = hidden / group;
+    if (conv_groups % 16 != 0 or conv_proj.k != hidden or conv_proj.n != 4 * conv_groups) return null;
+    const ca0 = mlxArg(x, conv_proj, 0, rows) orelse return null;
+    const dyn: Tensor = .{ .ptr = try o.arena.take(rows * conv_proj.n * 2), .kind = .bf16 };
+    var ca = ca0;
+    ca.out16 = dyn.ptr;
+    try fs.goDynConv(o.l.r, ca, base, xin.ptr, group, block_rows, o.stream);
+    return dyn;
+}
+
+/// Fused prev dyn_conv(branch=1)+res->`h_out`+RMSNorm->`x_out` + next conv projection + dyn_conv(branch=0)->`xin`.
+pub fn projectRmsDynConv(
+    o: Ops,
+    prev_x: Tensor,
+    prev_dyn: Tensor,
+    prev_base: u64,
+    res: ?Tensor,
+    norm_w: u64,
+    h_out: ?Tensor,
+    x_out: Tensor,
+    conv_proj: quant.Projection,
+    base: u64,
+    xin: Tensor,
+    dyn_dst: ?Tensor,
+    rows: usize,
+    hidden: usize,
+    group: usize,
+    block_rows: usize,
+    eps: f32,
+) Error!?Tensor {
+    const fs = if (o.l.affine.wmma12) |*f| f else return null;
+    if (o.prefill or o.window or !o.draftFused() or fs.flags == 0) return null;
+    if (prev_x.kind != .bf16 or prev_dyn.kind != .bf16 or x_out.kind != .bf16 or xin.kind != .bf16 or x_out.ptr % 16 != 0) return null;
+    if (res) |r| if (r.kind != .bf16) return null;
+    if (h_out) |ho| if (ho.kind != .bf16) return null;
+    if (rows == 0 or rows > 16 or group == 0 or hidden == 0 or hidden > rms_dynconv_max_d or hidden % group != 0 or block_rows == 0) return null;
+    const conv_groups = hidden / group;
+    const blocks = 4 * (conv_groups / 16);
+    if (conv_groups % 16 != 0 or rows > blocks or blocks > 32 or conv_proj.k != hidden or conv_proj.n != 4 * conv_groups) return null;
+    const ca0 = mlxArg(x_out, conv_proj, 0, rows) orelse return null;
+    if (!fs.fitsRmsDynConv(o.l.r, @intCast(ca0.group), blocks, o.stream)) return null;
+    const dyn: Tensor = dyn_dst orelse .{ .ptr = try o.arena.take(rows * conv_proj.n * 2), .kind = .bf16 };
+    var ca = ca0;
+    ca.out16 = dyn.ptr;
+    try fs.goRmsDynConv(o.l.r, ca, .{
+        .x = prev_x.ptr,
+        .dyn = prev_dyn.ptr,
+        .base = prev_base,
+        .res = if (res) |v| v.ptr else 0,
+        .norm_w = norm_w,
+        .h_out = if (h_out) |v| v.ptr else 0,
+        .flags = fs.flags,
+        .eps = eps,
+    }, base, xin.ptr, group, block_rows, o.stream);
+    return dyn;
+}
+
+/// Fused RMSNorm(res -> x_out) + conv projection + dyn_conv(branch=0) -> xin in one launch (layer 0 entry).
+pub fn rmsProjectDynConv(
+    o: Ops,
+    res: Tensor,
+    norm_w: u64,
+    x_out: Tensor,
+    conv_proj: quant.Projection,
+    base: u64,
+    xin: Tensor,
+    dyn_dst: ?Tensor,
+    rows: usize,
+    hidden: usize,
+    group: usize,
+    block_rows: usize,
+    eps: f32,
+) Error!?Tensor {
+    const fs = if (o.l.affine.wmma12) |*f| f else return null;
+    if (o.prefill or o.window or !o.draftFused() or fs.flags == 0) return null;
+    if (res.kind != .bf16 or x_out.kind != .bf16 or xin.kind != .bf16 or x_out.ptr % 16 != 0) return null;
+    if (rows == 0 or rows > 16 or group == 0 or hidden == 0 or hidden > rms_dynconv_max_d or hidden % group != 0 or block_rows == 0) return null;
+    const conv_groups = hidden / group;
+    const blocks = 4 * (conv_groups / 16);
+    if (conv_groups % 16 != 0 or rows > blocks or blocks > 32 or conv_proj.k != hidden or conv_proj.n != 4 * conv_groups) return null;
+    const ca0 = mlxArg(x_out, conv_proj, 0, rows) orelse return null;
+    if (!fs.fitsRmsDynConv(o.l.r, @intCast(ca0.group), blocks, o.stream)) return null;
+    const dyn: Tensor = dyn_dst orelse .{ .ptr = try o.arena.take(rows * conv_proj.n * 2), .kind = .bf16 };
+    var ca = ca0;
+    ca.out16 = dyn.ptr;
+    try fs.goRmsDynConv(o.l.r, ca, .{
+        .x = 0,
+        .dyn = 0,
+        .base = 0,
+        .res = res.ptr,
+        .norm_w = norm_w,
+        .h_out = 0,
+        .flags = fs.flags,
+        .eps = eps,
+    }, base, xin.ptr, group, block_rows, o.stream);
+    return dyn;
+}
+
+/// Fused m1_n1 BF16 proj + prev dyn_conv(b1)+res+RMSNorm + conv proj + dyn_conv(b0).
+pub fn projectN1RmsDynConv(
+    o: Ops,
+    in_x: Tensor,
+    proj: quant.Projection,
+    prev_dyn: Tensor,
+    prev_base: u64,
+    res: ?Tensor,
+    norm_w: u64,
+    h_out: ?Tensor,
+    x_out: Tensor,
+    conv_proj: quant.Projection,
+    base: u64,
+    xin: Tensor,
+    dyn_dst: ?Tensor,
+    rows: usize,
+    hidden: usize,
+    group: usize,
+    block_rows: usize,
+    eps: f32,
+) Error!?Tensor {
+    const fs = if (o.l.affine.wmma12) |*f| f else return null;
+    if (o.prefill or o.window or !o.draftFused() or fs.flags == 0) return null;
+    if (prev_dyn.kind != .bf16 or x_out.kind != .bf16 or xin.kind != .bf16 or x_out.ptr % 16 != 0) return null;
+    if (res) |r| if (r.kind != .bf16) return null;
+    if (h_out) |ho| if (ho.kind != .bf16) return null;
+    if (rows == 0 or rows > 16 or group == 0 or hidden == 0 or hidden > rms_dynconv_max_d or hidden % group != 0 or block_rows == 0 or proj.n != hidden) return null;
+    const conv_groups = hidden / group;
+    const tail = 4 * (conv_groups / 16);
+    const blocks = (hidden + 15) / 16;
+    if (conv_groups % 16 != 0 or rows > tail or tail > 32 or tail > blocks or blocks > 128 or conv_proj.k != hidden or conv_proj.n != 4 * conv_groups) return null;
+    const pa0 = mlxArg(in_x, proj, 0, rows) orelse return null;
+    const ca0 = mlxArg(x_out, conv_proj, 0, rows) orelse return null;
+    if (pa0.group != ca0.group or !fs.fitsN1RmsDynConv(o.l.r, @intCast(pa0.group), blocks, o.stream)) return null;
+    const tmp_ptr = try o.arena.take(rows * hidden * 2);
+    var pa = pa0;
+    pa.out16 = tmp_ptr;
+    const dyn: Tensor = dyn_dst orelse .{ .ptr = try o.arena.take(rows * conv_proj.n * 2), .kind = .bf16 };
+    var ca = ca0;
+    ca.out16 = dyn.ptr;
+    try fs.goN1RmsDynConv(o.l.r, pa, ca, .{
+        .x = tmp_ptr,
+        .dyn = prev_dyn.ptr,
+        .base = prev_base,
+        .res = if (res) |v| v.ptr else 0,
+        .norm_w = norm_w,
+        .h_out = if (h_out) |v| v.ptr else 0,
+        .flags = fs.flags,
+        .eps = eps,
+    }, base, xin.ptr, group, block_rows, o.stream);
+    return dyn;
+}
+
+/// Fused m1_n1 BF16 proj + dyn_conv(b1)+res+RMSNorm (or plain RMSNorm when prev_dyn is null).
+pub fn projectN1RmsTail(
+    o: Ops,
+    in_x: Tensor,
+    proj: quant.Projection,
+    prev_dyn: ?Tensor,
+    prev_base: u64,
+    res: ?Tensor,
+    norm_w: u64,
+    h_out: ?Tensor,
+    x_out: Tensor,
+    rows: usize,
+    hidden: usize,
+    group: usize,
+    block_rows: usize,
+    skip_first: bool,
+    eps: f32,
+) Error!bool {
+    const fs = if (o.l.affine.wmma12) |*f| f else return false;
+    if (o.prefill or o.window or !o.draftFused() or fs.flags == 0) return false;
+    if (x_out.kind != .bf16 or rows == 0 or rows > 16 or hidden == 0 or hidden > rms_dynconv_max_d or proj.n != hidden) return false;
+    if (prev_dyn) |pd| if (pd.kind != .bf16 or group == 0 or hidden % group != 0 or block_rows == 0) return false;
+    if (res) |r| if (r.kind != .bf16) return false;
+    if (h_out) |ho| if (ho.kind != .bf16) return false;
+    const blocks = (hidden + 15) / 16;
+    if (blocks > 128 or rows > blocks) return false;
+    const pa0 = mlxArg(in_x, proj, 0, rows) orelse return false;
+    if (!fs.fitsN1RmsDynConv(o.l.r, @intCast(pa0.group), blocks, o.stream)) return false;
+    const tmp_ptr = try o.arena.take(rows * hidden * 2);
+    var pa = pa0;
+    pa.out16 = tmp_ptr;
+    var ca: @import("../launches/affine.zig").Arg = std.mem.zeroes(@import("../launches/affine.zig").Arg);
+    ca.x = x_out.ptr;
+    try fs.goN1RmsDynConv(o.l.r, pa, ca, .{
+        .x = if (prev_dyn != null) tmp_ptr else 0,
+        .dyn = if (prev_dyn) |pd| pd.ptr else 0,
+        .base = prev_base,
+        .res = if (prev_dyn != null) (if (res) |v| v.ptr else 0) else tmp_ptr,
+        .norm_w = norm_w,
+        .h_out = if (h_out) |v| v.ptr else 0,
+        .flags = fs.flags,
+        .eps = eps,
+        .pad = @intFromBool(skip_first),
+    }, 0, 0, group, block_rows, o.stream);
+    return true;
+}
+
+/// silu(x gate) * up in x's kind in one gfx12 WMMA launch for a drafter's rows; null where the tile does not take them.
+pub fn projectPairSilu(o: Ops, x: Tensor, gate: quant.Projection, up: quant.Projection, m: usize) Error!?Tensor {
+    const affine_launch = @import("../launches/affine.zig");
+    const products = @import("project.zig");
+    const g_h = switch (gate.handle orelse return null) {
+        .mlx => |h| h,
+        .dense, .bf16 => return null,
+    };
+    const u_h = switch (up.handle orelse return null) {
+        .mlx => |h| h,
+        .dense, .bf16 => return null,
+    };
+    const to_kind = struct {
+        fn of(tb: quant.Tables) t.Kind {
+            return switch (tb) {
+                .f32 => .f32,
+                .bf16 => .bf16,
+                .f16 => .f16,
+            };
+        }
+    }.of;
+    const g: t.Affine = .{ .words = g_h.words, .scale = g_h.scale, .bias = g_h.bias, .tables = to_kind(g_h.tables), .n = gate.n, .k = gate.k, .bits = g_h.bits, .group = g_h.group, .partial = gate.partial, .packed_w12 = g_h.packed_w12 };
+    const u: t.Affine = .{ .words = u_h.words, .scale = u_h.scale, .bias = u_h.bias, .tables = to_kind(u_h.tables), .n = up.n, .k = up.k, .bits = u_h.bits, .group = u_h.group, .partial = up.partial, .packed_w12 = u_h.packed_w12 };
+    if (m > aw12.pair_rows or g.n != u.n or g.k != u.k or g.group != u.group or g.tables != u.tables or g.packed_w12 != u.packed_w12) return null;
+    const fs = products.wmma12(o, x, &.{ g, u }, m) orelse return null;
+    const out = try o.arena.take(m * g.n * 2);
+    const kind: c_int = if (g.packed_w12) 3 else g.tables.table();
+    var sides: affine_launch.StreamSides = .{ .count = 2, .out_half = 1 };
+    for ([2]t.Affine{ g, u }, 0..) |w, at| {
+        sides.words[at] = w.words;
+        sides.scale[at] = w.scale;
+        sides.bias[at] = w.bias;
+        sides.out[at] = out;
+        sides.n[at] = @intCast(w.n);
+    }
+    try fs.goPair(o.l.r, .{
+        .x = x.ptr,
+        .words = 0,
+        .scale = .{ .p = 0, .kind = kind },
+        .bias = .{ .p = 0, .kind = kind },
+        .out = 0,
+        .m = @intCast(m),
+        .n = @intCast(g.n),
+        .k = @intCast(g.k),
+        .bits = @intCast(g.bits),
+        .group = @intCast(g.group),
+        .fp16 = 0,
+    }, sides, o.stream);
+    return .{ .ptr = out, .kind = x.kind };
+}
+
+test "default draft_wmma=false isolates every opt-in WMMA12 drafter path with zero scratch" {
+    var l: @import("../launches.zig").Launcher = undefined;
+    l.fuse = true;
+    l.draft_wmma = false;
+    var fs: aw12.Functions = undefined;
+    fs.flags = 0x9000;
+    l.affine.wmma12 = fs;
+    var arena = @import("../arena.zig").Arena.counting();
+    const o: Ops = .{ .l = &l, .bf16 = true, .stream = null, .arena = &arena, .draft = true };
+    const x: Tensor = .{ .ptr = 0x1000, .kind = .bf16 };
+    const p: quant.Projection = .{ .n = 256, .k = 1024, .handle = .{ .mlx = .{ .words = 0x2000, .scale = 0x3000, .bias = 0x4000, .tables = .bf16, .bits = 4, .group = 64 } } };
+    const proj: quant.Projection = .{ .n = 1024, .k = 1024, .handle = p.handle };
+    const products = @import("project.zig");
+    try std.testing.expect(!o.draftFused());
+    try std.testing.expect(products.wmma12(o, x, &.{.{ .words = 0x2000, .scale = 0x3000, .bias = 0x4000, .tables = .bf16, .n = 1024, .k = 1024, .bits = 4, .group = 64 }}, 8) == null);
+    try std.testing.expect((try projectDynConv(o, x, p, 0x5000, x, 8, 1024, 16, 8)) == null);
+    try std.testing.expect((try projectRmsDynConv(o, x, x, 0x5000, x, 0x6000, x, x, p, 0x5000, x, null, 8, 1024, 16, 8, 1e-6)) == null);
+    try std.testing.expect((try rmsProjectDynConv(o, x, 0x6000, x, p, 0x5000, x, null, 8, 1024, 16, 8, 1e-6)) == null);
+    try std.testing.expect((try projectN1RmsDynConv(o, x, proj, x, 0x5000, x, 0x6000, x, x, p, 0x5000, x, null, 8, 1024, 16, 8, 1e-6)) == null);
+    try std.testing.expect(!(try projectN1RmsTail(o, x, proj, x, 0x5000, x, 0x6000, x, x, 8, 1024, 16, 8, false, 1e-6)));
+    try std.testing.expect(!(try products.projectInto(o, x, p, 8, .{ .ptr = 0x7000, .kind = .bf16 })));
+    try std.testing.expect((try projectPairSilu(o, x, p, p, 8)) == null);
+    try std.testing.expectEqual(@as(usize, 0), arena.peak);
 }

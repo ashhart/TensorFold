@@ -40,7 +40,7 @@ pub const Target = struct {
     full_block: bool = false,
 
     pub fn ops(t: Target, arena: *hip.Arena) hip.ops.Ops {
-        return .{ .l = t.lib, .bf16 = t.act == .bf16, .draft_bf16 = true, .stream = t.stream.handle, .arena = arena, .blas = t.blas };
+        return .{ .l = t.lib, .bf16 = t.act == .bf16, .draft_bf16 = true, .draft = true, .stream = t.stream.handle, .arena = arena, .blas = t.blas };
     }
 
     pub fn from(src: anytype) Target {
@@ -158,7 +158,7 @@ pub const Draft = struct {
             .graphs = frame.Graphs.init(gpa),
         };
         const shape = weights.Shape.of(c);
-        d.w = try weights.load(gpa, io, t.driver, dir, shape, weights.Packer.of(t.lib, t.stream), weights.useBf16Handle(t.blas != null, t.act == .bf16, t.lib.dense.wmma12, shape));
+        d.w = try weights.loadWith(gpa, io, t.driver, dir, shape, weights.Packer.of(t.lib, t.stream), weights.useBf16Handle(t.blas != null, t.act == .bf16, t.lib.dense.wmma12, shape), weights.packW12Eligible(t.lib, t.act, c, streams, absorbs.limit(streams, c.block)));
         errdefer d.w.deinit();
         const drafts = streams * (c.block - 1);
         d.logits = try gpa.alloc(f32, drafts * c.topk);

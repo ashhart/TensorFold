@@ -28,7 +28,7 @@ fn affineOf(proj: Projection, h: mlx.Matrix) Affine {
         .bf16 => .bf16,
         .f16 => .f16,
     };
-    return .{ .words = h.words, .scale = h.scale, .bias = h.bias, .tables = tables, .n = proj.n, .k = proj.k, .bits = h.bits, .group = h.group, .partial = proj.partial };
+    return .{ .words = h.words, .scale = h.scale, .bias = h.bias, .tables = tables, .n = proj.n, .k = proj.k, .bits = h.bits, .group = h.group, .partial = proj.partial, .packed_w12 = h.packed_w12 };
 }
 
 /// matmul(x, proj) for a projection of any format: fp32 when `f32_out`, else x's kind (the MLX rules of `affine`).
@@ -84,20 +84,30 @@ pub fn project(o: Ops, x: Tensor, proj: Projection, m: usize, f32_out: bool) Err
 /// matmul(x, proj) directly into caller-provided `out` (m, proj.n); returns false when unsupported.
 pub fn projectInto(o: Ops, x: Tensor, proj: Projection, m: usize, out: Tensor) Error!bool {
     if (proj.nvfp4 != null or proj.fp8 != null or proj.exl3 != null) return false;
-    const h = switch (proj.handle orelse return error.BadShape) {
-        .bf16 => |b| b,
-        .mlx, .dense => return false,
-    };
-    if (m == 0 or x.kind != .bf16 or out.kind != .bf16) return error.BadShape;
-    if (o.stream == counting) return true;
-    if (o.draft_bf16 and launches.draft.bf16GemmFits(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k)) {
-        try launches.draft.bf16Gemm(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k, o.stream);
-        return true;
+    switch (proj.handle orelse return error.BadShape) {
+        .mlx => |h| {
+            if (m == 0 or x.kind != .bf16 or out.kind != .bf16) return false;
+            const w = affineOf(proj, h);
+            try w.check();
+            const fs = wmma12(o, x, &.{w}, m) orelse return false;
+            const pk: c_int = if (w.packed_w12) 3 else w.tables.table();
+            try fs.go(o.l.r, .{ .x = x.ptr, .words = w.words, .scale = .{ .p = w.scale, .kind = pk }, .bias = .{ .p = w.bias, .kind = pk }, .out = 0, .m = int(m), .n = int(w.n), .k = int(w.k), .bits = w.bits, .group = w.group, .fp16 = 0, .out16 = out.ptr }, .{}, o.stream);
+            return true;
+        },
+        .bf16 => |h| {
+            if (m == 0 or x.kind != .bf16 or out.kind != .bf16) return error.BadShape;
+            if (o.stream == counting) return true;
+            if (o.draft_bf16 and launches.draft.bf16GemmFits(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k)) {
+                try launches.draft.bf16Gemm(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k, o.stream);
+                return true;
+            }
+            const b = o.blas orelse return error.BadShape;
+            if (b.stream.handle != o.stream) return error.BadShape;
+            b.project(x.ptr, h.weight, out.ptr, m, proj.n, proj.k) catch |err| return if (err == error.Invalid) error.BadShape else error.HipFailed;
+            return true;
+        },
+        .dense => return false,
     }
-    const b = o.blas orelse return error.BadShape;
-    if (b.stream.handle != o.stream) return error.BadShape;
-    b.project(x.ptr, h.weight, out.ptr, m, proj.n, proj.k) catch |err| return if (err == error.Invalid) error.BadShape else error.HipFailed;
-    return true;
 }
 
 /// silu(gate) x up into `act` (m, n / 2) from an interleaved gate/up BF16 projection (n, k), in the WMMA epilogue.
@@ -323,6 +333,13 @@ pub fn affine(o: Ops, x: Tensor, w: Affine, m: usize, f32_out: bool) Error!Tenso
     var half = false;
     const z = o.l;
     const shape = shapeOf(o, x, w, m);
+    if (wmma12(o, x, &.{w}, m)) |fs| {
+        const out = try o.arena.take(m * n * @as(usize, if (f32_out) 4 else 2));
+        const pk: c_int = if (w.packed_w12) 3 else kind;
+        try fs.go(z.r, .{ .x = x.ptr, .words = w.words, .scale = .{ .p = w.scale, .kind = pk }, .bias = .{ .p = w.bias, .kind = pk }, .out = if (f32_out) out else 0, .m = int(m), .n = int(n), .k = int(w.k), .bits = w.bits, .group = w.group, .fp16 = 0, .out16 = if (f32_out) 0 else out }, .{}, o.stream);
+        return .{ .ptr = out, .kind = if (f32_out) .f32 else x.kind };
+    }
+    if (w.packed_w12) return error.BadShape;
     const tile = z.affine.choose(.project, if (o.prefill) .prefill else .decode, shape) orelse return error.BadShape;
     half = !f32_out and tile.roundsAct(shape);
     const out = try o.arena.take(m * n * @as(usize, if (half) 2 else 4));
@@ -358,13 +375,14 @@ pub fn affineGroup(o: Ops, x: Tensor, ws: []const Affine, m: usize, outs: []Tens
     var widest: u32 = 0;
     for (ws) |w| {
         try w.check();
-        if (w.k != ws[0].k or w.bits != ws[0].bits or w.group != ws[0].group or w.tables != ws[0].tables or w.partial) return false;
+        if (w.k != ws[0].k or w.bits != ws[0].bits or w.group != ws[0].group or w.tables != ws[0].tables or w.partial or w.packed_w12 != ws[0].packed_w12) return false;
         widest = @max(widest, w.n);
     }
     const kind = ws[0].tables.table();
     var widest_w = ws[0];
     widest_w.n = widest;
-    if (z.affine.choose(.group, .decode, shapeOf(o, x, widest_w, m)) == null) return false;
+    const fast = wmma12(o, x, ws, m);
+    if (fast == null and (ws[0].packed_w12 or z.affine.choose(.group, .decode, shapeOf(o, x, widest_w, m)) == null)) return false;
     var sides: [4]affine_launch.Side = undefined;
     for (ws, outs[0..ws.len], sides[0..ws.len]) |w, *out, *side| {
         out.* = .{ .ptr = try o.arena.take(m * w.n * 2), .kind = x.kind };
@@ -383,8 +401,36 @@ pub fn affineGroup(o: Ops, x: Tensor, ws: []const Affine, m: usize, outs: []Tens
         .group = int(ws[0].group),
         .fp16 = @intFromBool(x.kind == .f16),
     };
+    if (fast) |fs| {
+        var group: affine_launch.StreamSides = .{ .count = @intCast(ws.len), .out_half = 1 };
+        for (sides[0..ws.len], 0..) |side, at| {
+            group.words[at] = side.words;
+            group.scale[at] = side.scale;
+            group.bias[at] = side.bias;
+            group.out[at] = side.out;
+            group.n[at] = side.n;
+        }
+        var arg_w = arg;
+        if (ws[0].packed_w12) {
+            arg_w.scale.kind = 3;
+            arg_w.bias.kind = 3;
+        }
+        try fs.go(z.r, arg_w, group, o.stream);
+        return true;
+    }
     try z.affine.groupRun(z.r, arg, sides[0..ws.len], true, o.stream);
     return true;
+}
+
+/// Opt-in gfx12 WMMA tile where it takes every product of `ws` over `m` rows outside lane rounds and prompts.
+pub fn wmma12(o: Ops, x: Tensor, ws: []const Affine, m: usize) ?*const @import("../launches/affine_wmma12.zig").Functions {
+    const fs = if (o.l.affine.wmma12) |*fs| fs else return null;
+    if (o.prefill or o.window or !o.draftFused() or x.kind != .bf16 or x.ptr % 16 != 0) return null;
+    for (ws) |w| {
+        if (w.partial or w.tables == .f32 or w.words % 16 != 0) return null;
+        if (!@import("../launches/affine_wmma12.zig").takes(m, w.k, w.bits, w.group, o.draft)) return null;
+    }
+    return fs;
 }
 
 /// Routed gate and up in one launch, silu(gate) * up as epilogue into x's kind; null when the tile cannot.

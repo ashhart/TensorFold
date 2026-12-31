@@ -8,7 +8,8 @@ const Module = @import("module.zig").Module;
 const Function = @import("module.zig").Function;
 const Stream = @import("stream.zig").Stream;
 const caps = @import("caps.zig");
-const affine = @import("launches/affine.zig");
+pub const affine = @import("launches/affine.zig");
+pub const affine_wmma12 = @import("launches/affine_wmma12.zig");
 const tuning = @import("tuning/tuning.zig");
 const nvfp4 = @import("launches/nvfp4.zig");
 const nvfp4_wmma = @import("launches/nvfp4_wmma.zig");
@@ -120,6 +121,7 @@ pub const Launcher = struct {
     plan: PlanFns,
     /// decode.hip's merged launches are on (off keeps the launches they replace).
     fuse: bool,
+    draft_wmma: bool,
     /// The 64-row prefill attention tile is on.
     wide: bool,
     /// The edge pass runs after the prompt tile (`edge_pass`; tests turn it off to see the tile alone).
@@ -251,7 +253,7 @@ pub const Launcher = struct {
     pub const edge_pass = if (caps.Caps.of(kernels.arch)) |c| !c.dot2_signed_zero else true;
 
     /// Which kernels a run takes where two give the same bits, plus opt-in non-exact paths (default off).
-    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, products: affine.Choices = .{} };
+    pub const Choices = struct { fuse: bool = true, wide: bool = true, idx_wmma: bool = false, draft_wmma: bool = false, products: affine.Choices = .{} };
 
     /// Loads the code objects on the current device and resolves every kernel the launchers use.
     pub fn load(r: *const runtime.Runtime, choices: Choices, images: [kernels.group_count][]align(8) const u8) Error!Launcher {
@@ -272,6 +274,7 @@ pub const Launcher = struct {
         const pl = l.mods[@backingInt(kernels.Group.plan)];
         const plr = l.mods[@backingInt(kernels.Group.plan_rows)];
         l.fuse = choices.fuse;
+        l.draft_wmma = choices.draft_wmma and choices.fuse;
         l.wide = choices.wide;
         l.edge = edge_pass;
         l.dec = .{ .router = .{ try dec.function("tf_router_decode_f16"), try dec.function("tf_router_decode_bf16") }, .router_bf16 = .{ try dec.function("tf_router_bf16_f16"), try dec.function("tf_router_bf16") }, .tail = try dec.function("tf_tail"), .conv_split = try dec.function("tf_conv_split"), .rms2 = try dec.function("tf_rms2"), .gnorm_out = try dec.function("tf_gnorm_out"), .select = try dec.function("tf_select_decode"), .select_route = try dec.function("tf_moe_select_route"), .conv_split_ring = try dec.function("tf_conv_split_ring"), .conv_flush_ring = try dec.function("tf_conv_flush_ring") };
@@ -441,10 +444,12 @@ pub const Launcher = struct {
         l.fnx_tree.has_wmma = false;
         l.fnx_dec = try flashnext_decode.Fns.load(fnx_mod);
         try l.fnx_dec.initFlags(r);
+        if (l.affine.wmma12) |*w| try w.initFlags(r);
         return l;
     }
 
     pub fn unload(l: *Launcher) void {
+        if (l.affine.wmma12) |*w| w.deinitFlags(l.r);
         l.fnx_dec.deinitFlags(l.r);
         for (&l.mods) |*m| m.unload();
     }

@@ -178,7 +178,7 @@ pub fn upload(u: types.Uploader, h: Host) !Device {
 }
 
 /// What the kernels read of an MLX projection: the three addresses, the tables' type and the width.
-pub const Matrix = struct { words: u64, scale: u64, bias: u64, tables: types.Tables, bits: u8, group: u16 };
+pub const Matrix = struct { words: u64, scale: u64, bias: u64, tables: types.Tables, bits: u8, group: u16, packed_w12: bool = false };
 
 pub const View = struct { n: u32, k: u32, matrix: Matrix };
 

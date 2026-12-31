@@ -48,6 +48,8 @@ pub const Affine = struct {
     group: u16,
     /// A tensor-parallel slice along K: the product stays fp32, one rank's share of a sum.
     partial: bool = false,
+    /// Repacked 4-bit g64 gfx12 WMMA 16-col tile order (`scale.kind == 3` in affine_wmma12.hpp).
+    packed_w12: bool = false,
 
     pub fn check(a: Affine) Error!void {
         const ok_bits = switch (a.bits) {

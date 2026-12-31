@@ -139,6 +139,8 @@ pub const Kernels = struct {
     item: @import("matrix_item.zig").Functions,
     /// gfx12 only: the matrix tile on blocks of 64 and 32 rows.
     rows12: @import("matrix_rows.zig").Functions,
+    /// gfx12 only: the 4-bit drafter tile (affine_wmma12.hpp).
+    wmma12: ?@import("affine_wmma12.zig").Functions,
     kp: [bit_widths.len][kp_tiles.len]Function,
     span: [2]Function,
     fold: Function,
@@ -168,6 +170,7 @@ pub const Kernels = struct {
         if (caps.generation == .cdna3) @import("../tuning/gfx942_coverage.zig").require(&k.reg) catch return error.Invalid;
         // the GEMM tile's rows of x a lane keeps (tiles/gemm.hpp GemmShape): 8 for BF16, 16 for FP16
         if (wmma) try k.resolve("7DotBF16", "Li8E", tiles_obj) else try k.resolve("6DotF16", "Li16E", tiles_obj);
+        k.wmma12 = if (wmma and caps.matrix == .wmma12 and choices.matrix != .off) try @import("affine_wmma12.zig").Functions.load(tiles_obj) else null;
         k.variants = .load(caps);
         const r = "_ZN2tf4rocm";
         k.span = .{ try dot2_obj.function(r ++ "16affine_dot2_spanILi1EEEvNS0_6AffineEPfi"), try dot2_obj.function(r ++ "16affine_dot2_spanILi8EEEvNS0_6AffineEPfi") };
@@ -592,7 +595,5 @@ test "the lane groups of a row tile" {
 }
 
 test {
-    _ = mlx_entries;
-    _ = stream_pick;
-    _ = stream_layout;
+    _ = .{ mlx_entries, stream_pick, stream_layout };
 }

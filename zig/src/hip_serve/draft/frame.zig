@@ -127,7 +127,7 @@ pub fn partRows(parts: []const Part) usize {
 
 /// The parts' taps through fc and the hidden norm, then every layer's keys (normed, rotated at `pos`) and values.
 pub fn absorb(base: Ops, net: Net, parts: []const Part, pos: u64) !void {
-    const o = absorb_pages.ops(base);
+    const o = if (base.draftFused()) base else absorb_pages.ops(base);
     const c = net.c;
     const n = partRows(parts);
     const width = c.n_taps * c.hidden;
@@ -167,12 +167,14 @@ pub fn absorb(base: Ops, net: Net, parts: []const Part, pos: u64) !void {
             at += p.n;
         }
     }
-    const th = try o.project(taps, net.w.fc, n, false);
     const thn = try take(o, net.act, n * c.hidden);
-    if (o.fused() and net.act == .bf16 and dops.fastBf16Fits(c.hidden) and (th.ptr | net.w.hidden_norm | thn.ptr) % 16 == 0) {
-        try dops.rms(o, th, net.w.hidden_norm, thn, n, c.hidden, c.eps);
-    } else {
-        try o.rms(th, net.w.hidden_norm, thn, n, c.hidden, c.eps);
+    if (!(try dops.projectN1RmsTail(o, taps, net.w.fc, null, 0, null, net.w.hidden_norm, null, thn, n, c.hidden, 0, 0, false, c.eps))) {
+        const th = try o.project(taps, net.w.fc, n, false);
+        if (o.fused() and net.act == .bf16 and dops.fastBf16Fits(c.hidden) and (th.ptr | net.w.hidden_norm | thn.ptr) % 16 == 0) {
+            try dops.rms(o, th, net.w.hidden_norm, thn, n, c.hidden, c.eps);
+        } else {
+            try o.rms(th, net.w.hidden_norm, thn, n, c.hidden, c.eps);
+        }
     }
     const kvw = c.kvWidth();
     const layers = net.w.layers;
@@ -315,6 +317,9 @@ pub fn forwardChain(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block
     const h2 = try take(o, net.act, B * hd);
     const sl = if (narrow) shortlist.headSlices(net.m.head) else null;
     const fast_bf16 = o.fused() and net.act == .bf16 and net.w.layers.len > 0 and dops.fastBf16Fits(hd) and c.group % 8 == 0;
+    const use_wmma = o.draftFused();
+    const xin_persist = if (use_wmma) try take(o, net.act, B * hd) else Tensor{ .ptr = 0, .kind = net.act };
+    const attn_dyn_buf: ?Tensor = if (use_wmma) try take(o, net.act, B * c.dynamic()) else null;
     const at: dops.Attention = .{
         .rows = B,
         .block_rows = block,
@@ -324,15 +329,27 @@ pub fn forwardChain(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block
         .window = c.window,
         .layer = 0,
     };
-    if (fast_bf16) try dops.rms(o, h, net.w.layers[0].input_norm, x, B, hd, c.eps);
+    var attn_pre_fused = false;
+    if (fast_bf16) {
+        if (use_wmma and (try dops.rmsProjectDynConv(o, h, net.w.layers[0].input_norm, x, net.w.layers[0].attn_conv, net.w.layers[0].attn_base, xin_persist, attn_dyn_buf, B, hd, c.group, block, c.eps)) != null) {
+            attn_pre_fused = true;
+        } else try dops.rms(o, h, net.w.layers[0].input_norm, x, B, hd, c.eps);
+    }
     for (net.w.layers, 0..) |w, i| {
         const mark = o.arena.mark();
         defer o.arena.release(mark);
-        if (!fast_bf16) try o.rms(h, w.input_norm, x, B, hd, c.eps);
-        const dyn = try o.project(x, w.attn_conv, B, false);
+        const xin = if (use_wmma) xin_persist else try take(o, net.act, B * hd);
+        const dyn = if (attn_pre_fused) blk: {
+            attn_pre_fused = false;
+            break :blk attn_dyn_buf.?;
+        } else blk: {
+            if (!fast_bf16) try o.rms(h, w.input_norm, x, B, hd, c.eps);
+            if (try dops.projectDynConv(o, x, w.attn_conv, w.attn_base, xin, B, hd, c.group, block)) |d| break :blk d;
+            const d = try o.project(x, w.attn_conv, B, false);
+            try dops.dynConv(o, x, d, w.attn_base, null, xin, B, hd, c.group, 0, block);
+            break :blk d;
+        };
         var outs: [4]Tensor = undefined;
-        const xin = try take(o, net.act, B * hd);
-        try dops.dynConv(o, x, dyn, w.attn_base, null, xin, B, hd, c.group, 0, block);
         const q, const k, const v = if (try o.projectGroup(xin, &.{ w.q, w.k, w.v }, B, &outs))
             .{ outs[0], outs[1], outs[2] }
         else
@@ -356,31 +373,61 @@ pub fn forwardChain(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block
         // the ring holds absorbed rows only (block keys come from k32 and v); causal masks block rows past local
         const att = try take(o, net.act, B * c.qWidth());
         try dops.attention(o, q32, k32, v, attentionMask(c.causal, dev, l), dev + l.segs, shape, parts, att);
-        const attn = try o.project(att, w.o, B, false);
-        if (fast_bf16) {
+        const min_in = if (use_wmma) xin_persist else try take(o, net.act, B * hd);
+        const mdyn = if (use_wmma and fast_bf16) (try dops.projectN1RmsDynConv(o, att, w.o, dyn, w.attn_base, h, w.post_norm, h2, x, w.mlp_conv, w.mlp_base, min_in, null, B, hd, c.group, block, c.eps)) orelse blk: {
+            const attn = try o.project(att, w.o, B, false);
+            if (try dops.projectRmsDynConv(o, attn, dyn, w.attn_base, h, w.post_norm, h2, x, w.mlp_conv, w.mlp_base, min_in, null, B, hd, c.group, block, c.eps)) |d| break :blk d;
             try dops.dynConvRms(o, attn, dyn, w.attn_base, h, w.post_norm, h2, x, B, hd, c.group, block, c.eps);
-        } else {
-            try dops.dynConv(o, attn, dyn, w.attn_base, h, h2, B, hd, c.group, 1, block);
-            try o.rms(h2, w.post_norm, x, B, hd, c.eps);
-        }
-        const mdyn = try o.project(x, w.mlp_conv, B, false);
-        const min_in = try take(o, net.act, B * hd);
-        try dops.dynConv(o, x, mdyn, w.mlp_base, null, min_in, B, hd, c.group, 0, block);
-        const gate, const up = if (try o.projectGroup(min_in, &.{ w.gate, w.up }, B, &outs))
-            .{ outs[0], outs[1] }
-        else
-            .{ try o.project(min_in, w.gate, B, false), try o.project(min_in, w.up, B, false) };
-        const act = try take(o, net.act, B * c.intermediate);
-        try o.siluMul(gate, up, act, B * c.intermediate);
-        const down = try o.project(act, w.down, B, false);
-        if (fast_bf16) {
-            if (i + 1 < net.w.layers.len) {
-                try dops.dynConvRms(o, down, mdyn, w.mlp_base, h2, net.w.layers[i + 1].input_norm, h, x, B, hd, c.group, block, c.eps);
+            if (try dops.projectDynConv(o, x, w.mlp_conv, w.mlp_base, min_in, B, hd, c.group, block)) |d| break :blk d;
+            const d = try o.project(x, w.mlp_conv, B, false);
+            try dops.dynConv(o, x, d, w.mlp_base, null, min_in, B, hd, c.group, 0, block);
+            break :blk d;
+        } else blk: {
+            const attn = try o.project(att, w.o, B, false);
+            if (fast_bf16) {
+                try dops.dynConvRms(o, attn, dyn, w.attn_base, h, w.post_norm, h2, x, B, hd, c.group, block, c.eps);
             } else {
+                try dops.dynConv(o, attn, dyn, w.attn_base, h, h2, B, hd, c.group, 1, block);
+                try o.rms(h2, w.post_norm, x, B, hd, c.eps);
+            }
+            if (try dops.projectDynConv(o, x, w.mlp_conv, w.mlp_base, min_in, B, hd, c.group, block)) |d| break :blk d;
+            const d = try o.project(x, w.mlp_conv, B, false);
+            try dops.dynConv(o, x, d, w.mlp_base, null, min_in, B, hd, c.group, 0, block);
+            break :blk d;
+        };
+        const act = if (try o.projectPairSilu(min_in, w.gate, w.up, B)) |a| a else blk: {
+            const gate, const up = if (try o.projectGroup(min_in, &.{ w.gate, w.up }, B, &outs))
+                .{ outs[0], outs[1] }
+            else
+                .{ try o.project(min_in, w.gate, B, false), try o.project(min_in, w.up, B, false) };
+            const a = try take(o, net.act, B * c.intermediate);
+            try o.siluMul(gate, up, a, B * c.intermediate);
+            break :blk a;
+        };
+        if (use_wmma and fast_bf16) {
+            if (i + 1 < net.w.layers.len) {
+                const nw = net.w.layers[i + 1];
+                if ((try dops.projectN1RmsDynConv(o, act, w.down, mdyn, w.mlp_base, h2, nw.input_norm, h, x, nw.attn_conv, nw.attn_base, xin_persist, attn_dyn_buf, B, hd, c.group, block, c.eps)) != null) {
+                    attn_pre_fused = true;
+                } else {
+                    const down = try o.project(act, w.down, B, false);
+                    if ((try dops.projectRmsDynConv(o, down, mdyn, w.mlp_base, h2, nw.input_norm, h, x, nw.attn_conv, nw.attn_base, xin_persist, attn_dyn_buf, B, hd, c.group, block, c.eps)) != null) {
+                        attn_pre_fused = true;
+                    } else try dops.dynConvRms(o, down, mdyn, w.mlp_base, h2, nw.input_norm, h, x, B, hd, c.group, block, c.eps);
+                }
+            } else if (!(try dops.projectN1RmsTail(o, act, w.down, mdyn, w.mlp_base, h2, net.w.final_norm, null, x, B, hd, c.group, block, true, c.eps))) {
+                const down = try o.project(act, w.down, B, false);
                 try dops.dynConvMaskRms(o, down, mdyn, w.mlp_base, h2, net.w.final_norm, x, streams, hd, c.group, block, c.eps);
             }
         } else {
-            try dops.dynConv(o, down, mdyn, w.mlp_base, h2, h, B, hd, c.group, 1, block);
+            const down = try o.project(act, w.down, B, false);
+            if (fast_bf16) {
+                if (i + 1 < net.w.layers.len) {
+                    try dops.dynConvRms(o, down, mdyn, w.mlp_base, h2, net.w.layers[i + 1].input_norm, h, x, B, hd, c.group, block, c.eps);
+                } else {
+                    try dops.dynConvMaskRms(o, down, mdyn, w.mlp_base, h2, net.w.final_norm, x, streams, hd, c.group, block, c.eps);
+                }
+            } else try dops.dynConv(o, down, mdyn, w.mlp_base, h2, h, B, hd, c.group, 1, block);
         }
     }
     // the draft rows: every stream's block but its pending row, final-normed, through the target's head

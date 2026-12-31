@@ -46,12 +46,15 @@ pub const Ops = struct {
     blas: ?*const @import("../blas.zig").Blas = null,
     /// Drafter-only route: allows gfx12 batch-invariant draft BF16 WMMA tiles instead of rocBLAS.
     draft_bf16: bool = false,
+    /// Drafter launches: admits opt-in gfx12 WMMA 4-bit affine tiles and fused conv/RMS kernels (TF_HIP_DRAFT_WMMA=1).
+    draft: bool = false,
     route_tap: ?RouteTap = null,
 
     pub const project = products.project;
     pub const projectInto = products.projectInto;
     pub const projectSilu = products.projectSilu;
     pub const projectGroup = products.projectGroup;
+    pub const projectPairSilu = draft.projectPairSilu;
     pub const projectSwiglu = products.projectSwiglu;
     pub const projectRoutedAct = products.projectRoutedAct;
     pub const projectRouted = products.projectRouted;
@@ -70,6 +73,11 @@ pub const Ops = struct {
     /// Whether decode.hip's merged launches are on.
     pub fn fused(o: Ops) bool {
         return o.l.fuse;
+    }
+
+    /// Whether opt-in gfx12 WMMA DFlash2 drafter tiles and fused conv/RMS passes are enabled for this call.
+    pub fn draftFused(o: Ops) bool {
+        return o.draft and o.l.draft_wmma and o.l.fuse;
     }
 
     pub const attnGate = attention.attnGate;

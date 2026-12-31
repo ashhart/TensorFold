@@ -106,6 +106,49 @@ const draft_ext_traps = [_]Row{
     affineTrap("tf_draft_bf16_gemm_32x16_wk8", 256),
 };
 
+// Opt-in gfx12 DFlash2 4-bit MLX WMMA tiles trap on gfx942 (RDNA4-only WMMA12).
+const draft_wmma12_traps = [_]Row{
+    affineTrap("tf_affine_wmma12_m1_n1_g32", 256),
+    affineTrap("tf_affine_wmma12_m1_n1_g64", 256),
+    affineTrap("tf_affine_wmma12_m1_n1_g128", 256),
+    affineTrap("tf_affine_wmma12_m1_n2_g32", 256),
+    affineTrap("tf_affine_wmma12_m1_n2_g64", 256),
+    affineTrap("tf_affine_wmma12_m1_n2_g128", 256),
+    affineTrap("tf_affine_wmma12_m1_n4_g32", 256),
+    affineTrap("tf_affine_wmma12_m1_n4_g64", 256),
+    affineTrap("tf_affine_wmma12_m1_n4_g128", 256),
+    affineTrap("tf_affine_wmma12_m2_n1_g32", 256),
+    affineTrap("tf_affine_wmma12_m2_n1_g64", 256),
+    affineTrap("tf_affine_wmma12_m2_n1_g128", 256),
+    affineTrap("tf_affine_wmma12_m2_n2_g32", 256),
+    affineTrap("tf_affine_wmma12_m2_n2_g64", 256),
+    affineTrap("tf_affine_wmma12_m2_n2_g128", 256),
+    affineTrap("tf_affine_wmma12_m2_n4_g32", 256),
+    affineTrap("tf_affine_wmma12_m2_n4_g64", 256),
+    affineTrap("tf_affine_wmma12_m2_n4_g128", 256),
+    affineTrap("tf_affine_wmma12_m3_n1_g32", 256),
+    affineTrap("tf_affine_wmma12_m3_n1_g64", 256),
+    affineTrap("tf_affine_wmma12_m3_n1_g128", 256),
+    affineTrap("tf_affine_wmma12_m4_n1_g32", 256),
+    affineTrap("tf_affine_wmma12_m4_n1_g64", 256),
+    affineTrap("tf_affine_wmma12_m4_n1_g128", 256),
+    affineTrap("tf_affine_wmma12_m1_pair_g32", 256),
+    affineTrap("tf_affine_wmma12_m1_pair_g64", 256),
+    affineTrap("tf_affine_wmma12_m1_pair_g128", 256),
+    affineTrap("tf_affine_wmma12_m2_pair_g32", 256),
+    affineTrap("tf_affine_wmma12_m2_pair_g64", 256),
+    affineTrap("tf_affine_wmma12_m2_pair_g128", 256),
+    affineTrap("tf_affine_wmma12_m1_dynconv_g32", 256),
+    affineTrap("tf_affine_wmma12_m1_dynconv_g64", 256),
+    affineTrap("tf_affine_wmma12_m1_dynconv_g128", 256),
+    affineTrap("tf_affine_wmma12_m1_rms_dynconv_g32", 256),
+    affineTrap("tf_affine_wmma12_m1_rms_dynconv_g64", 256),
+    affineTrap("tf_affine_wmma12_m1_rms_dynconv_g128", 256),
+    affineTrap("tf_affine_wmma12_m1_n1_rms_dynconv_g32", 256),
+    affineTrap("tf_affine_wmma12_m1_n1_rms_dynconv_g64", 256),
+    affineTrap("tf_affine_wmma12_m1_n1_rms_dynconv_g128", 256),
+};
+
 // Muse Glimmer lossless text and verbatim BF16 attention kernels on gfx942 (traps for gfx12-only, measured for shared).
 const mg_text_rows = [_]Row{
     .{ .symbol = "tf_mg_embed_norm", .usage = .{ .vgprs = 32, .sgprs = 30, .lds = 32, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
@@ -170,6 +213,7 @@ pub fn find(symbol: []const u8) ?*const Row {
     for (&nv4_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&mg_prefill_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&draft_ext_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&draft_wmma12_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&mg_text_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&muse_glimmer_vision) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
@@ -331,6 +375,45 @@ pub const unserved = [_][]const u8{
     "tf_mg_attn_verify_bf16_8w_qk",
     "tf_mg_attn_verify_max_bf16_qk",
     "tf_mg_attn_verify_max_bf16_8w_qk",
+    "tf_affine_wmma12_m1_n1_g32",
+    "tf_affine_wmma12_m1_n1_g64",
+    "tf_affine_wmma12_m1_n1_g128",
+    "tf_affine_wmma12_m1_n2_g32",
+    "tf_affine_wmma12_m1_n2_g64",
+    "tf_affine_wmma12_m1_n2_g128",
+    "tf_affine_wmma12_m1_n4_g32",
+    "tf_affine_wmma12_m1_n4_g64",
+    "tf_affine_wmma12_m1_n4_g128",
+    "tf_affine_wmma12_m2_n1_g32",
+    "tf_affine_wmma12_m2_n1_g64",
+    "tf_affine_wmma12_m2_n1_g128",
+    "tf_affine_wmma12_m2_n2_g32",
+    "tf_affine_wmma12_m2_n2_g64",
+    "tf_affine_wmma12_m2_n2_g128",
+    "tf_affine_wmma12_m2_n4_g32",
+    "tf_affine_wmma12_m2_n4_g64",
+    "tf_affine_wmma12_m2_n4_g128",
+    "tf_affine_wmma12_m3_n1_g32",
+    "tf_affine_wmma12_m3_n1_g64",
+    "tf_affine_wmma12_m3_n1_g128",
+    "tf_affine_wmma12_m4_n1_g32",
+    "tf_affine_wmma12_m4_n1_g64",
+    "tf_affine_wmma12_m4_n1_g128",
+    "tf_affine_wmma12_m1_pair_g32",
+    "tf_affine_wmma12_m1_pair_g64",
+    "tf_affine_wmma12_m1_pair_g128",
+    "tf_affine_wmma12_m2_pair_g32",
+    "tf_affine_wmma12_m2_pair_g64",
+    "tf_affine_wmma12_m2_pair_g128",
+    "tf_affine_wmma12_m1_dynconv_g32",
+    "tf_affine_wmma12_m1_dynconv_g64",
+    "tf_affine_wmma12_m1_dynconv_g128",
+    "tf_affine_wmma12_m1_rms_dynconv_g32",
+    "tf_affine_wmma12_m1_rms_dynconv_g64",
+    "tf_affine_wmma12_m1_rms_dynconv_g128",
+    "tf_affine_wmma12_m1_n1_rms_dynconv_g32",
+    "tf_affine_wmma12_m1_n1_rms_dynconv_g64",
+    "tf_affine_wmma12_m1_n1_rms_dynconv_g128",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };
