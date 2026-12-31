@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+sessions: chain delta parks across RAM-adopted lineage, in-flight parents, and sibling reps (#12723)
+
 cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
 
 - DeepSeek-V4.1 CUDA TP: agree DSpark draft enablement across all ranks at boot before opening checkpoint packs (#12809)
@@ -17,8 +19,6 @@ cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
 - CLI pull: propagate cancellation cleanly through managed revision, tree, and small-file downloads without publishing partial refs (#12649)
 
 - Metal (iOS): guard macOS ANE worker paths behind `ane.supported` and wire `compile-qwen4-ios` into macOS adapter CI checks (#12745). Thanks to @ThinkOffApp.
-
-- sessions: chain delta parks across RAM-adopted lineage, in-flight parents, and sibling reps (#12723). Thanks to @discochuck.
 
 - glm(cuda): shard GLM latent KV cache rows across three ranks behind opt-in `TF_GLM_KV_RANKS=1` (#12434). Thanks to @Bizuayeu.
 
