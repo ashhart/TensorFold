@@ -58,7 +58,9 @@ fn swigluBytes(c: Config, width: usize, rank: usize, world: usize, scale: Scale,
     return 2 * lane4Bytes(s, d, scale) + lane4Bytes(d, s, scale) + 2 * d; // gate, up, down
 }
 
-fn ffnBytesQuant(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored, expert_halves: usize) !usize {
+const Routed = union(enum) { halves: usize, omit };
+
+fn ffnBytesQuant(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored, routed: Routed) !usize {
     const d = c.hidden;
     if (c.dense[layer]) return swigluBytes(c, c.dense_width, rank, world, scale, stored); // and post_fc2_norm
     const w = (try part.expert(c, rank, world)).len;
@@ -67,11 +69,16 @@ fn ffnBytesQuant(c: Config, layer: usize, rank: usize, world: usize, scale: Scal
     n += try swigluBytes(c, c.shared_width, rank, world, scale, stored); // shared expert, combine_output_norm
     if (stored == .bf16) return n + c.experts * (projBytes(.bf16, 2 * w, l, scale) + projBytes(.bf16, l, w, scale));
     if (stored == .exl3 or stored == .fitq2) {
-        // Expert-parallel [E / world] routed experts at `expert_halves / 2` bpw plus per-row/col scales.
-        const local_e = c.experts / world;
-        const ew = c.expert_width;
-        const per_exp = (3 * ew * l * expert_halves) / 16 + 6 * (ew + l) * 4;
-        return n + local_e * per_exp;
+        return switch (routed) {
+            .omit => n,
+            .halves => |expert_halves| blk: {
+                // Expert-parallel [E / world] routed experts at `expert_halves / 2` bpw plus per-row/col scales.
+                const local_e = c.experts / world;
+                const ew = c.expert_width;
+                const per_exp = (3 * ew * l * expert_halves) / 16 + 6 * (ew + l) * 4;
+                break :blk n + local_e * per_exp;
+            },
+        };
     }
     if (stored != .fp8) return n + c.experts * expert4Bytes(w, l, scale);
     return n + c.experts * (projBytes(.fp8, 2 * w, l, scale) + projBytes(.fp8, l, w, scale));
@@ -87,14 +94,14 @@ fn engramBytes(c: Config, rank: usize, world: usize) !usize {
 
 /// One decoder layer on a rank, Engram's table excluded.
 pub fn layerBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
-    return layerBytesQuant(c, layer, rank, world, scale, stored, 6);
+    return layerBytesQuant(c, layer, rank, world, scale, stored, .{ .halves = 6 });
 }
 
-fn layerBytesQuant(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored, expert_halves: usize) !usize {
+fn layerBytesQuant(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored, routed: Routed) !usize {
     const d = c.hidden;
     const hc = c.hc_mult;
     var n = 2 * 2 * d + 2 * (4 * 2 * hc * hc * d + 4 * 2 * hc + 4 * 2); // the two sandwich norms, iHC pre and post twice
-    n += try attnBytes(c, layer, rank, world, scale, stored) + try ffnBytesQuant(c, layer, rank, world, scale, stored, expert_halves);
+    n += try attnBytes(c, layer, rank, world, scale, stored) + try ffnBytesQuant(c, layer, rank, world, scale, stored, routed);
     if (c.engramSlot(layer) != null) n += try engramBytes(c, rank, world);
     return n;
 }
@@ -113,8 +120,15 @@ pub fn weightBytes(c: Config, rank: usize, world: usize, scale: Scale, stored: S
 /// Same as `weightBytes`, sizing EXL3 / FITQ 2.0 routed experts at `expert_halves / 2` bpw.
 pub fn weightBytesQuant(c: Config, rank: usize, world: usize, scale: Scale, stored: Stored, expert_halves: usize) !usize {
     var n = try topBytes(c, rank, world);
-    for (0..c.layers) |l| n += try layerBytesQuant(c, l, rank, world, scale, stored, expert_halves);
+    for (0..c.layers) |l| n += try layerBytesQuant(c, l, rank, world, scale, stored, .{ .halves = expert_halves });
     return n;
+}
+
+/// Same as `weightBytes`, adding exact `routed_bytes` for EXL3 / FITQ 2.0 routed experts on this rank.
+pub fn weightBytesRouted(c: Config, rank: usize, world: usize, scale: Scale, stored: Stored, routed_bytes: usize) !usize {
+    var n = try topBytes(c, rank, world);
+    for (0..c.layers) |l| n += try layerBytesQuant(c, l, rank, world, scale, stored, .omit);
+    return n + routed_bytes;
 }
 
 /// A rank's Engram rows across the four layers at `per_row` bytes per row.
