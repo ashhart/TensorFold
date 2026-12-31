@@ -97,14 +97,14 @@ fn rowsAlone(r: *Rig, name: []const u8, w: Weight, x: u64, out: cuda.DeviceBuffe
     try check.expect(live > alone.len / 4, "nemotron-tfq6: {s} is mostly zeros", .{name});
     const k = r.lin.tfq6.?; // the format's own decode of a row, its inputs in one slice
     try out.fill8(0xff, null);
-    for (0..8) |i| {
+    for (0..top) |i| {
         try k.launchFwhtA8(r.s, x + i * w.inputs() * 2, w.tfq6.su, k.x_i8.?.ptr, k.x_sc.?.ptr, w.tfq6.k, w.tfq6.orig_k, w.inputs(), 1, false);
         try k.matvecDecodeA8FromQuant(r.s, w.tfq6, k.x_i8.?.ptr, k.x_sc.?.ptr, out.ptr + i * n * 2, n, 1, 1, false);
     }
-    const own = try r.a.alloc(u8, 8 * n * 2);
+    const own = try r.a.alloc(u8, top * n * 2);
     try r.s.synchronize();
     try out.download(0, own);
-    try check.sameBytes(name, own, alone[0..own.len]);
+    try check.sameBytes(name, own, alone);
     const got = try r.a.alloc(u8, top * n * 2 + guard);
     for (counts) |m| {
         try out.fill8(0xa5, null);
@@ -215,7 +215,7 @@ pub fn run(gpu: check.Gpu, dirs: []const []const u8) !void {
     defer s.deinit();
     var k = try cuda.tfq6.Kernels.load(gpu.d);
     defer k.unload();
-    try cuda.tfq6_project.reserve(&k, 4096, 10368);
+    try cuda.qlinear.tfq6_project.reserve(&k, 4096, 10368);
     var lane = try cuda.qmmf.Lane.load(gpu.d, @intCast(try gpu.ctx.attribute(.compute_capability_major)));
     defer lane.unload();
     var gemm = try cuda.nvfp4.Prompt.load(gpu.d);
