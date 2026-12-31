@@ -31,7 +31,10 @@ pub fn save(s: *Store, slot: *Slot, bounded: Bounded, ids: []const i32, tag: u32
     x.pages = pages;
     x.bounded = bounded;
     x.kind = kind;
-    if (slot.origin) |o| x.origin = .{ .key = o.key, .pages = @min(o.pages, @as(u32, @intCast(ids.len / s.pool.page))) };
+    x.gen = s.delta.allocGen();
+    const full_pages: u32 = @intCast(ids.len / s.pool.page);
+    if (slot.origin) |o| x.origin = .{ .key = o.key, .pages = @min(o.pages, full_pages) };
+    if (slot.parent) |o| x.parent = .{ .key = o.key, .pages = @min(o.pages, full_pages), .gen = o.gen };
     const nbytes = bounded.vtable.nbytes(bounded.ptr);
     s.bounded_total += nbytes;
     s.ram_count += 1;
@@ -82,7 +85,12 @@ pub fn restoreRam(s: *Store, id: u32, slot: *Slot) !Bounded {
         }
         try slot.push(dst);
     }
-    if (e.extra.origin) |o| slot.origin = .{ .key = o.key, .pages = @min(o.pages, full) };
+    if (e.extra.file and e.extra.file_gen == e.extra.gen and full > 0) {
+        slot.origin = .{ .key = e.key, .pages = full };
+    } else if (e.extra.origin) |o| {
+        slot.origin = .{ .key = o.key, .pages = @min(o.pages, full) };
+    }
+    slot.parent = if (full > 0 and e.extra.gen != 0) .{ .key = e.key, .pages = full, .gen = e.extra.gen } else null;
     s.touch(id);
     s.stats.hits_ram += 1;
     return e.extra.bounded.?;

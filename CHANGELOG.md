@@ -18,6 +18,8 @@ cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
 
 - Metal (iOS): guard macOS ANE worker paths behind `ane.supported` and wire `compile-qwen4-ios` into macOS adapter CI checks (#12745). Thanks to @ThinkOffApp.
 
+- sessions: chain delta parks across RAM-adopted lineage, in-flight parents, and sibling reps (#12723). Thanks to @discochuck.
+
 - glm(cuda): shard GLM latent KV cache rows across three ranks behind opt-in `TF_GLM_KV_RANKS=1` (#12434). Thanks to @Bizuayeu.
 
 - CUDA (`exl3`/`fitq2`): support FITQ 2.0 layer layouts on the EXL3 CUDA kernels with per-launch checked table binding and GLM-5.4 config wiring (#12465).
