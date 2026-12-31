@@ -69,7 +69,7 @@ pub fn withListener(gpa: Allocator, a: Allocator, io: std.Io, args: cli.Args, en
         .failed => |code| return code,
     };
     defer authorized.keys.deinit();
-    held = open(a, args, authorized.address) orelse return if (args.listen_fd != null) 2 else 1;
+    held = openFor(a, args, authorized.address, args.early_health) orelse return if (args.listen_fd != null) 2 else 1;
     defer if (held) |listener| listener.close();
     const early = if (args.early_health)
         try early_health.begin(gpa, io, args, env, held.?, authorized.address)
@@ -81,21 +81,44 @@ pub fn withListener(gpa: Allocator, a: Allocator, io: std.Io, args: cli.Args, en
 }
 
 pub fn open(a: Allocator, args: cli.Args, address: ?IpAddress) ?Listener {
+    return openFor(a, args, address, true);
+}
+
+fn openFor(a: Allocator, args: cli.Args, address: ?IpAddress, listening: bool) ?Listener {
     if (args.listen_fd) |fd| return listen_fd.open(fd);
-    if (args.unix_socket) |path| return openUnix(a, path);
-    return openTcpAddress(args.host, address.?);
+    if (args.unix_socket) |path| return openUnix(a, path, listening);
+    return openTcp(args.host, address.?, listening);
 }
 
 pub fn openTcpAddress(host: []const u8, address: IpAddress) ?Listener {
-    return Listener.open(address) catch |err| {
-        std.debug.print("tensorfold: cannot listen on {s}:{d} ({s})\n", .{ host, address.getPort(), @errorName(err) });
+    return openTcp(host, address, true);
+}
+
+fn openTcp(host: []const u8, address: IpAddress, listening: bool) ?Listener {
+    return (if (listening) Listener.open(address) else Listener.reserve(address)) catch |err| {
+        reportTcpError(host, address.getPort(), err);
         return null;
     };
 }
 
-fn openUnix(a: Allocator, path: []const u8) ?Listener {
+pub fn activate(host: []const u8, listener: *Listener) bool {
+    listener.activate() catch |err| {
+        if (listener.unix_path) |path|
+            std.debug.print("tensorfold: cannot listen on --unix-socket {s} ({s})\n", .{ path, @errorName(err) })
+        else
+            reportTcpError(host, listener.port(), err);
+        return false;
+    };
+    return true;
+}
+
+fn reportTcpError(host: []const u8, port: u16, err: anyerror) void {
+    std.debug.print("tensorfold: cannot listen on {s}:{d} ({s})\n", .{ host, port, @errorName(err) });
+}
+
+fn openUnix(a: Allocator, path: []const u8, listening: bool) ?Listener {
     const owned = a.dupeSentinel(u8, path, 0) catch return null;
-    return Listener.openUnix(owned) catch |err| {
+    return (if (listening) Listener.openUnix(owned) else Listener.reserveUnix(owned)) catch |err| {
         switch (err) {
             error.PathExists => std.debug.print("tensorfold: --unix-socket {s} already exists; if no server is using it, remove it\n", .{path}),
             error.ParentWritableByOthers => std.debug.print("tensorfold: --unix-socket {s}: other users can write to its directory; choose one only you can write to\n", .{path}),

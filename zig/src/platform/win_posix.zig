@@ -34,8 +34,9 @@ pub const SOL = struct {
     pub const SOCKET: i32 = 0xffff;
 };
 pub const SO = struct {
-    /// SO_EXCLUSIVEADDRUSE: Windows' SO_REUSEADDR would let a second server take the port, the opposite of POSIX's.
-    pub const REUSEADDR: u32 = @bitCast(@as(i32, -5));
+    pub const EXCLUSIVEADDRUSE: u32 = @bitCast(@as(i32, -5));
+    /// Portable exclusive-bind option for callers that use SO_REUSEADDR on POSIX.
+    pub const REUSEADDR = EXCLUSIVEADDRUSE;
     pub const RCVTIMEO: u32 = 0x1006;
     pub const SNDTIMEO: u32 = 0x1005;
     pub const KEEPALIVE: u32 = 0x0008;
