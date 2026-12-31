@@ -11,6 +11,25 @@ pub const cuda_utq_enabled = utq_manifest.cuda_utq_enabled;
 pub const metal_utq_enabled = utq_manifest.metal_utq_enabled;
 /// The most serving lanes (--parallel) one engine opens.
 pub const max_streams = 128;
+/// Configured PLE residency and pinned upload limits charged before a model with PLE is opened.
+pub const PleCaps = struct {
+    mapped: u64 = 0,
+    staging: u64 = 0,
+
+    pub fn total(caps: PleCaps) u64 {
+        return caps.mapped +| caps.staging;
+    }
+};
+
+pub fn pleCapsFit(room: u64, caps: PleCaps, has_ple: bool) bool {
+    return !has_ple or caps.total() <= room;
+}
+
+/// Charges both limits to a shared pool; pinned host memory never comes out of discrete VRAM.
+pub fn roomAfterPleCaps(room: u64, caps: PleCaps, has_ple: bool, shared_pool: bool) u64 {
+    return if (has_ple and shared_pool) room -| caps.total() else room;
+}
+
 pub const metal4_moe_refusal = moe_geometry.metal4_moe_refusal;
 pub const requiresMetal4Exl3 = moe_geometry.requiresMetal4Exl3;
 pub const checkMetal4Exl3 = moe_geometry.checkMetal4Exl3;
@@ -259,6 +278,18 @@ test "Qwen4 input residency: pinned budget and exact device/host breakdown are c
     o.budget += 1;
     _ = try Plan.make(&c, .cuda, 100, o, &p);
     try t.expectEqual(@import("input_embedding.zig").Residency.auto, (Options{ .capacity = 32, .budget = 1 }).embedding_residency);
+}
+
+test "Qwen4 PLE admission: combined host and shared-pool caps respect PLE, backend and exact boundary" {
+    const t = std.testing;
+    const caps: PleCaps = .{ .mapped = 10, .staging = 2 };
+    try t.expect(pleCapsFit(12, caps, true));
+    try t.expect(!pleCapsFit(11, caps, true));
+    try t.expect(pleCapsFit(0, caps, false));
+    try t.expectEqual(@as(u64, 88), roomAfterPleCaps(100, caps, true, true));
+    try t.expectEqual(@as(u64, 100), roomAfterPleCaps(100, caps, true, false));
+    try t.expectEqual(@as(u64, 100), roomAfterPleCaps(100, caps, false, true));
+    try t.expectEqual(@as(u64, 0), roomAfterPleCaps(11, caps, true, true));
 }
 
 test {

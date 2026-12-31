@@ -2,11 +2,11 @@
 const std = @import("std");
 const rows = @import("ple_rows.zig");
 const bound = @import("ple_bound.zig");
-const cfg = @import("config.zig");
 const utq_manifest = @import("utq_manifest_serve.zig");
-
+const mapped = @import("core").safetensors.mapped_rows;
 const default_limit = utq_manifest.ple_staging_default_limit;
 pub const stagingLimit = utq_manifest.pleStagingLimit;
+pub const stagingBytes = utq_manifest.pleStagingBytes;
 
 /// The cap is per CUDA GPU owner, across every PLE stage and every stream in its batch.
 pub fn Staging(comptime C: type) type {
@@ -20,6 +20,25 @@ pub fn Staging(comptime C: type) type {
         limit: usize = default_limit,
         slots: [2]Stage = .{ .{}, .{} },
         next: usize = 0,
+        peak_bytes: usize = 0,
+
+        fn slotBytes(slot: *const Stage) usize {
+            if (comptime @hasField(Stage, "buf")) {
+                if (slot.buf) |b| return b.bytes.len;
+            }
+            return 0;
+        }
+
+        /// Records the actual pinned allocations owned by the two copy-source stages.
+        pub fn observe(s: *Self) void {
+            var live: usize = 0;
+            for (&s.slots) |*slot| live = std.math.add(usize, live, slotBytes(slot)) catch std.math.maxInt(usize);
+            s.peak_bytes = @max(s.peak_bytes, live);
+        }
+
+        pub fn highWater(s: *const Self) usize {
+            return s.peak_bytes;
+        }
 
         pub fn plan(s: *const Self, bytes_per_token: usize) !Plan {
             if (bytes_per_token == 0) return error.InvalidNgramGeometry;
@@ -61,6 +80,12 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
     try g.backend.enter();
     if (embedding.buffer.d != g.backend.driver) return error.Qwen4DeviceContext;
     try C.copy_source.admit(g.backend.driver);
+    // One clip per PLE prefill window: chunk boundaries must not renew Bound.cap.
+    var window_clip: ?bound.Clip = null;
+    if (g.ple_bound) |b| if (g.ple_readahead) {
+        window_clip = b.advise(.{});
+    };
+    const advice: ?mapped.Advise = if (g.ple_readahead) .{} else null;
     var first: usize = 0;
     while (first < tokens.len) {
         const count = @min(plan.rows, tokens.len - first);
@@ -71,13 +96,14 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
             C.copy_source.dropSpares(g.backend.driver, C.copy_source.current());
             break :retry try upload.take(g.backend.driver, count * stride);
         };
+        staging.observe();
         errdefer upload.deinit();
         const dst = std.mem.bytesAsSlice(u16, @as([]align(2) u8, @alignCast(host)));
         if (early) |staged| {
             @memcpy(dst, staged[first * c.ple_dim ..][0..dst.len]);
         } else {
             const selection = ids[first * heads ..][0 .. count * heads];
-            try fill(a, weights, w.table, selection, count, heads, width, dst, problem, g.ple_bound, if (g.ple_readahead) .{} else null);
+            try fillChunk(a, weights, w.table, selection, count, heads, width, dst, problem, g.ple_bound, advice, if (window_clip) |*clip| clip else null);
         }
         try upload.copyTo(embedding.buffer, to + first * stride, g.backend.stream);
         staging.next = (staging.next + 1) % plan.slots;
@@ -85,11 +111,22 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
     }
 }
 
-pub fn fill(a: std.mem.Allocator, weights: anytype, table: []const u8, ids: []const usize, count: usize, heads: usize, width: usize, dst: []u16, problem: anytype, held: ?*bound.Bound, advise: ?@import("core").safetensors.mapped_rows.Advise) !void {
+pub fn fill(a: std.mem.Allocator, weights: anytype, table: []const u8, ids: []const usize, count: usize, heads: usize, width: usize, dst: []u16, problem: anytype, held: ?*bound.Bound, advise: ?mapped.Advise) !void {
+    return fillChunk(a, weights, table, ids, count, heads, width, dst, problem, held, advise, null);
+}
+
+/// Fills one staging chunk, optionally sharing a single advice clip with the other chunks in its window.
+pub fn fillChunk(a: std.mem.Allocator, weights: anytype, table: []const u8, ids: []const usize, count: usize, heads: usize, width: usize, dst: []u16, problem: anytype, held: ?*bound.Bound, advise: ?mapped.Advise, window_clip: ?*bound.Clip) !void {
     if (held) |b| {
         var bounded: bound.Bounded(@TypeOf(weights.*)) = .{ .inner = weights, .bound = b };
-        var clip = b.advise(advise orelse .{});
-        if (advise != null) rows.adviseIds(a, &bounded, table, ids, width, problem, clip.advice()) catch {};
+        if (advise) |to| {
+            if (window_clip) |clip| {
+                rows.adviseIds(a, &bounded, table, ids, width, problem, clip.advice()) catch {};
+            } else {
+                var clip = b.advise(to);
+                rows.adviseIds(a, &bounded, table, ids, width, problem, clip.advice()) catch {};
+            }
+        }
         for (ids, 0..) |id, i| try bounded.lookup(table, id, dst[i * width ..][0..width], problem);
     } else {
         if (advise) |hint| rows.adviseIds(a, weights, table, ids, width, problem, hint) catch {};
@@ -137,6 +174,7 @@ pub fn stageRowsTo(
         C.copy_source.dropSpares(stream.d, C.copy_source.current());
         break :retry try upload.take(stream.d, bytes);
     };
+    staging.observe();
     errdefer upload.deinit();
     const dst = std.mem.bytesAsSlice(u16, @as([]align(2) u8, @alignCast(host)));
     try fill(a, weights, table, ids, count, heads, width, dst, problem, g.ple_bound, advise);

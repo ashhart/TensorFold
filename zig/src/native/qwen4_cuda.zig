@@ -211,19 +211,41 @@ const P = struct {
         return c.context;
     }
     pub fn room(p: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
+        return p.roomForPle(a, io, false);
+    }
+    pub fn roomForPle(p: *Self, a: std.mem.Allocator, io: std.Io, has_ple: bool) !u64 {
         var arena: std.heap.ArenaAllocator = .init(a);
         defer arena.deinit();
         var why: []const u8 = "";
         const pool = try @import("cuda_family_memory.zig").pool(arena.allocator(), io, &p.context, &why) orelse return error.Qwen4MemoryBudget;
-        // A shared pool (one memory for host and device) also holds the capped PLE pages: they leave the device's room.
-        const ple = if (try F.ple_bound.capFromEnv()) |cap| (if (try p.sharedPool()) cap else 0) else 0;
-        return pool.room(C.usage(false).device) -| ple;
+        const caps = try pleCaps(has_ple);
+        return F.native_admission.roomAfterPleCaps(pool.room(C.usage(false).device), caps, has_ple, if (has_ple) try p.sharedPool() else false);
     }
     pub fn sharedPool(p: *Self) !bool {
         return try p.context.attribute(.integrated) != 0;
     }
     pub fn pinnedRoom(_: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
         return hostRoom(a, io);
+    }
+    pub fn pinnedRoomForPle(_: *Self, a: std.mem.Allocator, io: std.Io, has_ple: bool) !u64 {
+        return F.native_admission.roomAfterPleCaps(try hostRoom(a, io), try pleCaps(has_ple), has_ple, true);
+    }
+    fn pleCaps(has_ple: bool) !F.native_admission.PleCaps {
+        if (!has_ple) return .{};
+        return .{
+            .mapped = @intCast((try F.ple_bound.capFromEnv()) orelse 0),
+            .staging = @intCast(try F.cuda_ple_rows.stagingBytes()),
+        };
+    }
+    pub fn pleAdmission(a: std.mem.Allocator, io: std.Io, o: Api.Open, c: *const F.Config, problem: *F.Problem) !void {
+        if (c.ple_count == 0) return;
+        if (try pleBoundRefusal(a, io, o, c)) |why| return problem.reject(why);
+        const staging_bytes = try F.cuda_ple_rows.stagingLimit(c.ple_dim, problem);
+        const staging: u64 = @intCast(staging_bytes);
+        const mapped: u64 = @intCast((try F.ple_bound.capFromEnv()) orelse 0);
+        const caps: F.native_admission.PleCaps = .{ .mapped = mapped, .staging = staging };
+        const available = hostRoom(a, io) catch return problem.reject("Qwen4 PLE host-memory admission: available host memory cannot be measured");
+        if (try pleHostRefusal(a, caps, available)) |why| return problem.reject(why);
     }
     pub fn hostRoom(a: std.mem.Allocator, io: std.Io) !u64 {
         const memory = @import("cuda_memory.zig");
@@ -298,10 +320,6 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
-    if (try pleBoundRefusal(a, io, o)) |why| {
-        problem.* = why;
-        return null;
-    }
     if (F.exl3_checkpoint.matches(gpa, io, o.dir, o.model_type) and !try settings.read(bool, "TF_QWEN4_CUDA_EXL3", false)) {
         problem.* = "Qwen4 EXL3 on CUDA is opt-in pending full reference logit parity: set TF_QWEN4_CUDA_EXL3=1";
         return null;
@@ -321,20 +339,35 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
     };
 }
 
-/// TF_QWEN4_PLE_HOST_MIB's combinations that cannot hold the cap, refused by name before the checkpoint opens.
-fn pleBoundRefusal(a: std.mem.Allocator, io: std.Io, o: Api.Open) !?[]const u8 {
-    const cap = (F.ple_bound.capFromEnv() catch return "TF_QWEN4_PLE_HOST_MIB: a whole MiB count from 0 to 1048576") orelse return null;
+/// Rejects an incompatible mapped PLE cap after reading the model config but before opening weights or a device.
+fn pleBoundRefusal(a: std.mem.Allocator, io: std.Io, o: Api.Open, c: *const F.Config) !?[]const u8 {
+    const cap = F.ple_bound.capFromEnv() catch return "TF_QWEN4_PLE_HOST_MIB: a whole MiB count from 0 to 1048576";
+    if (c.ple_count == 0) return null;
+    if (cap == null) return null;
     if (@import("builtin").os.tag != .linux) return "TF_QWEN4_PLE_HOST_MIB: Qwen4 releases capped PLE pages on Linux only; unset it";
     if (try F.reader.Reader.lazyMaps()) return "TF_QWEN4_PLE_HOST_MIB: TF_QWEN4_LAZY_MAPS=1 already reads PLE rows unmapped; unset one";
     if (F.exl3_checkpoint.matches(a, io, o.dir, o.model_type)) return "TF_QWEN4_PLE_HOST_MIB: EXL3 n-gram tables are decoded from mapped codes; unset it";
-    const room = P.hostRoom(a, io) catch return "TF_QWEN4_PLE_HOST_MIB: available host memory cannot be measured";
-    if (cap > room) return try std.fmt.allocPrint(a, "TF_QWEN4_PLE_HOST_MIB: {d} MiB is more than the host's {d} MiB available", .{ cap >> 20, room >> 20 });
     return null;
+}
+
+fn pleHostRefusal(a: std.mem.Allocator, caps: F.native_admission.PleCaps, available: u64) !?[]const u8 {
+    if (F.native_admission.pleCapsFit(available, caps, true)) return null;
+    return try std.fmt.allocPrint(a, "Qwen4 PLE host-memory admission: TF_QWEN4_PLE_HOST_MIB={d} B plus TF_QWEN4_PLE_STAGING_BYTES={d} B need {d} B; host has {d} B available", .{ caps.mapped, caps.staging, caps.total(), available });
+}
+
+test "Qwen4 PLE host admission: combined cap boundary and named refusal" {
+    const a = std.testing.allocator;
+    const caps: F.native_admission.PleCaps = .{ .mapped = 10, .staging = 2 };
+    try std.testing.expect((try pleHostRefusal(a, caps, 12)) == null);
+    const why = (try pleHostRefusal(a, caps, 11)).?;
+    defer a.free(why);
+    try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_PLE_HOST_MIB") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_PLE_STAGING_BYTES") != null);
 }
 
 test "Qwen4 PLE populate reaches the CUDA engine's GPU type" {
     try std.testing.expect(F.ple_populate.applies(G));
-    try std.testing.expect(@hasDecl(P, "pinnedRoom") and @hasDecl(P, "sharedPool"));
+    try std.testing.expect(@hasDecl(P, "pinnedRoom") and @hasDecl(P, "pinnedRoomForPle") and @hasDecl(P, "roomForPle") and @hasDecl(P, "sharedPool") and @hasDecl(P, "pleAdmission"));
     try std.testing.expect(@FieldType(P.Engine, "gpu") == G);
 }
 

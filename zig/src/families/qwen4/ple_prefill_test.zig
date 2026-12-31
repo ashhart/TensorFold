@@ -275,6 +275,41 @@ test "Qwen4 PLE prefill: capped advice and row reads preserve the exact gathered
     try t.expect(b.stats.resident > 0 and b.stats.peak <= b.cap and b.stats.advised <= b.cap);
 }
 
+test "Qwen4 CUDA PLE staging: read-ahead cap is shared across chunks without changing rows" {
+    const rows_per_shard = 20_000;
+    const shard_bytes = rows_per_shard * width * @sizeOf(u16);
+    const bytes = try t.allocator.alloc(u8, 2 * shard_bytes);
+    defer t.allocator.free(bytes);
+    for (bytes, 0..) |*v, i| v.* = @truncate(i *% 37 +% i / 19);
+    var table: Table = .{ .bytes = bytes, .shards = .{ bytes[0..shard_bytes], bytes[shard_bytes..] }, .fp8 = false, .lut = undefined };
+    const count = 2 * rows_per_shard;
+    const ids = try t.allocator.alloc(usize, count);
+    defer t.allocator.free(ids);
+    for (ids, 0..) |*id, i| id.* = i;
+    const want = try t.allocator.alloc(u16, count * width);
+    defer t.allocator.free(want);
+    const got = try t.allocator.alloc(u16, count * width);
+    defer t.allocator.free(got);
+    try staging.fill(t.allocator, &table, "t", ids, count, 1, width, want, {}, null, null);
+
+    const Release = struct {
+        fn call(_: ?*anyopaque, _: usize, _: usize) error{Qwen4PleHostRelease}!void {}
+    };
+    const cap = 2 * bound.granule();
+    var b = try bound.Bound.init(t.allocator, cap, .{ .call = Release.call });
+    defer b.deinit();
+    var window_clip = b.advise(.{});
+    const chunks = 4;
+    for (0..chunks) |chunk| {
+        const first = chunk * (count / chunks);
+        const n = count / chunks;
+        try staging.fillChunk(t.allocator, &table, "t", ids[first..][0..n], n, 1, width, got[first * width ..][0 .. n * width], {}, &b, .{}, &window_clip);
+    }
+    try t.expectEqualSlices(u16, want, got);
+    try t.expectEqual(cap, b.stats.advised);
+    try t.expect(b.stats.advised <= b.cap);
+}
+
 fn wideGather(a: std.mem.Allocator, invalid: bool, wrong_count: bool) !void {
     const c = .{ .ngram = @as(usize, 3), .ngram_heads = @as(usize, 2), .ple_eos = @as(u32, 2), .vocab = @as(usize, 32), .ple_count = @as(usize, 1) };
     const Gpu = struct { c: *const @TypeOf(c), ple_history: prefill.History = .{} };
