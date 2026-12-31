@@ -61,6 +61,13 @@ pub const Fixture = struct {
         }
     }
 
+    /// A test's cleanup: its gate opens and the writer leaves it, whatever the test had staged by then.
+    pub fn leave(x: *Fixture, gate: *Gate) void {
+        gate.release.store(true, .release);
+        if (x.r.sliced.active != null) rows.write.fence(x.r); // else the writer waits for files nobody stages
+        x.settle() catch @panic("the writer never left its gate");
+    }
+
     /// The engine's idle turns until `states` are on disk: a queued save is staged whenever `ready` says so.
     pub fn idle(x: *Fixture, states: usize) !void {
         const end = waits.deadline();
