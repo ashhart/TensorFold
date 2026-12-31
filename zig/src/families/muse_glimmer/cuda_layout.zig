@@ -119,7 +119,8 @@ fn nvfp4TextBytes(cfg: *const Config) !u64 {
     const top = try std.math.add(u64, try std.math.add(u64, embed, head), h * 2);
     var per: u64 = h * 2 * 4;
     per = try std.math.add(u64, per, 2 * try nvfp4MatrixBytes(q_dim, h) + 2 * try nvfp4MatrixBytes(kv_dim, h));
-    per = try std.math.add(u64, per, try nvfp4MatrixBytes(h, q_dim) + try nvfp4MatrixBytes(h, inter));
+    const w: u64 = cfg.tp.world; // a rank's o and down: its share of the output rows, over every input
+    per = try std.math.add(u64, per, try nvfp4MatrixBytes(h / w, q_dim * w) + try nvfp4MatrixBytes(h / w, inter * w));
     per = try std.math.add(u64, per, 2 * try nvfp4MatrixBytes(inter, h));
     return std.math.add(u64, top, try std.math.mul(u64, per, cfg.layers));
 }
