@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+nemotron cuda: load Mamba and attention matrices from TFQ v6 shards (#12729)
+
 sessions: chain delta parks across RAM-adopted lineage, in-flight parents, and sibling reps (#12723)
 
 - DeepSeek-V4.1 CUDA TP: agree DSpark draft enablement across all ranks at boot before opening checkpoint packs (#12809)
