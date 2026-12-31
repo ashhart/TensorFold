@@ -154,7 +154,7 @@ test "q4wide dense keeps the sm_121 compile separate from missing targets and la
 
 test "Qwen4 GB10-only q4wide_dense launches apply only on GB10 and fit the measured image" {
     const t = std.testing;
-    for ([_][]const u8{ "tf_q4wide_bf16_64", "tf_q4wide_bf16_32", "tf_q4wide_bf16_tiny", "tf_q4wide_hc_norm" }, [_]u32{ 256, 128, 128, 256 }, [_]u32{ 248, 179, 36, 38 }, [_]u32{ 49152, 24576, 0, 260 }) |symbol, threads, regs, shared| {
+    for ([_][]const u8{ "tf_q4wide_bf16_64", "tf_q4wide_bf16_32", "tf_q4wide_bf16_tiny", "tf_q4wide_hc_norm" }, [_]u32{ 256, 128, 128, 256 }, [_]u32{ 248, 179, 36, 40 }, [_]u32{ 49152, 24576, 0, 260 }) |symbol, threads, regs, shared| {
         var found: usize = 0;
         for (registry.all_cuda) |record| {
             if (!std.mem.eql(u8, record.launch.symbol, symbol)) continue;
