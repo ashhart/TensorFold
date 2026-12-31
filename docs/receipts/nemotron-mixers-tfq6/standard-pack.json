@@ -2,11 +2,11 @@
   "schema": 1,
   "pack_id": "tf-receipt-v1",
   "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
-  "generated_at_utc": "2026-12-31T05:42:17Z",
+  "generated_at_utc": "2026-12-31T07:52:10Z",
   "claim": "A checkpoint without TFQ v6 shards decodes at main's speed with main's tokens.",
   "git": {
     "base_sha": "b4c1777e9fef616a3c6334780f6b105232875d4f",
-    "head_sha": "d6feea5182833699813a87abc74ace7625dd6caa"
+    "head_sha": "c2249e21057a75b97c5434d6018c66eea7f74d41"
   },
   "environment": {
     "chip": "gb10",
@@ -15,7 +15,7 @@
     "checkpoint_id": "third-intelligence/edama-petit-0.1-31b-a3b-nvfp4@0a91ae15d656f534bf12a52a15778ec50d080691",
     "draft": true,
     "base_binary_sha256": "f6dd98bede2023063d8953355ec0daa6616e62f8a0177b517c09f32e34d9a14d",
-    "head_binary_sha256": "28079bed3f3a546c39a5694265ea37e6801ce7ebdeff7a0c61d37cfdc71ad187"
+    "head_binary_sha256": "920de663a99af3a437d8a118115e31eb458c69e54ec12a22fc4d6e03b565a890"
   },
   "control": {
     "prompt_id": "prose_seeded",
@@ -45,49 +45,49 @@
     {
       "index": 0,
       "arm": "base",
-      "agg_tok_s": 50.296
+      "agg_tok_s": 50.245
     },
     {
       "index": 1,
       "arm": "head",
-      "agg_tok_s": 50.458
+      "agg_tok_s": 49.922
     },
     {
       "index": 2,
       "arm": "head",
-      "agg_tok_s": 50.438
+      "agg_tok_s": 49.944
     },
     {
       "index": 3,
       "arm": "base",
-      "agg_tok_s": 50.284
+      "agg_tok_s": 50.225
     },
     {
       "index": 4,
       "arm": "base",
-      "agg_tok_s": 50.284
+      "agg_tok_s": 50.252
     },
     {
       "index": 5,
       "arm": "head",
-      "agg_tok_s": 50.448
+      "agg_tok_s": 49.951
     },
     {
       "index": 6,
       "arm": "head",
-      "agg_tok_s": 50.443
+      "agg_tok_s": 49.951
     },
     {
       "index": 7,
       "arm": "base",
-      "agg_tok_s": 50.288
+      "agg_tok_s": 50.319
     }
   ],
   "summary": {
-    "mean_base_tok_s": 50.288,
-    "mean_head_tok_s": 50.447,
-    "gain_pct": 0.316,
-    "base_noise_pct": 0.024
+    "mean_base_tok_s": 50.26,
+    "mean_head_tok_s": 49.942,
+    "gain_pct": -0.633,
+    "base_noise_pct": 0.187
   },
   "prompts": {
     "prose_greedy": {
@@ -98,8 +98,8 @@
         "complete": true,
         "token_sha256": "28c6d57a4c1f6c5cd7b6146c6aebc5e76d6326ce7bcf1b9182a2f3ebc08e536a",
         "output_sha256": "0551112419a84b840ee96ae920aa538c71da6790777d9164a2d524d5df9bf3b4",
-        "tok_s": 62.151,
-        "ttft_s": 0.0665
+        "tok_s": 62.161,
+        "ttft_s": 0.0663
       },
       "head": {
         "tokens": 128,
@@ -108,8 +108,8 @@
         "complete": true,
         "token_sha256": "28c6d57a4c1f6c5cd7b6146c6aebc5e76d6326ce7bcf1b9182a2f3ebc08e536a",
         "output_sha256": "0551112419a84b840ee96ae920aa538c71da6790777d9164a2d524d5df9bf3b4",
-        "tok_s": 62.137,
-        "ttft_s": 0.0709
+        "tok_s": 61.454,
+        "ttft_s": 0.0699
       },
       "token_equal": true
     },
@@ -121,8 +121,8 @@
         "complete": true,
         "token_sha256": "5b0acc26cbaf95d1cce763dc428834c908057ac5349d240f6f368734f6c36f08",
         "output_sha256": "3ca1e7593b787ddadca5cecbbad7117b0517f1c82723e66be987b77d465ddec0",
-        "tok_s": 65.225,
-        "ttft_s": 0.0668
+        "tok_s": 65.206,
+        "ttft_s": 0.0678
       },
       "head": {
         "tokens": 128,
@@ -131,8 +131,8 @@
         "complete": true,
         "token_sha256": "5b0acc26cbaf95d1cce763dc428834c908057ac5349d240f6f368734f6c36f08",
         "output_sha256": "3ca1e7593b787ddadca5cecbbad7117b0517f1c82723e66be987b77d465ddec0",
-        "tok_s": 65.311,
-        "ttft_s": 0.0665
+        "tok_s": 64.651,
+        "ttft_s": 0.0674
       },
       "token_equal": true
     },
@@ -144,8 +144,8 @@
         "complete": true,
         "token_sha256": "953191ca5f674224004a654239fdf89092bd9c07e6cf0130dc38c28f7b9f8079",
         "output_sha256": "6ed58e2ec637e0c3d7db1010b93318439a6ca25a2f61417e4c1b2e9156f97983",
-        "tok_s": 58.683,
-        "ttft_s": 0.0689
+        "tok_s": 58.148,
+        "ttft_s": 0.0692
       },
       "head": {
         "tokens": 128,
@@ -154,8 +154,8 @@
         "complete": true,
         "token_sha256": "953191ca5f674224004a654239fdf89092bd9c07e6cf0130dc38c28f7b9f8079",
         "output_sha256": "6ed58e2ec637e0c3d7db1010b93318439a6ca25a2f61417e4c1b2e9156f97983",
-        "tok_s": 58.482,
-        "ttft_s": 0.07
+        "tok_s": 58.066,
+        "ttft_s": 0.0708
       },
       "token_equal": true
     },
@@ -167,8 +167,8 @@
         "complete": true,
         "token_sha256": "cb8592f3d30c9d844335f563d0066b0f889235447f49788fc564b16f24035338",
         "output_sha256": "e6226083acb1d45a57c7be073a29345fb8442b9dba64e44b2ebc7cc57b176c18",
-        "tok_s": 59.44,
-        "ttft_s": 0.0531
+        "tok_s": 59.316,
+        "ttft_s": 0.0535
       },
       "head": {
         "tokens": 64,
@@ -177,8 +177,8 @@
         "complete": true,
         "token_sha256": "cb8592f3d30c9d844335f563d0066b0f889235447f49788fc564b16f24035338",
         "output_sha256": "e6226083acb1d45a57c7be073a29345fb8442b9dba64e44b2ebc7cc57b176c18",
-        "tok_s": 59.328,
-        "ttft_s": 0.0547
+        "tok_s": 58.789,
+        "ttft_s": 0.0533
       },
       "token_equal": true
     },
@@ -190,8 +190,8 @@
         "complete": true,
         "token_sha256": "624d0720439c082a065f51c0a99bafce1ef4da9515374ded83c398a23c20c512",
         "output_sha256": "56461bfd210f27303665afbadc659a0b280cba5426b6faf7b0d0c222e265e105",
-        "tok_s": 50.038,
-        "ttft_s": 0.0619
+        "tok_s": 50.073,
+        "ttft_s": 0.0631
       },
       "head": {
         "tokens": 16384,
@@ -200,12 +200,12 @@
         "complete": true,
         "token_sha256": "624d0720439c082a065f51c0a99bafce1ef4da9515374ded83c398a23c20c512",
         "output_sha256": "56461bfd210f27303665afbadc659a0b280cba5426b6faf7b0d0c222e265e105",
-        "tok_s": 50.197,
-        "ttft_s": 0.0619
+        "tok_s": 49.706,
+        "ttft_s": 0.0639
       },
       "token_equal": true
     }
   },
   "exactness_sha256": "e6f39f50cd3c5c9b2bd327173332b3cf980c37143d42dafda70003119e90f6ba",
-  "receipt_sha256": "a67ee6d5528f288a3380536ebc253b3b359ca9e76964af36db33dc2197f7b42b"
+  "receipt_sha256": "04c1ffce6f4669f5bacddb8743736d3962764f6048ad1a40c7b3eb4159e82418"
 }

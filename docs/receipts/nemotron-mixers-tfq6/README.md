@@ -1,6 +1,6 @@
 # Nemotron's Mamba and attention matrices from TFQ v6 shards on CUDA
 
-Grades: `served_speed`, `served_exactness`. Date: 2026-12-31. Source commit: `d6feea5182833699813a87abc74ace7625dd6caa`, on main at `b4c1777e9fef616a3c6334780f6b105232875d4f`. It moves an export and widens a device test over `72afb83e4e72cad886dea17b2a24c1f42a163a36`, the code commit before it; their machine code is byte for byte the same (`.text`, sha256 `49ba643c604c24a6…`). Every cell below is from `72afb83e4`, except 2 and 4 streams sampled. Those, `standard-pack.json`, `verify` and `gpu-tests.txt` are from the source commit.
+Grades: `served_speed`, `served_exactness`. Date: 2026-12-31. Source commit: `c2249e21057a75b97c5434d6018c66eea7f74d41`, on main at `b4c1777e9fef616a3c6334780f6b105232875d4f`. We measured three commits, and their machine code is byte for byte the same (`.text`, sha256 `49ba643c604c24a6…`): `72afb83e4e72cad886dea17b2a24c1f42a163a36`, `d6feea5182833699813a87abc74ace7625dd6caa`, which moves an export and widens a device test, and the source commit, which changes the prompt cache's verified key and host tests. `standard-pack.json` and `verify` are from the source commit, 2 and 4 streams sampled and `gpu-tests.txt` from the second, and every other cell below from the first.
 
 One GB10 (sm_121, 128 GB), CUDA 13.3, Zig 0.17.0. `third-intelligence/edama-petit-0.1-31b-a3b-nvfp4` at `0a91ae15d656f534bf12a52a15778ec50d080691`: 23 Mamba and 6 attention layers, whose matrices it stores in BF16.
 
@@ -73,13 +73,13 @@ Each number is the median of one shape's launch times the layers that have it, s
 | Eight prompts together, cold, 14,617 tokens in all, tok/s | 6,228, 6,185 | 6,215, 6,184 | -0.1% |
 | Eight prompts together, cold, 58,947 tokens in all, tok/s | 6,900, 6,882 | 6,887, 6,885 | -0.1% |
 
-`standard-pack.json`: 50.29 to 50.45 tok/s, +0.32 %, `main` against itself 0.02 %. Tokens are equal on every prompt, 5 in all, and `verify --allow-no-speedup` passes.
+`standard-pack.json`: 50.26 to 49.94 tok/s, -0.63 %, `main` against itself 0.19 %. An earlier run of the same machine code gave 50.29 to 50.45 tok/s, +0.32 %, `main` against itself 0.02 %. We read the two as the spread between runs. Tokens are equal on every prompt, 5 in all, in both, and `verify --allow-no-speedup` passes.
 
 ## Files
 
 - `speed.json`: every launch's cells, the seconds to a cold prompt's first token (no token of any came from a cache), the drafts asked for and kept, and the token hash of every request on each checkpoint.
 - `standard-pack.json`: `tools/perf_receipt.py run --draft --check-draft --pairs 2`, the released folder on `main` and on this commit.
-- `gpu-tests.txt`: the device tests of this commit, and the shards against the checkpoint's own matrices.
+- `gpu-tests.txt`: the device tests at `d6feea518`, whose device code this commit does not touch, and the shards against the checkpoint's own matrices.
 - `quality.txt`: the KL by kind of prompt, `tensorfold-native verify` with the shards, and the converter's own report.
 - `cut_mixers.py`: cuts the matrices for TFQ's converter.
 - `kl.py`: runs `tools/quality_receipt` for the two checkpoints and makes the table in `quality.txt`.
