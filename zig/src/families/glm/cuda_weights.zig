@@ -442,10 +442,7 @@ const Loader = struct {
             try up.upload(0, std.mem.sliceAsBytes(words[0 .. count * up_len]));
             try down.upload(0, std.mem.sliceAsBytes(words[count * up_len ..]));
         } else {
-            const threads = packing.packers(@import("cuda_ranks.zig").environment("TF_GLM_LOAD_PACK")) catch |err| {
-                std.log.err("TF_GLM_LOAD_PACK: 1 to {d} packer threads", .{packing.max_packers});
-                return err;
-            };
+            const threads = try packing.setting();
             const pending = try L.gpa.alloc([3]formats.Pending, count); // read here: the checkpoint marks what is read
             defer L.gpa.free(pending);
             for (pending, 0..) |*p, e| inline for (.{ "gate_proj", "up_proj", "down_proj" }, 0..) |proj, m| {
