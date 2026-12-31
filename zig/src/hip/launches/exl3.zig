@@ -10,7 +10,9 @@ const Args = util.Args;
 const Error = util.Error;
 const dim = util.dim;
 const cdiv = util.cdiv;
-const invalid = util.invalid;
+fn invalid(what: []const u8) Error {
+    return if (@import("builtin").is_test) error.Invalid else util.invalid(what);
+}
 pub const screen = @import("exl3_head_screen.zig");
 
 /// The trellis widths with a linear (half-bits a weight, 2 to 8 bits), and the waves a block splits K over.
@@ -21,10 +23,14 @@ pub const Fns = struct {
     rot_in: Function,
     linear: [widths.len][wave_counts.len]Function,
     linear_list: [widths.len][wave_counts.len]Function,
-    /// The routed forms (a pair a grid row, its expert's tiles), at 4 waves, and the fp16 linears' product.
+    linear_grid: [widths.len][wave_counts.len]Function,
+    /// The routed forms (a pair a grid row, its expert's tiles), grouped MoE forms, and the fp16 plain linears.
     rot_routed: Function,
+    rot_grouped: Function,
     linear_routed: [widths.len]Function,
+    linear_grouped: [widths.len]Function,
     plain: Function,
+    plain_rows: Function,
     /// Certified-lossless LM-head screen kernels (exl3/head_screen.hpp).
     screen: screen.Fns,
 
@@ -33,17 +39,23 @@ pub const Fns = struct {
             .rot_in = try m.function("tf_exl3_rot_in"),
             .linear = undefined,
             .linear_list = undefined,
+            .linear_grid = undefined,
             .rot_routed = try m.function("tf_exl3_rot_in_routed"),
+            .rot_grouped = try m.function("tf_exl3_rot_in_grouped"),
             .linear_routed = undefined,
+            .linear_grouped = undefined,
             .plain = try m.function("tf_exl3_plain"),
+            .plain_rows = try m.function("tf_exl3_plain_rows"),
             .screen = try screen.Fns.load(m),
         };
         inline for (widths, 0..) |k2, i| {
             inline for (wave_counts, 0..) |wk, j| {
                 f.linear[i][j] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_k{d}_w{d}", .{ k2, wk }));
                 f.linear_list[i][j] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_list_k{d}_w{d}", .{ k2, wk }));
+                f.linear_grid[i][j] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_grid_k{d}_w{d}", .{ k2, wk }));
             }
             f.linear_routed[i] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_routed_k{d}", .{k2}));
+            f.linear_grouped[i] = try m.function(std.fmt.comptimePrint("tf_exl3_linear_grouped_k{d}", .{k2}));
         }
         return f;
     }
@@ -229,6 +241,130 @@ pub fn linearRouted(l: *const Launcher, xh: u64, words: u64, halves: u32, svh: u
     try l.go(l.exl3.linear_routed[wi], dim(n / 128, r.pairs, 1), dim(128, 1, 1), sharedBytes(4, 1), s, &a);
 }
 
+/// Grid-Y tile count for 2D-grid EXL3 linear: spreads 16-row tiles across CUs when N/128 is narrow.
+pub fn gridRowsY(rows: usize, n: usize) usize {
+    if (rows <= 16) return 1;
+    const nb = n / 128;
+    return @min(cdiv(rows, 16), @max(1, cdiv(256, nb)));
+}
+
+/// 2D-grid EXL3 linear with strided output rows (0-ULP bit-exact with `linear`, `force_w4` matches `linearRouted`).
+pub fn linearGrid(
+    l: *const Launcher,
+    xh: u64,
+    t: Trellis,
+    svh: u64,
+    y: u64,
+    y_kind: c_int,
+    y_stride: usize,
+    rows: usize,
+    k: usize,
+    n: usize,
+    force_w4: bool,
+    s: S,
+) Error!void {
+    const wi = widthIndex(t.halves) orelse return invalid("exl3 linear grid width");
+    if (!fits(rows, k, n) or (y_kind != 0 and y_kind != 2) or y_stride < n) return invalid("exl3 linear grid");
+    const most: u64 = std.math.maxInt(c_longlong);
+    const out_elems = std.math.mul(u64, rows, y_stride) catch return invalid("exl3 linear grid spans");
+    const out_bytes = std.math.mul(u64, out_elems, if (y_kind == 0) 4 else 2) catch return invalid("exl3 linear grid spans");
+    if (t.stride_k > most or t.stride_nb > most or out_bytes > most) return invalid("exl3 linear grid strides");
+    const wk: u32 = if (force_w4) 4 else waves(k, n);
+    const my = gridRowsY(rows, n);
+    var a: Args = .{};
+    try a.add(xh);
+    try a.add(t.words);
+    try a.add(@as(c_longlong, @intCast(t.stride_k)));
+    try a.add(@as(c_longlong, @intCast(t.stride_nb)));
+    try a.add(svh);
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_longlong, @intCast(y_stride)));
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(k)));
+    try a.add(@as(c_int, @intCast(n)));
+    const f = l.exl3.linear_grid[wi][@intFromBool(wk == 8)];
+    try l.go(f, dim(n / 128, my, 1), dim(wk * 32, 1, 1), sharedBytes(wk, rows), s, &a);
+}
+
+/// Compacted MoE work-item plan: `count` items of `(expert, start, len)` over `members` (up to `max_rows` <= 16).
+pub const GroupPlan = struct { items: u64, members: u64, count: usize, experts: usize, pairs: usize, max_rows: usize };
+
+/// Grouped rot_in over compacted work-items: skips empty/out-of-range items and writes contiguous xh[start..start+len).
+pub fn rotInGrouped(l: *const Launcher, x: u64, x_kind: c_int, x_div: usize, suh: u64, g: GroupPlan, xh: u64, k: usize, s: S) Error!void {
+    if (g.count == 0 or g.count > @import("../launch.zig").most_yz) return invalid("exl3 rot_in grouped count");
+    if (!fits(g.pairs, k, 128) or x_kind < 0 or x_kind > 2 or !routedCounts(x_div, g.experts)) return invalid("exl3 rot_in grouped");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(@as(c_int, @intCast(x_div)));
+    try a.add(suh);
+    try a.add(g.items);
+    try a.add(g.members);
+    try a.add(@as(c_int, @intCast(g.experts)));
+    try a.add(xh);
+    try a.add(@as(c_int, @intCast(k)));
+    try l.go(l.exl3.rot_grouped, dim(cdiv(k / 128, 4), g.count, 1), dim(128, 1, 1), 0, s, &a);
+}
+
+/// Grouped routed EXL3 linear (WK=4): reads contiguous xh[start..start+R) and scatters by members.
+pub fn linearGrouped(
+    l: *const Launcher,
+    xh: u64,
+    words: u64,
+    halves: u32,
+    svh: u64,
+    g: GroupPlan,
+    y: u64,
+    y_kind: c_int,
+    y_stride: usize,
+    k: usize,
+    n: usize,
+    s: S,
+) Error!void {
+    const wi = widthIndex(halves) orelse return invalid("exl3 linear grouped width");
+    if (g.count == 0 or g.count > @import("../launch.zig").most_yz) return invalid("exl3 linear grouped count");
+    if (g.max_rows == 0 or g.max_rows > 16) return invalid("exl3 linear grouped max_rows");
+    if (!fits(g.pairs, k, n) or (y_kind != 0 and y_kind != 2) or y_stride < n or !routedCounts(1, g.experts)) {
+        return invalid("exl3 linear grouped");
+    }
+    if (!routedSpans(g.pairs, g.experts, halves, k, n, y_kind, y_stride)) return invalid("exl3 linear grouped spans");
+    const t = stored(words, halves, n);
+    var a: Args = .{};
+    try a.add(xh);
+    try a.add(words);
+    try a.add(@as(c_longlong, @intCast(expertWords(halves, k, n))));
+    try a.add(@as(c_longlong, @intCast(t.stride_k)));
+    try a.add(@as(c_longlong, @intCast(t.stride_nb)));
+    try a.add(svh);
+    try a.add(g.items);
+    try a.add(g.members);
+    try a.add(@as(c_int, @intCast(g.experts)));
+    try a.add(@as(c_int, @intCast(g.max_rows)));
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_longlong, @intCast(y_stride)));
+    try a.add(@as(c_int, @intCast(k)));
+    try a.add(@as(c_int, @intCast(n)));
+    try l.go(l.exl3.linear_grouped[wi], dim(n / 128, g.count, 1), dim(128, 1, 1), sharedBytes(4, g.max_rows), s, &a);
+}
+
+/// Multi-row tiled fp16 plain linear (8 rows/CTA, bit-exact with `plain`).
+pub fn plainRows(l: *const Launcher, x: u64, x_kind: c_int, w: u64, y: u64, y_kind: c_int, rows: usize, n: usize, k: usize, s: S) Error!void {
+    if (!plainFits(rows, n, k)) return invalid("exl3 plain rows");
+    if (x_kind < 0 or x_kind > 2 or y_kind < 0 or y_kind > 2) return invalid("exl3 plain rows kinds");
+    var a: Args = .{};
+    try a.add(x);
+    try a.add(x_kind);
+    try a.add(w);
+    try a.add(y);
+    try a.add(y_kind);
+    try a.add(@as(c_int, @intCast(rows)));
+    try a.add(@as(c_int, @intCast(n)));
+    try a.add(@as(c_int, @intCast(k)));
+    try l.go(l.exl3.plain_rows, dim(cdiv(n, 8), cdiv(rows, 8), 1), dim(256, 1, 1), 0, s, &a);
+}
+
 /// y [rows, n] (kind 0 fp32, 1 fp16, 2 bf16) = x [rows, k] . w [n, k], w a checkpoint's fp16 matrix as stored.
 pub fn plain(l: *const Launcher, x: u64, x_kind: c_int, w: u64, y: u64, y_kind: c_int, rows: usize, n: usize, k: usize, s: S) Error!void {
     if (!plainFits(rows, n, k)) return invalid("exl3 plain");
@@ -282,6 +418,31 @@ test "exl3 launches: routed counts, byte spans and the plain domain stay within 
     try std.testing.expect(!routedSpans(1, int_most, 16, 128 * 1024, 128 * 1024, 0, 128 * 1024));
     try std.testing.expect(plainFits(5, 128, 2048) and plainFits(1, int_most - 32, int_most - 32));
     try std.testing.expect(!plainFits(0, 128, 2048) and !plainFits(1, 128, int_most - 31) and !plainFits(1, int_most - 31, 64));
+}
+
+test "exl3 launches: gridRowsY scales across 16-row tiles for narrow N and stays 1 for <= 16 rows" {
+    try std.testing.expectEqual(@as(usize, 1), gridRowsY(1, 512));
+    try std.testing.expectEqual(@as(usize, 1), gridRowsY(16, 512));
+    try std.testing.expectEqual(@as(usize, 2), gridRowsY(17, 512));
+    try std.testing.expectEqual(@as(usize, 64), gridRowsY(1024, 512));
+    try std.testing.expectEqual(@as(usize, 16), gridRowsY(1024, 2048));
+    try std.testing.expectEqual(@as(usize, 8), gridRowsY(1024, 4096));
+    try std.testing.expectEqual(@as(usize, 1), gridRowsY(1024, 129280));
+}
+
+test "exl3 launches: grouped and grid helpers refuse invalid shapes before launch" {
+    const l: Launcher = undefined;
+    const t = stored(0, 8, 256);
+    try std.testing.expectError(error.Invalid, linearGrid(&l, 0, t, 0, 0, 0, 128, 4, 256, 256, false, null));
+    try std.testing.expectError(error.Invalid, linearGrid(&l, 0, stored(0, 14, 256), 0, 0, 0, 256, 4, 256, 256, false, null));
+    try std.testing.expectError(error.Invalid, linearGrid(&l, 0, t, 0, 0, 1, 256, 4, 256, 256, false, null));
+    const bad_cnt: GroupPlan = .{ .items = 0, .members = 0, .count = 0, .experts = 4, .pairs = 8, .max_rows = 4 };
+    try std.testing.expectError(error.Invalid, rotInGrouped(&l, 0, 2, 2, 0, bad_cnt, 0, 256, null));
+    try std.testing.expectError(error.Invalid, linearGrouped(&l, 0, 0, 8, 0, bad_cnt, 0, 0, 256, 256, 256, null));
+    const bad_r: GroupPlan = .{ .items = 0, .members = 0, .count = 4, .experts = 4, .pairs = 8, .max_rows = 17 };
+    try std.testing.expectError(error.Invalid, linearGrouped(&l, 0, 0, 8, 0, bad_r, 0, 0, 256, 256, 256, null));
+    try std.testing.expectError(error.Invalid, plainRows(&l, 0, 2, 0, 0, 0, 0, 128, 256, null));
+    try std.testing.expectError(error.Invalid, plainRows(&l, 0, 3, 0, 0, 0, 4, 128, 256, null));
 }
 
 test {

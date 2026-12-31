@@ -155,6 +155,30 @@ const muse_glimmer_vision = [_]Row{
     .{ .symbol = "tf_mgv_attention96", .usage = .{ .vgprs = 49, .sgprs = 46, .lds = 12288, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
 };
 
+// EXL3 2D-grid linear, compacted grouped MoE, and tiled plain_rows kernels on gfx942 (measured wave64, 0 spills).
+const exl3_grouped_rows = [_]Row{
+    .{ .symbol = "tf_exl3_rot_in_grouped", .usage = .{ .vgprs = 22, .sgprs = 36, .lds = 0, .private = 0, .wave = 64, .bound = 128 }, .agprs = 0 },
+    .{ .symbol = "tf_exl3_linear_grid_k4_w4", .usage = .{ .vgprs = 304, .sgprs = 68, .lds = 2048, .private = 0, .wave = 64, .bound = 128 }, .agprs = 48 },
+    .{ .symbol = "tf_exl3_linear_grid_k4_w8", .usage = .{ .vgprs = 312, .sgprs = 66, .lds = 4096, .private = 0, .wave = 64, .bound = 256 }, .agprs = 56 },
+    .{ .symbol = "tf_exl3_linear_grid_k6_w4", .usage = .{ .vgprs = 308, .sgprs = 68, .lds = 3072, .private = 0, .wave = 64, .bound = 128 }, .agprs = 52 },
+    .{ .symbol = "tf_exl3_linear_grid_k6_w8", .usage = .{ .vgprs = 314, .sgprs = 66, .lds = 6144, .private = 0, .wave = 64, .bound = 256 }, .agprs = 58 },
+    .{ .symbol = "tf_exl3_linear_grid_k8_w4", .usage = .{ .vgprs = 308, .sgprs = 68, .lds = 4096, .private = 0, .wave = 64, .bound = 128 }, .agprs = 52 },
+    .{ .symbol = "tf_exl3_linear_grid_k8_w8", .usage = .{ .vgprs = 314, .sgprs = 66, .lds = 8192, .private = 0, .wave = 64, .bound = 256 }, .agprs = 58 },
+    .{ .symbol = "tf_exl3_linear_grid_k10_w4", .usage = .{ .vgprs = 312, .sgprs = 68, .lds = 5120, .private = 0, .wave = 64, .bound = 128 }, .agprs = 56 },
+    .{ .symbol = "tf_exl3_linear_grid_k10_w8", .usage = .{ .vgprs = 318, .sgprs = 66, .lds = 10240, .private = 0, .wave = 64, .bound = 256 }, .agprs = 62 },
+    .{ .symbol = "tf_exl3_linear_grid_k12_w4", .usage = .{ .vgprs = 312, .sgprs = 68, .lds = 6144, .private = 0, .wave = 64, .bound = 128 }, .agprs = 56 },
+    .{ .symbol = "tf_exl3_linear_grid_k12_w8", .usage = .{ .vgprs = 320, .sgprs = 66, .lds = 12288, .private = 0, .wave = 64, .bound = 256 }, .agprs = 64 },
+    .{ .symbol = "tf_exl3_linear_grid_k16_w4", .usage = .{ .vgprs = 316, .sgprs = 68, .lds = 8192, .private = 0, .wave = 64, .bound = 128 }, .agprs = 60 },
+    .{ .symbol = "tf_exl3_linear_grid_k16_w8", .usage = .{ .vgprs = 322, .sgprs = 66, .lds = 16384, .private = 0, .wave = 64, .bound = 256 }, .agprs = 66 },
+    .{ .symbol = "tf_exl3_linear_grouped_k4", .usage = .{ .vgprs = 290, .sgprs = 51, .lds = 2048, .private = 0, .wave = 64, .bound = 128 }, .agprs = 34 },
+    .{ .symbol = "tf_exl3_linear_grouped_k6", .usage = .{ .vgprs = 294, .sgprs = 51, .lds = 3072, .private = 0, .wave = 64, .bound = 128 }, .agprs = 38 },
+    .{ .symbol = "tf_exl3_linear_grouped_k8", .usage = .{ .vgprs = 294, .sgprs = 52, .lds = 4096, .private = 0, .wave = 64, .bound = 128 }, .agprs = 38 },
+    .{ .symbol = "tf_exl3_linear_grouped_k10", .usage = .{ .vgprs = 298, .sgprs = 51, .lds = 5120, .private = 0, .wave = 64, .bound = 128 }, .agprs = 42 },
+    .{ .symbol = "tf_exl3_linear_grouped_k12", .usage = .{ .vgprs = 300, .sgprs = 51, .lds = 6144, .private = 0, .wave = 64, .bound = 128 }, .agprs = 44 },
+    .{ .symbol = "tf_exl3_linear_grouped_k16", .usage = .{ .vgprs = 302, .sgprs = 52, .lds = 8192, .private = 0, .wave = 64, .bound = 128 }, .agprs = 46 },
+    .{ .symbol = "tf_exl3_plain_rows", .usage = .{ .vgprs = 28, .sgprs = 49, .lds = 0, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+};
+
 fn affineTrap(symbol: []const u8, bound: u32) Row {
     return .{
         .symbol = symbol,
@@ -172,6 +196,7 @@ pub fn find(symbol: []const u8) ?*const Row {
     for (&draft_ext_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&mg_text_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&muse_glimmer_vision) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&exl3_grouped_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
