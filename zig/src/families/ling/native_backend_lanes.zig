@@ -6,6 +6,7 @@ const be = lanes.backend;
 const State = @import("native_state.zig").State;
 const round = @import("native_round.zig");
 const backend_mod = @import("native_backend.zig");
+const llada3_spec = @import("native_llada3_spec.zig");
 
 const Metal = backend_mod.Metal;
 const Slot = backend_mod.Slot;
@@ -316,8 +317,15 @@ fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32)
     }
 }
 
+fn readFromMetal(m: *Metal, handle: u64) !u32 {
+    const value = m.answers[handle % m.answers.len];
+    if (handle == 0 or value.handle != handle) return error.LingStaleDraw;
+    return value.token;
+}
+
 fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
     const m = self(ptr);
+    if (m.hasLlada3SelfSpec()) return llada3_spec.draft(m, requests, readFromMetal);
     if (!m.hasMtp()) {
         for (requests) |r| if (r.depth != 0) return error.LingNoDraftHead;
         return;

@@ -51,9 +51,9 @@ fn compileKimiUnit(a: std.mem.Allocator, device: mtl.Device, unit: []const u8) !
     return mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
 }
 
-/// Tracks all mandatory and optional initKernels pipelines (67 currently used; 72-slot ceiling).
+/// Tracks all mandatory and optional initKernels pipelines (84-slot ceiling).
 const PipeTracker = struct {
-    pipes: [76]mtl.Pipeline = undefined,
+    pipes: [84]mtl.Pipeline = undefined,
     len: usize = 0,
 
     fn init(self: *@This(), device: mtl.Device, lib: mtl.Library, name: []const u8) !mtl.Pipeline {
@@ -116,6 +116,11 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     k.kda_vsplit2_scan = try tracked.init(device, lib_kda, "k3_kda_vsplit2_scan");
     k.kda_dec_onorm = try tracked.init(device, lib_kda, "k3_kda_decode_onorm");
 
+    const lib_bikda = try mtl.Library.fromSource(device, sources.bikda, mtl.CompileOptions.mlx());
+    defer lib_bikda.deinit();
+    k.bikda = try tracked.init(device, lib_bikda, "tf_ling_bikda");
+    k.llada3_shortlist = try tracked.init(device, lib_bikda, "tf_ling_llada3_shortlist");
+
     const lib_mla = try compileKimiUnit(a, device, sources.kimi_mla);
     defer lib_mla.deinit();
     k.mla_cache = try tracked.init(device, lib_mla, "k3_mla_cache");
@@ -137,6 +142,7 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     const lib_ops = try mtl.Library.fromSource(device, sources.ops, mtl.CompileOptions.mlx());
     defer lib_ops.deinit();
     k.swiglu = try tracked.init(device, lib_ops, "tf_ling_swiglu");
+    k.mask_vocab = try tracked.init(device, lib_ops, "tf_ling_mask_vocab");
     k.fp8_dequant = try tracked.init(device, lib_ops, "tf_ling_fp8_dequant");
     k.bf16_moe_gu = try tracked.init(device, lib_ops, "tf_ling_bf16_moe_gu");
     k.bf16_moe_down_combine = try tracked.init(device, lib_ops, "tf_ling_bf16_moe_down_combine");
@@ -180,6 +186,8 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     }
 
     k.bf16_nax = Bf16NaxPipes.load(device, metal4_kernels);
+    k.bf16_moe_gu_nax = null;
+    k.bf16_moe_down_nax = null;
     k.mla_qlat_nax = null;
     k.sample_full = null;
     if (mtl.Library.fromSourceNoLog(device, sources.nemotron_sample, mtl.CompileOptions.mlx())) |lib_samp| {
@@ -191,11 +199,18 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
             defer lib_mr.deinit();
             k.mla_qlat_nax = mtl.Pipeline.initOptional(device, lib_mr, "tf_ling_mla_qlat_nax", false) catch null;
         } else |_| {}
+        if (mtl.Library.fromSourceNoLog(device, sources.moe_bf16_nax, mtl.CompileOptions.mlx())) |lib_bm| {
+            defer lib_bm.deinit();
+            k.bf16_moe_gu_nax = tracked.initOpt(device, lib_bm, "tf_ling_bf16_moe_gu_nax");
+            k.bf16_moe_down_nax = tracked.initOpt(device, lib_bm, "tf_ling_bf16_moe_down_nax");
+        } else |_| {}
     }
     return k;
 }
 
 pub fn deinitKernels(k: anytype) void {
+    if (k.bf16_moe_down_nax) |*p| p.deinit();
+    if (k.bf16_moe_gu_nax) |*p| p.deinit();
     if (k.fp8_moe_down_nax41) |*p| p.deinit();
     if (k.fp8_moe_gu_nax41) |*p| p.deinit();
     k.fitq2.deinit();
@@ -212,15 +227,15 @@ pub fn deinitKernels(k: anytype) void {
     for (&k.bf16_gemv_f32) |*p| p.deinit();
     for (&k.bf16_ksplit_f32) |*p| p.deinit();
     inline for (.{
-        "interleave",        "rms_norm",         "add2",             "embed",
-        "argmax",            "kda",              "kda_prefill_prep", "kda_prefill_scan",
-        "kda_prefill_onorm", "kda_vsplit2_scan", "kda_dec_onorm",    "mla_cache",
-        "mla_qlat",          "mla_attend",       "mla_merge",        "mla_uv",
-        "mla_rope_cache",    "mla_rope_q",       "mla_gate_expand",  "ling_route",
-        "swiglu",            "fp8_dequant",      "bf16_moe_gu",      "bf16_moe_down_combine",
-        "csa_update_keys",   "csa_rope_q",       "csa_score",        "csa_topk",
-        "mla_sparse_attend", "fp8_moe_gu",       "fp8_moe_down",     "fp8_moe_down_f32",
-        "fp8_ep_merge",      "fp8_moe_plan",     "fp8_moe_reduce",   "fp8_moe_reduce_f32",
-        "add_rms_norm",
+        "interleave",        "rms_norm",         "add2",                  "embed",
+        "argmax",            "kda",              "kda_prefill_prep",      "kda_prefill_scan",
+        "kda_prefill_onorm", "kda_vsplit2_scan", "kda_dec_onorm",         "bikda",
+        "llada3_shortlist",  "mla_cache",        "mla_qlat",              "mla_attend",
+        "mla_merge",         "mla_uv",           "mla_rope_cache",        "mla_rope_q",
+        "mla_gate_expand",   "ling_route",       "swiglu",                "mask_vocab",
+        "fp8_dequant",       "bf16_moe_gu",      "bf16_moe_down_combine", "csa_update_keys",
+        "csa_rope_q",        "csa_score",        "csa_topk",              "mla_sparse_attend",
+        "fp8_moe_gu",        "fp8_moe_down",     "fp8_moe_down_f32",      "fp8_ep_merge",
+        "fp8_moe_plan",      "fp8_moe_reduce",   "fp8_moe_reduce_f32",    "add_rms_norm",
     }) |f| @field(k, f).deinit();
 }

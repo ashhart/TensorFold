@@ -35,6 +35,18 @@ pub const KdaArgs = extern struct { heads: u32, head0: u32, proj_stride: u32, ga
 pub const KdaSeg = extern struct { first: u32, rows: u32, kept: u32, flags: u32, slot: u32 };
 pub const KdaState = extern struct { S: u64, conv: u64, log_a: u64, log_k: u64, log_u: u64, log_x: u64 };
 pub const KdaWeights = extern struct { conv_q: u64, conv_k: u64, conv_v: u64, A_log: u64, dt_bias: u64, o_norm: u64 };
+pub const BikdaWeights = extern struct {
+    conv_q: u64,
+    conv_k: u64,
+    conv_v: u64,
+    conv_q_r: u64,
+    conv_k_r: u64,
+    conv_v_r: u64,
+    A_log: u64,
+    dt_bias: u64,
+    o_norm: u64,
+};
+pub const Llada3ShortlistArgs = extern struct { rows: u32, vocab: u32, row_offset: u32, pad: u32 = 0 };
 pub const MlaRow = extern struct { slot: u32, pos: u32 };
 pub const MlaArgs = extern struct { cache: u64, slot_keys: u32, heads: u32, head0: u32, rows: u32, q_stride: u32, kv_stride: u32, gate_stride: u32, out_stride: u32, eps: f32, scale: f32 };
 pub const CsaSeg = extern struct { first: u32, rows: u32, slot: u32, pad: u32 = 0 };
@@ -99,7 +111,32 @@ comptime {
 
 pub const Fp8Tile = extern struct { expert: u32, first: u32, count: u32, pad: u32 = 0 };
 pub const LingRouteArgs = extern struct { rows: i32, ne: i32, topk: i32, ng: i32, keep: i32, scale: f32 };
+pub const VocabMaskArgs = extern struct { rows: u32, vocab: u32, valid_vocab: u32, mask_token: u32 };
 pub const Fp8DequantArgs = extern struct { rows: u32, cols: u32, scale_cols: u32 };
+
+comptime {
+    std.debug.assert(@sizeOf(VocabMaskArgs) == 16);
+    std.debug.assert(@sizeOf(BikdaWeights) == 72);
+    std.debug.assert(@sizeOf(Llada3ShortlistArgs) == 16);
+}
+
+/// Number of masked logit entries per row for `VocabMaskArgs`, or 0 on invalid/no-op bounds.
+pub fn vocabMaskCount(a: VocabMaskArgs) u32 {
+    if (a.rows == 0 or a.vocab == 0 or a.valid_vocab > a.vocab) return 0;
+    const tail = a.vocab - a.valid_vocab;
+    const has_mask: u32 = if (a.mask_token < a.vocab) 1 else 0;
+    return tail + has_mask;
+}
+
+test "vocabMaskCount returns tail + mask_token count and 0 on invalid or no-op bounds" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 6), vocabMaskCount(.{ .rows = 1, .vocab = 157184, .valid_vocab = 157179, .mask_token = 156894 }));
+    try t.expectEqual(@as(u32, 5), vocabMaskCount(.{ .rows = 2, .vocab = 157184, .valid_vocab = 157179, .mask_token = std.math.maxInt(u32) }));
+    try t.expectEqual(@as(u32, 1), vocabMaskCount(.{ .rows = 1, .vocab = 157184, .valid_vocab = 157184, .mask_token = 156894 }));
+    try t.expectEqual(@as(u32, 0), vocabMaskCount(.{ .rows = 0, .vocab = 157184, .valid_vocab = 157179, .mask_token = 156894 }));
+    try t.expectEqual(@as(u32, 0), vocabMaskCount(.{ .rows = 1, .vocab = 157184, .valid_vocab = 157185, .mask_token = 156894 }));
+    try t.expectEqual(@as(u32, 0), vocabMaskCount(.{ .rows = 1, .vocab = 157184, .valid_vocab = 157184, .mask_token = 157184 }));
+}
 pub const Bf16ExpertDesc = extern struct { gate: u64, up: u64, down: u64 };
 pub const Bf16MoeArgs = extern struct { rows: u32, hidden: u32, inter: u32, num_experts: u32, top_k: u32, has_shared: u32, limit: f32 };
 
@@ -129,6 +166,13 @@ pub fn projRowSlot(rows_n: u32) usize {
     if (rows_n <= 4) return 2;
     if (rows_n <= 8) return 3;
     return 4;
+}
+
+pub fn validBf16NaxMoeArgs(a: Bf16MoeArgs) bool {
+    if (a.rows == 0 or a.top_k == 0 or a.hidden == 0 or a.inter == 0) return false;
+    if ((a.hidden & 63) != 0 or (a.inter & 63) != 0) return false;
+    if (a.num_experts == 0 or a.num_experts > 512) return false;
+    return true;
 }
 
 pub fn validFp8MoeArgs(a: Fp8MoeArgs) bool {

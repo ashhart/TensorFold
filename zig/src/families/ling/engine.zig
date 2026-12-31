@@ -8,6 +8,7 @@ const fw = @import("forward.zig");
 const tp = @import("tp.zig");
 const steps = @import("steps.zig");
 const dspark_mod = @import("cuda_dspark.zig");
+const llada3_spec = @import("cuda_llada3_spec.zig");
 const vision_mod = @import("cuda_vision.zig");
 const lanes = @import("lanes");
 
@@ -87,6 +88,7 @@ pub const Engine = struct {
     dropped: std.ArrayList(u64) = .empty, // kept states dropped since the last step: rank 1 drops them first
     graphs: ?*steps.Graphs = null, // one sequence's verify windows as CUDA graphs
     dspark: ?*dspark_mod.Drafter = null, // optional external Ling-3.3 DSpark drafter (TP=1 or TP=2)
+    self_spec: ?*llada3_spec.SelfSpec = null, // native LLaDA3 self-spec block diffusion drafter
     images: ?*vision_mod.Images = null, // optional CUDA vision tower + per-slot image rows/M-RoPE
 
     /// The checkpoint at `dir` in its own format.
@@ -141,6 +143,10 @@ pub const Engine = struct {
             e.dspark = try dspark_mod.Drafter.init(gpa, io, d, e.stream, &e.m, &pack, ddir, &c, e.w.head, o.group, @max(o.prompt_rows, shared_rows));
         }
         errdefer if (e.dspark) |ds| ds.deinit();
+        if (e.dspark == null and llada3_spec.SelfSpec.hasWeights(&e.w)) {
+            e.self_spec = try llada3_spec.SelfSpec.init(gpa, d, e.stream, &e.m, &pack, &opened.ck, &e.w);
+        }
+        errdefer if (e.self_spec) |ss| ss.deinit();
         if (o.vision) |vl| {
             e.images = try vision_mod.Images.init(gpa, io, d, e.stream, dir, &c, vl, o.prompt_rows, o.capacity, rank == 0);
         }
@@ -180,6 +186,7 @@ pub const Engine = struct {
         for (0..e.seqs.items.len) |i| e.free(i);
         e.seqs.deinit(e.gpa);
         if (e.images) |v| v.deinit();
+        if (e.self_spec) |ss| ss.deinit();
         if (e.dspark) |ds| ds.deinit();
         e.pairs.free();
         e.smp.deinit();
@@ -485,6 +492,18 @@ pub const Engine = struct {
         const old_pos = e.cur.st.pos;
         try e.forward(&e.bd).commit(&e.cur.st, n);
         if (e.dspark) |ds| try ds.absorb(&e.cur.ds.?, e.cur.ds.?.win_taps, old_pos, n, e.mropeOf(&e.cur.st));
+    }
+
+    /// True when native LLaDA3 self-spec block diffusion drafting is ready.
+    pub fn hasLlada3SelfSpec(e: *const Engine) bool {
+        return e.self_spec != null and llada3_spec.SelfSpec.hasWeights(&e.w);
+    }
+
+    /// Propose `depth` LLaDA3 self-spec draft tokens on the bound sequence from `pending` anchor token.
+    pub fn draftLlada3(e: *Engine, pending: u32, depth: usize, out_drafts: []u32) !void {
+        const ss = e.self_spec orelse return error.NoDraftHead;
+        if (e.lead) try e.send(.draft, .{ .kind = 0, .flags = 0, .depth = @intCast(depth), .a = e.cur.st.pos, .seed = pending }, &.{});
+        try ss.draft(e.forward(&e.bd), &e.cur.st, pending, depth, out_drafts);
     }
 
     /// Propose `depth` DSpark draft tokens on the bound sequence at `anchor` with `pending` token.

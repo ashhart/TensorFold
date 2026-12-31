@@ -18,6 +18,30 @@ kernel void tf_ling_swiglu(device const bfloat* gate [[buffer(0)]], device const
   out[gid] = bfloat(silu * u);
 }
 
+struct LingVocabMaskArgs {
+  uint rows;
+  uint vocab;
+  uint valid_vocab;
+  uint mask_token;
+};
+
+// Mask invalid tail vocab slots [valid_vocab, vocab) and mask_token to BF16 -inf (0xFF80) in place.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_mask_vocab(
+    device ushort* logits [[buffer(0)]],
+    constant LingVocabMaskArgs& a [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  const uint row = gid.y;
+  if (row >= a.rows || a.valid_vocab > a.vocab) return;
+  const uint tail = a.vocab - a.valid_vocab;
+  const uint has_mask = (a.mask_token < a.vocab) ? 1u : 0u;
+  const uint idx = gid.x;
+  if (idx < tail) {
+    logits[ulong(row) * a.vocab + a.valid_vocab + idx] = 0xFF80u;
+  } else if (has_mask != 0u && idx == tail) {
+    logits[ulong(row) * a.vocab + a.mask_token] = 0xFF80u;
+  }
+}
+
 inline float ling_e4m3_to_f32(uchar b) {
   const uint sign = (uint(b) & 0x80u) << 24;
   const uint exp4 = (uint(b) >> 3) & 0xFu;

@@ -64,6 +64,10 @@ pub fn encodeMtpStep(k: *const kernels.Kernels, g: *const Graph, sc: *const Scra
     const out_n: u32 = @intCast(out_rows.len);
     linearProjRows(k, g, sc, e, h_out, g.lm_head, sc.ref("logits"), out_n, H, c.vocab, H, c.vocab, false);
     e.barrier();
+    if (c.hasVocabMask()) {
+        k.maskVocab(e, sc.ref("logits"), out_n, c.vocab, c.effectiveValidVocab(), c.llada3_mask_token);
+        e.barrier();
+    }
     k.greedy(e, sc.ref("logits"), tokens_out, out_n, c.vocab);
     e.barrier();
 }
@@ -141,6 +145,10 @@ fn encodeFinalHead(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratc
             }
             linearProjRows(k, g, sc, e, sc.ref("xin"), g.lm_head, sc.ref("logits"), sc.rows, H, c.vocab, H, c.vocab, false);
             e.barrier();
+            if (c.hasVocabMask()) {
+                k.maskVocab(e, sc.ref("logits"), sc.rows, c.vocab, c.effectiveValidVocab(), c.llada3_mask_token);
+                e.barrier();
+            }
             const all_sampled = sample_spans.len == 1 and sample_spans[0].first == 0 and sample_spans[0].count == sc.rows and k.sample_full != null;
             if (all_sampled) {
                 k.sampleFull(e, sc.ref("logits"), sc.ref("sample_seeds"), sc.ref("sample_pos"), sc.ref("sample_cfg"), sc.ref("sample_kcap"), sc.ref("tokens"), sc.rows, c.vocab);
@@ -178,6 +186,10 @@ fn encodeFinalHead(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratc
             };
             linearProjRows(k, g, sc, e, xin_last, g.lm_head, sc.ref("logits"), 1, H, c.vocab, H, c.vocab, false);
             e.barrier();
+            if (c.hasVocabMask()) {
+                k.maskVocab(e, sc.ref("logits"), 1, c.vocab, c.effectiveValidVocab(), c.llada3_mask_token);
+                e.barrier();
+            }
             k.greedy(e, sc.ref("logits"), sc.ref("tokens"), 1, c.vocab);
         },
         .last_and_hidden => {
@@ -192,6 +204,10 @@ fn encodeFinalHead(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratc
             const last_off = @as(usize, sc.rows - 1) * H * 2;
             linearProjRows(k, g, sc, e, sc.ref("xin").at(last_off), g.lm_head, sc.ref("logits"), 1, H, c.vocab, H, c.vocab, false);
             e.barrier();
+            if (c.hasVocabMask()) {
+                k.maskVocab(e, sc.ref("logits"), 1, c.vocab, c.effectiveValidVocab(), c.llada3_mask_token);
+                e.barrier();
+            }
             k.greedy(e, sc.ref("logits"), sc.ref("tokens"), 1, c.vocab);
         },
     }
@@ -331,4 +347,37 @@ pub fn encodeWithMode(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
 
 pub fn encode(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, cb: mtl.CommandBuffer) void {
     encodeWithMode(k, g, sc, st, cb, .all);
+}
+
+/// Encode LLaDA3 read-only bidirectional preview over `sc.rows` (`[anchor, MASK x (T-1)]`) + top-20 shortlist.
+pub fn encodeBidirectionalPreview(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, cb: mtl.CommandBuffer, out_ids: Ref, out_lp: Ref) void {
+    const c = &g.c;
+    const H = c.hidden;
+    const e = cb.compute(.concurrent);
+    k.embedRows(e, sc.ref("ids"), .{ .buf = g.embed }, sc.ref("x"), sc.rows, H);
+    e.barrier();
+    if (g.layers.len > 0) {
+        k.rmsNorm(e, sc.ref("x"), .{ .buf = g.layers[0].in_norm }, sc.ref("xin"), sc.rows, .{ .D = H, .x_stride = H, .y_stride = H, .eps = c.eps });
+        e.barrier();
+    }
+    for (0..g.layers.len) |i| {
+        const next_w: ?mtl.Buffer = if (i + 1 < g.layers.len) g.layers[i + 1].in_norm else null;
+        const mla_addr: u64 = if (g.layers[i].attn == .mla) st.mlaCache(@intCast(i)) else 0;
+        layer_mod.encodeLayerBidir(k, g, sc, st, e, @intCast(i), &g.layers[i], next_w, mla_addr, sc.rows, sc.nseg, sc.ref("mrows"), sc.ref("mrows_attend"), sc.ref("angles"));
+    }
+    if (g.layers.len > 0) {
+        k.addRmsNorm(e, sc.ref("x"), sc.ref("delta"), .{ .buf = g.final_norm }, sc.ref("xin"), sc.rows, .{ .D = H, .x_stride = H, .y_stride = H, .eps = c.eps });
+    } else {
+        k.rmsNorm(e, sc.ref("x"), .{ .buf = g.final_norm }, sc.ref("xin"), sc.rows, .{ .D = H, .x_stride = H, .y_stride = H, .eps = c.eps });
+    }
+    e.barrier();
+    const n_mask: u32 = sc.rows - 1;
+    linearProjRows(k, g, sc, e, sc.ref("xin").at(@as(usize, H) * 2), g.lm_head, sc.ref("logits"), n_mask, H, c.vocab, H, c.vocab, false);
+    e.barrier();
+    if (c.hasVocabMask()) {
+        k.maskVocab(e, sc.ref("logits"), n_mask, c.vocab, c.effectiveValidVocab(), c.llada3_mask_token);
+        e.barrier();
+    }
+    k.llada3Shortlist(e, sc.ref("logits"), out_ids, out_lp, .{ .rows = n_mask, .vocab = c.vocab, .row_offset = 0 });
+    e.end();
 }

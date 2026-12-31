@@ -118,14 +118,14 @@ pub const Forward = struct {
         const c = &g.w.config;
         const D: usize = c.hidden;
         const l = g.w.layers[j];
-        try glue.rmsnorm(o.set(), o.s, b.x, D, l.attn_norm, b.normed, D, null, c.eps, rows, D);
+        try o.rmsnorm(b.x, D, l.attn_norm, b.normed, D, c.eps, rows, D);
         switch (l.mixer) {
             .kda => |a| try block_kda.block(o, b, a, c, g.slot[j], segs, rows),
             .mla => |a| try block_mla.block(o, b, a, g.absorb[g.slot[j]], g, g.slot[j], segs, rows),
         }
         try f.reduce(rows);
         try o.add(b.x, b.y, b.x, rows * D);
-        try glue.rmsnorm(o.set(), o.s, b.x, D, l.mlp_norm, b.normed, D, null, c.eps, rows, D);
+        try o.rmsnorm(b.x, D, l.mlp_norm, b.normed, D, c.eps, rows, D);
         switch (l.ffn) {
             .dense => |m| try block_ffn.mlp(o, b, m, b.normed, D, rows, 0, b.y),
             .moe => |e| try block_ffn.moe(o, b, e, g, l.index, rows, picks),
@@ -160,21 +160,28 @@ pub const Forward = struct {
         const o = f.ops();
         const w = f.g.w;
         const D: usize = w.config.hidden;
-        try glue.rmsnorm(o.set(), o.s, f.b.x, D, w.norm, f.b.normed, D, null, w.config.eps, rows, D);
+        try o.rmsnorm(f.b.x, D, w.norm, f.b.normed, D, w.config.eps, rows, D);
     }
 
     /// lm_head of b.normed's rows row0 .. row0 + n into b.logits from its first row.
     pub fn logitsOf(f: *const Forward, row0: usize, n: usize) !void {
-        const D: usize = f.g.w.config.hidden;
+        const c = &f.g.w.config;
+        const D: usize = c.hidden;
         if (n > f.b.logit_rows) return error.TooManyRows;
         const head_w = f.g.w.head orelse return error.TiedHeadNotBuilt;
-        const g = f.g.tp orelse return f.ops().mm(head_w, f.b.normed + row0 * D * 2, D, n, f.b.logits);
-        const V: usize = f.g.w.config.vocab; // TP: this rank's vocabulary half, gathered, then laid out by rows
-        const h = V / g.world;
-        const all = f.b.xg + n * h * 2;
-        try f.ops().mm(head_w, f.b.normed + row0 * D * 2, D, n, f.b.xg);
-        try g.allGather(f.s, f.b.xg, all, n * h * 2);
-        for (0..g.world) |r| try f.ops().copy(all + r * n * h * 2, h * 2, f.b.logits + r * h * 2, V * 2, n, h * 2);
+        if (f.g.tp) |g| {
+            const V: usize = c.vocab; // TP: this rank's vocabulary half, gathered, then laid out by rows
+            const h = V / g.world;
+            const all = f.b.xg + n * h * 2;
+            try f.ops().mm(head_w, f.b.normed + row0 * D * 2, D, n, f.b.xg);
+            try g.allGather(f.s, f.b.xg, all, n * h * 2);
+            for (0..g.world) |r| try f.ops().copy(all + r * n * h * 2, h * 2, f.b.logits + r * h * 2, V * 2, n, h * 2);
+        } else {
+            try f.ops().mm(head_w, f.b.normed + row0 * D * 2, D, n, f.b.logits);
+        }
+        if (c.hasVocabMask()) {
+            try f.ops().maskVocab(f.b.logits, n, c.vocab, c.effectiveValidVocab(), c.llada3_mask_token);
+        }
     }
 
     /// Keep the first `keep` rows of the sequence's last forward (a prompt keeps them all): KDA states, position.

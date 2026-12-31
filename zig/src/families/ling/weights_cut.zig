@@ -238,6 +238,23 @@ pub fn convsUnfused(r: *Reader, prefix: []const u8, n: usize, taps: usize, s: Sp
     return r.store.keep(host.items, out_name);
 }
 
+/// Separate LLaDA3 q/k/v conv1d_right [n, 1, 3] cut to channel span `s`, concatenated as fp32 [3 * s.len()][3].
+pub fn convsUnfusedRight(r: *Reader, prefix: []const u8, n: usize, s: Span, out_name: []const u8) !u64 {
+    var host: std.ArrayList(u8) = .empty;
+    defer host.deinit(r.gpa);
+    inline for (.{ "q", "k", "v" }) |x| {
+        var b: [192]u8 = undefined;
+        const t = try r.ck.get(try std.fmt.bufPrint(&b, "{s}" ++ x ++ "_conv1d_right.weight", .{prefix}));
+        if (!t.is(t.dtype, &.{ n, 1, 3 }) or (t.dtype != .bf16 and t.dtype != .f32 and t.dtype != .f16)) return error.UnexpectedTensor;
+        var u = t;
+        u.rank = 2;
+        u.shape[0] = n;
+        u.shape[1] = 3;
+        try proj.append(r.gpa, &host, rowsOf(u, s), .f32);
+    }
+    return r.store.keep(host.items, out_name);
+}
+
 /// One expert's trellis cut by width: gate and up by tile columns, down by tile rows (into `a`, or a view).
 pub fn expertTrellis(a: std.mem.Allocator, g: Reader.Group, k: usize, by_cols: bool, s: Span) ![]const u8 {
     try blocks(s);

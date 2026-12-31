@@ -100,7 +100,11 @@ pub fn follow(e: *engine.Engine, io: std.Io) !void {
             .draft => {
                 var tmp: [16]u32 = undefined;
                 if (h.depth == 0 or h.depth > tmp.len) return error.BadStep;
-                try e.draftEx(@intCast(h.seed), @intCast(h.a), h.depth, tmp[0..h.depth], null, null, (h.flags & 1) != 0);
+                if (e.dspark == null and e.hasLlada3SelfSpec()) {
+                    try e.draftLlada3(@intCast(h.seed), h.depth, tmp[0..h.depth]);
+                } else {
+                    try e.draftEx(@intCast(h.seed), @intCast(h.a), h.depth, tmp[0..h.depth], null, null, (h.flags & 1) != 0);
+                }
             },
             .vision => try e.takeImages(step.ids, h.depth, @intCast(@as(i64, @bitCast(h.a))), @intCast(h.seed)),
         }

@@ -15,6 +15,7 @@ pub const lanes = @import("lanes.zig");
 pub const native = @import("native.zig");
 pub const tp = @import("tp.zig");
 pub const dspark = @import("cuda_dspark.zig");
+pub const llada3_spec = @import("cuda_llada3_spec.zig");
 pub const dspark_config = @import("native_dspark_config.zig");
 pub const dspark_weights = @import("cuda_dspark_weights.zig");
 pub const vision = @import("cuda_vision.zig");
@@ -33,6 +34,7 @@ pub fn limits(c: *const Config, i: u32) Limits {
 
 test {
     _ = @import("config_test.zig");
+    _ = @import("llada3_test.zig");
     _ = @import("tp.zig");
     _ = @import("state.zig");
     _ = @import("engine.zig");
@@ -52,6 +54,7 @@ test {
     std.testing.refAllDecls(engine.Engine); // the engine, its lane backend and its server hooks too
     std.testing.refAllDecls(lanes.Lanes);
     std.testing.refAllDecls(dspark.Drafter);
+    std.testing.refAllDecls(llada3_spec.SelfSpec);
     std.testing.refAllDecls(dspark_weights);
     std.testing.refAllDecls(vision.Images);
     std.testing.refAllDecls(fitq2);
@@ -144,4 +147,76 @@ test "the prompt carry's overlap check: b.ol at its smallest, and the output row
     try std.testing.expect(x.carryOverlaps(ol, ol + carry - 1, rows, heads));
     try std.testing.expect(!x.carryOverlaps(ol, ol - vn_bytes, rows, heads));
     try std.testing.expect(x.carryOverlaps(ol, ol - vn_bytes + 1, rows, heads));
+}
+
+test "LLaDA3 CUDA TP=2 cut and Ops.maskVocab fail-closed host refusal bounds" {
+    const t = std.testing;
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, @embedFile("fixtures/config_llada3.json"), &why);
+    const r2 = try weights.cuts.rankConfig(c, 2, &why);
+    try t.expectEqual(@as(u32, 2560), r2.hidden);
+    try t.expectEqual(@as(u32, 16), r2.kda_heads);
+    try t.expectEqual(@as(u32, 16), r2.mla_heads);
+    try t.expectEqual(@as(u32, 3072), r2.dense_inter);
+    try t.expectEqual(@as(u32, 384), r2.moe_inter);
+    try t.expectEqual(@as(u32, 384), r2.shared_inter);
+    try t.expect(r2.is_llada3 and r2.hasVocabMask());
+
+    fake_driver.reset(null, @import("cuda").abi.success);
+    defer _ = fake_driver.sweep();
+    const d = fake_driver.driver();
+    const m = graph.Modules{
+        .mods = undefined,
+        .glue = undefined,
+        .ling = undefined,
+        .kda = undefined,
+        .lane = undefined,
+        .prompt = undefined,
+        .router = undefined,
+        .copy_rows = undefined,
+        .add_i32 = undefined,
+        .add = undefined,
+        .combine = undefined,
+        .pattn = undefined,
+        .csa_update_keys = undefined,
+        .csa_score = undefined,
+        .csa_topk_expand = undefined,
+        .dspark_kv_write = undefined,
+        .dspark_mla_attn = undefined,
+        .dspark_mla_merge = undefined,
+        .dspark_markov_top1 = undefined,
+        .dspark_pick_merge = undefined,
+        .dspark_conf = undefined,
+        .mrope = undefined,
+        .splice_rows = undefined,
+        .fq2_rot_in = undefined,
+        .fq2_pack = undefined,
+        .fq2_gu_c7 = undefined,
+        .fq2_gu_any = undefined,
+        .fq2_gu_epi = undefined,
+        .fq2_dn_c7 = undefined,
+        .fq2_dn_any = undefined,
+        .fq2_dn_epi = undefined,
+        .fq2_combine = undefined,
+        .rmsnorm_2560 = .{ .d = &d, .handle = @ptrFromInt(0x100) },
+        .mask_vocab = .{ .d = &d, .handle = @ptrFromInt(0x200) },
+        .bikda = .{ .d = &d, .handle = @ptrFromInt(0x300) },
+        .llada3_shortlist = .{ .d = &d, .handle = @ptrFromInt(0x400) },
+        .fp8_experts = undefined,
+        .bf16_experts = undefined,
+        .x3 = undefined,
+    };
+    const o: graph.Ops = .{ .m = &m, .s = .{ .d = &d, .handle = @ptrFromInt(0x20) }, .prompt = false, .part = 0 };
+    try t.expectError(error.BadVocabMask, o.maskVocab(0x1000, 1, 157184, 157185, 156894));
+    try t.expectError(error.BadVocabMask, o.maskVocab(0x1000, 1, 157184, 157179, 157184));
+    try o.maskVocab(0x1000, 0, 157184, 157179, 156894);
+    try o.maskVocab(0x1000, 1, 157184, 157184, null);
+    try t.expectError(error.BadBikdaArgs, o.bikda(0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1e-6, -5.0, 8, 1));
+    try t.expectError(error.BadBikdaArgs, o.bikda(4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1e-6, -5.0, 0, 1));
+    try t.expectError(error.BadBikdaArgs, o.bikda(4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1e-6, -5.0, 17, 1));
+    try t.expectError(error.BadBikdaArgs, o.bikda(4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1e-6, -5.0, 8, 1));
+    try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 0, 157184));
+    try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 1, 256));
+    try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 1, 600));
+    try t.expectEqual(@as(u64, 0), fake_driver.count());
 }

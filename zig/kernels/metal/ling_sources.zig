@@ -10,9 +10,11 @@ pub const bf16_nax = ling.bf16_nax;
 pub const mla_nax_proj = ling.mla_nax_proj;
 pub const csa_indexer = ling.csa_indexer;
 pub const moe_fp8_nax = ling.moe_fp8_nax;
+pub const moe_bf16_nax = ling.moe_bf16_nax;
 pub const moe_exl3_nax = ling.moe_exl3_nax;
 pub const moe_fitq2 = ling.moe_fitq2;
 pub const ling_kda = ling.ling_kda;
+pub const bikda = ling.bikda;
 pub const dspark = ling.dspark;
 pub const nemotron_sample = @embedFile("nemotron/nemotron_sample.metal");
 /// The shared dense TFQ6 kernels (input rotation, one-row A16 decoders), then Ling's own multi-row and split ones.

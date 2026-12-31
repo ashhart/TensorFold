@@ -19,6 +19,8 @@ const FakeKernels = struct {
     kda_prefill_onorm: fake.Pipeline,
     kda_vsplit2_scan: fake.Pipeline,
     kda_dec_onorm: fake.Pipeline,
+    bikda: fake.Pipeline,
+    llada3_shortlist: fake.Pipeline,
     mla_cache: fake.Pipeline,
     mla_qlat: fake.Pipeline,
     mla_attend: fake.Pipeline,
@@ -29,6 +31,7 @@ const FakeKernels = struct {
     mla_gate_expand: fake.Pipeline,
     ling_route: fake.Pipeline,
     swiglu: fake.Pipeline,
+    mask_vocab: fake.Pipeline,
     fp8_dequant: fake.Pipeline,
     bf16_moe_gu: fake.Pipeline,
     bf16_moe_down_combine: fake.Pipeline,
@@ -54,6 +57,8 @@ const FakeKernels = struct {
     bf16_gemv_f32: [5]fake.Pipeline,
     bf16_ksplit_f32: [5]fake.Pipeline,
     bf16_nax: ?init_mod.Bf16NaxPipes = null,
+    bf16_moe_gu_nax: ?fake.Pipeline = null,
+    bf16_moe_down_nax: ?fake.Pipeline = null,
     mla_qlat_nax: ?fake.Pipeline = null,
     sample_full: ?fake.Pipeline = null,
     exl3: exl3_mod.Pipes,
@@ -103,7 +108,7 @@ test "initKernels releases all previously loaded pipelines on every library or p
         fake.reset(metal4);
         var full = try init_mod.initKernels(FakeKernels, t.allocator, .{}, metal4);
         const total_pipes = fake.pipe_calls;
-        const mandatory_libs: usize = 12;
+        const mandatory_libs: usize = 13;
         try t.expect(total_pipes > 0);
         try t.expectEqual(@as(usize, 0), fake.live_libs);
         try t.expectEqual(@as(usize, 0), fake.live_pools);
