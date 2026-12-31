@@ -47,9 +47,10 @@ pub fn qwen3Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
 pub fn qwen3HostTest(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = m }));
     b.step("test-qwen3-cuda-host", "Qwen3 CUDA host tests: config, folder head, prompt lane and reranker labels (no GPU)").dependOn(&run.step);
-    const bias_host = b.step("test-qwen3-bias-host", "Qwen3 Metal bias refusal and shared config on Linux");
+    const bias_host = b.step("test-qwen3-bias-host", "Qwen3 Metal bias refusal, single-layer KV and shared config on Linux");
     for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
-        const root = b.createModule(.{ .root_source_file = b.path("zig/qwen3_bias_host.zig"), .target = b.graph.host, .optimize = mode });
+        const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        const root = b.createModule(.{ .root_source_file = b.path("zig/qwen3_bias_host.zig"), .target = b.graph.host, .optimize = mode, .imports = &.{.{ .name = "metal", .module = metal }} });
         bias_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen3"} })).step);
     }
     all.dependOn(bias_host);
