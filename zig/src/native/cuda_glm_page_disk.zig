@@ -177,7 +177,7 @@ pub fn free(a: std.mem.Allocator, p: *anyopaque) void {
 }
 
 fn onDisk(o: api.Open) bool {
-    return o.learn_conversations and o.learn != null and std.mem.eql(u8, api.profile.get(.TF_KV_PAGE_DISK) orelse "", "1");
+    return !o.confidential and o.learn_conversations and o.learn != null and std.mem.eql(u8, api.profile.get(.TF_KV_PAGE_DISK) orelse "", "1");
 }
 /// Whether the paged store gets a tier: files (TF_KV_PAGE_DISK), shared memory (TF_KV_PAGE_SHM) or both.
 pub fn wanted(comptime F: type, share: bool, o: api.Open) bool {
@@ -199,6 +199,10 @@ pub fn accepts(comptime F: type, share: bool, o: api.Open, problem: *[]const u8)
         problem.* = why;
         return false;
     }
+    if (o.confidential and (o.learn_conversations or o.learn != null or o.spill != .off)) {
+        problem.* = "--confidential keeps no prompt states on disk: serve without --learn, --learn-conversations or --spill-gib";
+        return false;
+    }
     if (!o.learn_conversations or !share or (onDisk(o) and @import("cuda_glm_disk.zig").serves(F))) return true;
     problem.* = "--prompt-cache-disk with TF_KV_SHARE needs GLM CUDA and TF_KV_PAGE_DISK=1";
     return false;
@@ -217,4 +221,12 @@ pub fn rankIdentity(e: *Engine, h: *std.crypto.hash.sha2.Sha256) ![32]u8 {
         h.update(&runtime);
     }
     return checkpoint.finalResult();
+}
+
+test "GLM disk attach: confidential mode disables page disk and refuses disk learning" {
+    var problem: []const u8 = "";
+    const o: api.Open = .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true, .confidential = true };
+    try std.testing.expect(!onDisk(o));
+    try std.testing.expect(!accepts(glm.native, true, o, &problem));
+    try std.testing.expectStringStartsWith(problem, "--confidential keeps no prompt states on disk:");
 }
