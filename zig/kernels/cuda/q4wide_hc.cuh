@@ -11,8 +11,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_q4wide_hc_norm(
     unsigned short* h, const unsigned short* branch, const unsigned short* injection,
     const float* scale, unsigned short* norm, float eps, int round_mid) {
     constexpr int width = 2048, streams = 4;
-    const int row = blockIdx.x, stream = blockIdx.y, t = threadIdx.x;
-    const int col = stream * width + t, at = row * streams * width + col;
+    const size_t row = blockIdx.x;
+    const int stream = blockIdx.y, t = threadIdx.x;
+    const int col = stream * width + t;
+    const size_t at = row * streams * width + col;
     const unsigned short gate = injection[row * streams + stream];
     __shared__ float partial[8][8];
     __shared__ float rinv;
