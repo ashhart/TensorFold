@@ -1,4 +1,4 @@
-//! The embedded Qwen4 images pass the runtime's shader admission and are pairwise different, without a GPU.
+//! The embedded Qwen4 images are distinct compute modules with an entry point and workgroup size, without a GPU.
 const std = @import("std");
 const localSize = @import("vulkan").dispatch.localSize;
 const images = @import("qwen4_spirv");

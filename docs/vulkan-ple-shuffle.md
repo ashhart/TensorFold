@@ -4,7 +4,7 @@ The PLE gate keeps its shared-memory tree by default. `TF_VULKAN_PLE_SHUFFLE=1` 
 
 The Qwen4 program embeds **29 images**. `zig/build/qwen4_shaders.zig` lists each image's name, source and defines, `ple_gate_shuffle` among them. The shuffle image is a build input even with the runtime switch unset or `0`.
 
-With a GLSL compiler, `-Dglslang` compiles all of them from this tree, one call per image. The first command checks that every image is a distinct compute module the runtime admits, without a GPU:
+With a GLSL compiler, `-Dglslang` compiles all of them from this tree, one call per image. The first command checks, without a GPU, that every image is a compute module with an entry point and a workgroup size, and that no two are the same:
 
 ```sh
 zigb test-qwen4-vulkan-images-host -Dvulkan=true -Dglslang="$GLSLANG"

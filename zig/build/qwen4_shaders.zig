@@ -58,8 +58,8 @@ pub fn module(b: *std.Build, dir: ?[]const u8, glslang: ?[]const u8) *std.Build.
     return b.createModule(.{ .root_source_file = files.add("qwen4_spirv.zig", declarations) });
 }
 
-/// Every image through the runtime's own shader admission, and no two alike: a misspelled define repeats an image.
+/// Every image has a readable entry point and workgroup size, and no two alike: a misspelled define repeats one.
 pub fn tests(b: *std.Build, vulkan: *std.Build.Module, spirv: *std.Build.Module) void {
     const root = b.createModule(.{ .root_source_file = b.path("zig/tests/vulkan/qwen4_images_host.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "vulkan", .module = vulkan }, .{ .name = "qwen4_spirv", .module = spirv } } });
-    b.step("test-qwen4-vulkan-images-host", "Qwen4's Vulkan images: distinct compute modules the runtime admits, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
+    b.step("test-qwen4-vulkan-images-host", "Qwen4's Vulkan images: distinct compute modules with an entry point and workgroup size, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
 }
