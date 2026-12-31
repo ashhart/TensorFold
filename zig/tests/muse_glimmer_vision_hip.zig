@@ -4,7 +4,7 @@ const hip = @import("hip");
 const mg = @import("muse_glimmer_hip_vision");
 
 const usage =
-    \\usage: tf-muse-glimmer-vision-hip MODEL_DIR PIXELS.f32 GH GW OUT.f32 [REPEATS] [packed|bf16|both] [--compare-cuda REF.f32] [--min-overall-cos F] [--max-mean-rel-l2 F] [--max-rel-l2 F] [--max-abs F] [--max-bf16-ulp N] [--min-cos F]
+    \\usage: tf-muse-glimmer-vision-hip MODEL_DIR PIXELS.f32 GH GW OUT.f32 [REPEATS] [packed|bf16|both] [--compare-cuda REF.f32] [--min-overall-cos F] [--max-mean-rel-l2 F] [--max-rel-l2 F] [--max-mean-abs F] [--max-abs F] [--max-bf16-ulp N] [--min-cos F]
     \\  PIXELS.f32: [GH GW, 1176] f32 patches in raster order (the processor's pixel_values)
     \\  OUT.f32: the image rows [GH GW / 4, text hidden] as f32
     \\  packed (default): MXFP8/NVFP4 codes decoded per layer; bf16: decoded at load; both: enforce 0-bit-diff / 0-ULP HIP storage equality
@@ -57,6 +57,9 @@ fn parseArgs(args: []const []const u8) !?Opts {
         } else if (std.mem.eql(u8, args[i], "--max-rel-l2") and i + 1 < args.len) {
             i += 1;
             o.limits.max_rel_l2 = try std.fmt.parseFloat(f64, args[i]);
+        } else if (std.mem.eql(u8, args[i], "--max-mean-abs") and i + 1 < args.len) {
+            i += 1;
+            o.limits.max_mean_abs_diff = try std.fmt.parseFloat(f64, args[i]);
         } else if (std.mem.eql(u8, args[i], "--max-abs") and i + 1 < args.len) {
             i += 1;
             o.limits.max_abs_diff = try std.fmt.parseFloat(f32, args[i]);

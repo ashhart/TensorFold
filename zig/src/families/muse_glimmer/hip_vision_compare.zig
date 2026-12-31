@@ -18,26 +18,29 @@ pub const Metrics = struct {
     nonfinite_b: usize,
 };
 
-/// Bounded 50-layer rocBLAS-vs-cuBLASLt parity (not lossless) across BF16/NVFP4 vision encodings.
+/// Bounded 50-layer rocBLAS-vs-cuBLASLt parity defaults with stated margins over non-outlier gfx1201 vs CUDA outputs.
 pub const Limits = struct {
-    /// Overall tensor cosine similarity floor across all image tokens.
-    min_overall_cos: f64 = 0.974,
-    /// Mean per-token-row relative L2 distance ceiling.
-    max_mean_rel_l2: f64 = 0.15,
-    /// Worst-case per-token-row relative L2 distance ceiling.
-    max_rel_l2: f64 = 0.90,
-    /// Maximum element-wise absolute difference ceiling (guards isolated element spikes).
-    max_abs_diff: f32 = 16.0,
-    /// Maximum signed-magnitude BF16 ULP distance (+-8.0 zero-crossing span).
-    max_bf16_ulp: u32 = 33280,
-    /// Worst-case per-token-row cosine similarity floor.
-    min_row_cos: f64 = 0.60,
+    /// Overall tensor cosine similarity floor across all image tokens (margin: 0.007 below 0.9971).
+    min_overall_cos: f64 = 0.990,
+    /// Mean per-token-row relative L2 distance ceiling (margin: 1.28x measured 0.0624).
+    max_mean_rel_l2: f64 = 0.08,
+    /// Worst-case per-token-row relative L2 distance ceiling (margin: 1.24x measured 0.2251).
+    max_rel_l2: f64 = 0.28,
+    /// Mean element-wise absolute difference ceiling (margin: 1.30x measured 0.0462).
+    max_mean_abs_diff: f64 = 0.06,
+    /// Maximum element-wise absolute difference ceiling (margin: 1.38x measured 3.250).
+    max_abs_diff: f32 = 4.5,
+    /// Maximum signed-magnitude BF16 ULP distance (+-1.5 zero-crossing span; +176 ULPs over 32464).
+    max_bf16_ulp: u32 = 32640,
+    /// Worst-case per-token-row cosine similarity floor (margin: 0.025 below measured 0.9747).
+    min_row_cos: f64 = 0.95,
 
     /// Strict 0-diff / 0-ULP bounds for HIP-internal .@"packed" vs .bf16 storage equivalence.
     pub const exact: Limits = .{
         .min_overall_cos = 1.0,
         .max_mean_rel_l2 = 0.0,
         .max_rel_l2 = 0.0,
+        .max_mean_abs_diff = 0.0,
         .max_abs_diff = 0.0,
         .max_bf16_ulp = 0,
         .min_row_cos = 1.0,
@@ -149,14 +152,15 @@ pub fn checkExactBf16(a: []const f32, b: []const f32) Error!void {
 pub fn checkBounds(m: Metrics, lim: Limits) Error!void {
     if (m.nonfinite_a != 0 or m.nonfinite_b != 0) return error.NonFinite;
     if (!std.math.isFinite(m.overall_cos) or !std.math.isFinite(m.mean_rel_l2) or
-        !std.math.isFinite(m.max_rel_l2) or !std.math.isFinite(m.max_abs_diff) or
-        !std.math.isFinite(m.min_row_cos)) return error.NonFinite;
+        !std.math.isFinite(m.max_rel_l2) or !std.math.isFinite(m.mean_abs_diff) or
+        !std.math.isFinite(m.max_abs_diff) or !std.math.isFinite(m.min_row_cos)) return error.NonFinite;
     if (!std.math.isFinite(lim.min_overall_cos) or !std.math.isFinite(lim.max_mean_rel_l2) or
-        !std.math.isFinite(lim.max_rel_l2) or !std.math.isFinite(lim.max_abs_diff) or
-        !std.math.isFinite(lim.min_row_cos)) return error.NonFinite;
+        !std.math.isFinite(lim.max_rel_l2) or !std.math.isFinite(lim.max_mean_abs_diff) or
+        !std.math.isFinite(lim.max_abs_diff) or !std.math.isFinite(lim.min_row_cos)) return error.NonFinite;
     if (m.overall_cos < lim.min_overall_cos or m.mean_rel_l2 > lim.max_mean_rel_l2 or
-        m.max_rel_l2 > lim.max_rel_l2 or m.max_abs_diff > lim.max_abs_diff or
-        m.max_bf16_ulp > lim.max_bf16_ulp or m.min_row_cos < lim.min_row_cos)
+        m.max_rel_l2 > lim.max_rel_l2 or m.mean_abs_diff > lim.max_mean_abs_diff or
+        m.max_abs_diff > lim.max_abs_diff or m.max_bf16_ulp > lim.max_bf16_ulp or
+        m.min_row_cos < lim.min_row_cos)
     {
         return error.ParityExceeded;
     }
@@ -176,7 +180,7 @@ pub fn printReport(label: []const u8, m: Metrics) void {
     );
 }
 
-test "hip_vision_compare: exact, 1-ULP, abs/ULP/drift bounds, NaN/Inf limits and shape negative controls" {
+test "hip_vision_compare: exact, 1-ULP, tightened default bounds, NaN/Inf limits and shape negative controls" {
     const ref = [_]f32{ 1.0, -2.0, 0.5, 4.0, -0.25, 3.0, 1.5, -1.0 };
     const same = ref;
     const m0 = try compareF32Rows(&same, &ref, 2, 4);
@@ -189,7 +193,7 @@ test "hip_vision_compare: exact, 1-ULP, abs/ULP/drift bounds, NaN/Inf limits and
     try checkBounds(m0, Limits.exact);
     try checkBounds(m0, .{});
 
-    // 1 BF16 ULP perturbation on element 0 (1.0 -> 1.0078125): passes cross-vendor bounds, fails exact bounds.
+    // 1 BF16 ULP perturbation on element 0 (1.0 -> 1.0078125): passes tightened cross-vendor bounds, fails exact.
     var one_ulp = ref;
     one_ulp[0] = @bitCast(@as(u32, vplan.bf16Bits(1.0) + 1) << 16);
     const m1 = try compareF32Rows(&one_ulp, &ref, 2, 4);
@@ -200,38 +204,56 @@ test "hip_vision_compare: exact, 1-ULP, abs/ULP/drift bounds, NaN/Inf limits and
     try std.testing.expectError(error.ParityExceeded, checkBounds(m1, .{ .max_bf16_ulp = 0 }));
     try std.testing.expectError(error.StorageMismatch, checkExactBf16(&one_ulp, &ref));
 
-    // Negative control: finite default max_abs_diff (16.0) rejects element spikes even when cosine/L2 are tiny.
+    // Negative control: tightened max_abs_diff (4.5) rejects an 8.0 spike independently and under defaults.
     const big_ref = [_]f32{ 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0 };
     var big_spike = big_ref;
-    big_spike[0] = 1024.0;
+    big_spike[0] = 1008.0;
     const mabs = try compareF32Rows(&big_spike, &big_ref, 2, 4);
     try std.testing.expect(mabs.overall_cos > 0.999 and mabs.max_rel_l2 < 0.02 and mabs.max_bf16_ulp < 16);
     try std.testing.expectError(error.ParityExceeded, checkBounds(mabs, .{}));
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mabs, .{ .max_mean_abs_diff = 2.0 }));
 
-    // Negative control: max_bf16_ulp gate (33280 = +-8.0 sign span) rejects wider sign-crossing independently.
-    const ulp_ref = [_]f32{ 8.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0 };
+    // Negative control: max_mean_abs_diff (0.06) rejects uniform 0.125 drift even when cos/L2/max_abs pass.
+    var mean_drift = [_]f32{ 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0 };
+    const mean_ref = mean_drift;
+    for (&mean_drift) |*v| v.* += 0.125;
+    const mmean = try compareF32Rows(&mean_drift, &mean_ref, 2, 4);
+    try std.testing.expect(mmean.overall_cos > 0.9999 and mmean.max_rel_l2 < 0.02 and mmean.max_abs_diff < 1.0);
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mmean, .{}));
+
+    // Negative control: tightened max_bf16_ulp (32640 = +-1.5 sign span) rejects +-1.5078 sign-crossing independently.
+    const ulp_ref = [_]f32{ 1.5, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0 };
     var ulp_bad = ulp_ref;
-    ulp_bad[0] = -8.0625;
+    ulp_bad[0] = -1.5078125;
     const mulp = try compareF32Rows(&ulp_bad, &ulp_ref, 2, 4);
-    try std.testing.expectEqual(@as(u32, 33281), mulp.max_bf16_ulp);
-    try std.testing.expectError(error.ParityExceeded, checkBounds(mulp, .{ .max_abs_diff = 20.0 }));
+    try std.testing.expectEqual(@as(u32, 32641), mulp.max_bf16_ulp);
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mulp, .{}));
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mulp, .{ .max_mean_abs_diff = 1.0 }));
+
+    // Negative control: degraded row (min_row_cos ~ 0.87, max_rel_l2 ~ 0.50) fails tightened 0.95 / 0.28 defaults.
+    var row_deg = [_]f32{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 };
+    const row_ref = row_deg;
+    row_deg[0] = 0.875;
+    row_deg[1] = 0.5;
+    const mrow = try compareF32Rows(&row_deg, &row_ref, 2, 4);
+    try std.testing.expect(mrow.min_row_cos > 0.80 and mrow.min_row_cos < 0.95);
+    try std.testing.expect(mrow.max_rel_l2 > 0.28 and mrow.max_rel_l2 < 0.90);
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mrow, .{}));
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mrow, .{ .min_overall_cos = 0.90, .max_mean_rel_l2 = 0.50, .max_mean_abs_diff = 1.0, .max_rel_l2 = 0.90 }));
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mrow, .{ .min_overall_cos = 0.90, .max_mean_rel_l2 = 0.50, .max_mean_abs_diff = 1.0, .min_row_cos = 0.60 }));
+
+    // Negative control: tightened max_mean_rel_l2 (0.08) rejects 10% scale drift independently (passed old 0.15).
+    var scaled_bad = ref;
+    for (&scaled_bad) |*v| v.* = v.* * 0.90;
+    const ms = try compareF32Rows(&scaled_bad, &ref, 2, 4);
+    try std.testing.expect(ms.mean_rel_l2 > 0.08 and ms.mean_rel_l2 < 0.15);
+    try std.testing.expectError(error.ParityExceeded, checkBounds(ms, .{}));
+    try std.testing.expectError(error.ParityExceeded, checkBounds(ms, .{ .max_mean_abs_diff = 1.0 }));
 
     // Negative control: non-finite Limits (+inf or NaN) fail closed instead of disabling bounds.
     try std.testing.expectError(error.NonFinite, checkBounds(m0, .{ .max_abs_diff = std.math.inf(f32) }));
+    try std.testing.expectError(error.NonFinite, checkBounds(m0, .{ .max_mean_abs_diff = std.math.inf(f64) }));
     try std.testing.expectError(error.NonFinite, checkBounds(m0, .{ .min_overall_cos = std.math.nan(f64) }));
-
-    // Negative control: drifted row / flipped sign fails cross-vendor bounds.
-    var drifted = ref;
-    drifted[0] = -1.0;
-    drifted[1] = 2.0;
-    const md = try compareF32Rows(&drifted, &ref, 2, 4);
-    try std.testing.expectError(error.ParityExceeded, checkBounds(md, .{}));
-
-    // Negative control: overall cosine and mean_rel_l2 gates independently reject global drift.
-    var scaled_bad = ref;
-    for (&scaled_bad) |*v| v.* = v.* * 0.7;
-    const ms = try compareF32Rows(&scaled_bad, &ref, 2, 4);
-    try std.testing.expectError(error.ParityExceeded, checkBounds(ms, .{}));
 
     // Negative controls: NaN, Inf, and shape mismatches fail closed.
     var with_nan = ref;
