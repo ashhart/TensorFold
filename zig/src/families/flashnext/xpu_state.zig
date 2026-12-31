@@ -3,7 +3,6 @@ const std = @import("std");
 const ze = @import("ze");
 const ld = @import("xpu_load.zig");
 const host_cache = @import("xpu_host_cache.zig");
-const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const graph = @import("xpu_graph.zig");
 const fwd = @import("xpu_forward.zig");
 const dflash2 = @import("xpu_dflash2.zig");
@@ -155,6 +154,8 @@ pub const RankActs = struct {
     top64_i: ?*anyopaque = null, // [256 * 64] i32
     row_f32: ?*anyopaque = null, // [vocab] f32
     d_pos: ?*anyopaque = null,
+    phase_arena: arena_mod.Region = undefined,
+    gdn_chunk: ?@import("xpu_gdn_chunk.zig").Scratch = null,
 };
 
 pub fn allocHostSlice(comptime T: type, d0: *Dev, gpus: []ze.Gpu, count: usize) ![]T {
