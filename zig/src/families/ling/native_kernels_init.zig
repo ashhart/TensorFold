@@ -85,6 +85,8 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const use_m4 = metal4_kernels and device.tensorUnits();
+    // TF_METAL_FP8_NAX41 is read before any library is built, so a malformed value is refused with nothing to free.
+    const use_nax41 = (try @import("sys").metal_fp8_nax41.read()) and use_m4;
     var k: Kernels = undefined;
     var tracked: PipeTracker = .{};
     errdefer tracked.deinitAll();
@@ -162,8 +164,8 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     k.fp8_moe_reduce_f32 = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_reduce_f32");
     k.fp8_moe_gu_nax = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_gu_nax") else null;
     k.fp8_moe_down_nax = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_down_nax") else null;
-    k.fp8_moe_gu_nax41 = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_gu_nax41") else null;
-    k.fp8_moe_down_nax41 = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_down_nax41") else null;
+    k.fp8_moe_gu_nax41 = if (use_nax41) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_gu_nax41") else null;
+    k.fp8_moe_down_nax41 = if (use_nax41) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_down_nax41") else null;
 
     const lib_proj = try mtl.Library.fromSource(device, sources.bf16_proj, mtl.CompileOptions.mlx());
     defer lib_proj.deinit();
