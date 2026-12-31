@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Specialize Flash Next sparse-lanes rounds and add sparse-merge kernel on HIP (#7886)
+
 - Guarded unchecked JSON casts and arithmetic overflows across Dory, GLM vision, Qwen3.5, Qwen4, and Ricursive config parsers (#12866).
 
 - Server: reserve TCP and Unix serve listeners with `bind()` before checkpoint loading and defer `listen()` until plain serve is ready (#12819).
