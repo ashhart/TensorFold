@@ -52,8 +52,8 @@ pub const Gather = struct {
     theirs: []u8 = &.{},
     in_mine: u64 = 0,
     in_theirs: u64 = 0,
-    my_flags: u64 = 0,
-    peer_region: u64 = 0, // scratch: the peer's inbox and flags, the kernel writes its inbox half and flags
+    peer_region: u64 = 0, // scratch: the peer's region, the kernel writes its inbox half and flags
+    my_region: u64 = 0, // scratch: this rank's region, preloaded with the peer's share and the epoch's flags
     all: u64 = 0,
     status: u64 = 0,
     msg: [160]u8 = undefined,
@@ -105,26 +105,26 @@ pub const Gather = struct {
         const region_bytes = 2 * cap_words * 16 + 2 * max_blocks * 128;
         self.in_mine = try self.rig.input(self.mine);
         self.in_theirs = try self.rig.input(self.theirs);
-        self.my_flags = try self.rig.scratch(2 * max_blocks * 128); // read only: preset to the epoch below
-        self.peer_region = try self.rig.scratch(region_bytes); // the kernel stores into its inbox and flags
+        self.peer_region = try self.rig.scratch(region_bytes); // the peer's: the kernel stores my share and its flags here
+        self.my_region = try self.rig.scratch(region_bytes); // mine: preloaded with the share the peer wrote
         self.all = try self.rig.output(2 * words * 16);
         self.status = try self.rig.scratch(16);
-        // The peer already wrote this call's epoch: the slot it names holds `theirs`, its flag lines hold it.
+        // The peer already wrote this call's epoch: my inbox's slot (the parity the epoch names) holds `theirs`,
+        // both regions' flag lines hold the epoch, so the kernel's wait passes without spinning.
         const epoch: u32 = 5;
         const par: usize = epoch & 1; // the kernel's slot parity for this call
-        var region = try a.alloc(u8, region_bytes);
-        defer a.free(region);
-        rng.bytes(region); // the other parity's slot stays garbage, as a real region's would
+        var mine_region = try a.alloc(u8, region_bytes);
+        defer a.free(mine_region);
+        rng.bytes(mine_region); // the other parity's slot stays garbage, as a real region's would
         const slot_at = par * cap_words * 16;
-        @memcpy(region[slot_at..][0 .. words * 16], self.theirs); // the slot this call copies back
-        for (0..2 * max_blocks) |line| {
-            const at = 2 * cap_words * 16 + line * 128;
-            std.mem.writeInt(u32, region[at..][0..4], epoch, .little);
-        }
-        var flags: [2 * max_blocks * 128]u8 = @splat(0);
+        @memcpy(mine_region[slot_at..][0 .. words * 16], self.theirs); // the slot this call copies back
+        var flags = try a.alloc(u8, 2 * max_blocks * 128);
+        defer a.free(flags);
+        @memset(flags, 0);
         for (0..2 * max_blocks) |line| std.mem.writeInt(u32, flags[line * 128 ..][0..4], epoch, .little);
-        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.peer_region, .len = region_bytes }).upload(0, region);
-        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.my_flags, .len = flags.len }).upload(0, &flags);
+        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.my_region, .len = region_bytes }).upload(0, mine_region);
+        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.my_region + 2 * cap_words * 16, .len = flags.len }).upload(0, flags);
+        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.peer_region + 2 * cap_words * 16, .len = flags.len }).upload(0, flags);
         return true;
     }
 
@@ -135,11 +135,11 @@ pub const Gather = struct {
         a.add(@as(i64, @intCast(self.words)));
         a.add(@as(c_int, @intCast(self.rank)));
         a.add(@as(c_int, 1)); // copy_mine: the engine's calls move their own share too
-        const inbox = if (self.bad_parity) self.peer_region + self.slot_words * 16 else self.peer_region; // the control stores into the stale slot
-        a.add(inbox); // peer_inbox (parity 0 at the region's start)
+        a.add(self.peer_region); // peer_inbox (parity 0 at the region's start)
         a.add(self.peer_region + 2 * cap_words * 16); // peer_flags
-        a.add(self.peer_region); // my_inbox: the test points both ranks' regions at one buffer
-        a.add(self.my_flags);
+        const mine_inbox = if (self.bad_parity) self.my_region + self.slot_words * 16 else self.my_region; // the control reads the stale slot
+        a.add(mine_inbox); // my_inbox: the peer's share is in the slot this epoch names
+        a.add(self.my_region + 2 * cap_words * 16); // my_flags
         a.add(@as(i64, @intCast(self.slot_words)));
         a.add(@as(u32, 5)); // epoch
         a.add(@as(u64, 1 << 30)); // timeout_ns: the flags are preset, the wait never runs
