@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Align `tensorfold info` UTQ serving-status checks with Qwen4 native CUDA and Metal admission rules (fixes #11471)
+
 lanes: request a draft block near reply end only once a head draft has landed (#12643)
 
 - Vulkan: add `.shared` (`DEVICE_LOCAL | HOST_VISIBLE`) buffer kind, `isDevice()`/`isMapped()` binding helpers, and an opt-in roundtrip probe (#12831). Thanks to @ThinkOffApp.
