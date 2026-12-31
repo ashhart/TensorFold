@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const std = @import("std");
 const t = std.testing;
 const st = @import("session_cmd_test.zig");
@@ -73,4 +74,44 @@ test "session_cmd: a relative destination aliasing an absolute one is refused wi
     try t.expect(std.mem.indexOf(u8, th.err, "distinct") != null);
     const after = try std.Io.Dir.cwd().readFileAlloc(io, chain_abs, a, .limited(1 << 20));
     try t.expectEqualStrings(before, after);
+}
+
+test "session_cmd: hard-linked destination paths are refused with exit 2" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try st.l30Setup(a, io, &tmp);
+    const snap1 = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{s.base});
+    const chain = try std.fmt.allocPrint(a, "{s}/chain-r6.json", .{s.base});
+    const chain_alias = try std.fmt.allocPrint(a, "{s}/chain-alias.json", .{s.base});
+    const receipt_alias = try std.fmt.allocPrint(a, "{s}/receipt-alias.json", .{s.base});
+    const chain2 = try std.fmt.allocPrint(a, "{s}/chain-r6b.json", .{s.base});
+    const fz = try st.call(a, io, &.{
+        "freeze", "--model", s.model,   "--tokens", st.REVIEW_TOKS, "--steps",     "3",
+        "--out",  snap1,     "--chain", chain,      "--session-id", "sess-cli-hl",
+    });
+    try t.expectEqual(@as(u8, 0), fz.rc);
+    try std.Io.Dir.cwd().hardLink(chain, std.Io.Dir.cwd(), chain_alias, io, .{});
+    const before = try std.Io.Dir.cwd().readFileAlloc(io, chain, a, .limited(1 << 20));
+    const th = try st.call(a, io, &.{
+        "thaw",  "--model",   s.model,   "--in", snap1, "--steps", "3",
+        "--out", chain_alias, "--chain", chain,
+    });
+    try t.expectEqual(@as(u8, 2), th.rc);
+    try t.expect(std.mem.indexOf(u8, th.err, "distinct") != null);
+    const after = try std.Io.Dir.cwd().readFileAlloc(io, chain, a, .limited(1 << 20));
+    try t.expectEqualStrings(before, after);
+    try std.Io.Dir.cwd().hardLink(snap1, std.Io.Dir.cwd(), receipt_alias, io, .{});
+    const fz2 = try st.call(a, io, &.{
+        "freeze",       "--model", s.model,     "--tokens",    st.REVIEW_TOKS, "--steps", "3",
+        "--out",        snap1,     "--receipt", receipt_alias, "--chain",      chain2,    "--session-id",
+        "sess-cli-hl2",
+    });
+    try t.expectEqual(@as(u8, 2), fz2.rc);
+    try t.expect(std.mem.indexOf(u8, fz2.err, "distinct") != null);
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, chain2, .{}));
 }

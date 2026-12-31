@@ -74,7 +74,19 @@ pub fn pathsSame(io: std.Io, x: []const u8, y: []const u8) bool {
     defer a.free(cx);
     const cy = canonicalDestPath(a, io, y) catch return false;
     defer a.free(cy);
-    return std.mem.eql(u8, cx, cy);
+    if (std.mem.eql(u8, cx, cy)) return true;
+    return sameFileIdentity(io, cx, cy);
+}
+
+fn sameFileIdentity(io: std.Io, x: []const u8, y: []const u8) bool {
+    const cwd = std.Io.Dir.cwd();
+    const fx = cwd.openFile(io, x, .{}) catch return false;
+    defer fx.close(io);
+    const fy = cwd.openFile(io, y, .{}) catch return false;
+    defer fy.close(io);
+    const kx = core.digest_cache.Key.of(fx, io) catch return false;
+    const ky = core.digest_cache.Key.of(fy, io) catch return false;
+    return kx.device == ky.device and kx.inode == ky.inode;
 }
 
 pub fn resolvePrompt(a: Allocator, rt: *const hib.LoadedRuntime, prompt: ?[]const u8, csv: ?[]const u8, add_special: bool) ![]u32 {
