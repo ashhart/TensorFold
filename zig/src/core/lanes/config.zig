@@ -68,6 +68,7 @@ pub const Model = struct {
     max_streams: u32 = 0, // a shared forward's streams at most (0: 64, or the host's count by Config.streamsAtOnce)
     shared_costs: []const Cost = &.{}, // shared forwards' ms by total rows (timed at load)
     draft_probabilities: bool = false, // the head gives each drafted node's chance of landing
+    lone_chances: bool = false, // for a lone stream: priced_windows, and a whole block or none (block_gain.zig)
     granted_depth: bool = false, // with draft_probabilities: every stream drafts its last grant plus a slack
     draft_slack: u32 = 0, // drafts past a stream's last grant, short or not (0: the Constants' own)
     keep_probes: bool = false, // granted_depth: a due probe after a grant of none keeps its drafts
@@ -224,7 +225,7 @@ pub const Config = struct {
         errdefer gpa.free(depth_prior);
         return .{
             .draft_kv = m.draft_kv,
-            .priced_windows = m.priced_windows,
+            .priced_windows = m.priced_windows or m.lone_chances,
             .measured_shared_verify = measured_shared_verify and m.fixed_draft_block and m.plain_guard and m.allocate_shared_drafts,
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
@@ -285,6 +286,7 @@ pub const Config = struct {
                 .depth_rate = if (m.depth_rate > 0) m.depth_rate else (Constants{}).depth_rate,
                 .learn_rows = m.learn_row_costs,
                 .keep_probes = m.keep_probes,
+                .lone_chances = m.lone_chances,
                 .draft_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).draft_slack,
                 .grant_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).grant_slack,
                 .short_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).short_slack,

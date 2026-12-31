@@ -558,7 +558,7 @@ test "a copy is trusted after a long match, or out of the prompt early in the re
 }
 
 fn headNodeChances(e: *Engine, s: *Stream, n: usize) !?[]const f64 {
-    if (!e.cfg.node_probabilities) return null;
+    if (!e.cfg.node_probabilities and !(e.cfg.k.lone_chances and e.alone)) return null;
     const chances = e.backend.vtable.probabilities orelse return null;
     const out = try e.arena.allocator().alloc(f64, n);
     return if (try chances(e.backend.ptr, s, out)) out else null;

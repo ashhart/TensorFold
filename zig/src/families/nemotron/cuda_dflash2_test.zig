@@ -139,12 +139,14 @@ test "Nemotron DFlash2: a round without drafts owes its rows, within what the ta
     x.absorb_ms = 0.45;
     x.hold = .{.{ .streams = 1, .depth = 7, .ms = 6 }};
     x.inner = .{ .gpa = std.testing.allocator, .ops = undefined, .graph = &g, .source = undefined, .depth = 7, .step_ms = 1, .entries = &.{} };
-    const f = dflash2.Draft.facts(&x.inner);
+    x.wire();
+    const f = x.drafter().facts();
     try std.testing.expect(f.plain_guard and f.fixed_block and f.lazy_rows > 0 and x.drafter().lazy);
     try std.testing.expectEqual(@as(f64, 0.45), f.absorb_ms);
     try std.testing.expectEqual(@as(usize, f.depth), f.prior.len); // a rate for each depth the published block drafts
     // eight streams' blocks run one after another, so a shared round prices them so before it asks
     try std.testing.expect(f.limit_shared_drafts and f.copy_first and f.zero_streams and f.copy_match == 12);
+    try std.testing.expect(f.lone_chances and !f.chances and x.drafter().vtable.chances != null); // alone, the block's own
     try std.testing.expectEqual(@as(f64, 48), lanes.hold_price.holdMs(f.hold_costs, 8, 7));
     const verified = @import("cuda_state.zig").max_rows; // the round's own rows, taken with the owed ones
     try std.testing.expect(f.lazy_rows <= lanes.drafter.owed_max and f.lazy_rows + verified <= dflash2.ringRows(g.config));

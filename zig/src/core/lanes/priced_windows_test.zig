@@ -126,6 +126,26 @@ test "priced windows: observed rejections lower calibrated probability and keep 
     try t.expectEqualSlices(f64, &.{ 0, 0 }, invalid);
 }
 
+test "priced windows: a block learns from its own rows, not from a grammar's or a hint's after them, or from cut ones" {
+    var r: Round = .{};
+    try r.start(true, 1, false);
+    defer r.finish();
+    for ([_]u32{ 1, 3 }) |own| for ([_]bool{ false, true }) |hint| {
+        var s = try Stream.init(a, .{ .id = "own", .prompt = &.{ 3, 1, 4 }, .max_new = 64 });
+        defer s.deinit(a);
+        defer price.release(&r.e, &s);
+        _ = try price.probabilities(&r.e, &s, &.{ 0.9, 0.81, 0.729, 0.6561 });
+        price.selected(&r.e, &s, 4, r.cfg.verifyCosts(1)); // four drafts were priced in, `own - 1` of them stayed
+        var plan: win.Plan = .{ .stream = &s, .position = 3, .kind = .head, .tokens = &.{ 11, 12, 13, 14 } };
+        if (hint) plan.hint_from = own else plan.grammar_from = own;
+        try @import("block_gain.zig").observe(&r.e, &s, plan, 5, 5, true); // every row landed
+        const state = r.e.priced_states.getPtr(&s).?;
+        for (state.bins.items, 1..) |bin, row| try t.expectEqual(@as(usize, @intFromBool(row < own)), bin.observations);
+        const rows: f64 = @floatFromInt(own);
+        try t.expectApproxEqRel(rows / (9 + rows), state.token_rate, 1e-12);
+    };
+}
+
 fn run(on: bool, slope: f64, drafts: bool, sampled: bool) ![]u32 {
     var r: Round = .{};
     try r.start(on, slope, true);

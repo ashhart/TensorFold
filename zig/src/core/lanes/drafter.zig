@@ -29,6 +29,7 @@ pub const Facts = struct {
     tree_nodes: u32 = 0, // hold() without lanes grows its own tree of up to `depth` nodes, at most this many (tree, chances)
     shared_cap: u32 = 0, // optional shared-round depth cap when tree_nodes exceeds a chain's depth (0: off)
     chances: bool = false, // chances() gives each held chain draft's chance: verify rows go by them (Model.granted_depth)
+    lone_chances: bool = false, // chances() for a lone stream alone: it holds a whole block or none, and verifies what pays
     confidence_floor: ?f64 = null, // with chances: every round drafts the deepest chain and verifies drafts this likely
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     keep_probes: bool = false, // with chances: a due probe after a grant of none drafts whatever its old chances price
