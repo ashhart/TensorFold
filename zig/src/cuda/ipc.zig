@@ -1,6 +1,6 @@
 //! CUDA IPC and stream memory operations that abi.Api does not carry, looked up apart so an older table stays whole.
-const std = @import("std");
 const abi = @import("abi.zig");
+const sys = @import("sys");
 
 pub const Handle = extern struct { reserved: [64]u8 };
 
@@ -12,7 +12,7 @@ pub const wait_geq: c_uint = 0;
 pub const write_default: c_uint = 0;
 
 pub const Ipc = struct {
-    lib: std.DynLib,
+    lib: sys.DynLib,
     get: *const fn (*Handle, abi.DevicePtr) callconv(.c) abi.Result,
     open: *const fn (*abi.DevicePtr, Handle, c_uint) callconv(.c) abi.Result,
     close: *const fn (abi.DevicePtr) callconv(.c) abi.Result,
@@ -21,7 +21,7 @@ pub const Ipc = struct {
     write32: *const fn (abi.Stream, abi.DevicePtr, u32, c_uint) callconv(.c) abi.Result,
 
     pub fn load() !Ipc {
-        var lib = std.DynLib.open("libcuda.so.1") catch return error.DriverUnavailable;
+        var lib = sys.DynLib.open(sys.cuda_driver) catch return error.DriverUnavailable;
         errdefer lib.close();
         return .{
             .get = lib.lookup(@FieldType(Ipc, "get"), "cuIpcGetMemHandle") orelse return error.MissingSymbol,
