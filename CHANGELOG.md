@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4 standalone: prompt window, expert-cache options and prefill cancellation (#12746). Thanks to @ThinkOffApp.
+
 - dsv41(kv): pipeline double-buffered H2D writes and split D2H stream on DevicePool (#12739). Thanks to @discochuck.
 
 - mlx_tf: open Qwen4 through tensorfold.h in libmlxtf (#12747). Thanks to @ThinkOffApp.
