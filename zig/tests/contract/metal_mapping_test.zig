@@ -35,6 +35,7 @@ test "Metal launch map: unknown registrations stay errors on every chip" {
 
 test {
     _ = @import("metal_support.zig");
+    _ = @import("metal_mapping_semiar_test.zig");
     _ = @import("metal_muse_glimmer_mapping_test.zig");
 }
 

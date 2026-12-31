@@ -152,4 +152,17 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const mv_run = b.addRunArtifact(b.addTest(.{ .root_module = mv_root }));
     b.step("test-inkling2-exl3-mv-host", "EXL3 mv pipeline loading releases what it made when a later pipeline fails").dependOn(&mv_run.step);
     test_step.dependOn(&mv_run.step);
+    const semiar_metal = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/inkling2_chain_metal.zig") });
+    const semiar_ref = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/metal/ref.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "metal", .module = semiar_metal }},
+    });
+    const semiar_module = module(b, b.graph.host, .debug, "zig/src/inkling2_semiar_dispatch_host_test.zig");
+    semiar_module.addImport("metal", semiar_metal);
+    semiar_module.addImport("inkling2_metal_ref", semiar_ref);
+    const semiar_dispatch = b.addRunArtifact(b.addTest(.{ .root_module = semiar_module }));
+    b.step("test-inkling2-semiar-dispatch-host", "Semi-AR launch bindings record the buffers, arguments and grids their shaders declare").dependOn(&semiar_dispatch.step);
+    test_step.dependOn(&semiar_dispatch.step);
 }
