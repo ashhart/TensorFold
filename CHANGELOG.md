@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: add whole-prompt Engram SSD read planner, single-flight row deduplication, and per-request prefetch tickets.
+
 - Clef-2 CUDA: spread the opt-in fused gated delta-net across 1, 2, or 4 CTAs per value head to fill all GB10 SMs bit-identically (#9158)
 
 - Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
