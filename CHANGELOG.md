@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: catalog NVFP4 routed experts and read them past the OS file cache (#11339). Thanks to @ThinkOffApp.
+
 - vulkan: move Pipeline descriptor ring and cache onto the heap (#12719). Thanks to @ThinkOffApp.
 
 - sessions: carry every NVMe-resident admission entry in the round restore message and touch all held files before trimming spills on full tiers (#12672). Thanks to @Xza85hrf.
