@@ -283,6 +283,8 @@ cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
 
 - core(utq): support UTQ 0.3.0 `rate_1p0` (`1.0 bpw`), `rate_high` (`6.5-8.0 bpw`), encoder provenance tags, and pinned v0.3.0 conformance vectors (#12743).
 
+- Core & server: add HorizonKV native Zig radix cold tier (`hkv_radix`, `hkv_cold_tier`, `hkv_qwen4_handoff`, `hkv_radix_tier`), wire `PageDisk.Tier.openHorizonKv` and `--horizon-kv DIR` into CUDA GLM paged radix serving with explicit refusals under `--confidential` and unsupported backends (#12429).
+
 ## 1.5.1
 
 - **Native CUDA draft tests:** initialized `wide_rounds`, DFlash2 block size, and `prices` in `draft_sources_cuda_test.zig` before `facts()` and lane pricing inspect them (#12496).
@@ -330,7 +332,6 @@ cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
 - hip: bit-exact 12-bit exponent-LUT BF16 Split-K FlashDecode (with compact raw fallback) (#12286). Thanks to @discochuck.
 
 - glm: align GLM-5.4 Metal image preprocessing with aspect-preserving right/bottom black padding (#12371, fixes #12363). Thanks to @Bizuayeu.
-
 - **Inkling2 Metal/EXL3 DSpark & state deduplication**: share identical DSpark kernel helpers and state geometry declarations between `inkling2/metal` and `inkling2/metal_exl3` (#12407).
 
 - metal: add FITQ 2.0 kernels, 0-ULP oracle, kernel-contract probes, and recipe (#12365).

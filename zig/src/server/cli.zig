@@ -152,7 +152,7 @@ pub const flags = [_]Flag{
     .{ .name = "--mlx-cache-gib" },
     .{ .name = "--ssd-experts", .native = builtin.os.tag == .macos },
     .{ .name = "--ple-on-ssd", .kind = .store_true, .native = builtin.os.tag == .macos },
-    .{ .name = "--horizon-kv", .path = true, .native = builtin.os.tag == .macos },
+    .{ .name = "--horizon-kv", .path = true, .native = true },
     .{ .name = "--horizon-window", .native = builtin.os.tag == .macos },
     .{ .name = "--fsr-route-trace", .path = true, .native = builtin.os.tag == .macos or builtin.os.tag == .linux },
     .{ .name = "--no-update-check", .kind = .store_true, .native = true },
@@ -269,7 +269,7 @@ pub fn parseWithOom(
                 i += 1;
                 if (i >= argv.len) return fail(u, a, "argument {s}: expected one argument", .{name});
                 // a directory and a switch target never take a flag standing in for them: it is a missing value
-                const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--allow-switch");
+                const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--horizon-kv") or std.mem.eql(u8, name, "--allow-switch");
                 if (guarded and std.mem.startsWith(u8, argv[i], "--"))
                     return fail(u, a, "argument {s}: expected one argument", .{name});
                 value = argv[i];
@@ -319,6 +319,8 @@ pub fn parseWithOom(
     if (!out.confidential) if (api.prefill_env.problem(&env_buf)) |why| return fail(u, a, "{s}", .{why});
     if ((out.workspace == null) != (out.workspace_state == null)) return fail(u, a, "--workspace and --workspace-state must be given together", .{});
     try spillWith(u, a, out);
+    if (out.horizon_kv != null and (disk_named or disk_legacy != null or out.learn))
+        return fail(u, a, "argument --horizon-kv: not allowed with --prompt-cache-disk, --learn, --learn-dir, or --learn-conversations", .{});
     if (try glp_startup.read(a, &out.glp)) |why| return fail(u, a, "{s}", .{why});
     _ = @import("cli_env.zig").apply(startup_oom, out.oom_score_adj) catch |err|
         return fail(u, a, "OOM score adjustment: {s}", .{@errorName(err)});

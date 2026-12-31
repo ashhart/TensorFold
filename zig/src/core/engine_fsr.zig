@@ -2,9 +2,19 @@
 const std = @import("std");
 const Open = @import("engine_api.zig").Open;
 
+fn isCudaGlmHorizon(o: Open, backend: []const u8) bool {
+    return std.mem.eql(u8, backend, "cuda") and
+        (std.mem.eql(u8, o.model_type, "glm5_next") or std.mem.eql(u8, o.model_type, "glm_moe_dsa"));
+}
+
 /// What `--horizon-kv` does not run beside yet: each named before a checkpoint opens.
 fn horizon(o: Open, backend: []const u8) ?[]const u8 {
     if (o.horizon_kv == null) return if (o.horizon_window != null) "--horizon-window sizes --horizon-kv's window: give --horizon-kv a folder too" else null;
+    if (isCudaGlmHorizon(o, backend)) {
+        if (o.horizon_window != null) return "--horizon-window requires Qwen4-35B-A3B (qwen4_exp) on Metal";
+        if (o.learn != null or o.spill != .off) return "--horizon-kv keeps its files while the server runs: serve it without the --learn flags, --prompt-cache-disk or --spill-gib";
+        return null;
+    }
     if (!std.mem.eql(u8, backend, "metal") or !std.mem.eql(u8, o.model_type, "qwen4_exp")) return "--horizon-kv requires Qwen4-35B-A3B (qwen4_exp) on Metal";
     if (o.horizon_window) |n| if (n < 12288 or n % 4 != 0) return "--horizon-window takes a multiple of 4 tokens, 12288 or more";
     if (o.speed_up != null) return "--horizon-kv runs on one Mac: serve it without --speed-up";

@@ -530,6 +530,11 @@ pub const cache_salt_key = @import("cache_salt_key.zig");
 pub const rows_peak_allocator = @import("rows_peak_allocator.zig");
 /// The same for a paged cache over the backend's own KV pages (prompt_radix.zig).
 pub const prompt_radix = @import("prompt_radix.zig");
+/// HorizonKV native Zig chained-key radix primitives and cold-tier archive (ashhart/HKV#27, #28).
+pub const hkv_radix = @import("hkv_radix.zig");
+pub const hkv_cold_tier = @import("hkv_cold_tier.zig");
+pub const hkv_qwen4_handoff = @import("hkv_qwen4_handoff.zig");
+pub const hkv_radix_tier = @import("hkv_radix_tier.zig");
 /// Copy-on-write forks of that cache's states, and the HTTP contract that names them (kv_fork/README.md).
 pub const kv_fork = @import("kv_fork/root.zig");
 /// Decoded prompt rows as canonical spans, for a cache keyed by arithmetic that made each row (cache_modes.zig).
@@ -562,11 +567,13 @@ pub const save_guard = @import("save_guard");
 test {
     _ = @import("engine_api_test.zig");
     _ = @import("engine_hc_cascade.zig");
+    _ = @import("engine_horizon_kv.zig");
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
     _ = lane_host_setup;
     _ = vision_bridge;
     _ = kv_fork;
+    _ = hkv_cold_tier;
     _ = @import("rows_header_test.zig");
 }

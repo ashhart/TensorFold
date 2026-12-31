@@ -274,6 +274,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const hc_cascade_cli = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"HC-Cascade CLI:"} }));
     b.step("test-hc-cascade-cli-host", "HC-Cascade CLI flags, mode overrides and request forwarding without devices").dependOn(&hc_cascade_cli.step);
     all.dependOn(&hc_cascade_cli.step);
+    const hkv_cli = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"horizon kv:"} }));
+    b.step("test-hkv-cli-host", "HorizonKV --horizon-kv CLI flag parsing, capabilities advertisement and engine Open forwarding").dependOn(&hkv_cli.step);
+    all.dependOn(&hkv_cli.step);
     const models = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"model discovery"} }));
     b.step("test-model-discovery-host", "Loaded context and reasoning offers for each model discovery entry").dependOn(&models.step);
     b.step("test-decision-context-host", "Decision context classification through actual HTTP errors").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "capability audit: decision context", "prompt past the context", "System One" } })).step);

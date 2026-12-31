@@ -57,9 +57,12 @@ test "FSR CLI forwards explicit budgets and refuses unsupported backends and fam
             try std.testing.expectError(error.Usage, cli.parse(a, &.{ "model", bad }, &usage));
             try std.testing.expect(std.mem.indexOf(u8, usage.message, "ExpectedLocalFolder") != null);
         }
-    } else for ([_][]const u8{ "--horizon-kv=/kv", "--horizon-window=16384" }) |flag| { // refused by name
-        try std.testing.expectError(error.Usage, cli.parse(a, &.{ "model", flag }, &usage));
+    } else {
+        try std.testing.expectError(error.Usage, cli.parse(a, &.{ "model", "--horizon-window=16384" }, &usage));
         try std.testing.expect(std.mem.indexOf(u8, usage.message, "is not served by the native engine") != null);
+        const cuda_glm = try cli.request(a, "unused", "glm5_next", try cli.parse(a, &.{ "model", "--horizon-kv=/kv" }, &usage));
+        try std.testing.expectEqualStrings("/kv", cuda_glm.horizon_kv.?);
+        try std.testing.expect(cuda_glm.fsrRefusal("cuda") == null);
     }
     try std.testing.expectError(error.Usage, cli.parse(a, &.{ "model", "--fsr-route-trace=" }, &usage));
     const hip_only = try cli.request(a, "unused", "qwen3_5_moe", try cli.parse(a, &.{ "model", "--fsr-route-trace", "hip.jsonl" }, &usage));

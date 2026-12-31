@@ -6,6 +6,7 @@ const chain = @import("rows_chain.zig");
 const names_ = @import("prompt_page_names.zig");
 const work = @import("page_disk_worker.zig");
 const manifest = @import("page_disk_manifest.zig");
+const hkv_tier = @import("hkv_radix_tier.zig");
 const clock = @import("rows_io.zig");
 const a = work.fs.a;
 const Name = chain.Name;
@@ -52,6 +53,7 @@ pub const Tier = struct {
     codec: Codec,
     identity: Identity,
     worker: *work.Worker,
+    hkv: ?*hkv_tier.Backend = null,
     pending: std.ArrayList(Pending) = .empty,
     pending_bytes: u64 = 0,
     counts: Counts = .{},
@@ -75,6 +77,17 @@ pub const Tier = struct {
         s.disk = t;
         return t;
     }
+    /// Attach a HorizonKV content-addressed `.hkvnode` cold tier under `s` using the same `Codec`.
+    pub fn openHorizonKv(s: *radix.Store, io: std.Io, root: []const u8, identity: Identity, codec: Codec, max_disk_bytes: u64) !*Tier {
+        if (s.disk != null) return error.PageDiskAlreadyAttached;
+        try codec.serves(s);
+        const t = try s.tree.gpa.create(Tier);
+        errdefer s.tree.gpa.destroy(t);
+        const backend = try hkv_tier.Backend.open(s.tree.gpa, io, s, root, identity, codec.page_bytes, max_disk_bytes);
+        t.* = .{ .store = s, .codec = codec, .identity = identity, .worker = undefined, .hkv = backend };
+        s.disk = t;
+        return t;
+    }
     fn keying(t: *const Tier, q: radix.Query) chain.Keying {
         return names_.keying(t.store, t.identity, t.codec.page_bytes, q);
     }
@@ -93,10 +106,18 @@ pub const Tier = struct {
     }
     /// Keep callbacks only pin immutable sources; no disk or cross-rank operations can run inside a forward.
     pub fn kept(t: *Tier, q: radix.Query, node: *radix.Node) void {
-        if (!t.allowed(q) or (node.entry == null and !t.store.page_only) or node.end % t.store.rules.page != 0) return;
+        const ok = if (t.hkv != null) blk: {
+            if (!hkv_tier.Backend.allowed(t.store, q)) {
+                t.counts.key_mismatch += 1;
+                break :blk false;
+            }
+            break :blk true;
+        } else t.allowed(q);
+        if (!ok or (node.entry == null and !t.store.page_only) or node.end % t.store.rules.page != 0) return;
         for (t.pending.items) |p| if (p.node == node) return;
         const bytes = (q.key.len + q.starts.len) * 4;
-        if (t.pending.items.len >= 64 or bytes > t.worker.limits.staging -| t.pending_bytes) {
+        const staging_cap = if (t.hkv != null) @as(u64, 64 << 20) else t.worker.limits.staging;
+        if (t.pending.items.len >= 64 or bytes > staging_cap -| t.pending_bytes) {
             t.counts.budget += 1;
             return;
         }
@@ -119,6 +140,17 @@ pub const Tier = struct {
     }
     /// The outer backend returned: followers can now service state I/O, and staging owns bytes before unpinning.
     pub fn flush(t: *Tier) void {
+        if (t.hkv) |backend| {
+            while (t.pending.items.len > 0) {
+                const p = t.pending.orderedRemove(0);
+                backend.stage(t.store, t.codec, p.q, p.node) catch |err| t.miss(hkv_tier.reason(err));
+                p.node.pins -= 1;
+                t.pending_bytes -= (p.key.len + p.starts.len) * 4;
+                t.store.tree.gpa.free(p.key);
+                t.store.tree.gpa.free(p.starts);
+            }
+            return;
+        }
         const failures = t.worker.reap();
         for (failures, 0..) |n, i| for (0..n) |_| t.miss(@fromBackingInt(@intCast(i)));
         var i: usize = 0;
@@ -215,6 +247,7 @@ pub const Tier = struct {
         try t.enqueue(name, .state, node.end, payload, meta);
     }
     pub fn prefetch(t: *Tier, q: radix.Query) void {
+        if (t.hkv != null) return;
         if (!t.allowed(q) or !t.store.on() or q.key.len <= t.store.rules.lookahead + 1) return;
         const request = t.requestName(q);
         if (t.worker.readJob(request) != null) return;
@@ -241,9 +274,14 @@ pub const Tier = struct {
         }
     }
     pub fn sweep(t: *Tier, ctx: *anyopaque, named: *const fn (*anyopaque, Name) bool) void {
+        if (t.hkv != null) return;
         t.worker.sweep(ctx, named);
     }
     pub fn restore(t: *Tier, q: radix.Query) void {
+        if (t.hkv) |backend| {
+            backend.restore(t.store, t.codec, q, &t.counts);
+            return;
+        }
         t.prefetch(q);
         if (!t.allowed(q)) return;
         const request = t.requestName(q);
@@ -299,7 +337,7 @@ pub const Tier = struct {
         t.pressure();
         t.pending.deinit(gpa);
         t.store.disk = null;
-        t.worker.close();
+        if (t.hkv) |backend| backend.close() else t.worker.close();
         gpa.destroy(t);
     }
 };
