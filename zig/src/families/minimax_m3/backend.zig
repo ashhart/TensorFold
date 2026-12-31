@@ -212,25 +212,10 @@ pub const Metal = struct {
     }
 
     /// The GPU draw's host twin (lanes' gpu_full): argmax or the keyed race at `position`, a mask's tokens only.
-    fn draw(self: *Metal, l: []const u16, sampling: ?lanes.Sampling, position: u64, mask: []const u32) !u32 {
-        const t = sampled(sampling) orelse { // gpu_rule's argmax: the first largest, masked tokens at -inf
-            var best: ?usize = null;
-            for (l, 0..) |w, id| {
-                if (mask.len > 0 and !lanes.grammar.allows(mask, id)) continue;
-                if (best == null or logit(w) > logit(l[best.?])) best = id;
-            }
-            return @intCast(best orelse 0);
-        };
-        for (l, self.values, 0..) |w, *v, id| {
-            v.* = logit(w);
-            if (mask.len > 0 and !lanes.grammar.allows(mask, id)) v.* = -std.math.inf(f32);
-        }
-        return lanes.gpu_full.draw(self.gpa, self.values, t, @intCast(position), null);
-    }
+    const sampled = lanes.gpu_full.activeSampling;
 
-    fn sampled(sampling: ?lanes.Sampling) ?lanes.Sampling {
-        const t = sampling orelse return null;
-        return if (t.temperature > 0) t else null;
+    fn draw(self: *Metal, l: []const u16, sampling: ?lanes.Sampling, position: u64, mask: []const u32) !u32 {
+        return lanes.gpu_full.drawHost(u16, self.gpa, l, self.values, sampling, position, mask);
     }
 
     /// `n` consecutive token slots, never wrapping the ring.
@@ -444,5 +429,3 @@ pub const Metal = struct {
         cast(ptr).gpa.destroy(snap);
     }
 };
-
-const logit = @import("bf16_round").value;

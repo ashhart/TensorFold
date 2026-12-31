@@ -438,3 +438,70 @@ test "steady state merge resets and finalizes with an exhausted caller allocator
     }
     try equal(used, fixed.end_index);
 }
+
+test "warm L3 residency uses L3 bandwidth to co-execute on fast PCIe links where cold DRAM loses" {
+    var c: p.Config = .{
+        .enabled = true,
+        .pcie_bytes_per_second = 52_000_000_000,
+        .gpu_bytes_per_second = 1_000_000_000_000,
+        .cpu_bytes_per_second = 80_000_000_000,
+        .cpu_l3_bytes_per_second = 500_000_000_000,
+        .cpu_setup_ns = 2_000,
+        .gpu_tail_ns = 5_000,
+        .max_cpu_experts_per_step = 4,
+        .cpu_budget_ns = 20_000,
+    };
+    const expert_bytes: u64 = 2 * 1024 * 1024;
+    const warm_slot: p.Slot = .{ .expert_id = 1, .weight = 1, .residency = .cpu_l3_warm, .expert_bytes = expert_bytes };
+    const cold_slot: p.Slot = .{ .expert_id = 2, .weight = 1, .residency = .host_ram, .expert_bytes = expert_bytes };
+    // Under a 20 us budget, L3-warm completes inside budget while cold DRAM stays on GPU H2D.
+    const res = try p.plan(&.{ warm_slot, cold_slot, cold_slot }, c);
+    try equal(p.Dispatch.cpu_coexec, res.dispatch[0]);
+    try equal(p.Dispatch.gpu_streamed_h2d, res.dispatch[1]);
+    try equal(p.Dispatch.gpu_streamed_h2d, res.dispatch[2]);
+    try equal(@as(usize, 1), res.cpu_experts);
+    try expect(res.cpu_completion_ns < 10_000);
+
+    // Omitting cpu_l3_bytes_per_second (0) falls back to cpu_bytes_per_second cleanly.
+    c.cpu_l3_bytes_per_second = 0;
+    const fallback = try p.plan(&.{ warm_slot, cold_slot, cold_slot }, c);
+    try equal(p.Dispatch.gpu_streamed_h2d, fallback.dispatch[0]);
+    try equal(@as(usize, 0), fallback.cpu_experts);
+}
+
+test "parseSysfsSize handles binary units, whitespace, malformed inputs, and saturating overflow" {
+    try equal(@as(u64, 98_304 * 1024), p.parseSysfsSize("98304K\n"));
+    try equal(@as(u64, 98_304 * 1024), p.parseSysfsSize("98304k"));
+    try equal(@as(u64, 96 * 1024 * 1024), p.parseSysfsSize("96M"));
+    try equal(@as(u64, 96 * 1024 * 1024), p.parseSysfsSize("96m\r\n"));
+    try equal(@as(u64, 1024 * 1024 * 1024), p.parseSysfsSize("1G"));
+    try equal(@as(u64, 1024 * 1024 * 1024), p.parseSysfsSize("1g\n"));
+    try equal(@as(u64, 4096), p.parseSysfsSize("4096\n"));
+    try equal(@as(u64, 0), p.parseSysfsSize("0K"));
+    try equal(@as(u64, 0), p.parseSysfsSize("0"));
+    try equal(@as(u64, 0), p.parseSysfsSize(""));
+    try equal(@as(u64, 0), p.parseSysfsSize(" 96M"));
+    try equal(@as(u64, 0), p.parseSysfsSize("\t98304K\n"));
+    try equal(@as(u64, 0), p.parseSysfsSize("\n1G"));
+    try equal(@as(u64, 0), p.parseSysfsSize("96T"));
+    try equal(@as(u64, 0), p.parseSysfsSize("96KB"));
+    try equal(std.math.maxInt(u64), p.parseSysfsSize("99999999999999999999999999"));
+    try equal(std.math.maxInt(u64), p.parseSysfsSize("18014398509481984K"));
+    try equal(std.math.maxInt(u64), p.parseSysfsSize("18446744073709551615K"));
+    try equal(std.math.maxInt(u64), p.parseSysfsSize("17179869184G"));
+}
+
+test "planner rejects invalid optional L3 bandwidth and computes warm L3 slot budgets" {
+    for ([_]f64{ -0.0, -1, std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64) }) |bad| {
+        var c = config();
+        c.cpu_l3_bytes_per_second = bad;
+        try fails(error.InvalidBandwidth, p.plan(&.{slot(.cpu_l3_warm)}, c));
+        c.enabled = false;
+        try fails(error.InvalidBandwidth, p.plan(&.{slot(.cpu_l3_warm)}, c));
+    }
+    try equal(@as(u64, 36), p.warmL3Slots(96 << 20, 2 << 20, 75));
+    try equal(@as(u64, 0), p.warmL3Slots(0, 2 << 20, 75));
+    try equal(@as(u64, 0), p.warmL3Slots(96 << 20, 0, 75));
+    try equal(p.warmL3Slots(96 << 20, 2 << 20, 95), p.warmL3Slots(96 << 20, 2 << 20, 100));
+    _ = p.detectL3CacheBytes();
+}

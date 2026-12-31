@@ -44,7 +44,8 @@ pub const Pipelines = struct {
     /// Shared private BF16 scratch for Metal 4.0 fallback; omitted when both Metal 4.1 direct paths exist.
     w_bf16: ?mtl.Buffer = null,
 
-    pub fn load(device: mtl.Device, lib: mtl.Library) !Pipelines {
+    /// `nax41` is TF_METAL_FP8_NAX41 as the caller read it: off, the Metal 4.1 direct pipelines are never loaded.
+    pub fn load(device: mtl.Device, lib: mtl.Library, nax41: bool) !Pipelines {
         const deq = try mtl.Pipeline.init(device, lib, "tf_ink2_fp8_deq_tl128_nax", false);
         errdefer deq.deinit();
         if (deq.maxThreads() < threads) return error.Inkling2GlueThreads;
@@ -57,9 +58,9 @@ pub const Pipelines = struct {
         const proj6 = try mtl.Pipeline.init(device, lib, "tf_ink2_fp8_proj6_tl128_nax", false);
         errdefer proj6.deinit();
         if (proj6.maxThreads() < threads) return error.Inkling2GlueThreads;
-        const gemm_nax41 = fp8_nax41.loadOne(device, lib, "tf_ink2_fp8_gemm_nax41_tl128", threads);
+        const gemm_nax41 = if (nax41) fp8_nax41.loadOne(device, lib, "tf_ink2_fp8_gemm_nax41_tl128", threads) else null;
         errdefer if (gemm_nax41) |gp| gp.deinit();
-        const proj6_nax41 = fp8_nax41.loadOne(device, lib, "tf_ink2_fp8_proj6_nax41_tl128", threads);
+        const proj6_nax41 = if (nax41) fp8_nax41.loadOne(device, lib, "tf_ink2_fp8_proj6_nax41_tl128", threads) else null;
         errdefer if (proj6_nax41) |pp| pp.deinit();
         const w_bf16: ?mtl.Buffer = if (gemm_nax41 != null and proj6_nax41 != null)
             null

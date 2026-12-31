@@ -6,6 +6,7 @@ const df = @import("dflash");
 const backend = @import("backend.zig");
 const Chain = @import("pass.zig").Chain;
 const draft_ops = @import("dflash2_ops.zig");
+const nvfp4 = @import("nvfp4_draft.zig");
 const pages = @import("pages.zig");
 const tap_rows = @import("tap_rows.zig");
 
@@ -35,8 +36,9 @@ pub fn Drafter(comptime R: type) type {
         prices: Prices = .{},
         lent: ?*lanes.Stream = null, // timing: the prefilled stream whose first tapped rows every absorb reads
 
-        /// The draft at `dir`, bound to the open target `b` and refused by name before any stream runs.
-        pub fn init(gpa: std.mem.Allocator, io: std.Io, b: *Dense, dir: []const u8) !*Self {
+        /// The draft at `dir` as `bits` prepares it, bound to the target `b`; refused by name before any stream runs.
+        pub fn init(gpa: std.mem.Allocator, io: std.Io, b: *Dense, dir: []const u8, bits: u8) !*Self {
+            const form = try prepared(bits);
             const g = b.m.g;
             const c = try readConfig(gpa, io, dir, g.hidden, g.vocab, g.layers, b.m.context);
             const path = try std.fs.path.join(gpa, &.{ dir, "model.safetensors" });
@@ -53,10 +55,12 @@ pub fn Drafter(comptime R: type) type {
             x.graph = try dw.loadOwn(gpa, .{ .source = .{ .ptr = &x.file, .getFn = tensor }, .names = x.file.names.keys() }, c);
             errdefer x.graph.deinit();
             const e = b.e;
-            x.ops = try draft_ops.Ops.init(gpa, .{ .d = b.d, .s = e.s, .k = e.k, .embed = e.w.embed, .head = R.head(e.w), .hidden = g.hidden, .vocab = g.vocab }, &x.graph, backend.round_rows);
+            x.ops = try draft_ops.Ops.init(gpa, .{ .d = b.d, .s = e.s, .k = e.k, .embed = e.w.embed, .head = R.head(e.w), .hidden = g.hidden, .vocab = g.vocab }, &x.graph, backend.round_rows, form.mode);
             errdefer x.ops.deinit();
             const inner = try Inner.init(gpa, x.ops.ops(), &x.graph, .{ .ptr = x, .taps = taps, .cache = cache }, c.depth(), step_ms, backend.round_rows);
             x.inner = priced(inner, c);
+            x.inner.preparation = form;
+            std.log.info("dense CUDA DFlash2: the drafter's fusion and layer projections are in {s}", .{if (form.mode == .bf16_reference) "BF16" else "NVFP4"});
             return x;
         }
 
@@ -193,6 +197,15 @@ pub fn Drafter(comptime R: type) type {
     };
 }
 
+/// --drafter-bits: 4 (the default) rounds the draft's fusion and layer projections to NVFP4 at load, 0 keeps them.
+fn prepared(bits: u8) !op.Preparation {
+    return switch (bits) {
+        0 => .{ .mode = .bf16_reference },
+        4 => .{ .mode = .prepared_q4_reference, .quantization_verified = true, .source_sha256 = nvfp4.signature() },
+        else => error.DrafterBitsUnsupported,
+    };
+}
+
 fn elapsed(io: std.Io, start: std.Io.Timestamp) f64 {
     return @as(f64, @floatFromInt(start.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
 }
@@ -299,11 +312,23 @@ pub fn words(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.DraftForAnotherTarget, error.DraftTargetLayersMissing => "--drafter: this DFlash2 checkpoint was made for another target (its width, vocabulary or tapped step count differ)",
         error.NotStockDFlash2, error.UnsupportedDraftTaps => "--drafter: this DFlash2 checkpoint is not a published shape the CUDA dense engine admits (its taps, layers, norms or rope differ)",
+        error.DrafterBitsUnsupported => "--drafter-bits: the CUDA dense engine takes 4 (NVFP4, rounded at load) or 0 (BF16, as published)",
         error.BadDraftConfig, error.DFlash2Config => "--drafter: the drafter's config.json is not a DFlash2 config this server reads",
         error.DraftLayerTypes => "--drafter: the drafter's layer_types does not name one attention type for each of its layers",
         error.DFlash2Weights, error.DFlash2Tensors, error.DraftTensorCoverage, error.DraftNativeDType, error.ProjectionShape => "--drafter: the drafter's model.safetensors does not hold the DFlash2 tensors its config names (BF16, by name and shape)",
         else => null,
     };
+}
+
+test "--drafter-bits: 4 is the NVFP4 rounding, 0 the published BF16, and another width is refused by name" {
+    const t = std.testing;
+    for ([_]u8{ 4, 0 }, [_]op.Mode{ .prepared_q4_reference, .bf16_reference }) |bits, mode| {
+        const form = try prepared(bits);
+        try form.check();
+        try t.expectEqual(mode, form.mode);
+    }
+    try t.expectError(error.DrafterBitsUnsupported, prepared(8));
+    try t.expect(std.mem.startsWith(u8, words(error.DrafterBitsUnsupported).?, "--drafter-bits: "));
 }
 
 test "a dense --drafter binds only a DFlash2 for its own target, refused by name from config.json before any weight" {

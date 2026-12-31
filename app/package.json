@@ -221,7 +221,7 @@
   "overrides": {
     "app-builder-lib": {
       "@electron/get": "^5.0.0",
-      "minimatch": "^11.0.21",
+      "minimatch": "^11.0.25",
       "semver": "^7.8.6"
     },
     "sharp": "0.35.5",
@@ -234,7 +234,7 @@
     "zod": "^4.6.7",
     "tar": "^8.1.12",
     "@electron/universal": {
-      "minimatch": "^11.0.21"
+      "minimatch": "^11.0.25"
     },
     "@electron/get": {
       "semver": "^6.3.2"

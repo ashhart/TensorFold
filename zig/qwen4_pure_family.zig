@@ -1,6 +1,7 @@
 //! Dense Qwen4 family facade for pure-engine builds when `zig/tests/` is absent.
 pub const family = struct {
     pub const config = @import("src/families/qwen4/config.zig");
+    pub const utq_serve = @import("src/families/qwen4/utq_serve.zig");
     pub const tfq_release = @import("src/families/qwen4/tfq_release.zig");
     pub const quant = @import("src/families/qwen4/quant.zig");
     pub const arena = @import("src/families/qwen4/arena.zig");

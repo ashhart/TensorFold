@@ -39,7 +39,7 @@ On CUDA a ModelOpt folder may also hold its Mamba and attention matrices as TFQ 
 and run as stored in place of the safetensors' own. Such a folder is another checkpoint: its answers are its own, and
 without the shards nothing changes. It runs on one GPU, without `--segments` and without `--precision`, whose `full`
 means BF16 rows into every layer. A folder that lacks one of the matrices, or also holds expert shards
-(`moe_L*.tffp6`), is refused.
+(`moe_L*.tffp6`), is refused, and so is Super VL's on Blackwell, which runs in NVIDIA's own FP4 and FP8 math there.
 [`cut_mixers.py`](../receipts/nemotron-mixers-tfq6/cut_mixers.py) cuts the matrices out of the same revision's BF16
 weights for TFQ's converter; the engine checks names, sizes and the shards' own checksums, not where they came from.
 

@@ -150,3 +150,48 @@ test "Qwen4 weights admit split shared projections and retain the separate route
     try std.testing.expectError(error.UnsupportedQwen4, weights.admitLayout(a, &c, .causal, sink.map, .tfp6, &p));
     try std.testing.expectEqualStrings(gate, p.name());
 }
+
+test "UTQ FP8 PLE accepts float8_e4m3fn on UTQ checkpoints and refuses dtype/tensor mismatches" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, mem, @embedFile("fixtures/tiny-dense.json"), .{});
+    var obj = doc.object;
+    try obj.put(mem, "ple_embedding_dtype", .{ .string = "float8_e4m3fn" });
+    var p: cfg.Problem = .{};
+    const non_utq = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = obj }, .{});
+    try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, non_utq, &p));
+    try std.testing.expectEqualStrings("ple_embedding_dtype", p.name());
+
+    var qcfg: std.json.ObjectMap = .empty;
+    try qcfg.put(mem, "quant_method", .{ .string = "utq" });
+    try obj.put(mem, "quantization_config", .{ .object = qcfg });
+    const utq_json = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = obj }, .{});
+    var c = try cfg.parse(a, utq_json, &p);
+    defer c.deinit();
+    c.experts = 256;
+    c.ngram_parts = 2;
+
+    var fp8_sink = Sink{ .a = mem };
+    try weights.walkPacked(&c, .causal, .scaled_fp8, &fp8_sink, &p);
+    try std.testing.expectEqual(weights.PackedPle.scaled_fp8, try weights.packedPleOf(&c, .causal, fp8_sink.map, &p));
+
+    var bf16_sink = Sink{ .a = mem };
+    try weights.walkPacked(&c, .causal, .bf16, &bf16_sink, &p);
+    try std.testing.expectError(error.UnsupportedQwen4, weights.packedPleOf(&c, .causal, bf16_sink.map, &p));
+    try std.testing.expectEqualStrings("ple_embedding_dtype", p.name());
+
+    try obj.put(mem, "ple_embedding_dtype", .{ .string = "bfloat16" });
+    const bf16_json = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = obj }, .{});
+    var c_bf16 = try cfg.parse(a, bf16_json, &p);
+    defer c_bf16.deinit();
+    c_bf16.experts = 256;
+    c_bf16.ngram_parts = 2;
+    try std.testing.expectEqual(weights.PackedPle.bf16, try weights.packedPleOf(&c_bf16, .causal, bf16_sink.map, &p));
+    try std.testing.expectError(error.UnsupportedQwen4, weights.packedPleOf(&c_bf16, .causal, fp8_sink.map, &p));
+
+    try obj.put(mem, "ple_embedding_dtype", .{ .string = "bf16" });
+    const bad_dtype = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = obj }, .{});
+    try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, bad_dtype, &p));
+    try std.testing.expectEqualStrings("ple_embedding_dtype", p.name());
+}

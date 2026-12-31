@@ -15,6 +15,9 @@ pub const Code = codes.Code;
 pub const Fam = codes.Fam;
 
 pub const manifest_filename = "fitq_manifest.json";
+pub const manifest_version: u32 = 2;
+/// Supported `meta.required_features` entries; empty means every required feature fails closed.
+pub const supported_required_features: []const []const u8 = &.{};
 pub const expected_tile_order = "input_major";
 pub const max_manifest_bytes: usize = 128 << 20;
 const config_max_bytes: usize = 64 << 20;
@@ -335,7 +338,7 @@ fn parseManifest(a: Allocator, text: []const u8, every: bool, why: ?*check.Why) 
     if (top.len != keys.len) return refuse(why, error.BadTopLevel, "manifest: wrong top-level keys", .{});
     for (top, keys) |m, k| if (!std.mem.eql(u8, m.key, k)) return refuse(why, error.BadTopLevel, "manifest: wrong top-level keys", .{});
     if (!std.mem.eql(u8, root.get("format").?.string() orelse "", "FITQ")) return refuse(why, error.BadFormatName, "manifest.format != 'FITQ'", .{});
-    if (root.get("version").?.uint() != 2) return refuse(why, error.BadVersion, "manifest.version != 2", .{});
+    if (root.get("version").?.uint() != manifest_version) return refuse(why, error.BadVersion, "manifest.version != 2", .{});
     if (!std.mem.eql(u8, root.get("tile_order").?.string() orelse "", expected_tile_order))
         return refuse(why, error.BadTileOrder, "manifest.tile_order != '{s}'", .{expected_tile_order});
     const meta = root.get("meta").?;
@@ -351,7 +354,7 @@ fn parseManifest(a: Allocator, text: []const u8, every: bool, why: ?*check.Why) 
         for (rf.v.array) |item| {
             const feat = item.string() orelse return refuse(why, error.BadFieldType, "meta.required_features: non-string", .{});
             if (feat.len == 0) return refuse(why, error.BadFieldType, "meta.required_features: empty", .{});
-            return refuse(why, error.UnsupportedFeature, "meta.required_features: unsupported '{s}'", .{feat});
+            if (!supportsRequiredFeature(feat)) return refuse(why, error.UnsupportedFeature, "meta.required_features: unsupported '{s}'", .{feat});
         }
     };
     const partial = try check.parsePartial(a, meta, why);
@@ -537,4 +540,17 @@ pub fn openCheckpoint(comptime Ck: type, gpa: Allocator, io: Io, dir: []const u8
     try ck.files.appendSlice(gpa, container.files);
     gpa.free(container.files);
     return ck;
+}
+
+/// True when this reader implements `name` bit-exactly; currently empty so unknown features fail closed.
+pub fn supportsRequiredFeature(name: []const u8) bool {
+    for (supported_required_features) |feat| if (std.mem.eql(u8, feat, name)) return true;
+    return false;
+}
+
+test "FITQ 2.0: supported_required_features is empty and rejects output_mask" {
+    try std.testing.expectEqual(@as(u32, 2), manifest_version);
+    try std.testing.expectEqualStrings("input_major", expected_tile_order);
+    try std.testing.expectEqual(@as(usize, 0), supported_required_features.len);
+    try std.testing.expect(!supportsRequiredFeature("output_mask"));
 }

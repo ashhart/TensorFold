@@ -178,7 +178,7 @@ pub fn StoreFor(comptime M: type) type {
             var tit = cp.trellis.iterator();
             while (tit.next()) |kv| {
                 const entry = kv.value_ptr.*;
-                if (entry.kind == .embedding) continue;
+                if (entry.kind == .embedding or utq.plan.isExcludedNonText(entry.prefix)) continue;
                 const gop = try by_shard.getOrPut(self.gpa, entry.shard_rel);
                 if (!gop.found_existing) gop.value_ptr.* = .empty;
                 try gop.value_ptr.append(self.gpa, entry);

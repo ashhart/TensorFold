@@ -125,3 +125,41 @@ test "initKernels releases all previously loaded pipelines on every library or p
         }
     }
 }
+
+const nax41_env = "TF_METAL_FP8_NAX41";
+
+/// Sets or clears TF_METAL_FP8_NAX41 in this process for the next load.
+pub fn setNax41(raw: ?[:0]const u8) !void {
+    const env = @import("sys").env;
+    const rc = if (raw) |v| env.setenv(nax41_env, v.ptr, 1) else env.unsetenv(nax41_env);
+    try std.testing.expectEqual(@as(c_int, 0), rc);
+}
+
+/// Malformed TF_METAL_FP8_NAX41 texts refused before loading (Windows _putenv_s deletes empty vars).
+pub const nax41_refused = if (@import("builtin").os.tag == .windows)
+    [_][:0]const u8{ " ", "true", "on", "2", " 1", "01" }
+else
+    [_][:0]const u8{ "", " ", "true", "on", "2", " 1", "01" };
+
+test "TF_METAL_FP8_NAX41: Ling FP8 MoE loads its nax41 pipelines only when it is exactly 1" {
+    const t = std.testing;
+    defer setNax41(null) catch {};
+    for ([_]?[:0]const u8{ null, "0", "1" }) |raw| for ([_]bool{ false, true }) |metal4| {
+        try setNax41(raw);
+        fake.reset(true);
+        var k = try init_mod.initKernels(FakeKernels, t.allocator, .{}, metal4);
+        const want41 = metal4 and raw != null and raw.?[0] == '1';
+        try t.expectEqual(metal4, k.fp8_moe_gu_nax != null and k.fp8_moe_down_nax != null);
+        try t.expectEqual(want41, k.fp8_moe_gu_nax41 != null);
+        try t.expectEqual(want41, k.fp8_moe_down_nax41 != null);
+        init_mod.deinitKernels(&k);
+        try expectClean();
+    };
+    for (nax41_refused) |bad| {
+        try setNax41(bad);
+        fake.reset(true);
+        try t.expectError(error.InvalidEnvironment, init_mod.initKernels(FakeKernels, t.allocator, .{}, true));
+        try t.expectEqual(@as(usize, 0), fake.lib_calls);
+        try expectClean();
+    }
+}
