@@ -4,6 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const disk_mod = @import("disk.zig");
 const Disk = disk_mod.Disk;
+const Pool = @import("pool.zig").Pool;
 const Staging = @import("lanes.zig").Staging;
 
 pub const max_read_workers: usize = 4;
@@ -28,6 +29,8 @@ pub const Job = struct {
     restored: ?disk_mod.Restored = null,
     /// restore: the slot it fills
     slot: u32 = 0,
+    /// restore: true once publish() established that every queued store write completed
+    writes_drained: bool = false,
     /// pool pages the job holds until settled
     held: []u32 = &.{},
     /// owned buffers; the blob descriptor array is owned and each payload follows Blob.owned
@@ -52,6 +55,11 @@ pub const Job = struct {
         gpa.destroy(j);
     }
 
+    pub fn discard(j: *Job, gpa: std.mem.Allocator, pool: *Pool) void {
+        if (j.kind == .restore and !j.writes_drained) _ = pool.slots.items[j.slot].quarantine() catch {};
+        j.deinit(gpa);
+    }
+
     fn run(j: *Job, d: *Disk, io: Io) void {
         j.state.store(.running, .release);
         const t0 = Io.Clock.awake.now(io).toNanoseconds();
@@ -67,15 +75,23 @@ pub const Job = struct {
     }
 
     fn restore(j: *Job, d: *Disk) ?anyerror {
+        var failed: ?anyerror = null;
         for (j.extents, 0..) |e, i| {
             const last = i + 1 == j.extents.len;
-            const r = d.readFile(e, &j.sink, last) catch |err| return err;
+            const r = d.readFile(e, &j.sink, last) catch |err| {
+                failed = err;
+                break;
+            };
             if (last) j.restored = r;
         }
         d.store_mu.lockUncancelable(d.io);
         defer d.store_mu.unlock(d.io);
-        j.sink.store.publish() catch |err| return err;
-        return null;
+        j.sink.store.publish() catch |err| {
+            j.writes_drained = false;
+            return failed orelse err;
+        };
+        j.writes_drained = true;
+        return failed;
     }
 };
 
