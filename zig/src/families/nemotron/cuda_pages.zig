@@ -62,6 +62,7 @@ pub const Pages = struct {
                 p.drain();
                 seq.deinit();
             }
+            try @import("cuda_taps.zig").give(e, seq);
             const free = @ctz(~e.slots);
             if (free >= lesson_route.max_slots) return error.TooManySequences;
             e.slots |= @as(u64, 1) << @intCast(free);

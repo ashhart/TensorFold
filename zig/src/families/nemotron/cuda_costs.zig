@@ -88,11 +88,20 @@ fn tables(e: *Engine, raw: Raw, heads: []const Vocab, out: []core.draft_depth.Co
     for (heads, out[0..heads.len]) |v, *c| c.* = core.draft_depth.Costs.measured(raw.verify[0..widths], raw.level[@backingInt(v)], regime);
 }
 
+/// The windows alone, for a target whose drafts come from outside its checkpoint: every width's ms, from one row on.
+pub fn windows(gpa: std.mem.Allocator, io: std.Io, e: *Engine, model_dir: []const u8, out: []lanes.config.Cost) ![]lanes.config.Cost {
+    var raw: Raw = undefined;
+    try timeAll(gpa, io, e, null, model_dir, &.{}, &raw, false);
+    const n = state.windowRows(e.c);
+    for (out[0..n], raw.verify[1 .. n + 1], 1..) |*c, ms, w| c.* = .{ .width = @intCast(w), .ms = ms };
+    return out[0..n];
+}
+
 /// Fastest-run window ms by width (index 0 unused; widths to the engine's window) and a level's ms by head.
 const Raw = struct { verify: [state.max_rows + 1]f64, level: [2]f64 };
 
 /// Time widths with each head's levels interleaved, retime dips, and retain faster values on a retry.
-fn timeAll(gpa: std.mem.Allocator, io: std.Io, e: *Engine, h: *Head, model_dir: []const u8, heads: []const Vocab, raw: *Raw, again: bool) !void {
+fn timeAll(gpa: std.mem.Allocator, io: std.Io, e: *Engine, head: ?*Head, model_dir: []const u8, heads: []const Vocab, raw: *Raw, again: bool) !void {
     const path = try std.fs.path.join(gpa, &.{ model_dir, "tokenizer.json" });
     defer gpa.free(path);
     var tok = try core.tokenizer.loadTokenizer(io, gpa, path);
@@ -101,13 +110,13 @@ fn timeAll(gpa: std.mem.Allocator, io: std.Io, e: *Engine, h: *Head, model_dir: 
     defer gpa.free(ids);
     const rows = state.windowRows(e.c);
     if (ids.len < prefix + rows) return error.CostTextTooShort;
-    const pending = try e.prefill(ids[0..prefix], null, h);
+    const pending = try e.prefill(ids[0..prefix], null, head);
     const last_hidden = e.b.p_hidden + (prefix - 1) * @as(u64, e.c.hidden) * 2;
     var saved = try e.b.snapshot(e.ops());
     defer saved.free();
-    var head_saved = try h.snapshot();
-    defer head_saved.free();
-    const head_pos = h.pos;
+    var head_saved = if (head) |h| try h.snapshot() else null;
+    defer if (head_saved) |*b| b.free();
+    const head_pos = if (head) |h| h.pos else 0;
     var last_saved = try cuda.DeviceBuffer.alloc(e.ctx.d, e.c.hidden * 2);
     defer last_saved.free();
     try e.ops().copy(last_saved.ptr, last_hidden, e.c.hidden * 2);
@@ -121,10 +130,10 @@ fn timeAll(gpa: std.mem.Allocator, io: std.Io, e: *Engine, h: *Head, model_dir: 
     for (0..32) |_| _ = try e.step(cont[0], null); // the GPU at its working clocks before any window is timed
     const W = struct {
         e: *Engine,
-        h: *Head,
+        h: ?*Head,
         t: Timer,
         saved: cuda.DeviceBuffer,
-        head_saved: cuda.DeviceBuffer,
+        head_saved: ?cuda.DeviceBuffer,
         head_pos: usize,
         last: u64,
         pending: u32,
@@ -137,13 +146,15 @@ fn timeAll(gpa: std.mem.Allocator, io: std.Io, e: *Engine, h: *Head, model_dir: 
             w.e.prev_keep = 0;
         }
         pub fn restoreHead(w: *@This()) !void {
-            try w.h.restore(w.head_saved, w.head_pos);
+            const h = w.h orelse return;
+            try h.restore(w.head_saved.?, w.head_pos);
             try w.e.ops().copy(w.e.b.hidden, w.last, w.e.c.hidden * 2);
             try w.e.ops().fill32(w.e.b.sampled, w.pending, 1);
         }
         pub fn draft(w: *@This(), n: usize) !void {
-            try w.h.begin(1);
-            for (1..n + 1) |j| try w.h.launch(@intCast(j), .subset);
+            const h = w.h orelse return;
+            try h.begin(1);
+            for (1..n + 1) |j| try h.launch(@intCast(j), .subset);
         }
         pub fn follow(w: *@This(), n: usize) !void {
             try w.e.ops().copy(w.e.b.ids + 4, w.continuation, n * 4);
@@ -194,17 +205,17 @@ fn timeAll(gpa: std.mem.Allocator, io: std.Io, e: *Engine, h: *Head, model_dir: 
             for (x.chains) |*c| try c.afterWidth(i);
         }
     };
-    const windows: W = .{ .e = e, .h = h, .t = t, .saved = saved, .head_saved = head_saved, .head_pos = head_pos, .last = last_saved.ptr, .pending = pending, .continuation = next.ptr };
+    const timed: W = .{ .e = e, .h = head, .t = t, .saved = saved, .head_saved = head_saved, .head_pos = head_pos, .last = last_saved.ptr, .pending = pending, .continuation = next.ptr };
     var chains: [2]rule.ChainLevel(L) = undefined;
-    for (heads, chains[0..heads.len]) |v, *c| c.* = .{ .timer = .{ .e = e, .h = h, .t = t, .saved = head_saved, .pos = head_pos, .last = last_hidden, .pending = pending, .vocab = v } };
+    for (heads, chains[0..heads.len]) |v, *c| c.* = .{ .timer = .{ .e = e, .h = head.?, .t = t, .saved = head_saved.?, .pos = head_pos, .last = last_hidden, .pending = pending, .vocab = v } };
     var observer: Heads = .{ .chains = chains[0..heads.len] };
-    try rule.measureWidths(windows, &observer, raw.verify[1 .. rows + 1], again);
+    try rule.measureWidths(timed, &observer, raw.verify[1 .. rows + 1], again);
     if (!again) raw.verify[0] = 0;
-    try rule.smoothSerial(windows, raw.verify[1 .. rows + 1]);
+    try rule.smoothSerial(timed, raw.verify[1 .. rows + 1]);
     for (heads, chains[0..heads.len]) |v, c| {
         const level = &raw.level[@backingInt(v)];
         level.* = if (again) @min(level.*, c.level()) else c.level();
     }
     try e.reset();
-    try h.reset();
+    if (head) |h| try h.reset();
 }

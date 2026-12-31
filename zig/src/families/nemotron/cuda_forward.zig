@@ -4,6 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const Config = @import("config.zig").Config;
 const kern = @import("cuda_kernels.zig");
+const drafter_taps = @import("cuda_taps.zig");
 const glue = @import("cuda_glue.zig");
 const max_streams = @import("cuda_engine.zig").max_streams;
 
@@ -56,6 +57,7 @@ pub const Forward = struct {
     n_draft_taps: usize = 0,
     tap_rows: usize = 0, // the drafter ring's rows
     tap_ring: u64 = 0, // the drafter's ring
+    tap_zero: u64 = 0, // zero rows for a mixture's taps (0: none is tapped)
     side: ?Side = null, // decode MoE layers run the shared expert here (null: one stream)
     marks: ?*Marks = null, // tf-cuda-test window-profile's events; null costs one check a class, no GPU work
     route: lesson_route.Route = .{}, // which rows carry the lessons (none set: no row does)
@@ -173,12 +175,8 @@ pub const Forward = struct {
     pub fn windowSegs(f: *const Forward, segs: []const Seg) !void {
         // the lesson route holds 8 streams (train.cu's too): lessons past it would be dropped, never silently
         if (segs.len > lesson_route.max_segments and @import("cuda_lesson_trace.zig").adapterOf(f.w) != null) return error.LessonsPastRoute;
-        // The drafter's taps ride one segment's window alone (the wrapper refuses a second drafted
-
-        // stream at admission). This guard stands at the window's mouth, before any launch: a
-
-        // breached gate ends the whole window without a partial pass, the active request untouched.
-        if (f.n_draft_taps > 0 and segs.len != 1) return error.TapsNeedOneSegment;
+        // the drafter's one ring takes one segment's window; streams share a window only with rings of their own
+        if (f.n_draft_taps > 0 and segs.len != 1) for (segs) |s| if (s.b.tap_ring == 0) return error.TapsNeedOneSegment;
         var routed = f.routedWindow(segs);
         var flight: worker.Flight = .{ .jobs = if (routed.pass) |p| p.jobs else 0 };
         routed.flight = &flight;
@@ -221,7 +219,9 @@ pub const Forward = struct {
         var mj: usize = 0;
         var aj: usize = 0;
         for (f.w.blocks, 0..) |blk, i| {
+            const slots = f.tap_zero != 0 and delta == .moe;
             try f.norm(&x, delta, blk.norm, rows, true);
+            if (slots) try drafter_taps.window(f, i - 1, x, f.tap_zero, segs); // the mixture's residual, whole now
             switch (blk.kind) {
                 .mamba => {
                     const m = blk.mamba;
@@ -282,17 +282,15 @@ pub const Forward = struct {
                     delta = if (blk.moe.bolt != null) .dense else .moe;
                 },
             }
-            // the drafter's taps: layer i's residual (x + this block's delta) into its ring slot.
-
-            // setTaps admits a tap only where the delta is the bf16 plane (dense blocks; Bolt's MoE).
-            if (f.n_draft_taps > 0 and delta == .dense) for (f.draft_taps[0..f.n_draft_taps], 0..) |tp, ti| if (tp == i) {
+            // the drafter's taps: layer i's residual (x + this block's delta) into its ring slot; the slots' above.
+            if (f.n_draft_taps > 0 and delta == .dense) {
                 if (tap_debug_env == null) tap_debug_env = (@import("sys").environment.read(bool, "TF_TAP_DEBUG", false) catch false);
-                if (tap_debug_env.?) std.debug.print("[tap-write-w] layer={d} tap_idx={d} seg_pos={d} rows={d}\n", .{ i, ti, segs[0].b.meta, segs[0].rows });
-                const s = segs[0];
-                try o.draftTap(x, b.delta, f.tap_ring, s.b.meta, f.tap_rows, f.n_draft_taps, ti, s.row0, s.rows, @min(s.rows, f.tap_rows), c.hidden);
-            };
+                if (tap_debug_env.?) for (f.draft_taps[0..f.n_draft_taps], 0..) |tp, ti| if (tp == i) std.debug.print("[tap-write-w] layer={d} tap_idx={d} seg_pos={d} rows={d}\n", .{ i, ti, segs[0].b.meta, segs[0].rows });
+                try drafter_taps.window(f, i, x, b.delta, segs);
+            }
         }
         try f.norm(&x, delta, f.w.norm_f, rows, true);
+        if (f.tap_zero != 0 and delta == .moe) try drafter_taps.window(f, f.w.blocks.len - 1, x, f.tap_zero, segs);
         for (segs) |s| try o.copy(s.b.hidden, b.y + s.row0 * D * 2, s.rows * c.hidden * 2);
         try o.dense(b.y, b.xs, f.w.head, b.logits, rows);
         try f.mark(.head);

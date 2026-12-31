@@ -125,6 +125,7 @@ const FakeFwd = struct {
     draft_taps: [8]u32 = @splat(0),
     n_draft_taps: usize = 0,
     tap_rows: usize = 0,
+    tap_zero: u64 = 0,
     tap_ring: u64 = 0x9A0000,
     unread: bool = false,
 
