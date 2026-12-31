@@ -481,7 +481,7 @@ pub const Metal = struct {
         const src: *const SavedSnap = @ptrCast(@alignCast(saved));
         const df2_splice = @import("dflash2_state_splice.zig");
         if (self.drafter) |d| switch (d) {
-            .dspark => return error.SpliceUnsupportedDrafter,
+            .dspark, .semiar => return error.SpliceUnsupportedDrafter,
             .dflash2 => {},
         };
         const dst = try self.gpa.create(SavedSnap);
@@ -494,13 +494,13 @@ pub const Metal = struct {
                 if (total_del == 0) {
                     if (src.drafter) |*dr| switch (dr.*) {
                         .dflash2 => |*df| dst.drafter = .{ .dflash2 = try df2_splice.clone(self.model.device, self.model.queue, df) },
-                        .dspark => return error.SpliceUnsupportedDrafter,
+                        .dspark, .semiar => return error.SpliceUnsupportedDrafter,
                     };
                 } else {
                     dst.drafter = .{ .dflash2 = df2_splice.emptyAt(dst.target.at) };
                 }
             },
-            .dspark => return error.SpliceUnsupportedDrafter,
+            .dspark, .semiar => return error.SpliceUnsupportedDrafter,
         };
         return dst;
     }
@@ -508,6 +508,49 @@ pub const Metal = struct {
 
 fn gib(bytes: u64) f64 {
     return @as(f64, @floatFromInt(bytes)) / (1 << 30);
+}
+
+test "Semi-AR releasePreopened returns a restored slot on prompt failure but not after drafter open" {
+    const t = std.testing;
+    var s = try lanes.Stream.init(t.allocator, .{ .id = "restore", .prompt = &.{ 1, 2 }, .max_new = 8 });
+    defer s.deinit(t.allocator);
+    var next = try lanes.Stream.init(t.allocator, .{ .id = "next", .prompt = &.{3}, .max_new = 8 });
+    defer next.deinit(t.allocator);
+    var slots = [_]@import("semiar_buffers.zig").Lane{.{ .buffers = undefined }};
+    var sa: @import("semiar.zig").Drafter = undefined;
+    sa.slots = &slots;
+    const d: DrafterHandle = .{ .semiar = &sa };
+    const plan = try @import("semiar_snapshot.zig").Snap.init(0, 0, false);
+    const empty: drafter_snap.Snap = .{ .semiar = .{ .plan = plan } };
+    const freed: drafter_snap.Snap = .{ .semiar = .{ .plan = plan, .freed = true } };
+    var m: Metal = undefined;
+    m.drafter = d;
+    m.caches = .empty;
+    m.ring = .{ .gpa = t.allocator, .tokens = undefined, .meta = undefined };
+
+    try t.expectError(error.SemiARSnapshotGeometry, d.restoreSnap(&s, &freed, 0));
+    try t.expect(slots[0].owner == null);
+    try d.restoreSnap(&s, &empty, 0);
+    try t.expectError(error.SemiARStreamCapacity, sa.drafter().open(&next));
+    prefill.drop(&m, &s);
+    try t.expect(slots[0].owner == null);
+    try d.restoreSnap(&s, &empty, 0);
+    Metal.releaseFn(&m, &s);
+    try t.expect(slots[0].owner == null);
+
+    try d.restoreSnap(&s, &empty, 0);
+    slots[0].end = 1;
+    try sa.drafter().open(&s);
+    d.releasePreopened(&s);
+    prefill.drop(&m, &s);
+    try t.expectEqual(@as(u32, 1), slots[0].end);
+    try t.expectError(error.SemiARStreamCapacity, sa.drafter().open(&next));
+    sa.drafter().release(&s);
+    try sa.drafter().open(&next);
+    Metal.releaseFn(&m, &s);
+    try t.expect(slots[0].owner == &next);
+    try t.expectEqual(@as(u32, 0), slots[0].end);
+    sa.drafter().release(&next);
 }
 
 test "profiler reads TF_INK2_PROF from the process environment" {
