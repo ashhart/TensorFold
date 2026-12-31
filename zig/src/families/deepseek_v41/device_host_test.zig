@@ -72,6 +72,20 @@ test "slide admission: DeepSeek refuses before assets or checkpoint access" {
     try std.testing.expectEqualStrings("--slide: deepseek_v41 checkpoints do not learn on CUDA yet", why);
 }
 
+test "vision admission: DeepSeek CUDA refuses --vision before assets or checkpoint access" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var why: []const u8 = "";
+    const result = try @import("serve_engine.zig").open(arena.allocator(), std.testing.allocator, std.testing.io, .{ .dir = "missing-vision-checkpoint", .model_type = "deepseek_v41", .vision = .{} }, &why);
+    try std.testing.expect(result == null);
+    try std.testing.expectEqualStrings("DeepSeek-V4.1 CUDA serves text only; --vision is not supported on CUDA yet", why);
+}
+
+test {
+    _ = @import("vision_config.zig");
+    _ = @import("vision_prep.zig");
+}
+
 test {
     _ = @import("env_startup_test.zig");
     _ = @import("cuda_stage.zig");

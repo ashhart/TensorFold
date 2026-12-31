@@ -3,6 +3,8 @@ const dk = @import("dsv41_kernels");
 test {
     _ = @import("forms_parallel.zig");
     _ = @import("non_bos_guard_cuda_test.zig");
+    _ = @import("vision_config.zig");
+    _ = @import("vision_prep.zig");
     _ = @import("stage_range.zig");
     _ = @import("stage_cache.zig");
     _ = @import("front_sync.zig");

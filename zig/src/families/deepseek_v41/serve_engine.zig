@@ -83,6 +83,10 @@ fn startable(a: Allocator, o: api.Open, problem: *[]const u8) !?[]const u8 {
         problem.* = why;
         return null;
     }
+    if (o.vision != null) {
+        problem.* = "DeepSeek-V4.1 CUDA serves text only; --vision is not supported on CUDA yet";
+        return null;
+    }
     if (Place.refusal(o)) |why| {
         problem.* = why;
         return null;

@@ -6,84 +6,8 @@ const glue = @import("glue.zig");
 
 pub const Ref = glue.Ref;
 
-/// The release's `vision_config` (and the text hidden width the aligner maps to); defaults are the shipped values.
-pub const Config = struct {
-    layers: u32 = 32,
-    dim: u32 = 1024,
-    heads: u32 = 16,
-    inter: u32 = 2816,
-    patch: u32 = 14,
-    theta: f64 = 10000,
-    ratio: u32 = 3,
-    max_tokens: u32 = 1024,
-    min_pixels: u32 = 295936,
-    max_wh_ratio: ?u32 = null,
-    out_dim: u32 = 5120,
-    image_token_id: u32 = 129264,
-    eps: f32 = 1e-6,
-
-    pub fn headDim(c: Config) u32 {
-        return c.dim / c.heads;
-    }
-
-    /// Values in a flattened patch: three channels of patch x patch.
-    pub fn patchValues(c: Config) u32 {
-        return 3 * c.patch * c.patch;
-    }
-
-    /// Values in an aligner input row: ratio x ratio patches of the tower's width.
-    pub fn alignIn(c: Config) u32 {
-        return c.dim * c.ratio * c.ratio;
-    }
-
-    /// The most patches an image can have: every token of the budget a ratio x ratio block.
-    pub fn maxPatches(c: Config) u32 {
-        return c.max_tokens * c.ratio * c.ratio;
-    }
-
-    /// The `vision_config` and `image_token_id` of a config.json (null: no tower); `out_dim` is the text hidden width.
-    pub fn parse(a: std.mem.Allocator, text: []const u8, out_dim: u32) !?Config {
-        var arena = std.heap.ArenaAllocator.init(a);
-        defer arena.deinit();
-        const root = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
-        if (root != .object) return error.BadConfig;
-        const v = (root.object.get("vision_config") orelse return null);
-        if (v != .object) return error.BadConfig;
-        var c: Config = .{ .out_dim = out_dim };
-        const U = struct {
-            fn num(o: std.json.ObjectMap, key: []const u8) ?f64 {
-                const x = o.get(key) orelse return null;
-                return switch (x) {
-                    .integer => |i| @floatFromInt(i),
-                    .float => |f| f,
-                    else => null,
-                };
-            }
-        };
-        if (U.num(v.object, "num_hidden_layers")) |x| c.layers = @intFromFloat(x);
-        if (U.num(v.object, "hidden_size")) |x| c.dim = @intFromFloat(x);
-        if (U.num(v.object, "num_attention_heads")) |x| c.heads = @intFromFloat(x);
-        if (U.num(v.object, "intermediate_size")) |x| c.inter = @intFromFloat(x);
-        if (U.num(v.object, "patch_size")) |x| c.patch = @intFromFloat(x);
-        if (U.num(v.object, "rope_theta")) |x| c.theta = x;
-        if (U.num(v.object, "downsample_ratio")) |x| c.ratio = @intFromFloat(x);
-        if (U.num(v.object, "max_image_tokens")) |x| c.max_tokens = @intFromFloat(x);
-        if (U.num(v.object, "min_pixels")) |x| c.min_pixels = @intFromFloat(x);
-        if (U.num(v.object, "max_wh_ratio")) |x| c.max_wh_ratio = @intFromFloat(x);
-        if (U.num(root.object, "image_token_id")) |x| c.image_token_id = @intFromFloat(x);
-        try c.check();
-        return c;
-    }
-
-    pub fn check(c: Config) !void {
-        // the zero counts first: headDim() divides by heads
-        if (c.heads == 0) return error.ZeroHeads;
-        if (c.dim % c.heads != 0 or c.headDim() != 64) return error.UnsupportedVision;
-        if (c.layers == 0 or c.patch == 0 or c.inter == 0) return error.UnsupportedVision;
-        if (c.ratio < 2) return error.LowDownsampleRatio;
-        if (c.max_wh_ratio != null and c.max_wh_ratio.? == 0) return error.ZeroMaxWhRatio;
-    }
-};
+/// Shared DeepSeek-V4.1 vision_config re-exported from the backend-neutral module.
+pub const Config = @import("dsv41").vision_config.Config;
 
 const names = [_][:0]const u8{ "tf_dsv41_vis_epi", "tf_dsv41_vis_qkv", "tf_dsv41_vis_attn", "tf_dsv41_vis_swiglu", "tf_dsv41_vis_unshuffle", "tf_dsv41_vis_merge" };
 
