@@ -19,6 +19,7 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
     const s = r.states.items[i];
     const t0 = write.nowNs();
     if (r.img.header) |h| @import("rows_header.zig").check(r.dir, s.name, s.at, h) catch |err| {
+        if (unavailable(r, err)) return unavailableFail(r);
         return if (headerCorrupt(err)) bad(r, s.name, ".st", err) else err;
     };
     var plan = try prefetch.Plan.of(r, r.gpa, &s);
@@ -55,19 +56,19 @@ fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: 
     const n = image.total(ranges);
     var buf: [1200]u8 = undefined;
     const p = try file.path(&buf, r.dir, &chain.hex(name), ext, false);
-    var o = file.open(p, kind, name) catch |err| return bad(r, name, ext, err);
+    var o = file.open(p, kind, name) catch |err| return if (unavailable(r, err)) unavailableFail(r) else bad(r, name, ext, err);
     defer o.close();
     if (o.trailer.block != r.keying.block or o.trailer.at != at) return bad(r, name, ext, error.RowsRead);
     if ((o.trailer.flags & file.flag_compressed) != 0) {
         var retained = r.read_cache.allocate(r.gpa, n);
         defer if (retained) |bytes| r.gpa.free(bytes);
         var dec: @import("rows_compress_io.zig").StreamDecoder = .{};
-        dec.begin(&o, n) catch |err| return bad(r, name, ext, err);
+        dec.begin(&o, n) catch |err| return if (unavailable(r, err)) unavailableFail(r) else bad(r, name, ext, err);
         var pieces: std.ArrayList(image.Range) = .empty;
         defer pieces.deinit(r.gpa);
         var cursor: image.Cursor = .{};
         var done: u64 = 0;
-        while (dec.nextChunk(&o) catch |err| return bad(r, name, ext, err)) |chunk| {
+        while (dec.nextChunk(&o) catch |err| return if (unavailable(r, err)) unavailableFail(r) else bad(r, name, ext, err)) |chunk| {
             pieces.clearRetainingCapacity();
             const planned = try image.nextChunk(ranges, &cursor, chunk.len, &pieces, r.gpa);
             if (planned != chunk.len) return bad(r, name, ext, error.RowsHash);
@@ -75,7 +76,7 @@ fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: 
             if (retained) |bytes| @memcpy(bytes[@intCast(done)..][0..chunk.len], chunk);
             done += chunk.len;
         }
-        const disk_bytes = dec.finish(&o) catch |err| return bad(r, name, ext, err);
+        const disk_bytes = dec.finish(&o) catch |err| return if (unavailable(r, err)) unavailableFail(r) else bad(r, name, ext, err);
         if (done != n) return bad(r, name, ext, error.RowsHash);
         if (retained) |bytes| {
             retained = null;
@@ -98,7 +99,7 @@ fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: 
         const planned = try image.nextChunk(ranges, &cursor, take, &pieces, r.gpa);
         std.debug.assert(planned == take);
         const offset = done;
-        const got = file.payloadChunk(&o, stage[0..@intCast(take)], &done, &hash) catch |err| return bad(r, name, ext, err);
+        const got = file.payloadChunk(&o, stage[0..@intCast(take)], &done, &hash) catch |err| return if (unavailable(r, err)) unavailableFail(r) else bad(r, name, ext, err);
         try scatter(r, name, ext, saved, pieces.items, got);
         if (retained) |bytes| @memcpy(bytes[@intCast(offset)..][0..got.len], got);
     }
@@ -125,6 +126,7 @@ fn drain(r: *Rows, f: *prefetch.Prefetch, rd: *prefetch.Read, plan: *const prefe
     while (piece < plan.pieces.len and plan.pieces[piece].len == 0) piece += 1;
     while (true) {
         const incoming = f.next(rd) catch |err| {
+            if (unavailable(r, err)) return unavailableFail(r);
             if (rd.failed_piece) |fp| {
                 const p = plan.pieces[fp];
                 return bad(r, p.name, prefetch.ext(p.kind), err);
@@ -181,6 +183,18 @@ fn headerCorrupt(err: anyerror) bool {
     return err == error.RowsHash or err == error.RowsRead or err == error.RowsMissing;
 }
 
+/// Whether `err` is storage or store unavailability (root gone, an empty mount point or another volume in its place).
+fn unavailable(r: *const Rows, err: anyerror) bool {
+    return err == error.RowsUnavailable or ((err == error.RowsMissing or err == error.RowsRead) and !@import("rows_home.zig").here(r));
+}
+
+/// Storage unavailability fails closed without unlinking files or wiping intact indexed states.
+fn unavailableFail(r: *Rows) anyerror {
+    r.counts.failed += 1;
+    pc.note("imprint: cache directory unavailable (RowsUnavailable); keeping indexed states and falling back", .{});
+    return error.RowsUnavailable;
+}
+
 /// A file's payload copied into `ranges` of `saved`; a refusal of its words is a failed check of the file.
 fn scatter(r: *Rows, name: Name, ext: []const u8, saved: pc.Saved, ranges: []const image.Range, in: []const u8) !void {
     r.img.scatter(r.family.ptr, saved, ranges, in) catch |err| return if (refused(err)) bad(r, name, ext, err) else err;
@@ -220,10 +234,11 @@ fn present(r: *Rows, i: usize) !void {
     const st = r.states.items[i];
     var buf: [1200]u8 = undefined;
     const p = try file.path(&buf, r.dir, &chain.hex(st.name), ".st", false);
-    var o = file.open(p, .state, st.name) catch |err| return bad(r, st.name, ".st", err);
+    var o = file.open(p, .state, st.name) catch |err| return if (unavailable(r, err)) unavailableFail(r) else bad(r, st.name, ".st", err);
     defer o.close();
     if (o.trailer.block != r.keying.block or o.trailer.at != st.at) return bad(r, st.name, ".st", error.RowsRead);
     if (r.img.header) |h| @import("rows_header.zig").check(r.dir, st.name, st.at, h) catch |err| {
+        if (unavailable(r, err)) return unavailableFail(r);
         return if (headerCorrupt(err)) bad(r, st.name, ".st", err) else err;
     };
 }
@@ -242,8 +257,10 @@ fn noteDiskRestoreFailed(s: *pc.Store, prompt: []const u32, spans: []const modes
 pub fn recall(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry) ?*pc.Entry {
     if (s.disk) |r| if (r.eviction != null) return @import("prompt_cache_eviction_spill.zig").recall(s, prompt, born, starts, spans, have);
     var before: ?u32 = null;
-    const out = attempt(s, prompt, born, starts, spans, have, &before) catch
-        (attempt(s, prompt, born, starts, spans, have, &before) catch have); // two failed reads: still the RAM state
+    const out = attempt(s, prompt, born, starts, spans, have, &before) catch |err| blk: {
+        if (err == error.RowsUnavailable) break :blk have;
+        break :blk attempt(s, prompt, born, starts, spans, have, &before) catch have; // two failed reads: still the RAM state
+    };
     if (before) |failed_at| {
         const resumed: u32 = if (out) |e| e.at else 0;
         if (failed_at > resumed) noteDiskRestoreFailed(s, prompt, spans, failed_at);
@@ -252,7 +269,7 @@ pub fn recall(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32,
 }
 
 fn failed(before: *?u32, at: u32, err: anyerror, have: ?*pc.Entry) anyerror {
-    const retry = before.* == null;
+    const retry = before.* == null and err != error.RowsUnavailable;
     before.* = at;
     const then = if (retry) "trying one shorter kept state" else if (have != null) "resuming the shorter state kept in RAM" else "prefilling from the start";
     pc.note("disk restore of {d} tokens failed ({s}); {s}", .{ at, @errorName(err), then });
@@ -268,14 +285,20 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     if (s.image_frame != 0 or !@import("cache_images.zig").diskSafe(candidate.tokens) or
         !@import("cache_images.zig").equal(&.{}, s.image_query orelse &.{}, @intCast(candidate.tokens.len))) return have;
     const name = candidate.name;
-    const bytes = r.blankBytes(candidate.at);
+    const fail_at = candidate.at;
+    const fail_len = candidate.tokens.len;
+    const fail_key = pc.why.queryKey(s, candidate.tokens, fail_at, spans);
+    const bytes = r.blankBytes(fail_at);
     if (bytes > s.budget or s.most == 0) return have;
     const promised: @import("prompt_cache_reserve.zig").Room = if (s.reservation_guard) |g| g.promised else .{};
     r.pinned_disk = name;
     defer r.pinned_disk = null;
     if (have) |h| pin.pinEntry(h);
     defer if (have) |h| pin.unpinEntry(h);
-    if (!ready(s, candidate.at, bytes)) present(r, chosen) catch |err| return failed(before, candidate.at, err, have); // nothing goes to make room for a state whose file is gone
+    if (!ready(s, fail_at, bytes)) present(r, chosen) catch |err| {
+        pc.why.restoreFailed(s, prompt, fail_len, fail_at, fail_key);
+        return failed(before, fail_at, err, have);
+    }; // nothing goes to make room for a state whose file is gone
     if (r.spill != .off) r.touch(chosen); // the newest: the spills that make room for it push older states off first
     while (!ready(s, candidate.at, bytes)) {
         if (s.family.vtable.trim) |trim| {
@@ -289,7 +312,7 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     const i = r.find(name) orelse return have; // a spill that made room went past the disk cap and took it
     const st = r.states.items[i];
     const e = s.gpa.create(pc.Entry) catch return have;
-    e.* = .{ .tokens = &.{}, .at = st.at, .saved = undefined, .bytes = bytes, .born = born, .used = s.clock, .last = &.{}, .shared = st.shared };
+    e.* = .{ .tokens = &.{}, .at = st.at, .saved = undefined, .bytes = bytes, .born = born, .used = s.clock, .last = &.{}, .shared = st.shared, .recalled = true };
     var ok = false;
     defer if (!ok) {
         @import("prompt_cache_lifetime.zig").freeTokens(s, e.tokens);
@@ -300,7 +323,10 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     e.tokens = s.gpa.dupe(u32, st.tokens) catch return have;
     e.decode_spans = s.gpa.dupe(modes.Span, st.spans) catch return have;
     e.last = s.gpa.dupe(u32, prompt) catch return have;
-    e.saved = read(r, i) catch |err| return failed(before, candidate.at, err, have);
+    e.saved = read(r, i) catch |err| {
+        pc.why.restoreFailed(s, prompt, fail_len, fail_at, fail_key);
+        return failed(before, fail_at, err, have);
+    };
     if (s.family.vtable.charged) |f| e.bytes = f(s.family.ptr, e.saved);
     @import("prompt_cache_index.zig").add(s, e) catch {
         s.family.vtable.drop(s.family.ptr, e.saved);

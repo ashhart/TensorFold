@@ -38,6 +38,11 @@ pub fn steps(b: *std.Build) void {
         const point_tests = b.addTest(.{ .root_module = module, .filters = &.{"durable point:"} });
         point.dependOn(&b.addRunArtifact(point_tests).step);
     }
+    const trust = b.step("test-cache-trust-host", "SSD cache unavailability, miss attribution, and shared-prefix safety in Debug and ReleaseSafe");
+    for ([_]*std.Build.Module{ cache_debug, cache }) |module| {
+        const trust_tests = b.addTest(.{ .root_module = module, .filters = &.{"cache trust:"} });
+        trust.dependOn(&b.addRunArtifact(trust_tests).step);
+    }
     const agent = b.addExecutable(.{ .name = "tf-cache-agent-replay", .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_agent_replay.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports }) });
     const agent_run = b.addRunArtifact(agent);
     agent_run.has_side_effects = true;

@@ -3,6 +3,7 @@ const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
 const direct = @import("rows_file_direct.zig");
+const pread = @import("rows_pread.zig");
 const Name = @import("rows_chain.zig").Name;
 
 const MAGIC: u32 = 0x42524654; // "TFRB"
@@ -207,17 +208,6 @@ pub const Writer = struct {
     }
 };
 
-fn get(fd: c_int, dest: []u8, at: u64) bool {
-    var done: usize = 0;
-    while (done < dest.len) {
-        const n = platform.c.pread(fd, dest.ptr + done, @min(dest.len - done, 1 << 30), @intCast(at + done));
-        if (n < 0 and platform.c.errno(n) == .INTR) continue;
-        if (n <= 0) return false;
-        done += @intCast(n);
-    }
-    return true;
-}
-
 /// An open file of the store and its checked trailer.
 pub const Opened = struct {
     fd: c_int,
@@ -229,15 +219,27 @@ pub const Opened = struct {
     }
 };
 
+pub const isUnavailableErrno = pread.isUnavailableErrno;
+
+/// Whether a cache directory path can still be opened (false when unmounted, removed, or inaccessible).
+pub fn dirAvailable(dir: []const u8) bool {
+    var buf: [1200]u8 = undefined;
+    const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{dir}, 0) catch return false;
+    const d = platform.c.opendir(z) orelse return false;
+    _ = platform.c.closedir(d);
+    return true;
+}
+
 /// `file` opened past the page cache, its trailer read and checked against its size, kind and (when given) its name.
 pub fn open(file: [:0]const u8, kind: Kind, name: ?Name) !Opened {
     var fd: c_int = -1;
     if (builtin.os.tag == .linux) fd = platform.c.open(file, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true, .DIRECT = true }, @as(platform.c.mode_t, 0));
     if (fd < 0) fd = platform.c.open(file, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0));
-    if (fd < 0) return error.RowsMissing;
+    if (fd < 0) return if (isUnavailableErrno(platform.c.errno(fd))) error.RowsUnavailable else error.RowsMissing;
     errdefer _ = platform.c.close(fd);
     if (builtin.os.tag == .macos) _ = platform.c.fcntl(fd, platform.c.F.NOCACHE, @as(c_int, 1));
     const end = platform.c.lseek(fd, 0, platform.c.SEEK.END);
+    if (end < 0 and isUnavailableErrno(platform.c.errno(end))) return error.RowsUnavailable;
     if (end < @sizeOf(Trailer)) return error.RowsRead;
     var t: Trailer = undefined;
     var raw: [@sizeOf(Trailer) + 2 * 4096]u8 align(4096) = undefined; // O_DIRECT: an aligned read around the trailer
@@ -245,6 +247,7 @@ pub fn open(file: [:0]const u8, kind: Kind, name: ?Name) !Opened {
     const lo = std.mem.alignBackward(u64, at, 4096);
     const span = std.mem.alignForward(u64, @as(u64, @intCast(end)) - lo, 4096);
     const n = platform.c.pread(fd, &raw, @intCast(span), @intCast(lo));
+    if (n < 0 and isUnavailableErrno(platform.c.errno(n))) return error.RowsUnavailable;
     if (n < @as(isize, @intCast(@as(u64, @intCast(end)) - lo))) return error.RowsRead;
     @memcpy(std.mem.asBytes(&t), raw[@intCast(at - lo)..][0..@sizeOf(Trailer)]);
     if (t.magic != MAGIC or t.version != VERSION or t.kind != @backingInt(kind)) return error.RowsRead;
@@ -263,6 +266,7 @@ pub fn prefix(o: *const Opened, n: usize, into: Stage) ![]const u8 {
     while (true) {
         const got = platform.c.pread(o.fd, into.ptr, span, 0);
         if (got < 0 and platform.c.errno(got) == .INTR) continue;
+        if (got < 0 and isUnavailableErrno(platform.c.errno(got))) return error.RowsUnavailable;
         if (got < @as(isize, @intCast(n))) return error.RowsRead;
         return into[0..n];
     }
@@ -278,6 +282,7 @@ pub fn payload(o: *const Opened, into: Stage) ![]u8 {
         const from = std.mem.alignBackward(u64, done, 4096); // a short O_DIRECT read resumes on an aligned boundary
         const r = platform.c.pread(o.fd, into.ptr + from, @intCast(@min(span - from, 1 << 30)), @intCast(from));
         if (r < 0 and platform.c.errno(r) == .INTR) continue;
+        if (r < 0 and isUnavailableErrno(platform.c.errno(r))) return error.RowsUnavailable;
         if (r <= 0) return error.RowsRead;
         const next = from + @as(u64, @intCast(r));
         if (next <= done) return error.RowsRead;
@@ -289,37 +294,7 @@ pub fn payload(o: *const Opened, into: Stage) ![]u8 {
 
 /// Multi-threaded aligned pread for large uncached chunks (`>= 1 MiB`) to saturate NVMe read bandwidth under F_NOCACHE.
 pub fn parallelPread(fd: c_int, dest: []u8, at: u64, max_threads: usize) bool {
-    if (dest.len == 0) return true;
-    const min_parallel: usize = 1 << 20;
-    const threads = @min(max_threads, 8);
-    if (threads <= 1 or dest.len < min_parallel) return get(fd, dest, at);
-    const chunk_raw = (dest.len + threads - 1) / threads;
-    const chunk = std.mem.alignForward(usize, chunk_raw, 4096);
-    const Worker = struct {
-        fd: c_int,
-        dest: []u8,
-        at: u64,
-        ok: bool = false,
-        fn run(w: *@This()) void {
-            w.ok = get(w.fd, w.dest, w.at);
-        }
-    };
-    var workers: [8]Worker = undefined;
-    var handles: [8]?std.Thread = @splat(null);
-    var count: usize = 0;
-    var off: usize = 0;
-    while (off < dest.len and count < threads) : (count += 1) {
-        const end = @min(dest.len, off + chunk);
-        workers[count] = .{ .fd = fd, .dest = dest[off..end], .at = at + off };
-        off = end;
-    }
-    for (1..count) |i| {
-        handles[i] = std.Thread.spawn(.{}, Worker.run, .{&workers[i]}) catch null;
-        if (handles[i] == null) workers[i].run();
-    }
-    workers[0].run();
-    for (1..count) |i| if (handles[i]) |h| h.join();
-    for (0..count) |i| if (!workers[i].ok) return false;
+    pread.parallel(fd, dest, at, max_threads) catch return false;
     return true;
 }
 
@@ -328,18 +303,16 @@ pub fn payloadChunk(o: *const Opened, into: Stage, offset: *u64, hash: *std.hash
     return payloadBytes(o, into, offset, hash);
 }
 
-/// Like `payloadChunk`, into an arbitrary-alignment slice via aligned bounce reads (`readUnaligned`).
+/// Like `payloadChunk`, into an arbitrary-alignment slice via aligned bounce reads (`rows_pread.unaligned`).
 pub fn payloadBytes(o: *const Opened, into: []u8, offset: *u64, hash: *std.hash.Wyhash) ![]u8 {
     if (offset.* > o.trailer.payload) return error.RowsRead;
     const n: usize = @intCast(@min(o.trailer.payload - offset.*, into.len));
     const out = into[0..n];
     if (offset.* % 4096 == 0 and @intFromPtr(out.ptr) % 4096 == 0 and n >= 4096) { // O_DIRECT: offset and address
         const aligned = std.mem.alignBackward(usize, n, 4096);
-        if (!parallelPread(o.fd, out[0..aligned], offset.*, 8)) return error.RowsRead;
-        if (aligned < n and !readUnaligned(o.fd, out[aligned..], offset.* + aligned)) return error.RowsRead;
-    } else if (!readUnaligned(o.fd, out, offset.*)) {
-        return error.RowsRead;
-    }
+        try pread.parallel(o.fd, out[0..aligned], offset.*, 8);
+        if (aligned < n) try pread.unaligned(o.fd, out[aligned..], offset.* + aligned);
+    } else try pread.unaligned(o.fd, out, offset.*);
     hash.update(out);
     offset.* += n;
     return out;
@@ -349,34 +322,11 @@ pub fn payloadBytes(o: *const Opened, into: []u8, offset: *u64, hash: *std.hash.
 pub fn meta(o: *const Opened, a: std.mem.Allocator) ![]u8 {
     const m = try a.alloc(u8, @intCast(o.trailer.meta));
     errdefer a.free(m);
-    if (!readUnaligned(o.fd, m, o.trailer.payload)) return error.RowsRead;
+    try pread.unaligned(o.fd, m, o.trailer.payload);
     var mh = std.hash.Wyhash.init(1);
     mh.update(m);
     if (mh.final() != o.trailer.meta_hash) return error.RowsHash;
     return m;
-}
-
-/// `dest.len` bytes at `at` of `fd`, through an aligned bounce buffer (O_DIRECT allows no other).
-fn readUnaligned(fd: c_int, dest: []u8, at: u64) bool {
-    var bounce: [64 * 1024]u8 align(4096) = undefined;
-    var done: usize = 0;
-    while (done < dest.len) {
-        const pos = at + done;
-        const lo = std.mem.alignBackward(u64, pos, 4096);
-        const skip: usize = @intCast(pos - lo);
-        const want = @min(dest.len - done, bounce.len - skip);
-        const span = std.mem.alignForward(usize, skip + want, 4096);
-        var got: usize = 0;
-        while (got < skip + want) {
-            const n = platform.c.pread(fd, bounce[got..].ptr, span - got, @intCast(lo + got));
-            if (n < 0 and platform.c.errno(n) == .INTR) continue;
-            if (n <= 0) return false;
-            got += @intCast(n);
-        }
-        @memcpy(dest[done..][0..want], bounce[skip..][0..want]);
-        done += want;
-    }
-    return true;
 }
 
 /// A staging buffer that holds `bytes` read in aligned spans.
