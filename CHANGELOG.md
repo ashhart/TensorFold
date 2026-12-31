@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf: open Qwen4 through tensorfold.h in libmlxtf (#12747). Thanks to @ThinkOffApp.
+
 - Muse Glimmer HIP: add lossless DFlash-2 speculative drafter with tail-KV isolation and 8-wave verification (#12449). Thanks to @jayleaton.
 
 - tools: add bit-exact Page Parcels BF16 GEMV HIP/CUDA prototype (#12762). Thanks to @discochuck.
