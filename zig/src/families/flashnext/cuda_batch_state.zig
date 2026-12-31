@@ -496,6 +496,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             scores: u64,
             /// The attention caches' pages (pt 0: kc, vc, ikc and pooled are contiguous rows).
             pg: @import("cuda_glue.zig").NS(S).Pg = .{},
+            /// Pooled indexer keys use 160 B/block INT8-g16 two-pass 0-ULP selection (TF_FLASHNEXT_QSA_INT8).
+            qsa_int8: bool = false,
         };
 
         pub const scoreStride = sizes.scoreStride;

@@ -155,3 +155,37 @@ test "cuda pipeline dispatch: official LTX-2.5 split directory dispatches to ltx
 test {
     _ = @import("ltx2_cuda_host.zig");
 }
+
+test "cuda pipeline dispatch: TF_FLASHNEXT_QSA_INT8 refuses capabilities 70 and 75 by name, admits 80" {
+    const sm70 = @import("cuda_sm70_refusal.zig");
+    const a = std.testing.allocator;
+    const Env = struct {
+        val: []const u8,
+        pub fn get(self: @This(), k: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, k, "TF_FLASHNEXT_QSA_INT8")) self.val else null;
+        }
+    };
+    const Fake = struct {
+        var cap: u32 = 75;
+        fn get(_: std.mem.Allocator, _: ?u32, _: *[]const u8) anyerror!?u32 {
+            return cap;
+        }
+    };
+    var problem: []const u8 = "";
+    const fn_open: api.Open = .{ .dir = "d", .model_type = "qwen4_exp", .drafts = false };
+    for ([_]u32{ 70, 75 }) |sm| {
+        problem = "";
+        try std.testing.expect(try sm70.qsaInt8StartupWith(a, Env{ .val = "1" }, fn_open, false, .{ .built_sm = sm, .sms = &.{sm} }, Fake.get, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "TF_FLASHNEXT_QSA_INT8") != null);
+        try std.testing.expect(!try sm70.qsaInt8StartupWith(a, Env{ .val = "0" }, fn_open, false, .{ .built_sm = sm, .sms = &.{sm} }, Fake.get, &problem));
+    }
+    try std.testing.expect(!try sm70.qsaInt8StartupWith(a, Env{ .val = "1" }, fn_open, false, .{ .built_sm = 80, .sms = &.{80} }, Fake.get, &problem));
+    for ([_]u32{ 70, 75 }) |sm| {
+        Fake.cap = sm;
+        problem = "";
+        try std.testing.expect(try sm70.qsaInt8StartupWith(a, Env{ .val = "1" }, fn_open, false, .{ .built_sm = null, .sms = &.{ 70, 75, 80 } }, Fake.get, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "TF_FLASHNEXT_QSA_INT8") != null);
+    }
+    Fake.cap = 80;
+    try std.testing.expect(!try sm70.qsaInt8StartupWith(a, Env{ .val = "1" }, fn_open, false, .{ .built_sm = null, .sms = &.{ 70, 75, 80 } }, Fake.get, &problem));
+}

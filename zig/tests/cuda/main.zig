@@ -519,6 +519,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "nemochonk-tp-contract")) return @import("contract_nemochonk_tp.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "nemochonk-dsa-topk-contract")) return @import("contract_nemochonk_dsa_topk.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "nemochonk-head-screen-contract")) return @import("contract_nemochonk_head_screen.zig").run(gpu, rest);
+    if (std.mem.eql(u8, cmd, "flashnext-qsa-int8-contract")) return @import("contract_flashnext_qsa_int8.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "idol-contract")) return @import("contract_idol.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "uocr-contract")) return @import("contract_uocr.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "uocr-decode")) return @import("uocr_decode.zig").run(gpu, rest);

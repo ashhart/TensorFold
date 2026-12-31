@@ -107,6 +107,21 @@ __device__ __forceinline__ float block_sum_serial(float v, float* scratch) {
     return total;
 }
 
+__device__ __forceinline__ double block_sum_d_ru(double v, double* smem4) {
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) v = __dadd_ru(v, __shfl_xor_sync(0xffffffffu, v, o));
+    if (lane == 0) smem4[warp] = v;
+    __syncthreads();
+    double out = 0.0;
+    if (threadIdx.x == 0) {
+        out = __dadd_ru(__dadd_ru(smem4[0], smem4[1]), __dadd_ru(smem4[2], smem4[3]));
+    }
+    __syncthreads();
+    return out;
+}
+
 __device__ __forceinline__ float rms_scale(float ss, int width, float eps) {
     return __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(ss, static_cast<float>(width)), eps)));
 }

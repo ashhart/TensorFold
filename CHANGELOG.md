@@ -33,6 +33,7 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 - GLM (CUDA): prevent window-graph shared budget subtraction underflow.
 
 - GLM (CUDA): fix tensor-parallel sparse index RoPE shard offset calculation.
+- flashnext/qwen4: add opt-in 0-ULP two-pass INT8-g16 QSA block selector on CUDA (`TF_FLASHNEXT_QSA_INT8=1`, `sm_80+`, 160 B/block on FlashNext non-paged per-sequence pooled allocations [-37.5% vs BF16]; Qwen4 and pooled-KV lanes keep 256 B/block slots, bit-identical to BF16) (#12425, #12455).
 
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 

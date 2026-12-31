@@ -35,6 +35,44 @@ pub fn isVolta(
     return selected == 70;
 }
 
+fn qsaInt8EnvEnabled(env: anytype) bool {
+    const environment = @import("sys").environment;
+    return environment.value(bool, "TF_FLASHNEXT_QSA_INT8", env.get("TF_FLASHNEXT_QSA_INT8"), false) catch false;
+}
+
+fn isQwen4Qsa(model_type: []const u8) bool {
+    return isQwen4Moe(model_type) or
+        std.mem.eql(u8, model_type, "qwen4") or
+        std.mem.eql(u8, model_type, "qwen4_text");
+}
+
+/// Refuse explicit TF_FLASHNEXT_QSA_INT8=1 when the build or selected GPU capability is below sm_80 (sm_70 / sm_75).
+pub fn qsaInt8StartupWith(
+    a: std.mem.Allocator,
+    env: anytype,
+    o: api.Open,
+    moss_image: bool,
+    targets: refusals.Targets,
+    capability: *const fn (std.mem.Allocator, ?u32, *[]const u8) anyerror!?u32,
+    problem: *[]const u8,
+) !bool {
+    if (!qsaInt8EnvEnabled(env)) return false;
+    const model = if (moss_image) "MOSS-Image" else o.model_type;
+    if (!isQwen4Qsa(model)) return false;
+    const selected: u32 = if (targets.built_sm) |sm|
+        sm
+    else blk: {
+        if (!targets.with_kernels) return false;
+        const fixed_device = moss_image or std.mem.eql(u8, o.model_type, "lfm2_vl");
+        break :blk (try capability(a, if (fixed_device) 0 else o.device, problem)) orelse return true;
+    };
+    if (selected < 80) {
+        problem.* = "TF_FLASHNEXT_QSA_INT8 requires sm_80+; unset it or set 0 on pre-Ampere GPUs";
+        return true;
+    }
+    return false;
+}
+
 /// Check whether Volta product gating applies and refuse unqualified models, formats or multi-GPU runs.
 pub fn startup(
     a: std.mem.Allocator,
@@ -45,6 +83,7 @@ pub fn startup(
     capability: *const fn (std.mem.Allocator, ?u32, *[]const u8) anyerror!?u32,
     problem: *[]const u8,
 ) !bool {
+    if (try qsaInt8StartupWith(a, @import("sys").environment.Process{}, o, moss_image, targets, capability, problem)) return true;
     const on_volta = (try isVolta(a, o, moss_image, targets, capability, problem)) orelse return true;
     if (!on_volta) return false;
     return product(a, io, o, moss_image, problem);
@@ -110,6 +149,8 @@ fn flashnextEnvRefusal(env: anytype) ?[]const u8 {
         return "sm_70 product: TF_FLASHNEXT_GDN_VSPLIT requires sm_80+; unset it or set 0 on Volta";
     if (environment.value(bool, "TF_FLASHNEXT_HEAD_SCREEN", env.get("TF_FLASHNEXT_HEAD_SCREEN"), false) catch false)
         return "sm_70 product: TF_FLASHNEXT_HEAD_SCREEN requires sm_80+; unset it or set 0 on Volta";
+    if (environment.value(bool, "TF_FLASHNEXT_QSA_INT8", env.get("TF_FLASHNEXT_QSA_INT8"), false) catch false)
+        return "sm_70 product: TF_FLASHNEXT_QSA_INT8 requires sm_80+; unset it or set 0 on Volta";
     return null;
 }
 
@@ -204,6 +245,7 @@ test "sm_70 product: admits Qwen4-35B (--tp 1/2/4) and Flash Next 125B (--tp 4) 
         .{ "TF_FLASHNEXT_PROMPT_EXPERT_TILE", "2" },
         .{ "TF_FLASHNEXT_GDN_VSPLIT", "1" },
         .{ "TF_FLASHNEXT_HEAD_SCREEN", "1" },
+        .{ "TF_FLASHNEXT_QSA_INT8", "1" },
     }) |case| {
         try std.testing.expect(try productWith(a, io, Env{ .key = case[0], .val = case[1] }, .{ .dir = dir, .model_type = "qwen4_exp", .drafts = false }, false, &problem));
         try std.testing.expect(std.mem.indexOf(u8, problem, case[0]) != null);
@@ -259,4 +301,39 @@ test "sm_70 startup: gates -Dgpu=sm_70, -Dsm=70, -Dsm=70,86 and prebuilt -Dfatbi
     Fake.cap = 86;
     try std.testing.expect(!try startup(a, io, .{ .dir = "d", .model_type = "nemotron_h" }, false, .{ .built_sm = null, .sms = &.{ 70, 86 } }, Fake.get, &problem));
     try std.testing.expectEqual(@as(usize, 3), Fake.calls);
+}
+
+test "cuda pipeline dispatch: TF_FLASHNEXT_QSA_INT8 refuses capabilities 70 and 75 by name, admits 80" {
+    const a = std.testing.allocator;
+    const Env = struct {
+        val: []const u8,
+        pub fn get(self: @This(), k: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, k, "TF_FLASHNEXT_QSA_INT8")) self.val else null;
+        }
+    };
+    const Fake = struct {
+        var cap: u32 = 75;
+        fn get(_: std.mem.Allocator, _: ?u32, _: *[]const u8) anyerror!?u32 {
+            return cap;
+        }
+    };
+    var problem: []const u8 = "";
+    const open: api.Open = .{ .dir = "d", .model_type = "qwen4_exp", .drafts = false };
+    // built_sm path: 70 and 75 refused, 80 admitted
+    for ([_]u32{ 70, 75 }) |sm| {
+        problem = "";
+        try std.testing.expect(try qsaInt8StartupWith(a, Env{ .val = "1" }, open, false, .{ .built_sm = sm, .sms = &.{sm} }, Fake.get, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "TF_FLASHNEXT_QSA_INT8") != null);
+        try std.testing.expect(!try qsaInt8StartupWith(a, Env{ .val = "0" }, open, false, .{ .built_sm = sm, .sms = &.{sm} }, Fake.get, &problem));
+    }
+    try std.testing.expect(!try qsaInt8StartupWith(a, Env{ .val = "1" }, open, false, .{ .built_sm = 80, .sms = &.{80} }, Fake.get, &problem));
+    // runtime device-probe path (multi-SM fatbins): 70 and 75 refused, 80 admitted
+    for ([_]u32{ 70, 75 }) |sm| {
+        Fake.cap = sm;
+        problem = "";
+        try std.testing.expect(try qsaInt8StartupWith(a, Env{ .val = "1" }, open, false, .{ .built_sm = null, .sms = &.{ 70, 75, 80 } }, Fake.get, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "TF_FLASHNEXT_QSA_INT8") != null);
+    }
+    Fake.cap = 80;
+    try std.testing.expect(!try qsaInt8StartupWith(a, Env{ .val = "1" }, open, false, .{ .built_sm = null, .sms = &.{ 70, 75, 80 } }, Fake.get, &problem));
 }

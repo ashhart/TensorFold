@@ -33,6 +33,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     r.engine.heads = .full;
                     r.engine.loop = null;
                     r.engine.carve = null;
+                    r.engine.batch_k.qsa_int8 = null;
                     r.ids = .{1};
                     r.head = undefined;
                     r.head.ids = &r.ids;

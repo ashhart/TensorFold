@@ -89,6 +89,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             seq.kc = try viewsAt(e.gpa, e.driver, &kat, attn_n, sizes.kvBytes(cap, e.heads));
             seq.vc = try viewsAt(e.gpa, e.driver, &kat, attn_n, sizes.kvBytes(cap, e.heads));
             seq.ikc = try viewsAt(e.gpa, e.driver, &kat, attn_n, sizes.indexBytes(cap));
+            seq.qsa_int8 = e.batch_k.qsa_int8 != null;
             seq.pooled = try viewsAt(e.gpa, e.driver, &kat, attn_n, sizes.pooledBytes(cap));
             return seq;
         }
@@ -137,7 +138,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             seq.kc = try prompt.zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytes(cap, e.heads), seq.carved.of(.key));
             seq.vc = try prompt.zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytes(cap, e.heads), seq.carved.of(.value));
             seq.ikc = try prompt.zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.indexBytes(cap), seq.carved.of(.index));
-            seq.pooled = try prompt.zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.pooledBytes(cap), seq.carved.of(.pooled));
+            seq.qsa_int8 = e.batch_k.qsa_int8 != null;
+            seq.pooled = try prompt.zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.pooledBytesFor(cap, seq.qsa_int8), seq.carved.of(.pooled));
             return seq;
         }
     };

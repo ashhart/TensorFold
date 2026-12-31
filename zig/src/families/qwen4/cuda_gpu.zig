@@ -241,6 +241,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (Norms != void) if (g.norms) |*n| n.unload();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
             if (g.attention) |*k| {
+                k.deinitQsaInt8();
                 k.batch.unload();
                 k.attention.unload();
             }
