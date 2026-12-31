@@ -54,8 +54,13 @@ pub const Options = struct {
     /// Routed-expert cache limit; Vulkan has no such cache yet, so all but 0 is refused.
     expert_cache_bytes: u64 = 0,
 
-    pub fn engine(o: Options, budget: u64, p: *Problem) !admission.Options {
+    pub fn check(o: Options, p: *Problem) !void {
+        if (o.window == 0 or o.window > 16) return p.reject("--window");
         if (o.expert_cache_bytes != 0) return p.reject("expert_cache_bytes");
+    }
+
+    pub fn engine(o: Options, budget: u64, p: *Problem) !admission.Options {
+        try o.check(p);
         return .{ .capacity = o.context, .window = @min(o.window, o.context), .budget = budget };
     }
 };
@@ -81,6 +86,7 @@ pub const Session = struct {
     prefix_cache: PrefixCache,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, opts: Options, p: *Problem) !*Session {
+        try opts.check(p);
         if (opts.context == 0) return error.Qwen4VulkanPromptLength;
         const s = try a.create(Session);
         errdefer a.destroy(s);
