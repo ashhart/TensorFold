@@ -6,6 +6,7 @@ const cfg = @import("config.zig");
 const glue = @import("cuda_kernels.zig");
 const attn = @import("cuda_attn.zig");
 const x3 = @import("cuda_exl3.zig");
+const bf13 = @import("cuda_bf13.zig");
 
 const Config = cfg.Config;
 const Checkpoint = core.checkpoint.Checkpoint;
@@ -160,6 +161,11 @@ pub fn deviceBytes(c: Config) usize {
     const fp4 = c.intermediate * h / 2 + c.intermediate * h / 16; // words and scale tiles (no padding: gate)
     const per_layer = (qkgWidth(c) + c.kvWidth()) * h * 2 + h * c.queryWidth() * 2 + 3 * fp4 + smallLayerBytes(c);
     return 2 * c.vocab * h * 2 + c.layers * per_layer + std.mem.alignForward(usize, h * 2, small_align);
+}
+
+/// Device bytes when Ripple's BF16 matmul tile groups are stored in lossless BF13 (#5953).
+pub fn deviceBytesBf13(c: Config) usize {
+    return bf13.deviceBytesPacked(c, deviceBytes(c));
 }
 
 /// A layer's norm weights, each at its own 256-byte boundary.
@@ -506,4 +512,15 @@ test "ricursive cuda exl3 names: every tensor of a tiny EXL3 pack maps, 5-bit tr
     try testing.expectEqual(@as(usize, 512), m.layers[2].proj[0].n); // q
     try testing.expectEqual(@as(usize, 256), m.layers[2].proj[7].k); // down's input
     try testing.expectEqual(@as(f32, 0.5), blendOf(m.layers[4].lambda));
+}
+
+test "ricursive cuda weights: lossless BF13 packing saves ~5 GB of BF16 matmul bytes on Ripple-65B-Preview" {
+    var c = try cfg.parse(testing.allocator, @embedFile("fixtures/config.json"));
+    c.fp4_mlp = true;
+    const raw = deviceBytes(c);
+    const packed_bytes = deviceBytesBf13(c);
+    try testing.expect(packed_bytes < raw);
+    const saved = raw - packed_bytes;
+    // Ripple-65B-Preview has ~27 GB of BF16 matmul projections; 3/16 savings minus headers is ~4.5-5.5 GB.
+    try testing.expect(saved > 4_500_000_000 and saved < 6_000_000_000);
 }
