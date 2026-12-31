@@ -55,7 +55,7 @@ cuobjdump -sass dense.fatbin
 | `tf_q4wide_bf16_64` | 248 | 50,176 | 49,152 | 256 | 0 | 0/0 |
 | `tf_q4wide_bf16_32` | 179 | 25,600 | 24,576 | 128 | 0 | 0/0 |
 | `tf_q4wide_bf16_tiny` | 36 | 0 | 0 | 128 | 0 | 0/0 |
-| `tf_q4wide_hc_norm` | 38 | 1,284 | 260 | 256 | 0 | 0/0 |
+| `tf_q4wide_hc_norm` | 40 | 1,284 | 260 | 256 | 0 | 0/0 |
 | `tf_q4wide_dense` | 255 | 50,176 | 49,152 | 256 | 8 | 4/4 |
 
 The contract cubin reader confirms all five register counts, shared sizes and launch bounds.
@@ -64,7 +64,7 @@ reserved bytes for kernels with a shared allocation. The SHA-256 values below id
 single-target build with the kernels directory mounted at `/kernels`.
 
 - `q4wide_dense.cu` — `7a2324ffa15875b45c82f44e4b78c8f9a2f5a3810b81b7dca8833cfe4af6ffca`
-- `dense.fatbin` — `f91d6617396bee00dbe4002840b65f8557959302055d41f7390189b49af896e6`
+- `dense.fatbin` — `dfacd12557f4334c98d2c6e97a8f047791b7076ba986d96c11144284f5ec4286`
 
 ## Prompt GDN
 

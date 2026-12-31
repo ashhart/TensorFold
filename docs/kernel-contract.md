@@ -1722,7 +1722,7 @@ Three shape controls omit the last row, swap two BF16 inputs across lanes, or sp
 into pairs of 64 with duplicated metadata. The latter two turn an exact zero into one on the cancellation row.
 
 Gate 5 records the nvcc 13.0.88 sm_121 compile for `q4wide_dense` (`zig build fatbins -Dsm=121`, fatbin SHA-256
-`012c1128a79b6431e3693802331a2d38d60950e38812bbfade0969eb07061ea4`, with the BF16 entries below
+`eab3a1b20de7d2ae92bfc9baca06193653675ee18b6e68991214eeb62c62d3de`, with the BF16 entries below
 and `tf_q4wide_hc_norm`).
 The launch and bound are 256 threads, with 255 registers per thread, 49,152 B static shared memory
 (two 24,576 B panels) and zero dynamic shared memory. The raw `cuobjdump` count of 50,176 B includes
@@ -1764,7 +1764,7 @@ residual and the next MLP's HC norm in one launch, one block per row and stream.
 normalized rows byte for byte with those launches over 17 to 2,048 rows, in both mid-rounding modes, with planted
 non-finite rows. Its controls use eps 1e-2 or skip the last row; both are red at shapes.
 
-The Gate 5 record is 256 threads, 38 registers and 260 B static shared memory (an 8 by 8 `float` array of warp sums and
+The Gate 5 record is 256 threads, 40 registers and 260 B static shared memory (an 8 by 8 `float` array of warp sums and
 one scale), with zero stack and spill bytes ([receipt](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections),
 nvcc 13.0.88 only).
 
