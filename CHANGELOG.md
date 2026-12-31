@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
+
 hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#12787)
 
 - Specialize Flash Next sparse-lanes rounds and add sparse-merge kernel on HIP (#7886)
