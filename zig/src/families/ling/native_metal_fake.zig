@@ -20,6 +20,9 @@ pub var fail_lib_at: ?usize = null;
 pub var fail_pipe_at: ?usize = null;
 pub var fail_opt_at: ?usize = null;
 pub var has_tensor_units: bool = true;
+/// When set, `Device.buffer` hands out counted scratch buffers instead of failing.
+pub var buffers_ok: bool = false;
+pub var live_buffers: usize = 0;
 
 pub fn reset(tensor_units: bool) void {
     lib_alive = @splat(false);
@@ -37,6 +40,8 @@ pub fn reset(tensor_units: bool) void {
     fail_pipe_at = null;
     fail_opt_at = null;
     has_tensor_units = tensor_units;
+    buffers_ok = false;
+    live_buffers = 0;
 }
 
 pub const objc = struct {
@@ -58,6 +63,7 @@ pub const objc = struct {
 pub const ResourceOptions = struct {
     pub const shared: u32 = 1;
     pub const untracked: u32 = 2;
+    pub const private: u32 = 4;
 };
 
 pub const ResourceUsage = struct {
@@ -100,7 +106,9 @@ pub const Device = struct {
         return has_tensor_units;
     }
     pub fn buffer(_: Device, _: usize, _: u32) !Buffer {
-        return error.Unsupported;
+        if (!buffers_ok) return error.Unsupported;
+        live_buffers += 1;
+        return .{};
     }
     pub fn bufferNoCopy(_: Device, _: [*]u8, _: usize, _: u32) !Buffer {
         return error.Unsupported;
@@ -117,7 +125,13 @@ pub const Buffer = struct {
     pub fn length(_: Buffer) usize {
         return 0;
     }
-    pub fn deinit(_: Buffer) void {}
+    pub fn deinit(_: Buffer) void {
+        if (live_buffers == 0) {
+            double_frees += 1;
+            return;
+        }
+        live_buffers -= 1;
+    }
 };
 
 pub const Library = struct {

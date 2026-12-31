@@ -442,3 +442,34 @@ fn mistralProse(a: Allocator, snapshot: []const u8, tools: []const Value, buf: *
     try std.testing.expect(std.mem.startsWith(u8, shown, sent.items));
     try sent.appendSlice(a, shown[sent.items.len..]);
 }
+
+test "Mistral bare pending scan caps a tool-name prefix at 256 bytes and keeps short names held back" {
+    const bare = @import("tool_mistral_bare.zig");
+    const work = @import("tool_scan_work.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A client-supplied name of the form "a a ... a b": every space is a boundary the prefix loop tries.
+    const big = try a.alloc(u8, 16 * 1024);
+    for (big, 0..) |*ch, i| ch.* = if (i + 1 == big.len) 'b' else if (i % 2 == 0) 'a' else ' ';
+    const tools_json = try std.fmt.allocPrint(a, "[{{\"name\":\"lookup\"}},{{\"name\":\"{s}\"}}]", .{big});
+    const tools = (try json.parse(a, tools_json)).ok.array;
+    const prose = "Text.\n";
+    const window = bare.pending_name_bytes;
+    // Prose that agrees with the long name up to its last byte: uncapped, each boundary costs a whole compare.
+    const near = try std.mem.concat(a, u8, &.{ prose, big[0 .. big.len - 2], "x" });
+    work.reset();
+    try std.testing.expectEqual(near.len, bare.pendingStart(near, tools));
+    try std.testing.expect(work.total() <= near.len + 2 * window * (window + 1));
+    // A tail that is the long name's own prefix still reads as its start, within the last 256 bytes.
+    const tail = try std.mem.concat(a, u8, &.{ prose, big[0 .. big.len - 1] });
+    const start = bare.pendingStart(tail, tools);
+    try std.testing.expect(start < tail.len and start >= tail.len - window);
+    // Short offered names are held back exactly as before, whatever long names sit beside them.
+    for ([_][]const u8{ "l", "look", "lookup", "lookup [CALL_ID]abc" }) |end| {
+        const t = try std.mem.concat(a, u8, &.{ prose, end });
+        try std.testing.expectEqual(@as(usize, prose.len), bare.pendingStart(t, tools));
+        try std.testing.expectEqual(@as(usize, prose.len), bare.pendingStart(t, tools[0..1]));
+    }
+    try std.testing.expectEqual(@as(usize, "Text.\nlooked".len), bare.pendingStart("Text.\nlooked", tools));
+}
