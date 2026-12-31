@@ -3,17 +3,10 @@ const std = @import("std");
 const rows = @import("ple_rows.zig");
 const bound = @import("ple_bound.zig");
 const cfg = @import("config.zig");
-const env = @import("sys").environment;
+const utq_manifest = @import("utq_manifest_serve.zig");
 
-const limit_name = "TF_QWEN4_PLE_STAGING_BYTES";
-const default_limit = 8 << 20;
-
-pub fn stagingLimit(dim: usize, p: *cfg.Problem) !usize {
-    const limit: usize = @intCast(env.read(u64, limit_name, default_limit) catch
-        return p.reject(limit_name ++ " expects a whole byte count from 4096 to 67108864"));
-    if (dim > limit / @sizeOf(u16)) return p.reject(limit_name ++ " cannot fit one BF16 PLE token row");
-    return limit;
-}
+const default_limit = utq_manifest.ple_staging_default_limit;
+pub const stagingLimit = utq_manifest.pleStagingLimit;
 
 /// The cap is per CUDA GPU owner, across every PLE stage and every stream in its batch.
 pub fn Staging(comptime C: type) type {
