@@ -202,7 +202,7 @@ pub const Normalizer = union(enum) {
                 };
                 if (st.right) while (end > start) {
                     var at = end - 1;
-                    while (s[at] & 0xC0 == 0x80) at -= 1;
+                    while (at > start and s[at] & 0xC0 == 0x80) at -= 1;
                     if (!unicode.isSpace(unicode.decodeAt(s, at).cp)) break;
                     end = at;
                 };
@@ -504,7 +504,7 @@ pub const Decoder = union(enum) {
                     n = 0;
                     while (n < st.stop and hi > lo) : (n += 1) {
                         var at = hi - 1;
-                        while (t[at] & 0xC0 == 0x80) at -= 1;
+                        while (at > lo and t[at] & 0xC0 == 0x80) at -= 1;
                         if (unicode.decodeAt(t, at).cp != st.content) break;
                         hi = at;
                     }
