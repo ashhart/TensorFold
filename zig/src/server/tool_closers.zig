@@ -61,17 +61,26 @@ pub fn found(p: Past) ?usize {
     return if (p == .at) p.at else null;
 }
 
-/// The first `closer` from `from` outside quoted strings; one left open waits, or if `final` is read past.
+/// The first `closer` from `from` outside single or triple quotes; one left open waits, or if `final` is read past.
 pub fn pastQuotes(text: []const u8, from: usize, closer: []const u8, final: bool) Past {
     var i = @min(from, text.len);
     var quote: u8 = 0;
+    var triple = false;
     var opened: usize = 0;
     while (i < text.len) : (i += 1) {
         if (quote != 0) {
-            if (text[i] == '\\') i += 1 else if (text[i] == quote) quote = 0;
+            if (text[i] == '\\') {
+                i += 1;
+            } else if (text[i] == quote and (!triple or (i + 2 < text.len and text[i + 1] == quote and text[i + 2] == quote))) {
+                if (triple) i += 2;
+                quote = 0;
+                triple = false;
+            }
         } else if (text[i] == '"' or text[i] == '\'') {
             quote = text[i];
+            triple = i + 2 < text.len and text[i + 1] == quote and text[i + 2] == quote;
             opened = i;
+            if (triple) i += 2;
         } else if (std.mem.startsWith(u8, text[i..], closer)) return .{ .at = i };
     }
     if (quote == 0) return .none;

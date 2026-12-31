@@ -110,3 +110,93 @@ test "tool_lfm2: a nearer opener owns the closer, so a junk opener ahead of it l
     try std.testing.expectEqual(@as(usize, 1), sent.len);
     try std.testing.expectEqualStrings("lookup{\"query\":\"x\"}", sent[0]);
 }
+
+test "tool_lfm2: triple-quoted strings protect quotes, brackets, parens, commas, and closer tags while streaming" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, test_tools)).ok.array;
+    const body1 = "[lookup(query=\"\"\"say \"hi\") [1, (2)], " ++ close ++ " bye\"\"\", limit=3), web-search(q='''it's ), [ok] ''')]";
+    const want1 = [_][]const u8{
+        "lookup{\"query\":\"say \\\"hi\\\") [1, (2)], " ++ close ++ " bye\",\"limit\":3}",
+        "web-search{\"q\":\"it's ), [ok] \"}",
+    };
+    const body2 = "[lookup(query=r\"\"\"raw \\\"quoted\\\") [a, b]\"\"\")]";
+    const want2 = [_][]const u8{
+        "lookup{\"query\":\"raw \\\\\\\"quoted\\\\\\\") [a, b]\"}",
+    };
+    const body3 = "[lookup(query=\"\"\"one \" " ++ close ++ " tail\"\"\", limit=5)]";
+    const want3 = [_][]const u8{
+        "lookup{\"query\":\"one \\\" " ++ close ++ " tail\",\"limit\":5}",
+    };
+    const cases = [_]struct { body: []const u8, want: []const []const u8 }{
+        .{ .body = body1, .want = &want1 },
+        .{ .body = body2, .want = &want2 },
+        .{ .body = body3, .want = &want3 },
+    };
+    for (cases) |c| {
+        const reply = try std.mem.concat(a, u8, &.{ "Ok. ", open, c.body, close });
+        const r = try tool_parse.parse(a, try dsml(a, reply, tools, true), tools, null);
+        try std.testing.expectEqualStrings("Ok.", r.content);
+        try std.testing.expectEqual(c.want.len, r.calls.?.len);
+        for (c.want, r.calls.?) |w, call| {
+            const f = call.get("function").?;
+            const got = try std.mem.concat(a, u8, &.{ f.get("name").?.string, f.get("arguments").?.string });
+            try std.testing.expectEqualStrings(w, got);
+        }
+        // Byte-by-byte streaming must never drop calls or leak inner closer tags.
+        var st = try tool_stream.Streamer.init(a, tools);
+        var out: std.ArrayList([]const u8) = .empty;
+        for (1..reply.len + 1) |n| {
+            var deltas: std.ArrayList(Value) = .empty;
+            try st.feed(try dsml(a, reply[0..n], tools, n == reply.len), &deltas);
+            for (deltas.items) |d| if (d.get("tool_calls")) |tc| for (tc.array) |one| {
+                const f = one.get("function").?;
+                if (f.get("name")) |name| try out.append(a, name.string) else out.items[out.items.len - 1] = try std.mem.concat(a, u8, &.{ out.items[out.items.len - 1], f.get("arguments").?.string });
+            };
+        }
+        try std.testing.expectEqual(c.want.len, out.items.len);
+        for (c.want, out.items) |w, g| try std.testing.expectEqualStrings(w, g);
+    }
+}
+
+test "tool_lfm2: three independent 22-hop $ref chains accept valid calls and enforce intermediate siblings in both decoders" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src: std.ArrayList(u8) = .empty;
+    try src.appendSlice(a, "[{\"type\":\"function\",\"function\":{\"name\":\"run\",\"parameters\":{\"$defs\":{");
+    for (0..22) |i| {
+        if (i > 0) try src.append(a, ',');
+        try src.print(a, "\"A{d}\":{{\"$ref\":\"#/$defs/A{d}\"}}", .{ i, i + 1 });
+    }
+    try src.appendSlice(a, ",\"A22\":{\"type\":\"object\",\"properties\":{\"second\":{\"$ref\":\"#/$defs/B0\"}},\"required\":[\"second\"]}");
+    for (0..22) |i| {
+        try src.print(a, ",\"B{d}\":{{\"$ref\":\"#/$defs/B{d}\"}}", .{ i, i + 1 });
+    }
+    try src.appendSlice(a, ",\"B22\":{\"type\":\"object\",\"properties\":{\"third\":{\"$ref\":\"#/$defs/C0\"}},\"required\":[\"third\"]}");
+    for (0..22) |i| {
+        if (i == 11) {
+            try src.print(a, ",\"C{d}\":{{\"$ref\":\"#/$defs/C{d}\",\"minimum\":5}}", .{ i, i + 1 });
+        } else {
+            try src.print(a, ",\"C{d}\":{{\"$ref\":\"#/$defs/C{d}\"}}", .{ i, i + 1 });
+        }
+    }
+    try src.appendSlice(a, ",\"C22\":{\"type\":\"integer\"}},\"type\":\"object\",\"properties\":{\"first\":{\"$ref\":\"#/$defs/A0\"}},\"required\":[\"first\"]}}}]");
+    const tools = (try json.parse(a, src.items)).ok.array;
+
+    const py_ok = open ++ "[run(first={\"second\":{\"third\":7}})]" ++ close;
+    const py_bad = open ++ "[run(first={\"second\":{\"third\":4}})]" ++ close;
+    const js_ok = open ++ "[{\"name\":\"run\",\"arguments\":{\"first\":{\"second\":{\"third\":7}}}}]" ++ close;
+    const js_bad = open ++ "[{\"name\":\"run\",\"arguments\":{\"first\":{\"second\":{\"third\":4}}}}]" ++ close;
+
+    const r_py_ok = try tool_parse.parse(a, try dsml(a, py_ok, tools, true), tools, null);
+    try std.testing.expect(r_py_ok.calls != null and r_py_ok.calls.?.len == 1);
+    const r_js_ok = try tool_parse.parse(a, try dsml(a, js_ok, tools, true), tools, null);
+    try std.testing.expect(r_js_ok.calls != null and r_js_ok.calls.?.len == 1);
+
+    const r_py_bad = try tool_parse.parse(a, try dsml(a, py_bad, tools, true), tools, null);
+    try std.testing.expect(r_py_bad.calls == null);
+    const r_js_bad = try tool_parse.parse(a, try dsml(a, js_bad, tools, true), tools, null);
+    try std.testing.expect(r_js_bad.calls == null);
+}
