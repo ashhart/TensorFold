@@ -9,6 +9,7 @@ test {
     _ = @import("dsv41_serve");
     _ = @import("serve_knobs_test.zig");
     _ = @import("calib_pass_test.zig");
+    _ = @import("dspark_full_markov_test.zig");
 }
 
 test {
