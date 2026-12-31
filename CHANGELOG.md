@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
+
 inkling2(metal): register the 19 BF16 Semi-AR kernels and launch bindings (#12353)
 
 - DeepSeek-V4.1 CUDA TP: agree DSpark draft enablement across all ranks at boot before opening checkpoint packs (#12809)
