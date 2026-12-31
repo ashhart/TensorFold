@@ -333,6 +333,7 @@ pub fn build(b: *std.Build) void {
     // MOSS-Image's schedule against torch's, host computations on every platform
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/schedule.zig"), .target = target }) })).step);
     @import("zig/build/diffusion_host.zig").steps(b, test_step);
+    @import("zig/build/ltx2_host.zig").steps(b, test_step);
     @import("zig/build/metal_cost_host.zig").compile(b, draft_ids);
     if (b.graph.host.result.os.tag != .macos) {
         const admission_target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });

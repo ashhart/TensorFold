@@ -17,6 +17,9 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         "fatbin_ideogram46",
         "fatbin_ideogram46_vae",
         "fatbin_ideogram46_nvfp4",
+        "fatbin_ltx2_dit",
+        "fatbin_ltx2_vae",
+        "fatbin_ltx2_audio",
     };
     for (names) |name| {
         if (cuda.import_table.get(name)) |m| mod.addImport(name, m);

@@ -135,6 +135,15 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (try @import("gguf_gpu_refusal.zig").refuseWith(tf.gguf, a, io, "Metal", o.dir, problem)) return null;
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
+    const pipe = @import("metal_pipeline.zig").detect(a, io, o.dir);
+    if (pipe.refusal) |why| {
+        problem.* = why;
+        return null;
+    }
+    switch (pipe.host) {
+        .ltx2 => return @import("ltx2_metal_host.zig").open(a, gpa, io, o, problem),
+        .none => {},
+    }
     if (tf.glm_dsa.config.unsupportedCheckpoint(io, o.model_type, o.dir)) |why| {
         problem.* = why;
         return null;

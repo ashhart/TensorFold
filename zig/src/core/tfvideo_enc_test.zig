@@ -17,6 +17,18 @@ test "encoder: geometry, fps and quality are refused before any library is opene
     try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 32769, .height = 48, .fps_num = 24 }));
 }
 
+test "encoder: openWithAudio refuses invalid container and audio parameters before loading" {
+    const webm: tfvideo.EncoderOptions = .{ .width = 64, .height = 48, .fps_num = 24, .container = .webm };
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(webm, .{}));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(options, .{ .sample_rate = 0 }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(options, .{ .sample_rate = 4000 }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(options, .{ .sample_rate = 192000 }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(options, .{ .channels = 0 }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(options, .{ .channels = 3 }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(options, .{ .bitrate = 600000 }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.openWithAudio(.{ .width = 65, .height = 48, .fps_num = 24 }, .{}));
+}
+
 test "encoder: a frame's byte count is checked multiplication at both ends" {
     try std.testing.expectEqual(@as(usize, 64 * 48 * 3), try tfvideo.frameBytes(64, 48));
     try std.testing.expectEqual(@as(usize, 2 * 2 * 3), try tfvideo.frameBytes(2, 2));
@@ -27,6 +39,7 @@ test "encoder: a host without libtfvideo names the missing library, and an older
     const installed = tfvideo.version() != null;
     if (!installed) {
         try std.testing.expectError(error.NoLibrary, tfvideo.Encoder.open(options));
+        try std.testing.expectError(error.NoLibrary, tfvideo.Encoder.openWithAudio(options, .{}));
         return;
     }
     var encoder = tfvideo.Encoder.open(options) catch |err| switch (err) {
@@ -38,6 +51,8 @@ test "encoder: a host without libtfvideo names the missing library, and an older
     try std.testing.expectError(error.Size, encoder.writeRgb24Frame(&[_]u8{}));
     const short: [64]u8 = @splat(0);
     try std.testing.expectError(error.Size, encoder.writeRgb24Frame(&short));
+    const samples: [4]f32 = @splat(0.0);
+    try std.testing.expectError(error.State, encoder.writeAudioF32(&samples));
 }
 
 test "encoder: RGB24 frames round-trip through the decoder with BT.709 metadata" {

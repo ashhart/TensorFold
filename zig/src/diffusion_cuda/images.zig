@@ -15,6 +15,9 @@ pub const qwen_image_nvfp4: []const u8 = if (available) &Blob("fatbin_qwen_image
 pub const ideogram46: []const u8 = if (available) &Blob("fatbin_ideogram46").bytes else &.{};
 pub const ideogram46_vae: []const u8 = if (available) &Blob("fatbin_ideogram46_vae").bytes else &.{};
 pub const ideogram46_nvfp4: []const u8 = if (available) &Blob("fatbin_ideogram46_nvfp4").bytes else &.{};
+pub const ltx2_dit: []const u8 = if (available) &Blob("fatbin_ltx2_dit").bytes else &.{};
+pub const ltx2_vae: []const u8 = if (available) &Blob("fatbin_ltx2_vae").bytes else &.{};
+pub const ltx2_audio: []const u8 = if (available) &Blob("fatbin_ltx2_audio").bytes else &.{};
 
 /// Return true when declared target_sms (if any) include at least one sm_120+ profile.
 pub fn hasDeclaredBlackwellTarget(sms: []const u32, built_sm: ?u32) bool {

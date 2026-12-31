@@ -43,6 +43,11 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
         try s.fragments("vision-image", "moss_image", ks.moss_image);
         try s.fragments("vision-image", "moss_image_decoder", ks.moss_image_decoder);
     }
+    try s.raw("ltx2", "gemma4_te", ks.ltx2.gemma4_te);
+    try s.raw("ltx2", "dit", ks.ltx2.dit);
+    try s.fragments("ltx2", "attn", ks.ltx2.attn);
+    try s.raw("ltx2", "vae3d", ks.ltx2.vae3d);
+    try s.raw("ltx2", "audio", ks.ltx2.audio);
     try @import("lfm2.zig").add(s, device);
     try s.rawFrom("lfm3", "base-attention", &.{ ks.lfm3, ks.lfm3_attention }, ks.lfm3 ++ "\n" ++ ks.lfm3_attention);
     try s.raw("lfm3", "image", ks.lfm3_image_rows);

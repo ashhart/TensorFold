@@ -8,6 +8,7 @@ pub const limit: usize = 1 << 20;
 pub const moss_image_class = "MOSSImagePipeline";
 pub const ideogram46_class = "Ideogram46Pipeline";
 pub const qwen_image21_class = "QwenImage21Pipeline";
+pub const ltx2_class = "LTX2Pipeline";
 
 /// What a pipeline makes, and so what the CLI reports and the backend must serve.
 pub const Kind = enum { image, video };
@@ -74,6 +75,7 @@ pub const pipelines = [_]Pipeline{
     .{ .class_name = "WanPipeline", .kind = .video, .backend_ready = false, .backend_note = "not served by this build yet", .components = &video_components },
     .{ .class_name = "WanImageToVideoPipeline", .kind = .video, .backend_ready = false, .backend_note = "not served by this build yet", .components = &wan_i2v_components },
     .{ .class_name = "LTXPipeline", .kind = .video, .backend_ready = false, .backend_note = "not served by this build yet", .components = &video_components },
+    .{ .class_name = ltx2_class, .kind = .video, .backend_ready = true, .backend_note = "served natively on CUDA and Metal", .components = &video_components },
     .{ .class_name = "HunyuanVideoPipeline", .kind = .video, .backend_ready = false, .backend_note = "not served by this build yet", .components = &hunyuan_components },
     .{ .class_name = "CogVideoXPipeline", .kind = .video, .backend_ready = false, .backend_note = "not served by this build yet", .components = &video_components },
 };
@@ -148,6 +150,23 @@ pub fn isQwenImage21(p: *const Pipeline) bool {
     return std.mem.eql(u8, p.class_name, qwen_image21_class);
 }
 
+pub fn isLtx2(p: *const Pipeline) bool {
+    return std.mem.eql(u8, p.class_name, ltx2_class);
+}
+
+/// True when `dir` holds official Lightricks LTX-2.5 split safetensors without a model_index.json.
+pub fn isOfficialLtx2Dir(a: Allocator, io: std.Io, dir: []const u8) bool {
+    const te = std.fs.path.join(a, &.{ dir, "text_encoders", "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors" }) catch return false;
+    defer a.free(te);
+    _ = std.Io.Dir.cwd().statFile(io, te, .{}) catch return false;
+    for ([_][]const u8{ "ltx-2.5-22b-distilled-transformer-bf16.safetensors", "ltx-2.5-22b-dev-transformer-bf16.safetensors" }) |name| {
+        const dit = std.fs.path.join(a, &.{ dir, "diffusion_models", name }) catch continue;
+        defer a.free(dit);
+        if (std.Io.Dir.cwd().statFile(io, dit, .{})) |_| return true else |_| {}
+    }
+    return false;
+}
+
 /// The registered class `dir`'s model_index.json names, its unknown class, or a broken index; `.none` without one.
 pub fn detect(a: Allocator, io: std.Io, dir: []const u8) Detection {
     var problem: []const u8 = "";
@@ -155,7 +174,7 @@ pub fn detect(a: Allocator, io: std.Io, dir: []const u8) Detection {
         if (e == error.OutOfMemory) return .{ .broken = "out of memory reading model_index.json" };
         return .{ .broken = if (problem.len > 0) problem else "model_index.json cannot be read" };
     };
-    const bytes = text orelse return .none;
+    const bytes = text orelse return if (isOfficialLtx2Dir(a, io, dir)) .{ .known = find(ltx2_class).? } else .none;
     defer a.free(bytes);
     var parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch |e| {
         return .{ .broken = brokenMessage(a, "model_index.json is not valid JSON ({s}); refusing", .{@errorName(e)}) catch "out of memory reading model_index.json" };

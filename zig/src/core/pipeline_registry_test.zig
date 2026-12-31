@@ -539,3 +539,28 @@ test "pipeline registry: non-arena callers release every allocation" {
     const flag = (try registry.pipelineFlagRefusal(a, moss, Flags{ .recall = true })).?;
     a.free(flag);
 }
+
+test "pipeline registry: LTX2Pipeline is native and official split directories detect without model_index.json" {
+    const ltx2 = registry.find("LTX2Pipeline") orelse return error.NotRegistered;
+    try std.testing.expect(registry.isLtx2(ltx2));
+    try std.testing.expectEqual(registry.Kind.video, ltx2.kind);
+    try std.testing.expect(ltx2.backend_ready);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try std.testing.expect(!registry.isOfficialLtx2Dir(a, io, dir));
+    try tmp.dir.createDirPath(io, "text_encoders");
+    try tmp.dir.writeFile(io, .{ .sub_path = "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors", .data = "" });
+    try std.testing.expect(!registry.isOfficialLtx2Dir(a, io, dir));
+    try tmp.dir.createDirPath(io, "diffusion_models");
+    try tmp.dir.writeFile(io, .{ .sub_path = "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors", .data = "" });
+    try std.testing.expect(registry.isOfficialLtx2Dir(a, io, dir));
+    switch (registry.detect(a, io, dir)) {
+        .known => |p| try std.testing.expect(registry.isLtx2(p)),
+        else => return error.TestUnexpectedResult,
+    }
+}
