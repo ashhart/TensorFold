@@ -11,8 +11,10 @@ const Allocator = std.mem.Allocator;
 
 /// The store the host serves: `offer.cache`, its disk tier attached when the flags ask for one and the family has it.
 pub fn attached(a: Allocator, io: std.Io, o: api.Open, offer: serve.Offer, backend: lanes.backend.Backend) !?*api.prompt_cache.Store {
+    if (o.confidential and (o.learn_conversations or o.learn != null or o.spill != .off)) return error.ConfidentialDiskRefused;
     const store = offer.cache orelse return null;
     if (!o.learn_conversations) return store;
+    if (o.tp > 1 or o.rank != 0) return error.HipDiskMultiRankUnsupported;
     const root = o.learn orelse return store;
     const k = offer.kept orelse {
         std.log.warn("{s} on HIP keeps no prompt states on disk; --prompt-cache-disk is ignored", .{o.model_type});
@@ -54,6 +56,13 @@ pub fn identity(a: Allocator, io: std.Io, o: api.Open, k: serve.Kept, probed: u6
     if (o.drafter) |d| try core.disk_checkpoint_identity.checkpoint(&h, a, io, d);
     h.update(hip.kernels.arch);
     h.update(o.model_type);
+    const topo = [_]u64{ o.tp, o.rank };
+    h.update(std.mem.sliceAsBytes(&topo));
+    if (o.glp) |g| {
+        h.update("hip-glp-v1");
+        h.update(&g.vector.file_sha256);
+        h.update(std.mem.asBytes(&g.alpha));
+    }
     h.update(std.mem.sliceAsBytes(k.facts));
     h.update(std.mem.asBytes(&probed));
     return h.final();
@@ -113,4 +122,32 @@ test "HIP disk tier: a family without kept states serves its RAM store alone" {
     try std.testing.expectEqual(@as(?*api.prompt_cache.Store, null), try attached(std.testing.allocator, std.testing.io, o, .{}, backend));
     const off: api.Open = .{ .dir = "d", .model_type = "m" };
     try std.testing.expectEqual(@as(?*api.prompt_cache.Store, &store), try attached(std.testing.allocator, std.testing.io, off, .{ .cache = &store }, backend));
+}
+
+test "slide admission: HIP disk tier refuses confidential and multi-rank and binds topology and steering" {
+    var store: api.prompt_cache.Store = undefined;
+    const backend: lanes.backend.Backend = undefined;
+    const conf: api.Open = .{ .dir = "d", .model_type = "m", .learn = "/s", .learn_conversations = true, .confidential = true };
+    try std.testing.expectError(error.ConfidentialDiskRefused, attached(std.testing.allocator, std.testing.io, conf, .{ .cache = &store }, backend));
+    const tp2: api.Open = .{ .dir = "d", .model_type = "m", .learn = "/s", .learn_conversations = true, .tp = 2, .rank = 0 };
+    try std.testing.expectError(error.HipDiskMultiRankUnsupported, attached(std.testing.allocator, std.testing.io, tp2, .{ .cache = &store }, backend));
+    const rk1: api.Open = .{ .dir = "d", .model_type = "m", .learn = "/s", .learn_conversations = true, .tp = 1, .rank = 1 };
+    try std.testing.expectError(error.HipDiskMultiRankUnsupported, attached(std.testing.allocator, std.testing.io, rk1, .{ .cache = &store }, backend));
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "{}" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const kept: serve.Kept = .{ .ctx = @ptrFromInt(0x10), .image = undefined, .facts = &.{1}, .longest = 64, .save = undefined, .drop = undefined };
+    const base_o: api.Open = .{ .dir = dir, .model_type = "m", .tp = 1, .rank = 0 };
+    const id_base = try identity(std.testing.allocator, std.testing.io, base_o, kept, 7);
+    const id_tp2 = try identity(std.testing.allocator, std.testing.io, .{ .dir = dir, .model_type = "m", .tp = 2, .rank = 0 }, kept, 7);
+    const id_rk1 = try identity(std.testing.allocator, std.testing.io, .{ .dir = dir, .model_type = "m", .tp = 2, .rank = 1 }, kept, 7);
+    try std.testing.expect(id_base != id_tp2 and id_tp2 != id_rk1);
+    var glp_a: api.glp.Glp = .{ .vector = undefined, .alpha = 0.5 };
+    glp_a.vector.file_sha256 = @splat(1);
+    const id_glp1 = try identity(std.testing.allocator, std.testing.io, .{ .dir = dir, .model_type = "m", .tp = 1, .rank = 0, .glp = glp_a }, kept, 7);
+    glp_a.alpha = 0.75;
+    const id_glp2 = try identity(std.testing.allocator, std.testing.io, .{ .dir = dir, .model_type = "m", .tp = 1, .rank = 0, .glp = glp_a }, kept, 7);
+    try std.testing.expect(id_base != id_glp1 and id_glp1 != id_glp2);
 }

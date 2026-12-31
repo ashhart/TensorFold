@@ -82,6 +82,13 @@ const PinnedSave = struct {
     pending_n: usize = 0,
     used: usize = 0,
 
+    fn abandon(p: *PinnedSave) void {
+        if (p.used == 0 and p.pending_n == 0) return;
+        p.s.synchronize() catch {};
+        p.pending_n = 0;
+        p.used = 0;
+    }
+
     fn flush(p: *PinnedSave) !void {
         if (p.pending_n == 0) return;
         const st = p.stage.?;
@@ -123,6 +130,12 @@ const PinnedRestore = struct {
     s: cuda.Stream,
     stage: ?[]u8,
     used: usize = 0,
+
+    fn abandon(p: *PinnedRestore) void {
+        if (p.used == 0) return;
+        p.s.synchronize() catch {};
+        p.used = 0;
+    }
 
     fn flush(p: *PinnedRestore) !void {
         if (p.used == 0) return;
@@ -216,6 +229,7 @@ pub fn save(
     errdefer if (logits_opt) |lg| gpa.free(lg);
 
     var ps: PinnedSave = .{ .d = kv.d, .s = s, .stage = stage_opt };
+    errdefer ps.abandon();
     var off: usize = 0;
     const full_bytes: usize = @as(usize, at) * kv_row;
     for (0..cfg.layers) |li| {
@@ -263,6 +277,7 @@ pub fn restoreLogitsOnly(d: *const cuda.Driver, s: cuda.Stream, snap: *const Sna
     const lg = snap.last_logits orelse return;
     if (last_logits_dev == 0) return;
     var pr: PinnedRestore = .{ .d = d, .s = s, .stage = stage_opt };
+    errdefer pr.abandon();
     try pr.copy(last_logits_dev, std.mem.sliceAsBytes(lg));
     try pr.flush();
 }
@@ -285,6 +300,7 @@ pub fn restore(
     const kv_row: usize = cfg.kv_heads * cfg.head_dim * @as(usize, @intCast(cfg.dtype.byteSize()));
     const full_bytes: usize = @as(usize, snap.at) * kv_row;
     var pr: PinnedRestore = .{ .d = kv.d, .s = s, .stage = stage_opt };
+    errdefer pr.abandon();
     var off: usize = 0;
 
     for (0..cfg.layers) |li| {
@@ -316,4 +332,69 @@ pub fn restore(
         try pr.copy(last_logits_dev, std.mem.sliceAsBytes(lg));
     };
     try pr.flush();
+}
+
+test "muse_glimmer cuda_snapshot: async staging drains stream on D2H/H2D failure before returning" {
+    const Mock = struct {
+        var syncs: usize = 0;
+        var d2h: usize = 0;
+        var h2d: usize = 0;
+        var fail_at: usize = 2;
+
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.success;
+        }
+        fn copyD2H(_: ?*anyopaque, _: cuda.abi.DevicePtr, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            d2h += 1;
+            return if (d2h == fail_at) cuda.abi.error_not_ready else cuda.abi.success;
+        }
+        fn copyH2D(_: cuda.abi.DevicePtr, _: ?*const anyopaque, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            h2d += 1;
+            return if (h2d == fail_at) cuda.abi.error_not_ready else cuda.abi.success;
+        }
+    };
+    var api: cuda.abi.Api = undefined;
+    api.cuStreamSynchronize = Mock.sync;
+    api.cuMemcpyDtoHAsync_v2 = Mock.copyD2H;
+    api.cuMemcpyHtoDAsync_v2 = Mock.copyH2D;
+    const drv: cuda.Driver = .{ .lib = undefined, .api = api };
+    const stream: cuda.Stream = .{ .d = &drv, .handle = null };
+
+    var cfg: Config = undefined;
+    cfg.layers = 2;
+    cfg.kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.dtype = .bf16;
+    cfg.sliding_window = 4;
+    cfg.layer_kind = @splat(.full);
+    cfg.vocab = 8;
+
+    const plan = try @import("cuda_layout.zig").kvPlanForChunk(&cfg, 8, 4);
+    var bufs = [_]cuda.DeviceBuffer{.{ .d = &drv, .ptr = 0x10000, .len = @intCast(plan.stream_bytes) }};
+    const kv: KvCache = .{
+        .gpa = std.testing.allocator,
+        .d = &drv,
+        .config = cfg,
+        .plan = plan,
+        .streams = 1,
+        .max_chunk_rows = 4,
+        .stream_bufs = bufs[0..],
+    };
+
+    var stage: [256]u8 = @splat(0);
+    Mock.syncs = 0;
+    Mock.d2h = 0;
+    Mock.h2d = 0;
+    try std.testing.expectError(error.NotReady, save(std.testing.allocator, &kv, null, stream, 0, 2, 0, .{ .token = 0, .nonfinite = false }, false, stage[0..]));
+    // 1 initial entry sync + 1 errdefer abandon() sync draining the 1st queued D2H copy.
+    try std.testing.expectEqual(@as(usize, 2), Mock.syncs);
+
+    var kv_data: [64]u8 = @splat(1);
+    const snap: Snap = .{ .at = 2, .has_drafter = false, .kv_bytes = kv_data[0..] };
+    Mock.syncs = 0;
+    Mock.h2d = 0;
+    try std.testing.expectError(error.NotReady, restore(&kv, null, stream, 0, &snap, 0, stage[0..]));
+    // 1 initial entry sync + 1 errdefer abandon() sync draining the 1st queued H2D copy.
+    try std.testing.expectEqual(@as(usize, 2), Mock.syncs);
 }

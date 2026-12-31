@@ -9,6 +9,7 @@ pub fn slots(o: api.Open) ?usize {
 
 /// --checkpoint-slots bounds what stays in RAM beside the disk store: without one it is refused (`where`: " on Macs").
 pub fn refusal(o: api.Open, comptime where: []const u8) ?[]const u8 {
+    if (o.confidential and (o.learn_conversations or o.learn != null or o.spill != .off)) return "--confidential keeps no prompt states on disk" ++ where ++ ": serve without --learn, --learn-conversations or --spill-gib";
     if (o.keep != null and !o.learn_conversations) return "--checkpoint-slots sets how many prompt states stay in RAM beside the disk store" ++ where ++ ": serve with --spill-gib N (or --learn-conversations), or without it";
     return null;
 }
@@ -29,4 +30,11 @@ test "--checkpoint-slots takes the disk store's company, and a refusal names the
     try std.testing.expectEqual(@as(?usize, null), slots(.{ .dir = "d", .model_type = "nemotron_h" }));
     try std.testing.expectEqualStrings("--spill-gib", flag(spilled));
     for ([_]api.prompt_cache.rows.Spill{ .off, .finish }) |m| try std.testing.expectEqualStrings("--learn-conversations", flag(.{ .dir = "d", .model_type = "t", .spill = m }));
+}
+
+test "disk identity: --confidential refuses --learn, --learn-conversations and --spill-gib" {
+    try std.testing.expect(refusal(.{ .dir = "d", .model_type = "nemotron_h", .confidential = true }, "") == null);
+    try std.testing.expectStringStartsWith(refusal(.{ .dir = "d", .model_type = "nemotron_h", .confidential = true, .learn = "/s" }, "") orelse "", "--confidential keeps no prompt states on disk:");
+    try std.testing.expectStringStartsWith(refusal(.{ .dir = "d", .model_type = "nemotron_h", .confidential = true, .learn_conversations = true }, " on Macs") orelse "", "--confidential keeps no prompt states on disk on Macs:");
+    try std.testing.expectStringStartsWith(refusal(.{ .dir = "d", .model_type = "nemotron_h", .confidential = true, .spill = .evicted }, "") orelse "", "--confidential keeps no prompt states on disk:");
 }
