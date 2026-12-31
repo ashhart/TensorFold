@@ -352,6 +352,7 @@ struct Llada3ShortlistArgs {
         const uint ci = pick_i[g];
         const float cv = pick_v[g];
         const uint cid = cand_id[ci];
+        if (cid == 0xFFFFFFFFu) continue;
         if (cv > best_v || (cv == best_v && cid < best_id)) {
           best_v = cv;
           best_i = ci;
@@ -361,6 +362,7 @@ struct Llada3ShortlistArgs {
       out_ids[ulong(row) * 20u + k] = best_id;
       out_lp[ulong(row) * 20u + k] = best_v - lse;
       cand_v[best_i] = -INFINITY;
+      cand_id[best_i] = 0xFFFFFFFFu;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }

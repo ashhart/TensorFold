@@ -7,6 +7,44 @@ pub const gru_hidden: usize = 512;
 pub const key_dim: usize = 1024;
 pub const strength_hidden: usize = 32;
 
+/// True when `vocab` satisfies the 2-half x 128-bucket shortlist kernel geometry (>= 512, multiple of 256).
+pub fn validShortlistVocab(vocab: usize) bool {
+    return vocab >= 512 and (vocab & 255) == 0;
+}
+
+/// True when a LLaDA3 config satisfies self-spec admission geometry before per-layer right-conv checks.
+pub fn admitsSelfSpecConfig(is_llada3: bool, has_soldiff: bool, block_size: u32, mask_token: ?u32, vocab: u32) bool {
+    const mt = mask_token orelse return false;
+    return is_llada3 and has_soldiff and block_size >= 2 and mt < vocab and validShortlistVocab(vocab);
+}
+
+/// Resolved per-round self-spec block geometry and whether TVCE CorrectionHead can run (`n_mask >= 2`).
+pub const DraftPlan = struct {
+    block: usize,
+    n_mask: usize,
+    want: usize,
+    use_corr: bool,
+    n_tok: usize,
+    n_key: usize,
+};
+
+/// Compute block, mask count, and CorrectionHead eligibility without underflowing when `max_block == 2`.
+pub fn planDraft(max_block: usize, depth: usize, has_corr: bool) !DraftPlan {
+    if (max_block < 2 or max_block > max_drafts + 1) return error.InvalidDraftLength;
+    const block: usize = if (depth <= 7 and max_block >= 8) 8 else max_block;
+    const n_mask: usize = block - 1;
+    const want: usize = @min(depth, n_mask);
+    const use_corr = has_corr and n_mask >= 2;
+    return .{
+        .block = block,
+        .n_mask = n_mask,
+        .want = want,
+        .use_corr = use_corr,
+        .n_tok = if (use_corr) 2 + (n_mask - 2) * pool_size else 0,
+        .n_key = if (use_corr) (n_mask - 1) * pool_size else 0,
+    };
+}
+
 /// Host FP32/BF16 weights for the sequential GRU + TVCE step (~9 MiB; wide [D] GEMMs run on GPU).
 pub const HostWeights = struct {
     width: usize,
@@ -197,6 +235,55 @@ pub fn prepareGemmInputs(
     }
 }
 
+/// Prepare normalized hidden and embedding buffers from pre-gathered CUDA embeddings (`n >= 2`).
+pub fn prepareGathered(
+    width: usize,
+    n: usize,
+    hidden_bf16: []const u16,
+    emb_bf16: []const u16,
+    ctx_in_bf16: []u16,
+    tok_in_bf16: []u16,
+    tok_norms: []f32,
+    key_in_bf16: []u16,
+) void {
+    std.debug.assert(n >= 2);
+    const n_tok = 2 + (n - 2) * pool_size;
+    const n_key = (n - 1) * pool_size;
+    for (0..n - 1) |r| {
+        const src = hidden_bf16[r * width ..][0..width];
+        const dst = ctx_in_bf16[r * width ..][0..width];
+        var ss: f32 = 0.0;
+        for (src) |b| {
+            const v = bf16ToF32(b);
+            ss += v * v;
+        }
+        const inv = 1.0 / @max(@sqrt(ss), 1e-12);
+        for (src, dst) |b, *out| out.* = f32ToBf16(bf16ToF32(b) * inv);
+    }
+    for (0..n_tok) |r| {
+        const src = emb_bf16[r * width ..][0..width];
+        @memcpy(tok_in_bf16[r * width ..][0..width], src);
+        var ss: f32 = 0.0;
+        for (src) |b| {
+            const v = bf16ToF32(b);
+            ss += v * v;
+        }
+        tok_norms[r] = @sqrt(ss);
+    }
+    const inv_w: f32 = 1.0 / @as(f32, @floatFromInt(width));
+    for (0..n_key) |r| {
+        const src = emb_bf16[(2 + r) * width ..][0..width];
+        const dst = key_in_bf16[r * width ..][0..width];
+        var ss: f32 = 0.0;
+        for (src) |b| {
+            const v = bf16ToF32(b);
+            ss += v * v;
+        }
+        const rstd = 1.0 / @sqrt(ss * inv_w + 1e-5);
+        for (src, dst) |b, *out| out.* = f32ToBf16(bf16ToF32(b) * rstd);
+    }
+}
+
 /// Compute eta (strength) for position step `step` (0..n-2) and parent rank `rank` (0..20).
 fn computeEta(w: *const HostWeights, inp: *const RoundInputs, step: usize, rank: usize) f32 {
     const prior_raw: f32 = if (rank < pool_size) inp.lp[step * pool_size + rank] else -10.0;
@@ -376,4 +463,102 @@ test "llada3 correction head: zero-delta preserves native argmax and nonzero del
     try draftGreedy(&w, &inp, &out);
     try t.expectEqual(ids[0], out[0]);
     try t.expectEqual(ids[1 * pool_size + 3], out[1]);
+}
+
+test "llada3 self-spec: block_size == 2 skips CorrectionHead without underflow and vocab guard fails closed" {
+    const t = std.testing;
+    // block_size == 2 -> n_mask == 1: CorrectionHead must be gated off so n_mask - 2 never underflows.
+    const p2 = try planDraft(2, 1, true);
+    try t.expectEqual(@as(usize, 2), p2.block);
+    try t.expectEqual(@as(usize, 1), p2.n_mask);
+    try t.expectEqual(@as(usize, 1), p2.want);
+    try t.expect(!p2.use_corr);
+    try t.expectEqual(@as(usize, 0), p2.n_tok);
+    try t.expectEqual(@as(usize, 0), p2.n_key);
+
+    // Depth larger than n_mask clamps cleanly when block_size == 2.
+    const p2_clamp = try planDraft(2, 4, true);
+    try t.expectEqual(@as(usize, 1), p2_clamp.want);
+    try t.expect(!p2_clamp.use_corr);
+
+    // block_size == 3 -> n_mask == 2: smallest CorrectionHead-eligible shape.
+    const p3 = try planDraft(3, 2, true);
+    try t.expectEqual(@as(usize, 3), p3.block);
+    try t.expectEqual(@as(usize, 2), p3.n_mask);
+    try t.expect(p3.use_corr);
+    try t.expectEqual(@as(usize, 2), p3.n_tok);
+    try t.expectEqual(@as(usize, 20), p3.n_key);
+
+    // Adaptive block=8 vs block=16 sizing and refusal of block < 2.
+    const p8 = try planDraft(16, 4, true);
+    try t.expectEqual(@as(usize, 8), p8.block);
+    try t.expectEqual(@as(usize, 7), p8.n_mask);
+    try t.expectEqual(@as(usize, 4), p8.want);
+    try t.expect(p8.use_corr);
+    try t.expectEqual(@as(usize, 2 + 5 * pool_size), p8.n_tok);
+    try t.expectEqual(@as(usize, 6 * pool_size), p8.n_key);
+
+    const p16 = try planDraft(16, 12, true);
+    try t.expectEqual(@as(usize, 16), p16.block);
+    try t.expectEqual(@as(usize, 15), p16.n_mask);
+    try t.expect(p16.use_corr);
+    try t.expectEqual(@as(usize, 2 + 13 * pool_size), p16.n_tok);
+    try t.expectEqual(@as(usize, 14 * pool_size), p16.n_key);
+
+    try t.expectError(error.InvalidDraftLength, planDraft(1, 1, true));
+    try t.expectError(error.InvalidDraftLength, planDraft(max_drafts + 2, 1, true));
+
+    // Direct CorrectionHead calls also refuse n == 1 without underflow.
+    var empty_u16: [0]u16 = .{};
+    var empty_f32: [0]f32 = .{};
+    var one_ids: [pool_size]u32 = @splat(0);
+    var one_lp: [pool_size]f32 = @splat(0);
+    try t.expectError(error.InvalidDraftLength, prepareGemmInputs(
+        32,
+        512,
+        1,
+        0,
+        0,
+        &one_ids,
+        &empty_u16,
+        &empty_u16,
+        &empty_u16,
+        &empty_u16,
+        &empty_f32,
+        &empty_u16,
+    ));
+    var out1: [1]u32 = undefined;
+    var dummy_w: HostWeights = undefined;
+    const inp1: RoundInputs = .{
+        .n = 1,
+        .anchor = 0,
+        .first_token = 0,
+        .ids = &one_ids,
+        .lp = &one_lp,
+        .hidden_bf16 = &empty_u16,
+        .tok_inputs = &empty_f32,
+        .tok_norms = &empty_f32,
+        .context = &empty_f32,
+        .gate_raw = &empty_f32,
+        .keys_bf16 = &empty_u16,
+    };
+    try t.expectError(error.InvalidDraftLength, draftGreedy(&dummy_w, &inp1, &out1));
+
+    // Shortlist vocab admission invariant: >= 512 and multiple of 256.
+    try t.expect(!validShortlistVocab(0));
+    try t.expect(!validShortlistVocab(256));
+    try t.expect(!validShortlistVocab(511));
+    try t.expect(!validShortlistVocab(600));
+    try t.expect(!validShortlistVocab(157179));
+    try t.expect(validShortlistVocab(512));
+    try t.expect(validShortlistVocab(157184));
+    try t.expect(!admitsSelfSpecConfig(true, true, 32, 10, 256));
+    try t.expect(!admitsSelfSpecConfig(true, true, 32, 10, 600));
+    try t.expect(!admitsSelfSpecConfig(true, true, 32, 512, 512));
+    try t.expect(!admitsSelfSpecConfig(true, true, 1, 10, 512));
+    try t.expect(!admitsSelfSpecConfig(true, true, 32, null, 512));
+    try t.expect(!admitsSelfSpecConfig(false, true, 32, 10, 512));
+    try t.expect(!admitsSelfSpecConfig(true, false, 32, 10, 512));
+    try t.expect(admitsSelfSpecConfig(true, true, 2, 10, 512));
+    try t.expect(admitsSelfSpecConfig(true, true, 32, 156894, 157184));
 }

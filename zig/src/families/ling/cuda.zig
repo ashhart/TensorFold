@@ -220,3 +220,71 @@ test "LLaDA3 CUDA TP=2 cut and Ops.maskVocab fail-closed host refusal bounds" {
     try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 1, 600));
     try t.expectEqual(@as(u64, 0), fake_driver.count());
 }
+
+test "LLaDA3 CUDA SelfSpec admission checks vocab invariant and HostScratch never leaks on OOM" {
+    const t = std.testing;
+    const corr = @import("llada3_correction.zig");
+    var kda_layer: weights.Layer = undefined;
+    kda_layer.mixer = .{ .kda = undefined };
+    kda_layer.mixer.kda.conv_right = 0x1000;
+    var layers = [_]weights.Layer{kda_layer};
+
+    var w: weights.Weights = undefined;
+    w.layers = &layers;
+    w.config = std.mem.zeroes(Config);
+    w.config.is_llada3 = true;
+    w.config.has_soldiff = true;
+    w.config.llada3_block_size = 2;
+    w.config.llada3_mask_token = 10;
+    w.config.vocab = 512;
+    try t.expect(llada3_spec.SelfSpec.hasWeights(&w));
+
+    // Unsupported shortlist vocab shapes (< 512 or not a multiple of 256) must be refused at admission.
+    w.config.vocab = 256;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+    w.config.vocab = 600;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+    const d = fake_driver.driver();
+    fake_driver.reset(null, 0);
+    try t.expectError(error.NoDraftHead, llada3_spec.SelfSpec.init(t.allocator, &d, undefined, undefined, undefined, undefined, &w));
+    try t.expectEqual(@as(u64, 0), fake_driver.count());
+
+    // Missing conv_right or mask_token >= vocab also refuses admission.
+    w.config.vocab = 512;
+    w.config.llada3_mask_token = 512;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+    w.config.llada3_mask_token = 10;
+    layers[0].mixer.kda.conv_right = 0;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+
+    // Single-allocation HostScratch handles allocation failure with zero leaks and disjoint 32B-aligned slices.
+    const checkOom = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var hs = try llada3_spec.HostScratch.init(a, 64);
+            defer hs.deinit(a);
+            try t.expectEqual(corr.max_drafts * corr.pool_size, hs.sl_ids.len);
+            try t.expectEqual(corr.max_drafts * 64, hs.hidden.len);
+            try t.expectEqual(@as(usize, 0), @intFromPtr(hs.buf.ptr) % 32);
+            const spans = [_]struct { lo: usize, hi: usize }{
+                .{ .lo = @intFromPtr(hs.sl_ids.ptr), .hi = @intFromPtr(hs.sl_ids.ptr) + std.mem.sliceAsBytes(hs.sl_ids).len },
+                .{ .lo = @intFromPtr(hs.sl_lp.ptr), .hi = @intFromPtr(hs.sl_lp.ptr) + std.mem.sliceAsBytes(hs.sl_lp).len },
+                .{ .lo = @intFromPtr(hs.hidden.ptr), .hi = @intFromPtr(hs.hidden.ptr) + std.mem.sliceAsBytes(hs.hidden).len },
+                .{ .lo = @intFromPtr(hs.emb.ptr), .hi = @intFromPtr(hs.emb.ptr) + std.mem.sliceAsBytes(hs.emb).len },
+                .{ .lo = @intFromPtr(hs.ctx_in.ptr), .hi = @intFromPtr(hs.ctx_in.ptr) + std.mem.sliceAsBytes(hs.ctx_in).len },
+                .{ .lo = @intFromPtr(hs.tok_in.ptr), .hi = @intFromPtr(hs.tok_in.ptr) + std.mem.sliceAsBytes(hs.tok_in).len },
+                .{ .lo = @intFromPtr(hs.key_in.ptr), .hi = @intFromPtr(hs.key_in.ptr) + std.mem.sliceAsBytes(hs.key_in).len },
+                .{ .lo = @intFromPtr(hs.tok_norms.ptr), .hi = @intFromPtr(hs.tok_norms.ptr) + std.mem.sliceAsBytes(hs.tok_norms).len },
+                .{ .lo = @intFromPtr(hs.ctx_bf.ptr), .hi = @intFromPtr(hs.ctx_bf.ptr) + std.mem.sliceAsBytes(hs.ctx_bf).len },
+                .{ .lo = @intFromPtr(hs.tok_bf.ptr), .hi = @intFromPtr(hs.tok_bf.ptr) + std.mem.sliceAsBytes(hs.tok_bf).len },
+                .{ .lo = @intFromPtr(hs.gate_bf.ptr), .hi = @intFromPtr(hs.gate_bf.ptr) + std.mem.sliceAsBytes(hs.gate_bf).len },
+                .{ .lo = @intFromPtr(hs.ctx_f32.ptr), .hi = @intFromPtr(hs.ctx_f32.ptr) + std.mem.sliceAsBytes(hs.ctx_f32).len },
+                .{ .lo = @intFromPtr(hs.tok_f32.ptr), .hi = @intFromPtr(hs.tok_f32.ptr) + std.mem.sliceAsBytes(hs.tok_f32).len },
+                .{ .lo = @intFromPtr(hs.gate_f32.ptr), .hi = @intFromPtr(hs.gate_f32.ptr) + std.mem.sliceAsBytes(hs.gate_f32).len },
+                .{ .lo = @intFromPtr(hs.key_bf.ptr), .hi = @intFromPtr(hs.key_bf.ptr) + std.mem.sliceAsBytes(hs.key_bf).len },
+            };
+            for (0..spans.len - 1) |i| try t.expect(spans[i].hi <= spans[i + 1].lo);
+            try t.expect(spans[spans.len - 1].hi <= @intFromPtr(hs.buf.ptr) + hs.buf.len);
+        }
+    }.run;
+    try t.checkAllAllocationFailures(t.allocator, checkOom, .{});
+}

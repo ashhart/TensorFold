@@ -25,6 +25,81 @@ fn align256(n: usize) usize {
     return std.mem.alignForward(usize, n, 256);
 }
 
+fn align32(n: usize) usize {
+    return std.mem.alignForward(usize, n, 32);
+}
+
+/// Single-allocation host scratch for LLaDA3 CUDA self-spec (eliminates partial-allocation leaks in init).
+pub const HostScratch = struct {
+    buf: []align(32) u8,
+    sl_ids: []u32,
+    sl_lp: []f32,
+    hidden: []u16,
+    emb: []u16,
+    ctx_in: []u16,
+    tok_in: []u16,
+    key_in: []u16,
+    tok_norms: []f32,
+    ctx_bf: []u16,
+    tok_bf: []u16,
+    gate_bf: []u16,
+    ctx_f32: []f32,
+    tok_f32: []f32,
+    gate_f32: []f32,
+    key_bf: []u16,
+
+    fn sliceAs(comptime T: type, buf: []align(32) u8, off: *usize, count: usize) []T {
+        const bytes = count * @sizeOf(T);
+        const raw: []align(@alignOf(T)) u8 = @alignCast(buf[off.* .. off.* + bytes]);
+        off.* += align32(bytes);
+        return std.mem.bytesAsSlice(T, raw);
+    }
+
+    pub fn init(gpa: std.mem.Allocator, width: usize) !HostScratch {
+        const max_n: usize = corr.max_drafts;
+        const max_gather: usize = 2 + (max_n - 1) * corr.pool_size;
+        const max_tok: usize = 2 + (max_n - 2) * corr.pool_size;
+        const max_key: usize = (max_n - 1) * corr.pool_size;
+        const gh3: usize = 3 * corr.gru_hidden;
+        const kd: usize = corr.key_dim;
+        const total =
+            align32(max_n * corr.pool_size * 4) + align32(max_n * corr.pool_size * 4) +
+            align32(max_n * width * 2) + align32(max_gather * width * 2) +
+            align32((max_n - 1) * width * 2) + align32(max_tok * width * 2) +
+            align32(max_key * width * 2) + align32(max_tok * 4) +
+            align32((max_n - 1) * gh3 * 2) + align32(max_tok * gh3 * 2) +
+            align32((max_n - 1) * kd * 2) + align32((max_n - 1) * gh3 * 4) +
+            align32(max_tok * gh3 * 4) + align32((max_n - 1) * kd * 4) +
+            align32(max_key * kd * 2);
+        const buf = try gpa.alignedAlloc(u8, .@"32", total);
+        var off: usize = 0;
+        const hs: HostScratch = .{
+            .buf = buf,
+            .sl_ids = sliceAs(u32, buf, &off, max_n * corr.pool_size),
+            .sl_lp = sliceAs(f32, buf, &off, max_n * corr.pool_size),
+            .hidden = sliceAs(u16, buf, &off, max_n * width),
+            .emb = sliceAs(u16, buf, &off, max_gather * width),
+            .ctx_in = sliceAs(u16, buf, &off, (max_n - 1) * width),
+            .tok_in = sliceAs(u16, buf, &off, max_tok * width),
+            .key_in = sliceAs(u16, buf, &off, max_key * width),
+            .tok_norms = sliceAs(f32, buf, &off, max_tok),
+            .ctx_bf = sliceAs(u16, buf, &off, (max_n - 1) * gh3),
+            .tok_bf = sliceAs(u16, buf, &off, max_tok * gh3),
+            .gate_bf = sliceAs(u16, buf, &off, (max_n - 1) * kd),
+            .ctx_f32 = sliceAs(f32, buf, &off, (max_n - 1) * gh3),
+            .tok_f32 = sliceAs(f32, buf, &off, max_tok * gh3),
+            .gate_f32 = sliceAs(f32, buf, &off, (max_n - 1) * kd),
+            .key_bf = sliceAs(u16, buf, &off, max_key * kd),
+        };
+        std.debug.assert(off == total);
+        return hs;
+    }
+
+    pub fn deinit(self: *HostScratch, gpa: std.mem.Allocator) void {
+        gpa.free(self.buf);
+    }
+};
+
 fn readF32Tensor(gpa: std.mem.Allocator, ck: *core.Checkpoint, name: []const u8, expected: usize) ![]f32 {
     const t = try ck.get(name);
     if (t.dtype != .f32 or t.numel() != expected) return error.UnexpectedTensor;
@@ -185,26 +260,11 @@ pub const SelfSpec = struct {
     gate_out: u64, // bf16 [14, 1024]
     key_out: u64, // bf16 [280, 1024]
     part: u64,
-    // Host scratch slices.
-    h_sl_ids: []u32,
-    h_sl_lp: []f32,
-    h_hidden: []u16,
-    h_emb: []u16,
-    h_ctx_in: []u16,
-    h_tok_in: []u16,
-    h_key_in: []u16,
-    h_tok_norms: []f32,
-    h_ctx_bf: []u16,
-    h_tok_bf: []u16,
-    h_gate_bf: []u16,
-    h_ctx_f32: []f32,
-    h_tok_f32: []f32,
-    h_gate_f32: []f32,
-    h_key_bf: []u16,
+    host: HostScratch,
 
     pub fn hasWeights(w: *const weights.Weights) bool {
         const c = &w.config;
-        if (!c.is_llada3 or !c.has_soldiff or c.llada3_block_size < 2 or c.llada3_mask_token == null) return false;
+        if (!corr.admitsSelfSpecConfig(c.is_llada3, c.has_soldiff, c.llada3_block_size, c.llada3_mask_token, c.vocab)) return false;
         for (w.layers) |l| {
             if (l.mixer == .kda and l.mixer.kda.conv_right == 0) return false;
         }
@@ -220,6 +280,7 @@ pub const SelfSpec = struct {
         ck: *core.Checkpoint,
         w: *const weights.Weights,
     ) !*SelfSpec {
+        if (!hasWeights(w)) return error.NoDraftHead;
         const ss = try gpa.create(SelfSpec);
         errdefer gpa.destroy(ss);
         const c = &w.config;
@@ -262,6 +323,7 @@ pub const SelfSpec = struct {
             off += align256(sz);
         }
 
+        const host = try HostScratch.init(gpa, D);
         ss.* = .{
             .gpa = gpa,
             .d = d,
@@ -281,42 +343,14 @@ pub const SelfSpec = struct {
             .gate_out = ptrs[11],
             .key_out = ptrs[12],
             .part = ptrs[13],
-            .h_sl_ids = try gpa.alloc(u32, max_n * corr.pool_size),
-            .h_sl_lp = try gpa.alloc(f32, max_n * corr.pool_size),
-            .h_hidden = try gpa.alloc(u16, max_n * D),
-            .h_emb = try gpa.alloc(u16, max_gather * D),
-            .h_ctx_in = try gpa.alloc(u16, (max_n - 1) * D),
-            .h_tok_in = try gpa.alloc(u16, max_tok * D),
-            .h_key_in = try gpa.alloc(u16, max_key * D),
-            .h_tok_norms = try gpa.alloc(f32, max_tok),
-            .h_ctx_bf = try gpa.alloc(u16, (max_n - 1) * 3 * corr.gru_hidden),
-            .h_tok_bf = try gpa.alloc(u16, max_tok * 3 * corr.gru_hidden),
-            .h_gate_bf = try gpa.alloc(u16, (max_n - 1) * corr.key_dim),
-            .h_ctx_f32 = try gpa.alloc(f32, (max_n - 1) * 3 * corr.gru_hidden),
-            .h_tok_f32 = try gpa.alloc(f32, max_tok * 3 * corr.gru_hidden),
-            .h_gate_f32 = try gpa.alloc(f32, (max_n - 1) * corr.key_dim),
-            .h_key_bf = try gpa.alloc(u16, max_key * corr.key_dim),
+            .host = host,
         };
         return ss;
     }
 
     pub fn deinit(ss: *SelfSpec) void {
         const a = ss.gpa;
-        a.free(ss.h_key_bf);
-        a.free(ss.h_gate_f32);
-        a.free(ss.h_tok_f32);
-        a.free(ss.h_ctx_f32);
-        a.free(ss.h_gate_bf);
-        a.free(ss.h_tok_bf);
-        a.free(ss.h_ctx_bf);
-        a.free(ss.h_tok_norms);
-        a.free(ss.h_key_in);
-        a.free(ss.h_tok_in);
-        a.free(ss.h_ctx_in);
-        a.free(ss.h_emb);
-        a.free(ss.h_hidden);
-        a.free(ss.h_sl_lp);
-        a.free(ss.h_sl_ids);
+        ss.host.deinit(a);
         ss.arena.free();
         if (ss.corr_w) |*cw| cw.deinit(a);
         a.destroy(ss);
@@ -406,11 +440,13 @@ pub const SelfSpec = struct {
         const max_block: usize = @min(@as(usize, c.llada3_block_size), state.window_rows);
         const mask_tok: u32 = c.llada3_mask_token orelse return error.NoDraftHead;
         if (max_block < 2 or depth == 0 or depth > out_drafts.len) return error.NoDraftHead;
+        if (!corr.validShortlistVocab(c.vocab)) return error.BadVocabMask;
         if (anchor >= c.vocab or mask_tok >= c.vocab) return error.BadToken;
 
-        const block: usize = if (depth <= 7 and max_block >= 8) 8 else max_block;
-        const n_mask: usize = block - 1;
-        const want: usize = @min(depth, n_mask);
+        const plan = corr.planDraft(max_block, depth, ss.corr_w != null) catch return error.NoDraftHead;
+        const block = plan.block;
+        const n_mask = plan.n_mask;
+        const want = plan.want;
         if (st.pos + block > st.capacity) return error.CacheFull;
 
         // 1. Read-only bidirectional forward over [anchor, MASK x n_mask].
@@ -453,48 +489,48 @@ pub const SelfSpec = struct {
         try o.llada3Shortlist(b.logits, ss.shortlist_ids, ss.shortlist_lp, n_mask, c.vocab);
 
         const sl_n = n_mask * corr.pool_size;
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_sl_ids[0..sl_n]), ss.shortlist_ids);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_sl_lp[0..sl_n]), ss.shortlist_lp);
-        if (ss.corr_w == null) {
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.sl_ids[0..sl_n]), ss.shortlist_ids);
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.sl_lp[0..sl_n]), ss.shortlist_lp);
+        if (!plan.use_corr) {
             try f.s.synchronize();
-            for (0..want) |i| out_drafts[i] = ss.h_sl_ids[i * corr.pool_size];
+            for (0..want) |i| out_drafts[i] = ss.host.sl_ids[i * corr.pool_size];
             return;
         }
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_hidden[0 .. n_mask * D]), b.normed + D * 2);
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.hidden[0 .. n_mask * D]), b.normed + D * 2);
         try f.s.synchronize();
 
         // 3. Gather needed embeddings on GPU (2 + (n_mask - 1) * 20 rows), prepare inputs, run 4 GEMMs.
         const cw = &ss.corr_w.?;
-        const first_tok = ss.h_sl_ids[0];
+        const first_tok = ss.host.sl_ids[0];
         const n_gather: usize = 2 + (n_mask - 1) * corr.pool_size;
-        const n_tok: usize = 2 + (n_mask - 2) * corr.pool_size;
-        const n_key: usize = (n_mask - 1) * corr.pool_size;
+        const n_tok: usize = plan.n_tok;
+        const n_key: usize = plan.n_key;
         var g_ids: [2 + (corr.max_drafts - 1) * corr.pool_size]i32 = undefined;
         g_ids[0] = @intCast(anchor);
         g_ids[1] = @intCast(first_tok);
         for (1..n_mask) |si| {
             for (0..corr.pool_size) |m_i| {
-                g_ids[2 + (si - 1) * corr.pool_size + m_i] = @intCast(ss.h_sl_ids[si * corr.pool_size + m_i]);
+                g_ids[2 + (si - 1) * corr.pool_size + m_i] = @intCast(ss.host.sl_ids[si * corr.pool_size + m_i]);
             }
         }
         try ss.copyHtoD(f.s, ss.gather_ids, std.mem.sliceAsBytes(g_ids[0..n_gather]));
         try glue.embedB16(o.set(), f.s, ss.gather_ids, g.w.embed, ss.gather_emb, n_gather, D, 1);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_emb[0 .. n_gather * D]), ss.gather_emb);
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.emb[0 .. n_gather * D]), ss.gather_emb);
         try f.s.synchronize();
 
-        prepareGathered(
+        corr.prepareGathered(
             D,
             n_mask,
-            ss.h_hidden[0 .. n_mask * D],
-            ss.h_emb[0 .. n_gather * D],
-            ss.h_ctx_in[0 .. (n_mask - 1) * D],
-            ss.h_tok_in[0 .. n_tok * D],
-            ss.h_tok_norms[0..n_tok],
-            ss.h_key_in[0 .. n_key * D],
+            ss.host.hidden[0 .. n_mask * D],
+            ss.host.emb[0 .. n_gather * D],
+            ss.host.ctx_in[0 .. (n_mask - 1) * D],
+            ss.host.tok_in[0 .. n_tok * D],
+            ss.host.tok_norms[0..n_tok],
+            ss.host.key_in[0 .. n_key * D],
         );
-        try ss.copyHtoD(f.s, ss.ctx_in, std.mem.sliceAsBytes(ss.h_ctx_in[0 .. (n_mask - 1) * D]));
-        try ss.copyHtoD(f.s, ss.tok_in, std.mem.sliceAsBytes(ss.h_tok_in[0 .. n_tok * D]));
-        try ss.copyHtoD(f.s, ss.key_in, std.mem.sliceAsBytes(ss.h_key_in[0 .. n_key * D]));
+        try ss.copyHtoD(f.s, ss.ctx_in, std.mem.sliceAsBytes(ss.host.ctx_in[0 .. (n_mask - 1) * D]));
+        try ss.copyHtoD(f.s, ss.tok_in, std.mem.sliceAsBytes(ss.host.tok_in[0 .. n_tok * D]));
+        try ss.copyHtoD(f.s, ss.key_in, std.mem.sliceAsBytes(ss.host.key_in[0 .. n_key * D]));
 
         var co = o;
         co.prompt = false;
@@ -508,78 +544,31 @@ pub const SelfSpec = struct {
         const tok_n = n_tok * 3 * corr.gru_hidden;
         const gate_n = (n_mask - 1) * corr.key_dim;
         const key_n = n_key * corr.key_dim;
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_ctx_bf[0..ctx_n]), ss.ctx_out);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_tok_bf[0..tok_n]), ss.tok_out);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_gate_bf[0..gate_n]), ss.gate_out);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.h_key_bf[0..key_n]), ss.key_out);
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.ctx_bf[0..ctx_n]), ss.ctx_out);
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.tok_bf[0..tok_n]), ss.tok_out);
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.gate_bf[0..gate_n]), ss.gate_out);
+        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.key_bf[0..key_n]), ss.key_out);
         try f.s.synchronize();
 
-        for (ss.h_ctx_bf[0..ctx_n], ss.h_ctx_f32[0..ctx_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);
-        for (ss.h_tok_bf[0..tok_n], ss.h_tok_f32[0..tok_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);
-        for (ss.h_gate_bf[0..gate_n], ss.h_gate_f32[0..gate_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);
+        for (ss.host.ctx_bf[0..ctx_n], ss.host.ctx_f32[0..ctx_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);
+        for (ss.host.tok_bf[0..tok_n], ss.host.tok_f32[0..tok_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);
+        for (ss.host.gate_bf[0..gate_n], ss.host.gate_f32[0..gate_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);
 
         var drafted: [corr.max_drafts]u32 = undefined;
         const inp: corr.RoundInputs = .{
             .n = n_mask,
             .anchor = anchor,
             .first_token = first_tok,
-            .ids = ss.h_sl_ids[0..sl_n],
-            .lp = ss.h_sl_lp[0..sl_n],
-            .hidden_bf16 = ss.h_hidden[0 .. n_mask * D],
-            .tok_inputs = ss.h_tok_f32[0..tok_n],
-            .tok_norms = ss.h_tok_norms[0..n_tok],
-            .context = ss.h_ctx_f32[0..ctx_n],
-            .gate_raw = ss.h_gate_f32[0..gate_n],
-            .keys_bf16 = ss.h_key_bf[0..key_n],
+            .ids = ss.host.sl_ids[0..sl_n],
+            .lp = ss.host.sl_lp[0..sl_n],
+            .hidden_bf16 = ss.host.hidden[0 .. n_mask * D],
+            .tok_inputs = ss.host.tok_f32[0..tok_n],
+            .tok_norms = ss.host.tok_norms[0..n_tok],
+            .context = ss.host.ctx_f32[0..ctx_n],
+            .gate_raw = ss.host.gate_f32[0..gate_n],
+            .keys_bf16 = ss.host.key_bf[0..key_n],
         };
         try corr.draftGreedy(&cw.host, &inp, drafted[0..n_mask]);
         @memcpy(out_drafts[0..want], drafted[0..want]);
     }
 };
-
-fn prepareGathered(
-    width: usize,
-    n: usize,
-    hidden_bf16: []const u16,
-    emb_bf16: []const u16,
-    ctx_in_bf16: []u16,
-    tok_in_bf16: []u16,
-    tok_norms: []f32,
-    key_in_bf16: []u16,
-) void {
-    const n_tok = 2 + (n - 2) * corr.pool_size;
-    const n_key = (n - 1) * corr.pool_size;
-    for (0..n - 1) |r| {
-        const src = hidden_bf16[r * width ..][0..width];
-        const dst = ctx_in_bf16[r * width ..][0..width];
-        var ss: f32 = 0.0;
-        for (src) |b| {
-            const v = corr.bf16ToF32(b);
-            ss += v * v;
-        }
-        const inv = 1.0 / @max(@sqrt(ss), 1e-12);
-        for (src, dst) |b, *out| out.* = corr.f32ToBf16(corr.bf16ToF32(b) * inv);
-    }
-    for (0..n_tok) |r| {
-        const src = emb_bf16[r * width ..][0..width];
-        @memcpy(tok_in_bf16[r * width ..][0..width], src);
-        var ss: f32 = 0.0;
-        for (src) |b| {
-            const v = corr.bf16ToF32(b);
-            ss += v * v;
-        }
-        tok_norms[r] = @sqrt(ss);
-    }
-    const inv_w: f32 = 1.0 / @as(f32, @floatFromInt(width));
-    for (0..n_key) |r| {
-        const src = emb_bf16[(2 + r) * width ..][0..width];
-        const dst = key_in_bf16[r * width ..][0..width];
-        var ss: f32 = 0.0;
-        for (src) |b| {
-            const v = corr.bf16ToF32(b);
-            ss += v * v;
-        }
-        const rstd = 1.0 / @sqrt(ss * inv_w + 1e-5);
-        for (src, dst) |b, *out| out.* = corr.f32ToBf16(corr.bf16ToF32(b) * rstd);
-    }
-}
