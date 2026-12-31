@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#12787)
+
 - Specialize Flash Next sparse-lanes rounds and add sparse-merge kernel on HIP (#7886)
 
 - tools: add standalone bit-exact ZeroLattice 4-bit Cauchy-Schwarz lm_head shortlist CUDA/HIP prototype with 7-scenario verifier (#12772)
