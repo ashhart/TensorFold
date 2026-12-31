@@ -2,6 +2,8 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
+## Unreleased
+
 ## 1.5.2
 
 - Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
