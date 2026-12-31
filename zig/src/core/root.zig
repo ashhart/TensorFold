@@ -43,7 +43,6 @@ pub const npy = @import("npy.zig");
 pub const exl3_format = @import("exl3_format.zig");
 pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
-pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
 /// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
 pub const vision_embed_cache = @import("vision_embed_cache.zig");
@@ -59,7 +58,6 @@ pub const fit_domains = @import("fit_domains.zig");
 pub const fit_receipt = @import("fit_receipt.zig");
 pub const fit_contract = @import("fit_contract.zig");
 pub const fit_checkpoint = @import("fit_checkpoint.zig");
-pub const expert_strip = @import("expert_strip.zig");
 pub const workspace_manifest = @import("workspace_manifest.zig");
 pub const checkpoint_read_ahead = @import("checkpoint_read_ahead.zig");
 pub const checkpoint = @import("checkpoint.zig"); // this host's free-memory room, as the loaders pace on it
@@ -244,9 +242,7 @@ test {
     _ = dense_ref;
     _ = exl3_format;
     _ = exlr8;
-    _ = eaq_container;
     _ = weight_readout;
-    _ = @import("eaq_container_test.zig");
     _ = exl3_load;
     _ = @import("exl3_rect_test.zig");
     _ = checkpoint;
@@ -267,7 +263,6 @@ test {
     _ = parallel;
     _ = hetero_tp_plan;
     _ = fit_contract;
-    _ = @import("expert_strip_test.zig");
     _ = @import("workspace_manifest_test.zig");
     _ = direct_io;
     _ = direct_gather;
