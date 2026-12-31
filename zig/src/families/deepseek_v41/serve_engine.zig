@@ -45,6 +45,8 @@ fn startupLine(text: []const u8) void {
 pub const backends: []const []const u8 = &.{"cuda"};
 /// --tp, --rank, --master, --master-port and --rank-secret: the ranks named on the command line (rankPlace)
 pub const serves: []const []const u8 = &.{"--tp"};
+/// --encrypt-link: this engine's collectives have a sealed path (server/engines.zig refuses it elsewhere).
+pub const encrypts_link = true;
 pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{ "exl3", "fp8" }, .raw_text = false }};
 
 pub fn chip(_: Allocator) ?[]const u8 {

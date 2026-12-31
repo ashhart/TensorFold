@@ -140,6 +140,20 @@ A rank whose transport fails moves its queue pairs to the error state and keeps 
 `run_transport.sh MASTER_ADDR PEER_SSH OUTDIR` checks that failure path on two hosts with `tf-tp-test failfast V
 transport` and stops at the first kernel log line or HCA error counter that grows; run it with no arguments for help.
 
+## Sealed RoCE (`serve --encrypt-link`)
+
+Two ranks, `--rank-secret` on both. It sets the RoCE backend, chunks every gather past the slot and drops the NCCL
+fallback, whatever the variables say; an all-reduce past the slot, an exchange past it, `send` or `recv` abort.
+NCCL is still set up: it carries the boot probes (synthetic bytes), the GPU inventory and the barrier.
+
+The kernel is unchanged in what it reads and writes. Its slots and flags are no longer registered with the NIC. The
+proxy seals each send slot into a wire region (`link_seal.zig`), and only that region is posted and written by the
+peer. When every stripe's flag has landed, the proxy copies the slot out of the peer's reach, checks and decrypts it
+into the receive slot, then sets the GPU's flags. Three helper threads share the segments of a slot.
+
+`zig build test-link-seal-host` tests the sealing on any host; `zig build test-tp` on Linux runs the protocol with it
+over the shared-memory wire.
+
 ## Experimental four-rank ring
 
 The multirank wire supports gathers for three through eight ranks. Its reductions and exchange use NCCL.

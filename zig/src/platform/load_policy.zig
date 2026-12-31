@@ -12,6 +12,12 @@ pub const runtime_names = [_][]const u8{
 };
 
 var confined: std.atomic.Value(bool) = .init(false);
+var verbs: std.atomic.Value(bool) = .init(false);
+
+/// --encrypt-link's RoCE wire needs the system's verbs library too; its name joins the list, on Linux only.
+pub fn allowVerbs() void {
+    verbs.store(true, .release);
+}
 /// How many loads the policy has refused, so a test sees a load it never reached the loader for.
 pub var refusals: std.atomic.Value(u32) = .init(0);
 var folder_bytes: [2][std.fs.max_path_bytes]u8 = undefined;
@@ -37,6 +43,7 @@ fn copy(i: usize, path: []const u8) []const u8 {
 /// Tests only: back to unconfined, so one test's confinement doesn't refuse the next test's loads.
 pub fn release() void {
     confined.store(false, .release);
+    verbs.store(false, .release);
 }
 
 pub fn isConfined() bool {
@@ -56,7 +63,7 @@ pub fn allows(path: []const u8) bool {
 pub fn allowedIn(engine: []const []const u8, path: []const u8) bool {
     if (std.mem.indexOfScalar(u8, path, '/') == null) {
         for (runtime_names) |name| if (std.mem.eql(u8, path, name)) return true;
-        return false;
+        return builtin.os.tag == .linux and verbs.load(.acquire) and std.mem.eql(u8, path, "libibverbs.so.1");
     }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const at_exe = "@executable_path/";

@@ -570,3 +570,24 @@ test "confidential: the engine is told, so DeepSeek opens one rank when neither 
     // the control: without the flag the engine keeps its own default
     try t.expect(!(try cli.request(a, "d", "deepseek_v41", try parse(a, &.{"m"}))).confidential);
 }
+
+test "confidential: --tp 2 is admitted only with --encrypt-link and a rank secret" {
+    const ok: cli.Args = .{ .confidential = true, .tp = 2, .tp_given = true, .encrypt_link = true, .rank_secret = true };
+    try std.testing.expectEqual(@as(?[]const u8, null), confidential.kept(ok));
+    var args = ok;
+    args.encrypt_link = false;
+    try std.testing.expectEqualStrings("--tp", confidential.kept(args).?);
+    args = ok;
+    args.rank_secret = false;
+    try std.testing.expectEqualStrings("--tp", confidential.kept(args).?);
+    args = ok;
+    args.tp = 3;
+    try std.testing.expectEqualStrings("--tp", confidential.kept(args).?);
+    // every other refusal stays
+    args = ok;
+    args.record = "/tmp/x";
+    try std.testing.expectEqualStrings("--record", confidential.kept(args).?);
+    args = ok;
+    args.speed_up = "/tmp/link.json";
+    try std.testing.expectEqualStrings("--speed-up", confidential.kept(args).?);
+}

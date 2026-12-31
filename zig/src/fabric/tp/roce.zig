@@ -8,6 +8,8 @@ const sock = @import("sock.zig");
 const rv = @import("roce_verbs.zig");
 const shm = @import("roce_shm.zig");
 const guard = @import("roce_guard.zig");
+const link_seal = @import("link_seal.zig");
+const sealed_wire = @import("roce_sealed.zig");
 const HostRegister = @import("mailbox.zig").HostRegister;
 const posix = std.posix;
 const DevicePtr = collective.DevicePtr;
@@ -17,11 +19,11 @@ const Error = collective.Error;
 pub const max_blocks = 16;
 const threads = 512;
 const page = std.heap.page_size_min;
-const flag_stride = 128;
+pub const flag_stride = 128;
 // region: ctrl [4 KiB], flags [2 slots][2 HCAs] at 128 B, send [2][slot], recv [2][slot] (mailbox.cu's tp_roce)
 const ctrl_off = 0;
-const flag_off = 4096;
-const send_off = 8192;
+pub const flag_off = 4096;
+pub const send_off = 8192;
 // ctrl words (mailbox.cu): doorbell, padded bytes per slot, completed, abort, proxy failure, a failed wait's record
 const w_seq = 0;
 const w_slot_bytes = 4;
@@ -79,6 +81,8 @@ pub const Options = struct {
     shm_stripes: u32 = 1,
     /// Tests: sees every shm post's stripes before the copy.
     tap: ?*shm.PostTap = null,
+    /// --encrypt-link: every slot is sealed by the proxy, and the NIC sees sealed bytes only.
+    encrypt: bool = false,
 };
 
 const Wire = union(WireKind) {
@@ -99,7 +103,7 @@ const Wire = union(WireKind) {
         }
     }
 
-    fn hcas(w: *const Wire) u32 {
+    pub fn hcas(w: *const Wire) u32 {
         return switch (w.*) {
             .verbs => |v| v.n_hca,
             .shm => |s| s.stripes,
@@ -115,9 +119,13 @@ pub const Roce = struct {
     fast: u32 = 0,
     /// TF_TP_ROCE_BLOCKS: the largest grid
     max_grid: u32 = 16,
-    /// This rank's region (for shm: half of the mapping in `mapping`).
+    /// This rank's region (for shm: half of the mapping in `mapping`). With --encrypt-link no NIC sees it.
     region: []align(page) u8,
     mapping: []align(page) u8,
+    /// --encrypt-link: the sealing state and this rank's wire region; `region` is then a mapping of its own.
+    seal: ?*link_seal.Sealer = null,
+    sealed: []align(page) u8 = &.{},
+    rx_seq: u32 = 0,
     wire: Wire,
     cpu: ?u32,
     // device side (absent in host-only use: tests and `tf-tp-test roce-host`)
@@ -129,6 +137,8 @@ pub const Roce = struct {
     func: ?cuda.Function = null,
     /// The kernel image takes `RoceArgs.chunk` (it exports tp_roce_chunk_abi): TF_TP_ROCE_CHUNKED_KB needs it.
     chunk_abi: bool = false,
+    /// The image chunks a fixed gather too (tp_roce_fixed_chunk_abi): --encrypt-link needs it.
+    fixed_chunk_abi: bool = false,
     // the proxy thread
     thread: ?std.Thread = null,
     running: std.atomic.Value(bool) = .init(false),
@@ -152,6 +162,8 @@ pub const Roce = struct {
         const r = try std.heap.page_allocator.create(Roce);
         errdefer std.heap.page_allocator.destroy(r);
         r.* = .{ .me = b.rank, .slot_bytes = slot, .timeout_ns = o.timeout_ns, .fast = o.fast, .max_grid = o.blocks, .region = undefined, .mapping = undefined, .wire = undefined, .cpu = o.cpu };
+        if (o.encrypt) try sealed_wire.agreeKey(r, b, slot);
+        errdefer sealed_wire.close(r);
         // 1. the regions and the wire, each rank alone; every rank learns whether all did
         const ok = r.openWire(b, o, len) catch |e| blk: {
             log.warn("[tensorfold] tp roce: rank {d} setup failed: {t}", .{ b.rank, e });
@@ -193,21 +205,26 @@ pub const Roce = struct {
     }
 
     fn openWire(r: *Roce, b: *Bootstrap, o: Options, len: usize) !bool {
+        const sealed = r.seal != null;
+        const lay: guard.Layout = if (sealed) sealed_wire.wireLayout(r.slot_bytes) else .{ .send = send_off, .recv = send_off + 2 * r.slot_bytes, .flags = flag_off, .slot = r.slot_bytes, .len = len };
+        if (sealed) r.region = try posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        errdefer if (sealed) posix.munmap(r.region);
+        var mine: []align(page) u8 = undefined;
         switch (o.wire) {
             .verbs => {
-                r.mapping = try posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-                r.region = r.mapping;
+                r.mapping = try posix.mmap(null, lay.len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+                mine = r.mapping;
                 errdefer posix.munmap(r.mapping);
                 try rv.prepareRegion(r.mapping);
-                r.wire = .{ .verbs = try rv.VerbsWire.open(o.hcas, r.region, .{ .send = send_off, .recv = send_off + 2 * r.slot_bytes, .flags = flag_off, .slot = r.slot_bytes }, o.traffic_class) };
+                r.wire = .{ .verbs = try rv.VerbsWire.open(o.hcas, mine, .{ .send = lay.send, .recv = lay.recv, .flags = lay.flags, .slot = lay.slot, .private_from = if (sealed) lay.send else 0 }, o.traffic_class) };
             },
             .shm => {
-                r.mapping = try shm.sharedPair(b, len);
-                r.region = @alignCast(r.mapping[r.me * len ..][0..len]);
-                const layout: guard.Layout = .{ .send = send_off, .recv = send_off + 2 * r.slot_bytes, .flags = flag_off, .slot = r.slot_bytes, .len = len };
-                r.wire = .{ .shm = .{ .peer = r.mapping[(1 - r.me) * len ..][0..len], .layout = layout, .local = r.region, .stripes = o.shm_stripes, .tap = o.tap } };
+                r.mapping = try shm.sharedPair(b, lay.len);
+                mine = @alignCast(r.mapping[r.me * lay.len ..][0..lay.len]);
+                r.wire = .{ .shm = .{ .peer = r.mapping[(1 - r.me) * lay.len ..][0..lay.len], .layout = lay, .local = mine, .stripes = o.shm_stripes, .tap = o.tap } };
             },
         }
+        if (sealed) r.sealed = mine else r.region = mine;
         return true;
     }
 
@@ -241,6 +258,12 @@ pub const Roce = struct {
         r.module = try cuda.Module.load(d, image);
         r.func = try r.module.?.function("tp_roce");
         r.chunk_abi = if (r.module.?.function("tp_roce_chunk_abi")) |_| true else |_| false;
+        r.fixed_chunk_abi = if (r.module.?.function("tp_roce_fixed_chunk_abi")) |_| true else |_| false;
+        if (r.seal != null and !(r.chunk_abi and r.fixed_chunk_abi)) {
+            log.warn("--encrypt-link: the RoCE kernel image cannot chunk every gather (tp_roce_fixed_chunk_abi); rebuild it", .{});
+            r.closeDevice();
+            return false;
+        }
         return true;
     }
 
@@ -262,6 +285,7 @@ pub const Roce = struct {
             .shm => {},
         }
         posix.munmap(r.mapping);
+        if (r.seal != null) posix.munmap(r.region);
     }
 
     /// Regions a failed transport left registered and mapped (the process exit is their only teardown).
@@ -277,11 +301,13 @@ pub const Roce = struct {
         if (was_failed or !quiet) {
             const why = if (was_failed) "failed" else "did not quiesce";
             log.warn("[tensorfold] tp roce: rank {d}: the transport {s}; region 0x{x} ({d} B) kept registered until exit", .{ r.me, why, @intFromPtr(r.region.ptr), r.region.len });
+            sealed_wire.close(r); // the keys go; the mappings stay
             _ = kept.fetchAdd(1, .monotonic);
             return;
         }
         r.closeDevice();
         r.closeWire();
+        sealed_wire.close(r);
         std.heap.page_allocator.destroy(r);
     }
 
@@ -355,6 +381,9 @@ pub const Roce = struct {
         var idle: u64 = 0;
         while (r.running.load(.monotonic)) {
             if (r.word(w_abort).load(.monotonic) != 0) return;
+            if (r.seal) |s| if (sealed_wire.receive(r, s) catch |e| return r.fail("sealed op {d} from the peer did not open: {t}", .{ r.rx_seq +% 1, e })) {
+                idle = 0;
+            };
             const seq = r.word(w_seq).load(.acquire);
             if (seq == r.last_seq) {
                 idle += 1;
@@ -372,7 +401,8 @@ pub const Roce = struct {
             }) {
                 const padded = r.word(w_slot_bytes + (s & 1)).load(.acquire);
                 if (padded == 0 or padded % 16 != 0 or padded > r.slot_bytes) return r.fail("op {d} of {d} bytes", .{ s, padded });
-                r.wire.post(s & 1, s, padded) catch |e| return r.fail("post of op {d}: {t}", .{ s, e });
+                const sent = if (r.seal) |seal| sealed_wire.sealSlot(r, seal, s & 1, padded) catch |e| return r.fail("sealing op {d}: {t}", .{ s, e }) else padded;
+                r.wire.post(s & 1, s, sent) catch |e| return r.fail("post of op {d}: {t}", .{ s, e });
                 r.last_seq = s;
             }
             r.wire.reap() catch |e| return r.fail("completion: {t}", .{e});
@@ -389,7 +419,7 @@ pub const Roce = struct {
 
     fn launchAt(r: *Roce, mode: Mode, in: DevicePtr, out: DevicePtr, n: usize, lens: DevicePtr, chunk: u64, stream: collective.Stream) Error!void {
         if (r.failed()) try r.check();
-        if (n > r.slot_bytes and (lens == 0 or !r.chunk_abi)) return error.Unsupported;
+        if (n > r.slot_bytes and (if (lens == 0) r.seal == null or !r.fixed_chunk_abi or mode != .gather else !r.chunk_abi)) return error.Unsupported;
         if (n == 0) return;
         const d = r.d orelse return error.Unsupported;
         var a: RoceArgs = .{
@@ -432,6 +462,13 @@ pub const Roce = struct {
         if (!r.chunk_abi) return error.Unsupported;
         var off: usize = 0;
         while (off < n) : (off += r.slot_bytes) try r.launchAt(.gather, s, o, n, lens, off, stream);
+    }
+
+    /// --encrypt-link: `allGatherBytes` past the slot, a slot-sized op at a time, so no gather needs NCCL.
+    pub fn allGatherChunked(r: *Roce, s: DevicePtr, o: DevicePtr, n: usize, stream: collective.Stream) Error!void {
+        if (r.seal == null or !r.fixed_chunk_abi) return error.Unsupported;
+        var off: usize = 0;
+        while (off < n) : (off += r.slot_bytes) try r.launchAt(.gather, s, o, n, 0, off, stream);
     }
 
     pub fn exchangeBytes(r: *Roce, s: DevicePtr, o: DevicePtr, n: usize, stream: collective.Stream) Error!void {
