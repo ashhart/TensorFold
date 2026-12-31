@@ -131,7 +131,7 @@ test "ops.project dispatches EXL3 trellis and fp16 plain linears identically to 
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want_p), std.mem.sliceAsBytes(got_p));
 }
 
-test "moe.run EXL3 independent formula accuracy and explicit remap refusal" {
+test "moe.run EXL3 independent formula accuracy and TP remap parity" {
     const t = try Rig.open(16 << 20);
     defer t.close();
     var rng: rig.Rng = .{ .state = 0xE3A402 };
@@ -177,9 +177,7 @@ test "moe.run EXL3 independent formula accuracy and explicit remap refusal" {
         .experts = .{ .fused = r_gate.proj, .down = r_down.proj, .count = experts, .width = w, .dims = d, .exl3 = stacks },
     };
     const o = t.ops(&t.on);
-    var bad_remap = rcfg;
-    bad_remap.remap = 1;
-    try std.testing.expectError(error.BadShape, moe.run(o, .bf16, bad_remap, .{ .ptr = at(dx), .kind = .bf16 }, rows, false));
+    try std.testing.expectError(error.BadShape, moe.run(o, .bf16, rcfg, .{ .ptr = at(dx), .kind = .bf16 }, 0, false));
     try std.testing.expectError(error.BadShape, moe.parts(o, .bf16, rcfg, .{ .ptr = at(dx), .kind = .bf16 }, rows));
 
     const out = try moe.run(o, .bf16, rcfg, .{ .ptr = at(dx), .kind = .bf16 }, rows, false);
@@ -285,6 +283,61 @@ test "moe.run EXL3 independent formula accuracy and explicit remap refusal" {
         std.debug.print("moe_exl3: bad_ulps={d} max_abs={e:.3} max_rel={e:.3} peak={e:.3}\n", .{ bad_ulps, max_abs, max_rel, peak });
         return error.TestUnexpectedResult;
     }
+
+    // Two-rank TP remap: split routed experts across 2 ranks (rank 0 holds shared) and verify summed fp32 shares.
+    const half: u32 = experts / 2;
+    const remap0 = [_]i32{ 0, 1, -1, -1, -1 };
+    const remap1 = [_]i32{ -1, -1, 0, 1, -1 };
+    var dremap0 = try t.upload(&remap0);
+    defer dremap0.free();
+    var dremap1 = try t.upload(&remap1);
+    defer dremap1.free();
+    const sliceRank = struct {
+        fn part(proj: quant.Projection, off: usize, cnt: u32) quant.Projection {
+            const ex = proj.exl3.?;
+            const step = launches.expertWords(ex.halves, proj.k, proj.n) * 4;
+            return .{ .n = proj.n, .k = proj.k, .exl3 = .{
+                .trellis = ex.trellis + off * step,
+                .suh = ex.suh + off * proj.k * 2,
+                .svh = ex.svh + off * proj.n * 2,
+                .halves = ex.halves,
+                .experts = cnt,
+            } };
+        }
+    }.part;
+    var r0 = rcfg;
+    r0.remap = at(dremap0);
+    r0.experts.count = half;
+    r0.experts.exl3 = .{
+        .routed = .{ .gate = sliceRank(r_gate.proj, 0, half), .up = sliceRank(r_up.proj, 0, half), .down = sliceRank(r_down.proj, 0, half) },
+        .shared = stacks.shared,
+    };
+    var r1 = rcfg;
+    r1.remap = at(dremap1);
+    r1.experts.count = half;
+    r1.experts.exl3 = .{
+        .routed = .{ .gate = sliceRank(r_gate.proj, half, half), .up = sliceRank(r_up.proj, half, half), .down = sliceRank(r_down.proj, half, half) },
+        .shared = null,
+    };
+    t.arena.reset();
+    const s0 = try moe.run(o, .bf16, r0, .{ .ptr = at(dx), .kind = .bf16 }, rows, false);
+    try std.testing.expectEqual(ops.Kind.f32, s0.kind);
+    try t.stream.synchronize();
+    const share0 = try readF32(t, s0.ptr, rows * d);
+    defer gpa.free(share0);
+    t.arena.reset();
+    const s1 = try moe.run(o, .bf16, r1, .{ .ptr = at(dx), .kind = .bf16 }, rows, false);
+    try std.testing.expectEqual(ops.Kind.f32, s1.kind);
+    try t.stream.synchronize();
+    const share1 = try readF32(t, s1.ptr, rows * d);
+    defer gpa.free(share1);
+    var tp_bad: usize = 0;
+    for (share0, share1, got) |a0, a1, want_bf| {
+        const tp_bf = rig.bf16Bits(a0 + a1);
+        const diff_u: i32 = @as(i32, tp_bf) - @as(i32, want_bf);
+        if (@abs(diff_u) > 1) tp_bad += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), tp_bad);
 }
 
 test {

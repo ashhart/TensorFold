@@ -148,10 +148,9 @@ pub const Engine = struct {
         // the index drives MTP presence/root and the n-gram table spelling and layout
         const map = try weightMapOf(e.keep.allocator(), io, dir);
         const exl3 = e.cfg.quant_format == .exl3;
-        if (exl3 and o.world > 1) return error.Exl3OneRank;
         const tfq6 = if (exl3) null else try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
         if (exl3) try e.ck.add(dir, tables_bf16.file);
-        e.weights = if (exl3) try @import("exl3_load.zig").load(gpa, &e.driver, &e.ck, &e.cfg, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers, .exl3)) else try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.?.mtp_root, if (tfq6.?.has_tfq6) .{ .io = io, .dir = dir } else null);
+        e.weights = if (exl3) try @import("exl3_load.zig").load(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers, .exl3)) else try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.?.mtp_root, if (tfq6.?.has_tfq6) .{ .io = io, .dir = dir } else null);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
         e.tables = if (exl3)
@@ -180,7 +179,7 @@ pub const Engine = struct {
         e.pool = .{}; // before the scratch's dry run makes caches (unpaged: no pages yet)
         const live = try e.tables.spans(e.keep.allocator());
         e.ck.releaseExcept(live);
-        if (o.policy.head_screen and o.policy.kernels != .reference) e.weights.model.head_screen = try @import("head_screen.zig").build(gpa, &e.driver, &e.lib, e.stream, e.weights.model.head, &e.weights.buffers);
+        if (o.world == 1 and o.policy.head_screen and o.policy.kernels != .reference) e.weights.model.head_screen = try @import("head_screen.zig").build(gpa, &e.driver, &e.lib, e.stream, e.weights.model.head, &e.weights.buffers);
         e.arena = try hip.Arena.init(&e.driver, try e.fittedScratch());
         errdefer e.arena.deinit();
         if (exl3) if (e.weights.model.mtp) |*h| {
