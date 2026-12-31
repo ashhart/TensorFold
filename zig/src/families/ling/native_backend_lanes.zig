@@ -168,13 +168,7 @@ fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
 }
 
 fn draw(m: *Metal, s: *lanes.Stream, logits_: []const u16, pos: u64, mask: []const u32) !u32 {
-    for (logits_, m.values, 0..) |bits, *out, i| {
-        out.* = @bitCast(@as(u32, bits) << 16);
-        if (mask.len > 0 and !lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-    }
-    if (s.sampling) |sample| if (sample.temperature > 0)
-        return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-    return greedy(m.values);
+    return lanes.gpu_full.sampleGreedyHost(u16, m.a, logits_, m.values, s.sampling, null, pos, mask);
 }
 
 fn answer(m: *Metal, token: u32) !u64 {
@@ -466,16 +460,6 @@ fn release(ptr: *anyopaque, s: *lanes.Stream) void {
     m.state.reset(slot);
     const saved_taps = m.slots[slot].taps;
     m.slots[slot] = .{ .taps = saved_taps, .taps_end = 0 };
-}
-
-fn greedy(values: []const f32) u32 {
-    var best: f32 = -std.math.inf(f32);
-    var id: u32 = 0;
-    for (values, 0..) |v, i| if (v > best) {
-        best = v;
-        id = @intCast(i);
-    };
-    return id;
 }
 
 fn windowPosition(state: *State, slot: u32, record: Slot, kept: u32) void {
