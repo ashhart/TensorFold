@@ -215,6 +215,24 @@ pub const Slot = struct {
         return n;
     }
 
+    /// Detaches all mapped pages without returning unshared ones to free sets when async DMA completion is unknown.
+    pub fn quarantine(s: *Slot) Error!u32 {
+        const p = s.pool;
+        s.origin = null;
+        if (s.len == 0) return 0;
+        var before: [max_world]u32 = undefined;
+        s.reservedSpan(&before);
+        const old = s.len;
+        for (s.pages[0..old]) |pg| try p.retire(pg, 1);
+        s.len = 0;
+        p.unreserve(&before);
+        var after: [max_world]u32 = undefined;
+        s.reservedSpan(&after);
+        p.addReserved(&after);
+        s.mark(0, old);
+        return old;
+    }
+
     /// Sets the admission's reservation (null: none).
     pub fn reserve(s: *Slot, quota: ?u32) void {
         var before: [max_world]u32 = undefined;
@@ -260,6 +278,8 @@ pub const Pool = struct {
     slot_refs: []u16,
     /// pages held by something and by no slot (session entries alone): what parking can free
     entry_only: u32 = 0,
+    /// pages retired out of free sets because async transfer completion could not be established
+    quarantined: u32 = 0,
     slots: std.ArrayList(*Slot) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, layout: Layout, tokens: u64, world: u32, rank: u32) Error!Pool {
@@ -343,6 +363,13 @@ pub const Pool = struct {
         if (p.refs[pg] == 0) return error.DoubleFree;
         p.hold(pg, -1, -@as(i32, slot));
         if (p.refs[pg] == 0) p.free[pg % p.world].give(pg / p.world) catch return error.DoubleFree;
+    }
+
+    /// One holder lets go without returning the page to its free set at zero (quarantined against active DMA).
+    fn retire(p: *Pool, pg: u32, slot: u1) Error!void {
+        if (p.refs[pg] == 0) return error.DoubleFree;
+        p.hold(pg, -1, -@as(i32, slot));
+        if (p.refs[pg] == 0) p.quarantined += 1;
     }
 
     /// One more holder (a session entry or an in-flight job) of each page.
