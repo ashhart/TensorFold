@@ -121,8 +121,8 @@ pub fn runDsaMoeTreeConcurrent(
     const H = c.hidden;
     const has_ix = (d.indexer != null);
     const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
-    const sparse_active = use_sparse and prefix_len > c.dsa_topk;
-    const max_active_len = prefix_len + q_off + rows;
+    const max_active_len = @min(x.st.limits.max_ctx, prefix_len + q_off + rows);
+    const sparse_active = use_sparse and has_ix and max_active_len > c.dsa_topk;
     const splits: u32 = if (max_active_len <= 64) 1 else if (max_active_len <= 256) 4 else 16;
     const ta = kernels.DsaTreeArgs{
         .rows = rows,
@@ -158,8 +158,10 @@ pub fn runDsaMoeTreeConcurrent(
     layer.encodeMoeTopk(x, e, m, rows);
     layer.sync(e);
 
-    // Optional sparse indexer over committed prefix [0..prefix_len-1], overlapped with routed MoE!
-    if (d.indexer != null and sparse_active) {
+    // Joint sparse indexer over committed prefix + live ancestors [0..active_len-1], overlapped with routed MoE.
+    if (d.indexer) |*ix| if (sparse_active) {
+        const scores_stride: u32 = (max_active_len + 15) & ~@as(u32, 15);
+        const joint_mrows = sc.ref("tree_ix_mrows").at(16 * @sizeOf(kernels.DsaRow));
         const ia = kernels.DsaArgs{
             .rows = rows,
             .slot_keys = x.st.limits.max_ctx,
@@ -168,26 +170,40 @@ pub fn runDsaMoeTreeConcurrent(
             .splits = splits,
             .qkv_stride = stride,
             .has_ix = 1,
-            .scores_stride = (prefix_len + 15) & ~@as(u32, 15),
+            .scores_stride = scores_stride,
             .n_heads = c.attn_heads,
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
+        if (prefix_len > 0) {
+            if (sc.force_scalar_dsa) {
+                k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+            } else {
+                k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+            }
+            layer.stepRoutedStage(x, e, m, rows, &stage);
+            layer.sync(e);
+        }
+        @import("kernels_dsa.zig").treeIxScores(&k.dsa_long, e, sc.ref("ix_q"), sc.ref("ix_w"), qkv_all, ix.k_norm_w, ix.k_norm_b, anc_mask, sc.ref("ix_scores"), joint_mrows, .{
+            .rows = rows,
+            .slot = slot,
+            .prefix_len = prefix_len,
+            .qkv_stride = stride,
+            .q_off = q_off,
+            .n_heads = c.attn_heads,
+            .ix_heads = c.ix_heads,
+            .scores_stride = scores_stride,
+            .ix_w_scale = c.ixWeightScale(),
+        });
+        layer.sync(e);
         if (sc.force_scalar_dsa) {
-            k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+            k.dsaIxTopkSingle(e, sc.ref("ix_scores"), joint_mrows, sc.ref("topk_idx"), ia);
         } else {
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+            k.dsaIxTopk(e, sc.ref("ix_scores"), joint_mrows, sc.ref("topk_idx"), max_active_len, sc.dsaTopkScratch(), ia);
         }
         layer.stepRoutedStage(x, e, m, rows, &stage);
         layer.sync(e);
-        if (sc.force_scalar_dsa) {
-            k.dsaIxTopkSingle(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
-        } else {
-            k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), prefix_len, sc.dsaTopkScratch(), ia);
-        }
-        layer.stepRoutedStage(x, e, m, rows, &stage);
-        layer.sync(e);
-    }
+    };
 
     // Wave 3: Tree MQA Split (attends committed BF16 KV + live ancestors via anc_mask) || routed MoE
     k.dsaTreeMqaSplit(e, qkv_all, .{ .buf = kv_cache }, sc.ref("topk_idx"), anc_mask, sc.ref("dsa_partial"), ta);
@@ -252,8 +268,8 @@ pub fn runDsaTree(
     const H = c.hidden;
     const has_ix = (d.indexer != null);
     const stride = if (has_ix) c.dsaQkvIxDim() else c.dsaQkvDim();
-    const sparse_active = use_sparse and prefix_len > c.dsa_topk;
-    const max_active_len = prefix_len + q_off + rows;
+    const max_active_len = @min(x.st.limits.max_ctx, prefix_len + q_off + rows);
+    const sparse_active = use_sparse and has_ix and max_active_len > c.dsa_topk;
     const splits: u32 = if (max_active_len <= 64) 1 else if (max_active_len <= 256) 4 else 16;
     const ta = kernels.DsaTreeArgs{
         .rows = rows,
@@ -296,6 +312,8 @@ pub fn runDsaTree(
             .y_stride = c.ix_heads * c.ix_dim,
         });
         layer.sync(e);
+        const scores_stride: u32 = (max_active_len + 15) & ~@as(u32, 15);
+        const joint_mrows = sc.ref("tree_ix_mrows").at(16 * @sizeOf(kernels.DsaRow));
         const ia = kernels.DsaArgs{
             .rows = rows,
             .slot_keys = x.st.limits.max_ctx,
@@ -304,21 +322,35 @@ pub fn runDsaTree(
             .splits = splits,
             .qkv_stride = stride,
             .has_ix = 1,
-            .scores_stride = (prefix_len + 15) & ~@as(u32, 15),
+            .scores_stride = scores_stride,
             .n_heads = c.attn_heads,
             .ix_heads = c.ix_heads,
             .ix_w_scale = c.ixWeightScale(),
         };
-        if (sc.force_scalar_dsa) {
-            k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
-        } else {
-            k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+        if (prefix_len > 0) {
+            if (sc.force_scalar_dsa) {
+                k.dsaIxScoresScalar(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, ia);
+            } else {
+                k.dsaIxScores(e, sc.ref("ix_q"), sc.ref("ix_w"), .{ .buf = ix_cache }, ix_mrows, sc.ref("ix_scores"), prefix_len, true, ia);
+            }
+            layer.sync(e);
         }
+        @import("kernels_dsa.zig").treeIxScores(&k.dsa_long, e, sc.ref("ix_q"), sc.ref("ix_w"), qkv_all, ix.k_norm_w, ix.k_norm_b, anc_mask, sc.ref("ix_scores"), joint_mrows, .{
+            .rows = rows,
+            .slot = slot,
+            .prefix_len = prefix_len,
+            .qkv_stride = stride,
+            .q_off = q_off,
+            .n_heads = c.attn_heads,
+            .ix_heads = c.ix_heads,
+            .scores_stride = scores_stride,
+            .ix_w_scale = c.ixWeightScale(),
+        });
         layer.sync(e);
         if (sc.force_scalar_dsa) {
-            k.dsaIxTopkSingle(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), ia);
+            k.dsaIxTopkSingle(e, sc.ref("ix_scores"), joint_mrows, sc.ref("topk_idx"), ia);
         } else {
-            k.dsaIxTopk(e, sc.ref("ix_scores"), ix_mrows, sc.ref("topk_idx"), prefix_len, sc.dsaTopkScratch(), ia);
+            k.dsaIxTopk(e, sc.ref("ix_scores"), joint_mrows, sc.ref("topk_idx"), max_active_len, sc.dsaTopkScratch(), ia);
         }
         layer.sync(e);
     };
