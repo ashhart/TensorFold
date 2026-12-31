@@ -323,15 +323,11 @@ test "muse_glimmer hip vision: encodeImages post-transfer failures never UAF or 
     for (cases) |tc| {
         for ([_]bool{ false, true }) |fail_sync| {
             Mock.reset();
-            var arena = std.heap.ArenaAllocator.init(a);
-            defer arena.deinit();
-            // On failed sync with in-flight HtoD, Tower.encode retains host buffers; use arena there.
-            const ta = if (fail_sync and tc.fail_htod_at != 0) arena.allocator() else a;
             const e = try a.create(eng.Engine);
             defer a.destroy(e);
             const h = try initMockHip(a, e);
             defer freeMockKv(a, &e.kv);
-            const tower = try mockTowerForHip(ta, e);
+            const tower = try mockTowerForHip(a, e);
             h.tower = tower;
             defer {
                 Mock.s.fail_sync = false;
