@@ -6,6 +6,7 @@ const abi = @import("kernels_abi.zig");
 const Ref = abi.Ref;
 const DsaArgs = abi.DsaArgs;
 const DsaTopkPartArgs = abi.DsaTopkPartArgs;
+const DsaTreeIxArgs = abi.DsaTreeIxArgs;
 
 pub const ix_dim: u32 = 128;
 pub const max_ix_heads: u32 = 8;
@@ -132,6 +133,7 @@ pub const Pipelines = struct {
     topk_pick: mtl.Pipeline,
     topk_count: mtl.Pipeline,
     topk_emit: mtl.Pipeline,
+    tree_ix_scores: mtl.Pipeline,
 
     pub fn load(device: mtl.Device, lib: mtl.Library) !Pipelines {
         return .{
@@ -143,6 +145,7 @@ pub const Pipelines = struct {
             .topk_pick = try mtl.Pipeline.init(device, lib, "nc_dsa_topk_pick", false),
             .topk_count = try mtl.Pipeline.init(device, lib, "nc_dsa_topk_count", false),
             .topk_emit = try mtl.Pipeline.init(device, lib, "nc_dsa_topk_emit", false),
+            .tree_ix_scores = try mtl.Pipeline.init(device, lib, "nc_dsa_tree_ix_scores", false),
         };
     }
 
@@ -193,7 +196,7 @@ pub fn ixScores(
 ) void {
     const b = scoreBounds(active_len, a) orelse return;
     if (!scoreRefsFit(q_ix, w_ix, ix, mrows, scores, b)) return;
-    if (single_slot and a.rows >= 16) if (base_nax) |pipe| {
+    if (single_slot and a.rows >= 16 and active_len > a.topk) if (base_nax) |pipe| {
         e.setPipeline(pipe);
         bind(e, .{ q_ix, w_ix, ix, mrows, scores });
         e.setValue(a, 5);
@@ -294,10 +297,44 @@ pub fn ixTopk(
     e.dispatchGroups(mtl.Size.of(parts, a.rows, 1), mtl.Size.of(256, 1, 1));
 }
 
+/// Score live tree ancestors into ix_scores[r, prefix_len..] and write per-row joint DsaRow bounds.
+pub fn treeIxScores(
+    p: anytype,
+    e: anytype,
+    q_ix: anytype,
+    w_ix: anytype,
+    qkv_all: anytype,
+    ln_w: anytype,
+    ln_b: anytype,
+    anc_mask: anytype,
+    scores: anytype,
+    joint_mrows: anytype,
+    a: DsaTreeIxArgs,
+) void {
+    if (a.rows == 0 or a.ix_heads == 0 or a.ix_heads > max_ix_heads or a.scores_stride == 0) return;
+    const total_tree = std.math.add(u32, a.q_off, a.rows) catch return;
+    if (a.prefix_len >= a.scores_stride) return;
+    const q_need = checkedBytes(@as(u64, a.rows) * a.ix_heads * ix_dim, @sizeOf(u16)) orelse return;
+    const w_need = checkedBytes(@as(u64, a.rows) * a.ix_heads, @sizeOf(u16)) orelse return;
+    const qkv_need = checkedBytes(@as(u64, total_tree) * a.qkv_stride, @sizeOf(u16)) orelse return;
+    const ln_need = checkedBytes(ix_dim, @sizeOf(u16)) orelse return;
+    const anc_need = checkedBytes(a.rows, @sizeOf(u64)) orelse return;
+    const sc_need = checkedBytes(@as(u64, a.rows) * a.scores_stride, @sizeOf(f32)) orelse return;
+    const mr_need = checkedBytes(a.rows, @sizeOf(abi.DsaRow)) orelse return;
+    if (!refHasBytes(q_ix, q_need) or !refHasBytes(w_ix, w_need) or !refHasBytes(qkv_all, qkv_need) or
+        !refHasBytes(ln_w, ln_need) or !refHasBytes(ln_b, ln_need) or !refHasBytes(anc_mask, anc_need) or
+        !refHasBytes(scores, sc_need) or !refHasBytes(joint_mrows, mr_need)) return;
+    e.setPipeline(p.tree_ix_scores);
+    bind(e, .{ q_ix, w_ix, qkv_all, ln_w, ln_b, anc_mask, scores, joint_mrows });
+    e.setValue(a, 8);
+    e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(128, 1, 1));
+}
+
 test "nemochonk parallel DSA top-k partition schedule and ABI layout" {
     const t = std.testing;
     try t.expectEqual(@as(usize, 32), @sizeOf(DsaTopkPartArgs));
     try t.expectEqual(@as(usize, 48), @sizeOf(DsaArgs));
+    try t.expectEqual(@as(usize, 36), @sizeOf(DsaTreeIxArgs));
     try t.expectEqual(@as(u32, 1), topkParts(2049));
     try t.expectEqual(@as(u32, 1), topkParts(32768));
     try t.expectEqual(@as(u32, 33), topkParts(32769));
@@ -316,7 +353,7 @@ test "nemochonk DSA dispatchers refuse malformed inputs with zero GPU dispatches
     };
     const MockRef = struct { buf: MockBuf, off: usize = 0 };
     const MockScratch = struct { hist: MockRef, state: MockRef, blk_cnt: MockRef };
-    const MockPipe = enum { scalar, nax, m1, m4, m8, init, hist, pick, count, emit };
+    const MockPipe = enum { scalar, nax, m1, m4, m8, init, hist, pick, count, emit, tree_ix };
     const MockPipes = struct {
         ix_scores_m1: MockPipe = .m1,
         ix_scores_m4: MockPipe = .m4,
@@ -326,6 +363,7 @@ test "nemochonk DSA dispatchers refuse malformed inputs with zero GPU dispatches
         topk_pick: MockPipe = .pick,
         topk_count: MockPipe = .count,
         topk_emit: MockPipe = .emit,
+        tree_ix_scores: MockPipe = .tree_ix,
     };
     const MockEnc = struct {
         dispatches: usize = 0,
@@ -526,8 +564,13 @@ test "nemochonk DSA dispatchers refuse malformed inputs with zero GPU dispatches
 
         enc = .{};
         ixScores(&pipes, MockPipe.scalar, @as(?MockPipe, null), &enc, big, big, big, big, big, 65536, true, a16);
-        try t.expectEqual(@as(usize, 1), enc.dispatches);
         try t.expectEqual(MockPipe.m8, enc.last_pipe.?);
+        enc = .{};
+        ixScores(&pipes, MockPipe.scalar, @as(?MockPipe, .nax), &enc, big, big, big, big, big, 2048, true, a16);
+        try t.expectEqual(MockPipe.scalar, enc.last_pipe.?);
+        enc = .{};
+        ixScores(&pipes, MockPipe.scalar, @as(?MockPipe, .nax), &enc, big, big, big, big, big, 2049, true, a16);
+        try t.expectEqual(MockPipe.nax, enc.last_pipe.?);
     }
 
     // Parallel top-k executes 11 synchronized dispatches with 10 barriers on concurrent encoders.
@@ -537,5 +580,20 @@ test "nemochonk DSA dispatchers refuse malformed inputs with zero GPU dispatches
         try t.expectEqual(@as(usize, 11), enc.dispatches);
         try t.expectEqual(@as(usize, 10), enc.barriers);
         try t.expectEqual(MockPipe.emit, enc.last_pipe.?);
+    }
+
+    // Tree live-ancestor indexer refuses narrow stride / tiny buffers and dispatches valid pos >= 2048 trees.
+    {
+        const tgood = DsaTreeIxArgs{ .rows = 4, .slot = 0, .prefix_len = 2048, .qkv_stride = 4736, .scores_stride = 2064, .ix_heads = 4 };
+        var enc = MockEnc{};
+        var bad = tgood;
+        bad.scores_stride = 2048; // too narrow for prefix_len=2048 + live ancestors
+        treeIxScores(&pipes, &enc, big, big, big, big, big, big, big, big, bad);
+        try t.expectEqual(@as(usize, 0), enc.dispatches);
+        treeIxScores(&pipes, &enc, big, big, big, big, big, big, tiny, big, tgood);
+        try t.expectEqual(@as(usize, 0), enc.dispatches);
+        treeIxScores(&pipes, &enc, big, big, big, big, big, big, big, big, tgood);
+        try t.expectEqual(@as(usize, 1), enc.dispatches);
+        try t.expectEqual(MockPipe.tree_ix, enc.last_pipe.?);
     }
 }
