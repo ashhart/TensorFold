@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA grouped TFQ3 decode:** Preserve exact per-pair accumulation order in grouped TFQ3 MoE decode (#10239).
+
 - core: a spill store that waits for its lock in tests waits in every call (#12814). Thanks to @Bizuayeu.
 
 inkling2(metal): serve BF16 Semi-AR drafts through the Metal lane (#12354)
