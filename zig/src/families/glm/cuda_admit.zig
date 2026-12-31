@@ -1,13 +1,62 @@
-//! GLM's CUDA admission from config.json: TFQ by its files, EXL3 by its block, the rest ModelOpt.
+//! GLM's CUDA admission from config.json: TFQ by its files, EXL3 and FITQ 2.0 by their blocks, the rest ModelOpt.
 const std = @import("std");
 const core = @import("core");
+const cfg = @import("config.zig");
 const exl3 = @import("cuda_exl3.zig");
 const formats = @import("cuda_formats.zig");
+const v2 = core.fitq.v2;
+
+/// The FITQ release whose records cuda_fitq_load reads; config.json's `version` names it.
+pub const fitq_version = "2.0";
 
 /// Whether the engine reads this checkpoint; `is_tfq` from cuda_tfq3.isTfq3 (its tables, not config.json).
 pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, is_tfq: bool, why: *core.modelopt.Why) !void {
     if (is_tfq or plain(gpa, config_json)) return;
+    if (isFitq(gpa, config_json)) return fitqBlock(gpa, config_json, why);
     return if (exl3.isExl3(gpa, config_json)) exl3.admit(gpa, config_json, why) else formats.admit(gpa, config_json, why);
+}
+
+/// `admit`, then a FITQ checkpoint's fitq_manifest.json in `dir`: present, a regular file, no model.fitq beside it.
+pub fn admitIn(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, config_json: []const u8, is_tfq: bool, why: *core.modelopt.Why) !void {
+    try admit(gpa, config_json, is_tfq, why);
+    if (is_tfq or !isFitq(gpa, config_json)) return;
+    const found = v2.isDir(io, dir) catch |e| {
+        why.set("{s}: {t}", .{ v2.manifest_filename, e });
+        return e;
+    };
+    if (found) return;
+    why.set("config.json declares FITQ {s}, but the folder has no {s}", .{ fitq_version, v2.manifest_filename });
+    return error.MissingManifest;
+}
+
+/// Whether config.json's quantization block is FITQ's, as config_dsa reads it (top level, else text_config's).
+pub fn isFitq(gpa: std.mem.Allocator, config_json: []const u8) bool {
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, config_json, .{}) catch return false;
+    defer parsed.deinit();
+    return parsed.value == .object and cfg.isFitq(cfg.quantBlock(parsed.value.object));
+}
+
+/// Whether the experts read config.json's ModelOpt recipes: not for TFQ, EXL3, FITQ or a bf16 release.
+pub fn modelOpt(gpa: std.mem.Allocator, config_json: []const u8, is_tfq: bool) bool {
+    return !(is_tfq or exl3.isExl3(gpa, config_json) or isFitq(gpa, config_json) or plain(gpa, config_json));
+}
+
+/// FITQ's block: `version` "2.0", and core's check of its manifest name and tile order; else refused by name.
+fn fitqBlock(gpa: std.mem.Allocator, config_json: []const u8, why: *core.modelopt.Why) !void {
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, config_json, .{});
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.UnsupportedQuant;
+    const q = cfg.quantBlock(parsed.value.object) orelse return error.UnsupportedQuant;
+    const v = q.get("version") orelse .null;
+    if (v != .string or !std.mem.eql(u8, v.string, fitq_version)) {
+        why.set("FITQ version {s}: this engine reads FITQ {s} checkpoints", .{ if (v == .string) v.string else if (v == .null) "missing" else "not a string", fitq_version });
+        return error.UnsupportedQuant;
+    }
+    var fw: core.fitq.Why = .{};
+    v2.checkConfigObject(parsed.value.object, &fw) catch |e| {
+        why.set("FITQ {s}: {s}", .{ fitq_version, fw.text() });
+        return e;
+    };
 }
 
 /// GLM-5.4's bf16 release: a glm_loop config that names no quantization anywhere.
@@ -74,4 +123,65 @@ test "GLM EXL3: an all-EXL3 mul1 checkpoint is refused by name, before any weigh
     // a mul1 block under text_config is the same kind
     try testing.expectError(error.UnsupportedQuant, admit(gpa, "{\"text_config\": {\"quantization_config\": {\"quant_method\": \"exl3\", \"bits\": 4, \"codebook\": \"mul1\"}}}", false, &why));
     try testing.expectEqualStrings(exl3.mul1_refusal, why.text());
+}
+
+/// A glm5_next FITQ 2.0 checkpoint's quantization block, as FITQ's published configs write it.
+pub const fitq2_block =
+    \\{"model_type": "glm5_next", "quantization_config": {"quant_method": "fitq", "version": "2.0",
+    \\ "manifest": "fitq_manifest.json", "tile_order": "input_major"}}
+;
+
+test "GLM FITQ: a glm5_next FITQ 2.0 checkpoint is admitted by its block and manifest, not by ModelOpt's gate" {
+    const gpa = testing.allocator;
+    var why: core.modelopt.Why = .{};
+    try testing.expectError(error.NotModelOpt, formats.admit(gpa, fitq2_block, &why));
+    try testing.expectError(error.NotModelOpt, @import("cuda_experts.zig").wantsBlock32(gpa, fitq2_block));
+    try admit(gpa, fitq2_block, false, &why);
+    try testing.expect(isFitq(gpa, fitq2_block) and !modelOpt(gpa, fitq2_block, false));
+    const nested = "{\"text_config\": {\"quantization_config\": {\"quant_method\": \"fitq\", \"version\": \"2.0\", \"manifest\": \"fitq_manifest.json\"}}}";
+    try admit(gpa, nested, false, &why);
+    try testing.expect(!modelOpt(gpa, nested, false));
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(dir);
+    try testing.expectError(error.MissingManifest, admitIn(gpa, testing.io, dir, fitq2_block, false, &why));
+    try testing.expectEqualStrings("config.json declares FITQ 2.0, but the folder has no fitq_manifest.json", why.text());
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = v2.manifest_filename, .data = "{}" });
+    try admitIn(gpa, testing.io, dir, fitq2_block, false, &why);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "model.fitq", .data = "" });
+    try testing.expectError(error.AmbiguousFolder, admitIn(gpa, testing.io, dir, fitq2_block, false, &why));
+    // TFQ's tables, and the other formats, read no manifest
+    try admitIn(gpa, testing.io, "/nonexistent", fitq2_block, true, &why);
+    try admitIn(gpa, testing.io, "/nonexistent", "{\"quantization_config\": {\"quant_method\": \"exl3\", \"bits\": 4, \"codebook\": \"mcg\"}}", false, &why);
+    try testing.expect(modelOpt(gpa, "{\"quantization_config\": {\"quant_method\": \"modelopt\", \"quant_algo\": \"NVFP4\"}}", false));
+    try testing.expect(!modelOpt(gpa, spark_mul1, false) and !modelOpt(gpa, "{}", true));
+}
+
+test "GLM FITQ: another version, manifest name or tile order is refused by name before the folder is read" {
+    const gpa = testing.allocator;
+    var why: core.modelopt.Why = .{};
+    const cases = [_]struct { from: []const u8, to: []const u8, err: anyerror, why: []const u8 }{
+        .{ .from = "\"version\": \"2.0\"", .to = "\"version\": \"2.0-dev\"", .err = error.UnsupportedQuant, .why = "FITQ version 2.0-dev: this engine reads FITQ 2.0 checkpoints" },
+        .{ .from = "\"version\": \"2.0\"", .to = "\"version\": \"1.0\"", .err = error.UnsupportedQuant, .why = "FITQ version 1.0: this engine reads FITQ 2.0 checkpoints" },
+        .{ .from = "\"version\": \"2.0\"", .to = "\"version\": 2.0", .err = error.UnsupportedQuant, .why = "FITQ version not a string: this engine reads FITQ 2.0 checkpoints" },
+        .{ .from = "\"version\": \"2.0\",", .to = "", .err = error.UnsupportedQuant, .why = "FITQ version missing: this engine reads FITQ 2.0 checkpoints" },
+        .{ .from = "fitq_manifest.json", .to = "model.fitq", .err = error.BadQuantConfig, .why = "FITQ 2.0: config.json: bad quant_method or manifest" },
+        .{ .from = "\"manifest\": \"fitq_manifest.json\", ", .to = "", .err = error.BadQuantConfig, .why = "FITQ 2.0: config.json: missing manifest" },
+        .{ .from = "input_major", .to = "output_major", .err = error.BadQuantConfig, .why = "FITQ 2.0: config.json: tile_order != 'input_major'" },
+    };
+    for (cases) |x| {
+        const text = try std.mem.replaceOwned(u8, gpa, fitq2_block, x.from, x.to);
+        defer gpa.free(text);
+        try testing.expect(!std.mem.eql(u8, text, fitq2_block));
+        try testing.expectError(x.err, admitIn(gpa, testing.io, "/nonexistent", text, false, &why));
+        try testing.expectEqualStrings(x.why, why.text());
+    }
+}
+
+test "GLM FITQ: the CUDA engine admits by the folder and reads ModelOpt recipes only for ModelOpt checkpoints" {
+    const src = @embedFile("cuda_engine.zig");
+    try testing.expect(std.mem.indexOf(u8, src, "@import(\"cuda_admit.zig\").admitIn(gpa, io, checkpoint, text, is_tfq3, &why)") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "if (@import(\"cuda_admit.zig\").modelOpt(gpa, text, is_tfq3)) try @import(\"cuda_experts.zig\").wantsBlock32") != null);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "wantsBlock32("));
 }
