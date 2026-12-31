@@ -305,8 +305,6 @@ pub const Engine = struct {
         try e.runLayers(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
-    pub const forwardPrompt = nv_fwd.forwardPrompt;
-
     fn runSingleSlotLayers(e: *Engine, slot: usize, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
         const dummy_chain = [_]Chain{.{ .slot = slot, .p0 = 0, .tokens = e.host_ids[0..total_rows] }};
         try e.runLayers(&dummy_chain, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
@@ -364,6 +362,7 @@ pub const Engine = struct {
     /// Execute one combined DFlash-2 draft + 16-row target verify round in a single CUDA Graph (1 sync/round!).
     pub fn speculativeRound(e: *Engine, slot: usize, pos0: u64, anchor_tok: u32, out_drafts: []u32, out_picks: []Pick) !usize {
         const dr = e.drafter orelse return error.NoDraftHead;
+        if (e.nv.tp != null) return error.BadWindow; // no step tells --tp's other ranks of it
         const B: usize = dr.c.block_size;
         const B1: usize = B - 1;
         if (out_drafts.len < B1 or out_picks.len < B) return error.BadWindow;
@@ -437,7 +436,7 @@ pub const Engine = struct {
 
     /// Nodes a lone NVFP4 stream's draft walk may grow when `d` drafts are asked for (0: draft the chain instead).
     pub fn treeNodes(e: *const Engine, pos0: u64, d: usize, most: usize) usize {
-        if (e.tree_ops == null or e.w.nvfp4 == null) return 0;
+        if (e.tree_ops == null or e.w.nvfp4 == null or e.nv.tp != null) return 0; // --tp's ranks replay chains
         // The NVFP4 lane runs a 16-row tile for any narrower window, so the walk fills it where rows and context allow.
         const room: usize = @intCast(@min(@as(u64, e.nv.rows), @as(u64, e.kv.plan.context) -| pos0) -| 1);
         const nodes = @min(most, room);
@@ -447,7 +446,7 @@ pub const Engine = struct {
     /// Execute one 16-node DFlash-2 tree verify pass (graph-captured, 0-ULP bit-exact to serial).
     pub fn forwardTree(e: *Engine, slot: usize, base_pos: u64, tokens: []const u32, parents: []const i32) !void {
         const n = tokens.len;
-        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or (e.w.q4 == null and e.w.exl3 == null and (e.w.nvfp4 == null or n > e.max_logit_rows))) return error.BadWindow;
+        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or e.nv.tp != null or (e.w.q4 == null and e.w.exl3 == null and (e.w.nvfp4 == null or n > e.max_logit_rows))) return error.BadWindow;
         if (base_pos + @as(u64, n) > @as(u64, e.kv.plan.context)) return error.PastContext;
         for (tokens) |tok| if (tok >= e.w.config.vocab) return error.InvalidConfig;
         try tree_mod.buildTreeMeta(base_pos, parents, e.host_pos[0..n], e.host_tree_masks[0..n]);

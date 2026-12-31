@@ -95,12 +95,19 @@ pub fn textWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64
     return wts.textWeightBytes(gpa, io, dir);
 }
 
+/// This rank's text weight bytes, which admission checks before `open`; `open` itself refuses a world it cannot split.
+pub fn weightShare(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64, _: bool, rank: u32, world: u32) !u64 {
+    const full = try cfg_mod.Config.read(gpa, io, dir);
+    const local = full.local(.{ .rank = rank, .world = world }) catch return total;
+    return if (world == 1) total else layout.textWeightBytes(&local);
+}
+
 pub fn visionBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
     return 0;
 }
 
 pub fn drafterWeightBytes(gpa: std.mem.Allocator, io: std.Io, o: anytype) !u64 {
-    if (!o.drafts) return 0;
+    if (!o.drafts or o.rank != 0) return 0; // rank 0 alone drafts
     const ddir = o.drafter orelse return 0;
     const dc = try df2_mod.DConfig.loadFromDir(gpa, io, ddir);
     return dc.weightBytes();
@@ -162,7 +169,7 @@ pub fn open(
 
     const context = @min(o.context, own.weights.config.max_position);
     if (context == 0) return error.ContextOverWindow;
-    const drafts = o.drafts and o.drafter != null and place.rank == 0; // rank 0 alone drafts, from its whole lm_head
+    const drafts = o.drafts and o.drafter != null and place.rank == 0; // it holds the lm_head
     const room: u64 = if (o.room) |r| r.read(r.ctx) orelse 0 else std.math.maxInt(u64);
     const asked: usize = @intCast(std.math.clamp(o.lanes, 1, be.max_streams_cap));
     const per_slot_logits: u64 = if (place.rank == 0) be.MuseGlimmer.openBytes(own.weights.config.vocab, 1) else 0;
@@ -172,7 +179,8 @@ pub fn open(
     const scratch = try std.math.add(u64, try layout.scratchBytes(&own.weights.config, chunk_rows), df_wts + nv_scratch);
     const kv_plan = try layout.kvPlanForChunk(&own.weights.config, context, chunk_rows);
     const per_stream_total = try std.math.add(u64, try std.math.add(u64, kv_plan.stream_bytes, per_slot_logits), df_stream_ring);
-    const max_fit: u64 = if (scratch >= room) 0 else (room - scratch) / per_stream_total;
+    const avail_streams = room -| scratch;
+    const max_fit: u64 = avail_streams / per_stream_total;
     var fewest: u64 = @min(asked, max_fit);
     if (own.group) |*g| { // every rank holds the fewest streams any rank holds (its room, or its --parallel)
         var each: [tp.worlds[tp.worlds.len - 1]]u64 = undefined;
@@ -369,6 +377,11 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.NoStreamFits => "CUDA memory fits no Muse-Glimmer-1.5-30B stream after weights; lower --context or free device memory",
         error.UnsupportedTp, error.TpNeedsNvfp4 => worlds.refusal,
         error.TpNeedsTextOnly => "--tp serves text alone: drop --vision or serve images on one GPU (rank 0 alone would place the image rows)",
+        error.NoCommId => "Muse-Glimmer-1.5-30B's ranks meet over NCCL: give --master (rank 0's address) or set NCCL_COMM_ID to rank 0's address:port on both hosts",
+        error.RendezvousDisagree => "NCCL_COMM_ID differs from --master:--master-port: give one of them, or equal values",
+        error.MasterTooLong => "--master: too long for NCCL's root address (host:port in 320 bytes); give rank 0's address",
+        error.RankNeverSentId => "--tp: rank 0 did not send its NCCL communicator id before timeout",
+        error.RankNeverReady => "--tp: not every rank reported ready before timeout",
         error.RanksDisagree => "--tp: the ranks' checkpoint, program, TF_* settings or serving shape differ (the log names the field): every rank stops",
         error.TooManyTfSettings => "--tp: more than 256 TF_* settings are set; the ranks compare at most 256: unset some",
         error.TpBadStep, error.TpStepTooLarge, error.TpUnknownSnapshot => "--tp: rank 0's step did not reach the other ranks whole: every rank stops",

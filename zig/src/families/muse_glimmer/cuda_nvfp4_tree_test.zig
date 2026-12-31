@@ -93,7 +93,7 @@ pub const Rig = struct {
         try r.engine.attachTurbo(&r.q4, o.graphs);
         r.gpu.sc = &r.engine.sc;
         switch (o.format) {
-            .nvfp4 => try nv_fwd.attach(&r.engine, &r.nv_ops),
+            .nvfp4 => try nv_fwd.attach(&r.engine, &r.nv_ops, null),
             .q4 => r.w.q4 = .{ .gpa = t.allocator },
             .exl3 => r.w.exl3 = .{ .gpa = t.allocator },
         }
