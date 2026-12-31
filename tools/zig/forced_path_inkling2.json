@@ -927,6 +927,26 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_METAL_FP8_NAX41",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "metal-fp8-nax41-env-parser",
+      "selector": "zig/src/families/inkling2/metal_exl3/fp8_matmul.zig:202",
+      "alternatives": [
+        {
+          "value": null,
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [

@@ -89,6 +89,7 @@
     "TF_KV_SHARE",
     "TF_LOAD_DIRECT",
     "TF_METAL4",
+    "TF_METAL_FP8_NAX41",
     "TF_METAL_IDLE_RESIDENCY_HOLD",
     "TF_MINIMAX_RANK",
     "TF_MINIMAX_WORLD",
@@ -1169,6 +1170,27 @@
         },
         {
           "value": "0",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_METAL_FP8_NAX41",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "metal-fp8-nax41-env-parser",
+      "selector": "zig/src/families/inkling2/metal_exl3/fp8_matmul.zig:202",
+      "alternatives": [
+        {
+          "value": null,
+          "expect": "equal"
+        },
+        {
+          "value": "1",
           "expect": "equal"
         }
       ],
