@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM-5.3 Metal MLX affine 4-bit/64 config contract**: classified uniform affine 4-bit/64 vs mixed-width MLX checkpoints ahead of weight load with named refusals, preserving EXLR8 and split-TFQ precedence (#12858).
+
 - NemoChonk: share DFlash2 config parser and backend-neutral `TapPlan` between Metal and CUDA (#12857).
 
 - TP RoCE: add `--encrypt-link` (AES-256-GCM sealed tensor link) so `--confidential` admits DeepSeek-V4.1 `--tp 2` with `--rank-secret` (#12836, carries #12754, closes #12686). Thanks to @kotevcode.
