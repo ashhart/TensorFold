@@ -256,3 +256,27 @@ test "find and rfind return minus one while index and rindex raise on absence" {
     try expect("{{ 'abc'.rindex('x') }}", "{}", .{ .text = null, .raised = null });
     try expect("{{ 'ababa'.find('ba', 2) }} {{ 'ababa'.rfind('ba') }}", "{}", .{ .text = "3 3", .raised = null });
 }
+
+test "jinja comparison test aliases and lower/upper tests match Jinja2" {
+    try expect(
+        "{{ 2 is eq 2 }}|{{ 2 is equalto 2 }}|{{ 2 is ne 3 }}|{{ 2 is lt 3 }}|{{ 2 is lessthan 3 }}|{{ 2 is le 2 }}|{{ 3 is le 2 }}|{{ 3 is gt 2 }}|{{ 3 is greaterthan 2 }}|{{ 2 is ge 2 }}|{{ 1 is ge 2 }}",
+        "{\"messages\":[]}",
+        .{ .text = "True|True|True|True|True|True|False|True|True|True|False", .raised = null },
+    );
+    try expect(
+        "{{ [1,2,3,4] | select('le', 2) | list }}|{{ [1,2,3,4] | select('<=', 2) | list }}|{{ [1,2,3,4] | select('lt', 3) | list }}|{{ [1,2,3,4] | select('ge', 3) | list }}|{{ [1,2,3,4] | select('gt', 3) | list }}|{{ [1,2,3,4] | select('ne', 2) | list }}|{{ [1,2,3,4] | select('eq', 2) | list }}|{{ [1,2,3,4] | select('==', 2) | list }}|{{ [1,2,3,4] | select('!=', 2) | list }}|{{ [1,2,3,4] | select('lessthan', 2) | list }}|{{ [1,2,3,4] | select('greaterthan', 3) | list }}",
+        "{\"messages\":[]}",
+        .{ .text = "[1, 2]|[1, 2]|[1, 2]|[3, 4]|[4]|[1, 3, 4]|[2]|[2]|[1, 3, 4]|[1]|[4]", .raised = null },
+    );
+    try expect(
+        "{{ 'abc123' is lower }}|{{ 'Abc' is lower }}|{{ '123' is lower }}|{{ '' is lower }}|{{ 'ABC123' is upper }}|{{ 'aBC' is upper }}|{{ 'straße' is lower }}|{{ 'ΟΔΥΣΣΕΥΣ' is upper }}|{{ 'οδυσσευς' is lower }}|{{ 'ǅ' is lower }}|{{ 'ǅ' is upper }}|{{ 'aǅ' is lower }}|{{ 'Aǅ' is upper }}|{{ ['a','B','c1','DE'] | select('lower') | list }}|{{ ['a','B','c1','DE'] | select('upper') | list }}|{{ undefined_name is lower }}",
+        "{\"messages\":[]}",
+        .{ .text = "True|False|False|False|True|False|True|True|True|False|False|False|False|['a', 'c1']|['B', 'DE']|False", .raised = null },
+    );
+    // U+1D400 (identity under case maps, uppercase) and U+1D2C (case-ignorable, lowercase).
+    try expect(
+        "{{ '\u{1D400}' is lower }}|{{ '\u{1D400}' is upper }}|{{ 'a\u{1D400}' is lower }}|{{ 'A\u{1D400}' is upper }}|{{ '\u{1D2C}' is lower }}|{{ '\u{1D2C}' is upper }}|{{ 'a\u{1D2C}' is lower }}|{{ 'A\u{1D2C}' is upper }}|{{ '123😀' is lower }}|{{ '123😀' is upper }}",
+        "{\"messages\":[]}",
+        .{ .text = "False|True|False|True|True|False|True|False|False|False", .raised = null },
+    );
+}

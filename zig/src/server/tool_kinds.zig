@@ -183,6 +183,14 @@ fn intersectKinds(kinds: ?Kinds, other: ?Kinds) ?Kinds {
     return k.intersectWith(o);
 }
 
+/// One local `$ref` hop's target; null when `value` has no string `$ref` or points nowhere.
+pub fn resolveOne(a: Allocator, value: Value, root: Value) Allocator.Error!?Value {
+    if (value != .object) return null;
+    const ref = value.get("$ref") orelse return null;
+    if (ref != .string) return null;
+    return resolvePointer(a, root, ref.string);
+}
+
 /// A bounded local reference chain's target; null for an external, missing or recursive reference.
 pub fn resolved(a: Allocator, value: Value, root: Value) Allocator.Error!?Value {
     var current = value;
@@ -333,4 +341,37 @@ test "security: schemaKinds bounds nested combiners, chained refs and wide fan-o
     try wide.appendSlice(a, ",{\"type\":\"string\"}]}");
     const wide_schema = (try json.parse(a, wide.items)).ok;
     try std.testing.expectEqual(@as(?Kinds, null), try schemaKinds(a, wide_schema, wide_schema));
+}
+
+test "resolvePointer decodes RFC 6901 ~1/~0 escapes and URI fragment percent escapes without double-unescaping" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = (try json.parse(a,
+        \\{"$defs":{
+        \\  "Foo Bar":{"type":"integer"},
+        \\  "a/b":{"type":"boolean"},
+        \\  "a~b":{"type":"string"},
+        \\  "a~1b":{"type":"null"},
+        \\  "Foo Bar/Baz~Qux":{"type":"number"}
+        \\}}
+    )).ok;
+    const cases = [_]struct { ref: []const u8, kind: Kind }{
+        .{ .ref = "#/$defs/Foo%20Bar", .kind = .integer },
+        .{ .ref = "#/$defs/a~1b", .kind = .boolean },
+        .{ .ref = "#/$defs/a~0b", .kind = .string },
+        .{ .ref = "#/$defs/a~01b", .kind = .null },
+        .{ .ref = "#/$defs/Foo%20Bar~1Baz~0Qux", .kind = .number },
+        .{ .ref = "#/$defs/a%7E1b", .kind = .boolean },
+        .{ .ref = "#/$defs/a%7E0b", .kind = .string },
+    };
+    for (cases) |c| {
+        const ref_obj = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"$ref\":\"{s}\"}}", .{c.ref}))).ok;
+        const kinds = (try schemaKinds(a, ref_obj, doc)).?;
+        try std.testing.expect(kinds.contains(c.kind));
+    }
+    for ([_][]const u8{ "#/$defs/a~2b", "#/$defs/a~", "#/$defs/Foo%2GBar", "#/$defs/Foo%2" }) |bad| {
+        const ref_obj = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"$ref\":\"{s}\"}}", .{bad}))).ok;
+        try std.testing.expectEqual(@as(?Value, null), try resolveOne(a, ref_obj, doc));
+    }
 }
