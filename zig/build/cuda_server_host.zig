@@ -8,7 +8,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     // the HTTP server's unit tests (zig/src/server/root.zig), which the macOS build runs, on Linux hosts too
     b.step("test-qwen35-probe-cache-host", "Actual startup probe cache identity parity, misses and verify controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"probe cache:"} })).step);
     {
-        // No other test root imports engines.zig, so its linkRefusal test is built here over the engine-less `none` module.
+        // Only this builds engines.zig's linkRefusal test, over the engine-less `none` module.
         const no_engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/none.zig"), .target = host, .optimize = test_optimize, .imports = &.{.{ .name = "engine_api", .module = native_modules.api }} });
         const link_refusal_tests = b.createModule(.{
             .root_source_file = b.path("zig/src/server/engines.zig"),
