@@ -123,6 +123,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/deepseek_v41/session_slots_cli.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/glm/cuda_l2pf.zig", "get(k[0])"): ("TF_GLM_L2PF_MB", "TF_GLM_L2PF_CTAS", "TF_GLM_L2PF_PACE_GBPS"),
     ("zig/src/families/glm/cuda_native_loop.zig", "ranks.environment(d[0])"): ("TF_GLM_SHARED", "TF_GLM_MULTI_FILL"),
+    ("zig/src/families/glm/cuda_p2p.zig", "@import(\"profile\").lookup(name)"):
+        ("TF_GLM_P2P_GATHER", "TF_GLM_P2P_GATHER_MAX_KB", "TF_GLM_P2P_GATHER_TIMEOUT_S"),
     ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS"),
     ("zig/src/families/liquid/cuda_native.zig", "@import(\"profile\").lookup(F.pages_env)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
