@@ -41,8 +41,8 @@ extern "C" __global__ void __launch_bounds__(512) tf_glm_p2p_gather(const uint4*
                                                                      const uint32_t* my_flags, int64_t slot16,
                                                                      uint32_t epoch, uint64_t timeout_ns,
                                                                      uint32_t* status) {
-  using namespace glm_p2p;
   glm_pdl::enter(); // the gather follows the stream's prior kernel; its writes (the staged partials) must be visible
+  using namespace glm_p2p;
   const int b = blockIdx.x;
   const int64_t per = (n16 + gridDim.x - 1) / gridDim.x;
   const int64_t lo = min(n16, (int64_t)b * per), hi = min(n16, lo + per);
