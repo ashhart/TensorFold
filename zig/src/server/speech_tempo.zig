@@ -17,7 +17,7 @@ pub fn stretch(a: Allocator, input: []const f32, sample_rate: u32, speed: f64) E
     const target_f = @round(@as(f64, @floatFromInt(input.len)) / speed);
     const target_len: usize = @max(@as(usize, 1), @as(usize, @intFromFloat(target_f)));
 
-    var win: usize = @max(@as(usize, 64), (sample_rate * 30) / 1000);
+    var win: usize = @max(@as(usize, 64), (@as(usize, sample_rate) * 30) / 1000);
     win = (win + 3) & ~@as(usize, 3);
     const max_win = @min(@max(@as(usize, 1), input.len / 2), target_len);
     win = @min(win, max_win) & ~@as(usize, 3);
@@ -278,4 +278,11 @@ test "WSOLA overlap sums stay finite for extreme finite samples" {
     const stretched = try stretch(std.testing.allocator, &input, 44100, 2.0);
     defer std.testing.allocator.free(stretched);
     for (stretched) |sample| try std.testing.expect(std.math.isFinite(sample));
+}
+
+test "speech tempo stretch widens sample_rate before window multiplication" {
+    const pcm: [128]f32 = @splat(0.1);
+    const out = try stretch(std.testing.allocator, &pcm, 200_000_000, 1.5);
+    defer std.testing.allocator.free(out);
+    try std.testing.expect(out.len > 0);
 }

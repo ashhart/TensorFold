@@ -8,6 +8,7 @@ parsed: std.json.Parsed(std.json.Value),
 
 /// Hash two-space JSON without the validated annotation and keep the key order and number tokens.
 pub fn matchesOriginal(cfg: @This(), expected: [32]u8) bool {
+    if (cfg.parsed.value != .object) return false;
     const root = cfg.parsed.value.object;
     if (!root.contains("quantization_config")) return false;
     var buf: [4096]u8 = undefined;
@@ -38,4 +39,11 @@ fn withinDepth(value: std.json.Value, depth: usize) bool {
     if (depth >= 128) return false;
     for (children) |child| if (!withinDepth(child, depth + 1)) return false;
     return true;
+}
+
+test "matchesOriginal refuses non-object JSON values without panicking" {
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "null", .{});
+    defer parsed.deinit();
+    const cfg: @This() = .{ .model_type = "qwen3", .sha256 = @splat(0), .parsed = parsed };
+    try std.testing.expect(!cfg.matchesOriginal(@splat(0)));
 }
