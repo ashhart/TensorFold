@@ -15,6 +15,7 @@ const dsd = @import("dspark_dev.zig");
 const rows_mod = @import("dspark_rows.zig");
 const ph = @import("phases.zig");
 const gpu_device = @import("dspark_gpu_device.zig");
+const full_mk = @import("dspark_full_markov.zig");
 
 pub const Error = error{ Slots, NotAPrefix, NoWeight, CandidateWidth, BadCandidates };
 
@@ -51,6 +52,8 @@ pub const GpuPass = struct {
     hid: []f32,
     /// TF_DSV41_DRAFT_GRAPHS (dspark_dev.zig): candidates on the device, the pass graphed; null: the host step
     dev: ?*dsd.Dev = null,
+    /// TF_DSV41_DRAFT_FULL_MARKOV=1: opt-in full-vocabulary Markov chain before top-k selection (default off).
+    full_markov: full_mk.State = .{},
     /// the last eager pass's logits (a check pass compares the device candidates with the host's on them)
     last_logits: u64 = 0,
     last_v: usize = 0,
@@ -147,8 +150,12 @@ pub const GpuPass = struct {
             x.head = i;
         };
         var publish_pick = false;
+        x.full_markov.enabled = try full_mk.fromEnv();
         const mode = try dsd.modeFromEnv();
-        if (mode != .host) {
+        if (x.full_markov.enabled) {
+            if (mode != .host and !quiet) std.log.scoped(.dsv41).warn("dspark full-markov: TF_DSV41_DRAFT_FULL_MARKOV=1 bypasses top-64 TF_DSV41_DRAFT_GRAPHS shortlist", .{});
+            if (!quiet) std.log.scoped(.dsv41).info("dspark full-markov: TF_DSV41_DRAFT_FULL_MARKOV=1 active (vocab={d}, rank={d}, world={d}, gpu_top1={})", .{ V, rank, world, r.kernels.others(r.stream).f.ds_markov_full != null });
+        } else if (mode != .host) {
             if (r.kernels.others(r.stream).f.ds_cands == null) {
                 if (!quiet) std.log.scoped(.dsv41).warn("draft graphs: TF_DSV41_DRAFT_GRAPHS set, but the glue fatbin has no ds_cands kernel: the host step", .{});
             } else {
@@ -194,6 +201,7 @@ pub const GpuPass = struct {
             if (x.stats.device_starts + x.stats.device_dropped > 0) std.log.scoped(.dsv41).info("draft graphs: {d} speculative passes started from the device pick, {d} unused", .{ x.stats.device_starts, x.stats.device_dropped });
             d.deinit();
         }
+        x.full_markov.deinit(gpa);
         if (x.send) |*b| b.free();
         if (x.gathered) |*b| b.free();
         if (x.head4) |h| h.deinit(gpa);
@@ -425,6 +433,9 @@ pub const GpuPass = struct {
         defer scratch.deinit();
         const tc = ph.start(x.f.phases, .@"draft.chain");
         defer tc.stop();
+        if (x.full_markov.enabled) {
+            return x.full_markov.finishSlot(x.gpa, scratch.allocator(), x.f, x.f.runner, x.markov, x.conf != null, 0, c, a.anchor, a.params, if (x.conf != null) x.hid else null, out[0].drafts, out[0].conf, out[0].cand, out[0].base);
+        }
         try dspark.chain(scratch.allocator(), x.markov, x.cand, x.cval, c, a.anchor, a.params, if (x.conf != null) x.hid else null, out[0].drafts, out[0].conf);
         // trees (lanes' siblings): the gathered candidates and base logits [block][world x k]
         if (out[0].cand) |cd| {

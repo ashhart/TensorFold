@@ -464,6 +464,7 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
     if (std.mem.eql(u8, step, "widen"))
         return k.widenF32(try r.tensorAddr(c.args[0].arg.t), try r.tensorAddr(c.args[1].arg.t), numel(c.args[0].arg.t));
     if (std.mem.eql(u8, step, "ds_out")) {
+        if (x.full_markov.enabled) return x.full_markov.gatherStep(x.gpa, x.f, r, c.args[0].arg.t, c.args[1].arg.t, &x.send, &x.gathered, x.hid, x.one.conf != null);
         if (x.dev) |dv| if (dv.on()) {
             x.last_logits = try r.tensorAddr(c.args[0].arg.t);
             x.last_v = @intCast(c.args[0].arg.t.shape[1]);
