@@ -62,6 +62,8 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - **Qwen3.6-35B-A3B Living Weights family & pocket math**: registered `qwen3_5_moe` in `living.families.all` and extracted portable group-64 SwiGLU MoE pocket math, shard traversal checks, and central-FD tests (#12856).
 
+- ling (Metal, CUDA): add lossless BF16 LLaDA3.0-Air-Preview (`llada3_moe_vl`) support, row-invariant Metal 4 NAX BF16 routed MoE, and native BiKDA/TVCE self-spec block diffusion drafting (#12821).
+
 - Nanbeige4.3-3B on CUDA: `--drafter-bits 4` (default) rounds the DFlash2 drafter's fusion and layer projections to NVFP4 at load (`0` keeps BF16), with served tokens unchanged (#12691). Thanks to @Bizuayeu.
 
 - qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE rates, and non-text exclusion (#12827, @swbiggart)
