@@ -79,7 +79,7 @@ pub fn dsaMqaDirect(
     out: Ref,
     a: DsaArgs,
 ) void {
-    if (a.rows >= 32) {
+    if (a.rows >= 32 and a.n_heads % 16 == 0) {
         if (a.use_sparse != 0) if (k.dsa_mqa_nax_sparse) |p| {
             e.setPipeline(p);
             bind(e, .{ qkv, kv, mrows, topk_idx, out });
