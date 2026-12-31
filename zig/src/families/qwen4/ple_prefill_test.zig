@@ -357,7 +357,6 @@ test "Qwen4 CUDA PLE staging: read-ahead cap is shared across chunks without cha
 }
 
 test "Qwen4 CUDA PLE staging: production window shares read-ahead cap across chunks and reports pinned high water" {
-    const t = std.testing;
     var policy = try ngram.Policy.init(t.allocator, 2, 2, 512, 2, 17, 7, 0);
     defer policy.deinit();
     const view = policy.view();
@@ -429,7 +428,6 @@ test "Qwen4 CUDA PLE staging: production window shares read-ahead cap across chu
 }
 
 test "Qwen4 CUDA PLE decode graph staging: stageRowsTo records actual pinned high water" {
-    const t = std.testing;
     var policy = try ngram.Policy.init(t.allocator, 2, 2, 32, 2, 17, 7, 0);
     defer policy.deinit();
     const view = policy.view();
