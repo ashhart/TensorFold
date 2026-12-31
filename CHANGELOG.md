@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer Metal: yield warm passes with 150ms warm_quiet and disable decoded reply keeps (#12525)
+
 - core(rows_file): stage Linux drop_cache writes through O_DIRECT to avoid page-cache churn (#12740). Thanks to @discochuck.
 
 - qwen4: catalog NVFP4 routed experts and read them past the OS file cache (#11339). Thanks to @ThinkOffApp.
