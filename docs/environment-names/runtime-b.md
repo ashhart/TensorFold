@@ -229,6 +229,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_WO_BF16_FAST` | release, tool, test | other |
 | `TF_WO_BF16_SG` | release, tool, test | other |
 | `TF_WO_BF16_TILED` | release, tool, test | other |
+| `TF_WO_MLX8_DEEPK_4R` | release, tool, test | other |
 | `TF_WO_MLX8_FAST` | release, tool, test | other |
 | `TF_WO_MLX8_SG` | release, tool, test | other |
 | `TF_WO_MLX8_SG64` | release, tool, test | other |
