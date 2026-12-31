@@ -108,10 +108,10 @@ python3 tools/bench_concurrent.py URL MODEL --levels 8 --temperatures 0 --tokens
 # drafts against --no-drafts prompt by prompt, both at --parallel 1
 tensorfold-native serve CHECKPOINT --context 40960 --parallel 1 --prompt-cache-gib 0
 python3 tools/bench_concurrent.py URL MODEL --levels 1 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
-# the KL, B and then F, the FP8 folder, each against CHECKPOINT
+# the KL, B and then F, the FP8 folder, each against CHECKPOINT; tfq6 and fp8 are new folders
 A="--context 40960 --parallel 1 --no-drafts"
-python3 kl.py run tools/quality_receipt run --out tfq6 --tokens 192 --paths prompt --bin tensorfold-native --ref-model CHECKPOINT --opt-model B --ref-args "$A" --opt-args "$A" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint tfq6
-python3 kl.py run tools/quality_receipt run --out fp8 --tokens 192 --paths prompt --bin tensorfold-native --ref-model CHECKPOINT --opt-model F --ref-args "$A" --opt-args "$A" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint fp8
+python3 kl.py run tools/quality_receipt run --out tfq6 --tokens 192 --paths prompt --bin "$(command -v tensorfold-native)" --ref-model CHECKPOINT --opt-model B --ref-args "$A" --opt-args "$A" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint tfq6
+python3 kl.py run tools/quality_receipt run --out fp8 --tokens 192 --paths prompt --bin "$(command -v tensorfold-native)" --ref-model CHECKPOINT --opt-model F --ref-args "$A" --opt-args "$A" --ref-switch context-40960 --opt-switch context-40960 --head COMMIT --device gb10-128g --ref-checkpoint released --opt-checkpoint fp8
 python3 kl.py table tfq6 fp8
 ```
 
