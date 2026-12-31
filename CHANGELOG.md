@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+inkling2(metal): register the 19 BF16 Semi-AR kernels and launch bindings (#12353)
+
 - DeepSeek-V4.1 CUDA TP: agree DSpark draft enablement across all ranks at boot before opening checkpoint packs (#12809)
 
 - Core tests: ensure gated async writers fence active sliced gathers and exit before durable-point test fixtures return (#12766)
