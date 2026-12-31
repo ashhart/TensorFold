@@ -48,7 +48,7 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--precog-dir", args.precog_dir != null }, // reads and writes request state files on disk
         .{ "--fsr-route-trace", args.fsr_trace != null },
         .{ "--cortheon", args.cortheon },
-        .{ "--tp", args.tp > 1 }, // prompt token ids go to the other ranks
+        .{ "--tp", args.tp > 1 and !sealedPair(args) }, // prompt token ids and tensors go to the other ranks
         .{ "--speed-up", args.speed_up != null }, // and to the other Mac
         .{ "--vision-urls", args.vision_urls }, // a request's URL, path and query fetched over the network
         .{ "--vision-pdf", args.vision_pdf }, // a request's PDF parsed in a child process, which no deny-attach covers
@@ -66,6 +66,11 @@ pub fn kept(args: cli.Args) ?[]const u8 {
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;
+}
+
+/// Two ranks whose links are all sealed: --encrypt-link's tensor path, and the TCP links under --rank-secret.
+fn sealedPair(args: cli.Args) bool {
+    return args.tp == 2 and args.encrypt_link and args.rank_secret;
 }
 
 /// The refused variables `env` sets, sorted by name; their values are never read.
@@ -220,6 +225,7 @@ pub fn enforceWith(a: Allocator, args: cli.Args, env: ?*const std.process.Enviro
 pub fn enforce(a: Allocator, args: cli.Args, env: ?*const std.process.Environ.Map) !?[]const u8 {
     if (!args.confidential) return null;
     if (try enforceWith(a, args, env, native_ops)) |why| return why;
+    if (args.encrypt_link) @import("sys").load_policy.allowVerbs();
     @import("sys").load_policy.confine();
     @import("confidential_output.zig").confine();
     return null;

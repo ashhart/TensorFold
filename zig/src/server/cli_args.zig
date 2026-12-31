@@ -146,6 +146,8 @@ pub const Args = struct {
     rank_given: bool = false,
     master: []const u8 = "",
     master_port: u16 = 29551,
+    encrypt_link: bool = false, // seal the ranks' tensor traffic (fabric/tp/link_seal.zig)
+    rank_secret: bool = false, // --rank-secret named a key file
     policy: []const u8 = "", // every --policy joined by commas
     // DeepSeek-V4.1's start-up inputs (cli_dsv41.zig): each also sets the setting its engine reads
     dsv41_assets: ?[]const u8 = null,

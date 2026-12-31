@@ -12,7 +12,7 @@ const int = cli.int;
 const float = cli.float;
 const gib = cli.gib;
 
-pub const flags = [_]cli.Flag{ .{ .name = "--rank-secret", .path = true, .native = cli.served("--tp") }, .{ .name = "--auto-serve-tuner", .native = true }, .{ .name = "--autotune-serve", .kind = .store_true, .native = true } };
+pub const flags = [_]cli.Flag{ .{ .name = "--rank-secret", .path = true, .native = cli.served("--tp") }, .{ .name = "--auto-serve-tuner", .native = true }, .{ .name = "--autotune-serve", .kind = .store_true, .native = true }, .{ .name = "--encrypt-link", .kind = .store_true, .native = cli.served("--tp") } };
 
 /// The CUDA build's --device, --segments and --precision; false for any other flag.
 pub fn cudaFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Usage) error{ Usage, OutOfMemory }!bool {
@@ -76,6 +76,9 @@ pub fn gpuFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Us
         const path = try a.dupeSentinel(u8, v, 0);
         _ = auth.Secret.fromFile(path) catch |e| return fail(u, a, "argument --rank-secret: {s}: '{s}'", .{ auth.explain(e) orelse @errorName(e), v });
         if (sys.env.setenv(auth.env_name, path, 1) != 0) return fail(u, a, "argument --rank-secret: the environment could not be set", .{});
+        out.rank_secret = true;
+    } else if (is(name, "--encrypt-link")) {
+        out.encrypt_link = true;
     } else if (is(name, "--embedding-residency")) {
         out.embedding_residency = std.meta.stringToEnum(api.EmbeddingResidency, v) orelse return fail(u, a, "argument --embedding-residency: auto, device, or host: '{s}'", .{v});
     } else if (is(name, "--mtp-drafts")) {
@@ -145,6 +148,9 @@ test "security: --rank-secret takes only a key file its owner alone can read, an
         _ = c.close(fd);
         if (mode == 0o600) {
             try std.testing.expect(try gpuFlag(a, &args, "--rank-secret", path, &u));
+            try std.testing.expect(args.rank_secret and !args.encrypt_link);
+            try std.testing.expect(try gpuFlag(a, &args, "--encrypt-link", "", &u));
+            try std.testing.expect(args.encrypt_link);
             try std.testing.expectEqualStrings(path, sys.getenv(auth.env_name).?);
             try std.testing.expect((try auth.Secret.fromEnv()).keyed);
         } else {

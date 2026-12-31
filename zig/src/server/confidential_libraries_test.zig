@@ -130,3 +130,13 @@ test "confidential: a symlink inside the engine's folder is judged by its target
     try tmp.dir.symLink(t.io, sub, "engine/lib/door", .{ .is_directory = true });
     try t.expect(!policy.allowedIn(&here, try at.path(&buf, folder, "door/../libtfgrammar.so")));
 }
+
+test "confidential libraries: --encrypt-link adds the verbs library's name on Linux, and nothing else" {
+    policy.release();
+    defer policy.release();
+    try t.expect(!policy.allowedIn(&.{}, "libibverbs.so.1"));
+    policy.allowVerbs();
+    try t.expectEqual(@import("builtin").os.tag == .linux, policy.allowedIn(&.{}, "libibverbs.so.1"));
+    try t.expect(!policy.allowedIn(&.{}, "libmlx5.so.1"));
+    try t.expect(!policy.allowedIn(&.{}, "/tmp/libibverbs.so.1"));
+}

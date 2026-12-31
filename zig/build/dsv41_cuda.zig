@@ -40,6 +40,7 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addImport("dsv41_kernels", dk);
     const tp = @import("tp.zig").module(b, target, optimize, cuda);
     m.addImport("tp", tp);
+    m.addImport("tp_kernel", @import("tp.zig").mailboxModule(b)); // --encrypt-link's RoCE kernels (-Dtp-nvcc)
     m.addImport("fabric", b.createModule(.{
         .root_source_file = b.path("zig/src/fabric/fabric.zig"),
         .target = target,
