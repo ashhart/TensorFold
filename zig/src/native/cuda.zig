@@ -189,6 +189,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .moss_image => return @import("moss_image_host.zig").open(a, gpa, io, o, problem),
         .ideogram46 => return @import("ideogram46_host.zig").open(a, gpa, io, o, problem),
         .qwen_image21 => return @import("qwen_image_host.zig").open(a, gpa, io, o, problem),
+        .ltx2 => return @import("ltx2_cuda_host.zig").open(a, gpa, io, o, problem),
         .none => {},
     }
     if (refusals.backend(o)) |why| {

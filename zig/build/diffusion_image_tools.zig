@@ -6,4 +6,5 @@ pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("moss_image_tools.zig").install(b, target, optimize, strip orelse false, cuda, core);
     @import("qwen_image_tools.zig").install(b, target, optimize, strip, cuda, core);
     @import("ideogram46_tools.zig").install(b, target, optimize, strip, cuda, core);
+    @import("ltx2_tools.zig").install(b, target, optimize, strip, cuda, core);
 }

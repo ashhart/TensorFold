@@ -4,7 +4,8 @@ import sys
 from pathlib import Path
 
 WANT = {'tf_video_open', 'tf_video_open_bounded', 'tf_video_timestamps', 'tf_video_frames', 'tf_video_close', 'tf_video_version',
-        'tf_video_enc_open', 'tf_video_enc_frame', 'tf_video_enc_finish', 'tf_video_enc_free_buf', 'tf_video_enc_close'}
+        'tf_video_enc_open', 'tf_video_enc_open_av', 'tf_video_enc_frame', 'tf_video_enc_audio_f32', 'tf_video_enc_finish',
+        'tf_video_enc_free_buf', 'tf_video_enc_close'}
 SHT_SYMTAB, SHT_DYNAMIC, SHT_DYNSYM = 2, 6, 11
 DT_TEXTREL, DT_FLAGS, DF_TEXTREL = 22, 30, 0x4
 

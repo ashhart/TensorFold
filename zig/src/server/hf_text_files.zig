@@ -95,6 +95,9 @@ pub fn openTokenizer(io: std.Io, a: Allocator, gpa: Allocator, dir: []const u8, 
                 path.* = te_sub;
                 return tok;
             } else |_| {
+                if (openEmbeddedTokenizer(io, a, gpa, dir, path)) |maybe_tok| {
+                    if (maybe_tok) |tok| return tok;
+                } else |g| return g;
                 // with no tokenizer/ or text_encoder/ either, the root's own refusal is the answer
                 if (e == error.UnsupportedModel and f == error.FileNotFound) return e;
                 path.* = sub;
@@ -102,6 +105,22 @@ pub fn openTokenizer(io: std.Io, a: Allocator, gpa: Allocator, dir: []const u8, 
             }
         }
     };
+}
+
+/// Reads an embedded `tokenizer_json` U8 tensor from official LTX-2.5 Gemma 4 safetensors when present.
+fn openEmbeddedTokenizer(io: std.Io, a: Allocator, gpa: Allocator, dir: []const u8, path: *[]const u8) !?tokenizer.Tokenizer {
+    const safetensors = @import("core").safetensors;
+    const gemma = try std.fs.path.join(a, &.{ dir, "text_encoders", "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors" });
+    var sf = safetensors.File.openPrefixes(gpa, io, gemma, &.{"tokenizer_json"}) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+    defer sf.close(io);
+    const entry = sf.names.get("tokenizer_json") orelse return null;
+    if (entry.dtype != .u8 or entry.rank != 1) return error.InvalidTokenizerJson;
+    const tensor = sf.get("tokenizer_json") orelse return null;
+    path.* = gemma;
+    return try tokenizer.parse(gpa, tensor.bytes);
 }
 
 const Opened = struct { tok: tokenizer.Tokenizer, release: ?qwen4_assets.Bundle = null };
@@ -224,4 +243,25 @@ test "tokenizer.json: a malformed primary is refused, never replaced by the fold
     const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     var path: []const u8 = "";
     if (openTokenizer(io, a, std.testing.allocator, dir, &path)) |_| return error.TestUnexpectedResult else |e| try std.testing.expect(e != error.FileNotFound);
+}
+
+test "tokenizer.json: official LTX-2.5 embedded tokenizer_json U8 tensor opens without standalone files" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "text_encoders");
+    const hdr = try std.fmt.allocPrint(a, "{{\"tokenizer_json\":{{\"dtype\":\"U8\",\"shape\":[{d}],\"data_offsets\":[0,{d}]}}}}", .{ mini.len, mini.len });
+    var buf = try a.alloc(u8, 8 + hdr.len + mini.len);
+    std.mem.writeInt(u64, buf[0..8], hdr.len, .little);
+    @memcpy(buf[8..][0..hdr.len], hdr);
+    @memcpy(buf[8 + hdr.len ..][0..mini.len], mini);
+    try tmp.dir.writeFile(io, .{ .sub_path = "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors", .data = buf });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var path: []const u8 = "";
+    var t = try openTokenizer(io, a, std.testing.allocator, dir, &path);
+    defer t.deinit();
+    try std.testing.expect(std.mem.endsWith(u8, path, "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"));
 }
