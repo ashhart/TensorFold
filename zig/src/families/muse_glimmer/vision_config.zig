@@ -59,8 +59,8 @@ pub const VisionConfig = struct {
     fn getU32(obj: std.json.ObjectMap, key: []const u8, default: u32) u32 {
         const v = obj.get(key) orelse return default;
         return switch (v) {
-            .integer => |i| if (i >= 0) @intCast(i) else default,
-            .float => |f| if (f >= 0) @intFromFloat(f) else default,
+            .integer => |i| std.math.cast(u32, i) orelse default,
+            .float => |f| if (std.math.isFinite(f) and f >= 0.0 and f <= @as(f64, std.math.maxInt(u32))) @intFromFloat(f) else default,
             else => default,
         };
     }
@@ -105,12 +105,7 @@ pub const VisionConfig = struct {
         return out;
     }
 
-    pub fn loadFromDir(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?VisionConfig {
-        const cfg_path = try std.fs.path.join(a, &.{ dir, "config.json" });
-        defer a.free(cfg_path);
-        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
-        defer a.free(cfg_bytes);
-
+    pub fn parse(a: std.mem.Allocator, cfg_bytes: []const u8) !?VisionConfig {
         const parsed = try std.json.parseFromSlice(std.json.Value, a, cfg_bytes, .{});
         defer parsed.deinit();
         if (parsed.value != .object) return error.InvalidConfig;
@@ -148,7 +143,9 @@ pub const VisionConfig = struct {
         };
 
         if (c.num_hidden_layers == 0 or c.num_hidden_layers > max_vision_layers) return error.InvalidConfig;
-        if (c.hidden_size != c.num_attention_heads * 96) return error.UnsupportedVisionHeadDim;
+        if (c.num_attention_heads == 0) return error.InvalidConfig;
+        const expected_hidden = std.math.mul(u32, c.num_attention_heads, 96) catch return error.UnsupportedVisionHeadDim;
+        if (c.hidden_size != expected_hidden) return error.UnsupportedVisionHeadDim;
         const pf = c.videoPoolFactor();
         if (pf == 0 or pf * pf != c.video_compression_ratio) return error.InvalidConfig;
 
@@ -159,6 +156,16 @@ pub const VisionConfig = struct {
                 c.is_full_layer[i] = std.mem.eql(u8, item.string, "full_attention");
             }
         };
+
+        return c;
+    }
+
+    pub fn loadFromDir(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?VisionConfig {
+        const cfg_path = try std.fs.path.join(a, &.{ dir, "config.json" });
+        defer a.free(cfg_path);
+        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
+        defer a.free(cfg_bytes);
+        var c = (try parse(a, cfg_bytes)) orelse return null;
 
         // Optional processor_config.json overrides.
         const proc_path = try std.fs.path.join(a, &.{ dir, "processor_config.json" });
@@ -182,6 +189,8 @@ pub const VisionConfig = struct {
                         c.video_fps = getF64(vp.object, "fps", c.video_fps);
                         c.video_num_frames = getU32(vp.object, "num_frames", c.video_num_frames);
                         c.video_compression_ratio = getU32(vp.object, "video_compression_ratio", c.video_compression_ratio);
+                        const pf_proc = c.videoPoolFactor();
+                        if (pf_proc == 0 or pf_proc * pf_proc != c.video_compression_ratio) return error.InvalidConfig;
                     };
                 }
             } else |_| {}
@@ -190,3 +199,24 @@ pub const VisionConfig = struct {
         return c;
     }
 };
+
+test "VisionConfig.parse handles oversized integer/float fields and head overflow without panicking" {
+    const big_int =
+        \\{"vision_config": {"hidden_size": 4294967296, "num_attention_heads": 16, "num_hidden_layers": 1}}
+    ;
+    const c1 = (try VisionConfig.parse(std.testing.allocator, big_int)).?;
+    try std.testing.expectEqual(@as(u32, 1536), c1.hidden_size);
+    const big_float =
+        \\{"vision_config": {"hidden_size": 1e20, "num_attention_heads": 16, "num_hidden_layers": 1}}
+    ;
+    const c2 = (try VisionConfig.parse(std.testing.allocator, big_float)).?;
+    try std.testing.expectEqual(@as(u32, 1536), c2.hidden_size);
+    const over_heads =
+        \\{"vision_config": {"hidden_size": 1536, "num_attention_heads": 50000000, "num_hidden_layers": 1}}
+    ;
+    try std.testing.expectError(error.UnsupportedVisionHeadDim, VisionConfig.parse(std.testing.allocator, over_heads));
+    const zero_heads =
+        \\{"vision_config": {"hidden_size": 0, "num_attention_heads": 0, "num_hidden_layers": 1}}
+    ;
+    try std.testing.expectError(error.InvalidConfig, VisionConfig.parse(std.testing.allocator, zero_heads));
+}
