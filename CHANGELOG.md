@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (weight-only): add opt-in (`TF_WO_MLX8_DEEPK_4R=1`, default-off) exact 4-row deep-K kernels for `mlx8` and `mlx4` affine projections.
+
 - Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
 
 hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#12787)
