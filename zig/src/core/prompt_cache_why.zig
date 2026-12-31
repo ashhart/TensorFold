@@ -82,6 +82,13 @@ pub fn refused(s: *pc.Store, prompt: []const u32, at: u32, spans: []const modes.
     if (at > 0 and n <= prompt.len and !s.confidential_keep) s.gone.note(prompt[0..n], at, queryKey(s, prompt[0..n], at, spans), .not_kept);
 }
 
+/// A disk or spill restore that failed at `at`: record `restore_failed` so `why` and `miss` never report `cold`.
+pub fn restoreFailed(s: *pc.Store, prompt: []const u32, len: usize, at: u32, key: u64) void {
+    if (at == 0 or len == 0 or len > prompt.len or s.confidential_keep) return;
+    s.ring.note(s.salt, prompt[0..len], at, .restore_failed);
+    s.gone.note(prompt[0..len], at, key, .restore_failed);
+}
+
 /// Why `prompt` resumes at `e` and no further. Runs after the store chose `e`; reads entries and allocates nothing.
 pub fn diagnose(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, e: ?*const pc.Entry) Why {
     const from: u32 = if (e) |x| x.at else 0;
@@ -102,7 +109,7 @@ pub fn diagnose(s: *const pc.Store, prompt: []const u32, starts: []const u32, sp
     for (s.entries.items) |k| {
         const n = w.shared;
         // Cannot share more.
-        if (k.expired or k.salt != s.salt or k.last.len <= n or n >= prompt.len or k.last[n] != prompt[n]) continue;
+        if (k.expired or k.recalled or k.salt != s.salt or k.last.len <= n or n >= prompt.len or k.last[n] != prompt[n]) continue;
         const d: u32 = @intCast(std.mem.indexOfDiff(u32, k.last, prompt) orelse @min(k.last.len, prompt.len));
         if (d > n) {
             w.shared = d;

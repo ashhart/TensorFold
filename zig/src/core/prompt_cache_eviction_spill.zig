@@ -108,6 +108,7 @@ pub fn recall(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32,
     const b = worker.recall(Query{ .s = s, .r = r, .prompt = prompt, .starts = starts, .spans = spans }, Query.matches, if (have) |e| e.at else 0) orelse return have;
     defer worker.drop(b);
     return restore(s, r, b, prompt, born, have) catch {
+        pc.why.restoreFailed(s, prompt, b.meta.tokens.len, b.meta.at, pc.why.queryKey(s, b.meta.tokens, b.meta.at, spans));
         s.counts.failed += 1;
         return have;
     };
@@ -151,7 +152,7 @@ fn restore(s: *pc.Store, r: *rows.Rows, b: *const data.Blob, prompt: []const u32
     try r.img.scatter(r.family.ptr, saved, ranges.items, b.payload[0..b.length]);
     const charged = if (s.family.vtable.charged) |charge| charge(s.family.ptr, saved) else estimate;
     if (!rows.read.ready(s, b.meta.at, charged)) return error.SpillRamBudget;
-    e.* = .{ .tokens = tokens, .salt = b.meta.salt, .at = b.meta.at, .decode_spans = spans, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .last = last, .shared = b.meta.shared };
+    e.* = .{ .tokens = tokens, .salt = b.meta.salt, .at = b.meta.at, .decode_spans = spans, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .last = last, .shared = b.meta.shared, .recalled = true };
     try @import("prompt_cache_index.zig").add(s, e);
     @import("prompt_cache_policy.zig").link(s, e);
     s.held += charged;
