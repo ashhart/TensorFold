@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: request a draft block near reply end only once a head draft has landed (#12643)
+
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
 - Fix Metal Qwen27 contract test suite lifetimes, comptime probe hooks, and frozen reference ABI (#12774)
