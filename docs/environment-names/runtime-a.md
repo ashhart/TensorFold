@@ -91,6 +91,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_GDN_FUSED` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_LANES` | release, tool, test | other |
 | `TF_FLASHNEXT_GDN_VSPLIT` | release, tool, test | other |
+| `TF_FLASHNEXT_QSA_INT8` | release, tool, test | other |
 | `TF_FLASHNEXT_GPU_TOPK` | release, tool, test | other |
 | `TF_FLASHNEXT_GRAPH_TAIL` | release, tool, test | other |
 | `TF_FLASHNEXT_GREEDY_WIDE` | release, tool, test | other |

@@ -142,3 +142,15 @@ test "contract image: UTQ selects its embedded image for every registered symbol
     }
     try std.testing.expectEqual(@as(usize, 137), count);
 }
+
+test "contract image: Flash Next INT8-g16 QSA selects flashnext_qsa_int8 for all 12 launches" {
+    try std.testing.expectEqualStrings("flashnext_qsa_int8", try resolve("flashnext_qsa_int8"));
+    const registry = @import("core").contract.registry;
+    var count: usize = 0;
+    for (registry.all_cuda) |r| {
+        if (!std.mem.eql(u8, r.launch.image, "flashnext_qsa_int8")) continue;
+        try std.testing.expectEqualStrings("flashnext_qsa_int8", try resolve(r.launch.image));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 12), count);
+}

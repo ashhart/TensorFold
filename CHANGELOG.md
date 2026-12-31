@@ -437,6 +437,8 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 - Tools and docs: add reproducible v1.5.0 exact agent-state proof suite and tamper checks (#11916).
 
 
+- flashnext/qwen4: add opt-in 0-ULP two-pass INT8-g16 QSA block selector on CUDA (`TF_FLASHNEXT_QSA_INT8=1`, `sm_80+`, 160 B/block on FlashNext non-paged per-sequence pooled allocations [-37.5% vs BF16]; Qwen4 and pooled-KV lanes keep 256 B/block slots, bit-identical to BF16) (#12425, #12455).
+
 ## 1.5.1
 
 - **Native CUDA draft tests:** initialized `wide_rounds`, DFlash2 block size, and `prices` in `draft_sources_cuda_test.zig` before `facts()` and lane pricing inspect them (#12496).

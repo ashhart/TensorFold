@@ -7,7 +7,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const gdn = @import("cuda_gdn.zig").NS(S);
         const gdn_fused = @import("cuda_gdn_fused.zig").NS(S);
         const parts = @import("cuda_batch_state.zig").NS(S);
-        const snap_at = @import("cuda_snap.zig").NS(S).layout;
+        const snap = @import("cuda_snap.zig").NS(S);
+        const snap_at = snap.layout;
 
         /// A mark's rows into this lone pass when it falls inside it (after its first row, up to its last).
         fn cutOf(p: anytype, m: parts.Mark) ?usize {
@@ -24,7 +25,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Each mark's n-gram tail: the window before the pass moved on by the mark's rows.
         pub fn tails(p: anytype) !void {
             for (p.hooks.marks) |m| if (cutOf(p, m)) |cut| {
-                const dst = m.base + snap_at.tail(m.at);
+                const pooled_row: usize = if (p.seq.qsa_int8 and p.seq.pg.pt == 0) snap.qsa_int8_row else snap.index_row;
+                const dst = m.base + snap_at.tailFor(m.at, pooled_row);
                 try p.copy(dst, p.seq.tail.ptr, snap_at.tail_size);
                 try p.shiftWindow(dst, p.s.ple_nrow, wt.wide, cut, wt.ple_tail_n, wt.wide);
             };

@@ -9,6 +9,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("tfq6_rows_records.zig").cuda ++
     @import("tfq6_moe_rows_records.zig").cuda ++
     @import("flashnext_qsa_cl_records.zig").cuda ++
+    @import("flashnext_qsa_int8_records.zig").cuda ++
     @import("tfq5_grouped_records.zig").cuda ++
     @import("tfq5_mma_records.zig").cuda ++
     @import("ergo_records.zig").cuda ++
