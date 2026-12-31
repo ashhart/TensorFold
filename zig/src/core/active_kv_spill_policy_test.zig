@@ -73,6 +73,7 @@ test "active KV spill: serving refuses at once while the worker holds the lock" 
     const tier = x.r.eviction.?;
     try support.wait(tier, written1);
     try x.keep(&p[1], 300);
+    while (tier.staged.load(.acquire) != 0) std.Thread.yield() catch {}; // so that hasPending() needs the lock
     try t.expect(!(tier_mod.Options{}).wait_lock);
     tier.o.wait_lock = false;
     {
@@ -84,6 +85,7 @@ test "active KV spill: serving refuses at once while the worker holds the lock" 
         try t.expect(tier.plan({}, all, 0) == null);
         try t.expect(tier.recall({}, all, 0) == null);
         try t.expect(tier.flight == null);
+        try t.expect(tier.pending(@splat(0)) and tier.hasPending()); // a busy worker reads as pending
     }
     tier.o.wait_lock = true;
     try t.expect(tier.plan({}, all, 0) != null); // the image was there to be found
