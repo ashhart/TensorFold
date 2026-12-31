@@ -278,7 +278,9 @@ tensorfold-native serve third-intelligence/edama-petit-0.1-31b-a3b-nvfp4 --paral
   where a stream's drafts have landed often enough to pay. A stream alone asks while its last blocks saved more time
   than they took, and verifies the drafts whose own scores say they will pay; after blocks that did not, it rests and
   tries one again every 8 to 128 rounds. Tokens are those of `"draft": false`.
-- The drafter loads in BF16, as stored: `--drafter-bits 0` and `4` do the same here.
+- The drafter loads in NVFP4 (`--drafter-bits 4`, the default): its fusion and layer projections are rounded as it loads,
+  and its drafts read an NVFP4 copy of a BF16 output head. `--drafter-bits 0` keeps the drafter as stored. The target's
+  own head and tokens are the same either way.
 - These are refused by name: a drafter whose width, vocabulary or layer count is not the target's, a config field the
   server does not know, a checkpoint in another format or with an MTP head of its own, and `--segments`, `--mtp-drafts`
   or `--mtp-confidence` beside such a drafter.
