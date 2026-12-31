@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Clef-2 CUDA: spread the opt-in fused gated delta-net across 1, 2, or 4 CTAs per value head to fill all GB10 SMs bit-identically (#9158)
+
 - Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
 
 - Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
