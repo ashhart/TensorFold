@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41(kv): pipeline double-buffered H2D writes and split D2H stream on DevicePool (#12739). Thanks to @discochuck.
+
 - tools: add bit-exact Page Parcels BF16 GEMV HIP/CUDA prototype (#12762). Thanks to @discochuck.
 
 - tools: add bit-exact PanoSpec interval-conditioned BF16 KV recovery prototype (#12758). Thanks to @discochuck.
