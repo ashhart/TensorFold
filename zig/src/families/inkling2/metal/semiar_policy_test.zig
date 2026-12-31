@@ -53,7 +53,7 @@ test "Semi-AR calibrator: bins by the loss an own log-probability carries, and c
     try t.expectEqual(@as(usize, 15), policy.Calibration.bin(std.math.inf(f64)));
     for (policy.Calibration.cuts, 0..) |cut, i| {
         try t.expectEqual(i + 1, policy.Calibration.bin(-cut));
-        try t.expectEqual(i, policy.Calibration.bin(-std.math.nextAfter(f64, cut, 0)));
+        try t.expectEqual(i, policy.Calibration.bin(-std.math.nextAfter(f32, cut, 0)));
     }
     const own = @log(@as(f64, 0.995));
     for (0..10) |_| cal.observe(false, own, true);
@@ -82,6 +82,9 @@ test "Semi-AR policy: a pass earns the next when its reach clears the threshold,
     const high: [7]f32 = @splat(0.96);
     const low: [7]f32 = @splat(0.9);
     try t.expect(policy.continues(p, 0, 1, 23, policy.reach(&high)));
+    const rounded = [_]f32{ @bitCast(@as(u32, 0x3f400003)), @bitCast(@as(u32, 0x3f2aaaa8)), 1, 1, 1, 1, 1 };
+    try t.expectEqual(@as(f64, 0.5), policy.reach(&rounded));
+    try t.expect(policy.continues(p, 0, 1, 15, policy.reach(&rounded)));
     try t.expect(!policy.continues(p, 0, 1, 23, policy.reach(&low)));
     try t.expect(!policy.continues(p, 0, 1, 7, policy.reach(&high)));
     try t.expect(!policy.continues(p, 0, 6, 23, policy.reach(&high)));
@@ -152,7 +155,7 @@ test "Semi-AR policy: a proposal holds its leading rows while their reach clears
     const high: [7]f32 = @splat(0.96);
     for (1..8) |rows| {
         const reach = policy.reach(high[0..rows]);
-        try t.expectApproxEqRel(std.math.pow(f64, @as(f64, @as(f32, 0.96)), @floatFromInt(rows)), reach, 1e-12);
+        try t.expectApproxEqRel(std.math.pow(f64, @as(f64, @as(f32, 0.96)), @floatFromInt(rows)), reach, @as(f64, @floatFromInt(rows)) * @as(f64, std.math.floatEps(f32)));
         var cumulative: [7]f32 = @splat(@floatCast(reach));
         try t.expectEqual(@as(u32, @intCast(rows)), policy.heldRows(cumulative[0..rows], 0.75));
         cumulative[rows - 1] = 0.1;

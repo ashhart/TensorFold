@@ -30,9 +30,13 @@ pub const image: rows.Image = .{
     .scatter = scatter,
 };
 
-/// Disk rows hold target state only and DSpark restores need its drafter snapshot: DSpark serves RAM-only.
-pub fn on(want: bool, is_dspark: bool) bool {
-    return want and !is_dspark;
+/// Only DFlash2 can restart from target rows alone after disk restore or splice.
+pub fn needsDrafterState(drafter: ?backend.DrafterHandle) bool {
+    return if (drafter) |d| d != .dflash2 else false;
+}
+
+pub fn on(want: bool, needs_snapshot: bool) bool {
+    return want and !needs_snapshot;
 }
 
 /// Static `kv.vtable` plus rows; splice as `kv.on` admits; spliced entries never reach disk or `gather`.
@@ -108,13 +112,10 @@ fn sharedBytes(snap: *const SavedSnap) ![*]u8 {
 
 fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
     const b = metal(ptr);
-    const dflash2 = if (b.drafter) |d| switch (d) {
-        .dflash2 => true,
-        .dspark => return error.Inkling2DiskUnsupportedDrafter, // `on` keeps the disk off: no target-only DSpark state
-    } else false;
+    if (needsDrafterState(b.drafter)) return error.Inkling2DiskUnsupportedDrafter;
     const snap = try b.gpa.create(SavedSnap);
     errdefer b.gpa.destroy(snap);
-    snap.* = .{ .target = try snapshot.blankShared(b.model.device, at), .drafter = if (dflash2) .{ .dflash2 = df2_splice.emptyAt(at) } else null };
+    snap.* = .{ .target = try snapshot.blankShared(b.model.device, at), .drafter = if (b.drafter != null) .{ .dflash2 = df2_splice.emptyAt(at) } else null };
     return snap;
 }
 
@@ -191,6 +192,19 @@ pub fn gibBytes(g: f64) u64 {
 
 /// Multi-threaded pread helper (`rows_file.parallelPread`) re-exported for Inkling 2 disk tests & benchmarks.
 pub const parallelPread = rows.file.parallelPread;
+
+test "inkling2_disk: Semi-AR and DSpark never restore a target-only snapshot" {
+    try std.testing.expect(!needsDrafterState(null));
+    try std.testing.expect(!needsDrafterState(.{ .dflash2 = undefined }));
+    for ([_]backend.DrafterHandle{ .{ .semiar = undefined }, .{ .dspark = undefined } }) |d| {
+        var b: Metal = undefined;
+        b.drafter = d;
+        const needs_snapshot = needsDrafterState(b.drafter);
+        try std.testing.expect(!on(true, needs_snapshot));
+        try std.testing.expect(!kv.on(true, needs_snapshot));
+        try std.testing.expectError(error.Inkling2DiskUnsupportedDrafter, blank(&b, 2048));
+    }
+}
 
 test "inkling2_disk: --prompt-cache-disk keeps main's splice vtables and DSpark admission, adding only rows" {
     for ([_]bool{ false, true }) |env_on| for ([_]bool{ false, true }) |is_dspark| {
