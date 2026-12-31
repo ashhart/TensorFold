@@ -541,12 +541,12 @@ pub const Target = struct {
         }
         defer pooled.giveBack(t, slot);
         if (!s.live) return;
+        const pending_tree = t.tree.pending(slot);
         t.tree.forget(slot);
         s.live = false;
-        const was_open = s.open;
         if (s.open) t.commitTaps(s, s.rows);
         s.open = false;
-        startup.saveReleased(t, s, was_open);
+        if (!pending_tree) startup.saveReleased(t, s);
     }
 
     /// The serial reference without lanes: the prompt, then one row a step, each drawn at its own position.
