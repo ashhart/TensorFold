@@ -137,3 +137,31 @@ test "active KV spill: Windows refuses the POSIX disk tier" {
     const Store = @import("eviction_spill.zig").Store;
     try t.expectError(error.SpillPlatform, Store.open(".", 1 << 20, 0, 1 << 30, 1 << 22, .{}));
 }
+
+test "active KV spill: with wait_lock, pending() and hasPending() answer once the lock's holder lets go" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const x = try Fixture.open("held-lock", 1 << 20);
+    defer x.close();
+    const tier = x.r.eviction.?;
+    const Asker = struct {
+        busy: std.atomic.Value(u8) = .init(unsaid),
+        const unsaid = 2;
+        fn ask(self: *@This(), s: @TypeOf(tier), all: bool) void {
+            self.busy.store(@intFromBool(if (all) s.hasPending() else s.pending(@splat(0))), .release);
+        }
+    };
+    for ([_]bool{ false, true }) |all| {
+        var asker: Asker = .{};
+        while (!tier.mutex.tryLock()) std.Thread.yield() catch {};
+        const thread = std.Thread.spawn(.{}, Asker.ask, .{ &asker, tier, all }) catch |err| {
+            tier.mutex.unlock();
+            return err;
+        };
+        std.Io.sleep(t.io, .fromMilliseconds(20), .awake) catch {}; // a call that did not wait has answered by now
+        const early = asker.busy.load(.acquire);
+        tier.mutex.unlock();
+        thread.join();
+        try t.expectEqual(Asker.unsaid, early);
+        try t.expectEqual(0, asker.busy.load(.acquire)); // nothing was ever kept
+    }
+}
