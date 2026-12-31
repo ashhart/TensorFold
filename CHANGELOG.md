@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: share masked host draw and greedy helpers in gpu_full across 11 families (#12797)
+
 - Add opt-in warm-L3 residency tier, L3 bandwidth costing, and Linux sysfs L3 budget helper in `core/moe_hetero` (#12783)
 
 - Align `tensorfold info` UTQ serving-status checks with Qwen4 native CUDA and Metal admission rules (fixes #11471)
