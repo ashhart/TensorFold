@@ -115,7 +115,8 @@ pub fn validateUniqueOwnership(
 
 pub fn hasFeature(cfg: std.json.ObjectMap, name: []const u8) bool {
     const list = cfg.get("required_features") orelse return false;
-    for (list.array.items) |v| if (std.mem.eql(u8, v.string, name)) return true;
+    if (list != .array) return false;
+    for (list.array.items) |v| if (v == .string and std.mem.eql(u8, v.string, name)) return true;
     return false;
 }
 
@@ -408,4 +409,22 @@ pub fn validateCrossShardProvenance(
     try checkGroupConsistency(all_utq.items, &core_prov_keys);
     const lgroup = if (layer_utq.items.len > 0) layer_utq.items else all_utq.items;
     try checkGroupConsistency(lgroup, &layer_prov_keys);
+}
+
+test "hasFeature refuses non-array and non-string required_features without panicking" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bad_cases = [_][]const u8{
+        "{\"required_features\":null}",
+        "{\"required_features\":123}",
+        "{\"required_features\":{\"per_expert_bpw\":true}}",
+        "{\"required_features\":[42,null,\"per_expert_bpw\"]}",
+    };
+    for (bad_cases[0..3]) |src| {
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, src, .{});
+        try std.testing.expect(!hasFeature(parsed.object, "per_expert_bpw"));
+    }
+    const mixed = try std.json.parseFromSliceLeaky(std.json.Value, a, bad_cases[3], .{});
+    try std.testing.expect(hasFeature(mixed.object, "per_expert_bpw"));
 }

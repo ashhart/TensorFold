@@ -434,12 +434,21 @@ pub fn normalize(a: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
 
 pub const Decoded = struct { cp: u21, len: u3 };
 
-/// Decodes one character of valid UTF-8.
+/// Decodes one UTF-8 character; invalid or truncated bytes decode as U+FFFD without reading past `s.len`.
 pub inline fn decodeAt(s: []const u8, i: usize) Decoded {
+    if (i >= s.len) return .{ .cp = 0xFFFD, .len = 0 };
     const b = s[i];
     if (b < 0x80) return .{ .cp = b, .len = 1 };
-    if (b < 0xE0) return .{ .cp = @as(u21, b & 0x1F) << 6 | (s[i + 1] & 0x3F), .len = 2 };
-    if (b < 0xF0) return .{ .cp = @as(u21, b & 0x0F) << 12 | @as(u21, s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F), .len = 3 };
+    if (b < 0xC2) return .{ .cp = 0xFFFD, .len = 1 };
+    if (b < 0xE0) {
+        if (s.len - i < 2) return .{ .cp = 0xFFFD, .len = 1 };
+        return .{ .cp = @as(u21, b & 0x1F) << 6 | (s[i + 1] & 0x3F), .len = 2 };
+    }
+    if (b < 0xF0) {
+        if (s.len - i < 3) return .{ .cp = 0xFFFD, .len = 1 };
+        return .{ .cp = @as(u21, b & 0x0F) << 12 | @as(u21, s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F), .len = 3 };
+    }
+    if (b > 0xF4 or s.len - i < 4) return .{ .cp = 0xFFFD, .len = 1 };
     return .{ .cp = @as(u21, b & 0x07) << 18 | @as(u21, s[i + 1] & 0x3F) << 12 | @as(u21, s[i + 2] & 0x3F) << 6 | (s[i + 3] & 0x3F), .len = 4 };
 }
 

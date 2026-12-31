@@ -83,7 +83,7 @@ pub fn apply(n: *const steps.Normalizer, ctx: *steps.Context, s: []const u8, zer
             };
             if (st.right) while (end > start) {
                 var at = end - 1;
-                while (s[at] & 0xC0 == 0x80) at -= 1;
+                while (at > start and s[at] & 0xC0 == 0x80) at -= 1;
                 if (!unicode.isSpace(unicode.decodeAt(s, at).cp)) break;
                 end = at;
             };

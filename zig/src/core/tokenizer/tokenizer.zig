@@ -353,7 +353,7 @@ pub const Tokenizer = struct {
             var k = start;
             while (k > done) {
                 var c = k - 1;
-                while (s[c] & 0xC0 == 0x80) c -= 1;
+                while (c > done and s[c] & 0xC0 == 0x80) c -= 1;
                 if (!unicode.isSpace(unicode.decodeAt(s, c).cp)) break;
                 k = c;
             }
