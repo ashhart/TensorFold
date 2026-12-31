@@ -236,6 +236,8 @@ fn openAndClose(a: std.mem.Allocator, path: []const u8) !void {
 test "tensorfold.h on Qwen4: an open that runs out of memory anywhere frees all it took" {
     var f = try Folder.init();
     defer f.deinit();
-    try t.checkAllAllocationFailures(t.allocator, openAndClose, .{@as([]const u8, f.path)});
+    // Growing in place works on some runs only; without it every run asks for the same allocations.
+    var no_growth = t.FailingAllocator.init(t.allocator, .{ .resize_fail_index = 0 });
+    try t.checkAllAllocationFailures(no_growth.allocator(), openAndClose, .{@as([]const u8, f.path)});
     try t.expectEqual(0, Ultra.live);
 }
