@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `hy4_flash` (CUDA): add EXL3 and FITQ 2.0 routed MoE expert kernels, 4/6-bit MLX affine backbone and Engram widening, and per-tensor bpw placement sizing (#12647).
+
 - Muse Glimmer CUDA: add `--tp 2` over NCCL for ModelOpt NVFP4 checkpoints with column-split projections matching single-GPU output (#10514).
 
 - DeepSeek-V4.1 (CUDA): add two-rank TP=2 execution witness peer agreement over authenticated `PlanLink` (refs #10687)
@@ -30,7 +32,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Guarded unchecked JSON casts and arithmetic overflows across Dory, GLM vision, Qwen3.5, Qwen4, and Ricursive config parsers (#12866).
 
-- `hy4_flash` (CUDA): add EXL3 and FITQ 2.0 routed MoE expert kernels, 4/6-bit MLX affine backbone and Engram widening, and per-tensor bpw placement sizing (#12647).
 - Server: reserve TCP and Unix serve listeners with `bind()` before checkpoint loading and defer `listen()` until plain serve is ready (#12819).
 
 - Docs: credit all 47 community contributors in `docs/releases/1.5.2.md`.
