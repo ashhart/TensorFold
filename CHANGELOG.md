@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools: add bit-exact PanoSpec interval-conditioned BF16 KV recovery prototype (#12758). Thanks to @discochuck.
+
 - lanes: test which table prices a shared round's drafts (#12702). Thanks to @Bizuayeu.
 
 - Vulkan: cover compute hazards across in-batch buffer transfers (#12720)
