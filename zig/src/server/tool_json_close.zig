@@ -27,6 +27,19 @@ pub const Closer = struct {
         if (!c.json.?) return if (c.spans) c.data(text, final) else c.plain(text);
         while (c.at < text.len) : (c.at += 1) {
             const ch = text[c.at];
+            if (c.quote.in_string) {
+                if (c.spans and c.stray == null and !c.quote.escaped and ch == '<') {
+                    const rest = text[c.at..];
+                    if (rest.len < c.tag.len) {
+                        if (!final and std.ascii.startsWithIgnoreCase(c.tag, rest)) return null;
+                    } else if (std.ascii.startsWithIgnoreCase(rest, c.tag)) {
+                        c.stray = c.at;
+                    }
+                }
+                _ = c.quote.read(ch);
+                if (!c.quote.in_string) c.stray = null;
+                continue;
+            }
             if (c.quote.read(ch) or ch != '<') continue;
             const rest = text[c.at..];
             // a closer cut by the feed's end is looked at again with the next feed, not stepped over
@@ -34,7 +47,7 @@ pub const Closer = struct {
                 if (std.ascii.startsWithIgnoreCase(c.tag, rest)) return null;
             } else if (std.ascii.startsWithIgnoreCase(rest, c.tag)) return c.at;
         }
-        return null;
+        return if (final and c.spans and c.quote.in_string) c.stray else null;
     }
 
     /// Not JSON and without spans: the first closer, its search resumed where a cut one may start.
@@ -134,6 +147,10 @@ test "the closer: found whole or fed a byte at a time, JSON-led or not, never in
         .{ .text = "<function=other>\n\"x\n</function>\n</tool_call>", .want = 32 },
         .{ .text = "lookup<arg_key>q</arg_key><arg_value>\"</arg_value></tool_call>", .want = 50 },
         .{ .text = "{\"q\":1} 1 < 2 </tool_call>", .want = 14 },
+        .{ .text = "{\"q\":\"a \\\"</tool_call>\\\" \\\\\"}</tool_call>", .want = 29 },
+        .{ .text = "{\"q\":\"</tool_call>\\\\\"}</tool_call>", .want = 22 },
+        .{ .text = "{\"q\":\"unclosed}</tool_call> tail", .want = 15 },
+        .{ .text = "{\"a\":\"</tool_call>\",\"b\":\"unclosed", .want = null },
         .{ .text = "{\"q\":\"open", .want = null },
         .{ .text = "   ", .want = null },
     };
