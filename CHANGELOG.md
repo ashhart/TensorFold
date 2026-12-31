@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+fabric: share in-place RDMA remote MoE transport between glm_loop and ling (#12800)
+
 cuda: read TFQ v6 expert width cuts directly on load threads with per-tensor checksums (#12799)
 
 - NemoChonk Metal: rank prefix keys and live ancestors jointly in tree verification across the 2,048-key NAX boundary.
