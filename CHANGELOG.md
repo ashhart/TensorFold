@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer CUDA: add `--tp 2` over NCCL for ModelOpt NVFP4 checkpoints with column-split projections matching single-GPU output (#10514).
+
 - DeepSeek-V4.1 (CUDA): add two-rank TP=2 execution witness peer agreement over authenticated `PlanLink` (refs #10687)
 
 - GLM (Metal): add native execution witness support with backbone-scoped eligibility and clean drafted-load exclusion (#5177).
