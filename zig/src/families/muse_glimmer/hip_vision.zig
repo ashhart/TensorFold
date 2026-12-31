@@ -138,6 +138,19 @@ pub fn deviceBytes(c: *const VisionConfig, storage: Storage) u64 {
     return weightBytes(c, storage) + staging + Scratch.of(c, @as(u64, c.max_image_tokens) * 4).bytes + hip.blas.workspace_bytes;
 }
 
+/// Host upload buffers kept alive on the tower after stream synchronization fails, until quiescence.
+pub const RetainedUpload = struct {
+    plan: vplan.Plan,
+    pixels: []f32,
+    spans: []u32,
+
+    fn deinit(u: *RetainedUpload, gpa: Allocator) void {
+        gpa.free(u.spans);
+        gpa.free(u.pixels);
+        u.plan.deinit(gpa);
+    }
+};
+
 pub const Tower = struct {
     gpa: Allocator,
     r: *const hip.Runtime,
@@ -149,6 +162,10 @@ pub const Tower = struct {
     staging: ?hip.DeviceBuffer = null,
     scratch: ?hip.DeviceBuffer = null,
     cap: u64 = 0,
+    /// Set once stream synchronization fails; subsequent encode calls fail fast so buffers cannot accumulate.
+    sync_faulted: bool = false,
+    /// Retained host upload buffers awaiting a proven stream drain before free.
+    retained_upload: ?RetainedUpload = null,
 
     /// Opens the tower on stream `s`; enforces gfx12 and config bounds before weight access.
     pub fn open(gpa: Allocator, io: std.Io, r: *hip.Runtime, s: hip.Stream, dir: []const u8, storage: Storage) !*Tower {
@@ -171,12 +188,35 @@ pub const Tower = struct {
         return t;
     }
 
+    /// Frees retained upload buffers after the caller has proven `t.s` is quiesced.
+    pub fn freeRetainedUploads(t: *Tower) void {
+        if (t.retained_upload) |*u| {
+            u.deinit(t.gpa);
+            t.retained_upload = null;
+        }
+    }
+
+    /// Reclaims retained upload buffers if `t.s` drains cleanly; returns whether the stream is quiesced.
+    pub fn drainRetainedUploads(t: *Tower) bool {
+        if (t.retained_upload == null) return true;
+        t.s.synchronize() catch return false;
+        t.freeRetainedUploads();
+        return true;
+    }
+
+    fn retainFaultedUpload(t: *Tower, p: vplan.Plan, px: []f32, spans: []u32) void {
+        std.debug.assert(t.retained_upload == null);
+        t.retained_upload = .{ .plan = p, .pixels = px, .spans = spans };
+        t.sync_faulted = true;
+    }
+
     /// Frees device resources and unloads modules only after proving the stream drained; otherwise preserves them.
     pub fn deinit(t: *Tower) void {
         t.s.synchronize() catch |err| {
             if (!@import("builtin").is_test) std.log.warn("muse_glimmer HIP vision deinit: stream synchronize failed ({s}); retaining tower resources", .{@errorName(err)});
             return;
         };
+        t.freeRetainedUploads();
         if (t.scratch) |*b| b.free();
         if (t.staging) |*b| b.free();
         t.blas.close();
@@ -200,7 +240,10 @@ pub const Tower = struct {
     fn ensure(t: *Tower, rows: u64) !Scratch {
         const plan = Scratch.of(&t.c, rows);
         if (t.scratch == null or plan.bytes > t.cap) {
-            try t.s.synchronize();
+            t.s.synchronize() catch |err| {
+                t.sync_faulted = true;
+                return err;
+            };
             if (t.scratch) |*b| b.free();
             t.scratch = null;
             t.cap = 0;
@@ -226,12 +269,12 @@ pub const Tower = struct {
 
     /// One image's raster patches [gh gw, 1176] f32 to text rows bf16 at `out`; drains the stream, returns tokens.
     pub fn encode(t: *Tower, pixels: []const f32, gh: u32, gw: u32, out: u64) !u32 {
+        if (t.sync_faulted) return error.VisionStreamFaulted;
         const c = &t.c;
         const in = try validateEncodeInput(c, pixels.len, gh, gw);
         var p = try vplan.Plan.init(t.gpa, c, gh, gw);
-        var queued = false;
-        var host_drained = true;
-        defer if (host_drained) p.deinit(t.gpa);
+        var retained = false;
+        defer if (!retained) p.deinit(t.gpa);
         const N: usize = in.rows;
         const T: usize = in.tokens;
         const K: usize = in.patch_dim;
@@ -244,10 +287,10 @@ pub const Tower = struct {
         const a = try t.ensure(N);
         // the rows go in window order: every step before attention and after it is per row
         const px = try t.gpa.alloc(f32, N * K);
-        defer if (host_drained) t.gpa.free(px);
+        defer if (!retained) t.gpa.free(px);
         for (p.perm, 0..) |orig, row| @memcpy(px[row * K ..][0..K], pixels[orig * K ..][0..K]);
         const spans = try t.gpa.alloc(u32, 2 * (p.windows.len + 1));
-        defer if (host_drained) t.gpa.free(spans);
+        defer if (!retained) t.gpa.free(spans);
         var longest: usize = 0;
         for (p.windows, 0..) |win, i| {
             spans[2 * i] = win.start;
@@ -256,9 +299,11 @@ pub const Tower = struct {
         }
         spans[2 * p.windows.len] = 0;
         spans[2 * p.windows.len + 1] = @intCast(N);
+        var queued = false;
         errdefer if (queued) {
             s.synchronize() catch {
-                host_drained = false;
+                t.retainFaultedUpload(p, px, spans);
+                retained = true;
             };
         };
         queued = true;
@@ -310,7 +355,8 @@ pub const Tower = struct {
         try k.rms(s, a.h, out, T, c.text_hidden_size, c.perception_norm_eps);
         s.synchronize() catch |err| {
             queued = false;
-            host_drained = false;
+            t.retainFaultedUpload(p, px, spans);
+            retained = true;
             return err;
         };
         return @intCast(T);

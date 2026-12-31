@@ -204,6 +204,7 @@ pub fn explainVision(err: anyerror) ?[]const u8 {
         error.VisionNotInCheckpoint => "this muse_glimmer checkpoint has no vision_config",
         error.MuseGlimmerHipNeedsGfx12 => "Muse Glimmer 1.5's HIP image tower requires a gfx12 (RDNA 4) GPU",
         error.VisionStagingOverflow => "Muse Glimmer 1.5's HIP image tower staging buffer cannot hold this checkpoint's projection",
+        error.VisionStreamFaulted => "Muse Glimmer 1.5's HIP image tower stream failed to synchronize; restart the server",
         error.UnsupportedVisionWeight, error.UnsupportedVisionConfig => "this checkpoint's vision tower layout is not Muse Glimmer 1.5's (bf16, MXFP8 or W4A16 NVFP4 projections, head dim 96)",
         error.InvalidVisionGrid, error.InvalidVisionPixels => "an image's patch grid does not fit Muse Glimmer 1.5's 2x2 merge",
         else => vision.Offer.explain(err),
@@ -223,6 +224,7 @@ test "muse_glimmer hip native: refusals come before any load" {
     try std.testing.expect(explainVision(error.MuseGlimmerTextOnly) != null);
     try std.testing.expect(explainVision(error.TooManyImages) != null);
     try std.testing.expect(explainVision(error.VisionNotInCheckpoint) != null);
+    try std.testing.expect(explainVision(error.VisionStreamFaulted) != null);
     try std.testing.expect(explainVision(error.ImageTooSmall) != null);
     try std.testing.expect(explainVision(error.OutOfMemory) == null);
     const vc: vision.Config = .{};
