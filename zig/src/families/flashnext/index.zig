@@ -437,6 +437,7 @@ pub const Inventory = struct {
     bare_text: bool = false,
     fp8_ple: bool = false,
     bf16_ple: bool = false,
+    bf16_head: bool = false,
     bf16_replicated_elems: u64 = 0,
     bf16_split_elems: u64 = 0,
     bf16_kv_elems: u64 = 0,
@@ -492,7 +493,8 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
     var top: [128]u8 = undefined;
     if (try c.matrix(try std.fmt.bufPrint(&top, "{s}embed_tokens", .{roots.model})))
         c.bf16_replicated_elems += vocab_elems;
-    if (try c.matrix(roots.head)) c.bf16_split_elems += vocab_elems;
+    const bf16_head = try c.matrix(roots.head);
+    if (bf16_head) c.bf16_split_elems += vocab_elems;
     try c.hc(config, try std.fmt.bufPrint(&top, "{s}hyper_connection_mixer", .{roots.model}), false);
     var stem: [128]u8 = undefined;
     var bf16_ple = false;
@@ -535,6 +537,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         .bare_text = roots.top_level,
         .fp8_ple = c.fp8_ple orelse false,
         .bf16_ple = bf16_ple,
+        .bf16_head = bf16_head,
         .bf16_replicated_elems = c.bf16_replicated_elems,
         .bf16_split_elems = c.bf16_split_elems,
         .bf16_kv_elems = c.bf16_kv_elems,

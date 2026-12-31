@@ -17,6 +17,8 @@ pub const Layout = struct {
     /// Exact device bytes of split `.tffp6` MoE sidecars across all layers (0 for MLX-packed experts).
     tfq6_moe_bytes: u64 = 0,
     bf16_ple: bool = false,
+    bf16_head: bool = false,
+    full_draft_head: bool = false,
     quant_format: config.QuantFormat = .mlx,
 
     pub fn fromInventory(inv: index.Inventory, tfq6_moe_bytes: u64, quant_format: config.QuantFormat) Layout {
@@ -30,6 +32,7 @@ pub const Layout = struct {
             .bf16_shared_elems = inv.bf16_shared_elems,
             .tfq6_moe_bytes = tfq6_moe_bytes,
             .bf16_ple = inv.bf16_ple,
+            .bf16_head = inv.bf16_head,
             .quant_format = quant_format,
         };
     }
@@ -152,6 +155,9 @@ pub fn weightsWith(c: *const Config, s: Spec, world: u32, layout: Layout) !Weigh
     const vec: u64 = if (q == .modelopt_nvfp4) 4 else bf16;
     w.replicated += projBytes(q, s, c.vocab, d) + 2 * projBytes(q, s, c.hc_lowrank, wide) + wide * vec;
     w.split += projBytes(q, s, try even(c.vocab, world), d);
+    if (layout.full_draft_head and world > 1) {
+        w.shared += if (layout.bf16_head or q == .modelopt_nvfp4) c.vocab * d * bf16 else affine(s, c.vocab, d);
+    }
     const tfq6_moe = layout.tfq6_moe_bytes > 0;
     if (tfq6_moe) w.split += layout.tfq6_moe_bytes;
     for (0..c.layers) |i| {
@@ -408,4 +414,34 @@ test "modelopt_nvfp4 weight accounting charges BF16 dense, NVFP4 experts, FP32 r
     const r1_tok = try tokenBytesForRank(&c, 2, 1, bf16, true);
     const full_mtp = @as(u64, c.mtp.layers) * (2 * @as(u64, c.kv_heads) * c.head_dim * bf16 + c.index_kv_heads * c.index_dim * bf16 + (c.index_kv_heads * c.index_dim * bf16) / c.index_ratio);
     try std.testing.expectEqual(r1_tok + full_mtp, r0_tok);
+}
+
+test "weightsWith charges rank-0 full_draft_head on TP>1 for MLX, BF16 head, and NVFP4" {
+    var c = try config.parse(std.testing.allocator, @embedFile("../fixtures/config.json"));
+    defer c.deinit();
+    const q4 = try Spec.init(4, 32);
+    const d: u64 = c.hidden;
+
+    // Single-rank never duplicates lm_head even if full_draft_head is set.
+    const tp1_off = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .full_draft_head = false });
+    const tp1_on = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .full_draft_head = true });
+    try std.testing.expectEqual(tp1_off.device(0), tp1_on.device(0));
+
+    // TP=2 quantized MLX head charges affine(q4, vocab, d) on rank 0 only.
+    const mlx_off = try weightsWith(&c, q4, 2, .{ .has_mtp = false, .full_draft_head = false });
+    const mlx_on = try weightsWith(&c, q4, 2, .{ .has_mtp = false, .full_draft_head = true });
+    try std.testing.expectEqual(mlx_off.device(0) + affine(q4, c.vocab, d), mlx_on.device(0));
+    try std.testing.expectEqual(mlx_off.device(1), mlx_on.device(1));
+
+    // TP=2 unquantized BF16 head charges full BF16 vocab * d * 2 on rank 0 only.
+    const bf_off = try weightsWith(&c, q4, 2, .{ .has_mtp = false, .bf16_head = true, .full_draft_head = false });
+    const bf_on = try weightsWith(&c, q4, 2, .{ .has_mtp = false, .bf16_head = true, .full_draft_head = true });
+    try std.testing.expectEqual(bf_off.device(0) + @as(u64, c.vocab) * d * bf16, bf_on.device(0));
+    try std.testing.expectEqual(bf_off.device(1), bf_on.device(1));
+
+    // TP=2 ModelOpt NVFP4 head charges full BF16 vocab * d * 2 on rank 0 only.
+    const nv_off = try weightsWith(&c, .{ .bits = 4, .group = 16 }, 2, .{ .has_mtp = false, .quant_format = .modelopt_nvfp4, .full_draft_head = false });
+    const nv_on = try weightsWith(&c, .{ .bits = 4, .group = 16 }, 2, .{ .has_mtp = false, .quant_format = .modelopt_nvfp4, .full_draft_head = true });
+    try std.testing.expectEqual(nv_off.device(0) + @as(u64, c.vocab) * d * bf16, nv_on.device(0));
+    try std.testing.expectEqual(nv_off.device(1), nv_on.device(1));
 }

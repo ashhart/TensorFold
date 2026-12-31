@@ -7,14 +7,14 @@ const forward = @import("forward.zig");
 const snapshot = @import("snapshot.zig");
 
 /// A message's first word; rank 0 decides everything, a rank only applies it.
-pub const Op = enum(u32) { stop, begin, fill, verify, keep, release, snap, restore, drop };
+pub const Op = enum(u32) { stop, begin, fill, verify, keep, release, snap, restore, drop, reset_graphs };
 
 /// A message's step once it holds every fixed word that step reads: no word from the link is an index or tag before.
 pub fn step(w: []const u32) error{ EmptyMessage, ShortMessage, UnknownStep }!Op {
     if (w.len == 0) return error.EmptyMessage;
     const op = std.enums.fromInt(Op, w[0]) orelse return error.UnknownStep;
     const need: usize = switch (op) {
-        .stop => 1,
+        .stop, .reset_graphs => 1,
         .release, .drop => 2,
         .begin, .verify, .restore => 3,
         .fill, .keep, .snap => 4,
@@ -26,6 +26,11 @@ pub fn step(w: []const u32) error{ EmptyMessage, ShortMessage, UnknownStep }!Op 
 /// A begin's cache slot: one this rank's pool holds, or the next (rank 0 leases the lowest slot no stream holds).
 pub fn slotFits(slot: u32, slots: usize) bool {
     return slot <= slots;
+}
+
+/// Aligns a follower lane's pooled block watermark with its kept length before a verify round.
+fn alignPooled(c: *cache.Caches, ratio: usize) void {
+    c.pooled = c.len / ratio;
 }
 
 const Lane = struct {
@@ -95,6 +100,7 @@ pub fn follow(gpa: std.mem.Allocator, e: *Engine, link: hip.collective.Link) !vo
                     const n = w[at + 1];
                     if (n > lane.pending.len or n > w.len - at - 2) return error.ShortMessage;
                     @memcpy(lane.pending[0..n], w[at + 2 ..][0..n]);
+                    alignPooled(&lane.caches, ratio);
                     g.* = .{ .c = &lane.caches, .tokens = lane.pending[0..n], .pos = lane.caches.len };
                     at += 2 + n;
                 }
@@ -138,6 +144,12 @@ pub fn follow(gpa: std.mem.Allocator, e: *Engine, link: hip.collective.Link) !vo
                 e.unlease(kv.value.caches);
                 gpa.destroy(kv.value);
             },
+            .reset_graphs => {
+                try e.stream.synchronize();
+                e.graphs.deinit();
+                e.graphs = @import("engine.zig").Graphs.init(gpa);
+                e.chosen = null;
+            },
         }
     }
 }
@@ -145,9 +157,10 @@ pub fn follow(gpa: std.mem.Allocator, e: *Engine, link: hip.collective.Link) !vo
 test "security: a step from the link is refused unless its message holds the words it reads" {
     const t = std.testing;
     try t.expectError(error.EmptyMessage, step(&.{}));
-    try t.expectError(error.UnknownStep, step(&.{9}));
+    try t.expectError(error.UnknownStep, step(&.{10}));
     try t.expectError(error.UnknownStep, step(&.{0xffff_ffff}));
     try t.expectEqual(Op.stop, try step(&.{0}));
+    try t.expectEqual(Op.reset_graphs, try step(&.{@backingInt(Op.reset_graphs)}));
     const needs = [_]struct { Op, usize }{
         .{ .release, 2 }, .{ .drop, 2 }, .{ .begin, 3 }, .{ .verify, 3 }, .{ .restore, 3 }, .{ .fill, 4 }, .{ .keep, 4 }, .{ .snap, 4 },
     };
@@ -164,4 +177,12 @@ test "security: a begin's cache slot is refused past this rank's pool, and the n
     try std.testing.expect(slotFits(7, 7));
     try std.testing.expect(!slotFits(8, 7));
     try std.testing.expect(!slotFits(0xffff_ffff, 7));
+}
+
+test "alignPooled resets follower pooled watermark to kept len / ratio between calibration verify rounds" {
+    var c: cache.Caches = undefined;
+    c.len = 16;
+    c.pooled = 8; // advanced by a prior calibration round without Op.keep
+    alignPooled(&c, 4);
+    try std.testing.expectEqual(@as(usize, 4), c.pooled);
 }

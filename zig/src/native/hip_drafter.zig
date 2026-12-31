@@ -15,10 +15,11 @@ const bits_refusal = "--drafter-bits {d}: the HIP engine runs the DFlash2 drafte
 const prompt_int8_refusal = "--prompt-precision int8 is not supported on HIP: the HIP engines keep exact checkpoint prompt arithmetic; " ++
     "serve without it";
 
-/// Why the group cannot take --drafter, on every rank before any load: the drafter runs on one rank at 4 bits.
+/// Why the group cannot take --drafter, on every rank before any load: Flash Next allows rank-0 TP drafting.
 pub fn groupRefusal(a: Allocator, o: api.Open) ?[]const u8 {
     if (o.drafter == null) return null;
-    if (o.tp > 1) return std.fmt.allocPrint(a, tp_refusal, .{o.tp}) catch tp_refusal;
+    if (o.tp > 1 and !std.mem.eql(u8, o.model_type, flashnext.native.model_type))
+        return std.fmt.allocPrint(a, tp_refusal, .{o.tp}) catch tp_refusal;
     if (o.drafter_bits != 4) return std.fmt.allocPrint(a, bits_refusal, .{o.drafter_bits}) catch bits_refusal;
     return null;
 }
@@ -143,6 +144,11 @@ test "--drafter with --tp > 1 is refused by name, on rank 0 and on the ranks tha
     var follower = group;
     follower.rank = 1;
     try std.testing.expectEqualStrings(tp, groupRefusal(a, follower) orelse "");
+    var fn_tp = group;
+    fn_tp.model_type = flashnext.native.model_type;
+    try std.testing.expect(groupRefusal(a, fn_tp) == null);
+    fn_tp.rank = 1;
+    try std.testing.expect(groupRefusal(a, fn_tp) == null);
 }
 
 test "--drafter passes the group check on one rank at 4 bits; --drafter-bits 0 is refused; no --drafter, nothing" {

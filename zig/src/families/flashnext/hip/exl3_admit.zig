@@ -79,7 +79,7 @@ pub fn fitsWorld(c: *const config.Config, world: u32) bool {
 }
 
 /// Conservative per-rank device weight bytes from the checkpoint's total size when `world > 1`.
-fn rankWeights(c: *const config.Config, total_size: u64, world: u32, rank: u32, has_mtp: bool) !u64 {
+fn rankWeights(c: *const config.Config, total_size: u64, world: u32, rank: u32, has_mtp: bool, full_draft_head: bool) !u64 {
     if (world == 1) return total_size;
     const wide = try c.wide();
     const embed: u64 = @as(u64, c.vocab) * c.hidden * 2;
@@ -90,7 +90,12 @@ fn rankWeights(c: *const config.Config, total_size: u64, world: u32, rank: u32, 
         total_size / (c.layers + 1) + @as(u64, @import("draft_head.zig").rows) * c.hidden * 2
     else
         0;
-    const replicated = embed + hc + routers + ple_kv + mtp_est;
+    // Rank-0 TP drafter uploads an unsharded EXL3 lm_head (at most 8 bpw = 1 B/elem plus fp16 suh/svh).
+    const draft_head_est: u64 = if (full_draft_head and rank == 0)
+        @as(u64, c.vocab) * c.hidden + (@as(u64, c.vocab) + c.hidden) * 2
+    else
+        0;
+    const replicated = embed + hc + routers + ple_kv + mtp_est + draft_head_est;
     const sharded = total_size -| embed;
     return replicated + try std.math.divCeil(u64, sharded, world);
 }
@@ -137,6 +142,23 @@ pub fn admitRank(
     host_kv: bool,
     missing: *[]const u8,
 ) !Fit {
+    return admitRankWith(a, c, index_json, world, rank, window, room, scratch, host_kv, false, missing);
+}
+
+/// `admitRank` with `full_draft_head`: adds rank 0's unsharded EXL3 `lm_head` budget for TP `--drafter`.
+pub fn admitRankWith(
+    a: std.mem.Allocator,
+    c: *const config.Config,
+    index_json: []const u8,
+    world: u32,
+    rank: u32,
+    window: u64,
+    room: u64,
+    scratch: u64,
+    host_kv: bool,
+    full_draft_head: bool,
+    missing: *[]const u8,
+) !Fit {
     if (world == 0 or rank >= world) return error.InvalidFlashShape;
     if (!fitsWorld(c, world)) return error.UnevenSplit;
     if (c.ple_count != 1 or c.experts == 0 or c.topk == 0 or c.topk > 31) return error.InvalidFlashShape;
@@ -148,7 +170,7 @@ pub fn admitRank(
     const meta = doc.object.get("metadata") orelse return error.InvalidFlashIndex;
     const total = if (meta == .object) meta.object.get("total_size") else null;
     if (total == null or total.? != .integer or total.?.integer <= 0) return error.InvalidFlashIndex;
-    const weights = try rankWeights(c, @intCast(total.?.integer), world, rank, has_mtp);
+    const weights = try rankWeights(c, @intCast(total.?.integer), world, rank, has_mtp, full_draft_head);
     // the tables as the source stores them: BF16 rows of ple_dim / heads values
     const tables_host = try plan.tableRows(c) * (c.ple_dim / try c.ngramHeadCount()) * 2 * c.ple_count;
     const token = try plan.tokenBytesForRank(c, world, rank, 2, has_mtp);
@@ -246,6 +268,16 @@ test "EXL3 admission: 4.08 bpw fits 1 and 2 cards, accounts for MTP, and refuses
     const tp2_r1 = try admitRank(a, &c, with_mtp, 2, 1, 4096, 29 * gib, 2 * gib, false, &missing);
     try std.testing.expect(tp2_r0.fits and tp2_r1.fits and tp2_r0.weights < vm.weights and tp2_r1.weights < tp2_r0.weights);
     try std.testing.expect(tp2_r0.most > vm.most and tp2_r1.most > tp2_r0.most);
+    // TP=2 with full_draft_head adds unsharded lm_head budget on rank 0 only and refuses tight VRAM.
+    const want_dh: u64 = @as(u64, c.vocab) * c.hidden + (@as(u64, c.vocab) + c.hidden) * 2;
+    const tp2_r0_dh = try admitRankWith(a, &c, with_mtp, 2, 0, 4096, 29 * gib, 2 * gib, false, true, &missing);
+    const tp2_r1_dh = try admitRankWith(a, &c, with_mtp, 2, 1, 4096, 29 * gib, 2 * gib, false, true, &missing);
+    try std.testing.expectEqual(tp2_r0.weights + want_dh, tp2_r0_dh.weights);
+    try std.testing.expectEqual(tp2_r1.weights, tp2_r1_dh.weights);
+    try std.testing.expect(tp2_r0_dh.most < tp2_r0.most);
+    const tight_room = tp2_r0.weights + 2 * gib + (try plan.streamBytes(&c, 2)) + 4096 * (try plan.tokenBytesForRank(&c, 2, 0, 2, true));
+    try std.testing.expect((try admitRankWith(a, &c, with_mtp, 2, 0, 4096, tight_room, 2 * gib, false, false, &missing)).fits);
+    try std.testing.expect(!(try admitRankWith(a, &c, with_mtp, 2, 0, 4096, tight_room, 2 * gib, false, true, &missing)).fits);
     try std.testing.expectError(error.UnevenSplit, admit(a, &c, idx, 3, 4096, 29 * gib, 2 * gib, &missing));
     const name = "model.language_model.layers.3.mlp.gate.weight";
     const gone = try exl3Index(a, &c, name, false);

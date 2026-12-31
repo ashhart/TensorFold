@@ -34,6 +34,8 @@ pub const Options = struct {
     fallback: ?usize = null,
     /// The streams the server asks for.
     want: usize = 1,
+    /// Load an unsharded `lm_head` on rank 0 so a DFlash2 drafter can score the full vocabulary under TP.
+    full_draft_head: bool = false,
 };
 
 /// The fallback rule every HIP family shares: whether the smaller chunk admits more of the streams asked for.
@@ -150,7 +152,7 @@ pub const Engine = struct {
         const exl3 = e.cfg.quant_format == .exl3;
         const tfq6 = if (exl3) null else try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
         if (exl3) try e.ck.add(dir, tables_bf16.file);
-        e.weights = if (exl3) try @import("exl3_load.zig").load(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers, .exl3)) else try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.?.mtp_root, if (tfq6.?.has_tfq6) .{ .io = io, .dir = dir } else null);
+        e.weights = if (exl3) try @import("exl3_load.zig").load(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers, .exl3), o.full_draft_head) else try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.?.mtp_root, if (tfq6.?.has_tfq6) .{ .io = io, .dir = dir } else null, o.full_draft_head);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
         e.tables = if (exl3)

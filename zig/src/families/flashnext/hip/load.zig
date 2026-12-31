@@ -485,11 +485,10 @@ test "the MTP head's HIP names follow the index's root, so oMLX's top-level mtp.
 }
 /// One rank's weights (`rank` null: the whole model) from `ck`; rank 0 also holds the MTP head when `mtp_root` is set.
 pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8) !Weights {
-    return loadWith(gpa, d, ck, c, rank, act, mtp_root, null);
+    return loadWith(gpa, d, ck, c, rank, act, mtp_root, null, false);
 }
-
 /// `load`, optionally reading MoE experts from split `moe_L*.tffp6` sidecars in `tfq6`.
-pub fn loadWith(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8, tfq6: ?Tfq6Source) !Weights {
+pub fn loadWith(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8, tfq6: ?Tfq6Source, full_draft_head: bool) !Weights {
     try @import("../readout_fused.zig").refuse("HIP", @import("../readout_fused.zig").requested());
     try @import("../fused_split.zig").refuse("HIP", try @import("../fused_split.zig").on());
     var w: Weights = .{ .gpa = gpa };
@@ -531,6 +530,7 @@ pub fn loadWith(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Chec
         .layers = w.layers,
         .mix = try l.hc(prefix.mixerName(), false),
         .head = try l.put(try l.rows(head, &.{c.vocab}), false),
+        .draft_head_full = if (full_draft_head and rank != null and rank.?.rank == 0) try l.put(head, false) else null,
         .ple = ple orelse return error.NoPleLayer,
     };
     const drafts = if (rank) |r| r.rank == 0 else true;

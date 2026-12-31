@@ -404,6 +404,7 @@ pub fn load(
     rank: ?Rank,
     act: model.Kind,
     mtp_root: ?[]const u8,
+    full_draft_head: bool,
 ) !weights.Weights {
     var w: weights.Weights = .{ .gpa = gpa };
     errdefer w.deinit();
@@ -448,6 +449,7 @@ pub fn load(
     }
     const head = try l.exl3Rows(prefix.headName(), &.{c.vocab});
     if (head.n != c.vocab / world_n or head.k != c.hidden) return error.UnexpectedExl3Tensor;
+    const draft_head_full: ?Projection = if (full_draft_head and rank != null and rank.?.rank == 0) try l.exl3(prefix.headName()) else null;
     const table: quant.Handle = .{ .dense = .{ .weight = try l.put(embed), .dtype = .bf16 } };
     w.model = .{
         .dims = try model.Dims.of(c, world_n),
@@ -456,6 +458,7 @@ pub fn load(
         .layers = w.layers,
         .mix = try l.hc(prefix.mixerName(), false),
         .head = head,
+        .draft_head_full = draft_head_full,
         .ple = ple orelse return error.NoPleLayer,
     };
     const drafts = if (rank) |r| r.rank == 0 else true;
