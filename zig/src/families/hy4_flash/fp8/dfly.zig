@@ -572,3 +572,23 @@ test "DFly2.1 layer projection packer rejects mixed BF16/FP8 parts and packs hom
     try std.testing.expectEqual(@as(usize, 128), packed_w.k);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 448.0), packed_w.scales[0], 1e-6);
 }
+
+test "DFly2.1 TF_HY4_DFLY_FP8_LAYERS defaults off when unset and toggles on explicit 0/1" {
+    const sys = @import("sys");
+    const name: [:0]const u8 = "TF_HY4_DFLY_FP8_LAYERS";
+    const saved = if (sys.getenv(name)) |s| try std.testing.allocator.dupeSentinel(u8, s, 0) else null;
+    defer {
+        if (saved) |s| {
+            _ = sys.env.setenv(name.ptr, s.ptr, 1);
+            std.testing.allocator.free(s);
+        } else _ = sys.env.unsetenv(name.ptr);
+    }
+    _ = sys.env.unsetenv(name.ptr);
+    try std.testing.expectEqual(false, try Weights.fp8LayersEnabled());
+    _ = sys.env.setenv(name.ptr, "0", 1);
+    try std.testing.expectEqual(false, try Weights.fp8LayersEnabled());
+    _ = sys.env.setenv(name.ptr, "1", 1);
+    try std.testing.expectEqual(true, try Weights.fp8LayersEnabled());
+    _ = sys.env.setenv(name.ptr, "2", 1);
+    try std.testing.expectError(error.InvalidEnvironment, Weights.fp8LayersEnabled());
+}

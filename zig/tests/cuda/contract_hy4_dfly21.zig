@@ -39,15 +39,26 @@ fn rmsNormRow(src: []const f64, w: []const u16, eps: f64, want: []f64, mag: []f6
 }
 
 const fusion012_shapes = [_]c.Shape{
-    .{ .rows = 6, .n = 2 * H, .k = H },
+    .{ .rows = 5, .n = 2 * H, .k = H },
+    .{ .rows = 10, .n = 2 * H, .k = H },
     .{ .rows = 12, .n = 2 * H, .k = H },
 };
 
-// Float64-verified DFly2.1 fuse012 gated add across slots 0, 1, 2 + layer-0 RMSNorm; control drops slots 1 and 2.
+fn fusionBlockWidth(rows: usize) ?usize {
+    if (rows == 0) return null;
+    if (rows % 5 == 0) return 5;
+    if (rows % dfly.qw == 0) return dfly.qw;
+    return null;
+}
+
+pub const Fusion012Ctl = enum { none, drop_slots_12, hardcoded_qw6 };
+
+// Float64-verified DFly2.1 fuse012 gated add across slots 0, 1, 2 + layer-0 RMSNorm, including 2x5-row batches.
 pub const Fusion012Case = struct {
     rig: rig_.Rig,
     fn_main: cuda.Function,
     fn_ctl: ?cuda.Function = null,
+    ctl_mode: Fusion012Ctl = .none,
     shape: c.Shape = undefined,
     eps: f32 = 1e-6,
     dev: [6]u64 = @splat(0),
@@ -67,9 +78,14 @@ pub const Fusion012Case = struct {
     }
 
     pub fn kernel(self: *Fusion012Case) g.Kernel {
+        const name = switch (self.ctl_mode) {
+            .none => "cuda hy4_dfly2_glue hy4_dfly_fusion_gated_add_012_s1",
+            .drop_slots_12 => "control: hy4_dfly2_glue fusion_012 drops slots 1 and 2",
+            .hardcoded_qw6 => "control: hy4_dfly2_glue fusion_012 hardcodes qw=6",
+        };
         return .{
             .spec = .{
-                .name = if (self.fn_ctl == null) "cuda hy4_dfly2_glue hy4_dfly_fusion_gated_add_012_s1" else "control: hy4_dfly2_glue fusion_012 drops slots 1 and 2",
+                .name = name,
                 .accum = .none,
                 .depth = zeroDepth,
                 .ops = 24,
@@ -90,13 +106,14 @@ pub const Fusion012Case = struct {
     const vt = g.hooks(Fusion012Case);
 
     pub fn prepare(self: *Fusion012Case, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows == 0 or shape.n != 2 * H or shape.k != H or (shape.rows % dfly.qw) != 0) return false;
+        const qw = fusionBlockWidth(shape.rows) orelse return false;
+        if (shape.n != 2 * H or shape.k != H) return false;
         self.rig.reset();
         self.shape = shape;
         const a = self.rig.gpu.gpa;
         var prng = std.Random.DefaultPrng.init(seed ^ 0xdf21012);
         const rng = prng.random();
-        const n_anc = shape.rows / dfly.qw;
+        const n_anc = shape.rows / qw;
         try self.h_e.resize(a, shape.rows * H);
         try self.h_eh.resize(a, 2 * n_anc * H);
         for (&self.h_gates) |*l| try l.resize(a, H);
@@ -120,7 +137,8 @@ pub const Fusion012Case = struct {
 
     pub fn run(self: *Fusion012Case) !void {
         const half_bytes = self.shape.rows * H * 2;
-        const n_anc = self.shape.rows / dfly.qw;
+        const qw = fusionBlockWidth(self.shape.rows).?;
+        const n_anc = self.shape.rows / qw;
         const e_rows: dfly.DflyRows = .{ .base = self.dev[0], .ld = H };
         var args: cuda.Args = .{};
         args.add(e_rows);
@@ -129,13 +147,13 @@ pub const Fusion012Case = struct {
         args.add(@as(i64, @intCast(n_anc * H)));
         args.add(@as(i32, 2));
         args.add(self.dev[2]);
-        if (self.fn_ctl == null) {
+        if (self.ctl_mode != .drop_slots_12) {
             args.add(self.dev[3]);
             args.add(self.dev[4]);
         }
         args.add(self.dev[5]);
         args.add(self.eps);
-        args.add(@as(i32, dfly.qw));
+        args.add(@as(i32, @intCast(qw)));
         args.add(self.dev_out);
         args.add(@as(i64, H));
         args.add(self.dev_out + half_bytes);
@@ -152,10 +170,11 @@ pub const Fusion012Case = struct {
     pub fn reference(self: *Fusion012Case, want: []f64, mag: []f64) !void {
         var row_buf: [H]f64 = undefined;
         const half = self.shape.rows * H;
-        const n_anc = self.shape.rows / dfly.qw;
+        const qw = fusionBlockWidth(self.shape.rows).?;
+        const n_anc = self.shape.rows / qw;
         for (0..self.shape.rows) |r| {
-            const slot = r % dfly.qw;
-            const anc = r / dfly.qw;
+            const slot = r % qw;
+            const anc = r / qw;
             for (0..H) |i| {
                 var h: f64 = c.fromBf16(self.h_e.items[r * H + i]);
                 if (slot < 3) {
@@ -175,16 +194,20 @@ pub const Fusion012Case = struct {
 };
 
 const lc_prep_shapes = [_]c.Shape{
-    .{ .rows = 1, .n = 256, .k = H },
+    .{ .rows = 1, .n = 128, .k = H },
+    .{ .rows = 2, .n = 128, .k = H },
     .{ .rows = 4, .n = 256, .k = H },
     .{ .rows = 7, .n = 64, .k = H },
 };
 
-// Exact byte-verified DFly2.1 logit-correction prep (`h_col` pack + `lc_f32` RNE); control skips `lc_bf16`.
+pub const LcPrepCtl = enum { none, skip_lc, trunc_64 };
+
+// Exact byte-verified DFly2.1 logit-correction prep (`h_col` pack + `lc_f32` RNE) at production rank 128.
 pub const LcPrepCase = struct {
     rig: rig_.Rig,
     fn_main: cuda.Function,
     fn_ctl: ?cuda.Function = null,
+    ctl_mode: LcPrepCtl = .none,
     shape: c.Shape = undefined,
     ld_h: usize = H + 64,
     dev: [2]u64 = @splat(0),
@@ -198,9 +221,14 @@ pub const LcPrepCase = struct {
     }
 
     pub fn kernel(self: *LcPrepCase) g.Kernel {
+        const name = switch (self.ctl_mode) {
+            .none => "cuda hy4_dfly2_glue hy4_dfly_lc_prep_s1",
+            .skip_lc => "control: hy4_dfly2_glue lc_prep skips lc_bf16 write",
+            .trunc_64 => "control: hy4_dfly2_glue lc_prep truncates at rank 64",
+        };
         return .{
             .spec = .{
-                .name = if (self.fn_ctl == null) "cuda hy4_dfly2_glue hy4_dfly_lc_prep_s1" else "control: hy4_dfly2_glue lc_prep skips lc_bf16 write",
+                .name = name,
                 .accum = .none,
                 .depth = zeroDepth,
                 .out = .raw,
@@ -295,6 +323,7 @@ pub const LcPrepCase = struct {
 const add_scaled_shapes = [_]c.Shape{
     .{ .rows = 1, .n = 4096, .k = 1 },
     .{ .rows = 1, .n = 4103, .k = 1 },
+    .{ .rows = 2, .n = 4096, .k = 1 },
     .{ .rows = 4, .n = 16384, .k = 1 },
 };
 
