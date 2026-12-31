@@ -29,8 +29,7 @@ pub fn blocksFor(bytes: usize) u32 {
     return @intCast(std.math.clamp(std.math.divCeil(usize, bytes, block_bytes) catch 1, 1, max_blocks));
 }
 
-/// The epoch after `e`: 0 is the flags' initial value, so the wrap goes 0xFFFFFFFF -> 2, which keeps the parities
-/// alternating (a second odd epoch in a row would store into the inbox slot the peer may still be reading).
+/// The epoch after `e`: 0 is the flags' initial value, so the wrap goes 0xFFFFFFFF -> 2 and the parities alternate.
 pub fn nextEpoch(e: u32) u32 {
     const n = e +% 1;
     return if (n == 0) 2 else n;
@@ -129,7 +128,7 @@ pub const Gather = struct {
         x.gathers += 1;
     }
 
-    /// An error if a wait timed out or was aborted on the GPU (the host checks after a synchronize that reads a gather).
+    /// An error if a wait timed out or was aborted (the host checks after a synchronize that reads a gather).
     pub fn check(x: *const Gather) !void {
         const words = x.status.slice(u32);
         const bad = @atomicLoad(u32, &words[1], .acquire);
@@ -149,6 +148,12 @@ pub const Gather = struct {
         x.status.free();
         x.ipc.lib.close();
         x.gpa.destroy(x);
+    }
+
+    /// Unbind from the group before freeing: the group's field must not outlive the gather.
+    pub fn unhook(x: *Gather, g: *tp_group.Group) void {
+        g.p2p = null;
+        x.deinit();
     }
 };
 
