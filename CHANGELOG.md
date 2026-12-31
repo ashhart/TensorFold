@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Guarded unchecked JSON casts and arithmetic overflows across Dory, GLM vision, Qwen3.5, Qwen4, and Ricursive config parsers (#12866).
+
 - Removed dead unwired modules and tightened the unwired-island baseline (\#12878).
 
 - Core tests: add multi-threaded `wait_lock` regression test for spill store `pending()` and `hasPending()` (#12851).
