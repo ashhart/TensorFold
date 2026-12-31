@@ -92,6 +92,13 @@ pub const inkling2_metal_host = @import("families/inkling2/metal/metal.zig");
 pub const inkling2_draft_head_q4 = @import("families/inkling2/metal/draft_head_q4.zig");
 pub const inkling2_dspark_host = @import("families/inkling2/metal/dspark_kernels.zig");
 pub const inkling2_dflash2_host = @import("families/inkling2/metal/dflash2_kernels.zig");
+pub const inkling2_semiar_host = struct {
+    pub const kernels = @import("families/inkling2/metal/semiar_kernels.zig");
+    pub const abi = @import("families/inkling2/metal/semiar_abi.zig");
+    pub const policy = @import("families/inkling2/metal/semiar_policy.zig");
+    pub const storage = @import("families/inkling2/metal/semiar_storage.zig");
+    pub const config = @import("families/inkling2/semiar_config.zig");
+};
 pub const inkling2_small_dspark_host = @import("families/inkling2/metal/small_dspark_kernels.zig");
 pub const segments = @import("core/segments.zig");
 pub const prompt_tail = @import("core/prompt_tail.zig");

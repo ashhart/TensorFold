@@ -252,6 +252,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("inkling2_sample_metal_records.zig").records ++
     @import("inkling2_small_metal_records.zig").records ++
     @import("inkling2_small_dspark_metal_records.zig").records ++
+    @import("inkling2_semiar_metal_records.zig").records ++
     @import("flint_records.zig").records ++
     @import("hy4_records.zig").metal ++
     @import("uocr_records.zig").records ++
@@ -320,6 +321,7 @@ test {
     _ = @import("inkling2_exl3_units_metal_records.zig");
     _ = @import("inkling2_exl3_wave_metal_records.zig");
     _ = @import("inkling2_exl3_draft_metal_records.zig");
+    _ = @import("inkling2_semiar_metal_records.zig");
     _ = @import("inkling2_mma_metal_records.zig");
     _ = @import("inkling2_dense_metal_records.zig");
     _ = @import("inkling2_units_metal_records.zig");
