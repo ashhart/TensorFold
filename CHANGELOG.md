@@ -235,7 +235,7 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 - Enable the Qwen4 NVFP4 expert reader on Linux and Android with raw `statx` file identity checks (#12823)
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
-
+- flashnext/qwen4: add opt-in 0-ULP two-pass INT8-g16 QSA block selector on CUDA (`TF_FLASHNEXT_QSA_INT8=1`, `sm_80+`, 160 B/block on FlashNext non-paged per-sequence pooled allocations [-37.5% vs BF16]; Qwen4 and pooled-KV lanes keep 256 B/block slots, bit-identical to BF16) (#12425, #12455).
 
 ## 1.5.2
 

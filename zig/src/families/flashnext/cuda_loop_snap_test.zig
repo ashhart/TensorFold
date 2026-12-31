@@ -71,10 +71,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tail: []u8 = &.{},
 
             fn init(f: *Fixture, d: *const cuda.Driver, x: snap.Extra, seed: u8) !prompt.Seq {
+                return f.initMode(d, x, seed, false);
+            }
+
+            fn initMode(f: *Fixture, d: *const cuda.Driver, x: snap.Extra, seed: u8, qsa_int8: bool) !prompt.Seq {
                 const lin = wt.linear_n + x[0];
                 const att = wt.attn_n + x[1];
                 const counts = [6]usize{ lin, lin, att, att, att, att };
-                const lens = [6]usize{ sizes.convBytes(heads), sizes.stateBytes(heads), sizes.kvBytes(cap, heads), sizes.kvBytes(cap, heads), sizes.indexBytes(cap), sizes.pooledBytes(cap) };
+                const lens = [6]usize{ sizes.convBytes(heads), sizes.stateBytes(heads), sizes.kvBytes(cap, heads), sizes.kvBytes(cap, heads), sizes.indexBytes(cap), sizes.pooledBytesFor(cap, qsa_int8) };
                 for (&f.lists, counts, lens, 0..) |*list, n, len, k| {
                     list.* = try f.gpa.alloc(cuda.DeviceBuffer, n);
                     for (list.*, 0..) |*b, i| {
@@ -86,7 +90,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 f.tail = try f.gpa.alloc(u8, wt.ple_tail_n * wt.wide * 2);
                 @memset(f.tail, seed);
-                return .{ .heads = heads, .conv = f.lists[0], .state = f.lists[1], .kc = f.lists[2], .vc = f.lists[3], .ikc = f.lists[4], .pooled = f.lists[5], .tail = .{ .d = d, .ptr = @intFromPtr(f.tail.ptr), .len = f.tail.len, .borrowed = true }, .history = .{ 3, 4 }, .fed = at, .logits = &.{}, .cap = cap };
+                return .{ .heads = heads, .conv = f.lists[0], .state = f.lists[1], .kc = f.lists[2], .vc = f.lists[3], .ikc = f.lists[4], .pooled = f.lists[5], .tail = .{ .d = d, .ptr = @intFromPtr(f.tail.ptr), .len = f.tail.len, .borrowed = true }, .history = .{ 3, 4 }, .fed = at, .logits = &.{}, .cap = cap, .qsa_int8 = qsa_int8 };
             }
 
             /// The bytes a state holds of buffer `i` of list `k`: whole for DeltaNet, the first rows for attention.
@@ -203,6 +207,62 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer snap.drop(gpa, stream, p);
             Host.copies = 0;
             try std.testing.expectError(error.SnapShape, snap.finish(stream, &seq, null, p));
+            try std.testing.expectEqual(@as(usize, 0), Host.copies);
+        }
+
+        test "loop snapshot: INT8-g16 160 B/block save, in-pass mark finish, and restore round-trip" {
+            const gpa = std.testing.allocator;
+            var d = Host.driver();
+            const stream: cuda.Stream = .{ .d = &d, .handle = null };
+            var src: Fixture = .{ .gpa = gpa };
+            defer src.deinit();
+            var seq = try src.initMode(&d, snap.no_extra, 17, true);
+            const expected_bytes = snap.bytesFor(at, false, heads, snap.no_extra, snap.qsa_int8_row);
+            try std.testing.expect(expected_bytes < snap.bytesOf(at, false, heads, snap.no_extra));
+
+            // 1) save
+            const kept = try snap.save(gpa, &d, stream, &seq, null);
+            defer snap.drop(gpa, stream, kept);
+            try std.testing.expectEqual(expected_bytes, kept.buf.len);
+            try std.testing.expectEqual(@as(usize, snap.qsa_int8_row), kept.pooled_row);
+
+            // 2) in-pass mark (prepareFor + finish)
+            const marked = try snap.prepareFor(gpa, &d, at, seq.history, false, heads, true, false);
+            defer snap.drop(gpa, stream, marked);
+            try std.testing.expectEqual(expected_bytes, marked.buf.len);
+            try snap.finish(stream, &seq, null, marked);
+
+            // 3) restore into another INT8-g16 sequence and verify exact 160 B/block pooled bytes
+            var dst: Fixture = .{ .gpa = gpa };
+            defer dst.deinit();
+            var into = try dst.initMode(&d, snap.no_extra, 199, true);
+            into.fed = 0;
+            into.history = .{ 0, 0 };
+            try snap.restore(stream, &into, null, kept);
+            try std.testing.expectEqual(@as(usize, at), into.fed);
+            try std.testing.expectEqual([2]i64{ 3, 4 }, into.history);
+            for (src.lists, dst.lists, 0..) |a, b, k| for (a, b, 0..) |x, y, i| {
+                const n = if (k == 5) at / wt.index_ratio * snap.qsa_int8_row else Fixture.held(k, x.len);
+                const xa: [*]const u8 = @ptrFromInt(x.ptr);
+                const ya: [*]const u8 = @ptrFromInt(y.ptr);
+                if (!std.mem.eql(u8, xa[0..n], ya[0..n])) {
+                    std.debug.print("int8 piece {d} layer {d} differs after restore\n", .{ k, i });
+                    return error.TestUnexpectedResult;
+                }
+                if (n < y.len) try std.testing.expect(ya[n] != xa[n] or n == 0);
+            };
+            try std.testing.expectEqualSlices(u8, src.tail, dst.tail);
+
+            // 4) BF16 <-> INT8 mismatch refused before any copy
+            var bf_fix: Fixture = .{ .gpa = gpa };
+            defer bf_fix.deinit();
+            var bf_seq = try bf_fix.initMode(&d, snap.no_extra, 55, false);
+            bf_seq.fed = 0;
+            Host.copies = 0;
+            try std.testing.expectError(error.SnapShape, snap.restore(stream, &bf_seq, null, kept));
+            try std.testing.expectEqual(@as(usize, 0), bf_seq.fed);
+            bf_seq.fed = at;
+            try std.testing.expectError(error.SnapShape, snap.finish(stream, &bf_seq, null, marked));
             try std.testing.expectEqual(@as(usize, 0), Host.copies);
         }
     };

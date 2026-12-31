@@ -335,6 +335,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .vc = &.{},
                     .ikc = &.{},
                     .pooled = &.{},
+                    .qsa_int8 = paged == null and e.batch_k.qsa_int8 != null,
                     .tail = .{ .d = e.driver, .ptr = 0, .len = 0 },
                     .history = .{ e.eos, e.eos },
                     .fed = 0,
@@ -352,7 +353,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], sizes.kvBytes(cap, e.heads), seq.carved.of(.key));
                 seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], sizes.kvBytes(cap, e.heads), seq.carved.of(.value));
                 seq.ikc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .index) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], sizes.indexBytes(cap), seq.carved.of(.index));
-                seq.pooled = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .pooled) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], pooledBytes(cap), seq.carved.of(.pooled));
+                seq.pooled = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .pooled) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], sizes.pooledBytesFor(cap, seq.qsa_int8), seq.carved.of(.pooled));
                 seq.tail = try cuda.DeviceBuffer.alloc(e.driver, ple_tail_n * wide * 2);
                 try seq.tail.fill8(0, e.stream.handle);
                 return seq;
@@ -382,6 +383,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// Block scores for a `cap`-token sequence's chunks of up to `rows` rows, reallocated only to grow.
             pub fn reserveScores(e: *Engine, cap: usize, rows: usize) !u64 {
+                try @import("cuda_qsa_int8.zig").NS(S).reserve(e, batch.scoreStride(cap));
                 const need = batch.scoreBytes(cap, rows);
                 if (e.scores) |*b| {
                     if (b.len >= need) return b.ptr;
@@ -544,10 +546,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             cap: usize,
             /// The model as shipped: no learned neuron acts on its rows (a lesson writer's and its judge's reads).
             untaught: bool = false,
+            qsa_int8: bool = false,
 
             /// The caches a batched pass reads and leaves; `scores` the engine's block scores (Engine.reserveScores).
             pub fn view(s: *Seq, scores: u64) batch.SeqState {
-                return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg() };
+                return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg(), .qsa_int8 = s.qsa_int8 };
             }
 
             /// The attention kernels' page argument (zero: contiguous caches).
@@ -581,14 +584,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (bs) |*b| b.free();
         }
 
-        test {
-            _ = @import("cuda_prompt_index_test.zig").NS(S);
-        }
-
         pub const parseChunk = chunks.parseChunk;
         pub const chunkRows = chunks.chunkRows;
 
         test {
+            _ = @import("cuda_prompt_index_test.zig").NS(S);
             _ = @import("cuda_head_screen.zig").NS(S);
             _ = @import("cuda_sequence_completion_test.zig").NS(S);
             _ = @import("cuda_prompt_alloc.zig");

@@ -67,6 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Forms = struct {
             gdn_fused: bool = true, // TF_FLASHNEXT_GDN_FUSED
             gdn_vsplit: bool = false, // TF_FLASHNEXT_GDN_VSPLIT
+            qsa_int8: bool = false, // TF_FLASHNEXT_QSA_INT8
             routed_plan: bool = false, // TF_FLASHNEXT_ROUTED_PLAN
             gdn_chain_tpr: bool = false, // TF_FLASHNEXT_GDN_CHAIN_TPR
             hc_fuse: bool = true, // TF_FLASHNEXT_HC_FUSE
@@ -81,6 +82,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{
                     .gdn_fused = @import("cuda_gdn_fused.zig").NS(S).on(),
                     .gdn_vsplit = @import("sys").environment.read(bool, "TF_FLASHNEXT_GDN_VSPLIT", false) catch false,
+                    .qsa_int8 = @import("cuda_qsa_int8.zig").NS(S).on(),
                     .routed_plan = routedPlan(),
                     .gdn_chain_tpr = @import("cuda_gdn.zig").NS(S).chainTpr(),
                     .hc_fuse = @import("cuda_batch_hc.zig").NS(S).on(),
@@ -152,6 +154,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             expert_tile: ?cuda.experts_tile.Tile = null,
             /// Opt-in parallel-V bit-exact GDN prefill chain (TF_FLASHNEXT_GDN_VSPLIT=1, Qwen4-35B-A3B).
             gdn_vsplit: ?GdnVsplit = null,
+            /// Opt-in 0-ULP two-pass INT8-g16 QSA block selector (TF_FLASHNEXT_QSA_INT8=1, sm_80+).
+            qsa_int8: ?@import("cuda_qsa_int8.zig").NS(S).Kernels = null,
             /// The DeltaNet kernels for full heads, half heads (_h8), and TP=4 quarter heads (batch_h4).
             gdn: Gdn,
             gdn_h8: Gdn,
@@ -280,6 +284,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.expert_tile) |*tile| tile.unload();
                 if (k.forms.gdn_vsplit and flashnext_geom.isQwen4Moe(S)) k.gdn_vsplit = try GdnVsplit.load(d);
                 errdefer if (k.gdn_vsplit) |*v| v.deinit();
+                if (cap >= 80 and k.forms.qsa_int8 and cuda.kernels.flashnext_qsa_int8.len > 0) k.qsa_int8 = try @import("cuda_qsa_int8.zig").NS(S).Kernels.load(d);
+                errdefer if (k.qsa_int8) |*q| q.deinit();
                 k.sum = try k.batch.function("fn_sum_slices");
                 k.moe_sum = try k.batch.function("fn_moe_sum");
                 k.copy_cols = try k.batch.function("fn_copy_cols");
@@ -391,6 +397,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (k.exl3) |*e| e.unload();
                 if (k.tfq5) |*t| t.unload();
                 if (k.tfq3) |*t| t.unload();
+                if (k.qsa_int8) |*q| q.deinit();
                 if (k.gdn_vsplit) |*v| v.deinit();
                 if (k.expert_tile) |*tile| tile.unload();
                 if (k.bf16) |*b| b.unload();

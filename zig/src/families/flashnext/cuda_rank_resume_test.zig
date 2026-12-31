@@ -115,6 +115,7 @@ pub fn NS(comptime S: geom.Shape) type {
             e.heads = .full;
             e.loop = null;
             e.carve = null;
+            e.batch_k.qsa_int8 = null;
             e.image_factory = v;
             return e;
         }

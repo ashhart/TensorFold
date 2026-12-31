@@ -56,6 +56,11 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
     @import("nemochonk_tp_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     @import("nemochonk_dsa_topk_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     @import("nemochonk_head_screen_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
+    {
+        const qsa_i8_run = b.addRunArtifact(runner);
+        qsa_i8_run.addArg("flashnext-qsa-int8-contract");
+        b.step("flashnext-qsa-int8-contract", "Flash Next CUDA flashnext_qsa_int8.cu gates 1-5 and controls").dependOn(&qsa_i8_run.step);
+    }
     const family = runner.root_module.import_table.get("qwen4").?;
     runner.root_module.addImport("q4wide_kernels", family.import_table.get("q4wide_kernels").?);
     for (kernels, files) |k, file| {

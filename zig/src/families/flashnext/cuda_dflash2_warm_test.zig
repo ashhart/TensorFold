@@ -87,6 +87,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             e.chunk = 16;
             e.heads = .full;
             e.loop = null;
+            e.batch_k.qsa_int8 = null;
             e.carve = null;
             e.graphs = .{};
             e.round_graph = .{};

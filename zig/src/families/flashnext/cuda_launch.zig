@@ -101,6 +101,7 @@ test {
     _ = @import("cuda_batch_state_test.zig").NS(served);
     _ = @import("cuda_nvfp4_tile.zig");
     _ = @import("cuda_qsa_select.zig");
+    _ = @import("cuda_qsa_int8.zig").NS(served);
     _ = @import("cuda_sequence_completion_test.zig").NS(served);
     _ = @import("cuda_chunk.zig").NS(served);
     _ = @import("cuda_seq_bytes.zig").NS(served);
