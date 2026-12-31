@@ -168,10 +168,14 @@ pub fn Family(comptime bad_err: anytype) type {
             return r.requiredInt(T, key, range) catch bad_err;
         }
 
-        pub fn optInt(comptime T: type, o: Object, key: []const u8, nulls: Nulls, range: Ints, default: T) E!T {
+        pub fn maybeInt(comptime T: type, o: Object, key: []const u8, nulls: Nulls, range: Ints) E!?T {
             var p: Problem = .{};
             const r: Reader = .{ .object = o, .source = "", .problem = &p };
-            return (r.optionalInt(T, key, nulls, range) catch return bad_err) orelse default;
+            return r.optionalInt(T, key, nulls, range) catch bad_err;
+        }
+
+        pub fn optInt(comptime T: type, o: Object, key: []const u8, nulls: Nulls, range: Ints, default: T) E!T {
+            return (try maybeInt(T, o, key, nulls, range)) orelse default;
         }
 
         pub fn floatField(o: Object, key: []const u8) E!f64 {
@@ -180,10 +184,14 @@ pub fn Family(comptime bad_err: anytype) type {
             return r.requiredFloat(key) catch bad_err;
         }
 
-        pub fn optFloat(o: Object, key: []const u8, nulls: Nulls, default: f64) E!f64 {
+        pub fn maybeFloat(o: Object, key: []const u8, nulls: Nulls) E!?f64 {
             var p: Problem = .{};
             const r: Reader = .{ .object = o, .source = "", .problem = &p };
-            return (r.optionalFloat(key, nulls) catch return bad_err) orelse default;
+            return r.optionalFloat(key, nulls) catch bad_err;
+        }
+
+        pub fn optFloat(o: Object, key: []const u8, nulls: Nulls, default: f64) E!f64 {
+            return (try maybeFloat(o, key, nulls)) orelse default;
         }
 
         pub fn flag(o: Object, key: []const u8) E!bool {
@@ -192,10 +200,14 @@ pub fn Family(comptime bad_err: anytype) type {
             return r.requiredFlag(key) catch bad_err;
         }
 
-        pub fn optFlag(o: Object, key: []const u8, nulls: Nulls, default: bool) E!bool {
+        pub fn maybeFlag(o: Object, key: []const u8, nulls: Nulls) E!?bool {
             var p: Problem = .{};
             const r: Reader = .{ .object = o, .source = "", .problem = &p };
-            return (r.optionalFlag(key, nulls) catch return bad_err) orelse default;
+            return r.optionalFlag(key, nulls) catch bad_err;
+        }
+
+        pub fn optFlag(o: Object, key: []const u8, nulls: Nulls, default: bool) E!bool {
+            return (try maybeFlag(o, key, nulls)) orelse default;
         }
 
         pub fn string(o: Object, key: []const u8) E![]const u8 {

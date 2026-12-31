@@ -1,5 +1,7 @@
 //! Ling-3.3-flash official DSpark draft model (LingV3ForCausalLMDSparkMLA) config parser and validator.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadDSparkConfig);
 const cfg = @import("config.zig");
 
 pub const max_layers: usize = 8;
@@ -70,36 +72,24 @@ pub const Config = struct {
 };
 
 fn obj(v: std.json.Value) !std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadDSparkConfig;
+    return cf.object(v);
 }
 
 fn uintOpt(o: std.json.ObjectMap, k: []const u8) !?u32 {
-    const v = o.get(k) orelse return null;
-    if (v == .null) return null;
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.BadDSparkConfig;
-    return @intCast(v.integer);
+    return cf.maybeInt(u32, o, k, .absent, .{ .min = 0, .max = std.math.maxInt(u32) });
 }
 
 fn uintReq(o: std.json.ObjectMap, k: []const u8) !u32 {
-    return (try uintOpt(o, k)) orelse error.BadDSparkConfig;
+    return cf.int(u32, o, k, .{ .min = 0, .max = std.math.maxInt(u32) });
 }
 
 fn numOpt(o: std.json.ObjectMap, k: []const u8) !?f64 {
-    const v = o.get(k) orelse return null;
-    if (v == .null) return null;
-    const out: f64 = switch (v) {
-        .integer => |n| @floatFromInt(n),
-        .float => |n| n,
-        else => return error.BadDSparkConfig,
-    };
+    const out = (try cf.maybeFloat(o, k, .absent)) orelse return null;
     return if (std.math.isFinite(out)) out else error.BadDSparkConfig;
 }
 
 fn boolOpt(o: std.json.ObjectMap, k: []const u8) !?bool {
-    const v = o.get(k) orelse return null;
-    if (v == .null) return null;
-    if (v != .bool) return error.BadDSparkConfig;
-    return v.bool;
+    return cf.maybeFlag(o, k, .absent);
 }
 
 /// Returns true when `raw` JSON contains a `"dspark_config"` object.

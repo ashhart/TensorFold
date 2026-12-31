@@ -1,5 +1,7 @@
 //! Muse Glimmer 1.5 checkpoint configuration parser and validator.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadNumber);
 
 pub const max_layers = 128;
 
@@ -199,21 +201,15 @@ fn pushEos(c: *Config, id: u32) void {
 }
 
 fn str(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
-    const v = obj.get(key) orelse return null;
-    return if (v == .string) v.string else null;
+    return cf.optString(obj, key);
 }
 
 fn boolean(obj: std.json.ObjectMap, key: []const u8) bool {
-    const v = obj.get(key) orelse return false;
-    return if (v == .bool) v.bool else false;
+    return cf.optFlag(obj, key, .absent, false) catch false;
 }
 
 fn optU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .integer => |n| std.math.cast(u32, n),
-        else => null,
-    };
+    return cf.maybeInt(u32, obj, key, .absent, .{ .min = 0, .max = std.math.maxInt(u32) }) catch null;
 }
 
 fn needU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
@@ -221,16 +217,11 @@ fn needU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
 }
 
 fn numF32(v: std.json.Value) !f32 {
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |n| @floatFromInt(n),
-        else => error.BadNumber,
-    };
+    return @floatCast(try cf.float(v));
 }
 
 fn optF32(obj: std.json.ObjectMap, key: []const u8) ?f32 {
-    const v = obj.get(key) orelse return null;
-    return numF32(v) catch null;
+    return if (cf.maybeFloat(obj, key, .absent) catch null) |x| @floatCast(x) else null;
 }
 
 test "Config.parse reads Muse Glimmer 1.5 30B config" {
