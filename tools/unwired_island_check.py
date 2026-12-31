@@ -46,7 +46,7 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/cuda_vmm_sleep_cuda.zig", "core/cuda_vmm_sleep_fake.zig", "core/decode_graph",
     "core/decode_os", "core/dense_ref.zig", "core/derive",
     "core/digest_throughput.zig", "core/draft_tree_budget",
-    "core/embed_ref.zig", "core/entropy_weight.zig", "core/entropy_weight_metal.zig",
+    "core/embed_ref.zig", "core/entropy_weight_metal.zig",
     "core/env_seam", "core/exl3_core_exports.zig", "core/exl3_fast_baseline.zig",
     "core/exl3_fast_prompt_pairs.zig", "core/exl3_fast_test_support.zig", "core/exl3_nax_int8.zig",
     "core/exl3_ngram_k4_golden.zig", "core/exlr8_contract_exports.zig", "core/exlr8_dump.zig",
