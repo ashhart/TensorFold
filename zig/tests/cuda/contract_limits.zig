@@ -99,6 +99,7 @@ const mg_dflash2_image = struct {
 /// The named embedded image; only contract_controls may select the planted controls.
 pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "flashnext_gdn_vsplit")) return kk.flashnext_gdn_vsplit;
+    if (std.mem.eql(u8, name, "flashnext_qsa_int8")) return kk.flashnext_qsa_int8;
     if (@import("contract_deepseek_images.zig").image(name)) |bytes| return bytes;
     inline for (.{ "l2pf", "l2pace" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);

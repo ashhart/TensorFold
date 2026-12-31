@@ -39,6 +39,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return (cap + wt.index_ratio - 1) / wt.index_ratio * index_dim * 2;
         }
 
+        /// One attention layer's INT8-g16 pooled indexer keys: 160 B per block of 4 (-37.5% vs 256 B BF16).
+        pub fn pooledBytesInt8(cap: usize) usize {
+            return (cap + wt.index_ratio - 1) / wt.index_ratio * @import("cuda_qsa_int8.zig").NS(S).block_bytes;
+        }
+
+        /// One attention layer's pooled indexer keys in INT8-g16 (160 B/block) or BF16 (256 B/block).
+        pub fn pooledBytesFor(cap: usize, qsa_int8: bool) usize {
+            return if (qsa_int8) pooledBytesInt8(cap) else pooledBytes(cap);
+        }
+
         /// Every attention layer's contiguous caches for `cap` positions: keys, values, indexer keys and pooled blocks.
         fn attnBytes(cap: usize, h: Heads) usize {
             return attn_n * (2 * kvBytes(cap, h) + indexBytes(cap) + pooledBytes(cap));
@@ -85,6 +95,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 30720), convBytes(.half));
             try std.testing.expectEqual(@as(usize, 1_572_864), stateBytes(.half));
             try std.testing.expectEqual(@as(usize, cap * 512), kvBytes(cap, .half));
+            try std.testing.expectEqual(pooledBytes(cap) * 5 / 8, pooledBytesInt8(cap));
+            try std.testing.expectEqual(pooledBytesInt8(cap), pooledBytesFor(cap, true));
+            try std.testing.expectEqual(pooledBytes(cap), pooledBytesFor(cap, false));
         }
 
         test "the page diagnostic prices the whole layer's pages and refuses a rank's half of the heads" {
