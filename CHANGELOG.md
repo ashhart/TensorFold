@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+lanes: request a draft block near reply end only once a head draft has landed (#12643)
+
 - Vulkan: add `.shared` (`DEVICE_LOCAL | HOST_VISIBLE`) buffer kind, `isDevice()`/`isMapped()` binding helpers, and an opt-in roundtrip probe (#12831). Thanks to @ThinkOffApp.
 
 - Add priced comb planner and bit-exact Ricursive DFlash2 `walkComb` runner-up selection (refs #5954)
