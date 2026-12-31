@@ -54,7 +54,7 @@ pub const Session = struct {
         var cfg = requested.resolved();
         const force_host = try cuda.peer_fabric_policy.forceHost();
         if (cfg.encrypt_link) {
-            cfg = try cfg.sealedLink(kernel_image.len > 0, force_host);
+            cfg = try cfg.sealedLink(kernel_image.len > 0, force_host, link_seal.hardware);
         } else if (force_host) cfg.backend = .nccl;
         var b = try Bootstrap.open(cfg);
         defer b.close();
