@@ -1,6 +1,6 @@
 # Nemotron's Mamba and attention matrices from TFQ v6 shards on CUDA
 
-Grades: `served_speed`, `served_exactness`. Date: 2026-12-31. Source commit: `dbca689850c823c5fe89a40c8f79e6738b5b5eec`, on main at `b4c1777e9fef616a3c6334780f6b105232875d4f`.
+Grades: `served_speed`, `served_exactness`. Date: 2026-12-31. Source commit: `72afb83e4e72cad886dea17b2a24c1f42a163a36`, on main at `b4c1777e9fef616a3c6334780f6b105232875d4f`.
 
 One GB10 (sm_121, 128 GB), CUDA 13.3, Zig 0.17.0. `third-intelligence/edama-petit-0.1-31b-a3b-nvfp4` at `0a91ae15d656f534bf12a52a15778ec50d080691`: 23 Mamba and 6 attention layers, whose matrices it stores in BF16.
 
@@ -8,57 +8,69 @@ One GB10 (sm_121, 128 GB), CUDA 13.3, Zig 0.17.0. `third-intelligence/edama-peti
 
 | edama-petit 31B-A3B NVFP4, one GB10 | Matrices in BF16, as released (`main`) | In TFQ v6 (this head) | |
 | --- | --- | --- | --- |
-| Decode, one stream, `--no-drafts` | 59.4, 59.4 | 86.0, 85.9 | 1.45x |
-| Decode, one stream, drafts copied from the context | 63.4, 63.1 | 88.4, 88.3 | 1.40x |
-| 2 streams, all together | 91.8, 91.8 | 120.7, 120.4 | 1.31x |
-| 4 streams, all together | 133.1, 133.2 | 159.1, 159.0 | 1.19x |
-| 8 streams, all together | 186.7, 186.9 | 210.1, 210.5 | 1.13x |
-| One stream, sampled at 1 | 59.8, 59.6 | 94.2, 94.0 | 1.58x |
-| 8 streams, sampled at 1 | 186.2, 186.5 | 211.2, 211.4 | 1.13x |
-| Prompt of 2,048 tokens, cold, tok/s | 6,516, 6,464, 6,436 | 6,730, 6,745 | 1.04x |
-| Prompt of 8,192 tokens, cold, tok/s | 7,142, 7,131, 7,088 | 7,537, 7,549 | 1.06x |
-| Prompt of 32,768 tokens, cold, tok/s | 6,242, 6,224, 6,201 | 6,534, 6,528 | 1.05x |
-| These matrices on the GPU | 1.92 GiB | 0.72 GiB | |
-| KL from the released matrices' answers | 0 | 0.026 ± 0.003 | best token the same: 96.98 % |
+| Decode, one stream, `--no-drafts` | 59.6, 60.1 | 86.6, 86.3 | 1.45x |
+| Decode, one stream, drafts copied from the context | 63.4, 63.6 | 88.7, 88.4 | 1.39x |
+| 2 streams, all together | 91.9, 92.3 | 121.2, 120.4 | 1.31x |
+| 4 streams, all together | 133.6, 134.0 | 159.7, 159.3 | 1.19x |
+| 8 streams, all together | 187.4, 187.7 | 211.1, 210.9 | 1.13x |
+| One stream, sampled at 1 | 59.8, 60.1 | 94.5, 94.1 | 1.57x |
+| 8 streams, sampled at 1 | 186.7, 187.1 | 212.2, 212.6 | 1.14x |
+| Prompt of 2,048 tokens, cold, tok/s | 6,433, 6,463 | 6,710, 6,745 | 1.04x |
+| Prompt of 8,192 tokens, cold, tok/s | 7,103, 7,084 | 7,531, 7,544 | 1.06x |
+| Prompt of 32,768 tokens, cold, tok/s | 6,203, 6,201 | 6,534, 6,540 | 1.05x |
+| Prompt of 65,536 tokens, cold, tok/s | 5,189, 5,198 | 5,428, 5,431 | 1.05x |
+| These matrices on the GPU | 1.93 GiB | 0.72 GiB | |
+| KL from the released matrices' answers, a lower bound | 0 | 0.026 ± 0.003 | best token the same: 96.98 % |
 
-Two or more values are launches, in launch order; the servers took turns, `main` first and last. 1,080 replies of 48 requests: each checkpoint gives one token list a request, at every stream count, with and without drafts, over every launch. `speed.json` holds the launches' cells and the token hashes.
+Two values are two launches, in launch order; the servers took turns, `main` first and last. `speed.json` holds the launches' cells and the token hashes.
+
+Sampled at 1, one stream is four replies a launch, and 33% of the drafts were kept on the shards against 13% on `main`. Copies pay on few of the 16 greedy prompts: with the same `--parallel 1`, 14 of them decode slower with drafts than with `--no-drafts` on the shards, by 7.8% at most, and 7 on `main`, by 2.6% at most. We read it so: a round is shorter with the shards, and a draft that misses costs more of it.
+
+1,176 replies of 48 requests, 16 greedy and 32 sampled. On each checkpoint a request has one token list over all we ran: greedy with drafts at 1, 2, 4 and 8 streams and without them at one, sampled at 8 streams and four of the 32 at one stream too, over every launch. FP8 ran without drafts at one stream only. Sampled without drafts was not run here.
 
 The answers differ between the two columns: they are two checkpoints.
 
 | The same matrices, one stream, `--no-drafts` | BF16 | FP8 | TFQ v6 |
 | --- | --- | --- | --- |
-| Decode, tok/s | 59.4, 59.4 | 79.3, 79.0 | 86.0, 85.9 |
-| Prompt of 2,048 tokens, cold, tok/s | 6,516, 6,464, 6,436 | 7,364, 7,360 | 6,730, 6,745 |
-| Prompt of 8,192 tokens, cold, tok/s | 7,142, 7,131, 7,088 | 8,206, 8,171 | 7,537, 7,549 |
-| Prompt of 32,768 tokens, cold, tok/s | 6,242, 6,224, 6,201 | 7,016, 7,002 | 6,534, 6,528 |
-| KL from BF16's answers | 0 | 0.043 ± 0.007 | 0.026 ± 0.003 |
+| Decode, tok/s | 59.6, 60.1 | 79.8, 80.0 | 86.6, 86.3 |
+| Prompt of 2,048 tokens, cold, tok/s | 6,433, 6,463 | 7,387, 7,349 | 6,710, 6,745 |
+| Prompt of 8,192 tokens, cold, tok/s | 7,103, 7,084 | 8,169, 8,191 | 7,531, 7,544 |
+| Prompt of 32,768 tokens, cold, tok/s | 6,203, 6,201 | 6,999, 7,005 | 6,534, 6,540 |
+| Prompt of 65,536 tokens, cold, tok/s | 5,189, 5,198 | 5,751, 5,751 | 5,428, 5,431 |
+| KL from BF16's answers, a lower bound | 0 | 0.043 ± 0.007 | 0.026 ± 0.003 |
 
-| All 58 matrices once, ms | BF16 | FP8 | TFQ v6 |
+| Launches for 58 matrices of these shapes, random weights, ms | BF16 | FP8 | TFQ v6 |
 | --- | --- | --- | --- |
-| 1 row | 8.6 | 4.6 | 3.9 |
-| 8 rows | 8.6 | 4.6 | 3.9 |
-| 16 rows | 8.7 | 4.7 | 4.4 |
-| 512 rows | 24.0 | 15.7 | 17.9 |
-| 4,096 rows | 181.9 | 111.6 | 138.9 |
+| 1 row | 9.3 | 5.0 | 4.0 |
+| 8 rows | 9.4 | 5.0 | 4.0 |
+| 16 rows | 9.5 | 5.0 | 4.5 |
+| 512 rows | 24.4 | 15.6 | 18.0 |
+| 4,096 rows | 183.7 | 112.3 | 141.1 |
 
 ## Without shards
 
 | No shards, tok/s, in launch order | `main` | This head | This head against `main` |
 | --- | --- | --- | --- |
-| Decode, one stream, drafts copied from the context | 63.4, 63.1 | 63.1, 63.5 | +0.2% |
-| 2 streams, all together | 91.8, 91.8 | 91.8, 92.1 | +0.1% |
-| 4 streams, all together | 133.1, 133.2 | 133.2, 133.5 | +0.2% |
-| 8 streams, all together | 186.7, 186.9 | 187.0, 186.9 | +0.1% |
-| One stream, sampled at 1 | 59.8, 59.6 | 59.7, 59.9 | +0.2% |
-| 8 streams, sampled at 1 | 186.2, 186.5 | 186.3, 186.2 | +0.0% |
+| Decode, one stream, `--no-drafts` | 59.6, 60.1 | 60.0, 60.1 | +0.4% |
+| Decode, one stream, drafts copied from the context | 63.4, 63.6 | 63.4, 63.5 | 0.0% |
+| 2 streams, all together | 91.9, 92.3 | 92.2, 92.3 | +0.2% |
+| 4 streams, all together | 133.6, 134.0 | 134.3, 134.1 | +0.3% |
+| 8 streams, all together | 187.4, 187.7 | 188.1, 187.8 | +0.2% |
+| One stream, sampled at 1 | 59.8, 60.1 | 59.8, 60.0 | -0.1% |
+| 8 streams, sampled at 1 | 186.7, 187.1 | 187.1, 187.2 | +0.1% |
+| Prompt of 2,048 tokens, cold, tok/s | 6,433, 6,463 | 6,470, 6,437 | +0.1% |
+| Prompt of 8,192 tokens, cold, tok/s | 7,103, 7,084 | 7,111, 7,131 | +0.4% |
+| Prompt of 32,768 tokens, cold, tok/s | 6,203, 6,201 | 6,209, 6,204 | +0.1% |
+| Prompt of 65,536 tokens, cold, tok/s | 5,189, 5,198 | 5,195, 5,202 | +0.1% |
 
-`standard-pack.json`: 50.58 to 50.63 tok/s, +0.10 %, `main` against itself 0.73 %. Tokens are equal on every prompt, 5 in all, and `verify --allow-no-speedup` passes.
+`standard-pack.json`: 49.89 to 49.94 tok/s, +0.10 %, `main` against itself 0.77 %. Tokens are equal on every prompt, 5 in all, and `verify --allow-no-speedup` passes.
 
 ## Files
 
 - `speed.json`: every launch's cells, and the token hash of every request on each checkpoint.
 - `standard-pack.json`: `tools/perf_receipt.py run --draft --check-draft --pairs 2`, the released folder on `main` and on this commit.
-- `gpu-tests.txt`: the device tests of this commit.
+- `gpu-tests.txt`: the device tests of this commit, and the shards against the checkpoint's own matrices.
+- `quality.txt`: the KL by kind of prompt, `tensorfold-native verify` with the shards, and the converter's own report.
 - `cut_mixers.py`: cuts the matrices for TFQ's converter.
 - `kl.py`: runs `tools/quality_receipt` for the two checkpoints and makes the KL line.
 
@@ -70,8 +82,18 @@ python3 cut_mixers.py CHECKPOINT cut/model.safetensors
 tfq6-convert-cuda --input cut/model.safetensors --output shards --bits 6.0 --quality exact --eq sinkhorn --a8
 tf-cuda-test nemotron-tfq6 shards cut
 cp shards/*.tffp6 CHECKPOINT/
-tensorfold-native serve CHECKPOINT --parallel 8 --context 8192 --prompt-cache-gib 0
-python3 tools/bench_concurrent.py URL MODEL --levels 1,2,4,8 --temperatures 0 --tokens 256 --reps 1 --prompts tools/bench_prompts.json
+# the rows without drafts and the cold prompts
+tensorfold-native serve CHECKPOINT --context 73728 --parallel 1 --prompt-cache-gib 0 --no-drafts
+python3 tools/bench_concurrent.py URL MODEL --levels 1 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
+python3 tools/bench_cache.py URL MODEL --tokens 8 --repeats 1 --streams 1 --prompt-file IDS --expected-prompt-tokens N --require-cold
+# the rows with drafts
+tensorfold-native serve CHECKPOINT --context 8192 --parallel 8 --prompt-cache-gib 0
+python3 tools/bench_concurrent.py URL MODEL --levels 1,2,4,8 --temperatures 0 --tokens 256 --reps 1 --prompts PROMPTS
+python3 tools/bench_concurrent.py URL MODEL --levels 1,8 --temperatures 1 --tokens 256 --reps 1 --prompts PROMPTS
 ```
 
-The tables rotate `tools/bench_prompts.json` so that each of its 16 prompts leads once, and eight rotations at 2, 4 and 8 streams. Cold prompts are random token ids, `tools/bench_cache.py --require-cold`, three a length. The KL is over the 20 prompts of `tools/quality_receipt`'s own pack that force a reply (code, JSON, mathematics, prose, other languages, tool calls), 192 tokens each: the released checkpoint's greedy answers scored by both, through `kl.py`.
+- `tfq6-convert-cuda` is https://github.com/ashhart/TFQ at `c12ca747cd9fb97f54f9649bd7956900e4954c38`. Its shard has sha256 `758fcb43d09f5befe6d619b2e311aaf0d88eef2f7fd7854566a22785f91b43fd`; a second cut and conversion gave the same bytes.
+- PROMPTS is `tools/bench_prompts.json`, rotated: 16 rotations at one stream, so that each prompt runs alone; every second one at 2, 4 and 8 streams; every fourth one at temperature 1.
+- IDS is a JSON list of N ids, three a length: `r = random.Random(N + k); [r.randrange(1000, 60000) for _ in range(N)]` for k = 0, 1, 2. The speed is N over the seconds to the first token, and `speed.json` holds each.
+- The FP8 folder is made here too: one scale a matrix (q, k and v share theirs), the largest weight at 448, e4m3's largest value, and the nearest value for the rest, ties to the even code; `weight` and `weight_scale` as ModelOpt stores them.
+- The KL is over the 20 prompts of `tools/quality_receipt`'s own pack that force a reply (code, JSON, mathematics, prose, other languages, tool calls), 192 tokens each: the released checkpoint's greedy answers scored by both, through `kl.py`. Tokens that both list in their top 20 keep their probability and the rest is one bin a side, so it is a lower bound; ± is the standard error over prompts.

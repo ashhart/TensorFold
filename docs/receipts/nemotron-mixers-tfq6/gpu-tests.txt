@@ -1,68 +1,68 @@
-The CUDA test runner of dbca689850c823c5fe89a40c8f79e6738b5b5eec on one GB10 (sm_121),
+The CUDA test runner of 72afb83e4e72cad886dea17b2a24c1f42a163a36 on one GB10 (sm_121),
 built by `zig build compile-cuda-tests -Dsm=121 -Dnvcc=<nvcc 13.3.73>` with Zig 0.17.0. Each command below ran as
 `tf-cuda-test <command>`. FAIL lines in front of a CONTROL line are planted faults, which must fail.
 
 nemotron-tfq6: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
-    RESULT mamba in 10304 x 2688, 1 rows: BF16 217.9 FP8 110.0 TFQ6 99.0 us
-    RESULT mamba in 10304 x 2688, 2 rows: BF16 218.8 FP8 110.1 TFQ6 99.0 us
-    RESULT mamba in 10304 x 2688, 3 rows: BF16 218.6 FP8 110.3 TFQ6 99.0 us
-    RESULT mamba in 10304 x 2688, 4 rows: BF16 219.0 FP8 110.5 TFQ6 98.8 us
-    RESULT mamba in 10304 x 2688, 5 rows: BF16 219.7 FP8 110.9 TFQ6 99.7 us
-    RESULT mamba in 10304 x 2688, 6 rows: BF16 219.4 FP8 110.9 TFQ6 99.3 us
-    RESULT mamba in 10304 x 2688, 7 rows: BF16 219.9 FP8 111.3 TFQ6 99.5 us
-    RESULT mamba in 10304 x 2688, 8 rows: BF16 221.4 FP8 111.4 TFQ6 99.9 us
-    RESULT mamba in 10304 x 2688, 9 rows: BF16 220.3 FP8 111.5 TFQ6 97.0 us
-    RESULT mamba in 10304 x 2688, 16 rows: BF16 223.0 FP8 115.0 TFQ6 97.1 us
-    RESULT mamba in 10304 x 2688, 512 rows: BF16 599.3 FP8 410.2 TFQ6 474.4 us
-    RESULT mamba in 10304 x 2688, 4096 rows: BF16 4681.7 FP8 2983.1 TFQ6 3582.5 us
-    RESULT mamba out 2688 x 4096, 1 rows: BF16 101.8 FP8 60.3 TFQ6 44.2 us
-    RESULT mamba out 2688 x 4096, 2 rows: BF16 102.0 FP8 60.5 TFQ6 44.5 us
-    RESULT mamba out 2688 x 4096, 3 rows: BF16 101.6 FP8 60.6 TFQ6 44.6 us
-    RESULT mamba out 2688 x 4096, 4 rows: BF16 101.8 FP8 60.3 TFQ6 45.3 us
-    RESULT mamba out 2688 x 4096, 5 rows: BF16 102.1 FP8 60.5 TFQ6 44.6 us
-    RESULT mamba out 2688 x 4096, 6 rows: BF16 101.6 FP8 60.3 TFQ6 44.6 us
-    RESULT mamba out 2688 x 4096, 7 rows: BF16 101.8 FP8 60.1 TFQ6 44.7 us
-    RESULT mamba out 2688 x 4096, 8 rows: BF16 101.9 FP8 60.5 TFQ6 44.8 us
-    RESULT mamba out 2688 x 4096, 9 rows: BF16 102.1 FP8 60.7 TFQ6 62.7 us
-    RESULT mamba out 2688 x 4096, 16 rows: BF16 102.4 FP8 60.8 TFQ6 62.9 us
-    RESULT mamba out 2688 x 4096, 512 rows: BF16 298.7 FP8 177.0 TFQ6 199.2 us
-    RESULT mamba out 2688 x 4096, 4096 rows: BF16 2133.1 FP8 1220.6 TFQ6 1610.5 us
-    RESULT attention qkv 4608 x 2688, 1 rows: BF16 98.6 FP8 51.1 TFQ6 47.8 us
-    RESULT attention qkv 4608 x 2688, 2 rows: BF16 98.6 FP8 51.2 TFQ6 48.0 us
-    RESULT attention qkv 4608 x 2688, 3 rows: BF16 98.7 FP8 51.2 TFQ6 48.0 us
-    RESULT attention qkv 4608 x 2688, 4 rows: BF16 98.8 FP8 51.2 TFQ6 48.3 us
-    RESULT attention qkv 4608 x 2688, 5 rows: BF16 98.8 FP8 51.1 TFQ6 48.1 us
-    RESULT attention qkv 4608 x 2688, 6 rows: BF16 99.0 FP8 51.2 TFQ6 48.0 us
-    RESULT attention qkv 4608 x 2688, 7 rows: BF16 99.0 FP8 51.2 TFQ6 48.1 us
-    RESULT attention qkv 4608 x 2688, 8 rows: BF16 98.9 FP8 51.2 TFQ6 48.2 us
-    RESULT attention qkv 4608 x 2688, 9 rows: BF16 99.1 FP8 51.4 TFQ6 53.7 us
-    RESULT attention qkv 4608 x 2688, 16 rows: BF16 99.2 FP8 51.3 TFQ6 54.0 us
-    RESULT attention qkv 4608 x 2688, 512 rows: BF16 265.2 FP8 188.7 TFQ6 202.1 us
-    RESULT attention qkv 4608 x 2688, 4096 rows: BF16 2081.4 FP8 1322.5 TFQ6 1588.0 us
-    RESULT attention o 2688 x 4096, 1 rows: BF16 102.3 FP8 60.4 TFQ6 44.2 us
-    RESULT attention o 2688 x 4096, 2 rows: BF16 102.4 FP8 60.4 TFQ6 44.3 us
-    RESULT attention o 2688 x 4096, 3 rows: BF16 102.2 FP8 60.1 TFQ6 44.4 us
-    RESULT attention o 2688 x 4096, 4 rows: BF16 102.7 FP8 60.1 TFQ6 45.2 us
-    RESULT attention o 2688 x 4096, 5 rows: BF16 102.5 FP8 60.1 TFQ6 44.6 us
-    RESULT attention o 2688 x 4096, 6 rows: BF16 102.2 FP8 60.3 TFQ6 44.6 us
-    RESULT attention o 2688 x 4096, 7 rows: BF16 102.1 FP8 60.5 TFQ6 44.7 us
-    RESULT attention o 2688 x 4096, 8 rows: BF16 102.3 FP8 60.5 TFQ6 44.7 us
-    RESULT attention o 2688 x 4096, 9 rows: BF16 103.2 FP8 60.5 TFQ6 62.4 us
-    RESULT attention o 2688 x 4096, 16 rows: BF16 102.5 FP8 60.9 TFQ6 62.7 us
-    RESULT attention o 2688 x 4096, 512 rows: BF16 299.5 FP8 177.1 TFQ6 199.7 us
-    RESULT attention o 2688 x 4096, 4096 rows: BF16 2115.7 FP8 1170.0 TFQ6 1659.5 us
-    RESULT window 1 rows: BF16 8.56 FP8 4.59 TFQ6 3.85 ms, TFQ6 - BF16 -4.71, TFQ6 - FP8 -0.74
-    RESULT window 2 rows: BF16 8.58 FP8 4.59 TFQ6 3.85 ms, TFQ6 - BF16 -4.73, TFQ6 - FP8 -0.74
-    RESULT window 3 rows: BF16 8.57 FP8 4.60 TFQ6 3.86 ms, TFQ6 - BF16 -4.71, TFQ6 - FP8 -0.74
-    RESULT window 4 rows: BF16 8.59 FP8 4.60 TFQ6 3.88 ms, TFQ6 - BF16 -4.71, TFQ6 - FP8 -0.72
-    RESULT window 5 rows: BF16 8.61 FP8 4.61 TFQ6 3.87 ms, TFQ6 - BF16 -4.73, TFQ6 - FP8 -0.73
-    RESULT window 6 rows: BF16 8.59 FP8 4.61 TFQ6 3.87 ms, TFQ6 - BF16 -4.73, TFQ6 - FP8 -0.74
-    RESULT window 7 rows: BF16 8.61 FP8 4.61 TFQ6 3.88 ms, TFQ6 - BF16 -4.73, TFQ6 - FP8 -0.74
-    RESULT window 8 rows: BF16 8.64 FP8 4.62 TFQ6 3.89 ms, TFQ6 - BF16 -4.76, TFQ6 - FP8 -0.74
-    RESULT window 9 rows: BF16 8.63 FP8 4.63 TFQ6 4.37 ms, TFQ6 - BF16 -4.26, TFQ6 - FP8 -0.26
-    RESULT window 16 rows: BF16 8.69 FP8 4.72 TFQ6 4.38 ms, TFQ6 - BF16 -4.31, TFQ6 - FP8 -0.34
-    RESULT window 512 rows: BF16 24.04 FP8 15.70 TFQ6 17.90 ms, TFQ6 - BF16 -6.14, TFQ6 - FP8 2.20
-    RESULT window 4096 rows: BF16 181.92 FP8 111.64 TFQ6 138.92 ms, TFQ6 - BF16 -43.00, TFQ6 - FP8 27.28
+    RESULT mamba in 10304 x 2688, 1 rows: BF16 241.3 FP8 122.4 TFQ6 100.0 us
+    RESULT mamba in 10304 x 2688, 2 rows: BF16 241.2 FP8 122.2 TFQ6 99.8 us
+    RESULT mamba in 10304 x 2688, 3 rows: BF16 240.7 FP8 121.6 TFQ6 99.6 us
+    RESULT mamba in 10304 x 2688, 4 rows: BF16 240.5 FP8 122.0 TFQ6 100.0 us
+    RESULT mamba in 10304 x 2688, 5 rows: BF16 240.9 FP8 122.3 TFQ6 100.5 us
+    RESULT mamba in 10304 x 2688, 6 rows: BF16 240.9 FP8 122.1 TFQ6 100.2 us
+    RESULT mamba in 10304 x 2688, 7 rows: BF16 241.4 FP8 122.8 TFQ6 100.5 us
+    RESULT mamba in 10304 x 2688, 8 rows: BF16 244.8 FP8 123.6 TFQ6 101.4 us
+    RESULT mamba in 10304 x 2688, 9 rows: BF16 242.1 FP8 122.3 TFQ6 99.7 us
+    RESULT mamba in 10304 x 2688, 16 rows: BF16 248.7 FP8 124.0 TFQ6 100.1 us
+    RESULT mamba in 10304 x 2688, 512 rows: BF16 612.1 FP8 405.1 TFQ6 483.5 us
+    RESULT mamba in 10304 x 2688, 4096 rows: BF16 4718.4 FP8 2982.7 TFQ6 3683.9 us
+    RESULT mamba out 2688 x 4096, 1 rows: BF16 107.7 FP8 62.2 TFQ6 48.2 us
+    RESULT mamba out 2688 x 4096, 2 rows: BF16 108.0 FP8 62.4 TFQ6 48.4 us
+    RESULT mamba out 2688 x 4096, 3 rows: BF16 107.7 FP8 62.2 TFQ6 48.3 us
+    RESULT mamba out 2688 x 4096, 4 rows: BF16 108.2 FP8 62.4 TFQ6 48.8 us
+    RESULT mamba out 2688 x 4096, 5 rows: BF16 107.8 FP8 62.3 TFQ6 48.4 us
+    RESULT mamba out 2688 x 4096, 6 rows: BF16 108.1 FP8 62.8 TFQ6 48.5 us
+    RESULT mamba out 2688 x 4096, 7 rows: BF16 107.9 FP8 62.7 TFQ6 48.5 us
+    RESULT mamba out 2688 x 4096, 8 rows: BF16 107.5 FP8 62.4 TFQ6 48.4 us
+    RESULT mamba out 2688 x 4096, 9 rows: BF16 108.1 FP8 62.9 TFQ6 65.3 us
+    RESULT mamba out 2688 x 4096, 16 rows: BF16 108.7 FP8 62.7 TFQ6 65.9 us
+    RESULT mamba out 2688 x 4096, 512 rows: BF16 300.8 FP8 177.0 TFQ6 197.1 us
+    RESULT mamba out 2688 x 4096, 4096 rows: BF16 2163.3 FP8 1234.3 TFQ6 1611.5 us
+    RESULT attention qkv 4608 x 2688, 1 rows: BF16 108.8 FP8 56.0 TFQ6 48.5 us
+    RESULT attention qkv 4608 x 2688, 2 rows: BF16 109.0 FP8 56.0 TFQ6 48.4 us
+    RESULT attention qkv 4608 x 2688, 3 rows: BF16 108.9 FP8 56.0 TFQ6 48.4 us
+    RESULT attention qkv 4608 x 2688, 4 rows: BF16 109.0 FP8 56.1 TFQ6 48.7 us
+    RESULT attention qkv 4608 x 2688, 5 rows: BF16 109.4 FP8 56.2 TFQ6 48.6 us
+    RESULT attention qkv 4608 x 2688, 6 rows: BF16 109.7 FP8 56.4 TFQ6 48.8 us
+    RESULT attention qkv 4608 x 2688, 7 rows: BF16 109.8 FP8 56.1 TFQ6 48.7 us
+    RESULT attention qkv 4608 x 2688, 8 rows: BF16 109.5 FP8 56.1 TFQ6 48.5 us
+    RESULT attention qkv 4608 x 2688, 9 rows: BF16 109.1 FP8 56.1 TFQ6 52.2 us
+    RESULT attention qkv 4608 x 2688, 16 rows: BF16 109.6 FP8 56.2 TFQ6 52.5 us
+    RESULT attention qkv 4608 x 2688, 512 rows: BF16 271.3 FP8 188.3 TFQ6 197.4 us
+    RESULT attention qkv 4608 x 2688, 4096 rows: BF16 2114.8 FP8 1377.4 TFQ6 1594.5 us
+    RESULT attention o 2688 x 4096, 1 rows: BF16 108.1 FP8 62.8 TFQ6 47.9 us
+    RESULT attention o 2688 x 4096, 2 rows: BF16 108.5 FP8 62.5 TFQ6 48.1 us
+    RESULT attention o 2688 x 4096, 3 rows: BF16 108.2 FP8 62.7 TFQ6 48.2 us
+    RESULT attention o 2688 x 4096, 4 rows: BF16 108.4 FP8 62.8 TFQ6 48.4 us
+    RESULT attention o 2688 x 4096, 5 rows: BF16 108.1 FP8 62.6 TFQ6 48.2 us
+    RESULT attention o 2688 x 4096, 6 rows: BF16 108.2 FP8 62.7 TFQ6 48.2 us
+    RESULT attention o 2688 x 4096, 7 rows: BF16 107.9 FP8 62.6 TFQ6 48.1 us
+    RESULT attention o 2688 x 4096, 8 rows: BF16 108.2 FP8 62.7 TFQ6 48.2 us
+    RESULT attention o 2688 x 4096, 9 rows: BF16 108.7 FP8 62.6 TFQ6 65.2 us
+    RESULT attention o 2688 x 4096, 16 rows: BF16 108.8 FP8 63.0 TFQ6 65.5 us
+    RESULT attention o 2688 x 4096, 512 rows: BF16 301.1 FP8 177.1 TFQ6 197.5 us
+    RESULT attention o 2688 x 4096, 4096 rows: BF16 2119.3 FP8 1169.1 TFQ6 1629.1 us
+    RESULT window 1 rows: BF16 9.33 FP8 4.96 TFQ6 3.99 ms, TFQ6 - BF16 -5.34, TFQ6 - FP8 -0.97
+    RESULT window 2 rows: BF16 9.34 FP8 4.96 TFQ6 3.99 ms, TFQ6 - BF16 -5.35, TFQ6 - FP8 -0.97
+    RESULT window 3 rows: BF16 9.31 FP8 4.94 TFQ6 3.98 ms, TFQ6 - BF16 -5.33, TFQ6 - FP8 -0.96
+    RESULT window 4 rows: BF16 9.32 FP8 4.95 TFQ6 4.00 ms, TFQ6 - BF16 -5.32, TFQ6 - FP8 -0.95
+    RESULT window 5 rows: BF16 9.33 FP8 4.96 TFQ6 4.00 ms, TFQ6 - BF16 -5.32, TFQ6 - FP8 -0.96
+    RESULT window 6 rows: BF16 9.34 FP8 4.97 TFQ6 4.00 ms, TFQ6 - BF16 -5.33, TFQ6 - FP8 -0.96
+    RESULT window 7 rows: BF16 9.34 FP8 4.98 TFQ6 4.01 ms, TFQ6 - BF16 -5.33, TFQ6 - FP8 -0.97
+    RESULT window 8 rows: BF16 9.41 FP8 4.99 TFQ6 4.02 ms, TFQ6 - BF16 -5.38, TFQ6 - FP8 -0.97
+    RESULT window 9 rows: BF16 9.36 FP8 4.97 TFQ6 4.50 ms, TFQ6 - BF16 -4.86, TFQ6 - FP8 -0.47
+    RESULT window 16 rows: BF16 9.53 FP8 5.01 TFQ6 4.53 ms, TFQ6 - BF16 -5.00, TFQ6 - FP8 -0.48
+    RESULT window 512 rows: BF16 24.43 FP8 15.58 TFQ6 18.02 ms, TFQ6 - BF16 -6.41, TFQ6 - FP8 2.44
+    RESULT window 4096 rows: BF16 183.68 FP8 112.27 TFQ6 141.13 ms, TFQ6 - BF16 -42.55, TFQ6 - FP8 28.86
     PASS nemotron-tfq6: rows of 4 shapes at 18 counts equal their one-row launches
 
 tfq6-project: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
@@ -95,3 +95,6 @@ nemotron-draws: exit 0, 5 PASS, 0 FAIL (0 of them planted), 0 CONTROL
     PASS nemotron-draws: 36 target rows equal one tf_draw a row
     PASS nemotron-draws: 36 argmax rows equal the per-row argmax
     PASS nemotron-draws: gather, ordered last-row gather and scatter keep their rows
+
+nemotron-tfq6 shards cut: exit 0. The shards of this receipt against the matrices cut_mixers.py cut from the checkpoint, 64 rows each
+    PASS nemotron-tfq6: 58 matrices stand 0.0188 to 0.0296 from the checkpoint's own
