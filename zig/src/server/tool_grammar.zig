@@ -10,6 +10,7 @@ const deepseek = @import("tool_grammar_deepseek.zig");
 const inkling = @import("tool_grammar_inkling.zig");
 const atem = @import("tool_grammar_atem.zig");
 const hy4 = @import("tool_grammar_hy4.zig");
+const xml_schema = @import("tool_grammar_xml_schema.zig");
 const max_text = @import("grammar.zig").max_text;
 const Server = @import("server.zig").Server;
 const Value = json.Value;
@@ -343,7 +344,8 @@ fn anyObject(a: Allocator) Allocator.Error!Value {
 }
 
 pub fn arguments(a: Allocator, schema: Value, style_name: []const u8) Allocator.Error!Value {
-    return node(a, "json_schema", &.{ .{ "json_schema", schema }, .{ "style", .{ .string = style_name } }, .{ "max_whitespace_cnt", try json.intValue(a, value_blanks) } });
+    const effective = if (xml_schema.isXmlStyle(style_name)) try xml_schema.sanitize(a, schema) else schema;
+    return node(a, "json_schema", &.{ .{ "json_schema", effective }, .{ "style", .{ .string = style_name } }, .{ "max_whitespace_cnt", try json.intValue(a, value_blanks) } });
 }
 
 pub fn constant(a: Allocator, text: []const u8) Allocator.Error!Value {
@@ -366,6 +368,7 @@ test {
     _ = inkling;
     _ = atem;
     _ = hy4;
+    _ = xml_schema;
 }
 
 test "the probe call's markup picks the style" {
