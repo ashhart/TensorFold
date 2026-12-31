@@ -24,8 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return policy.useCluster(m, ends, wt.index_ratio, capturing);
         }
 
-        /// `m` rows' selections from `scores` into the pass's id, count and flag rows.
-        /// Proposal reuse is a guarded specialization behind this entry point; callers without a draft call stay fresh.
+        /// Rows select into pass IDs/counts/flags; guarded reuse is draft-only and other callers stay fresh.
         pub fn run(self: anytype, m: usize, ends: usize, pos: u64, ids: u64, nkr: u64, spr: u64, nb: usize) !void {
             const reuse = @import("cuda_qsa_reuse.zig").NS(S);
             if (comptime reuse.supported) if (self.reuse) |call| {

@@ -126,7 +126,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (o.main) |m| return m.forward(m.ptr, seq, ids, hooks);
                     return o.e.forward(Tri, o.tri, seq, ids, hooks);
                 }
-
                 fn stream(o: Self) cuda.Stream {
                     return o.e.stream.*;
                 }
@@ -142,7 +141,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
                     if (last) d.prompt_last = d.streamAt(stop - 1 - at);
                 }
-
                 /// The whole prompt a chunk of the engine's rows at a time, from an empty head cache.
                 pub fn prefill(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32) !void {
                     d.reset();
@@ -153,7 +151,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         at = stop;
                     }
                 }
-
                 /// A prompt head: scores and the last proposal row are unread; the opt-in keeps only its caches.
                 fn forwardPrefill(o: Self, d: *Draft, next: []const u32, rows: u64) !void {
                     return o.forwardHeadImpl(d, next, rows, false, mtp.prefillLean());
@@ -162,7 +159,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn forwardHead(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool) !void {
                     return o.forwardHeadImpl(d, next, rows, scores, false);
                 }
-
                 fn forwardHeadImpl(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool, lean: bool) !void {
                     std.debug.assert(!lean or !scores);
                     const e = o.e;
@@ -229,11 +225,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 /// Python decode.draft: absorb the kept rows, then chain up to `count` drafts.
                 pub fn draft(o: Self, d: *Draft, next: []const u32, rows: u64, position: u64, count: usize, sm: ?Sampling, confidence: f64, out: *Chain) !void {
                     out.n = 0;
-                    var proposal: @import("cuda_qsa_reuse.zig").NS(S).Proposal = .{};
+                    const reuse = @import("cuda_qsa_reuse.zig").NS(S);
+                    var proposal: reuse.Proposal = .{};
                     var step = o;
-                    if (@import("cuda_qsa_reuse.zig").NS(S).supported and count > 1 and o.main == null and o.e.batch_k.reuse != null) {
-                        step.proposal = &proposal;
-                    }
+                    if (reuse.supported and count > 1 and o.main == null and o.e.batch_k.reuse != null) step.proposal = &proposal;
                     try step.absorb(d, next, rows, count > 0);
                     var stop: mtp.Stop = .{ .c = confidence };
                     var j: usize = 0;

@@ -26,7 +26,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_qsa_scores_reuse(
     else mtp_qsa::qsa_tile::scores_body<8, 4, false>(iq, pooled, pos, scores, nb, 4, 512, 1, pg);
 }
 
-// Exact MTP reuse. HIT is produced on the same stream by fn_qsa_reuse_guard; hits copy only pooled IDs and rebuild the live tail.
+// Exact MTP reuse: hits copy pooled IDs and rebuild the live tail.
 extern "C" __global__ void __launch_bounds__(1024) fn_qsa_select_reuse(const float* sc,
                                                                          const __nv_bfloat16* IQ,
                                                                          const int* pos0, int* ids,

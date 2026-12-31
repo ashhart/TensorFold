@@ -87,8 +87,7 @@ pub const Fixture = struct {
                 else => spec.toBf16(scalar),
             } else spec.toBf16(scalar);
             @memset(f.pooled[block * 128 ..][0..128], word);
-            // With an all-one query, QSA's score is a positive monotone scale of this value.
-            // A NaN key maps to zero through the existing max-number ReLU in the score kernel.
+            // With an all-one query, the score scales this value; max-number ReLU maps NaN to zero.
             f.scores[block] = if (word == 0x7fc1 or word == 0xff80) 0 else spec.fromBf16(word);
         }
         @memcpy(f.query_first, f.query);
@@ -162,8 +161,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
         }
         const vt = g.hooks(Self);
         pub fn prepare(s: *Self, requested: spec.Shape, fill: g.Fill, seed: u64) !bool {
-            // Gate 1 asks for five rows. This launch has exactly one row, with all three
-            // nonfinite classes planted in separate complete blocks of that row.
+            // The runner requests five rows; this one-row launch plants all nonfinite classes in separate blocks.
             var shape = requested;
             if (fill == .nonfinite) shape.rows = 1;
             if (shape.rows != 1 or shape.n <= top or shape.n > max_complete or shape.k >= ratio) return false;

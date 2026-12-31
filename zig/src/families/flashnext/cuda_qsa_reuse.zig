@@ -60,8 +60,7 @@ pub fn NS(comptime S: geom.Shape) type {
             return S.wide * 2 + if (enabled()) @as(usize, anchor_bytes) else 0;
         }
 
-        /// Stack-owned by one draft invocation. The next step only appends to this draft's cache.
-        /// Pooling writes a block iff that append completes it, which forces a fresh selection.
+        /// Proposal state is draft-local; a newly completed pooled block forces fresh selection.
         pub const Proposal = struct {
             previous: ?usize = null,
             step: usize = 0,
