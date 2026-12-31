@@ -57,10 +57,13 @@ pub const Params = extern struct {
         if (p.w_stride_words < expert_w_words or p.s_stride_halfs < expert_s_halfs) return error.Invalid;
 
         const rows = p.slots / p.repeat;
+        // Last slot reads only its projection slice, letting strided gate/up/down views bind at nonzero offsets.
+        const weights_span = @as(u64, limits.pool_slots - 1) * p.w_stride_words + expert_w_words;
+        const scales_span = @as(u64, limits.pool_slots - 1) * p.s_stride_halfs + expert_s_halfs;
         return .{
             .input = try count(@as(u64, rows) * p.k),
-            .weights = try count(@as(u64, limits.pool_slots) * p.w_stride_words),
-            .scales = try count(@as(u64, limits.pool_slots) * p.s_stride_halfs),
+            .weights = try count(weights_span),
+            .scales = try count(scales_span),
             .global_scales = if (use_gs) limits.pool_slots else 1,
             .ids = p.slots,
             .slot_map = if (use_map) limits.map_len else 1,
@@ -208,11 +211,28 @@ test "Qwen4 NVFP4 Vulkan params layout and shape admission" {
     const p = try gate_up.plan(.{ .pool_slots = 24, .map_len = 256 });
     try t.expectEqual([3]u32{ 128, 16, 1 }, p.groups);
     try t.expectEqual(@as(u32, 4096), p.input);
-    try t.expectEqual(@as(u32, 24 * (512 * 256 + 64)), p.weights);
-    try t.expectEqual(@as(u32, 24 * (512 * 64 + 64)), p.scales);
+    try t.expectEqual(@as(u32, 23 * (512 * 256 + 64) + 512 * 256), p.weights);
+    try t.expectEqual(@as(u32, 23 * (512 * 64 + 64) + 512 * 64), p.scales);
     try t.expectEqual(@as(u32, 24), p.global_scales);
     try t.expectEqual(@as(u32, 256), p.slot_map);
     try t.expectEqual(@as(u32, 16 * 512), p.output);
+
+    // 3-projection strided pool slab (`gate`, `up`, `down`): the last projection's offset + bound equals slab size.
+    const slots_pool: u32 = 10;
+    const proj_w_words: u32 = 512 * (2048 / 8);
+    const proj_s_halfs: u32 = 512 * (2048 / 32);
+    const down_p: Params = .{
+        .slots = 8,
+        .n = 2048,
+        .k = 512,
+        .repeat = 1,
+        .flags = flag_use_map | flag_use_gs_buf,
+        .w_stride_words = 3 * proj_w_words,
+        .s_stride_halfs = 3 * proj_s_halfs,
+    };
+    const dp = try down_p.plan(.{ .pool_slots = slots_pool, .map_len = 256 });
+    try t.expectEqual(@as(u64, slots_pool) * 3 * proj_w_words, @as(u64, 2 * proj_w_words) + dp.weights);
+    try t.expectEqual(@as(u64, slots_pool) * 3 * proj_s_halfs, @as(u64, 2 * proj_s_halfs) + dp.scales);
 
     // Ragged columns round up to 4-column workgroups.
     const ragged: Params = .{

@@ -33,20 +33,30 @@ pub const Buffers = struct {
     out: Region,
 };
 
+/// Names the first Vulkan capability this device lacks for NVFP4 routed experts, or null when supported.
+pub fn missingFeature(d: *const Device) ?[]const u8 {
+    if (!d.features.storage16) return "vulkan: NVFP4 experts require 16-bit storage (storage16)";
+    if (!d.features.int16) return "vulkan: NVFP4 experts require 16-bit integers (int16)";
+    if (d.v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0)
+        return "vulkan: NVFP4 experts require compute-stage subgroup operations";
+    const subgroup_ops = d.v11.subgroupSupportedOperations;
+    const subgroup_want = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+    if (subgroup_ops & subgroup_want != subgroup_want)
+        return "vulkan: NVFP4 experts require subgroup basic and shuffle operations";
+    if (!subgroup.lanes32(d.features, d.v11, d.v13, .{ 128, 1, 1 }))
+        return "vulkan: NVFP4 experts require 32-lane compute subgroups";
+    return null;
+}
+
 pub const Experts = struct {
     dev: *const Device,
     pipe: dispatch.Pipeline,
     dummy: Buffer,
 
     pub fn init(d: *const Device, code: []align(4) const u8) Error!Experts {
-        if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
+        if (missingFeature(d) != null) return error.MissingFeature;
         const local = try dispatch.localSize(code);
         if (local[0] != 128 or local[1] != 1 or local[2] != 1) return error.BadWorkgroup;
-        const subgroup_ops = d.v11.subgroupSupportedOperations;
-        const subgroup_want = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
-        if (d.v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
-        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
-        if (!subgroup.lanes32(d.features, d.v11, d.v13, .{ 128, 1, 1 })) return error.MissingFeature;
 
         var dummy = try Buffer.init(d, .device, 4);
         errdefer dummy.deinit();

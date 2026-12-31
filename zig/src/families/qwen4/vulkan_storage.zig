@@ -15,6 +15,11 @@ pub const Backend = struct {
         return std.mem.alignForward(u64, n, 4);
     }
 
+    /// Largest single storage buffer this Vulkan device can allocate and bind.
+    pub fn longestBuffer(b: *const Backend) u64 {
+        return @min(b.dev.v13.maxBufferSize, @min(b.dev.v11.maxMemoryAllocationSize, @as(u64, b.dev.properties.limits.maxStorageBufferRange)));
+    }
+
     /// Each writable scratch view must begin in its own descriptor-aligned window.
     pub fn scratchAlignment(b: *const Backend) !usize {
         return @max(16, std.math.cast(usize, b.dev.properties.limits.minStorageBufferOffsetAlignment) orelse
