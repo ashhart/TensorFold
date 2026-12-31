@@ -7,6 +7,13 @@ const st = core.safetensors;
 const quant = core.quant;
 const cfg = @import("config.zig");
 const utq_plan = @import("utq_plan.zig");
+pub const manifest_serve = @import("utq_manifest_serve.zig");
+pub const config = cfg;
+pub const native_admission = @import("native_admission.zig");
+pub const tfq_release = manifest_serve.tfq_release;
+pub const checkUtqGeometry = manifest_serve.checkUtqGeometry;
+pub const checkNativeGeometry = manifest_serve.checkNativeGeometry;
+pub const manifestServingStatus = manifest_serve.manifestServingStatus;
 
 /// Checked scratch buffer byte layout for one Qwen4 UTQ serving session.
 pub const ScratchLayout = struct {
@@ -34,22 +41,7 @@ pub fn hasManifest(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
 }
 
 /// Returns true iff `dir` is a Qwen4 / Qwen4 MoE checkpoint declaring UTQ (`quant_method == "utq"`).
-pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, model_type: []const u8) bool {
-    const is_q4 = std.mem.eql(u8, model_type, "qwen4_moe") or
-        std.mem.eql(u8, model_type, "qwen4_moe_text") or
-        std.mem.eql(u8, model_type, "qwen4_exp") or
-        std.mem.eql(u8, model_type, "qwen4") or
-        std.mem.eql(u8, model_type, "qwen4_text");
-    if (!is_q4) return false;
-    const cfg_path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
-    defer a.free(cfg_path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20)) catch return false;
-    defer a.free(bytes);
-    var p: cfg.Problem = .{};
-    var c = cfg.parse(a, bytes, &p) catch return false;
-    defer c.deinit();
-    return c.quant.mode == .utq;
-}
+pub const matches = manifest_serve.matches;
 
 fn rejectErr(p: *cfg.Problem, prefix: []const u8, err: anyerror) error{UnsupportedQwen4} {
     var buf: [256]u8 = undefined;

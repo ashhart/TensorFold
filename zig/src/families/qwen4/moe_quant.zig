@@ -18,9 +18,7 @@ pub fn hasPack(io: std.Io, dir: []const u8) bool {
 }
 
 pub fn geometry(c: *const cfg.Config) !void {
-    const ok_35b = c.experts == experts and c.top_k == top;
-    const ok_180b = c.experts == 512 and c.top_k == 10;
-    if (!ok_35b and !ok_180b) return error.Qwen4RouterGeometry;
+    return @import("moe_geometry.zig").routerGeometry(c);
 }
 
 pub fn shape(t: anytype, rows: usize, width: usize, kind: arena.Kind) !void {
