@@ -191,6 +191,7 @@ test "native Bolt load failure keeps destinations and kernel GPU parents through
     e.k.modelopt = null;
     e.k.ggml = null;
     e.k.bf16x = null;
+    e.k.tfq6 = null;
     e.k.triton = null;
     e.k.affine.split = null;
     e.k.affine.volta = null;
@@ -302,6 +303,7 @@ fn partialEngine(g: *Gpu) !*nemotron.Engine {
     e.k.modelopt = null;
     e.k.ggml = null;
     e.k.bf16x = null;
+    e.k.tfq6 = null;
     e.k.triton = null;
     e.k.affine.split = null;
     e.k.affine.volta = null;
