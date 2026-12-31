@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4 standalone: prompt window, expert-cache options and prefill cancellation (#12746). Thanks to @ThinkOffApp.
+
 - mlx_tf: open Qwen4 through tensorfold.h in libmlxtf (#12747). Thanks to @ThinkOffApp.
 
 - Muse Glimmer HIP: add lossless DFlash-2 speculative drafter with tail-KV isolation and 8-wave verification (#12449). Thanks to @jayleaton.
