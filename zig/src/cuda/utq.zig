@@ -6,6 +6,7 @@ const module = @import("module.zig");
 const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
+pub const reuse = @import("utq_reuse.zig");
 
 const Driver = driver.Driver;
 const Module = module.Module;
@@ -15,7 +16,7 @@ const Stream = stream_.Stream;
 pub fn Backend(comptime utq: type) type {
     return struct {
         pub const CodebookId = utq.CodebookId;
-        pub const mixed_supported_mask: u32 = @import("utq_reuse.zig").mixedSupportedMask(utq);
+        pub const mixed_supported_mask: u32 = reuse.mixedSupportedMask(utq);
 
         pub const ExpertTile = extern struct {
             expert: u32,
@@ -282,7 +283,7 @@ pub fn Backend(comptime utq: type) type {
                 split: u32,
             ) !bool {
                 const f = self.mixed_lookup orelse return false;
-                if (!@import("utq_reuse.zig").mixed(w, ids, slots, split, mixed_supported_mask)) return false;
+                if (!reuse.mixed(w, ids, slots, split, mixed_supported_mask)) return false;
                 const base = w.lut_i8 - w.codebook.offset();
                 const small: u64 = base + CodebookId.gauss128_i8.offset();
                 const large: u64 = base + CodebookId.gauss1024_i8.offset();
