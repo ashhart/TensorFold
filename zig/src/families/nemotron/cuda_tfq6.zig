@@ -23,9 +23,10 @@ pub fn beside(io: std.Io, dir: []const u8) !bool {
     return any;
 }
 
-/// Shards read 8-bit rows of their own, which neither word of --precision names: a load that asks for one is refused.
-pub fn admits(io: std.Io, dir: []const u8, asked: ?Precision) !void {
-    if (asked != null and try beside(io, dir)) return error.Tfq6TakesNoPrecision;
+/// Refuses an asked --precision beside shards; `ck`: this GPU runs the checkpoint's own math by default, so none helps.
+pub fn admits(io: std.Io, dir: []const u8, asked: ?Precision, ck: bool) !void {
+    if (asked == null or !try beside(io, dir)) return;
+    return if (ck) error.Tfq6BesideCheckpointMath else error.Tfq6TakesNoPrecision;
 }
 
 /// What a load with shards cannot be combined with; null: nothing.
@@ -169,7 +170,7 @@ pub fn words(err: anyerror) ?[]const u8 {
         error.Tfq6ExpertsNotBuilt => "the checkpoint's folder holds moe_L*.tffp6: Nemotron on CUDA reads TFQ v6 shards for its Mamba and attention matrices only",
         error.Tfq6NeedsModelopt => "the checkpoint's folder holds *.tffp6, which Nemotron on CUDA reads beside a ModelOpt checkpoint only",
         error.Tfq6TakesNoPrecision => "the checkpoint's folder holds *.tffp6, whose matrices read 8-bit rows of their own, neither --precision full's nor checkpoint's: serve it without --precision",
-        error.Tfq6BesideCheckpointMath => "the checkpoint's folder holds *.tffp6, which do not run beside NVIDIA's own FP4 and FP8 math, what this checkpoint runs on this GPU",
+        error.Tfq6BesideCheckpointMath => "the checkpoint's folder holds *.tffp6, which this checkpoint does not take on this GPU: its default here is NVIDIA's own FP4 and FP8 math, and no --precision lets the shards in. Serve it from a folder without *.tffp6",
         error.Tfq6NeedsOneSegment => "TFQ v6 shards need whole prompt chunks: serve this checkpoint without --segments or TF_CUDA_SEGMENTS",
         error.Tfq6NeedsOneRank => "TFQ v6 shards run on one GPU: serve this checkpoint without --tp",
         error.Tfq6NeedsSixBitsA8 => "a TFQ v6 shard's matrix is not at 6 bits with 8-bit rows (--bits 6.0 --a8), the one form this family runs",
@@ -281,11 +282,14 @@ test "Nemotron TFQ v6: shards are looked for by name, experts' ones and an asked
     defer t.allocator.free(dir);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = "" });
     try t.expect(!try beside(t.io, dir));
-    try admits(t.io, dir, .full);
+    for ([_]bool{ false, true }) |ck| for ([_]?Precision{ null, .full, .checkpoint }) |asked| try admits(t.io, dir, asked, ck);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "mixer_L00.tffp6", .data = "" });
     try t.expect(try beside(t.io, dir));
-    try admits(t.io, dir, null);
-    for ([_]Precision{ .full, .checkpoint }) |asked| try t.expectError(error.Tfq6TakesNoPrecision, admits(t.io, dir, asked));
+    for ([_]bool{ false, true }) |ck| try admits(t.io, dir, null, ck); // `refusal` decides, once the ranks can hear it
+    for ([_]Precision{ .full, .checkpoint }) |asked| {
+        try t.expectError(error.Tfq6TakesNoPrecision, admits(t.io, dir, asked, false));
+        try t.expectError(error.Tfq6BesideCheckpointMath, admits(t.io, dir, asked, true)); // what no --precision meets too
+    }
     try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = "" });
     try t.expectError(error.Tfq6ExpertsNotBuilt, beside(t.io, dir));
 }
