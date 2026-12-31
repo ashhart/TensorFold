@@ -311,7 +311,9 @@ pub fn Transport(comptime spec: Spec) type {
             seq: u32 = 0,
             calls: u64 = 0,
 
-            pub fn open(
+            /// Initialize in place so `Endpoint.v` and `Ring.ep` keep stable pointers to `c.v` and `c.peer.ep`.
+            pub fn init(
+                c: *ClientLink,
                 gpa: std.mem.Allocator,
                 base: BaseConfig,
                 hidden: u32,
@@ -319,9 +321,8 @@ pub fn Transport(comptime spec: Spec) type {
                 comptime Meta: type,
                 my_meta: Meta,
                 comptime validateMeta: anytype,
-            ) !ClientLink {
+            ) !void {
                 const secret = try loadSecret(base.secret_file);
-                var c: ClientLink = undefined;
                 c.gpa = gpa;
                 c.v = try Verbs.open(null);
                 errdefer c.v.close();
@@ -340,7 +341,6 @@ pub fn Transport(comptime spec: Spec) type {
                 var seal = auth.seal.Seal.init(&session, true);
                 try handshakeRdma(fd, &seal, &c.v, base.device, base.kind, base.gid, c.mem, &c.peer, Meta, my_meta, true, validateMeta);
                 c.tcp_fd = fd;
-                return c;
             }
 
             pub fn deinit(c: *ClientLink) void {
