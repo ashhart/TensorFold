@@ -8,7 +8,9 @@ const early_health = @import("early_health.zig");
 const startup = @import("serve_listener.zig");
 const Listener = @import("listener.zig").Listener;
 const signals = @import("stop_signals.zig");
+const posix = platform.posix;
 const t = std.testing;
+const health_request = "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 
 extern "kernel32" fn GetHandleInformation(handle: std.os.windows.HANDLE, flags: *u32) callconv(.winapi) c_int;
 
@@ -16,12 +18,75 @@ fn loopback(port: u16) std.Io.net.IpAddress {
     return .{ .ip4 = .loopback(port) };
 }
 
+fn tcpSocket() !posix.socket_t {
+    const rc = posix.system.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
+    if (posix.errno(rc) != .SUCCESS) return error.SocketFailed;
+    return @intCast(rc);
+}
+
+fn expectReusableBindConflict(address: std.Io.net.IpAddress) !void {
+    const fd = try tcpSocket();
+    defer _ = posix.system.close(fd);
+    const one: c_int = 1;
+    const reuse = if (platform.windows) 0x0004 else posix.SO.REUSEADDR; // Winsock's raw SO_REUSEADDR.
+    try posix.setsockopt(fd, posix.SOL.SOCKET, reuse, std.mem.asBytes(&one));
+    var storage: std.Io.Threaded.PosixAddress = undefined;
+    const len = std.Io.Threaded.addressToPosix(&address, &storage);
+    const status = posix.errno(posix.system.bind(fd, &storage.any, len));
+    // Winsock can report WSAEACCES for an attempted reuse of an exclusive binding.
+    try t.expect(status == .ADDRINUSE or (platform.windows and status == .ACCES));
+}
+
+fn connectTcp(port: u16) !posix.socket_t {
+    const address = loopback(port);
+    var storage: std.Io.Threaded.PosixAddress = undefined;
+    const len = std.Io.Threaded.addressToPosix(&address, &storage);
+    const fd = try tcpSocket();
+    errdefer _ = posix.system.close(fd);
+    try checkConnect(posix.errno(posix.system.connect(fd, &storage.any, len)));
+    return fd;
+}
+
+fn connectUnix(path: []const u8) !posix.socket_t {
+    if (comptime platform.windows) return error.Unsupported;
+    const c = platform.c;
+    var address: c.sockaddr.un = .{ .path = @splat(0) };
+    @memcpy(address.path[0..path.len], path);
+    const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    if (fd < 0) return error.SocketFailed;
+    errdefer _ = c.close(fd);
+    try checkConnect(posix.errno(c.connect(fd, @ptrCast(&address), @sizeOf(c.sockaddr.un))));
+    return fd;
+}
+
+fn checkConnect(status: posix.E) !void {
+    switch (status) {
+        .SUCCESS => {},
+        .CONNREFUSED => return error.ConnectionRefused,
+        else => return error.ConnectFailed,
+    }
+}
+
+const LoadProbe = enum { refused, connected, health };
+
+fn expectDuringLoad(connection: anyerror!posix.socket_t, probe: LoadProbe) !void {
+    defer if (connection) |fd| {
+        _ = posix.system.close(fd);
+    } else |_| {};
+    if (probe == .refused) return t.expectError(error.ConnectionRefused, connection);
+    const fd = try connection;
+    if (probe == .connected) return;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const reply = try health.exchangeConnected(arena.allocator(), fd, health_request);
+    try t.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 503 "));
+}
+
 const Loader = struct {
     args: cli.Args,
     entered: bool = false,
     fail: bool = false,
-    queue_during_load: bool = false,
-    queued: ?platform.posix.socket_t = null,
+    probe_early_health: bool = false,
     port: u16 = 0,
     fd: ?platform.posix.socket_t = null,
     client: ?std.Thread = null,
@@ -40,9 +105,6 @@ const Loader = struct {
         active = self;
         defer active = null;
         defer signals.reset();
-        defer if (self.queued) |fd| {
-            _ = platform.posix.system.close(fd);
-        };
         return startup.withListener(t.allocator, arena.allocator(), t.io, self.args, &env, load, .{self});
     }
 
@@ -56,10 +118,17 @@ const Loader = struct {
             try expectCloseOnExec(listener);
             self.port = listener.port();
             self.fd = listener.fd;
+            const probe: LoadProbe = if (early == null) .refused else if (self.probe_early_health) .health else .connected;
             if (listener.boundAddress()) |address| {
                 try t.expect(self.port != 0);
                 try t.expectError(error.AddressInUse, Listener.open(address));
-                if (self.queue_during_load) self.queued = try health.connectLoopback(self.port);
+                try expectReusableBindConflict(address);
+                if (comptime @import("builtin").os.tag == .linux)
+                    try expectReusableBindConflict(.{ .ip4 = .unspecified(self.port) });
+                try expectDuringLoad(connectTcp(self.port), probe);
+            } else if (listener.unix_path) |path| {
+                try t.expectError(error.PathExists, Listener.openUnix(path));
+                try expectDuringLoad(connectUnix(path), probe);
             }
         }
         if (self.fail) return error.LoadFailed;
@@ -108,14 +177,11 @@ const Loader = struct {
 
     fn checkHttp(self: *Loader) !void {
         try t.expectEqual(self.port, self.ready_port);
-        try t.expect(self.ready_port != 0);
         var arena: std.heap.ArenaAllocator = .init(t.allocator);
         defer arena.deinit();
-        const request_text = "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-        const reply = if (self.queued) |fd|
-            try health.exchangeConnected(arena.allocator(), fd, request_text)
-        else
-            try health.exchange(arena.allocator(), self.ready_port, request_text);
+        const fd = if (self.args.unix_socket) |path| try connectUnix(path) else try connectTcp(self.ready_port);
+        defer _ = posix.system.close(fd);
+        const reply = try health.exchangeConnected(arena.allocator(), fd, health_request);
         try t.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 200 "));
         try t.expect(std.mem.indexOf(u8, try health.bodyOf(reply), "prebind-test") != null);
     }
@@ -265,7 +331,7 @@ test "serve reservation: the reserved endpoint serves HTTP and shutdown closes i
     for ([_]bool{ false, true }) |early| {
         var load: Loader = .{
             .args = .{ .port = 0, .early_health = early },
-            .queue_during_load = !early,
+            .probe_early_health = true,
             .sentinel = if (platform.windows) null else pipes[0],
         };
         try t.expectEqual(@as(u8, 0), try load.run());
@@ -276,6 +342,48 @@ test "serve reservation: the reserved endpoint serves HTTP and shutdown closes i
             try t.expect(std.c.fcntl(load.fd.?, std.c.F.GETFD) >= 0);
         }
     }
+}
+
+test "serve reservation: Unix refuses connections during plain load and serves after activation" {
+    if (comptime platform.windows) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [80]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&buf, ".zig-cache/tmp/{s}/prebind.sock", .{tmp.sub_path}, 0);
+    for ([_]bool{ false, true }) |early| {
+        var load: Loader = .{ .args = .{ .unix_socket = path, .early_health = early }, .probe_early_health = true };
+        try t.expectEqual(@as(u8, 0), try load.run());
+        try t.expect(load.client != null);
+    }
+}
+
+test "serve reservation: Linux restarts over TIME_WAIT and holds the port until activation" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var port: u16 = undefined;
+    {
+        var owner = try Listener.reserve(loopback(0));
+        defer owner.close();
+        port = owner.port();
+        try owner.activate();
+        const client = try connectTcp(port);
+        defer _ = posix.system.close(client);
+        var stop: std.atomic.Value(bool) = .init(false);
+        const peer = (owner.accept(&stop) orelse return error.AcceptFailed).fd;
+        defer _ = posix.system.close(peer);
+        try t.expectEqual(@as(c_int, 0), posix.system.shutdown(peer, posix.SHUT.WR));
+        var byte: [1]u8 = undefined;
+        try t.expectEqual(@as(isize, 0), posix.system.read(client, &byte, byte.len));
+        try t.expectEqual(@as(c_int, 0), posix.system.shutdown(client, posix.SHUT.WR));
+        try t.expectEqual(@as(isize, 0), posix.system.read(peer, &byte, byte.len));
+    }
+    var reserved = try Listener.reserve(loopback(port));
+    defer reserved.close();
+    try expectReusableBindConflict(loopback(port));
+    try expectReusableBindConflict(.{ .ip4 = .unspecified(port) });
+    try expectDuringLoad(connectTcp(port), .refused);
+    try reserved.activate();
+    const client = try connectTcp(port);
+    defer _ = posix.system.close(client);
 }
 
 test "serve reservation: Unix failure removes its own endpoint and leaves a conflicting endpoint" {

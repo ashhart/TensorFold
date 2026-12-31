@@ -1,4 +1,4 @@
-//! The listening socket: SO_REUSEADDR only (never REUSEPORT, so a second server on the port fails), backlog 128.
+//! Reserve and activate TCP and Unix stream sockets with a backlog of 128.
 const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("sys");
@@ -9,6 +9,7 @@ const file_meta = @import("file_meta.zig").meta;
 const boot = @import("profile").boot_profile;
 const Threaded = std.Io.Threaded;
 const cloexec = if (builtin.os.tag.isDarwin()) 0 else posix.SOCK.CLOEXEC;
+const backlog = 128;
 
 /// The run has said once that accepts ran out of descriptors; a successful accept arms it again.
 var nofile_logged = std.atomic.Value(bool).init(false);
@@ -22,10 +23,59 @@ pub const Listener = struct {
     inherited: bool = false,
     /// The process that passed an inherited socket, read once when it is taken: the only one it serves.
     parent: i32 = 0,
+    needs_listen: bool = false,
 
     pub fn open(address: net.IpAddress) !Listener {
         const binding = boot.span(.server_bind);
         defer binding.end();
+        const listener = try bindTcp(address, true);
+        errdefer listener.close();
+        try startListening(listener.fd);
+        return listener;
+    }
+
+    pub fn reserve(address: net.IpAddress) !Listener {
+        const binding = boot.span(.server_bind);
+        defer binding.end();
+        var listener = bindTcp(address, false) catch |err| retry: {
+            if (platform.windows or address.getPort() == 0 or err != error.AddressInUse) return err;
+            break :retry try reserveReusing(address);
+        };
+        listener.needs_listen = true;
+        return listener;
+    }
+
+    fn reserveReusing(address: net.IpAddress) !Listener {
+        // A previous listener's TIME_WAIT connections may need SO_REUSEADDR for this bind.
+        const bound = try bindTcp(address, true);
+        errdefer bound.close();
+        try setReuseAddress(bound.fd, 0);
+        if (builtin.os.tag == .linux) {
+            // If the port emptied before the retry, Linux can still cache the reusable binding.
+            if (bindTcp(address, true)) |duplicate| {
+                duplicate.close();
+                return error.AddressInUse;
+            } else |err| if (err != error.AddressInUse) return err;
+        }
+        return bound;
+    }
+
+    pub fn activate(l: *Listener) !void {
+        if (!l.needs_listen) return;
+        if (!platform.windows and l.unix_path == null) try setReuseAddress(l.fd, 1);
+        try startListening(l.fd);
+        l.needs_listen = false;
+    }
+
+    fn startListening(fd: posix.socket_t) error{ListenFailed}!void {
+        if (posix.errno(posix.system.listen(fd, backlog)) != .SUCCESS) return error.ListenFailed;
+    }
+
+    fn setReuseAddress(fd: posix.socket_t, value: c_int) !void {
+        try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, std.mem.asBytes(&value));
+    }
+
+    fn bindTcp(address: net.IpAddress, reuse_address: bool) !Listener {
         var storage: Threaded.PosixAddress = undefined;
         const len = Threaded.addressToPosix(&address, &storage);
         const family: u32 = if (address == .ip4) posix.AF.INET else posix.AF.INET6;
@@ -34,15 +84,18 @@ pub const Listener = struct {
         const fd: posix.socket_t = @intCast(rc);
         errdefer _ = posix.system.close(fd);
         if (builtin.os.tag.isDarwin() and !setCloseOnExec(fd)) return error.SocketFailed;
-        const one: c_int = 1;
-        try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, std.mem.asBytes(&one));
+        if (comptime platform.windows) {
+            const one: c_int = 1;
+            try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.EXCLUSIVEADDRUSE, std.mem.asBytes(&one));
+        } else if (reuse_address) {
+            try setReuseAddress(fd, 1);
+        }
         switch (posix.errno(posix.system.bind(fd, &storage.any, len))) {
             .SUCCESS => {},
             .ADDRINUSE => return error.AddressInUse,
             .ACCES => return error.AccessDenied,
             else => return error.BindFailed,
         }
-        if (posix.errno(posix.system.listen(fd, 128)) != .SUCCESS) return error.ListenFailed;
         return .{ .fd = fd };
     }
 
@@ -50,6 +103,14 @@ pub const Listener = struct {
 
     /// An owner-only Unix socket; refuses an existing path and a parent others can write to unless sticky.
     pub fn openUnix(path: [:0]const u8) UnixError!Listener {
+        var listener = try reserveUnix(path);
+        errdefer listener.close();
+        try startListening(listener.fd);
+        listener.needs_listen = false;
+        return listener;
+    }
+
+    pub fn reserveUnix(path: [:0]const u8) UnixError!Listener {
         if (comptime platform.windows) return error.Unsupported;
         const binding = boot.span(.server_bind);
         defer binding.end();
@@ -76,8 +137,7 @@ pub const Listener = struct {
         // Set before listen: no one can connect while the socket still has the default mode.
         if (c.chmod(path, 0o600) != 0) return error.AccessDenied;
         const file = fileId(path) orelse return error.BindFailed;
-        if (c.listen(fd, 128) != 0) return error.ListenFailed;
-        return .{ .fd = fd, .unix_path = path, .unix_file = file };
+        return .{ .fd = fd, .unix_path = path, .unix_file = file, .needs_listen = true };
     }
 
     pub const InheritError = error{ Unsupported, NotOpen, NotSocket, NotUnix, NotBound, NotStream, CannotListen };
@@ -97,7 +157,7 @@ pub const Listener = struct {
         if (value != c.SOCK.STREAM) return error.NotStream;
         if (!named(std.mem.asBytes(&storage)[0..@min(size, @sizeOf(Threaded.PosixAddress))])) return error.NotBound;
         // macOS cannot read SO_ACCEPTCONN; on a bound socket listen sets only the backlog, or starts it listening
-        if (c.listen(fd, 128) != 0) return error.CannotListen;
+        if (c.listen(fd, backlog) != 0) return error.CannotListen;
         _ = c.fcntl(fd, c.F.SETFD, flags | c.FD_CLOEXEC);
         return .{ .fd = fd, .inherited = true, .parent = parentPid() };
     }
@@ -409,6 +469,22 @@ test "the accepted-stream test stops when no usable connection arrives" {
     const listener = try Listener.open(.{ .ip4 = .loopback(0) });
     defer listener.close();
     try std.testing.expect(acceptWithin(listener, 20) == null);
+}
+
+test "serve reservation: Linux rejects a reusable retry if the previous owner has closed" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    const prior = try Listener.open(.{ .ip4 = .loopback(0) });
+    const address = prior.boundAddress().?;
+    prior.close();
+    const reserved = Listener.reserveReusing(address) catch |err| {
+        try std.testing.expectEqual(error.AddressInUse, err);
+        return;
+    };
+    defer reserved.close();
+    if (Listener.bindTcp(address, true)) |duplicate| {
+        duplicate.close();
+        return error.ReusableReservation;
+    } else |err| try std.testing.expectEqual(error.AddressInUse, err);
 }
 
 test "a Unix socket listener is owner-only, accepts its owner, refuses an existing path and removes only its own path" {
