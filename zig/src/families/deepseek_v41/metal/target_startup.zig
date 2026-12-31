@@ -58,8 +58,8 @@ pub fn resumeSlot(t: *Target, s: *Slot, ids: []const u32, images: []const vrows.
 }
 
 /// Keeps a cleanly released slot state in place for zero-copy reuse and stores it in the prompt cache.
-pub fn saveReleased(t: *Target, s: *Slot, was_open: bool) void {
-    if (!s.whole or was_open or !t.cache.on() or s.prompt_rows_mode) return;
+pub fn saveReleased(t: *Target, s: *Slot) void {
+    if (!s.whole or !t.cache.on() or s.prompt_rows_mode) return;
     if (t.pool == null) {
         s.kept_len = @intCast(s.hist.items.len);
         s.kept_replay = t.opt.prompt.isReplay();
