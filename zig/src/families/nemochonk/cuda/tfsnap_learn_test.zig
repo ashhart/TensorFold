@@ -185,6 +185,10 @@ test "nemochonk learn: --learn serves one rank without a drafter and with a prom
     try t.expect(se.refusal(.{ .dir = "x", .model_type = "nemochonk", .learn = "root" }) == null);
     const tp2 = se.refusal(.{ .dir = "x", .model_type = "nemochonk", .learn = "root", .tp = 2 }) orelse return error.TestExpectedRefusal;
     try t.expect(std.mem.indexOf(u8, tp2, "--tp 1") != null);
+    const rank1 = learn.refusal(.{ .dir = "x", .model_type = "nemochonk", .learn = "root", .rank = 1 }) orelse return error.TestExpectedRefusal;
+    try t.expect(std.mem.indexOf(u8, rank1, "--tp 1") != null);
+    const conf = se.refusal(.{ .dir = "x", .model_type = "nemochonk", .learn = "root", .confidential = true }) orelse return error.TestExpectedRefusal;
+    try t.expect(std.mem.indexOf(u8, conf, "--confidential") != null);
     const drafter = se.refusal(.{ .dir = "x", .model_type = "nemochonk", .learn = "root", .drafts = true, .drafter = "d" }) orelse return error.TestExpectedRefusal;
     try t.expect(std.mem.indexOf(u8, drafter, "--drafter") != null);
     const no_cache = se.refusal(.{ .dir = "x", .model_type = "nemochonk", .learn = "root", .prompt_cache_gib = 0 }) orelse return error.TestExpectedRefusal;

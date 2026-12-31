@@ -98,7 +98,7 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
     if (best.whole) {
         const l = best.leader.?;
         const rev = wiring.modelRevisionHash(h.info_);
-        const tag = wiring.kvLayoutTag(h.info_, r.cacheSalt() orelse 0);
+        const tag = wiring.kvLayoutTag(h.info_, r.cacheSalt());
         best.waiter_ticket = h.prefix.inflight.registerOrJoin(h.gpa, @intFromPtr(l), l.id, job.id, rev, l.request.prompt, tag);
     }
     if (h.prefix.tree_enabled) {
