@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Nemotron CUDA explicit-precision TFQ refusal**: separated default vs requested precision so explicit precision flags on TFQ-sharded folders print actionable folder instructions before tensor load (#12832).
+
 - qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE rates, and non-text exclusion (#12827, @swbiggart)
 
 - Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
