@@ -99,6 +99,7 @@ pub fn forward(e: anytype, ranks: []const fw.Rank, taps: @FieldType(fw.Forward, 
 
 /// The pass on every rank: restores, marks, the gate, the shared forward, then drafter rows and first tokens.
 pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, firsts: []?u32) !void {
+    try @import("cuda_kv_ranks.zig").refuseShared(&e.c);
     if (!fits(pieces, e.capacity) or firsts.len < pieces.len) return error.BadPrompts;
     for (pieces, 0..) |p, k| {
         if (p.slot >= e.seqs.items.len or e.seqs.items[p.slot] == null) return error.BadPrompts;

@@ -332,3 +332,13 @@ test "Nanbeige4.3-3B: all published BF16 visits match the old physical/pass inde
     const boundary = c.physical_layers;
     try t.expectError(error.VisitMismatch, Ref.compare(order.at(boundary + 1), boundary));
 }
+
+test "Nanbeige times shared DFlash2 rounds only once the target pool is attached" {
+    var b: dense.backend.Dense(R) = undefined;
+    b.pool = null;
+    var x: Drafter = undefined;
+    x.b = &b;
+    try x.reserve(1);
+    try std.testing.expect(x.inner.lone_only);
+    try std.testing.expectError(error.NoPages, x.reserve(4));
+}

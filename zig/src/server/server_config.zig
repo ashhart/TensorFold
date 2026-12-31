@@ -73,6 +73,8 @@ pub const Config = struct {
     /// TENSORFOLD_PHASE_METRICS=1: /metrics adds the queue phase's histogram; unset, its families are as before.
     phase_metrics: bool = false,
     cache_why: bool = false, // TF_CACHE_WHY=1: each reply's tensorfold block says why its prompt resumed no further
+    /// TF_PASS_UNOFFERED_TOOLS=1: well-formed unoffered tool envelopes pass through as tool_calls; default 0.
+    pass_unoffered_tools: bool = false,
     /// TF_SESSION_AUTO_PARK_MS: idle agent sessions park at a turn boundary after this long (0: off, the default).
     session_auto_park_ms: u32 = 0,
     /// The Spark server's keys in each reply's ``tensorfold`` block (spark_wire.zig): DeepSeek-V4, or TENSORFOLD_WIRE.
@@ -83,6 +85,8 @@ pub const Config = struct {
     compact_keep: ?u32 = null,
     /// Directory of the stored note, or null when notes are not stored.
     compact_memory: ?[]const u8 = null,
+    /// --precog-dir: allowed directory for request-local PCKV splice/capture files (null: off).
+    precog_dir: ?[]const u8 = null,
     /// --slide-graph: the file holding the Sliding Weights fact graph; null keeps the graph in memory.
     slide_graph: ?[]const u8 = null,
     slide_forget: bool = false,

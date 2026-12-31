@@ -43,6 +43,7 @@ pub const Modules = struct {
     lane: cuda.qmmf.Lane, // the NVFP4 linears' decode rows (qlinear)
     prompt: cuda.nvfp4.Prompt, // and their prompt rows
     experts: experts.Kernels,
+    kv_ranks: ?@import("cuda_kv_ranks.zig").Kernels = null, // TF_GLM_KV_RANKS (the engine loads it)
     mul1: ?@import("cuda_mul1.zig").Runtime = null,
     exl3: exl3.Kernels, // an EXL3 checkpoint's routed experts
     mm: mm_mod.Kernels, // glm_mm: the bf16 linears on tiled weights
@@ -101,6 +102,7 @@ pub const Modules = struct {
         m.mla = if (roped) try cuda.mla.Mla.load(d) else null;
         errdefer if (m.mla) |*x| x.unload();
         m.mul1 = null;
+        m.kv_ranks = null;
         m.tfq3 = null;
         m.tfq3_prompt = null;
         m.tfq5 = null;
@@ -158,12 +160,7 @@ pub const Modules = struct {
         return m.mods[1];
     }
     pub fn deinit(m: *Modules) void {
-        if (m.index) |*x| x.unload();
-        if (m.dscore) |*x| x.unload();
-        if (m.mla) |*x| x.unload();
-        if (m.tfq6) |*x| x.unload();
-        if (m.tfq5) |*x| x.unload();
-        if (m.tfq3) |*x| x.unload();
+        inline for (.{ &m.index, &m.dscore, &m.mla, &m.kv_ranks, &m.tfq6, &m.tfq5, &m.tfq3 }) |k| if (k.*) |*x| x.unload();
         if (m.mul1) |*r| r.deinit();
         m.exl3.unload();
         for (&m.mods) |*x| x.unload();
@@ -222,7 +219,7 @@ pub const Forward = struct {
         return if (f.ranks.len == 1 and !f.ranks[0].b.prefill) f.l2pf else null;
     }
     pub fn set(f: *const Forward) glue.Set {
-        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .mla_ovn = f.m.mla_ovn, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq3_grouped = f.m.tfq3_grouped, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
+        return .{ .tfq6 = if (f.m.tfq6) |*x| x else null, .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .mla_ovn = f.m.mla_ovn, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq3_grouped = f.m.tfq3_grouped, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
     }
     /// The layer sums' boundary (cuda_boundary.zig): every rank's fp32 partial into every gathered buffer.
     pub fn resolve(f: *const Forward, rows: usize) !void {
@@ -241,7 +238,7 @@ pub const Forward = struct {
         try glue.hcPre(f.set(), f.stream, b.x, hc.fn_w, hc.base, hc.scale, norm, b.normed, b.xs, b.post, b.comb, b.hcpart, c.eps, c.hc_eps, c.sinkhorn, rows, c.hidden, c.hc);
     }
 
-    fn post(f: *const Forward, r: Rank, rows: usize) !void {
+    pub fn post(f: *const Forward, r: Rank, rows: usize) !void {
         const stamp = prof_mod.span(f.prof, f.stream, .glue);
         defer stamp.end();
         const c = &r.w.config;
@@ -273,14 +270,14 @@ pub const Forward = struct {
                 if (b.prefill) st.cur[li] = 1 - cur; // a prompt chunk keeps every row: the layer commits now
             },
             .mla => |a| {
-                try dsa_block.body(.{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r) }, f.stream, a, st.caches[di], b.dsa, b.normed, c.hidden, rows, st.pos_dev, st.pos, nch, b.part_rows);
+                try dsa_block.body(.{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r), .ranks = try @import("cuda_kv_ranks.zig").of(f, r, di) }, f.stream, a, st.caches[di], b.dsa, b.normed, c.hidden, rows, st.pos_dev, st.pos, nch, b.part_rows);
                 if (out) |o| try dsa_block.fill(f.set(), f.stream, a, b.dsa, 0, rows, o);
             },
         }
     }
 
     /// A prompt chunk's indexer rows split across the ranks (index_split) over NCCL; in-process ranks pick every row.
-    fn indexSplit(f: *const Forward, r: Rank) ?sparse.Split {
+    pub fn indexSplit(f: *const Forward, r: Rank) ?sparse.Split {
         if (!f.index_split or !r.b.prefill) return null;
         return switch (f.exchange) {
             .local => null,
@@ -443,7 +440,7 @@ pub const Forward = struct {
         embed_stamp.end();
         if (f.prof) |p| p.mark(f.stream, .embed);
         var cut: [max_pieces][2]usize = undefined;
-        const pieces = if (f.pieces) |p| (if (f.ranks[0].b.prefill) ranges(R, p.count, &cut) else 0) else 0;
+        const pieces = if (c.loop.body > 0) 0 else if (f.pieces) |p| (if (f.ranks[0].b.prefill) ranges(R, p.count, &cut) else 0) else 0;
         // overlap.Overlap.begin: pieced with two pieces or more, and split takes a chunk of one piece too
         var taps_finished = false;
         if (pieces > 1 or (pieces == 1 and f.splits(R))) {
@@ -455,7 +452,7 @@ pub const Forward = struct {
                     taps_finished = true;
                 } else try f.shareTaps(f.stream, t, cut[0..pieces]);
             }
-        } else try f.whole(R);
+        } else if (c.loop.body > 0) try @import("cuda_loop.zig").whole(f, R) else try f.whole(R);
         if (!taps_finished) try f.finish(R, head);
         if (f.prof) |p| p.mark(f.stream, .head);
     }

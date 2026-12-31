@@ -198,6 +198,7 @@ pub const Kernels = struct {
     decode_a16_rows: [10]Function,
     decode_a8: [12]Function,
     prefill_a8: [12]Function,
+    project_a8: [8]Function, // 6 bits, by rows (tfq6_project.cuh)
     decode_a16_mixed: Function,
     decode_a8_mixed: Function,
     prefill_a8_mixed: Function,
@@ -261,6 +262,8 @@ pub const Kernels = struct {
             pf8[i] = try mod.function(prefill_a8_names[i]);
         }
         for (0..10) |i| rows16[i] = try mod.function(decode_a16_rows_names[i]);
+        var project: [8]Function = undefined;
+        inline for (0..8) |i| project[i] = try mod.function(std.fmt.comptimePrint("tf_tfq6_project_a8_m{d}", .{i + 1}));
         return .{
             .d = d,
             .mod = mod,
@@ -271,6 +274,7 @@ pub const Kernels = struct {
             .decode_a16_rows = rows16,
             .decode_a8 = da8,
             .prefill_a8 = pf8,
+            .project_a8 = project,
             .decode_a16_mixed = try mod.function("tf_tfq6_decode_a16_mixed"),
             .decode_a8_mixed = try mod.function("tf_tfq6_decode_a8_mixed"),
             .prefill_a8_mixed = try mod.function("tf_tfq6_prefill_a8_mixed"),
@@ -526,6 +530,21 @@ pub const Kernels = struct {
             }
             done += take;
         }
+    }
+
+    /// A 6-bit matrix under A8 for 1 to 8 rows, its weights read once: one-row decodes' bytes. Others: denseA8.
+    pub fn projectA8(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, in_f32: bool, out_f32: bool) !void {
+        if (rows == 0 or rows > 8 or w.rate_x2 != 12 or !w.prefersA8()) return k.denseA8(stream, w, x, ldx, out, ldo, rows, in_f32, out_f32);
+        if (w.n == 0 or w.k == 0 or w.n % 128 != 0 or w.k % 128 != 0 or ldx < w.effK() or ldo < w.effN()) return error.InvalidTfq6Geometry;
+        const xq = k.x_i8 orelse return error.Tfq6ScratchNotReserved;
+        const xs = k.x_sc orelse return error.Tfq6ScratchNotReserved;
+        const part = k.partials orelse return error.Tfq6ScratchNotReserved;
+        if (rows * w.k > k.x_i8_elems or rows * w.n > k.partials_floats) return error.Tfq6ScratchNotReserved;
+        try k.launchFwhtA8(stream, x, w.su, xq.ptr, xs.ptr, w.k, w.orig_k, ldx, rows, in_f32);
+        var a: launch_.Args = .{};
+        inline for (.{ w.words, w.scales, xq.ptr, xs.ptr, part.ptr, @as(c_int, @intCast(w.n)), @as(c_int, @intCast(w.k / 128)) }) |v| a.add(v);
+        try launch_.launch(k.project_a8[rows - 1], .{ .grid = .{ .x = w.n / 64 }, .block = .{ .x = 128 } }, stream, &a);
+        try k.launchReduceSv(stream, part.ptr, w.sv, out, w.n, w.orig_n, ldo, rows, 1, out_f32);
     }
 
     pub fn denseA8(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, in_f32: bool, out_f32: bool) !void {

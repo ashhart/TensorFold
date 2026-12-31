@@ -36,4 +36,5 @@ pub const groups = [_]Source{
     .{ .path = "tiles/affine_slim.hip" },
     .{ .path = "exl3/exl3_hc_fused.hip" },
     .{ .path = "exl3/exl3_mul24.hip" },
+    .{ .path = "draft/attn_wmma.hip" },
 };

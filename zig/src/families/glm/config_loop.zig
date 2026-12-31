@@ -8,11 +8,11 @@ const config_dsa = @import("config_dsa.zig");
 pub const model_type = "glm_loop";
 const text_source = "config.json text_config";
 
-/// The layers' order: `prelude` once, `body` `cycles` times on the same weights, `coda` once.
+/// The layers' order: `prelude` once, `body` `cycles` times on the same weights, `coda` once; no body: no loop.
 pub const Loop = struct {
-    prelude: u32,
-    body: u32,
-    coda: u32,
+    prelude: u32 = 0,
+    body: u32 = 0,
+    coda: u32 = 0,
     cycles: u32 = 2,
     window: u32 = 128, // the newest keys a later cycle adds to the first cycle's
 
@@ -29,9 +29,6 @@ pub const Loop = struct {
         return at - l.body * (l.cycles - 1) + l.prelude;
     }
 };
-
-/// The checkpoint's shape: its text layers in the CUDA pieces' fields, and how the loop runs them.
-pub const Config = struct { text: cfg.Config, loop: Loop };
 
 const Pin = struct { []const u8, i64 };
 /// text_config's widths and fixed counts, as the kernels take them.
@@ -122,7 +119,7 @@ fn rope(r: fields.Reader) !void {
 }
 
 /// config.json of a glm_loop checkpoint: widths as released, smaller counts pass; `problem` names what is refused.
-pub fn parse(gpa: std.mem.Allocator, json: []const u8, problem: *fields.Problem) !Config {
+pub fn parse(gpa: std.mem.Allocator, json: []const u8, problem: *fields.Problem) !cfg.Config {
     const parsed = std.json.parseFromSlice(std.json.Value, gpa, json, .{}) catch |err| {
         if (err == error.OutOfMemory) return err;
         return refuse(.{ .object = .empty, .source = "config.json", .problem = problem }, "document", "is not valid JSON", .{});
@@ -179,7 +176,9 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8, problem: *fields.Problem)
     try word(v, "hidden_act", "silu");
     try pinned(v, &vision_pins);
     if (!try v.requiredFlag("attention_bias")) return refuse(v, "attention_bias", "is false: the tower's projections carry biases", .{});
-    return .{ .text = try config_dsa.fromText(root.object, t.object, try dsa.fromText(t.object)), .loop = loop };
+    var c = try config_dsa.fromText(root.object, t.object, try dsa.fromText(t.object));
+    c.loop = loop;
+    return c;
 }
 
 test {

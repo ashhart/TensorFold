@@ -6,6 +6,7 @@ const store_mod = @import("store.zig");
 const Store = store_mod.Store;
 const none = store_mod.none;
 const Want = @import("restore.zig").Want;
+const Admission = @import("restore.zig").Admission;
 const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
 
 /// A file this rank's disk refused (full, read-only, gone): the entry is lost to the tier, the rank goes on.
@@ -33,6 +34,13 @@ pub fn dropRefused(s: *Store, id: u32, err: anyerror) !void {
 pub fn evictNamed(s: *Store, id: u32, want: Want) !void {
     const own = want.resolve(&s.index, id) orelse return;
     if (s.index.get(own).ram) _ = try s.evict(own);
+}
+
+/// An admission's spills, settled; the files restored after them count as used first, so a full tier trims others.
+pub fn makeRoom(s: *Store, a: Admission) !void {
+    if (s.disk) |d| for (a.files) |w| d.touch(w.key);
+    for (a.spills) |x| try s.evictNamed(x.id, x.want);
+    try s.settleAll();
 }
 
 /// Free pages no admission reserved, as `Pool.available` counts them: world x the scarcer residue.

@@ -38,4 +38,11 @@ test "horizon kv: parses directory, rejects blank/conflict values, forwards to O
     var output: std.Io.Writer.Allocating = .init(a);
     try cli.capabilities(&output.writer, .{ .version = "test" });
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"--horizon-kv\": {}") != null);
+    for ([_][]const u8{ "glm5_next", "glm_moe_dsa" }) |mt| {
+        var glm_open = try cli.request(a, "d", mt, try cli.parse(a, &.{ "m", "--horizon-kv", "/tmp/hkv_cold" }, &u));
+        try std.testing.expect(glm_open.fsrRefusal("cuda") == null);
+        try std.testing.expect(glm_open.fsrRefusal("metal") != null);
+        glm_open.horizon_window = 16384;
+        try std.testing.expect(glm_open.fsrRefusal("cuda") != null);
+    }
 }

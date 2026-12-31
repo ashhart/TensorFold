@@ -21,6 +21,8 @@ pub const hy4_flash_route_rows = @embedFile("hy4_flash/route_rows.metal");
 pub const hy4_flash_engram = @embedFile("hy4_flash/engram.metal");
 pub const hy4_flash_affine_experts = @embedFile("hy4_flash/affine_experts.metal");
 pub const hy4_flash_tensor_dispatch = @embedFile("hy4_flash/tensor_dispatch.metal");
+pub const hy4_flash_bf16 = @embedFile("core/bf16_matvec.metal") ++ "\n" ++ @embedFile("hy4_flash/bf16_ops.metal");
+pub const hy4_flash_fitq2 = @embedFile("hy4_flash/fitq2_experts.metal") ++ "\n" ++ @embedFile("hy4_flash/fitq2_experts_gemm.metal");
 
 /// Nemotron's generated kernels (tools/zig/gen_nemotron_kernels.py).
 pub const nemotron = @import("nemotron/kernels.zig");
@@ -418,8 +420,9 @@ pub const llama_attention_nax = "#define TF_PROMPT_ATTENTION ll_prompt_attention
 pub const llama_gemm = gemm_nax ++ @embedFile("llama/gemm.metal");
 /// Ripple's glue at the release's rounding points: embedding, four norms a layer, q/k norm, RoPE, gate, clamp.
 pub const ricursive_glue = inlined(@embedFile("ricursive/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
+const core_fp4_e8m0 = @embedFile("core/fp4_e8m0.h");
 /// The NVFP4 release's MLP row kernels and dequantization; its tensor-unit GEMM after gemm_nax.metal.
-pub const ricursive_fp4 = @embedFile("ricursive/fp4.metal");
+pub const ricursive_fp4 = inlined(@embedFile("ricursive/fp4.metal"), "../core/fp4_e8m0.h", core_fp4_e8m0);
 pub const ricursive_fp4_gemm = gemm_nax ++ @embedFile("ricursive/fp4_gemm.metal");
 /// Ripple prompt attention on tensor units: llama's windowed kernel with ring keys; nax.h inlined at load.
 pub const ricursive_attention_nax = "#define TF_PROMPT_ATTENTION rc_prompt_attention\n#define TF_RUNTIME_WINDOW 1\n" ++ prompt_attention_nax;
@@ -447,7 +450,7 @@ pub const drama3 = struct {
     pub const gdn = @embedFile("drama3/gdn.metal");
     pub const attn = @embedFile("drama3/attn.metal");
     pub const moe = @embedFile("drama3/moe.metal");
-    pub const nvfp4 = @embedFile("drama3/nvfp4.metal");
+    pub const nvfp4 = inlined(@embedFile("drama3/nvfp4.metal"), "../core/fp4_e8m0.h", core_fp4_e8m0);
     pub const guidance = @embedFile("drama3/guidance.metal");
     pub const sample = @embedFile("drama3/sample.metal");
     /// codec.metal with its core/copy_u32.metal include inlined, as the offline compiler reads it.
@@ -553,6 +556,7 @@ pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.met
 pub const muse_glimmer_dflash2_q8 = inlined(@embedFile("muse_glimmer/mg_dflash2_q8.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_attn_gqa16 = inlined(@embedFile("muse_glimmer/mg_attn_gqa16.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_tree_attn_nax = inlined(@embedFile("muse_glimmer/mg_tree_attn_nax.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree_sample = inlined(@embedFile("muse_glimmer/mg_tree_sample.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_attn = inlined(@embedFile("muse_glimmer/mg_attn.metal"), "mg_common.h", mg_common_hdr);
 pub const core_sioq_hi6_lut64 = @embedFile("core/sioq_hi6_lut64.metal");

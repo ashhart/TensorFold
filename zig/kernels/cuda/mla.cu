@@ -13,6 +13,15 @@ extern "C" __global__ void __launch_bounds__(256)
   glm_attn::chunks_wide<16, false, 64>(qa, lc, pos, tok, cnt, po, pm, pl, rows, heads, w, scale, sparse, pt, pstep);
 }
 
+// tf_mla_chunks_r16 with fp32 softmax weights (GLM-5.4's second cycle), where the others round each weight to bf16.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_mla_chunks_r16_wp(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, const int* tok,
+                         const int* cnt, float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w,
+                         float scale, int sparse, const int* pt, int64_t pstep) {
+  glm_attn::chunks_wide<16, false, 64, false, false, true>(qa, lc, pos, tok, cnt, po, pm, pl, rows, heads, w, scale,
+                                                           sparse, pt, pstep);
+}
+
 // tf_mla_chunks_r16 over a split cache: block z is chunk z * world + rank of the positions, page z of `lc`.
 extern "C" __global__ void __launch_bounds__(256)
     tf_mla_chunks_split_r16(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, float* po, float* pm,

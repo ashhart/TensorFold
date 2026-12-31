@@ -46,7 +46,7 @@ pub const Ernie = struct {
     kept: u64 = 0, // states kept: a kept state's id
     costs: [model.window_rows]lanes.config.Cost = undefined, // a verify window's ms by its rows (measure)
     timed: usize = 0,
-    halves: bool = false, // a greedy window's head on each rank's half (TF_ERNIE55_HEAD_HALVES=0: whole)
+    halves: bool = false, // both ranks can split verify heads
     greedy_ms: f64 = 0, // a greedy 1-row window's ms on the halves (measure)
     prompt_bufs: ?prompt_rows.Buffers = null, // prompt_logprobs' head passes, made at the first that asks
 
@@ -80,26 +80,39 @@ pub const Ernie = struct {
         return .{ .exact_width = @intCast(x.m.heads()), .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = false, .max_streams = x.max_streams, .window_costs = x.costs[0..x.timed] };
     }
 
-    /// Each window's ms by its rows after a prompt chunk on a throwaway stream (and the other rank's): the second run.
+    /// Each window's ms by its rows after a prompt chunk on a throwaway stream (and the other rank's).
     pub fn measure(x: *Ernie, io: std.Io) !void {
         const n = x.m.heads();
         const p = x.m.rows;
         const ids = try x.gpa.alloc(u32, p + n);
         defer x.gpa.free(ids);
         for (ids, 0..) |*t, i| t.* = @intCast(i * 7919 % x.m.w.config.vocab);
-        var o = try x.openStream(p + n);
+        var o = try x.openStream(p + n, .price);
         defer x.close(&o.st, o.id);
         try x.tell(.{ .feed = .{ .id = o.id, .ids = ids[0..p] } });
         try x.m.feed(&o.st, ids[0..p]);
-        for (1..n + 1) |w| for (0..2) |run| {
-            const ms = try x.timeWindow(io, o.id, &o.st, p, ids[p..][0..w], false);
-            if (run == 1) x.costs[w - 1] = .{ .width = @intCast(w), .ms = ms };
-        };
+        var ms: [3][model.window_rows]f64 = undefined;
+        const windows: Windows = .{ .x = x, .io = io, .id = o.id, .st = &o.st, .p = p, .ids = ids[p..] };
+        try lanes.cost_rule.steadyWindows(windows, ms[0][0..n], ms[1][0..n], ms[2][0..n]);
+        for (x.costs[0..n], ms[0][0..n], 1..) |*c, m, w| c.* = .{ .width = @intCast(w), .ms = m };
         x.timed = n;
         if (x.halves) for (0..2) |_| {
             x.greedy_ms = try x.timeWindow(io, o.id, &o.st, p, ids[p..][0..1], true);
         };
     }
+
+    /// Entry `i` is a window of i + 1 rows (cost_rule's timer shape).
+    const Windows = struct {
+        x: *Ernie,
+        io: std.Io,
+        id: u64,
+        st: *model.Stream,
+        p: usize,
+        ids: []const u32,
+        pub fn time(w: Windows, i: usize) !f64 {
+            return w.x.timeWindow(w.io, w.id, w.st, w.p, w.ids[0 .. i + 1], false);
+        }
+    };
 
     /// A window's ms on a stream `p` positions long, then the stream back to them.
     fn timeWindow(x: *Ernie, io: std.Io, id: u64, st: *model.Stream, p: usize, ids: []const u32, greedy: bool) !f64 {
@@ -113,7 +126,7 @@ pub const Ernie = struct {
         return ms;
     }
 
-    /// A verify window's rows here and on the other rank: through the head's halves when `greedy`.
+    /// Greedy halves return picks. Other windows return full logits even when the projection is split.
     fn feedVerify(x: *Ernie, id: u64, st: *model.Stream, ids: []const u32, greedy: bool) !void {
         if (greedy) {
             try x.tell(.{ .greedy = .{ .id = id, .ids = ids } });
@@ -125,10 +138,11 @@ pub const Ernie = struct {
     }
 
     /// A model stream of `cap` positions here and on the other rank, and its id; a refusal on either is both ranks'.
-    pub fn openStream(x: *Ernie, cap: usize) !struct { st: model.Stream, id: u64 } {
+    pub fn openStream(x: *Ernie, cap: usize, purpose: tp.Purpose) !struct { st: model.Stream, id: u64 } {
         x.opened += 1;
-        try x.tell(.{ .open = .{ .id = x.opened, .cap = cap } });
-        var st = x.m.openFor(cap);
+        const o: tp.Open = .{ .id = x.opened, .cap = cap, .purpose = purpose };
+        try x.tell(.{ .open = o });
+        var st = o.start(x.m);
         if (!try x.agree(if (st) |_| true else |_| false)) {
             if (st) |*v| x.m.close(v) else |e| return e;
             return error.LaneMemory;
@@ -232,7 +246,7 @@ pub const Ernie = struct {
         const cap = positions(s.prompt_len, s.max_new);
         if (cap > x.m.store.positions) return error.PromptTooLong;
         // on a pool, those positions' pages (LaneMemory when they are not free yet)
-        const o = try x.openStream(cap);
+        const o = try x.openStream(cap, .serve);
         var l: Lane = .{ .st = o.st, .last = undefined, .id = o.id };
         errdefer x.close(&l.st, l.id);
         l.last = try DeviceBuffer.alloc(x.m.d, @as(usize, x.m.w.config.vocab) * 4);

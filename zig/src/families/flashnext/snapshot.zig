@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const fz = @import("replay.zig");
 const Engine = @import("engine.zig").Engine;
 const shape_mod = @import("flashnext_memory").shape;
+const horizon = @import("horizon.zig");
 
 const LAYERS = fz.LAYERS;
 const CS_ROW = fz.CS_ROW;
@@ -15,8 +16,8 @@ const TAIL = fz.PLE_TAIL * fz.WIDE * 2; // the n-gram conv tail's rows
 /// Where a state's DeltaNet rows live: the prompt pass's slot pair, the one layout snapshots are taken in today.
 pub const Layout = enum { slots };
 
-/// One kept state: its bytes, position, n-gram history, layout that wrote it, buffer size and pool.
-pub const State = struct { buf: mtl.Buffer, at: usize, hist: [2]i64, bytes: usize, layout: Layout, cap: usize = 0, pool: ?*Pool = null };
+/// One kept state; with `--horizon-kv` its keys and values before token `from` are in `file`, a clone.
+pub const State = struct { buf: mtl.Buffer, at: usize, hist: [2]i64, bytes: usize, layout: Layout, cap: usize = 0, pool: ?*Pool = null, from: usize = 0, file: ?horizon.File = null };
 
 /// Buffer size for a state of `n` bytes: an eighth more, in 32 MiB steps, so the next state of the conversation fits.
 pub fn capacity(n: usize) usize {
@@ -167,8 +168,18 @@ comptime {
 
 /// Bytes of a state after `at` tokens: the DeltaNet states, attention layers' keys, values and indexer keys, the tail.
 pub fn bytesFor(s: shape_mod.Shape, has_mtp: bool, at: usize) usize {
+    return bytesFrom(s, has_mtp, 0, at);
+}
+
+/// bytesFor with the keys and values before token `from` left on SSD.
+pub fn bytesFrom(s: shape_mod.Shape, has_mtp: bool, from: usize, at: usize) usize {
     const l = shapeFor(s, has_mtp);
-    return l.deltanet + l.layers * at * (4 * l.key_row + l.raw_row) + l.tail;
+    return l.deltanet + l.layers * ((at - from) * 4 * l.key_row + at * l.raw_row) + l.tail;
+}
+
+/// The most a state after `at` tokens takes in memory: a whole window of keys and values with `--horizon-kv`.
+pub fn mostBytes(e: *const Engine, at: usize) usize {
+    return bytesFrom(e.r.shape, e.m.has_mtp, at -| e.r.window.physical(), at);
 }
 
 pub fn bytes(at: usize) usize {
@@ -195,26 +206,26 @@ fn parts(m: *fz.Model, at: usize, passed: ?Engine.Passed, out: *[MAX_PARTS]Part)
         li += 1;
     };
     for (m.activeLayers()) |*L| if (!L.linear) {
-        n += rowsFor(sh, L.keys, L.vals, L.raw, m.cap, at, out[n..]);
+        n += rowsFor(sh, L.keys, L.vals, L.raw, m.kvCap(), m.kvFrom(), at, out[n..]);
     };
-    if (m.has_mtp) n += rowsFor(sh, m.mtp.keys, m.mtp.vals, m.mtp.raw, m.cap, at, out[n..]);
+    if (m.has_mtp) n += rowsFor(sh, m.mtp.keys, m.mtp.vals, m.mtp.raw, m.cap, 0, at, out[n..]);
     out[n] = .{ .live = if (passed) |ps| ps.tail else .{ .b = m.ple.cin.b, .off = m.ple.cin.off }, .len = tail };
     return n + 1;
 }
 
-fn rowsFor(sh: shape_mod.Shape, keys: fz.Buf, vals: fz.Buf, raw: fz.Buf, cap: usize, at: usize, out: []Part) usize {
+fn rowsFor(sh: shape_mod.Shape, keys: fz.Buf, vals: fz.Buf, raw: fz.Buf, cap: usize, from: usize, at: usize, out: []Part) usize {
     const key_row = sh.head_dim * 2;
     const raw_row = sh.index_kv_heads * sh.index_dim * 2;
     for (0..sh.kv_heads) |hd| {
-        out[hd] = .{ .live = .{ .b = keys.b, .off = keys.off + hd * cap * key_row }, .len = at * key_row };
-        out[sh.kv_heads + hd] = .{ .live = .{ .b = vals.b, .off = vals.off + hd * cap * key_row }, .len = at * key_row };
+        out[hd] = .{ .live = .{ .b = keys.b, .off = keys.off + hd * cap * key_row }, .len = (at - from) * key_row };
+        out[sh.kv_heads + hd] = .{ .live = .{ .b = vals.b, .off = vals.off + hd * cap * key_row }, .len = (at - from) * key_row };
     }
     out[2 * sh.kv_heads] = .{ .live = raw, .len = at * raw_row };
     return 2 * sh.kv_heads + 1;
 }
 
 fn rows(keys: fz.Buf, vals: fz.Buf, raw: fz.Buf, cap: usize, at: usize, out: []Part) usize {
-    return rowsFor(shape_mod.flashnext_125b, keys, vals, raw, cap, at, out);
+    return rowsFor(shape_mod.flashnext_125b, keys, vals, raw, cap, 0, at, out);
 }
 
 /// Copies each part between the live buffers and `buf` (to_buf: save) on the engine's queue, and waits.
@@ -233,7 +244,7 @@ fn copy(e: *Engine, buf: mtl.Buffer, at: usize, to_buf: bool, passed: ?Engine.Pa
         off += p.len;
     }
     try e.m.finish(cb);
-    if (off != bytesFor(e.r.shape, e.r.has_mtp, at)) return error.SnapshotSize;
+    if (off != bytesFrom(e.r.shape, e.r.has_mtp, e.m.kvFrom(), at)) return error.SnapshotSize;
 }
 
 /// The live state after `at` prompt tokens into a new buffer; the pass stands at `at`, or its last call passed it.
@@ -242,12 +253,15 @@ pub fn save(e: *Engine, gpa: std.mem.Allocator, at: usize) !*State {
     if (at == 0 or (passed == null and e.m.pos != at)) return error.NotAtMark;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const n = bytesFor(e.r.shape, e.r.has_mtp, at);
+    const from = e.m.kvFrom();
+    const n = bytesFrom(e.r.shape, e.r.has_mtp, from, at);
     const got = try e.snap_pool.take(e.r.device, n);
     errdefer e.snap_pool.give(got.buf, got.cap);
     try copy(e, got.buf, at, true, passed);
+    const file = if (from > 0) try e.m.horizon.?.page.file.clone() else null;
+    errdefer if (file) |f| f.close();
     const st = try gpa.create(State);
-    st.* = .{ .buf = got.buf, .at = at, .hist = if (passed) |ps| ps.hist else e.m.ple.hist, .bytes = n, .layout = layoutOf(e), .cap = got.cap, .pool = &e.snap_pool };
+    st.* = .{ .buf = got.buf, .at = at, .hist = if (passed) |ps| ps.hist else e.m.ple.hist, .bytes = n, .layout = layoutOf(e), .cap = got.cap, .pool = &e.snap_pool, .from = from, .file = file };
     e.snap_pool.last = n;
     return st;
 }
@@ -265,19 +279,23 @@ pub fn blank(e: *Engine, gpa: std.mem.Allocator, at: usize) !*State {
 
 /// The live state becomes `st`'s: the next prompt chunk starts at its position (generateFrom with from = st.at).
 pub fn restore(e: *Engine, st: *const State) !void {
-    if (st.at > e.m.cap or st.bytes != bytesFor(e.r.shape, e.r.has_mtp, st.at)) return error.SnapshotSize;
+    if (st.at > e.m.cap or st.from > st.at or st.at - st.from > e.m.kvCap() or st.bytes != bytesFrom(e.r.shape, e.r.has_mtp, st.from, st.at)) return error.SnapshotSize;
+    if (st.from > 0 and e.m.horizon == null) return error.SnapshotLayout;
     if (st.layout != layoutOf(e)) return error.SnapshotLayout; // the store drops it and the pass starts at 0
     const m = e.m;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     e.hostMode();
     m.reset(); // a clean model if a copy fails; indexer blocks pool again from the restored keys (same kernel, same bits)
+    errdefer m.reset();
+    if (m.horizon) |h| try h.adopt(st.from, st.file);
     try copy(e, st.buf, st.at, false, null);
     m.pos = st.at;
     m.ple.hist = st.hist;
 }
 
 pub fn drop(gpa: std.mem.Allocator, st: *State) void {
+    if (st.file) |f| f.close();
     if (st.pool) |p| p.give(st.buf, st.cap) else st.buf.deinit();
     gpa.destroy(st);
 }
@@ -295,6 +313,7 @@ test "a state's parts add up to its bytes" {
     model.r = &run;
     model.has_mtp = false;
     model.cap = 8192;
+    model.horizon = null;
     model.state = 0;
     model.state_row = 0;
     for (0..s35.layers) |i| {

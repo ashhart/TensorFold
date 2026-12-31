@@ -4,6 +4,17 @@ const shape_mod = @import("flashnext_memory").shape;
 pub const trained: usize = @import("flashnext_memory").trained;
 pub const minimum: usize = @import("flashnext_memory").prompt.PMAX;
 pub const maximum: usize = 4 * trained + 64;
+/// `--horizon-kv`: keys and values past the newest `window` tokens go to a file under `dir`, read back exactly.
+pub const Horizon = struct {
+    dir: []const u8,
+    window: usize = 32768,
+    /// The shortest window: a whole prompt chunk past the newest rows the selector always reads.
+    pub const least: usize = minimum + 4096;
+
+    fn check(h: Horizon) !void {
+        if (h.dir.len == 0 or h.window < least or h.window % 4 != 0) return error.HorizonWindow;
+    }
+};
 pub const Settings = struct {
     capacity: usize = trained,
     factor: f64 = 0,
@@ -11,14 +22,25 @@ pub const Settings = struct {
     ssd_experts: ?u64 = null,
     ple_on_ssd: bool = false,
     fsr_trace: ?[]const u8 = null,
+    horizon: ?Horizon = null,
     pub fn staggered(s: Settings) bool {
-        return s.ssd_experts == null and !s.ple_on_ssd and s.fsr_trace == null;
+        return s.ssd_experts == null and !s.ple_on_ssd and s.fsr_trace == null and s.paged() == null;
+    }
+    /// The attention window and its folder when shorter than the context; else every row stays in memory.
+    pub fn paged(s: Settings) ?Horizon {
+        const h = s.horizon orelse return null;
+        return if (h.window < s.capacity) h else null;
+    }
+    /// Tokens an attention layer's key and value buffers hold a head: the row stride its kernels read by.
+    pub fn physical(s: Settings) usize {
+        return if (s.paged()) |h| h.window else s.capacity;
     }
     pub fn sibling(s: Settings, paired: bool) bool {
         return s.staggered() or paired;
     }
     pub fn validate(s: Settings, paired: bool) !void {
-        if (paired and (s.ssd_experts != null or s.ple_on_ssd or s.fsr_trace != null)) return error.FsrNeedsSingleMetalDevice;
+        if (paired and (s.ssd_experts != null or s.ple_on_ssd or s.fsr_trace != null or s.paged() != null)) return error.FsrNeedsSingleMetalDevice;
+        if (s.horizon) |h| try h.check();
         if (s.capacity < minimum or s.capacity > maximum or s.capacity % 4 != 0) return error.ContextTooLong;
         if (s.factor == 0) {
             if (s.capacity > trained + 64) return error.BadRotaryPolicy;
@@ -52,7 +74,8 @@ pub fn request(window: i64, native: i64, margin: i64, paired: bool, why: *[]cons
 
 /// Capacity and rotary policy of shape `s`: unscaled up to its trained window, YaRN only where the shape allows it.
 pub fn validateForShape(s: shape_mod.Shape, settings: Settings, paired: bool) !void {
-    if (paired and (settings.ssd_experts != null or settings.ple_on_ssd or settings.fsr_trace != null)) return error.FsrNeedsSingleMetalDevice;
+    if (paired and (settings.ssd_experts != null or settings.ple_on_ssd or settings.fsr_trace != null or settings.paged() != null)) return error.FsrNeedsSingleMetalDevice;
+    if (settings.horizon) |h| try h.check();
     if (settings.capacity < minimum or settings.capacity > s.maxContext() or settings.capacity % 4 != 0) return error.ContextTooLong;
     if (settings.factor == 0) {
         if (settings.capacity > s.trained + 64) return error.BadRotaryPolicy;

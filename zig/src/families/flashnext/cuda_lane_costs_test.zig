@@ -517,5 +517,59 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 2), g.cleared);
             try std.testing.expectEqualSlices(Fake.Ev, &.{ .sync, .clear }, Fake.events[0..Fake.len]);
         }
+
+        test "lane prices: TF_FLASHNEXT_TP_SHARED_MTP=1 admits TP=2 shared MTP rounds and keeps default off" {
+            const root = @import("cuda_lane_costs.zig");
+            const t = std.testing;
+            defer root.tp_shared_mtp_state.store(0, .monotonic);
+            const base = costs.baseFacts(true, false, null, 6, 8, true);
+            const loaded = costs.facts(true, false, null, 6, 8, true);
+            // Default off: TP=2 stays on base facts without shared head drafts.
+            root.tp_shared_mtp_state.store(1, .monotonic);
+            var off2 = base;
+            costs.sharedMtp(&off2, false, 2);
+            try t.expect(!off2.shared_heads and off2.shared_price_policy == .require_table);
+            try same(base, loaded.servedByWith(2, 8, false));
+            // Opt-in on: Flash Next TP=2 keeps shared MTP only for ranks==2 and lanes!=1.
+            root.tp_shared_mtp_state.store(2, .monotonic);
+            var on2 = base;
+            costs.sharedMtp(&on2, false, 2);
+            var on4 = base;
+            costs.sharedMtp(&on4, false, 4);
+            try t.expect(!on4.shared_heads and on4.shared_price_policy == .require_table);
+            var req2 = base;
+            costs.sharedMtp(&req2, true, 2);
+            try t.expect(!req2.shared_heads and req2.shared_price_policy == .require_table);
+            if (flashnext_geom.isQwen4Moe(S)) {
+                try same(base, on2);
+                try same(base, loaded.servedByWith(2, 8, true));
+                return;
+            }
+            try t.expect(on2.shared_heads and on2.shared_price_policy == .flashnext_cuda_mtp);
+            const served2 = loaded.servedByWith(2, 8, true);
+            try same(loaded, served2);
+            try same(loaded, loaded.servedByWith(2, 0, true));
+            try same(base, loaded.servedByWith(2, 1, true));
+            try same(base, loaded.servedByWith(4, 8, true));
+            // End-to-end 2-stream shared round drafts both streams without reprobe when served at TP=2.
+            var cfg = try lanes.Config.init(test_alloc, served2, served2.exact_width, served2.drafts);
+            defer cfg.deinit(test_alloc);
+            try cfg.checkSharedPrices();
+            try t.expect(cfg.shared_heads and cfg.shared_price_policy == .flashnext_cuda_mtp);
+            var fake = lanes.fake.Fake{ .gpa = test_alloc };
+            defer fake.deinit();
+            var clock = lanes.fake.FixedClock{};
+            var e = lanes.Engine.init(test_alloc, &cfg, fake.backend(), clock.clock());
+            defer e.deinit();
+            var a = try lanes.Stream.init(test_alloc, .{ .id = "tp2-a", .prompt = &.{ 1, 2, 3 }, .max_new = 160 });
+            defer a.deinit(test_alloc);
+            var b = try lanes.Stream.init(test_alloc, .{ .id = "tp2-b", .prompt = &.{ 4, 5, 6 }, .max_new = 160 });
+            defer b.deinit(test_alloc);
+            try e.addStream(&a);
+            try e.addStream(&b);
+            try e.step();
+            try t.expect(a.next.?.count > 0 and b.next.?.count > 0);
+            try t.expectEqual(0, e.reprobe_clock);
+        }
     };
 }

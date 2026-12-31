@@ -20,10 +20,15 @@ fn willNeed(t: core.checkpoint_host.Tensor, spans: []const core.quant.Span) void
     }
 }
 
+pub const Storage = union(enum) {
+    affine: core.quant.mlx.Host,
+    bf16: core.checkpoint_host.Tensor,
+};
+
 pub const Table = struct {
     map: engram.TokenMap,
     hash: engram.Layer,
-    affine: core.quant.mlx.Host,
+    storage: Storage,
     width: usize,
 
     pub fn open(model: *loader.Loaded, layer_number: u32) !Table {
@@ -38,6 +43,12 @@ pub const Table = struct {
         var name = try std.fmt.bufPrint(&buffer, "model.layers.{d}.engram_layer.lookup_table", .{layer_number - 1});
         const map = try engram.TokenMap.open((try model.checkpoint.expect(name, .i32, &.{text.engram_lookup_table_size})).bytes, text);
         const prefix = "model.layers.{d}.engram_layer.multi_head_embedding.embedding";
+        if (model.bits == 16) {
+            name = try std.fmt.bufPrint(&buffer, prefix ++ ".weight", .{layer_number - 1});
+            const raw = try model.checkpoint.expect(name, .bf16, &.{ rows, width });
+            try model.checkpoint.adviseRandom(name);
+            return .{ .map = map, .hash = hash, .storage = .{ .bf16 = raw }, .width = width };
+        }
         name = try std.fmt.bufPrint(&buffer, prefix ++ ".weight", .{layer_number - 1});
         const words = try model.checkpoint.expect(name, .u32, &.{ rows, @as(usize, width) * model.bits / 32 });
         try model.checkpoint.adviseRandom(name);
@@ -50,7 +61,7 @@ pub const Table = struct {
         return .{
             .map = map,
             .hash = hash,
-            .affine = .{ .words = words, .scales = scales, .biases = biases, .bits = model.bits, .group = group },
+            .storage = .{ .affine = .{ .words = words, .scales = scales, .biases = biases, .bits = model.bits, .group = group } },
             .width = width,
         };
     }
@@ -78,16 +89,30 @@ pub const Table = struct {
             }
         }
 
-        // Ask for every row's pages at once (asynchronous read-ahead)
-        for ([_]core.checkpoint_host.Tensor{ self.affine.words, self.affine.scales, self.affine.biases }) |t| willNeed(t, spans);
-        const words = try core.quant.slice.takeRows(a, self.affine.words, spans);
-        defer a.free(words.bytes);
-        const scales = try core.quant.slice.takeRows(a, self.affine.scales, spans);
-        defer a.free(scales.bytes);
-        const biases = try core.quant.slice.takeRows(a, self.affine.biases, spans);
-        defer a.free(biases.bytes);
-        const values = try core.quant.mlx.dequant(a, words, scales, biases, group);
-        defer a.free(values);
-        for (output, values) |*word, v| word.* = core.quant.convert.bf16(v);
+        switch (self.storage) {
+            .bf16 => |table| {
+                willNeed(table, spans);
+                const row_bytes = self.width * 2;
+                const total_rows = table.shape[0];
+                const out_bytes = std.mem.sliceAsBytes(output);
+                for (spans, 0..) |span, i| {
+                    if (span.from >= total_rows) return error.BadEngramOutput;
+                    @memcpy(out_bytes[i * row_bytes ..][0..row_bytes], table.bytes[span.from * row_bytes ..][0..row_bytes]);
+                }
+            },
+            .affine => |aff| {
+                // Ask for every row's pages at once (asynchronous read-ahead)
+                for ([_]core.checkpoint_host.Tensor{ aff.words, aff.scales, aff.biases }) |t| willNeed(t, spans);
+                const words = try core.quant.slice.takeRows(a, aff.words, spans);
+                defer a.free(words.bytes);
+                const scales = try core.quant.slice.takeRows(a, aff.scales, spans);
+                defer a.free(scales.bytes);
+                const biases = try core.quant.slice.takeRows(a, aff.biases, spans);
+                defer a.free(biases.bytes);
+                const values = try core.quant.mlx.dequant(a, words, scales, biases, group);
+                defer a.free(values);
+                for (output, values) |*word, v| word.* = core.quant.convert.bf16(v);
+            },
+        }
     }
 };

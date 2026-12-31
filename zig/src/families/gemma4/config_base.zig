@@ -1,5 +1,7 @@
 //! Parameterized Gemma 4 admission: pinned geometries, RoPE tables and validation over a selected widths policy.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadGemmaConfig);
 
 pub const vocab = 262144;
 pub const sliding_dim = 256;
@@ -131,25 +133,16 @@ pub fn inverseFrequencies(is_global: bool, out: []f32) void {
     @import("rope_freq").selected(theta, dim, if (is_global) global_rotated else out.len, .reciprocal_f64, @import("sys").environment.canonicalRope(), out);
 }
 
-fn object(v: std.json.Value) BaseError!std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadGemmaConfig;
-}
+const object = cf.object;
 
 fn field(o: std.json.ObjectMap, key: []const u8) BaseError!std.json.Value {
     return o.get(key) orelse error.BadGemmaConfig;
 }
 
-fn number(v: std.json.Value) BaseError!f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadGemmaConfig,
-    };
-}
+const number = cf.float;
 
 fn integer(o: std.json.ObjectMap, key: []const u8) BaseError!i64 {
-    const v = try field(o, key);
-    return if (v == .integer) v.integer else error.BadGemmaConfig;
+    return cf.int(i64, o, key, config_fields.any_int);
 }
 
 fn optionalInt(o: std.json.ObjectMap, key: []const u8) i64 {

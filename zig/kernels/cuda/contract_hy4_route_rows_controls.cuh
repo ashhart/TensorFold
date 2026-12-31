@@ -1,6 +1,7 @@
 // Planted contract controls for Hy4-flash router, row-dot, argmax, and sampling kernels.
 #pragma once
 
+#include "common/reduce.cuh"
 #include "hy4_flash/route.cuh"
 #include "hy4_flash/rows.cuh"
 #include "hy4_flash/dfly2_glue.cuh"
@@ -211,5 +212,110 @@ extern "C" __global__ void __launch_bounds__(128)
         w.z = cj[2] >= 0 ? (cj[2] <= q ? anchor + cj[2] : -1) : hv[2];
         w.w = cj[3] >= 0 ? (cj[3] <= q ? anchor + cj[3] : -1) : hv[3];
         *reinterpret_cast<int4*>(o + static_cast<long long>(q) * a.k_pad) = w;
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(384, 4)
+    tf_ctl_hy4_dfly_fusion_012_qw6(Hy4DflyRows e, const float* __restrict__ eh, long long eh_ld, long long eh_ws,
+                                   int eh_world, const __nv_bfloat16* __restrict__ gate0,
+                                   const __nv_bfloat16* __restrict__ gate1, const __nv_bfloat16* __restrict__ gate2,
+                                   const __nv_bfloat16* __restrict__ wn, float eps, int qw,
+                                   __nv_bfloat16* __restrict__ res_out, long long ld_res,
+                                   __nv_bfloat16* __restrict__ norm_out, long long ld_norm) {
+    (void)qw;  // Planted fault: hard-codes legacy 6-row grouping instead of runtime `qw`.
+    constexpr int H = HY4D_H, NW = (H / 8) / 32;
+    __shared__ float part[NW];
+    const int r = blockIdx.y, v = static_cast<int>(threadIdx.x);
+    uint4 ev = make_uint4(0u, 0u, 0u, 0u);
+    if (e.ids != nullptr) {
+        const int id = e.ids[static_cast<long long>(r) * e.ids_stride];
+        if (id >= 0 && id < e.nrows)
+            ev = __ldg(reinterpret_cast<const uint4*>(e.base + static_cast<long long>(id) * e.ld) + v);
+    } else {
+        ev = __ldg(reinterpret_cast<const uint4*>(e.base + static_cast<long long>(r) * e.ld) + v);
+    }
+    float h[8];
+    tf_common::unpack8(ev, h);
+    const int slot = r % 6;
+    const __nv_bfloat16* gptr = (slot == 0) ? gate0 : (slot == 1 ? gate1 : (slot == 2 ? gate2 : nullptr));
+    if (gptr != nullptr) {
+        const float4* p = reinterpret_cast<const float4*>(eh + static_cast<long long>(r / 6) * eh_ld) + 2 * v;
+        const float4 a0 = __ldg(p), a1 = __ldg(p + 1);
+        float f[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+        const uint4 gv = __ldg(reinterpret_cast<const uint4*>(gptr) + v);
+        for (int w = 1; w < eh_world; ++w) {
+            p += eh_ws / 4;
+            const float4 q0 = __ldg(p), q1 = __ldg(p + 1);
+            f[0] = __fadd_rn(f[0], q0.x); f[1] = __fadd_rn(f[1], q0.y); f[2] = __fadd_rn(f[2], q0.z);
+            f[3] = __fadd_rn(f[3], q0.w); f[4] = __fadd_rn(f[4], q1.x); f[5] = __fadd_rn(f[5], q1.y);
+            f[6] = __fadd_rn(f[6], q1.z); f[7] = __fadd_rn(f[7], q1.w);
+        }
+        float g[8];
+        tf_common::unpack8(gv, g);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const float fi = __bfloat162float(__float2bfloat16_rn(f[i]));
+            const float prod = __bfloat162float(__float2bfloat16_rn(__fmul_rn(g[i], fi)));
+            h[i] = __bfloat162float(__float2bfloat16_rn(__fadd_rn(h[i], prod)));
+        }
+    }
+    reinterpret_cast<uint4*>(res_out + static_cast<long long>(r) * ld_res)[v] = tf_common::pack8(h);
+    float ss = 0.f;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) ss = __fmaf_rn(h[i], h[i], ss);
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    ss = tf_common::warp_sum(ss);
+    if (lane == 0) part[warp] = ss;
+    __syncthreads();
+    const float mine = lane < NW ? part[lane] : 0.f;
+    float tot = 0.f;
+#pragma unroll
+    for (int g = 0; g < NW; ++g) tot = __fadd_rn(tot, __shfl_sync(0xffffffffu, mine, g));
+    const float ri = __frsqrt_rn(__fadd_rn(__fdiv_rn(tot, static_cast<float>(H)), eps));
+    float wf[8], o[8];
+    tf_common::unpack8(__ldg(reinterpret_cast<const uint4*>(wn) + v), wf);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) o[i] = __fmul_rn(wf[i], __bfloat162float(__float2bfloat16_rn(__fmul_rn(h[i], ri))));
+    reinterpret_cast<uint4*>(norm_out + static_cast<long long>(r) * ld_norm)[v] = tf_common::pack8(o);
+}
+
+extern "C" __global__ void __launch_bounds__(384, 4)
+    tf_ctl_hy4_dfly_lc_prep_skip_lc(const float* __restrict__ lc_f32, __nv_bfloat16* __restrict__ lc_bf16,
+                                    const __nv_bfloat16* __restrict__ h_col, long long ld_h,
+                                    __nv_bfloat16* __restrict__ normed, int rank) {
+    (void)lc_f32;
+    (void)lc_bf16;
+    (void)rank;
+    const int b = blockIdx.y;
+    const int v = static_cast<int>(threadIdx.x);
+    reinterpret_cast<uint4*>(normed + static_cast<long long>(b) * HY4D_H)[v] =
+        __ldg(reinterpret_cast<const uint4*>(h_col + static_cast<long long>(b) * ld_h) + v);
+}
+
+extern "C" __global__ void __launch_bounds__(384, 4)
+    tf_ctl_hy4_dfly_lc_prep_trunc_64(const float* __restrict__ lc_f32, __nv_bfloat16* __restrict__ lc_bf16,
+                                     const __nv_bfloat16* __restrict__ h_col, long long ld_h,
+                                     __nv_bfloat16* __restrict__ normed, int rank) {
+    const int b = blockIdx.y, v = static_cast<int>(threadIdx.x);
+    reinterpret_cast<uint4*>(normed + static_cast<long long>(b) * HY4D_H)[v] =
+        __ldg(reinterpret_cast<const uint4*>(h_col + static_cast<long long>(b) * ld_h) + v);
+    // Planted fault: truncates lc_bf16 at 64 cols, failing on production rank 128.
+    const int lim = rank < 64 ? rank : 64;
+    if (v * 8 < lim) {
+        const float4* p = reinterpret_cast<const float4*>(lc_f32 + static_cast<long long>(b) * rank) + 2 * v;
+        const float4 a0 = __ldg(p), a1 = __ldg(p + 1);
+        float f[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+        reinterpret_cast<uint4*>(lc_bf16 + static_cast<long long>(b) * rank)[v] = tf_common::pack8(f);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_hy4_dfly_add_scaled_no_scale(float* __restrict__ logits, const float* __restrict__ delta, float scale,
+                                        long long count) {
+    (void)scale;
+    const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const float d = __bfloat162float(__float2bfloat16_rn(delta[i]));
+        logits[i] = __fadd_rn(d, logits[i]);
     }
 }

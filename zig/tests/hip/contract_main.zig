@@ -23,6 +23,7 @@ const relu2_k = @import("contract_relu2.zig");
 const kv_k = @import("contract_kv_write.zig");
 const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
+const draft_fused_k = @import("contract_draft_fused.zig");
 const exl3_k = @import("contract_exl3.zig");
 // The image entries in contract_families also run EXL3 list/screen, exl3_hc, and exl3_mul24.
 const exl3_routed_k = @import("contract_exl3_routed.zig");
@@ -34,6 +35,7 @@ const heads_rows_k = @import("contract_heads_rows.zig");
 const dense_k = @import("contract_dense.zig");
 const nvfp4_k = @import("contract_nvfp4.zig");
 const nvfp4_routed_k = @import("contract_nvfp4_routed.zig");
+const nvfp4_wmma_k = @import("contract_nvfp4_wmma.zig");
 const dense12_k = @import("contract_dense_wmma12.zig");
 const silu_k = @import("contract_silu_fuse.zig");
 const gate_k = @import("contract_moe_gate.zig");
@@ -299,6 +301,12 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&drafts, draft_modes) |*m, w| m.* = .init(a, &r, s, &l, w);
     defer for (&drafts) |*m| m.deinit();
     for (&drafts) |*m| try kernels.append(a, m.kernel());
+    var draft_fused: [draft_fused_k.registrations.len]draft_fused_k.Fused = undefined;
+    for (&draft_fused, draft_fused_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&draft_fused) |*m| m.deinit();
+    if (draft_fused_k.servedOn(arch)) {
+        for (&draft_fused) |*m| try kernels.append(a, m.kernel());
+    } else std.debug.print("N/A  hip draft_fused: not served on wave64\n", .{});
     var exl3s: [exl3_k.registrations.len]exl3_k.Case = undefined;
     for (&exl3s, exl3_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
     defer for (&exl3s) |*m| m.deinit();
@@ -397,6 +405,15 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         }
         for (&affine12) |*x| try kernels.append(a, x.kernel());
     } else std.debug.print("N/A  hip affine_wmma12_gemm: not served off gfx12\n", .{});
+    var nv4_wmma: [std.enums.values(nvfp4_wmma_k.Mode).len]nvfp4_wmma_k.Nv4 = undefined;
+    for (&nv4_wmma, std.enums.values(nvfp4_wmma_k.Mode)) |*x, mode| x.* = .init(a, &r, s, &l, mode);
+    defer for (&nv4_wmma) |*x| x.deinit();
+    if (wmma12) {
+        for (&nv4_wmma) |*x| {
+            if (x.mode.control() != null) x.planted = try ctl.function(x.mode.symbol());
+            try kernels.append(a, x.kernel());
+        }
+    } else std.debug.print("N/A  hip tf_nv4 NVFP4 W4A16 WMMA: not served off gfx12\n", .{});
     var embeds: [4]embed_k.Embed = undefined;
     var nembeds: usize = 0;
     defer for (embeds[0..nembeds]) |*x| x.deinit();
@@ -405,6 +422,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         nembeds += 1;
     }
     for (embeds[0..nembeds]) |*x| try kernels.append(a, x.kernel());
+    var nvfp4_embeds: [std.enums.values(embed_k.WhichNvfp4).len]embed_k.Nvfp4Embed = undefined;
+    for (&nvfp4_embeds, std.enums.values(embed_k.WhichNvfp4)) |*x, w| x.* = .init(a, &r, s, &l, w);
+    defer for (&nvfp4_embeds) |*x| x.deinit();
+    for (&nvfp4_embeds) |*x| try kernels.append(a, x.kernel());
     var columns: [std.enums.values(columns_k.Which).len]columns_k.Columns = undefined;
     var columns_count: usize = 0;
     defer for (columns[0..columns_count]) |*x| x.deinit();

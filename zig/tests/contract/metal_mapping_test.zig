@@ -3,6 +3,10 @@ const std = @import("std");
 const registry = @import("contract").registry;
 const launches = @import("metal_limits.zig");
 
+test {
+    _ = @import("metal_mapping_dsv41_round_test.zig");
+}
+
 test "Metal launch map: every registered launch and control has a resolver branch" {
     var missing: usize = 0;
     for ([_][]const @import("contract").limits.MetalLaunch{ &registry.all_metal, &registry.metal_controls }) |list| {
@@ -31,6 +35,7 @@ test "Metal launch map: unknown registrations stay errors on every chip" {
 
 test {
     _ = @import("metal_support.zig");
+    _ = @import("metal_mapping_semiar_test.zig");
     _ = @import("metal_muse_glimmer_mapping_test.zig");
 }
 

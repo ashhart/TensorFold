@@ -34,6 +34,9 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .ssd_experts_gib = args.ssd_experts_gib,
         .moe_top_k = args.moe_top_k,
         .ple_on_ssd = args.ple_on_ssd,
+        .horizon_kv = args.horizon_kv,
+        .horizon_window = args.horizon_window,
+        .precog = args.precog_dir != null,
         .fsr_trace = args.fsr_trace,
         .remote_prefill = args.remote_prefill,
         .learn = if (args.learn) args.learn_dir orelse try api.prompt_imprint.defaultRoot(a) else if (cli.spills(args)) try api.prompt_cache.rows.spillRoot(a) else null,
@@ -75,6 +78,5 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .myelin_cache_dir = args.myelin_cache_dir,
         .myelin_no_cache = args.myelin_no_cache,
         .myelin_day0 = args.myelin_day0,
-        .horizon_kv = args.horizon_kv,
     }));
 }

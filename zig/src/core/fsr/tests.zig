@@ -5,6 +5,7 @@ test {
     _ = @import("arena_ahead_test.zig");
     _ = @import("batch_reader_test.zig");
     _ = @import("io_macos_test.zig");
+    _ = @import("io_linux_test.zig");
     _ = @import("file.zig");
     _ = @import("rows.zig");
     _ = @import("plan.zig");

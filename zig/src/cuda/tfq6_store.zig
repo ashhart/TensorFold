@@ -28,7 +28,6 @@ pub const Tfp6Store = struct {
         defer dir_h.close(io);
         var it = dir_h.iterate();
         while (try it.next(io)) |ent| {
-            if (ent.kind != .file) continue;
             if (!std.mem.endsWith(u8, ent.name, ".tffp6") or std.mem.startsWith(u8, ent.name, "moe_L")) continue;
             try names.append(gpa, try gpa.dupe(u8, ent.name));
         }
@@ -48,6 +47,8 @@ pub const Tfp6Store = struct {
     }
 
     pub fn addFile(store: *Tfp6Store, io: std.Io, d: *const Driver, path: []const u8) !void {
+        const info = try std.Io.Dir.cwd().statFile(io, path, .{});
+        if (info.kind != .file or info.size == 0) return error.InvalidTfq6Shard;
         var f = try std.Io.Dir.cwd().openFile(io, path, .{});
         defer {
             @import("file_cache.zig").drop(f);

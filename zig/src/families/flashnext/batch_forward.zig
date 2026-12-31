@@ -88,7 +88,7 @@ pub fn encode(e: *Engine, segs: []const Seg, rows: usize, ids: Buf, masks: ?*con
             }
         } else {
             try r.call("q4_attn_prep@att", &.{ t.p, t.pos8, l.qn, l.kn, l.iqn, t.eps, t.log2base }, &.{ t.q, t.kout, t.iq });
-            for (segs) |g| try attention(e, g, i);
+            try attention(e, segs, i);
             r.rows = rows;
             try r.call("q4_attn_merge_gate#[24, 16, 256]", &.{ t.po, t.pm, t.p }, &.{t.aout});
         }
@@ -134,7 +134,28 @@ fn apartEnd(r: *fz.Run) void {
     r.enc.barrier();
 }
 
-fn attention(e: *Engine, g: Seg, i: usize) !void {
+/// Each window's rows, selection and attention in turn; with rows on SSD all selections first, then one wait.
+fn attention(e: *Engine, segs: []const Seg, i: usize) !void {
+    const r = e.r;
+    const away = for (segs) |g| {
+        if (g.s.m.kvFrom() > 0) break true;
+    } else false;
+    if (!away) {
+        for (segs) |g| try attend(e, g, i, try select(e, g, i));
+        return;
+    }
+    var sparse: [fz.MAXR]bool = undefined;
+    for (segs, 0..) |g, k| sparse[k] = try select(e, g, i);
+    try r.fsr.?.pause(r);
+    for (segs, 0..) |g, k| if (g.s.m.kvFrom() > 0) {
+        if (!sparse[k]) return error.HorizonOutOfStep;
+        try g.s.m.horizon.?.gather(&g.s.m, i, &g.s.select[i / r.shape.full_interval].?, g.s.m.pos + g.rows, g.rows);
+    };
+    for (segs, 0..) |g, k| try attend(e, g, i, sparse[k]);
+}
+
+/// A window's keys and values into its cache; true when the indexer chose its rows' ids.
+fn select(e: *Engine, g: Seg, i: usize) !bool {
     const r = e.r;
     const sh = r.shape;
     var t = view(sh, e.m.t, g.row0);
@@ -143,24 +164,33 @@ fn attention(e: *Engine, g: Seg, i: usize) !void {
     const st = &g.s.m.t;
     r.rows = g.rows;
     r.enc.setPipeline(r.kv_pipe);
-    for ([_]Buf{ t.kout, t.p, sl.keys, sl.vals, sl.raw, st.kvmeta }, 0..) |b, j|
+    for ([_]Buf{ t.kout, t.p, sl.keys, sl.vals, sl.raw.at(g.s.m.kvFrom() * sh.index_kv_heads * sh.index_dim * 2), st.kvmeta }, 0..) |b, j|
         r.enc.setBuffer(b.b, b.off, j);
     r.enc.dispatchThreads(mtl.Size.of(sh.kvWidth() * g.rows, 1, 1), mtl.Size.of(256, 1, 1));
     if (!r.serial) r.enc.barrier();
+    if (g.s.select[i / sh.full_interval]) |*sel| if (sel.meta(g.s.m.pos, g.rows)) {
+        try sel.encodeAt(r, sl, t.iq, t.eps, t.log2base, g.s.m.pos, g.rows, g.s.m.bpos);
+        return true;
+    };
+    return false;
+}
+
+fn attend(e: *Engine, g: Seg, i: usize, sparse: bool) !void {
+    const r = e.r;
+    const t = view(r.shape, e.m.t, g.row0);
+    const kv = @import("horizon.zig").View.of(&g.s.m, i);
+    r.rows = g.rows;
     const old_shape = r.shapes.get("Kc_shape").?;
     const old_ids = r.shapes.get("IDS_shape").?;
-    try r.shapes.put(r.arena, "Kc_shape", g.s.shape);
+    try r.shapes.put(r.arena, "Kc_shape", kv.shape orelse g.s.shape);
     defer r.shapes.put(r.arena, "Kc_shape", old_shape) catch unreachable;
     defer r.shapes.put(r.arena, "IDS_shape", old_ids) catch unreachable;
-    if (g.s.select[i / sh.full_interval]) |*sel| {
-        if (sel.meta(g.s.m.pos, g.rows)) {
-            try sel.encodeAt(r, sl, t.iq, t.eps, t.log2base, g.s.m.pos, g.rows, g.s.m.bpos);
-            try r.shapes.put(r.arena, "IDS_shape", sel.ids_shape);
-            try r.call("q4_attn_parts#[24, 256]", &.{ t.q, sl.keys, sl.vals, sel.keys, sel.counts, sel.sparse, t.scale }, &.{ t.po, t.pm });
-            return;
-        }
+    if (sparse) {
+        const sel = &g.s.select[i / r.shape.full_interval].?;
+        try r.shapes.put(r.arena, "IDS_shape", sel.ids_shape);
+        return r.call("q4_attn_parts#[24, 256]", &.{ t.q, kv.keys, kv.vals, sel.keys, sel.counts, sel.sparse, t.scale }, &.{ t.po, t.pm });
     }
-    try r.call("q4_attn_parts#[24, 256]", &.{ t.q, sl.keys, sl.vals, t.ids81, st.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
+    try r.call("q4_attn_parts#[24, 256]", &.{ t.q, kv.keys, kv.vals, t.ids81, g.s.m.t.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
 }
 
 fn view(sh: @import("flashnext_memory").shape.Shape, t: fz.Tmp, row: usize) fz.Tmp {

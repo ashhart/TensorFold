@@ -31,6 +31,7 @@ pub const Model = struct {
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     shared_heads: bool = true, // a shared round's streams may take head drafts (false: lone rounds alone draft)
+    shared_most: u32 = 0, // a shared round of more streams takes no head drafts; its copies stay (0: any count)
     root_copies: bool = false, // verified context copies precede head drafts and skip their proposal pass
     copy_drafts: bool = true, // global serving switch, independent of shared verification capacity
     own_copy_rates: bool = false, // a copy window is priced by its stream's own copies, not copy_rate's prior
@@ -76,6 +77,8 @@ pub const Model = struct {
     lane_depth: u32 = 0, // every drafting lane drafts this deep each round, whatever its cohort (0: priced)
     copy_first: bool = false, // a copy ahead takes the round: the head holds no drafts for it (a drafter's own pass)
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
+    hold_row_ms: f64 = 0, // and what each context row its blocks read adds (Facts.hold_row_ms)
+    verify_row_ms: f64 = 0, // what each context row behind a verified row adds to the round (Facts.verify_row_ms)
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass (Facts.absorb_ms): paid by rounds that hold drafts
     head_trees: bool = false, // the head drafts trees of lanes (DraftRequest.lanes) and holds them
     shared_trees: bool = true, // shared forwards accept trees (false: lone trees, shared chains)
@@ -91,7 +94,13 @@ pub const Model = struct {
 
     /// Served facts: untimed CUDA MTP needs one rank and lanes != 1, else shared heads stay off.
     pub fn servedBy(m: Model, ranks: usize, lanes: usize) Model {
-        if (m.shared_price_policy != .flashnext_cuda_mtp or (ranks == 1 and lanes != 1)) return m;
+        return m.servedByWith(ranks, lanes, false);
+    }
+
+    /// Served facts: untimed CUDA MTP allows one rank (or two when `tp2_shared_mtp` is true) and lanes != 1.
+    pub fn servedByWith(m: Model, ranks: usize, lanes: usize, tp2_shared_mtp: bool) Model {
+        const ranks_ok = ranks == 1 or (tp2_shared_mtp and ranks == 2);
+        if (m.shared_price_policy != .flashnext_cuda_mtp or (ranks_ok and lanes != 1)) return m;
         var out = m;
         out.shared_heads = false;
         out.shared_price_policy = .require_table;
@@ -107,6 +116,7 @@ pub const Config = struct {
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     shared_heads: bool = true, // Model.shared_heads
+    shared_most: u32 = 0, // Model.shared_most
     root_copies: bool = false,
     edit_cache: bool = false,
     suffix_vote: bool = false,
@@ -219,6 +229,7 @@ pub const Config = struct {
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
+            .shared_most = if (m.lane_depth > 0) 0 else m.shared_most, // a fixed lane depth drafts whatever the count
             .shared_price_policy = m.shared_price_policy,
             .root_copies = (m.root_copies or indexed_suffix or edit_copy_draft) and m.copy_drafts,
             .indexed_suffix = indexed_suffix and m.copy_drafts,
@@ -281,6 +292,8 @@ pub const Config = struct {
                 .copy_first = m.copy_first and !m.context_copies and copy_cap != 0,
                 .floor_rates = m.floor_rates,
                 .hold_costs = m.hold_costs,
+                .hold_row_ms = m.hold_row_ms,
+                .verify_row_ms = m.verify_row_ms,
                 .absorb_ms = m.absorb_ms,
                 .lane_depth = if (m.mtp and m.speculate and m.shared_heads and !m.head_trees) @min(m.lane_depth, m.drafts, width - 1, max_draft) else 0,
             },
@@ -310,6 +323,11 @@ pub const Config = struct {
         c.opening_costs.deinit(gpa);
         c.shared_costs.deinit(gpa);
         c.lane_costs.deinit(gpa);
+    }
+
+    /// Whether a shared round of `streams` may hold head drafts.
+    pub fn headsAt(c: *const Config, streams: usize) bool {
+        return c.shared_heads and (c.shared_most == 0 or streams <= c.shared_most);
     }
 
     /// Shared-forward streams: backend count, else admitted streams within batch_rows (64 at least).

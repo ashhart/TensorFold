@@ -101,6 +101,11 @@ pub fn read(a: std.mem.Allocator, model: *loader.Loaded, kind: loader.Attention,
             return splitBf16(a, selected.bytes, range.count);
         },
         .target => {
+            if (model.bits == 16) {
+                const raw = try model.checkpoint.expect(weight_key, .bf16, &.{ rows, latent });
+                const selected = try core.quant.slice.takeRows(a, raw, &.{span});
+                return splitBf16(a, selected.bytes, range.count);
+            }
             const word_count = latent * @as(usize, model.bits) / 32;
             const words = try model.checkpoint.expect(weight_key, .u32, &.{ rows, word_count });
             const scale_key = try std.fmt.bufPrint(&name, "{s}.scales", .{base});

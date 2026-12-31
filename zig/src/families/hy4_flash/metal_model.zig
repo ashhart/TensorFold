@@ -6,6 +6,8 @@ const aff = @import("../../core/row_projection.zig");
 const load = @import("loader.zig");
 const weights = @import("model_weights.zig");
 const dense = @import("metal_dense.zig");
+const bf16 = @import("metal_bf16.zig");
+const fitq2 = @import("metal_fitq2_experts.zig");
 const routed = @import("metal_routed.zig");
 const memory = @import("metal_engram.zig");
 const engram = @import("engram.zig");
@@ -19,7 +21,7 @@ const Block = struct {
     feed: union(enum) { dense: dense.Feed, routed: routed.Layer },
     memory: ?memory.Layer,
 
-    fn upload(a: std.mem.Allocator, device: mtl.Device, host: *load.Loaded, i: u32, use_tensors: bool) !Block {
+    fn upload(a: std.mem.Allocator, device: mtl.Device, host: *load.Loaded, i: u32, use_tensors: bool, fitq2_store: ?*fitq2.Store) !Block {
         const config = host.config.value.text_config;
         var w = try weights.TargetLayer.read(a, host, i, .{ .rank = 0, .world = 1 }, 1);
         defer w.deinit(a);
@@ -31,7 +33,7 @@ const Block = struct {
             .attention = attention,
             .feed = switch (w.feed) {
                 .dense => .{ .dense = try dense.Feed.uploadForModel(a, device, &w, use_tensors) },
-                .routed => .{ .routed = try routed.Layer.uploadForModel(a, device, &w, config, use_tensors) },
+                .routed => .{ .routed = try routed.Layer.uploadForModel(a, device, &w, config, use_tensors, fitq2_store, i) },
             },
             .memory = mem,
         };
@@ -48,49 +50,71 @@ const Block = struct {
 
 const Head = struct {
     owned: dense.Buffers,
-    embedding: aff.Weights,
+    embedding: union(enum) { affine: aff.Weights, bf16: bf16.EmbedTable },
     vocab: dense.Linear,
     norm: mtl.Buffer,
     merge: dense.Merge,
-    lookup: mtl.Pipeline,
+    lookup: ?mtl.Pipeline,
 
     fn upload(a: std.mem.Allocator, device: mtl.Device, w: weights.Head, tensors: bool) !Head {
         var b: dense.Buffers = .{ .a = a, .d = device };
         errdefer b.clear();
-        const lib = try mtl.Library.fromSource(device, source.embed_norm, mtl.CompileOptions.mlx());
-        defer lib.deinit();
-        const name: [:0]const u8 = switch (w.embedding.bits) {
-            4 => "tf_embed_b4_g64",
-            8 => "tf_embed_b8_g64",
-            else => return error.BadHy4EmbedBits,
+        var lookup: ?mtl.Pipeline = null;
+        errdefer if (lookup) |p| p.deinit();
+        const embedding: @FieldType(Head, "embedding") = switch (w.embedding) {
+            .bf16 => |t| .{ .bf16 = .{ .w = try b.upload(t.bytes), .vocab = @intCast(t.shape[0]), .hidden = @intCast(t.shape[1]) } },
+            .affine => |m| blk: {
+                const lib = try mtl.Library.fromSource(device, source.embed_norm, mtl.CompileOptions.mlx());
+                defer lib.deinit();
+                const name: [:0]const u8 = switch (m.bits) {
+                    4 => "tf_embed_b4_g64",
+                    6 => "tf_embed_b6_g64",
+                    8 => "tf_embed_b8_g64",
+                    else => return error.BadHy4EmbedBits,
+                };
+                lookup = try mtl.Pipeline.init(device, lib, name, false);
+                break :blk .{ .affine = try b.matrix(m) };
+            },
         };
         var out: Head = .{
             .owned = undefined,
-            .embedding = try b.matrix(w.embedding),
+            .embedding = embedding,
             .vocab = try b.linear(w.lm_head, tensors),
             .norm = try b.upload(w.norm.bytes),
             .merge = try dense.Merge.upload(&b, w.merge),
-            .lookup = try mtl.Pipeline.init(device, lib, name, false),
+            .lookup = lookup,
         };
         out.owned = b;
         return out;
     }
 
     pub fn deinit(self: *Head) void {
-        self.lookup.deinit();
+        if (self.lookup) |p| p.deinit();
         self.owned.clear();
     }
 
-    fn embed(self: Head, e: mtl.ComputeEncoder, ids: Ref, out: Ref, rows: u32) void {
-        const w = self.embedding;
-        e.setPipeline(self.lookup);
-        e.setBuffer(ids.buffer, ids.offset, 0);
-        e.setBuffer(w.w, w.w_off, 1);
-        e.setBuffer(w.scales, w.s_off, 2);
-        e.setBuffer(w.biases, w.b_off, 3);
-        e.setValue(@as(i32, @intCast(w.k)), 4);
-        e.setBuffer(out.buffer, out.offset, 5);
-        e.dispatchThreads(mtl.Size.of(w.k / @as(usize, if (w.bits == 4) 2 else 1), rows, 1), mtl.Size.of(128, 1, 1));
+    fn embed(self: Head, ops: *const dense.Kernels, e: mtl.ComputeEncoder, ids: Ref, out: Ref, rows: u32) !void {
+        switch (self.embedding) {
+            .bf16 => |w| {
+                const k = &(ops.bf16 orelse return error.Hy4Bf16KernelsMissing);
+                try k.embed(e, w, .{ .buffer = ids.buffer, .offset = ids.offset }, .{ .buffer = out.buffer, .offset = out.offset }, rows);
+            },
+            .affine => |w| {
+                e.setPipeline(self.lookup.?);
+                e.setBuffer(ids.buffer, ids.offset, 0);
+                e.setBuffer(w.w, w.w_off, 1);
+                e.setBuffer(w.scales, w.s_off, 2);
+                e.setBuffer(w.biases, w.b_off, 3);
+                e.setValue(@as(i32, @intCast(w.k)), 4);
+                e.setBuffer(out.buffer, out.offset, 5);
+                const per: usize = switch (w.bits) {
+                    4 => 2,
+                    6 => 4,
+                    else => 1,
+                };
+                e.dispatchThreads(mtl.Size.of(w.k / per, rows, 1), mtl.Size.of(128, 1, 1));
+            },
+        }
     }
 };
 
@@ -100,19 +124,21 @@ const Upload = struct {
     host: *load.Loaded,
     linears: bool,
     tensors: bool,
+    fitq2_store: ?*fitq2.Store,
 
     pub fn uploadHead(self: Upload) !Head {
         return Head.upload(self.a, self.device, try weights.Head.read(self.host, 1), self.linears);
     }
 
     pub fn uploadBlock(self: Upload, i: u32) !Block {
-        return Block.upload(self.a, self.device, self.host, i, self.tensors);
+        return Block.upload(self.a, self.device, self.host, i, self.tensors, self.fitq2_store);
     }
 };
 
 pub const Model = struct {
     allocator: std.mem.Allocator,
     host: load.Loaded,
+    fitq2: ?*fitq2.Store = null,
     blocks: []Block,
     head: Head,
     common: dense.Kernels,
@@ -127,7 +153,9 @@ pub const Model = struct {
         const t = host.config.value.text_config;
         var common = try dense.Kernels.loadForModel(a, device, t, host.bits);
         errdefer common.deinit();
-        if (host.experts == .exl3) if (common.projections.nax) |*n| try n.loadLists(a, device);
+        if (host.experts == .exl3 or host.experts == .bf16 or host.experts == .fitq2) if (common.projections.nax) |*n| try n.loadLists(a, device);
+        const fitq2_store: ?*fitq2.Store = if (host.experts == .fitq2) try fitq2.Store.open(a, io, dir) else null;
+        errdefer if (fitq2_store) |s| s.deinit();
         var route = try routed.Kernels.loadForModel(a, device, t, host.bits, host.experts);
         errdefer route.deinit();
         var mem = try memory.Kernels.load(device);
@@ -135,7 +163,7 @@ pub const Model = struct {
         var ix = try index.Kernels.load(a, device);
         errdefer ix.deinit();
         const upload = @import("metal_upload.zig");
-        const keep = try upload.retained(a, &host.checkpoint, t.engram_layer_ids, try memory.placement() == .nvme);
+        const keep = try upload.retained(a, &host.checkpoint, t.engram_layer_ids, try memory.placement() == .nvme, host.bits == 16);
         defer a.free(keep);
         var head: Head = undefined;
         const blocks = try a.alloc(Block, t.num_hidden_layers);
@@ -146,10 +174,12 @@ pub const Model = struct {
             .host = &host,
             .linears = common.linears != null,
             .tensors = common.tensors != null,
+            .fitq2_store = fitq2_store,
         }, &head, blocks);
         return .{
             .allocator = a,
             .host = host,
+            .fitq2 = fitq2_store,
             .blocks = blocks,
             .head = head,
             .common = common,
@@ -159,9 +189,19 @@ pub const Model = struct {
         };
     }
 
+    /// Release non-retained checkpoint pages (keeping mapped Engram dependencies), e.g. after draft upload.
+    pub fn releaseCheckpoint(self: *Model) !void {
+        const upload = @import("metal_upload.zig");
+        const t = self.host.config.value.text_config;
+        const keep = try upload.retained(self.allocator, &self.host.checkpoint, t.engram_layer_ids, try memory.placement() == .nvme, self.host.bits == 16);
+        defer self.allocator.free(keep);
+        self.host.checkpoint.releaseExcept(keep);
+    }
+
     pub fn deinit(self: *Model) void {
         for (self.blocks) |*block| block.deinit();
         self.allocator.free(self.blocks);
+        if (self.fitq2) |s| s.deinit();
         self.head.deinit();
         self.memory.deinit();
         self.index.deinit();
@@ -176,7 +216,7 @@ pub const Model = struct {
         var x = frame.streams[0];
         var y = frame.streams[1];
         if (!frame.embedded) {
-            self.embedRows(e, frame.ids, x, frame.rows * ihc.streams);
+            try self.embedRows(e, frame.ids, x, frame.rows * ihc.streams);
             e.barrier();
         }
         var mem_ix: usize = 0;
@@ -234,8 +274,8 @@ pub const Model = struct {
         return frame.logits;
     }
 
-    pub fn embedRows(self: *const Model, e: mtl.ComputeEncoder, ids: Ref, out: Ref, rows: u32) void {
-        self.head.embed(e, ids, out, rows);
+    pub fn embedRows(self: *const Model, e: mtl.ComputeEncoder, ids: Ref, out: Ref, rows: u32) !void {
+        try self.head.embed(&self.common, e, ids, out, rows);
     }
 
     pub fn readout(self: *const Model, e: mtl.ComputeEncoder, x: Ref, out: Ref, rows: u32) !void {
@@ -301,7 +341,7 @@ pub const Frame = struct {
         }
         const inner = @max(t.moe_intermediate_size * t.n_shared_experts, t.intermediate_size);
         const listed = if (model.common.projections.nax) |n| n.lists != null else false;
-        var common = try dense.Scratch.initForModel(a, device, largest, inner, key_stride, rows, model.common.tensors != null, if (listed) 1 else rows);
+        var common = try dense.Scratch.initForModel(a, device, largest, inner, key_stride, rows, model.common.tensors != null, model.common.projections.nax != null, if (listed) 1 else rows);
         errdefer common.deinit();
         var route = try routed.Scratch.initForModel(a, device, t, rows, model.routed.path());
         errdefer route.deinit();

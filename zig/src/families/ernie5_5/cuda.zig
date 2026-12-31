@@ -23,6 +23,7 @@ pub const drafter = @import("drafter.zig");
 pub const tp = @import("tp.zig");
 pub const follower = @import("follower.zig");
 pub const draft_halves = @import("draft_halves.zig");
+pub const halves = @import("halves.zig");
 pub const head_cuda = @import("cuda_head.zig");
 pub const hca_cuda = @import("cuda_hca.zig");
 pub const index_cuda = @import("cuda_index.zig");
@@ -43,6 +44,7 @@ test {
     _ = dsa_local;
     _ = @import("draw_test.zig");
     _ = @import("state.zig");
+    _ = @import("hca_rows_test.zig");
     _ = @import("pages.zig");
     _ = @import("taps.zig");
     _ = @import("dspark.zig");
@@ -56,4 +58,15 @@ test {
     _ = @import("l2pf.zig");
     _ = @import("l2pf_plan_test.zig");
     _ = @import("draft_halves.zig");
+}
+
+test "HCA rows: single-chunk launch rejects multi-chunk and zero-chunk requests" {
+    const expectError = @import("std").testing.expectError;
+    const hca = @import("hca.zig");
+    // Zero rows keep even a missing chunk guard from reaching the driver.
+    var shape: hca.Attn = .{ .rows = 0, .heads = 1, .w = 513, .nch = 2 };
+    try hca.attnCheck(shape);
+    try expectError(error.HcaShape, hca_cuda.rowsWith(undefined, undefined, 0, 0, 0, 0, 0, 0, shape, 1));
+    shape.nch = 0;
+    try expectError(error.HcaShape, hca_cuda.rowsWith(undefined, undefined, 0, 0, 0, 0, 0, 0, shape, 1));
 }

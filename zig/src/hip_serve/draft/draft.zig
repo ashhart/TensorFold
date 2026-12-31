@@ -10,6 +10,8 @@ pub const select = @import("select.zig");
 pub const frame = @import("frame.zig");
 pub const shortlist = @import("shortlist.zig");
 pub const absorb = @import("absorb.zig");
+pub const absorbs = absorb;
+pub const calibrate = @import("calibrate.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
@@ -34,9 +36,11 @@ pub const Target = struct {
     prior: []const f64 = &default_prior,
     /// Maximum tree draft nodes the target verifies in one window (0: chains only).
     tree_nodes: usize = 0,
+    /// Every hold runs the whole block (the noise rows the drafter was trained on); depth only caps held drafts.
+    full_block: bool = false,
 
     pub fn ops(t: Target, arena: *hip.Arena) hip.ops.Ops {
-        return .{ .l = t.lib, .bf16 = t.act == .bf16, .stream = t.stream.handle, .arena = arena, .blas = t.blas };
+        return .{ .l = t.lib, .bf16 = t.act == .bf16, .draft_bf16 = true, .stream = t.stream.handle, .arena = arena, .blas = t.blas };
     }
 
     pub fn from(src: anytype) Target {
@@ -89,8 +93,9 @@ pub const Draft = struct {
     layout: frame.Layout,
     scalars: hip.HostBuffer,
     scalars_dev: hip.DeviceBuffer,
-    /// An absorb's positions went up and the stream has not been waited on since.
+    /// An absorb's positions went up and the stream has not been waited on since; ring of upload slots.
     queued: bool = false,
+    absorb_ring: absorbs.Ring = .{},
     /// One zero tap row: what the warmups absorb.
     blank: hip.DeviceBuffer,
     /// A frame's downloads widened: top logits and selector rows.
@@ -106,9 +111,16 @@ pub const Draft = struct {
     landing: select.Landing = .{},
     costs: [16]lanes.config.Cost = undefined,
     n_costs: usize = 0,
+    /// Whole-block hold passes by stream count (timeHolds): how a full_block target's rounds price holding streams.
+    holds: [hold_counts.len]lanes.depth.HoldCost = undefined,
+    n_holds: usize = 0,
+    /// One absorb pass's measured ms (used with lazy_rows so depth-0 rounds skip absorb).
+    absorb_ms: f64 = 0,
     times: Times = .{},
     shortlist_on: bool = false,
+    chain_gpu_enabled: bool = true,
     graphs: frame.Graphs = undefined,
+    select_pool: select_pool.Pool = .{},
 
     /// Effective tree node budget for `target_nodes`, strictly validating TF_NO_TREES and TF_DRAFT_NODES.
     pub fn treeNodesFor(target_nodes: usize) !usize {
@@ -145,7 +157,8 @@ pub const Draft = struct {
             .shortlist_on = shortlist.headSlices(t.head) != null and c.topk <= 64,
             .graphs = frame.Graphs.init(gpa),
         };
-        d.w = try weights.load(gpa, io, t.driver, dir, weights.Shape.of(c));
+        const shape = weights.Shape.of(c);
+        d.w = try weights.load(gpa, io, t.driver, dir, shape, weights.Packer.of(t.lib, t.stream), weights.useBf16Handle(t.blas != null, t.act == .bf16, t.lib.dense.wmma12, shape));
         errdefer d.w.deinit();
         const drafts = streams * (c.block - 1);
         d.logits = try gpa.alloc(f32, drafts * c.topk);
@@ -169,19 +182,13 @@ pub const Draft = struct {
         const ks = std.mem.bytesAsSlice(i32, d.scalars.bytes[d.layout.ks..][0 .. 4 * drafts]);
         @memset(@as([]align(1) i32, ks), @intCast(c.topk));
         try d.scalars_dev.upload(d.layout.ks, d.scalars.bytes[d.layout.ks..][0 .. 4 * drafts]);
-        // the first context, and holds timed on it (the quickest of several: the first ones pay the driver's stalls)
+        // the first context, and holds + absorb timed on it via GPU hardware events
         const owned = try d.create();
         errdefer {
             d.t.stream.synchronize() catch {};
             d.drop(owned);
         }
-        var quickest = [2]f64{ std.math.inf(f64), std.math.inf(f64) };
-        for (0..8) |_| for (&quickest, [2]usize{ 1, c.block - 1 }) |*q, depth| {
-            const t0 = std.Io.Clock.awake.now(io);
-            try d.warm(&owned.ctx, depth);
-            q.* = @min(q.*, ms(io, t0));
-        };
-        d.step_ms = if (d.tree_nodes > 0) fixedStepMs(quickest[1], d.tree_nodes) else stepMs(quickest[0], quickest[1], c.block);
+        try calibrate.warmAndTimeInit(d, &owned.ctx);
         owned.ctx.clear();
         try d.pool.append(gpa, owned);
         d.times = .{};
@@ -189,6 +196,7 @@ pub const Draft = struct {
     }
 
     pub fn deinit(d: *Draft) void {
+        d.select_pool.deinit(d.io);
         d.t.stream.synchronize() catch {};
         if (d.times.holds > 0) std.log.info(
             "dflash2 hip: holds={d} narrow={d} wide={d} widened={d} graphs captured={d} replayed={d} rounds={d}",
@@ -217,7 +225,14 @@ pub const Draft = struct {
         return prev;
     }
 
-    fn net(d: *const Draft) frame.Net {
+    /// Overrides whether greedy chain selection runs on device, returning the prior setting.
+    pub fn setChainGpu(d: *Draft, enabled: bool) bool {
+        const prev = d.chain_gpu_enabled;
+        d.chain_gpu_enabled = enabled;
+        return prev;
+    }
+
+    pub fn net(d: *const Draft) frame.Net {
         return .{ .c = d.c, .w = &d.w, .m = .{ .embed = d.t.embed, .head = d.t.head }, .act = d.t.act };
     }
 
@@ -227,14 +242,14 @@ pub const Draft = struct {
         var o = d.t.ops(&arena);
         o.stream = hip.counting;
         const fake = arena.base;
-        try frame.absorb(o, d.net(), .{ .taps = fake, .tap_rows = 1, .start = 0, .rows = null, .n = absorb_rows, .put = 0, .pos = fake, .ring = fake });
+        try frame.absorb(o, d.net(), &.{.{ .taps = fake, .tap_rows = 1, .start = 0, .rows = null, .n = absorbs.limit(d.frame_streams, d.c.block), .put = 0, .ring = fake }}, fake);
         const most = arena.peak;
         arena.reset();
-        _ = try frame.forward(o, d.net(), d.layout, fake, d.frame_streams, d.c.block, false);
+        _ = try frame.forwardChain(o, d.net(), d.layout, fake, d.frame_streams, d.c.block, false, true);
         var peak = @max(most, arena.peak);
         if (d.shortlist_on) {
             arena.reset();
-            _ = try frame.forward(o, d.net(), d.layout, fake, d.frame_streams, d.c.block, true);
+            _ = try frame.forwardChain(o, d.net(), d.layout, fake, d.frame_streams, d.c.block, true, true);
             peak = @max(peak, arena.peak);
         }
         return peak;
@@ -245,8 +260,8 @@ pub const Draft = struct {
         return d.c.ringBytes();
     }
 
-    /// A new context, its ring zeroed and run once (an absorb, then a hold), so no request pays the first launches.
-    fn create(d: *Draft) !*Owned {
+    /// Allocates a new context ring and queues an async zero-fill on the drafter's stream.
+    fn allocRingAsync(d: *Draft) !*Owned {
         const o = try d.gpa.create(Owned);
         errdefer d.gpa.destroy(o);
         o.buf = try hip.DeviceBuffer.alloc(d.t.driver, d.c.ringBytes());
@@ -254,17 +269,28 @@ pub const Draft = struct {
             d.t.stream.synchronize() catch {};
             o.buf.free();
         }
-        try o.buf.fill8(0);
+        try o.buf.fill8Async(0, d.t.stream);
         o.ctx = .{ .ring = o.buf.base() };
+        return o;
+    }
+
+    /// A new context, its ring zeroed and run once (an absorb, then a hold), so no request pays the first launches.
+    fn create(d: *Draft) !*Owned {
+        const o = try d.allocRingAsync();
+        errdefer {
+            d.t.stream.synchronize() catch {};
+            d.drop(o);
+        }
+        try d.t.stream.synchronize();
         try d.warm(&o.ctx, d.c.block - 1);
         o.ctx.clear();
         return o;
     }
 
     /// An absorb of the blank row at position 0 and a hold of `depth` drafts after it.
-    fn warm(d: *Draft, ctx: *Ctx, depth: usize) !void {
+    pub fn warm(d: *Draft, ctx: *Ctx, depth: usize) !void {
         ctx.clear();
-        try d.absorbRows(ctx, d.blank.base(), 1, 0, 1, null);
+        try absorbs.run(d, &.{d.blankRow(ctx)});
         const item: dr.Hold = .{ .stream = undefined, .pending = 0, .position = 2, .depth = @intCast(depth) };
         try d.frameOf(&.{item}, &.{ctx});
     }
@@ -274,10 +300,23 @@ pub const Draft = struct {
         d.gpa.destroy(o);
     }
 
+    /// Whole-block holds timed at `hold_counts` via GPU events, pre-capturing graphs for every stream count in 1..cap.
+    pub fn timeHolds(d: *Draft) !void {
+        try calibrate.timeHolds(d, max_streams);
+    }
+
     /// `n` contexts ready in the pool, for the streams the server admits.
     pub fn reserve(d: *Draft, n: usize) !void {
         try d.pool.ensureTotalCapacity(d.gpa, n);
-        while (d.pool.items.len < n) d.pool.appendAssumeCapacity(try d.create());
+        var added = false;
+        while (d.pool.items.len < n) {
+            // The first context already warmed kernels and graphs in init(); additional rings only need zeroing.
+            const o = if (d.pool.items.len == 0) try d.create() else try d.allocRingAsync();
+            d.pool.appendAssumeCapacity(o);
+            added = true;
+        }
+        if (added) try d.t.stream.synchronize();
+        if (d.t.full_block and d.n_holds == 0 and d.pool.items.len > 0) try d.timeHolds();
     }
 
     /// The target's measured window cost by rows, for the round loop's prices.
@@ -288,40 +327,13 @@ pub const Draft = struct {
         }
     }
 
-    /// Target rows from position `start` of a tap ring of `tap_rows` rows into the context (`rows`: start + rows[i]).
-    pub fn absorbRows(d: *Draft, ctx: *Ctx, taps: u64, tap_rows: usize, start: u64, n: usize, rows: ?[]const u32) !void {
-        if (rows) |rs| if (rs.len != n or n > d.c.window) return error.BadDraftRows;
-        if (n == 0) return;
-        const span = context.open(ctx, start, n, d.c.window);
-        const skip: usize = @intCast(span.start - start);
-        const l = d.layout;
-        // an earlier absorb's positions may still be going up from the pinned buffer
-        if (d.queued) try d.t.stream.synchronize();
-        const pos = std.mem.bytesAsSlice(i32, d.scalars.bytes[l.absorb..][0 .. 4 * span.n]);
-        try context.absorbPositions(span.start, @alignCast(pos));
-        try hip.raw.upload(d.scalars_dev, l.absorb, d.scalars.bytes[l.absorb..][0 .. 4 * span.n], d.t.stream.handle);
-        d.queued = true;
-        var at: usize = 0;
-        while (absorb.page(span.n, at)) |page| {
-            d.arena.reset();
-            const chunk: frame.Chunk = .{
-                .taps = taps,
-                .tap_rows = tap_rows,
-                .start = if (rows != null) start else span.start + page.at,
-                .rows = if (rows) |rs| rs[skip + page.at ..][0..page.n] else null,
-                .n = page.n,
-                .put = span.start + page.at,
-                .pos = d.scalars_dev.base() + l.absorb + 4 * page.at,
-                .ring = ctx.ring,
-            };
-            try frame.absorb(d.t.ops(&d.arena), d.net(), chunk);
-            at = page.at + page.n;
-        }
-        context.close(ctx, span, d.c.window);
+    /// The warmups' absorb: the blank row at position 0.
+    pub fn blankRow(d: *const Draft, ctx: *Ctx) absorbs.Item {
+        return .{ .ctx = ctx, .taps = d.blank.base(), .tap_rows = 1, .start = 0, .n = 1 };
     }
 
     /// Frames of the holds, `frame_streams` at a time; each context then holds its chain.
-    fn frames(d: *Draft, items: []const dr.Hold, contexts: []const *Ctx) !void {
+    pub fn frames(d: *Draft, items: []const dr.Hold, contexts: []const *Ctx) !void {
         var at: usize = 0;
         while (at < items.len) : (at += d.frame_streams) {
             const n = @min(d.frame_streams, items.len - at);
@@ -339,12 +351,13 @@ pub const Draft = struct {
         const c = d.c;
         const l = d.layout;
         const st = d.scalars.bytes;
-        // a frame's rows are its deepest hold's (or full block when growing trees: fixed-block pass)
-        const block = if (d.tree_nodes > 0) c.block else context.frameBlock(items, c.block);
+        // a frame's rows are its deepest hold's, or the whole block when growing trees or trained on whole blocks
+        const block = context.frameBlock(items, c.block, d.tree_nodes > 0 or d.t.full_block);
         const B = items.len * block;
         for (contexts) |ctx| {
             ctx.held_n = 0;
             ctx.grown = 0;
+            ctx.greedy = false;
         }
         // a frame's regions are its own (an absorb's positions may still be going up); it waits at its end
         const ids = std.mem.bytesAsSlice(u32, st[l.ids..][0 .. 4 * B]);
@@ -353,17 +366,12 @@ pub const Draft = struct {
         const shape: context.Shape = .{ .block = block, .vocab = c.vocab, .mask = c.mask, .max_depth = @max(block - 1, d.tree_nodes) };
         try context.stage(shape, items, contexts, @alignCast(ids), @alignCast(pos), @alignCast(segs));
         const s = d.t.stream.handle;
-        try hip.raw.upload(d.scalars_dev, l.ids, st[l.ids..][0 .. 4 * B], s);
-        try hip.raw.upload(d.scalars_dev, l.pos, st[l.pos..][0 .. 4 * B], s);
-        if (c.causal) {
-            const mask = std.mem.bytesAsSlice(u32, st[l.mask..][0 .. 4 * B]);
-            try context.causalMask(block, @alignCast(mask));
-            try hip.raw.upload(d.scalars_dev, l.mask, st[l.mask..][0 .. 4 * B], s);
-        }
-        try hip.raw.upload(d.scalars_dev, l.segs, st[l.segs..][0 .. @sizeOf(context.Segment) * items.len], s);
+        if (c.causal) try context.causalMask(block, @alignCast(std.mem.bytesAsSlice(u32, st[l.mask..][0 .. 4 * B])));
+        try hip.raw.upload(d.scalars_dev, l.ids, st[l.ids .. l.segs + @sizeOf(context.Segment) * items.len], s);
         d.queued = true;
         const narrow = d.isNarrow(contexts);
         if (narrow) d.times.narrow_frames += 1 else d.times.wide_frames += 1;
+        const chain_gpu = d.chain_gpu_enabled and select_pool.canGpuChain(d.tree_nodes, d.t.act, d.w.predecessor_dev, d.w.successor_dev, c.topk, c.rank, items);
         const out = try frame.dispatch(&d.graphs, d.t.graphs, &d.queued, .{
             .stream = d.t.stream,
             .arena = &d.arena,
@@ -374,41 +382,49 @@ pub const Draft = struct {
             .streams = items.len,
             .block = block,
             .narrow = narrow,
+            .chain_gpu = chain_gpu,
         });
+        if (out.chain_bytes > 0 and l.top_ids + out.chain_bytes <= st.len) {
+            try d.fetch(l.top_ids, out.chain_dev, out.chain_bytes);
+            try d.syncClear();
+            return select_pool.applyGpuChain(st[l.top_ids..][0..out.chain_bytes], items, contexts, block - 1);
+        }
         const rows = items.len * (block - 1);
-        try d.fetch(l.top_ids, out.top_ids, 4 * rows * c.topk);
-        try d.fetch(l.top_vals, out.top_vals, 2 * rows * c.topk);
-        try d.fetch(l.hp, out.hp, 2 * rows * c.rank);
+        const ol = frame.OutLayout.of(rows, c.topk, c.rank);
+        const packed_fetch = out.packed_bytes == ol.total and l.top_ids + ol.total <= st.len;
+        const ids_off = l.top_ids;
+        const vals_off = if (packed_fetch) l.top_ids + ol.top_vals else l.top_vals;
+        const hp_off = if (packed_fetch) l.top_ids + ol.hp else l.hp;
+        if (packed_fetch) {
+            try d.fetch(l.top_ids, out.top_ids, out.packed_bytes);
+        } else {
+            try d.fetch(l.top_ids, out.top_ids, 4 * rows * c.topk);
+            try d.fetch(l.top_vals, out.top_vals, 2 * rows * c.topk);
+            try d.fetch(l.hp, out.hp, 2 * rows * c.rank);
+        }
+        try d.syncClear();
+        try d.select_pool.run(d.io, .{
+            .act = d.t.act,
+            .topk = c.topk,
+            .rank = c.rank,
+            .tree_nodes = d.tree_nodes,
+            .predecessor = d.w.predecessor,
+            .successor = d.w.successor,
+            .logits = d.logits,
+            .projected = d.projected,
+            .items = items,
+            .contexts = contexts,
+            .top_ids = std.mem.bytesAsSlice(u32, st[ids_off..][0 .. 4 * rows * c.topk]),
+            .top_vals_raw = std.mem.bytesAsSlice(u16, st[vals_off..][0 .. 2 * rows * c.topk]),
+            .hp_raw = std.mem.bytesAsSlice(u16, st[hp_off..][0 .. 2 * rows * c.rank]),
+            .per = block - 1,
+        });
+    }
+
+    fn syncClear(d: *Draft) !void {
         try d.t.stream.synchronize();
         d.queued = false;
-        const top_ids = std.mem.bytesAsSlice(u32, st[l.top_ids..][0 .. 4 * rows * c.topk]);
-        const act = d.t.act;
-        widen(act, std.mem.bytesAsSlice(u16, st[l.top_vals..][0 .. 2 * rows * c.topk]), d.logits[0 .. rows * c.topk]);
-        widen(act, std.mem.bytesAsSlice(u16, st[l.hp..][0 .. 2 * rows * c.rank]), d.projected[0 .. rows * c.rank]);
-        const per = block - 1;
-        for (items, contexts, 0..) |it, ctx, i| {
-            const cand: select.Candidates = .{
-                .apart = .{
-                    .ids = @alignCast(top_ids[i * per * c.topk ..][0 .. per * c.topk]),
-                    .logits = d.logits[i * per * c.topk ..][0 .. per * c.topk],
-                    .projected = d.projected[i * per * c.rank ..][0 .. per * c.rank],
-                },
-                .topk = c.topk,
-                .rank = c.rank,
-                .predecessor = d.w.predecessor,
-                .successor = d.w.successor,
-                .sampling = it.sampling,
-                .position = it.position,
-            };
-            if (d.tree_nodes > 0) {
-                const limit = if (it.depth == 0) 0 else d.tree_nodes;
-                ctx.grown = if (limit > 0) try select.grow(context.most_held + 1, cand, it.pending, per, limit, &ctx.held, &ctx.parents, &ctx.own) else 0;
-                ctx.held_n = ctx.grown;
-            } else {
-                try select.chain(cand, it.pending, ctx.held[0..per]);
-                ctx.held_n = @min(it.depth, per);
-            }
-        }
+        d.absorb_ring.queued = 0;
     }
 
     /// `n` device bytes at `src` into the pinned scalars at `at`, queued on the stream.
@@ -436,7 +452,7 @@ pub const Draft = struct {
         const d = cast(p);
         const costs = d.costs[0..d.n_costs];
         return .{
-            .fixed_block = d.tree_nodes > 0,
+            .fixed_block = d.tree_nodes > 0 or d.t.full_block,
             .depth = @intCast(d.c.block - 1),
             .step_ms = d.step_ms,
             .prior = d.t.prior,
@@ -446,6 +462,12 @@ pub const Draft = struct {
             .window_costs = costs,
             .lane_costs = costs,
             .tree_nodes = @intCast(d.tree_nodes),
+            .chances = d.tree_nodes == 0,
+            .slack = if (d.tree_nodes == 0 and d.t.full_block) @intCast(d.c.block - 1) else 0,
+            .hold_costs = d.holds[0..d.n_holds],
+            .lazy_rows = dr.owed_max,
+            .absorb_ms = d.absorb_ms,
+            .prompt_reach = d.c.promptReach(),
         };
     }
 
@@ -463,6 +485,8 @@ pub const Draft = struct {
         const t0 = std.Io.Clock.awake.now(d.io);
         defer d.timed(&d.times.absorbs, &d.times.absorb_ns, t0);
         const dtype: lanes.backend.Features.Dtype = if (d.t.act == .bf16) .bf16 else .f16;
+        var rows: [64]absorbs.Item = undefined;
+        var n: usize = 0;
         for (items) |it| {
             const o = d.streams.get(it.stream) orelse return error.UnknownStream;
             if (it.offered > 0 and o.ctx.grown > 0) {
@@ -473,12 +497,17 @@ pub const Draft = struct {
             }
             o.ctx.grown = 0;
             const start = try absorbStart(it, d.c.n_taps * d.c.hidden * 2, dtype);
-            const n = if (it.rows) |rs| rs.len else it.features.rows;
-            try d.absorbRows(&o.ctx, it.features.buffer, d.t.taps.rows, start, n, it.rows);
+            if (n == rows.len) {
+                try absorbs.run(d, rows[0..n]);
+                n = 0;
+            }
+            rows[n] = .{ .ctx = &o.ctx, .taps = it.features.buffer, .tap_rows = d.t.taps.rows, .start = start, .n = if (it.rows) |rs| rs.len else it.features.rows, .rows = it.rows };
+            n += 1;
             const was_widened = o.ctx.widen.widened;
-            o.ctx.widen.observeSlice(it.follow);
+            if (d.shortlist_on) if (shortlist.specFor(d.c.vocab)) |spec| o.ctx.widen.observeSliceFor(spec, it.follow);
             if (!was_widened and o.ctx.widen.widened) d.times.widened_streams += 1;
         }
+        try absorbs.run(d, rows[0..n]);
     }
 
     fn holdFn(p: *anyopaque, items: []const dr.Hold) anyerror!void {
@@ -517,10 +546,19 @@ pub const Draft = struct {
     fn chancesFn(p: *anyopaque, s: *Stream, out: []f64) anyerror!bool {
         const d = cast(p);
         const owned = d.streams.get(s) orelse return error.UnknownStream;
-        if (owned.ctx.grown == 0 or out.len > owned.ctx.grown) return false;
-        const sampled = s.sampling != null;
-        for (out, owned.ctx.parents[0..out.len], owned.ctx.own[0..out.len]) |*o, parent, own| {
-            o.* = d.landing.chance(sampled, own) * (if (parent >= 0) out[@intCast(parent)] else 1);
+        if (owned.ctx.grown > 0) {
+            if (out.len > owned.ctx.grown) return false;
+            const sampled = s.sampling != null;
+            for (out, owned.ctx.parents[0..out.len], owned.ctx.own[0..out.len]) |*o, parent, own| {
+                o.* = d.landing.chance(sampled, own) * (if (parent >= 0) out[@intCast(parent)] else 1);
+            }
+            return true;
+        }
+        if (!owned.ctx.greedy or owned.ctx.held_n == 0 or out.len > owned.ctx.held_n) return false;
+        var reach: f64 = 1;
+        for (out, owned.ctx.probs[0..out.len]) |*o, prob| {
+            reach *= prob;
+            o.* = reach;
         }
         return true;
     }
@@ -537,45 +575,21 @@ pub const Draft = struct {
     }
 };
 
-/// An absorb's first row's position: its `start`, which the target's features (its tap ring) name in `offset` too.
-pub fn absorbStart(it: dr.Absorb, row_bytes: usize, dtype: lanes.backend.Features.Dtype) !u64 {
-    const f = it.features;
-    if (f.space != .device or f.dtype != dtype or f.row_bytes != row_bytes) return error.UnsupportedFeatures;
-    // hip_lanes.zig's features put their first row's position in `offset`: rows of another position are refused
-    if (f.offset != it.start) return error.FeaturesNotAtStart;
-    // kept rows index the features' rows: one past them would read a ring row the target did not hand over
-    if (it.rows) |rs| for (rs) |r| if (r >= f.rows) return error.BadDraftRows;
-    return it.start;
-}
-
-/// The least a draft step costs, so the round loop never takes a draft for free.
-pub const min_step_ms = 0.01;
-
-/// A draft's cost: the block's hold past a one-draft hold a draft; a noisy margin falls back to the block's a draft.
-pub fn stepMs(one_ms: f64, block_ms: f64, block: usize) f64 {
-    const step = (block_ms - one_ms) / @as(f64, @floatFromInt(@max(1, block -| 2)));
-    if (std.math.isFinite(step) and step >= min_step_ms) return step;
-    const each = block_ms / @as(f64, @floatFromInt(@max(1, block -| 1)));
-    return if (std.math.isFinite(each) and each >= min_step_ms) each else min_step_ms;
-}
-
-fn ms(io: std.Io, t0: std.Io.Timestamp) f64 {
-    return @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
-}
-
-/// A fixed-block tree hold's per-node cost so `most_drafts * step_ms == block_ms`.
-pub fn fixedStepMs(block_ms: f64, nodes: usize) f64 {
-    const each = block_ms / @as(f64, @floatFromInt(@max(1, nodes)));
-    return if (std.math.isFinite(each) and each >= min_step_ms) each else min_step_ms;
-}
-
-/// 16-bit patterns of `kind` as f32.
-pub fn widen(kind: hip.ops.Kind, in: []align(1) const u16, out: []f32) void {
-    for (in, out) |h, *o| o.* = if (kind == .f16) @floatCast(@as(f16, @bitCast(h))) else @bitCast(@as(u32, h) << 16);
-}
+const select_pool = @import("select_pool.zig");
+const util = @import("util.zig");
+pub const absorbStart = util.absorbStart;
+const hold_counts = util.hold_counts;
+pub const min_step_ms = util.min_step_ms;
+pub const stepMs = util.stepMs;
+pub const fixedStepMs = util.fixedStepMs;
+pub const widen = util.widen;
 
 test {
+    _ = absorb;
+    _ = calibrate;
+    _ = @import("calibrate_test.zig");
     _ = select;
+    _ = select_pool;
     _ = context;
     _ = frame;
     _ = shortlist;

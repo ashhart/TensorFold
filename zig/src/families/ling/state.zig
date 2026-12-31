@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const graph = @import("graph.zig");
 const weights = @import("weights.zig");
+const cuda_fitq2 = @import("cuda_fitq2.zig");
 
 const kda = graph.kda;
 const latent = graph.latent;
@@ -50,6 +51,7 @@ pub const Att = struct {
     csa_rows: usize = 0,
     csa_tok_w: usize = 0,
     csa_max_blocks: usize = 0,
+    fq2: cuda_fitq2.Scratch = .{},
 
     /// Sized once for the widest of `rows` (each sharing Buffers' rows) at `capacity`.
     pub fn init(d: *const cuda.Driver, w: *const weights.Weights, rows: []const usize, capacity: usize) !Att {
@@ -211,6 +213,7 @@ pub const Buffers = struct {
     csa_rows: usize = 0,
     csa_tok_w: usize = 0,
     csa_max_blocks: usize = 0,
+    fq2: cuda_fitq2.Scratch = .{},
 
     /// `att`: the engine's shared partials area (null: the scratch's own, as a check's standalone Buffers).
     pub fn init(d: *const cuda.Driver, m: *const graph.Modules, w: *const weights.Weights, rows: usize, prompt: bool, capacity: usize, att: ?*const Att) !Buffers {
@@ -231,9 +234,16 @@ pub const Buffers = struct {
         const pairs = rows * slots;
         const width: usize = @max(@max(c.dense_inter, c.shared_inter), c.moe_inter);
         var lanes = false;
-        for (w.layers) |l| if (l.ffn == .moe and l.ffn.moe.routed == .lanes) {
-            lanes = true;
+        var has_fq2 = false;
+        var fq2_local_e: usize = @max(1, E / w.world);
+        for (w.layers) |l| if (l.ffn == .moe) {
+            if (l.ffn.moe.routed == .lanes) lanes = true;
+            if (l.ffn.moe.routed == .fitq2) {
+                has_fq2 = true;
+                fq2_local_e = @max(fq2_local_e, l.ffn.moe.routed.fitq2.local_experts);
+            }
         };
+        const fq2_sz: [6]usize = if (has_fq2) cuda_fitq2.scratchSizes(rows, c.topk, fq2_local_e, D, c.moe_inter) else .{ 16, 16, 16, 16, 16, 16 };
         const has_csa = c.hasCsaIndexer();
         const nch = chunksOf(c, capacity);
         const ar = attRows(rows, nch, HM);
@@ -261,7 +271,8 @@ pub const Buffers = struct {
             8,                                                   pairs * 4,                                     hist * 4,                                                                                pairs * c.moe_inter * 2,
             @max(pairs, if (lanes) E * rows else 0) * D * 2,     lr * @as(usize, c.vocab) * 2,                  if (W > 1) @max(rows * 2 * D * W, lr * (@as(usize, c.vocab) / W * (W + 1))) * 2 else 16, if (has_csa) rows * idx_d * 2 else 16,
             if (has_csa) rows * idx_d * 2 else 16,               if (has_csa) rows * idx_h * idx_d * 2 else 16, if (has_csa) rows * idx_h * 2 else 16,                                                   if (has_csa and att == null) cr * max_blocks * 4 else 16,
-            if (has_csa and att == null) cr * tok_w * 4 else 16, if (has_csa and att == null) cr * 4 else 16,
+            if (has_csa and att == null) cr * tok_w * 4 else 16, if (has_csa and att == null) cr * 4 else 16,   fq2_sz[0],                                                                               fq2_sz[1],
+            fq2_sz[2],                                           fq2_sz[3],                                     fq2_sz[4],                                                                               fq2_sz[5],
         };
         var p: [sizes.len]u64 = undefined;
         const a = try Arena.init(d, &sizes, &p);
@@ -318,6 +329,17 @@ pub const Buffers = struct {
             .csa_rows = cr,
             .csa_tok_w = tok_w,
             .csa_max_blocks = max_blocks,
+            .fq2 = if (has_fq2) .{
+                .xrot = p[54],
+                .part_gu = p[55],
+                .act_rot = p[56],
+                .part_dn = p[57],
+                .jobs = p[58],
+                .pairs = p[59],
+                .max_rows = rows,
+                .max_pairs = rows * c.topk,
+                .max_active = @min(rows * c.topk, fq2_local_e),
+            } else .{},
         };
     }
 
@@ -335,6 +357,9 @@ pub const State = struct {
     gpa: std.mem.Allocator,
     capacity: usize,
     rope_base: u32 = 0, // positions the rope adds past the cache's (a check's long-position probe; 0 when serving)
+    mrope_pos3: u64 = 0, // non-owning device ptr to i32 [frame_end][3] when vision is active on this sequence
+    mrope_frame_end: usize = 0,
+    mrope_delta: i32 = 0,
     pos: usize = 0,
     pending: usize = 0, // rows of the last forward until its commit
     prompt: bool = false, // whether those rows were prompt rows (their KDA states already committed)
@@ -429,6 +454,9 @@ pub const State = struct {
         @memset(st.cur, 0);
         st.pending = 0;
         st.prompt = false;
+        st.mrope_pos3 = 0;
+        st.mrope_frame_end = 0;
+        st.mrope_delta = 0;
         try st.setPos(s, 0);
     }
 
@@ -436,6 +464,12 @@ pub const State = struct {
         st.pos = pos;
         const v: i32 = @intCast(pos);
         try st.arena.buf.d.check(st.arena.buf.d.api.cuMemsetD32Async(st.pos_dev, @bitCast(v), 1, s.handle), "cuMemsetD32Async");
+    }
+
+    /// First token position past which no CSA block anchor precedes `mrope_frame_end`.
+    pub fn csaMropeEnd(st: *const State) usize {
+        if (!st.has_csa or st.mrope_frame_end == 0) return st.mrope_frame_end;
+        return std.mem.alignForward(usize, st.mrope_frame_end, st.csa_ratio);
     }
 
     /// The conv window's channels: q | k | v.

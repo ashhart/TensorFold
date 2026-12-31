@@ -1,4 +1,4 @@
-//! CPU-only 3-level `utq.v1` conformance suite: canonical LUTs, 20 L1/L2 positive vectors, 16 L3 negative vectors.
+//! CPU-only 3-level `utq.v1` conformance suite: canonical LUTs, 29 L1/L2 positive vectors, 19 L3 negative vectors.
 
 const std = @import("std");
 const utq = @import("utq_format");
@@ -189,8 +189,11 @@ fn checkPositiveVector(gpa: std.mem.Allocator, io: std.Io, vec_json_rel: []const
 fn expectedNegativeError(id: []const u8) ?anyerror {
     const map = std.StaticStringMap(anyerror).initComptime(.{
         .{ "neg_unknown_cb_id", error.InvalidCodebookMap },
-        .{ "neg_bpw_x2_2", error.InvalidRateMetadata },
-        .{ "neg_bpw_x2_13", error.InvalidRateMetadata },
+        .{ "neg_bpw_x2_1", error.InvalidRateMetadata },
+        .{ "neg_bpw_x2_13", error.UnsupportedRequiredFeature },
+        .{ "neg_bpw_x2_17", error.InvalidRateMetadata },
+        .{ "neg_invalid_pair_r2_cb1", error.InvalidRateCodebook },
+        .{ "neg_invalid_pair_r2_cb2", error.InvalidRateCodebook },
         .{ "neg_invalid_pair_r5_cb2", error.InvalidRateCodebook },
         .{ "neg_min_reader_version_99", error.UnsupportedReaderVersion },
         .{ "neg_truncated_payload", error.InvalidDataOffsets },
@@ -256,7 +259,7 @@ test "utq.v1 conformance: canonical luts.bin matches fixture and luts.sha256" {
     try std.testing.expectEqualStrings(utq.luts.blob_sha256, first_tok);
 }
 
-test "utq.v1 conformance: all 20 positive L1/L2 vectors and 16 negative L3 vectors" {
+test "utq.v1 conformance: all 29 positive L1/L2 vectors and 19 negative L3 vectors" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
 
@@ -270,8 +273,8 @@ test "utq.v1 conformance: all 20 positive L1/L2 vectors and 16 negative L3 vecto
     try std.testing.expectEqualStrings("utq.v1", root.get("format_version").?.string);
     const pos = root.get("positive").?.array.items;
     const neg = root.get("negative").?.array.items;
-    try std.testing.expectEqual(@as(usize, 20), pos.len);
-    try std.testing.expectEqual(@as(usize, 16), neg.len);
+    try std.testing.expectEqual(@as(usize, 29), pos.len);
+    try std.testing.expectEqual(@as(usize, 19), neg.len);
 
     for (pos) |entry| {
         try checkPositiveVector(gpa, io, entry.object.get("json").?.string);
@@ -427,4 +430,5 @@ comptime {
     _ = @import("utq_dir_verify_test.zig");
     _ = @import("utq_hash_test.zig");
     _ = @import("utq_aux_test.zig");
+    _ = @import("utq_rates_030_test.zig");
 }

@@ -55,7 +55,7 @@ pub const Prices = struct {
         var tokens: [Batch.max_windows * (Batch.width + 1)]u32 = undefined;
         for (&tokens, 0..) |*id, i| id.* = @intCast(i * 7919 % x.m.w.config.vocab);
         for (0..p) |i| {
-            const o = try x.openStream(1 + Batch.width);
+            const o = try x.openStream(1 + Batch.width, .price);
             states[i] = o.st;
             ids[i] = o.id;
             streams[i] = &states[i];
@@ -67,30 +67,50 @@ pub const Prices = struct {
         prices.len = 0;
         for (p..p * Batch.width + 1) |rows| {
             if (!sample(p, rows)) continue;
-            var b: Batch = .{};
-            for (0..p) |i| {
-                const n = rows / p + @as(usize, @intFromBool(i < rows % p));
-                try b.add(ids[i], 1, tokens[p + b.rows ..][0..n], false);
-            }
-            var ms: f64 = 0;
-            for (0..3) |run| {
-                try x.m.s.synchronize();
-                const start = std.Io.Clock.awake.now(io);
-                try startBatch(x, &b, streams[0..p]);
-                for (b.parts()) |part| try x.m.head(part.offset, part.n, part.half);
-                try x.m.s.synchronize();
-                const took = elapsed(io, start);
-                if (!std.math.isFinite(took) or took <= 0) return error.InvalidVerifyPrice;
-                if (run != 0) ms += took / 2;
-                for (streams[0..p], ids[0..p]) |st, id| {
-                    try x.tell(.{ .rewind = .{ .id = id, .len = 1 } });
-                    try x.m.rewind(st, 1);
-                }
-            }
-            prices.costs[prices.len] = .{ .width = @intCast(rows), .ms = ms };
+            prices.costs[prices.len].width = @intCast(rows);
             prices.len += 1;
         }
+        const costs = prices.costs[0..prices.len];
+        const rows: Rows = .{ .x = x, .io = io, .streams = &streams, .ids = ids[0..p], .tokens = tokens[p..], .costs = costs };
+        var ms: [3][Batch.width + 2]f64 = undefined;
+        try lanes.cost_rule.steadyWindows(rows, ms[0][0..costs.len], ms[1][0..costs.len], ms[2][0..costs.len]);
+        for (costs, ms[0][0..costs.len]) |*c, m| c.ms = m;
     }
+
+    const Rows = struct {
+        x: *Ernie,
+        io: std.Io,
+        streams: *const [Batch.max_windows]*model.Stream,
+        ids: []const u64,
+        tokens: []const u32,
+        costs: []const lanes.config.Cost,
+
+        pub fn time(t: Rows, index: usize) !f64 {
+            const x = t.x;
+            const p = t.ids.len;
+            const streams = t.streams;
+            const rows = t.costs[index].width;
+            var b: Batch = .{};
+            for (t.ids, 0..) |id, i| {
+                const n = rows / p + @as(usize, @intFromBool(i < rows % p));
+                try b.add(id, 1, t.tokens[b.rows..][0..n], false);
+            }
+            const took = timed: {
+                try x.m.s.synchronize();
+                const start = std.Io.Clock.awake.now(t.io);
+                try startBatch(x, &b, streams[0..p]);
+                for (b.parts(), streams[0..p]) |part, st| try x.m.head(st, part.offset, part.n, part.half);
+                try x.m.s.synchronize();
+                break :timed elapsed(t.io, start);
+            };
+            if (!std.math.isFinite(took) or took <= 0) return error.InvalidVerifyPrice;
+            for (streams[0..p], t.ids) |st, id| {
+                try x.tell(.{ .rewind = .{ .id = id, .len = 1 } });
+                try x.m.rewind(st, 1);
+            }
+            return took;
+        }
+    };
 };
 
 fn elapsed(io: std.Io, start: anytype) f64 {
@@ -200,7 +220,7 @@ const Round = struct {
 
     fn head(r: Round, i: usize) !void {
         const p = r.parts[i];
-        try r.x.m.head(p.offset, p.n, p.half);
+        try r.x.m.head(&r.owners[i].st, p.offset, p.n, p.half);
     }
 
     fn read(r: Round, i: usize) !void {
@@ -242,5 +262,93 @@ test "a window that cannot be read leaves no head of the round out" {
         const got = eachWindow(Fake{ .heads = &heads, .bad = &bad }, bad.len);
         if (want) |e| try std.testing.expectError(e, got) else try got;
         try std.testing.expectEqual(bad.len, heads);
+    }
+}
+
+test "both ranks schedule the same head gathers even after a window read fails" {
+    const t = std.testing;
+    const tp = @import("tp.zig");
+    const halves = @import("halves.zig");
+    const vocab = 512;
+    const Trace = struct {
+        group: *const Batch,
+        stream: *const model.Stream,
+        split: bool,
+        calls: [Batch.max_windows]halves.Plan = undefined,
+        count: usize = 0,
+
+        fn head(r: *@This(), i: usize) !void {
+            const p = r.group.windows[i];
+            r.calls[r.count] = halves.plan(halves.window(r.stream, p.half), r.split, p.n, vocab);
+            r.count += 1;
+        }
+
+        fn read(r: *@This(), i: usize) !void {
+            if (i == (r.group.len - 1) / 2) return error.NonFiniteLogits;
+        }
+    };
+    var wire: std.ArrayList(i64) = .empty;
+    defer wire.deinit(t.allocator);
+    var ids: std.ArrayList(u32) = .empty;
+    defer ids.deinit(t.allocator);
+    const tokens: [Batch.width]u32 = @splat(1);
+    const Fake = struct {
+        pub fn openFor(_: @This(), cap: usize) !model.Stream {
+            if (cap == 0) return error.NoRoom;
+            return .{ .layers = &.{}, .cap = cap };
+        }
+    };
+    // A refused open or an interrupted measurement must not change the next stream's head.
+    const Case = struct { tp.Purpose, bool };
+    for ([_]Case{ .{ .price, false }, .{ .serve, false }, .{ .price, true }, .{ .serve, true } }, 0..) |case, id| {
+        const purpose, const split = case;
+        const opening: tp.Open = .{ .id = id, .cap = tokens.len, .purpose = purpose };
+        try tp.encode(t.allocator, .{ .open = opening }, &wire);
+        const remote = (try tp.decode(t.allocator, wire.items, &ids)).open;
+        const local = try opening.start(Fake{});
+        const peer = try remote.start(Fake{});
+        try t.expectEqual(purpose, local.purpose);
+        try t.expectEqual(purpose, peer.purpose);
+        var refused = opening;
+        refused.cap = 0;
+        try t.expectError(error.NoRoom, refused.start(Fake{}));
+        try t.expect(halves.plan(.prompt, split, 1, vocab) == .whole);
+        for (1..Batch.max_windows + 1) |n| {
+            for (0..(@as(usize, 1) << @intCast(n))) |mask| {
+                var group: Batch = .{};
+                for (0..n) |i| {
+                    const greedy = mask & (@as(usize, 1) << @intCast(i)) != 0;
+                    try group.add(i, 0, tokens[0 .. 1 + (mask + i) % tokens.len], split and greedy);
+                }
+                const row: tp.Call.Rows = .{ .id = 0, .ids = group.tokens(group.windows[0]) };
+                const lone: tp.Call = if (group.windows[0].half) .{ .greedy = row } else .{ .window = row };
+                const op: tp.Call = if (n > 1) .{ .batch = group } else lone;
+                try tp.encode(t.allocator, op, &wire);
+                const received = try tp.decode(t.allocator, wire.items, &ids);
+                var rank0: Trace = .{ .group = &group, .stream = &local, .split = split };
+                try t.expectError(error.NonFiniteLogits, eachWindow(&rank0, n));
+                try t.expectEqual(n, rank0.count);
+                if (n > 1) try t.expectEqual(n, received.batch.len);
+                for (group.parts(), 0..) |p, i| {
+                    const rank1 = switch (received) {
+                        .greedy => |r| halves.plan(.greedy, split, r.ids.len, vocab),
+                        .window => |r| halves.plan(halves.window(&peer, false), split, r.ids.len, vocab),
+                        .batch => |*b| both: {
+                            const w = b.windows[i];
+                            break :both halves.plan(halves.window(&peer, w.half), split, w.n, vocab);
+                        },
+                        else => return error.UnexpectedOp,
+                    };
+                    const want: halves.Plan = if (!split or (purpose == .price and !p.half))
+                        .whole
+                    else if (p.half)
+                        .{ .picks = halves.words * model.window_rows }
+                    else
+                        .{ .logits = p.n * (vocab / 2) };
+                    try t.expectEqualDeep(want, rank0.calls[i]);
+                    try t.expectEqualDeep(want, rank1);
+                }
+            }
+        }
     }
 }

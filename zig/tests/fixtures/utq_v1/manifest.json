@@ -2,9 +2,14 @@
   "schema_version": "utq.conformance.v1",
   "format_version": "utq.v1",
   "min_reader_version": 1,
-  "positive_count": 20,
-  "negative_count": 16,
+  "positive_count": 29,
+  "negative_count": 19,
   "positive": [
+    {
+      "id": "pair_cb0_r02",
+      "json": "positive/pair_cb0_r02.json",
+      "shard": "positive/pair_cb0_r02.safetensors"
+    },
     {
       "id": "pair_cb0_r03",
       "json": "positive/pair_cb0_r03.json",
@@ -81,6 +86,46 @@
       "shard": "positive/pair_cb2_r12.safetensors"
     },
     {
+      "id": "pair_cb1_r13",
+      "json": "positive/pair_cb1_r13.json",
+      "shard": "positive/pair_cb1_r13.safetensors"
+    },
+    {
+      "id": "pair_cb1_r14",
+      "json": "positive/pair_cb1_r14.json",
+      "shard": "positive/pair_cb1_r14.safetensors"
+    },
+    {
+      "id": "pair_cb1_r15",
+      "json": "positive/pair_cb1_r15.json",
+      "shard": "positive/pair_cb1_r15.safetensors"
+    },
+    {
+      "id": "pair_cb1_r16",
+      "json": "positive/pair_cb1_r16.json",
+      "shard": "positive/pair_cb1_r16.safetensors"
+    },
+    {
+      "id": "pair_cb2_r13",
+      "json": "positive/pair_cb2_r13.json",
+      "shard": "positive/pair_cb2_r13.safetensors"
+    },
+    {
+      "id": "pair_cb2_r14",
+      "json": "positive/pair_cb2_r14.json",
+      "shard": "positive/pair_cb2_r14.safetensors"
+    },
+    {
+      "id": "pair_cb2_r15",
+      "json": "positive/pair_cb2_r15.json",
+      "shard": "positive/pair_cb2_r15.safetensors"
+    },
+    {
+      "id": "pair_cb2_r16",
+      "json": "positive/pair_cb2_r16.json",
+      "shard": "positive/pair_cb2_r16.safetensors"
+    },
+    {
       "id": "edge_padded_orig_shape",
       "json": "positive/edge_padded_orig_shape.json",
       "shard": "positive/edge_padded_orig_shape.safetensors"
@@ -114,16 +159,16 @@
       "reason": "unknown cb_id=3"
     },
     {
-      "id": "neg_bpw_x2_2",
-      "path": "negative/neg_bpw_x2_2.safetensors",
+      "id": "neg_bpw_x2_1",
+      "path": "negative/neg_bpw_x2_1.safetensors",
       "kind": "shard",
-      "reason": "bpw_x2=2 < 3"
+      "reason": "bpw_x2=1 < 2"
     },
     {
       "id": "neg_bpw_x2_13",
       "path": "negative/neg_bpw_x2_13.safetensors",
       "kind": "shard",
-      "reason": "bpw_x2=13 > 12"
+      "reason": "bpw_x2=13 missing required rate_high feature"
     },
     {
       "id": "neg_invalid_pair_r5_cb2",
@@ -210,6 +255,24 @@
       "kind": "dir",
       "shard_valid": true,
       "reason": "unsupported rot_out=true in utq_config.json"
+    },
+    {
+      "id": "neg_invalid_pair_r2_cb1",
+      "path": "negative/neg_invalid_pair_r2_cb1.safetensors",
+      "kind": "shard",
+      "reason": "invalid (bpw_x2=2, cb=1)"
+    },
+    {
+      "id": "neg_invalid_pair_r2_cb2",
+      "path": "negative/neg_invalid_pair_r2_cb2.safetensors",
+      "kind": "shard",
+      "reason": "invalid (bpw_x2=2, cb=2)"
+    },
+    {
+      "id": "neg_bpw_x2_17",
+      "path": "negative/neg_bpw_x2_17.safetensors",
+      "kind": "shard",
+      "reason": "bpw_x2=17 > 16"
     }
   ]
 }

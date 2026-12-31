@@ -49,6 +49,8 @@ pub const Args = struct {
     ssd_experts_gib: ?f64 = null,
     moe_top_k: ?i64 = null,
     ple_on_ssd: bool = false,
+    horizon_kv: ?[]const u8 = null, // attention keys and values past --horizon-window tokens go to files here
+    horizon_window: ?u32 = null,
     fsr_trace: ?[]const u8 = null,
     // Reply share x: prompt owes 1 - x; null uses environment time share only.
     decode_share: ?f64 = null,
@@ -103,6 +105,7 @@ pub const Args = struct {
     compact_memory: ?[]const u8 = null,
     media_jobs_dir: ?[]const u8 = null,
     session_dir: ?[]const u8 = null, // --session-dir: session snapshots, receipts and key live here; off without it
+    precog_dir: ?[]const u8 = null, // --precog-dir: directory for request-local PCKV splice/capture
     workspace: ?[]const u8 = null,
     workspace_state: ?[]const u8 = null,
     drafter: ?[]const u8 = null,
@@ -182,7 +185,6 @@ pub const Args = struct {
     allow_myelin_install: bool = false, // --allow-myelin-install: opt in to POST /v1/myelin/install (off by default)
     auto_serve_tuner: api.AutoServeMode = .off, // --auto-serve-tuner: off|shadow|canary (opt-in closed-loop tuner)
     image_pubkey: ?[]const u8 = null, // --image-pubkey: trusted Ed25519 key (64 hex or file) for .tfimage models
-    horizon_kv: ?[]const u8 = null, // --horizon-kv: HorizonKV chained-key radix cold-tier directory (ashhart/HKV#27, #28)
 
     /// `--allow-switch` presence publishes `POST /v1/switch`; its values name the allowed destinations.
     pub fn switching(a: Args) bool {

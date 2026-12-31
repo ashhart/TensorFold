@@ -4,6 +4,7 @@ const hip = @import("hip");
 const core = @import("core");
 const rig_ = @import("contract_rig.zig");
 const kit = @import("contract_kit.zig");
+const subgrid = @import("contract_draft_subgrid.zig");
 
 const contract = core.contract;
 const c = contract.spec;
@@ -31,7 +32,7 @@ fn none(_: c.Shape) usize {
 const Case = enum { gather, gather_rows, ring_put, mask_rows, conv, conv_res, attention };
 
 /// Each case, then a planted control of each kernel: the real kernel launched wrongly, which must go red at gate 3.
-pub const Mode = enum { gather, gather_rows, ring_put, mask_rows, conv, conv_res, attention, no_wrap, unrounded, no_residual, first_row, other_layer, lost_partial };
+pub const Mode = enum { gather, gather_rows, ring_put, mask_rows, conv, conv_res, attention, no_wrap, unrounded, no_residual, first_row, other_layer, lost_partial, narrow_q, narrow_kb };
 
 /// The case a mode runs: itself, or the one its control plants a fault in.
 fn caseOf(m: Mode) Case {
@@ -40,7 +41,7 @@ fn caseOf(m: Mode) Case {
         .unrounded => .ring_put,
         .no_residual => .conv_res,
         .first_row => .mask_rows,
-        .other_layer, .lost_partial => .attention,
+        .other_layer, .lost_partial, .narrow_q, .narrow_kb => .attention,
         inline else => |x| @field(Case, @tagName(x)),
     };
 }
@@ -54,6 +55,8 @@ fn controlName(m: Mode) ?[]const u8 {
         .first_row => "control: tf_draft_mask_rows keeps each stream's first row",
         .other_layer => "control: tf_draft_attn_partial reads the ring's other layer",
         .lost_partial => "control: tf_draft_attn_merge ignores each row's first partial",
+        .narrow_q => "control: tf_draft_attn_partial narrows fp32 queries",
+        .narrow_kb => "control: tf_draft_attn_partial narrows fp32 block keys",
         else => null,
     };
 }
@@ -417,25 +420,24 @@ const Attend = struct {
         const rng = prng.random();
         d.streams = s.rows / d.blk;
         const lo: f64 = if (fill == .stress) 0 else -1;
-        const q = try a.alloc(f64, s.rows * heads * hd);
-        for (q) |*v| v.* = if (fill == .stress) 0 else kit.round(d.k, rng.float(f64) * 2 - 1);
+        const q = try kit.floats(a, rng, s.rows * heads * hd, -1, 1);
+        if (fill == .stress) @memset(q, 0);
         if (fill == .nonfinite) q[0] = std.math.nan(f64);
-        const kb = try a.alloc(f64, s.rows * kv_width);
-        for (kb) |*v| v.* = kit.round(d.k, rng.float(f64) * 2 - 1);
-        d.x[0] = q;
-        d.x[1] = kb;
-        d.in[0] = try d.rig.input(try kit.f32Bytes(a, q));
-        d.in[1] = try d.rig.input(try kit.f32Bytes(a, kb));
-        d.x[2], d.in[2] = try d.act(rng, s.rows * kv_width, lo, 1, .random, 0);
+        const kb = try kit.floats(a, rng, s.rows * kv_width, -1, 1);
+        const vv, const vb = try kit.values(a, rng, d.k, s.rows * kv_width, lo, 1);
         if (fill == .stress) {
             // whole block values, so the stress sums stay exact in fp32
-            const b = try a.alloc(u8, d.x[2].len * 2);
-            for (d.x[2], 0..) |*v, i| {
+            for (vv, 0..) |*v, i| {
                 v.* = @floatFromInt(1 + rng.uintLessThan(u32, 4));
-                kit.put(d.k, b, i, v.*);
+                kit.put(d.k, vb, i, v.*);
             }
-            d.in[2] = try d.rig.input(b);
-        }
+        } else if (fill == .random) subgrid.plant(d.k, d.blk, q, kb, vv, vb);
+        d.x[0] = q;
+        d.x[1] = kb;
+        d.x[2] = vv;
+        d.in[0] = try d.rig.input(if (d.plant == .narrow_q) try subgrid.narrowed(a, d.k, q) else try kit.f32Bytes(a, q));
+        d.in[1] = try d.rig.input(if (d.plant == .narrow_kb) try subgrid.narrowed(a, d.k, kb) else try kit.f32Bytes(a, kb));
+        d.in[2] = try d.rig.input(vb);
         const ring_len = layers * 2 * ring_rows * kv_width;
         for (0..d.streams) |i| {
             const v, const b = try kit.values(a, rng, d.k, ring_len, lo, 1);

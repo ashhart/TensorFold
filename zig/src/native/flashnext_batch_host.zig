@@ -6,6 +6,7 @@ const tf = @import("tensorfold");
 const lanes = tf.lanes;
 const Backend = tf.flashnext_backend.Backend;
 const Session = tf.flashnext_session.Session;
+const horizon = tf.flashnext_horizon;
 const fx = tf.flashnext_engine;
 const fit = @import("cache_fit.zig");
 const budgets = @import("flashnext_batch_budget.zig");
@@ -69,17 +70,22 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     };
     const sh = admitted.shape;
     const has_mtp = admitted.has_mtp;
-    const capacity: usize = @intCast(@min(@as(i64, @intCast(settings.capacity)), window + fx.MARGIN));
+    const paged = settings.paged() != null; // --horizon-kv: every session alike, no disk store, no images
+    if (paged and (learn != null or vision != null)) return error.HorizonUnsupported;
+    const capacity: usize = if (paged) settings.capacity else @intCast(@min(@as(i64, @intCast(settings.capacity)), window + fx.MARGIN));
     const tiers = slotContexts(gpa, capacity) catch |err| {
         std.log.err("flash next: FLASHNEXT_SLOT_CONTEXTS is not a list of sessions: token counts of 1024 or more, CONTEXTxN for N alike, at most {d} sessions past the engine's own", .{tf.flashnext_replay.MAXR - 1});
         return err;
     };
     defer if (tiers) |t| gpa.free(t);
+    if (paged and tiers != null) return error.HorizonUnsupported;
+    const stage: u64 = if (paged) horizon.stageBytes(sh, capacity) else 0; // the engine's own session's
     var budget_settings = try @import("flashnext_memory").withCache(settings, cache_gib);
     var more: u64 = 0;
     if (tiers) |ts| {
         for (ts) |c| more = try std.math.add(u64, more, Session.bytesFor(sh, has_mtp, c));
-    } else if (streams_fixed and streams > 1) more = try std.math.mul(u64, streams - 1, Session.bytesFor(sh, has_mtp, capacity));
+    } else if (streams_fixed and streams > 1) more = try std.math.mul(u64, streams - 1, horizon.sessionBytes(sh, has_mtp, settings, capacity));
+    more += stage;
     if (more > 0) budget_settings.startup_extra = try std.math.add(u64, budget_settings.startup_extra, try std.math.add(u64, more, Session.overheadFor(sh, has_mtp, settings.capacity) + tf.flashnext_replay.MAXR * sh.wide() * 2));
     budget_settings = try images.budgetSettings(io, dir, vision, std.c.getenv("TF_FLASHNEXT_TP") != null, a, why, budget_settings);
     const eng = try fx.Engine.loadConfigured(gpa, io, dir, dump, null, budget_settings);
@@ -93,9 +99,10 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     const cap = @min(eng.r.load_limit, try ceiling(total, eng.r.device.maxWorkingSet()));
     var plan = try fit.budgetUnderFixed(cap, cache_gib, over, 0, a, why, "");
     const sizing = budgets.reserve(cap, ready, fit.MARGIN, plan.budget_bytes, cache_gib != null, over);
-    const overhead = Session.overheadFor(sh, has_mtp, eng.r.window.capacity) + tf.flashnext_replay.MAXR * sh.wide() * 2;
+    const overhead = Session.overheadFor(sh, has_mtp, eng.r.window.capacity) + tf.flashnext_replay.MAXR * sh.wide() * 2 + stage;
     const available = sizing.sessions;
     if (available < overhead) {
+        if (paged) return error.HorizonOneSession;
         if (!streams_fixed and tiers == null) return single(gpa, io, dir, eng, window, cache_gib, over, cap, vis, learn, a, why);
         return error.OverMemoryLimit;
     }
@@ -114,8 +121,8 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     } else {
         // past the trained window only the engine's own session holds it (YaRN's); the others hold the trained window
         const each = @min(capacity, sh.trained + @as(usize, @intCast(fx.MARGIN)));
-        const n = try tf.flashnext_batch_meta.fit(streams, streams_fixed, room, Session.bytesFor(sh, has_mtp, each));
-        if (n < 2) return single(gpa, io, dir, eng, window, cache_gib, over, cap, vis, learn, a, why);
+        const n = try tf.flashnext_batch_meta.fit(streams, streams_fixed, room, horizon.sessionBytes(sh, has_mtp, settings, each));
+        if (n < 2) return if (paged) error.HorizonOneSession else single(gpa, io, dir, eng, window, cache_gib, over, cap, vis, learn, a, why);
         for (1..n) |_| try caps.append(gpa, each);
     }
     eng.hostMode();
@@ -147,11 +154,11 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     plan.over_cap = final.over_cap;
     eng.snap_pool.max = plan.budget_bytes;
     const share_set = try @import("sys").environment.read(?f64, "TENSORFOLD_PREFILL_SHARE", null) != null;
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "flashnext-zig", .lanes = slots, .context_window = @intCast(window), .prefill_step = @intCast(eng.pr.step), .decode_share = tf.flashnext_backend.decodeShare(decode_share, share_set), .prompt_cache_plan = plan, .structures = true, .penalties = true, .admit = if (h.back.sized) .{ .ctx = &h.back, .fits = Backend.fits } else null });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "flashnext-zig", .lanes = slots, .context_window = @intCast(window), .prefill_step = @intCast(eng.pr.step), .decode_share = tf.flashnext_backend.decodeShare(decode_share, share_set), .prompt_cache_plan = plan, .structures = true, .penalties = true, .external_splice = .supported, .admit = if (h.back.sized) .{ .ctx = &h.back, .fits = Backend.fits } else null });
     h.back.fill_grows = h.host.share.p < 1; // a share of 1 asked for keeps today's small steps
     // FLASHNEXT_NO_LONE=1: lone requests on shared rounds. Images always; sampled, plain on tensor units (unmeasured).
     const measured = !eng.r.device.tensorUnits();
-    if (std.c.getenv("FLASHNEXT_NO_LONE") == null) h.host.lone = .{ .ctx = h, .run = loneRun, .images = false, .sampled = measured, .plain = measured };
+    if (!paged and std.c.getenv("FLASHNEXT_NO_LONE") == null) h.host.lone = .{ .ctx = h, .run = loneRun, .images = false, .sampled = measured, .plain = measured };
     // The standard frame (buildImages): an image moves no row before it, so the cache keys carry no frame.
     if (vis) |v| h.host.info_.vision = images.offer(v, h, prepareImage, prepareVideo);
     h.cache = null;

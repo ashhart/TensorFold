@@ -20,15 +20,24 @@ pub const Loaded = struct {
         defer a.free(text);
         const parsed = try config.parse(a, text);
         errdefer parsed.deinit();
-        const q = parsed.value.quantization orelse return error.UnsupportedHy4Affine;
-        if (q.group_size != 64 or !std.mem.eql(u8, q.mode, "affine") or (q.bits != 4 and q.bits != 8))
-            return error.UnsupportedHy4Affine;
-        var checkpoint = try core.Checkpoint.openModel(a, io, directory);
+        const bits: u8 = if (parsed.value.quantization) |q| blk: {
+            if (q.group_size != 64 or !std.mem.eql(u8, q.mode, "affine") or (q.bits != 4 and q.bits != 6 and q.bits != 8))
+                return error.UnsupportedHy4Affine;
+            break :blk q.bits;
+        } else 16;
+        const is_fitq2 = try core.fitq.v2.isDir(io, directory);
+        var checkpoint = if (is_fitq2)
+            try core.checkpoint_host.fitq_model.open(a, io, directory)
+        else
+            try core.Checkpoint.openModel(a, io, directory);
         errdefer checkpoint.close();
-        const experts = try expertFormat(&checkpoint, parsed.value.text_config);
+        const experts: weights.ExpertFormat = if (is_fitq2)
+            .fitq2
+        else
+            try expertFormat(&checkpoint, parsed.value.text_config, bits);
         var validation: Validation = .{ .checkpoint = &checkpoint };
-        try weights.check(&validation, parsed.value, q.bits, experts);
-        return .{ .config = parsed, .checkpoint = checkpoint, .bits = q.bits, .experts = experts };
+        try weights.check(&validation, parsed.value, bits, experts);
+        return .{ .config = parsed, .checkpoint = checkpoint, .bits = bits, .experts = experts };
     }
 
     pub fn close(self: *Loaded) void {
@@ -75,10 +84,11 @@ pub const Loaded = struct {
 };
 
 /// The first routed layer's first expert decides for the model; a layer stored the other way fails as it is read.
-fn expertFormat(source: anytype, t: config.Text) !weights.ExpertFormat {
-    const layer = std.mem.indexOfScalar(config.FeedForward, t.mlp_layer_types, .sparse) orelse return .affine;
+fn expertFormat(source: anytype, t: config.Text, bits: u8) !weights.ExpertFormat {
+    const layer = std.mem.indexOfScalar(config.FeedForward, t.mlp_layer_types, .sparse) orelse return if (bits == 16) .bf16 else .affine;
     var name: [80]u8 = undefined;
-    return if (exl3_weights.hasLinear(source, try std.fmt.bufPrint(&name, "model.layers.{d}.mlp.experts.0.gate_proj", .{layer}))) .exl3 else .affine;
+    if (exl3_weights.hasLinear(source, try std.fmt.bufPrint(&name, "model.layers.{d}.mlp.experts.0.gate_proj", .{layer}))) return .exl3;
+    return if (bits == 16) .bf16 else .affine;
 }
 
 const Validation = struct {

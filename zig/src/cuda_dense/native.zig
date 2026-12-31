@@ -69,7 +69,9 @@ fn WithDrafter(comptime R: type, comptime Dr: type) type {
                     }
                 }.f,
                 .reserve = struct {
-                    fn f(_: *anyopaque, _: u32) anyerror!void {}
+                    fn f(q: *anyopaque, streams: u32) anyerror!void {
+                        try @as(*Dr, @ptrCast(@alignCast(q))).reserve(streams);
+                    }
                 }.f,
             };
         }

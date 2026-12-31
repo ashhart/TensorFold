@@ -3,14 +3,15 @@ const std = @import("std");
 const root = "model.layers.{d}.engram_layer.";
 
 /// Collect every mapped dependency before the first eviction, including tables in later blocks.
-pub fn retained(a: std.mem.Allocator, checkpoint: anytype, layers: []const u32, mapped_tables: bool) ![][]const u8 {
+pub fn retained(a: std.mem.Allocator, checkpoint: anytype, layers: []const u32, mapped_tables: bool, bf16_tables: bool) ![][]const u8 {
     const suffixes = [_][]const u8{
         "lookup_table",
         "multi_head_embedding.embedding.weight",
         "multi_head_embedding.embedding.scales",
         "multi_head_embedding.embedding.biases",
     };
-    const needed = suffixes[0..if (mapped_tables) suffixes.len else 1];
+    const count: usize = if (!mapped_tables) 1 else if (bf16_tables) 2 else suffixes.len;
+    const needed = suffixes[0..count];
     const keep = try a.alloc([]const u8, layers.len * needed.len);
     errdefer a.free(keep);
     for (layers, 0..) |layer, i| {

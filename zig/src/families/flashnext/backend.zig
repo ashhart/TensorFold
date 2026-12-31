@@ -99,7 +99,7 @@ pub const Backend = struct {
     }
 
     pub fn backend(b: *Backend) be.Backend {
-        return .{ .ptr = b, .vtable = &.{ .prefill = fill.Callbacks(Backend).whole, .prefill_step = fill.Callbacks(Backend).one, .cancel_prefill = fill.Callbacks(Backend).cancelPrompt, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .first_masked = grammar.firstMasked, .held = grammar.held, .reports_fill = true }, .penalties = true };
+        return .{ .ptr = b, .vtable = &.{ .prefill = fill.Callbacks(Backend).whole, .prefill_step = fill.Callbacks(Backend).one, .cancel_prefill = fill.Callbacks(Backend).cancelPrompt, .first = first, .queue = queue, .read = read, .verify = verify, .ready = @import("horizon.zig").Ready(Backend).ready, .keep = keep, .draft = draft, .release = release, .first_masked = grammar.firstMasked, .held = grammar.held, .reports_fill = true }, .penalties = true };
     }
 
     pub const facts = batch_costs.facts;
@@ -198,6 +198,7 @@ pub const Backend = struct {
         b.sessions[kv.value].used = false;
         b.sessions[kv.value].round = .{};
         b.sessions[kv.value].held_n = 0;
+        if (b.sessions[kv.value].m.horizon) |h| h.release();
     }
 
     /// LaneHost's admission check: a free session holds the request now.
@@ -361,6 +362,7 @@ pub const Backend = struct {
         b.times.settled();
         if (windows.len == 0 or windows.len > fz.MAXR or out.len != windows.len) return error.BadBatch;
         for (windows) |w| try b.makeRoom(w.stream, w.rows());
+        if (b.e.r.horizon != null) for (windows) |w| try @import("horizon.zig").room(&(try b.session(w.stream)).m, w.rows());
         var desc: [fz.MAXR]meta.Window = undefined;
         var segs: [fz.MAXR]forward.Seg = undefined;
         for (windows, out, 0..) |w, o, i| {
@@ -555,12 +557,13 @@ pub const Backend = struct {
         b.sessions[kv.value].used = false;
         b.sessions[kv.value].round = .{};
         b.sessions[kv.value].held_n = 0;
+        if (b.sessions[kv.value].m.horizon) |h| h.release();
         if (b.paused.items.len > 0) b.resumePaused();
     }
 
     pub fn snapBytes(ptr: *anyopaque, at: u32) u64 {
         const b = self(ptr);
-        return b.e.snap_pool.size(snap.bytesFor(b.e.r.shape, b.e.m.has_mtp, at));
+        return b.e.snap_pool.size(snap.mostBytes(b.e, at));
     }
     pub fn snapCharged(_: *anyopaque, saved: *anyopaque) u64 {
         return @as(*snap.State, @ptrCast(@alignCast(saved))).cap;
@@ -573,7 +576,7 @@ pub const Backend = struct {
     }
     pub fn snapReuses(ptr: *anyopaque, at: u32) bool {
         const b = self(ptr);
-        return b.e.snap_pool.fits(snap.bytesFor(b.e.r.shape, b.e.m.has_mtp, at));
+        return b.e.snap_pool.fits(snap.mostBytes(b.e, at));
     }
     pub fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
         const b = self(ptr);

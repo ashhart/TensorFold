@@ -1,0 +1,421 @@
+//! Which lane launches the real NVFP4 target pass and draft block make, by kernel, K slices, rows, input and outputs.
+const std = @import("std");
+const cuda = @import("cuda");
+const cfg_mod = @import("cuda_config.zig");
+const df2 = @import("cuda_dflash2.zig");
+const fake_lt = @import("cuda_fake_lt_test.zig");
+const fwd = @import("cuda_forward.zig");
+const kernels = @import("cuda_kernels.zig");
+const kv_mod = @import("cuda_kv.zig");
+const layout = @import("cuda_layout.zig");
+const linear = @import("cuda_linear.zig");
+const nv = @import("cuda_nvfp4.zig");
+const nv_fwd = @import("cuda_nvfp4_forward.zig");
+const wts = @import("cuda_weights.zig");
+const abi = cuda.abi;
+const t = std.testing;
+
+/// Function handles: a glue kernel, the lane's instances by row tile, and the prompt GEMM.
+const Id = enum(usize) { glue = 1, tile = 10, fused64 = 16, tile_f32 = 20, fused16 = 30, many = 40, reduce = 50, prompt = 60 };
+
+/// qmmf.cu's ManyParts, as the grouped launch passes it.
+const Parts = extern struct { p: [4]extern struct { codes: u64, scales: u64, out: u64, scale: f32, n: i32, npad: i32, tiles: i32 }, count: i32 };
+
+const Trace = struct {
+    const Named = struct { at: u64, name: []const u8 };
+    const row_tiles = [_][]const u8{ "16", "16c", "32", "32c", "64", "64c" };
+
+    drv: cuda.Driver = .{ .lib = undefined, .api = undefined },
+    text: [2048]u8 = undefined,
+    used: usize = 0,
+    names: [128]Named = undefined,
+    named: usize = 0,
+    allocs: [16]struct { at: u64, len: usize } = undefined,
+    live: usize = 0,
+    next: u64 = 1 << 32,
+    var active: *Trace = undefined;
+
+    fn init(p: *Trace) void {
+        active = p;
+        p.drv.api.cuLaunchKernel = plain;
+        p.drv.api.cuLaunchKernelEx = extended;
+        p.drv.api.cuMemAlloc_v2 = alloc;
+        p.drv.api.cuMemFree_v2 = free;
+        p.drv.api.cuMemcpyHtoD_v2 = upload;
+        p.drv.api.cuMemcpyDtoDAsync_v2 = copy;
+    }
+
+    fn function(p: *Trace, id: Id, i: usize) cuda.Function {
+        return .{ .d = &p.drv, .handle = @ptrFromInt(@backingInt(id) + i) };
+    }
+
+    /// Every device address in `s` its own 4 GiB range named after its field, every kernel in it a glue kernel.
+    fn fill(p: *Trace, s: anytype) void {
+        const S = @TypeOf(s.*);
+        inline for (comptime std.meta.fieldNames(S)) |name| {
+            if (@FieldType(S, name) == cuda.Function) @field(s, name) = p.function(.glue, 0);
+            if (@FieldType(S, name) == u64) {
+                @field(s, name) = p.next;
+                p.names[p.named] = .{ .at = p.next, .name = name };
+                p.named += 1;
+                p.next += 1 << 32;
+            }
+        }
+    }
+
+    fn lane(p: *Trace, clusters: bool) cuda.qmmf.Lane {
+        var l: cuda.qmmf.Lane = .{ .mod = undefined, .fns = undefined, .f32_fns = undefined, .reduce = @splat(p.function(.reduce, 0)), .half = undefined, .clusters = clusters };
+        for (0..7) |i| {
+            l.fns[0][i] = p.function(.tile, i);
+            l.f32_fns[0][i] = p.function(.tile_f32, i);
+        }
+        for (&l.many, 0..) |*f, i| f.* = p.function(.many, i);
+        for (0..2) |i| l.fuse_s_fp4[0][i] = p.function(.fused16, i);
+        return l;
+    }
+
+    fn put(p: *Trace, comptime fmt: []const u8, args: anytype) void {
+        p.used += (std.fmt.bufPrint(p.text[p.used..], fmt, args) catch @panic("trace full")).len;
+    }
+
+    fn output(p: *Trace, at: u64) []const u8 {
+        for (p.names[0..p.named]) |n| if (n.at == at) return n.name;
+        return "?";
+    }
+
+    /// The projection whose codes, scales and scale a call reads, and the output it writes where the names differ.
+    fn product(p: *Trace, codes: u64, scales: u64, scale: f32, at: u64) void {
+        const out = p.output(at);
+        const name = for (std.enums.values(Name)) |n| {
+            const w = proj(n, 64, 64).nvfp4;
+            if (w.codes == codes and w.scales == scales and w.scale == scale) break @tagName(n);
+        } else "?";
+        p.put(" {s}", .{name});
+        if (!std.mem.eql(u8, name, out)) p.put(">{s}", .{out});
+    }
+
+    /// The same for a lane or prompt launch: input, codes, scales, scale, output.
+    fn single(p: *Trace, args: ?[*]?*anyopaque) void {
+        p.product(arg(u64, args, 1), arg(u64, args, 2), arg(f32, args, 3), arg(u64, args, 4));
+    }
+
+    fn arg(comptime T: type, args: ?[*]?*anyopaque, i: usize) T {
+        return @as(*const T, @ptrCast(@alignCast(args.?[i].?))).*;
+    }
+
+    fn plain(f: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+        const p = active;
+        const id = @intFromPtr(f.?);
+        switch (id) {
+            10...15, 20...25 => {
+                p.put("tile{s} sk{d} r{d} {s}:", .{ row_tiles[id % 10], arg(i32, args, 9), arg(i32, args, 6), p.output(arg(u64, args, 0)) });
+                p.single(args);
+                const part = arg(u64, args, 5);
+                if (part != 0) p.partials(part, @intCast(arg(i32, args, 9) * arg(i32, args, 6) * arg(i32, args, 7) * 4));
+            },
+            16, 30, 31 => {
+                p.put("fused{s} sk{d} r{d} {s}:", .{ if (id == 16) "64" else if (id == 30) "16" else "32", arg(i32, args, 9), arg(i32, args, 6), p.output(arg(u64, args, 0)) });
+                p.single(args);
+            },
+            40...45 => {
+                const parts = arg(Parts, args, 1);
+                p.put("many{s} sk{d} r{d} {s}:", .{ row_tiles[id - 40], arg(i32, args, 4), arg(i32, args, 2), p.output(arg(u64, args, 0)) });
+                for (parts.p[0..@intCast(parts.count)]) |m| p.product(m.codes, m.scales, m.scale, m.out);
+            },
+            50 => {
+                p.put("reduce sk{d}", .{arg(i32, args, 3)});
+                p.put(" {s}", .{p.output(arg(u64, args, 1))});
+            },
+            60 => {
+                p.put("prompt {s}:", .{p.output(arg(u64, args, 0))});
+                p.single(args);
+            },
+            else => return abi.success,
+        }
+        p.put("\n", .{});
+        return abi.success;
+    }
+
+    fn extended(c: *const abi.LaunchConfig, f: abi.Function, args: ?[*]?*anyopaque, extra: ?[*]?*anyopaque) callconv(.c) abi.Result {
+        return plain(f, c.grid_x, c.grid_y, c.grid_z, c.block_x, c.block_y, c.block_z, c.shared_bytes, c.stream, args, extra);
+    }
+
+    /// A reducing call's slice partials must fit the scratch it was handed.
+    fn partials(p: *Trace, at: u64, need: usize) void {
+        for (p.allocs[0..p.live]) |b| if (b.at == at and need <= b.len) return;
+        p.put(" OVERFLOW", .{});
+    }
+
+    fn alloc(out: *abi.DevicePtr, bytes: usize) callconv(.c) abi.Result {
+        const p = active;
+        p.next += 1 << 32;
+        out.* = p.next;
+        p.allocs[p.live] = .{ .at = p.next, .len = bytes };
+        p.live += 1;
+        return abi.success;
+    }
+
+    fn free(_: abi.DevicePtr) callconv(.c) abi.Result {
+        return abi.success;
+    }
+
+    fn upload(_: abi.DevicePtr, _: ?*const anyopaque, _: usize) callconv(.c) abi.Result {
+        return abi.success;
+    }
+
+    fn copy(_: abi.DevicePtr, _: abi.DevicePtr, _: usize, _: abi.Stream) callconv(.c) abi.Result {
+        return abi.success;
+    }
+
+    fn expect(p: *Trace, want: []const u8) !void {
+        try t.expectEqualStrings(want, p.text[0..p.used]);
+        p.used = 0;
+    }
+};
+
+const Name = enum(u32) { q = 1, k, v, gate, o, mlp_gate, mlp_up, down, head };
+
+/// Each projection has its own codes, scales and scale, so a call that mixes two up shows in the trace.
+fn proj(name: Name, n: usize, k: usize) cuda.qlinear.Weight {
+    const i = @backingInt(name);
+    return .{ .nvfp4 = cuda.nvfp4.weight(0x1000 * @as(u64, i), 0x1000 * @as(u64, i) + 0x800, @floatFromInt(i), n, k) };
+}
+
+/// The 30B's text shapes in one layer.
+fn config() cfg_mod.Config {
+    var c: cfg_mod.Config = .{
+        .layers = 1,
+        .hidden = 6656,
+        .heads = 32,
+        .kv_heads = 2,
+        .head_dim = 128,
+        .intermediate = 19968,
+        .vocab = 202048,
+        .max_position = 4096,
+        .sliding_window = 2048,
+        .rms_norm_eps = 1e-5,
+        .post_norm_eps = 1e-8,
+        .qk_scale_factor = 3.87,
+        .output_multiplier = 0.2,
+        .final_logit_softcapping = 20.0,
+        .dtype = .bf16,
+        .quant = .modelopt_nvfp4,
+    };
+    c.layer_kind[0] = .full;
+    c.layer_theta[0] = 0.0;
+    return c;
+}
+
+/// SM counts either side of the fused split: a GB10, then 53 and up to 188, where fused calls would leave SMs short.
+const fuses = [_]usize{ 1, 48, 52 };
+const keeps = [_]usize{ 53, 82, 96, 104, 132, 170, 188 };
+
+/// A one-layer engine of those shapes over the traced driver, with the scratch attach() gives it for 64-row rounds.
+const Target = struct {
+    trace: Trace = .{},
+    ops: nv.Ops = undefined,
+    glue: kernels.Ops = undefined,
+    layers: [1]nv.Layer = undefined,
+    weights: wts.Weights = undefined,
+    kv: kv_mod.KvCache = undefined,
+    bufs: [1]cuda.DeviceBuffer = undefined,
+    engine: fwd.Engine = undefined,
+
+    fn init(f: *Target, clusters: bool, sms: usize) !void {
+        const p = &f.trace;
+        p.init();
+        f.ops.lane = p.lane(clusters);
+        f.ops.embed_fn = p.function(.glue, 0);
+        f.ops.prompt.lean = p.function(.prompt, 0);
+        f.ops.prompt.lean_f32 = p.function(.prompt, 0);
+        f.ops.prompt.sms = sms;
+        p.fill(&f.glue);
+        const q = 4096;
+        const kv = 256;
+        const h = 6656;
+        const i = 19968;
+        f.layers[0] = .{ .q_proj = proj(.q, q, h), .k_proj = proj(.k, kv, h), .v_proj = proj(.v, kv, h), .gate_proj = proj(.gate, q, h), .o_proj = proj(.o, h, q), .mlp_gate_proj = proj(.mlp_gate, i, h), .mlp_up_proj = proj(.mlp_up, i, h), .mlp_down_proj = proj(.down, h, i) };
+        f.weights = .{ .gpa = t.allocator, .config = config(), .nvfp4 = .{ .gpa = t.allocator, .lm_head = proj(.head, 202048, h), .layers = &f.layers } };
+        f.bufs[0] = .{ .d = &p.drv, .ptr = p.next, .len = 0, .borrowed = true };
+        f.kv.stream_bufs = &f.bufs;
+        f.kv.config = f.weights.config;
+        f.kv.plan = try layout.kvPlanForChunk(&f.weights.config, 4096, 64);
+        const e = &f.engine;
+        e.gpa = t.allocator;
+        e.d = &p.drv;
+        e.s = .{ .d = &p.drv, .handle = null };
+        e.ops = &f.glue;
+        e.w = &f.weights;
+        e.kv = &f.kv;
+        e.q4_ops = null;
+        e.active_vis = null;
+        e.prompt_pass = false;
+        e.nv = .{};
+        e.max_batch_rows = 64;
+        e.max_logit_rows = 64;
+        e.buffers = .empty;
+        e.scratch_bytes = 0;
+        p.fill(&e.sc);
+        try nv_fwd.attach(e, &f.ops);
+    }
+
+    fn deinit(f: *Target) void {
+        for (f.engine.buffers.items) |*b| b.free();
+        f.engine.buffers.deinit(t.allocator);
+    }
+
+    /// One pass over a chain of each of `lens` rows.
+    fn pass(f: *Target, lens: []const usize) !void {
+        const tokens: [64]u32 = @splat(0);
+        var chains: [4]fwd.Chain = undefined;
+        var rows: usize = 0;
+        for (lens, 0..) |len, i| {
+            chains[i] = .{ .slot = 0, .p0 = @intCast(rows), .tokens = tokens[0..len] };
+            rows += len;
+        }
+        try nv_fwd.run(&f.engine, chains[0..lens.len], rows, 0, rows, false, false);
+    }
+};
+
+/// A clustered decode pass of `rows` rows: `split` is the form o and down take.
+fn grouped(comptime rows: []const u8, comptime bm: []const u8, comptime split: []const u8) []const u8 {
+    return "many" ++ bm ++ "c sk4 r" ++ rows ++ " normed: q gate\n" ++ "many" ++ bm ++ "c sk8 r" ++ rows ++ " normed: k v\n" ++
+        split ++ " sk2 r" ++ rows ++ " attn_out: o>sublayer\n" ++ "many" ++ bm ++ " sk1 r" ++ rows ++ " normed: mlp_gate mlp_up\n" ++
+        split ++ " sk2 r" ++ rows ++ " mlp_act: down>sublayer\n" ++ "tile" ++ bm ++ " sk1 r" ++ rows ++ " normed: head>logits\n";
+}
+
+test "muse_glimmer nvfp4 decode: without clusters split projections stay separate and their partials fit the scratch" {
+    var f: Target = .{};
+    try f.init(false, 48);
+    defer f.deinit();
+    inline for (.{ .{ 16, "16" }, .{ 64, "64" } }) |c| {
+        try f.pass(&.{c[0]});
+        const tile = "tile" ++ c[1];
+        const r = " r" ++ c[1];
+        try f.trace.expect(tile ++ " sk4" ++ r ++ " normed: q\nreduce sk4 q\n" ++ tile ++ " sk4" ++ r ++ " normed: gate\nreduce sk4 gate\n" ++
+            tile ++ " sk8" ++ r ++ " normed: k\nreduce sk8 k\n" ++ tile ++ " sk8" ++ r ++ " normed: v\nreduce sk8 v\n" ++
+            tile ++ " sk2" ++ r ++ " attn_out: o>sublayer\nreduce sk2 sublayer\n" ++ "many" ++ c[1] ++ " sk1" ++ r ++ " normed: mlp_gate mlp_up\n" ++
+            tile ++ " sk2" ++ r ++ " mlp_act: down>sublayer\nreduce sk2 sublayer\n" ++ tile ++ " sk1" ++ r ++ " normed: head>logits\n");
+    }
+}
+
+test "muse_glimmer nvfp4 decode: equal K slices share a launch; o and down fuse in passes of at most 32 rows" {
+    for (fuses) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        inline for (.{ .{ 1, "1", "16" }, .{ 16, "16", "16" }, .{ 17, "17", "32" }, .{ 32, "32", "32" } }) |c| {
+            try f.pass(&.{c[0]});
+            try f.trace.expect(grouped(c[1], c[2], "fused" ++ c[2]));
+        }
+        inline for (.{ .{ 33, "33" }, .{ 64, "64" } }) |c| {
+            try f.pass(&.{c[0]});
+            try f.trace.expect(grouped(c[1], "64", "tile64c"));
+        }
+        // a shared pass is as wide as its chains together
+        try f.pass(&.{ 16, 16 });
+        try f.trace.expect(grouped("32", "32", "fused32"));
+        try f.pass(&.{ 16, 1, 16 });
+        try f.trace.expect(grouped("33", "64", "tile64c"));
+        try t.expectEqual(@as(usize, 0), f.ops.lane.fuse_split_n); // the shared lane itself never changes
+    }
+}
+
+test "muse_glimmer nvfp4 decode: a GPU the fused blocks would not fill twice keeps the cluster at every row tile" {
+    for (keeps) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        inline for (.{ .{ 1, "1", "16" }, .{ 16, "16", "16" }, .{ 32, "32", "32" }, .{ 64, "64", "64" } }) |c| {
+            try f.pass(&.{c[0]});
+            try f.trace.expect(grouped(c[1], c[2], "tile" ++ c[2] ++ "c"));
+        }
+    }
+}
+
+test "muse_glimmer nvfp4 prompt: every projection takes the prompt GEMM alone, whether decode would fuse or not" {
+    for ([_]usize{ 48, 170 }) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        f.engine.prompt_pass = true;
+        for ([_]usize{ 16, 64 }) |rows| {
+            try f.pass(&.{rows});
+            try f.trace.expect("prompt normed: q\nprompt normed: k\nprompt normed: v\nprompt normed: gate\nprompt attn_out: o>sublayer\n" ++
+                "prompt normed: mlp_gate\nprompt normed: mlp_up\nprompt mlp_act: down>sublayer\nprompt normed: head>logits\n");
+        }
+    }
+}
+
+fn matmulNoop(_: cuda.cublaslt.Handle, _: cuda.cublaslt.MatmulDesc, _: ?*const anyopaque, _: abi.DevicePtr, _: cuda.cublaslt.Layout, _: abi.DevicePtr, _: cuda.cublaslt.Layout, _: ?*const anyopaque, _: abi.DevicePtr, _: cuda.cublaslt.Layout, _: abi.DevicePtr, _: cuda.cublaslt.Layout, _: ?*const cuda.cublaslt.Algo, _: abi.DevicePtr, _: usize, _: abi.Stream) callconv(.c) cuda.cublaslt.Status {
+    return 0;
+}
+
+/// One draft block of the published assistant's shapes beside `f`'s target, over the lane open() hands the drafter.
+fn draft(f: *Target) !void {
+    const p = &f.trace;
+    const lt = try fake_lt.FakeCublas.init(t.allocator);
+    defer lt.deinit();
+    lt.lib.api.cublasLtMatmul = matmulNoop;
+    var lin: linear.LinearRunner = .{ .gpa = t.allocator, .lt = &lt.lib, .handle = try cuda.cublaslt.createHandle(&lt.lib), .dtype = .bf16, .workspace = .{ .d = &p.drv, .ptr = 1 << 20, .len = 4096, .borrowed = true } };
+    defer {
+        var it = lin.plans.valueIterator();
+        while (it.next()) |g| g.deinit();
+        lin.plans.deinit(t.allocator);
+        _ = lt.lib.api.cublasLtDestroy(lin.handle);
+    }
+    var dr: df2.Drafter = undefined;
+    p.named = 0;
+    p.fill(&dr);
+    p.fill(&dr.df_ops);
+    dr.c = .{ .layers = 1, .ntaps = 5 };
+    dr.base_ops = &f.glue;
+    dr.lin = &lin;
+    dr.ring_size = df2.default_ring_size;
+    dr.out_mult = 1;
+    dr.softcap = 0;
+    const Layer = std.meta.Elem(@FieldType(df2.Drafter, "layers"));
+    var layers: [1]Layer = undefined;
+    layers[0] = std.mem.zeroInit(Layer, .{
+        .q_proj = @as(@FieldType(Layer, "q_proj"), .{ .nv = proj(.q, 4096, 6656) }),
+        .k_proj = @as(@FieldType(Layer, "q_proj"), .{ .nv = proj(.k, 1024, 6656) }),
+        .v_proj = @as(@FieldType(Layer, "q_proj"), .{ .nv = proj(.v, 1024, 6656) }),
+        .o_proj = @as(@FieldType(Layer, "q_proj"), .{ .nv = proj(.o, 6656, 4096) }),
+        .mlp_gate = @as(@FieldType(Layer, "q_proj"), .{ .nv = proj(.mlp_gate, 19968, 6656) }),
+        .mlp_up = @as(@FieldType(Layer, "q_proj"), .{ .nv = proj(.mlp_up, 19968, 6656) }),
+        .mlp_down = @as(@FieldType(Layer, "q_proj"), .{ .nv = proj(.down, 6656, 19968) }),
+    });
+    dr.layers = &layers;
+    var ring = [_]u64{1};
+    dr.kc = &ring;
+    dr.vc = &ring;
+    dr.block = .{ .d = &p.drv, .ids = 1 };
+    dr.mats = .{ .q4_ops = undefined, .lin = &lin, .nv_ops = &f.ops };
+    const ly = &layers[0];
+    const bytes = dr.mats.partBytes(16, &.{ ly.q_proj, ly.k_proj, ly.v_proj, ly.o_proj, ly.mlp_gate, ly.mlp_up, ly.mlp_down });
+    if (bytes > 0) dr.mats.part = (try cuda.DeviceBuffer.alloc(&p.drv, bytes)).ptr;
+    try dr.encodeDraftBody(f.engine.s, &f.weights, 0, 0, 0);
+}
+
+test "muse_glimmer nvfp4 assistant: k with v and the MLP pair each take one launch, q its own, and never the fused split" {
+    for ([_]usize{ 48, 170 }) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        try f.pass(&.{16}); // a target pass that may fuse leaves the lane they share as it was
+        f.trace.used = 0;
+        try draft(&f);
+        try f.trace.expect("tile16c sk4 r16 c16: q\nmany16c sk8 r16 c16: k>k_tmp v>v_tmp\ntile16c sk2 r16 attn_out: o\n" ++
+            "many16 sk1 r16 c16: mlp_gate mlp_up\ntile16c sk2 r16 mlp_act: down>o\ntile16 sk1 r15 h: head>logits\n");
+    }
+}
+
+test "muse_glimmer nvfp4 assistant: without clusters k and v stay separate and their partials fit the scratch" {
+    var f: Target = .{};
+    try f.init(false, 48);
+    defer f.deinit();
+    try draft(&f);
+    try f.trace.expect("tile16 sk4 r16 c16: q\nreduce sk4 q\ntile16 sk8 r16 c16: k>k_tmp\nreduce sk8 k_tmp\n" ++
+        "tile16 sk8 r16 c16: v>v_tmp\nreduce sk8 v_tmp\ntile16 sk2 r16 attn_out: o\nreduce sk2 o\n" ++
+        "many16 sk1 r16 c16: mlp_gate mlp_up\ntile16 sk2 r16 mlp_act: down>o\nreduce sk2 o\ntile16 sk1 r15 h: head>logits\n");
+}

@@ -9,22 +9,41 @@ const Tensor = core.checkpoint.Tensor;
 const Checkpoint = core.checkpoint.Checkpoint;
 const slice = core.nvfp4_slice;
 
-/// How a build stores its MLP projections: the official W8A16 FP8 release, or a ModelOpt NVFP4 build.
+/// How a build stores its MLP projections: lossless BF16, official W8A16 FP8, or ModelOpt NVFP4.
 pub const Stored = enum {
     fp8,
     nvfp4,
     radix41,
+    bf16,
 
-    /// An NVFP4 build carries hf_quant_config.json (ModelOpt NVFP4, groups of 16); the FP8 release does not.
+    /// An NVFP4 build carries hf_quant_config.json; otherwise config.json distinguishes BF16 (no quant) from FP8.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Stored {
         const path = try std.fs.path.join(gpa, &.{ dir, "hf_quant_config.json" });
         defer gpa.free(path);
         const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch |e| switch (e) {
-            error.FileNotFound => return .fp8,
+            error.FileNotFound => return readConfigKind(gpa, io, dir),
             else => return e,
         };
         defer gpa.free(bytes);
         return classify(gpa, bytes);
+    }
+
+    fn readConfigKind(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Stored {
+        const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+        defer gpa.free(cfg_path);
+        const text = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(64 << 20)) catch |e| switch (e) {
+            error.FileNotFound => return .fp8,
+            else => return e,
+        };
+        defer gpa.free(text);
+        var parsed = std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch return .fp8;
+        defer parsed.deinit();
+        if (parsed.value != .object) return .fp8;
+        const top = parsed.value.object;
+        const tv = top.get("text_config");
+        const qv = (if (tv) |v| (if (v == .object) v.object.get("quantization_config") else null) else null) orelse top.get("quantization_config");
+        if (qv == null or qv.? == .null) return .bf16;
+        return .fp8;
     }
 
     fn classify(gpa: std.mem.Allocator, bytes: []const u8) !Stored {

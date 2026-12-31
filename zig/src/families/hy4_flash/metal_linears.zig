@@ -1,19 +1,93 @@
 //! Hy4-flash's dense projection kernels: the tensor units' lane projections by shape, and the row kernels.
 const std = @import("std");
 const mtl = @import("metal");
+const core = @import("core");
 const affine = @import("../../core/row_projection.zig");
 const cfg = @import("config.zig");
-const ihc = @import("ihc.zig");
-const ihc_gpu = @import("ihc_metal.zig");
 const mla_gpu = @import("mla_metal.zig");
-const mha = @import("mla_attention.zig");
 const shape_ = @import("mla_weights.zig");
 const gpu_qkv = @import("metal_tensor_qkv.zig");
 const lane = @import("../../core/lane_projection.zig");
-const dense = @import("metal_dense.zig");
-const Buffers = dense.Buffers;
-const Ref = dense.Ref;
-const Attention = dense.Attention;
+const ranks = @import("rank_weights.zig");
+const bf16 = @import("metal_bf16.zig");
+const Ref = mla_gpu.Ref;
+
+pub const Buffers = struct {
+    a: std.mem.Allocator,
+    d: mtl.Device,
+    list: std.ArrayList(mtl.Buffer) = .empty,
+
+    pub fn alloc(self: *Buffers, bytes: usize) !mtl.Buffer {
+        const b = try self.d.buffer(bytes, mtl.ResourceOptions.shared);
+        errdefer b.deinit();
+        try self.list.append(self.a, b);
+        return b;
+    }
+
+    pub fn upload(self: *Buffers, bytes: []const u8) !mtl.Buffer {
+        const b = try self.alloc(bytes.len);
+        @memcpy(b.slice(u8, bytes.len), bytes);
+        return b;
+    }
+
+    pub fn clear(self: *Buffers) void {
+        for (self.list.items) |b| b.deinit();
+        self.list.deinit(self.a);
+    }
+
+    pub fn matrix(self: *Buffers, w: core.quant.mlx.Host) !affine.Weights {
+        const view: affine.Weights = .{
+            .w = try self.upload(w.words.bytes),
+            .scales = try self.upload(w.scales.bytes),
+            .biases = try self.upload(w.biases.bytes),
+            .n = w.words.shape[0],
+            .k = w.scales.shape[1] * w.group,
+            .bits = w.bits,
+            .group = w.group,
+        };
+        try view.validate();
+        return view;
+    }
+
+    pub fn bf16Matrix(self: *Buffers, t: core.checkpoint_host.Tensor) !bf16.Matrix {
+        if (t.dtype != .bf16 or t.rank != 2) return error.BadHy4Bf16Shape;
+        return .{ .w = try self.upload(t.bytes), .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]) };
+    }
+
+    /// A dense projection's weights: BF16, core row kernels, or packed for the tensor units' lane projection.
+    pub fn linear(self: *Buffers, m: ranks.Matrix, tensors: bool) !Linear {
+        const w = switch (m) {
+            .bf16 => |t| return .{ .bf16 = try self.bf16Matrix(t) },
+            .affine => |a| a,
+        };
+        const n: u32 = @intCast(w.words.shape[0]);
+        const k: u32 = @intCast(w.scales.shape[1] * w.group);
+        if (tensors and n % 32 == 0 and w.group == 64 and (w.bits == 4 or w.bits == 6 or w.bits == 8)) {
+            const packed_ = try gpu_qkv.Packed.upload(self, &.{w}, gpu_qkv.denseLayout(w.bits, n, k));
+            return .{ .tensor = .{ .w = packed_.w, .sb = packed_.sb, .n = n, .k = k } };
+        }
+        return .{ .portable = try self.matrix(w) };
+    }
+
+    pub fn rows(self: *Buffers, count: u32, columns: u32) !Ref {
+        return .{ .buffer = try self.alloc(@as(usize, count) * columns * @sizeOf(u16)) };
+    }
+};
+
+/// A dense projection [n, k]: core affine row kernels, tensor-unit lane projection, or lossless BF16.
+pub const Linear = union(enum) {
+    portable: affine.Weights,
+    tensor: struct { w: lane.Ref, sb: lane.Ref, n: u32, k: u32 },
+    bf16: bf16.Matrix,
+
+    pub fn outputs(self: Linear) u32 {
+        return switch (self) {
+            .portable => |w| @intCast(w.n),
+            .tensor => |t| t.n,
+            .bf16 => |m| m.n,
+        };
+    }
+};
 
 /// The lane projections for every dense shape a model has, made once at load
 pub const Linears = struct {

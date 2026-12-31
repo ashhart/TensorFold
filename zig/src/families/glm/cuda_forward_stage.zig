@@ -7,6 +7,7 @@ const shared = @import("cuda_shared.zig");
 /// run's host part, ahead of its launches: each rank's state checked (its rings rebased if due) and `ids` uploaded.
 pub fn stage(f: *const fw.Forward, ids: []const i32) !void {
     const R = ids.len;
+    for (f.ranks) |r| try @import("cuda_kv_ranks.zig").alone(r);
     try fw.checkTokenIds(ids, f.ranks[0].w.config.vocab);
     for (f.ranks) |r| {
         if (R == 0 or R > r.b.rows) return error.BadWindow;

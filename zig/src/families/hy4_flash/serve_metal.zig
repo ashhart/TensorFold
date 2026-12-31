@@ -142,8 +142,9 @@ pub const Metal = struct {
         out.mask_token = out.model.host.config.value.dfly_mask_token_id;
         out.draft = try dfly.Draft.open(gpa, device, &out.model.host);
         errdefer out.draft.deinit();
+        if (out.model.host.bits == 16) try out.model.releaseCheckpoint();
         if (out.draft.drafts() >= max_window) return error.Hy4DraftTooWide;
-        out.chunk = if (out.model.host.experts == .exl3) prompt_rows else prompt_rows / 2;
+        out.chunk = if (out.model.host.experts == .exl3 or out.model.host.experts == .fitq2) prompt_rows else prompt_rows / 2;
         out.frame = try target.Frame.init(gpa, device, &out.model, out.chunk, index.keys_a_row);
         errdefer out.frame.deinit();
         out.dframe = try dfly.Frame.init(gpa, device, &out.model, &out.draft, 1, draft_stride);
@@ -252,7 +253,7 @@ pub const Metal = struct {
     pub fn cacheBytes(self: *const Metal, capacity: u32) u64 {
         var sparse: u64 = 0;
         for (self.sliding) |s| sparse += @intFromBool(!s);
-        return serve_window.slotsHeld(sparse, self.sliding.len, capacity) * key_width * 2 + sparse * (index.Cache.tokenBytes(capacity) + index.Cache.groupBytes(capacity));
+        return serve_window.slotsHeld(sparse, self.sliding.len, capacity) * key_width * 2 + sparse * (index.Cache.tokenBytes(serve_window.capacity(capacity)) + index.Cache.groupBytes(capacity));
     }
 
     pub fn newCache(self: *Metal) !*Cache {
@@ -277,7 +278,7 @@ pub const Metal = struct {
         for (0..layers) |l| {
             kv[l] = try self.device.buffer(serve_window.bytes(self, l), opts);
             if (!self.sliding[l]) {
-                tk[l] = try self.device.buffer(index.Cache.tokenBytes(self.capacity), opts);
+                tk[l] = try self.device.buffer(index.Cache.tokenBytes(serve_window.capacity(self.capacity)), opts);
                 gk[l] = try self.device.buffer(index.Cache.groupBytes(self.capacity), opts);
             }
             made += 1;
@@ -309,6 +310,9 @@ pub const Metal = struct {
             lane.rows.cache = .{ .buffer = c.kv[l] };
             lane.index = if (self.sliding[l]) null else .{
                 .token_keys = .{ .buffer = c.token_keys[l].? },
+                .token_slots = .{ .buffer = self.slide_writes },
+                .token_base = c.base,
+                .token_capacity = serve_window.capacity(self.capacity),
                 .group_keys = .{ .buffer = c.group_keys[l].? },
                 .capacity = self.capacity,
                 .scores = .{ .buffer = self.scores },
@@ -331,9 +335,9 @@ pub const Metal = struct {
         if (n == 0 or n > self.chunk) return error.BadHy4Pass;
         const start = c.len;
         if (start + n > self.capacity) return error.Hy4ContextFull;
-        self.bind(c);
         try rows_of.stage(self, c, start, tokens);
         try serve_window.makeRoom(self, c, n);
+        self.bind(c);
         try rows_of.layout(self, c, start, n);
         self.frame.last_logits = !all and n > 1;
         defer self.frame.last_logits = false;
@@ -343,7 +347,7 @@ pub const Metal = struct {
         if (c.pictures) |*p| if (p.placed.touches(start, n)) {
             const first = self.queue.commandBuffer();
             const embed = first.compute(.concurrent);
-            self.model.embedRows(embed, self.frame.ids, self.frame.streams[0], n * @import("ihc.zig").streams);
+            try self.model.embedRows(embed, self.frame.ids, self.frame.streams[0], n * @import("ihc.zig").streams);
             embed.end();
             first.commit();
             first.wait();

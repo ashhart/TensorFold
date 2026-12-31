@@ -58,6 +58,36 @@ pub fn interleaveWidths(windows: anytype, observer: anytype, ms: []f64, keep: bo
     for (ms) |m| if (!(m > 0) or !std.math.isFinite(m)) return error.InvalidWindowCost;
 }
 
+fn checkedTime(windows: anytype, i: usize) !f64 {
+    const ms = try windows.time(i);
+    if (!(ms > 0) or !std.math.isFinite(ms)) return error.InvalidWindowCost;
+    return ms;
+}
+
+/// Lead with the widest window to shift periodic delays, then sweep in increasing order.
+fn timePass(windows: anytype, ms: []f64) !void {
+    _ = try checkedTime(windows, ms.len - 1);
+    for (ms, 0..) |*m, i| m.* = try checkedTime(windows, i);
+}
+
+/// Use the first agreeing pair's minima, or all passes' minima if no pair agrees.
+pub fn steadyWindows(windows: anytype, ms: []f64, next: []f64, best: []f64) !void {
+    std.debug.assert(ms.len == next.len and ms.len == best.len);
+    if (ms.len == 0) return;
+    try timePass(windows, ms);
+    @memcpy(best, ms);
+    for (1..reps) |_| {
+        try timePass(windows, next);
+        if (!drifted(next, ms) and !drifted(ms, next)) {
+            for (ms, next) |*m, n| m.* = @min(m.*, n);
+            return;
+        }
+        for (best, next) |*b, n| b.* = @min(b.*, n);
+        @memcpy(ms, next);
+    }
+    @memcpy(ms, best);
+}
+
 pub const NoObserver = struct {
     pub fn afterWidth(_: *@This(), _: usize) !void {}
 };

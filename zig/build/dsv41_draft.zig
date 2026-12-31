@@ -14,7 +14,10 @@ pub fn addImportsAt(b: *std.Build, m: *std.Build.Module, target: std.Build.Resol
     m.addImport("tokenizer", tokenizer);
     m.addImport("dsv41_serve", serve);
     m.addImport("sessions", if (m.import_table.get("kv")) |kv| kv.import_table.get("sessions").? else @import("sessions.zig").module(b, target, optimize));
-    m.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} }));
+    const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    m.addImport("engine_api", api);
+    // The execution witness's backend-neutral stamps, shard bytes and hash thread.
+    m.addImport("weights_witness", b.createModule(.{ .root_source_file = b.path("zig/src/native/weights_witness.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "core", .module = core } } }));
 }
 pub fn steps(b: *std.Build) void {
     const diagnostics = @import("dsv41_cuda.zig").module(b, b.graph.host, "layer_hash_test.zig", false);
@@ -24,6 +27,8 @@ pub fn steps(b: *std.Build) void {
     b.step("test-draft-dsv41-host", "DeepSeek draft source and host capability metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source, .filters = &.{ "draft sources:", "host info:" } })).step);
     const place = @import("dsv41_cuda.zig").module(b, b.graph.host, "rank_place.zig", false);
     b.step("test-dsv41-place-host", "DeepSeek's rank place from serve's flags without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = place })).step);
+    const witness = @import("dsv41_cuda.zig").module(b, b.graph.host, "cuda_witness.zig", false);
+    b.step("test-dsv41-witness-host", "DeepSeek's execution witness path and bound files without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = witness })).step);
     const verdicts = @import("dsv41_cuda.zig").module(b, b.graph.host, "sched_verdict_test.zig", false);
     b.step("test-dsv41-wait-reasons-host", "DeepSeek planner verdicts reach the load ledger as their wait reasons, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verdicts })).step);
     inline for (.{ false, true }) |cross| {

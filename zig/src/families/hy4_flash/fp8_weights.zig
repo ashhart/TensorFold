@@ -68,6 +68,16 @@ pub const Moe = struct {
     shared: Dense,
 };
 
+pub const Bf16Moe = struct {
+    router: Tensor,
+    bias: Tensor,
+    latent_down: Tensor,
+    latent_up: Tensor,
+    gate_up: Tensor,
+    down: Tensor,
+    shared: Dense,
+};
+
 pub const Engram = struct {
     table: Tensor, // bf16 [rows, 96]; an NVFP4 build's e4m3 rows
     table_scale: ?Tensor = null, // an NVFP4 build's bf16 scale_inv a row
@@ -89,7 +99,7 @@ pub const Layer = struct {
     hc_attn: Hc,
     hc_mlp: Hc,
     attn: Attn,
-    mlp: union(enum) { dense: Dense, moe: Moe, dense4: nvfp4.Ffn, moe4: nvfp4.Moe },
+    mlp: union(enum) { dense: Dense, moe: Moe, moe_bf16: Bf16Moe, dense4: nvfp4.Ffn, moe4: nvfp4.Moe },
     engram: ?Engram,
 };
 
@@ -222,6 +232,28 @@ fn moe(nm: *Names, text: Text) !Moe {
     };
 }
 
+fn moeBf16(nm: *Names, text: Text) !Bf16Moe {
+    const e: usize = text.n_routed_experts;
+    const w: usize = text.moe_intermediate_size;
+    const l: usize = text.routed_expert_hidden_size;
+    const d: usize = text.hidden_size;
+    const shared_w: usize = @as(usize, text.moe_intermediate_size) * text.n_shared_experts;
+    return .{
+        .router = try nm.bf(&.{ e, d }, "mlp.gate.weight", .{}),
+        .bias = try nm.f32s(&.{e}, "mlp.gate.e_score_correction_bias", .{}),
+        .latent_down = try nm.bf(&.{ l, d }, "mlp.routed_expert_down_proj.weight", .{}),
+        .latent_up = try nm.bf(&.{ d, l }, "mlp.routed_expert_up_proj.weight", .{}),
+        .gate_up = try nm.bf(&.{ e, 2 * w, l }, "mlp.experts.gate_up_proj", .{}),
+        .down = try nm.bf(&.{ e, l, w }, "mlp.experts.down_proj", .{}),
+        .shared = .{
+            .gate = try nm.bf(&.{ shared_w, d }, "mlp.shared_experts.gate_proj.weight", .{}),
+            .up = try nm.bf(&.{ shared_w, d }, "mlp.shared_experts.up_proj.weight", .{}),
+            .down = try nm.bf(&.{ d, shared_w }, "mlp.shared_experts.down_proj.weight", .{}),
+            .post_norm = try nm.bf(&.{d}, "mlp.combine_output_norm.weight", .{}),
+        },
+    };
+}
+
 fn engramTensors(nm: *Names, text: Text, number: u32, stored: Stored) !Engram {
     if (text.hc_mult != 4) return error.BadArchitecture;
     const p = "engram_layer.";
@@ -232,7 +264,7 @@ fn engramTensors(nm: *Names, text: Text, number: u32, stored: Stored) !Engram {
     var g: Engram = undefined;
     g.table_scale = null;
     switch (stored) {
-        .fp8, .radix41 => g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{}),
+        .fp8, .radix41, .bf16 => g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{}),
         .nvfp4 => {
             g.table = try nm.t(.f8_e4m3, &.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{});
             g.table_scale = try nm.bf(&.{rows}, p ++ "multi_head_embedding.embedding.weight_scale_inv", .{});
@@ -280,7 +312,7 @@ pub fn layerAs(ck: *Checkpoint, text: Text, i: usize, stored: Stored) !Layer {
             .up = try nm.bf(&.{ text.intermediate_size, d }, "mlp.up_proj.weight", .{}),
             .down = try nm.bf(&.{ d, text.intermediate_size }, "mlp.down_proj.weight", .{}),
             .post_norm = try nm.bf(&.{d}, "mlp.post_fc2_norm.weight", .{}),
-        } } else .{ .moe = try moe(&nm, text) },
+        } } else if (stored == .bf16) .{ .moe_bf16 = try moeBf16(&nm, text) } else .{ .moe = try moe(&nm, text) },
         .engram = if (has_engram) try engramTensors(&nm, text, one_based, stored) else null,
     };
 }
@@ -306,21 +338,34 @@ pub fn topAs(ck: *Checkpoint, text: Text, stored: Stored) !Top {
     };
 }
 
-/// The first MoE layer's routed experts name the build's storage: fused e4m3 tensors, or ModelOpt's per expert.
+/// The first MoE layer's routed experts name the build's storage: fused bf16, fused e4m3, or ModelOpt per expert.
 pub fn checkStored(ck: *Checkpoint, text: Text, stored: Stored) !void {
     const first = std.mem.indexOfScalar(@TypeOf(text.mlp_layer_types[0]), text.mlp_layer_types, .sparse) orelse return;
-    var buf: [80]u8 = undefined;
-    const name = switch (stored) {
-        .fp8 => try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.gate_up_proj", .{first}),
-        .nvfp4, .radix41 => try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.weight", .{first}),
-    };
-    if (!ck.has(name)) return error.UnsupportedQuantization;
+    var buf: [96]u8 = undefined;
+    var sbuf: [96]u8 = undefined;
+    switch (stored) {
+        .fp8 => {
+            const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.gate_up_proj", .{first});
+            const scale = try std.fmt.bufPrint(&sbuf, "model.layers.{d}.mlp.experts.gate_up_proj_scale_inv", .{first});
+            if (!ck.has(name) or !ck.has(scale)) return error.UnsupportedQuantization;
+        },
+        .bf16 => {
+            const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.gate_up_proj", .{first});
+            const scale = try std.fmt.bufPrint(&sbuf, "model.layers.{d}.mlp.experts.gate_up_proj_scale_inv", .{first});
+            if (!ck.has(name) or ck.has(scale)) return error.UnsupportedQuantization;
+        },
+        .nvfp4, .radix41 => {
+            const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.weight", .{first});
+            if (!ck.has(name)) return error.UnsupportedQuantization;
+        },
+    }
 }
 
-/// The build's MLP storage, its kernels loaded with AllKernels (`fp4_loaded`) and its tensors where the file says.
-pub fn storedFor(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ck: *Checkpoint, text: Text, fp4_loaded: bool) !Stored {
+/// The build's MLP storage, verified against loaded kernels (`fp4_loaded`, `bf16_loaded`) and tensors.
+pub fn storedFor(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ck: *Checkpoint, text: Text, fp4_loaded: bool, bf16_loaded: bool) !Stored {
     const stored = try Stored.read(gpa, io, dir);
-    if (stored != .fp8 and !fp4_loaded) return error.FormatNotLoaded;
+    if ((stored == .nvfp4 or stored == .radix41) and !fp4_loaded) return error.FormatNotLoaded;
+    if (stored == .bf16 and !bf16_loaded) return error.FormatNotLoaded;
     try checkStored(ck, text, stored);
     return stored;
 }

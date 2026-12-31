@@ -73,6 +73,7 @@ test "active KV spill: serving refuses at once while the worker holds the lock" 
     const tier = x.r.eviction.?;
     try support.wait(tier, written1);
     try x.keep(&p[1], 300);
+    while (tier.staged.load(.acquire) != 0) std.Thread.yield() catch {}; // so that hasPending() needs the lock
     try t.expect(!(tier_mod.Options{}).wait_lock);
     tier.o.wait_lock = false;
     {
@@ -84,6 +85,7 @@ test "active KV spill: serving refuses at once while the worker holds the lock" 
         try t.expect(tier.plan({}, all, 0) == null);
         try t.expect(tier.recall({}, all, 0) == null);
         try t.expect(tier.flight == null);
+        try t.expect(tier.pending(@splat(0)) and tier.hasPending()); // a busy worker reads as pending
     }
     tier.o.wait_lock = true;
     try t.expect(tier.plan({}, all, 0) != null); // the image was there to be found
@@ -460,4 +462,135 @@ test "active KV spill: keep-others refuses an unrelated restore without evicting
     try t.expectEqual(before, x.s.counts.evicted);
     try t.expectEqual(@as(usize, 1), x.s.entries.items.len);
     try t.expectEqual(other[0], x.s.entries.items[0].tokens[0]);
+}
+
+test "active KV spill: read completes immediately while background spill write is blocked" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const x = try Fixture.open("read-bypasses-write", 1 << 20);
+    defer x.close();
+    const p1 = support.fx.prompt(1101);
+    const p2 = support.fx.prompt(1102);
+    const p3 = support.fx.prompt(1103);
+    try x.keep(&p1, 300);
+    const K = @import("rows_fake.zig").Kept;
+    const saved: *K = @ptrCast(@alignCast(x.s.entries.items[0].saved));
+    const expected = try t.allocator.dupe(u8, saved.img);
+    defer t.allocator.free(expected);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+
+    // Block the write lane inside free() and queue two more spills behind it.
+    x.probe.entered.store(false, .release);
+    x.probe.block.store(true, .release);
+    try x.keep(&p2, 300);
+    x.s.remove(0);
+    try support.wait(&x.probe, struct {
+        fn ready(p: *support.Probe) bool {
+            return p.entered.load(.acquire);
+        }
+    }.ready);
+    try x.keep(&p3, 300);
+    x.s.remove(0);
+
+    // While the write thread is blocked, reading back p1 must complete on the dedicated read lane.
+    try t.expect(tier.plan({}, all, 0) != null);
+    try support.wait(tier, read1);
+    const b = try take(tier);
+    defer tier.drop(b);
+    try t.expectEqualSlices(u8, expected, b.payload[0..b.length]);
+    try t.expectEqual(@as(u64, 1), tier.written.load(.acquire));
+
+    // Unblock writes and verify remaining queued spills drain cleanly.
+    x.probe.allow.store(true, .release);
+    try support.wait(tier, written3);
+    try t.expectEqual(@as(usize, 0), x.probe.on_engine.load(.acquire));
+}
+
+const LoadGate = struct {
+    entered: std.Io.Event = .unset,
+    proceed: std.Io.Event = .unset,
+    fn load(ctx: ?*anyopaque, dir: []const u8, name: tier_mod.data.Name, cap: u64) !*tier_mod.data.Blob {
+        const g: *@This() = @ptrCast(@alignCast(ctx.?));
+        g.entered.set(t.io);
+        g.proceed.waitUncancelable(t.io);
+        return tier_mod.data.load(dir, name, cap);
+    }
+    fn freeOk(_: ?*anyopaque, _: [:0]const u8) ?u64 {
+        return std.math.maxInt(u64);
+    }
+};
+
+test "active KV spill: active read pins its record against concurrent prune until load completes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const x = try Fixture.open("pin-read", 1 << 20);
+    defer x.close();
+    const p1 = support.fx.prompt(1201);
+    try x.keep(&p1, 300);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+
+    var gate: LoadGate = .{};
+    defer gate.proceed.set(t.io);
+    const old = tier.o;
+    defer tier.o = old;
+    tier.o.ctx = &gate;
+    tier.o.load = LoadGate.load;
+    tier.o.free = LoadGate.freeOk;
+    try t.expect(tier.plan({}, all, 0) != null);
+    try gate.entered.waitTimeout(t.io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } });
+
+    // Bump generation so the writer's prune() runs while load() is still holding the record.
+    _ = tier.forget();
+    try std.Io.sleep(t.io, .fromMilliseconds(15), .awake);
+    try t.expectEqual(@as(usize, 1), support.fx.files(tier.dir, ".ev"));
+
+    // Release load(): reader drops the stale generation cleanly, then writer prunes the .ev file.
+    gate.proceed.set(t.io);
+    try support.wait(tier, struct {
+        fn done(s: *Store) bool {
+            return s.held.load(.acquire) == 0 and !s.hasPending();
+        }
+    }.done);
+    try t.expectEqual(@as(usize, 0), support.fx.files(tier.dir, ".ev"));
+}
+
+test "active KV spill: close keeps .owner flock held until an in-flight read finishes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const c = @import("sys").c;
+    const flock_fn = struct {
+        extern "c" fn flock(fd: c_int, operation: c_int) c_int;
+    }.flock;
+    const x = try Fixture.open("owner-lock-read", 1 << 20);
+    defer x.close();
+    const p1 = support.fx.prompt(1301);
+    try x.keep(&p1, 300);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+    var lock_buf: [1200]u8 = undefined;
+    const lock_path = try std.fmt.bufPrintSentinel(&lock_buf, "{s}/.owner", .{tier.dir}, 0);
+    var gate: LoadGate = .{};
+    tier.o.ctx = &gate;
+    tier.o.load = LoadGate.load;
+    tier.o.free = LoadGate.freeOk;
+    try t.expect(tier.plan({}, all, 0) != null);
+    try gate.entered.waitTimeout(t.io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } });
+    x.r.eviction = null;
+    const closer = try std.Thread.spawn(.{}, Store.close, .{tier});
+    var joined = false;
+    errdefer {
+        gate.proceed.set(t.io);
+        if (!joined) closer.join();
+    }
+    try std.Io.sleep(t.io, .fromMilliseconds(20), .awake);
+    const probe_fd = c.open(lock_path, .{ .ACCMODE = .RDWR, .NOFOLLOW = true, .CLOEXEC = true }, @as(c.mode_t, 0o600));
+    try t.expect(probe_fd >= 0);
+    defer _ = c.close(probe_fd);
+    try t.expect(flock_fn(probe_fd, 2 | 4) != 0);
+    gate.proceed.set(t.io);
+    closer.join();
+    joined = true;
+    try t.expectEqual(@as(c_int, 0), flock_fn(probe_fd, 2 | 4));
 }

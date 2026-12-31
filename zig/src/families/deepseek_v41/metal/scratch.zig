@@ -196,9 +196,12 @@ pub const Scratch = struct {
         const sgmm = try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false);
         s.sgmm_parts = L.take(s, &off, if (sgmm) attn.sgmm.scratchBytes(c.heads) else 0);
         // TF_DSV41_EXL3_EXACT's launches also hold their digits and flag lists (boot.zig reads the same switch)
-        const x3_exact = try @import("sys").environment.read(bool, "TF_DSV41_EXL3_EXACT", false);
+        const env = @import("sys").environment;
+        const x3_exact = try env.read(bool, "TF_DSV41_EXL3_EXACT", false);
         const x3_more = if (x3_exact) try pipelines.exl3.exact_dense.scratchBytes(c) else 0;
-        s.x3 = L.take(s, &off, @max(try pipelines.exl3.scratchBytes(c), x3_more));
+        // TF_DSV41_EXL3_ROUND's hold theirs for a full launch of every shape
+        const x3_round = if (try env.read(bool, "TF_DSV41_EXL3_ROUND", false)) try pipelines.exl3.round_dense.scratchBytes(c) else 0;
+        s.x3 = L.take(s, &off, @max(try pipelines.exl3.scratchBytes(c), @max(x3_more, x3_round)));
         return off;
     }
 

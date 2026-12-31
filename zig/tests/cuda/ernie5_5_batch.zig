@@ -75,10 +75,11 @@ fn windows(m: *Model, widths: []const usize, reverse: bool) !void {
     try check.expect(m.accepts(&b, streams), "valid batch refused", .{});
     try m.batchBody(&b, streams);
     for (b.parts(), 0..) |p, i| {
-        try m.head(p.offset, p.n, p.half);
+        try m.head(streams[i], p.offset, p.n, p.half);
         const got = try capture(a, m, p.offset, p.n, p.half);
         try check.sameBytes("batch tap, residual and head", got, refs[i]);
-        if (i > 0) {
+        // Only rank 0 keeps a verify window's taps: the other rank writes a split prompt chunk's rows alone.
+        if (i > 0 and m.mine(0)) {
             const rb = m.taps.?.rowBytes();
             const other = try a.alloc(u8, rb);
             try read(m, m.taps.?.buf, other);
@@ -191,6 +192,47 @@ fn slots(m: *Model, f: *const ernie.weights.Moe) !void {
     }
 }
 
+/// Compare both layouts with the whole head on the same residual rows, including the row sent to the next draw.
+fn sampledHeads(m: *Model) !void {
+    try ernie.halves.prepare(m);
+    const tmp = m.sampled_parts;
+    const pitch = @as(usize, m.w.config.vocab) * @sizeOf(f32);
+    const want = try m.gpa.alloc(u8, m.heads() * pitch);
+    defer m.gpa.free(want);
+    const got = try m.gpa.alloc(u8, want.len);
+    defer m.gpa.free(got);
+    var tokens: [ernie.model.window_rows]u32 = undefined;
+    for (&tokens, 0..) |*id, i| id.* = @intCast(41 + 13 * i);
+    for (1..tokens.len + 1) |n| {
+        const bytes = n * pitch;
+        var st = try m.openFor(n + 1);
+        defer m.close(&st);
+        @memset(want[0..bytes], 0xff);
+        try put(m, tmp, want[0..bytes]);
+        try m.feed(&st, &.{31});
+        try read(m, tmp, got[0..pitch]);
+        try check.sameBytes("prompt touched the verify halves", got[0..pitch], want[0..pitch]);
+
+        st.purpose = .price;
+        try m.feedWindow(&st, tokens[0..n]);
+        try read(m, tmp, got[0..bytes]);
+        try check.sameBytes("pricing touched the verify halves", got[0..bytes], want[0..bytes]);
+        try read(m, m.logits, want[0..bytes]);
+        st.purpose = .serve;
+        try m.head(&st, 0, n, false);
+        try read(m, m.logits, got[0..bytes]);
+        try check.sameBytes("sampled FP32 window", got[0..bytes], want[0..bytes]);
+
+        try read(m, tmp, got[0..bytes]);
+        const half = pitch / 2;
+        for (0..2) |rank| for (0..n) |row| {
+            const src = (rank * n + row) * half;
+            const dst = row * pitch + rank * half;
+            try check.sameBytes("gathered vocabulary half", got[src..][0..half], want[dst..][0..half]);
+        };
+    }
+}
+
 pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     if ((world != 1 and world != 2) or rank < 0 or rank >= world) return error.BadRank;
     var lib: ?cuda.nccl.Library = if (world == 2) try cuda.nccl.Library.open() else null;
@@ -222,6 +264,7 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     try m.tap(&.{ 0, 1, w.config.layers - 1 });
     try m.page(8);
     m.shufflePages(7);
+    if (m.peer != null) try sampledHeads(&m);
     for (0..w.layers.len) |li| try projections(&m, li);
     try slots(&m, &w.layers[w.layers.len - 1].ffn.moe);
     for ([_][]const usize{ &.{ 1, 1 }, &.{ 1, 2 }, &.{ 1, 3 }, &.{ 7, 8 }, &.{ 8, 8 }, &.{ 1, 8, 3, 5 }, &.{ 7, 7, 7, 7 }, &.{ 5, 8, 8, 8 }, &.{ 6, 8, 8, 8 }, &.{ 7, 8, 8, 8 }, &.{ 8, 8, 8, 8 } }) |widths| {

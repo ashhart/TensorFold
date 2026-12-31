@@ -181,10 +181,11 @@ pub fn reportAttention(launch: attention_plan.Launch, rows: u32) void {
 pub fn depth(launch: @import("decode_depth.zig").Plan, on: bool, writer: ?*std.Io.Writer) bool {
     if (!on) return false;
     var buf: [256]u8 = undefined;
+    const rows = launch.fold_grid[0] / 24;
     const detail = std.fmt.bufPrint(&buf, "live_keys={d}; " ++
-        "prompt: one-row global decode stages shared KV once per original 1K state, then preserves both fold levels", .{launch.live_keys}) catch unreachable;
+        "prompt: {s} stages shared KV once per original 1K state, then preserves both fold levels", .{ launch.live_keys, if (rows == 1) "one-row global decode" else "straight global verify" }) catch unreachable;
     return core.emit(on, .{ .group = .inkling_metal_attention, .shape = .{
-        .rows = core.rowClass(1),
+        .rows = core.rowClass(rows),
         .context = core.contextClass(launch.live_keys),
         .segments = launch.active_subs,
         .format = 4,

@@ -22,6 +22,7 @@ pub const Config = server.Config;
 
 test {
     _ = @import("request_hardening_test.zig");
+    _ = @import("precog_param.zig");
     _ = @import("responses_tool_thinking_test.zig");
     _ = @import("imprint_forget_test.zig");
     _ = @import("session_park_live_test.zig");
@@ -573,9 +574,6 @@ test {
     _ = @import("tool_boilerplate_draft_test.zig");
     _ = @import("anthropic_tool_controls_test.zig");
     _ = @import("tool_loop_guard_test.zig");
-}
-
-test {
     _ = @import("responses_strict_compat_test.zig");
     _ = @import("responses_strict_test.zig");
     _ = @import("clamp_max_tokens_test.zig");

@@ -14,8 +14,9 @@ pub const nan_wins: Fault = .{ .token = "bad-nan", .drops = "a NaN logit wins", 
 pub const scale: Fault = .{ .token = "bad-scale", .drops = "the fp8 scale's bf16 rounding dropped", .edit = .{ .kernel = "tf_hy4_engram_lookup", .from = "const float scale = bf(precise::divide(", .to = "const float scale = (precise::divide(" } };
 pub const gain: Fault = .{ .token = "bad-gain", .drops = "every stream's key gain read from stream 0's", .edit = .{ .kernel = "tf_hy4_engram_apply", .from = "float(key_gain[gain + j])", .to = "float(key_gain[j])" } };
 pub const group: Fault = .{ .token = "bad-group", .drops = "every cell's scale and bias read from its row's first group", .edit = .{ .kernel = "tf_hy4_engram_gather", .from = "row * (head_width / 32) + i / 32", .to = "row * (head_width / 32)" } };
+pub const cross32: Fault = .{ .token = "bad-cross32", .drops = "6-bit codes crossing a 32-bit word boundary dropped", .edit = .{ .kernel = "tf_hy4_engram_gather", .from = "if (sh + bits > 32) val |= words[idx + 1] << (32 - sh);", .to = "if (false && sh + bits > 32) val |= words[idx + 1] << (32 - sh);" } };
 pub const round: Fault = .{ .token = "bad-round", .drops = "a bf16 rounding point added before the bias", .edit = .{ .kernel = "tf_dequant_unit", .from = "out[i] = scale * q + bias;", .to = "out[i] = bfloat(float(bfloat(float(scale) * float(q))) + float(bias));" } };
-pub const all = [_]Fault{ tail, tie, nan_wins, scale, gain, group, round };
+pub const all = [_]Fault{ tail, tie, nan_wins, scale, gain, group, cross32, round };
 
 fn editOf(fault: ?Fault) ?h.fl.Edit {
     return if (fault) |f| f.edit else null;

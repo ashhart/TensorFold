@@ -146,6 +146,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_TP` | release, tool, test | loads |
 | `TF_FLASHNEXT_TP_HOST_NAP` | release, tool, test | other |
 | `TF_FLASHNEXT_TP_SHARED_DRAWS` | release, tool, test | other |
+| `TF_FLASHNEXT_TP_SHARED_MTP` | release, tool, test | other |
 | `TF_FLASHNEXT_VERIFY_HOST_LOGITS` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_AHEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_ASYNC` | release, tool, test | other |
@@ -201,6 +202,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GLM_KV_HOST_GIB` | release, tool, test | other |
 | `TF_GLM_KV_HOST_SHARED` | release, tool, test | other |
 | `TF_GLM_KV_LIVE_HALF` | release, tool, test | other |
+| `TF_GLM_KV_RANKS` | release, tool, test | other |
 | `TF_GLM_KV_SHARE` | release, tool, test | other |
 | `TF_GLM_KV_SPLIT` | release, tool, test | other |
 | `TF_GLM_L2PF` | release, tool, test | other |
@@ -261,6 +263,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_HY4_COPIES` | release, tool, test | other |
 | `TF_HY4_DFLY` | release, tool, test | other |
 | `TF_HY4_DFLY_FP8_HEAD` | release, tool, test | other |
+| `TF_HY4_DFLY_FP8_LAYERS` | release, tool, test | other |
 | `TF_HY4_DFLY_GRAPH` | release, tool, test | other |
 | `TF_HY4_DRAFT_BITS` | release, tool, test | other |
 | `TF_HY4_ENGRAM` | release, tool, test | other |
@@ -354,6 +357,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_MUSE_GLIMMER_CVEC` | release, tool, test | loads |
 | `TF_MUSE_GLIMMER_CVEC_LAYERS` | release, tool, test | other |
 | `TF_MUSE_GLIMMER_CVEC_SCALE` | release, tool, test | other |
+| `TF_MUSE_GLIMMER_NAX_TREE_ATTN` | release, tool, test | other |
 | `TF_NCCL_LIB` | release, tool, test | loads |
 | `TF_NEMOCHONK_ADAPTIVE_TOPK` | test | other |
 | `TF_NEMOCHONK_DFLASH2_LBF11_NAX` | release, tool, test | other |
@@ -361,6 +365,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_NEMOCHONK_DFLASH2_SHORTLIST` | release, tool, test | other |
 | `TF_NEMOCHONK_DFLASH2_TREE` | release, tool, test | other |
 | `TF_NEMOCHONK_GRAPHS` | test | other |
+| `TF_NEMOCHONK_HEAD_SCREEN` | test | other |
 | `TF_NEMOCHONK_MTP` | release, tool, test | other |
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | release, tool, test | other |
 | `TF_NEMOCHONK_SHORTLIST` | test | other |

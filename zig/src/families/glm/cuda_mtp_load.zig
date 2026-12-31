@@ -51,7 +51,7 @@ pub fn draft(L: anytype, head_ck: *core.Checkpoint) !@import("cuda_tfq3.zig").Dr
             wide = try formats.mxfp8.wideRows(L.d, L.gpa, head_ck, "lm_head", L.w.share.vocab.lo, L.w.share.vocab.hi);
             break :r wide.?.ptr;
         },
-        .exl3, .exl3_pair, .fp8g, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair => return error.UnreadableFormat, // weights.load reads a head as bf16, MXFP8, TFQ3, or TFQ5
+        .exl3, .exl3_pair, .exl3_beside, .fp8g, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair, .tfq6 => return error.UnreadableFormat, // weights.load reads a head as bf16, MXFP8, TFQ3, or TFQ5
     };
     try quant.q4(qk, L.stream, rows, n, k, raw[0].ptr, raw[1].ptr, raw[2].ptr);
     var tiled: [3]u64 = undefined;
@@ -62,6 +62,17 @@ pub fn draft(L: anytype, head_ck: *core.Checkpoint) !@import("cuda_tfq3.zig").Dr
     try q4.pack(tk, L.stream, raw[0].ptr, raw[1].ptr, raw[2].ptr, quantized);
     try L.stream.synchronize();
     return .{ .q4 = quantized };
+}
+
+test "Weights.draftHead serves standalone draft_head without loading MTP layer weights" {
+    const c: @import("config.zig").Config = .{};
+    var w: weights.Weights = .{ .gpa = std.testing.allocator, .config = c, .share = try @import("cuda_shard.zig").Share.of(&c, 0, 1) };
+    try std.testing.expect(w.draftHead() == null);
+    w.draft_head = .{ .bf16 = .{ .w = 0x1000, .n = 77440, .k = 4096 } };
+    try std.testing.expectEqual(@as(usize, 77440), w.draftHead().?.outputs());
+    w.draft_head = null;
+    w.mtp = .{ .enorm = 0, .hnorm = 0, .eh = 0, .norm = 0, .layer = undefined, .draft = .{ .bf16 = .{ .w = 0x2000, .n = 154880, .k = 4096 } } };
+    try std.testing.expectEqual(@as(usize, 154880), w.draftHead().?.outputs());
 }
 
 test {

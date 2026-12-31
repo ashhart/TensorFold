@@ -29,6 +29,7 @@ pub const units = [_]Unit{
     .{ .key = "exl3_moe_prefill", .src = "nc_exl3_moe_prefill.cu" },
     .{ .key = "tp", .src = "nc_tp.cu" },
     .{ .key = "vision", .src = "nc_vision.cu" },
+    .{ .key = "head_screen", .src = "nc_head_screen.cu" },
 };
 
 const headers = [_][]const u8{
@@ -38,6 +39,10 @@ const headers = [_][]const u8{
     "nc_experts_common.cuh",
     "nc_dense_common.cuh",
     "nc_exl3_moe_common.cuh",
+    "nc_head_screen_common.cuh",
+    "nc_head_screen_scan.cuh",
+    "nc_head_screen_seed.cuh",
+    "nc_head_screen_rescore.cuh",
 };
 
 const common_headers = [_][]const u8{
@@ -349,6 +354,7 @@ pub fn steps(
             .imports = &.{
                 .{ .name = "cuda", .module = stack.cuda },
                 .{ .name = "core", .module = stack.core },
+                .{ .name = "lanes", .module = stack.lanes },
                 .{ .name = "nemochonk_cuda", .module = nc_mod },
             },
         });

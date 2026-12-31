@@ -121,7 +121,8 @@ chooses the math the native engine runs:
 Nemotron 3.5 Super VL runs `checkpoint` by default on Blackwell. Nemotron 3.5 Lightning's NVFP4 checkpoint runs `full`
 and refuses `checkpoint` for now. Nemotron 3.5 Decision's ModelOpt NVFP4/FP8 checkpoint runs `checkpoint` by default
 and refuses `--precision full` (its BF16 checkpoint refuses `--precision`). Both modes keep the KV cache in bf16, and
-the layers the checkpoint stores in bf16 stay bf16.
+the layers the checkpoint stores in bf16 stay bf16. A folder with [TFQ v6 shards](recipes/nemotron-3.5.md) beside its
+safetensors refuses `--precision`: those matrices read 8-bit rows of their own, which neither mode names.
 
 Each mode is exact on its own terms: drafted replies equal `"draft": false`, resumed requests equal fresh ones,
 concurrent streams equal their solo runs, and two GPUs give one GPU's tokens. The two modes give different tokens from

@@ -10,6 +10,7 @@ const registry = @import("core").registry;
 const Ops = @import("ops.zig").Ops;
 const counting = @import("../launches/util.zig").counting;
 const exl3 = @import("exl3.zig");
+const nvfp4 = @import("nvfp4.zig");
 const Error = t.Error;
 const Tensor = t.Tensor;
 const Affine = t.Affine;
@@ -32,7 +33,7 @@ fn affineOf(proj: Projection, h: mlx.Matrix) Affine {
 
 /// matmul(x, proj) for a projection of any format: fp32 when `f32_out`, else x's kind (the MLX rules of `affine`).
 pub fn project(o: Ops, x: Tensor, proj: Projection, m: usize, f32_out: bool) Error!Tensor {
-    if (proj.nvfp4) |h| return nvfp4Project(o, x, proj, h, m, f32_out);
+    if (proj.nvfp4) |h| return nvfp4.project(o, x, proj, h, m, f32_out);
     if (proj.fp8) |h| return fp8Project(o, x, proj, h, m, f32_out);
     if (proj.exl3) |h| return exl3.project(o, x, proj, h, m, f32_out);
     switch (proj.handle orelse {
@@ -68,12 +69,35 @@ pub fn project(o: Ops, x: Tensor, proj: Projection, m: usize, f32_out: bool) Err
             const out: Tensor = .{ .ptr = try o.arena.take(m * proj.n * 2), .kind = .bf16 };
             // the counting stream sizes the arena: no product runs on its addresses
             if (o.stream == counting) return out;
+            if (o.draft_bf16 and launches.draft.bf16GemmFits(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k)) {
+                try launches.draft.bf16Gemm(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k, o.stream);
+                return out;
+            }
             const b = o.blas orelse return error.BadShape;
             if (b.stream.handle != o.stream) return error.BadShape;
             b.project(x.ptr, h.weight, out.ptr, m, proj.n, proj.k) catch |err| return if (err == error.Invalid) error.BadShape else error.HipFailed;
             return out;
         },
     }
+}
+
+/// matmul(x, proj) directly into caller-provided `out` (m, proj.n); returns false when unsupported.
+pub fn projectInto(o: Ops, x: Tensor, proj: Projection, m: usize, out: Tensor) Error!bool {
+    if (proj.nvfp4 != null or proj.fp8 != null or proj.exl3 != null) return false;
+    const h = switch (proj.handle orelse return error.BadShape) {
+        .bf16 => |b| b,
+        .mlx, .dense => return false,
+    };
+    if (m == 0 or x.kind != .bf16 or out.kind != .bf16) return error.BadShape;
+    if (o.stream == counting) return true;
+    if (o.draft_bf16 and launches.draft.bf16GemmFits(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k)) {
+        try launches.draft.bf16Gemm(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k, o.stream);
+        return true;
+    }
+    const b = o.blas orelse return error.BadShape;
+    if (b.stream.handle != o.stream) return error.BadShape;
+    b.project(x.ptr, h.weight, out.ptr, m, proj.n, proj.k) catch |err| return if (err == error.Invalid) error.BadShape else error.HipFailed;
+    return true;
 }
 
 /// silu(gate) x up into `act` (m, n / 2) from an interleaved gate/up BF16 projection (n, k), in the WMMA epilogue.
@@ -89,15 +113,19 @@ pub fn projectSilu(o: Ops, x: Tensor, proj: Projection, m: usize, act: Tensor) E
 
 /// Up to four products of the same `m` rows in one launch; false, nothing launched, when no grouped tile takes them.
 pub fn projectGroup(o: Ops, x: Tensor, ps: []const Projection, m: usize, outs: []Tensor) Error!bool {
+    if (ps.len >= 2 and ps[0].nvfp4 != null) return nvfp4.group(o, x, ps, m, outs);
     var ws: [4]Affine = undefined;
     if (ps.len > ws.len) return false;
-    // a decoded projection (NVFP4, FP8) has no grouped tile: false sends the caller to the plain product
+    // a decoded projection without records (unpacked NVFP4, FP8) has no grouped tile
     for (ps, ws[0..ps.len]) |pr, *w| switch (pr.handle orelse return false) {
         .mlx => |h| w.* = affineOf(pr, h),
         .dense, .bf16 => return false,
     };
     return affineGroup(o, x, ws[0..ps.len], m, outs);
 }
+
+/// Fused NVFP4 gate and up with silu(gate) * up in the WMMA epilogue, BF16 out; null when unsupported.
+pub const projectSwiglu = nvfp4.swiglu;
 
 /// The routed gate and up with the activation as the epilogue; null when the format or the tile does not take it.
 pub fn projectRoutedAct(o: Ops, x: Tensor, proj: Projection, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize, limit: f32) Error!?Tensor {
@@ -239,7 +267,7 @@ pub fn projectRoutedPlainRelu2(
 
 /// matmul_routed on a stack of experts: the plan's first `live` items (the rest are empty) in one launch; out fp32.
 pub fn projectRouted(o: Ops, x: Tensor, proj: Projection, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize, expert_rows: usize, live: usize) Error!u64 {
-    if (proj.nvfp4) |h| return nvfp4Routed(o, x, proj, h, items, count, members, pairs, x_div, rows);
+    if (proj.nvfp4) |h| return nvfp4.routed(o, x, proj, h, items, count, members, pairs, x_div, rows);
     switch (proj.handle orelse return error.BadShape) {
         .mlx => |h| return affineRouted(o, x, affineOf(proj, h), items, count, members, pairs, x_div, rows, expert_rows, live),
         .dense, .bf16 => return error.BadShape,
@@ -248,11 +276,19 @@ pub fn projectRouted(o: Ops, x: Tensor, proj: Projection, items: u64, count: usi
 
 /// gather_rows: `n` embedding rows of a table of any format with a row gather, by device ids, dequantized into `out`.
 pub fn embedRows(o: Ops, table: Projection, ids: u64, n: usize, out: Tensor) Error!void {
+    if (table.nvfp4) |h| {
+        if (h.codes == 0 or h.scale == 0 or h.globals != 0 or table.k % 16 != 0) return error.BadShape;
+        const kind: t.Kind = switch (h.tables) {
+            .f32 => .f32,
+            .bf16 => .bf16,
+            .f16 => .f16,
+        };
+        return o.l.tf_embed_nvfp4(p(h.codes), p(h.scale), @backingInt(kind), h.global, @ptrFromInt(ids), int(n), int(table.k), p(out.ptr), @backingInt(out.kind), o.stream);
+    }
     switch (table.handle orelse return error.BadShape) {
         .mlx => |h| return embedAffine(o, affineOf(table, h), ids, n, out),
         .dense => |h| try o.l.tf_embed_dense(p(h.weight), @backingInt(try kindOf(h.dtype)), @ptrFromInt(ids), int(n), int(table.k), p(out.ptr), @backingInt(out.kind), o.stream),
         .bf16 => |h| try o.l.tf_embed_dense(p(h.weight), @backingInt(t.Kind.bf16), @ptrFromInt(ids), int(n), int(table.k), p(out.ptr), @backingInt(out.kind), o.stream),
-        // ModelOpt quantizes linear modules; an embedding table is BF16 or a float table in every checkpoint it writes
     }
 }
 
@@ -462,67 +498,6 @@ fn fp8Project(o: Ops, x: Tensor, proj: Projection, h: quant.fp8.Matrix, m: usize
     return narrow;
 }
 
-/// An NVFP4 product: the checkpoint's codes and group scales as stored, e2m1 decoded in flight by one kernel.
-fn nvfp4Project(o: Ops, x: Tensor, proj: Projection, h: quant.nvfp4.Matrix, m: usize, f32_out: bool) Error!Tensor {
-    if (m == 0 or x.kind != .bf16 or !o.bf16 or h.globals != 0) {
-        return error.BadShape;
-    }
-    if (proj.n == 0 or proj.k == 0 or proj.k % 32 != 0) {
-        return error.BadShape;
-    }
-    const wide: Tensor = .{ .ptr = try o.arena.take(m * proj.n * 4), .kind = .f32 };
-    // the counting stream sizes the arena: no product runs on its addresses, and its kind is the one stored
-    if (o.stream == counting) return .{ .ptr = try o.arena.take(m * proj.n * (if (f32_out) 4 else x.kind.size())), .kind = if (f32_out) .f32 else x.kind };
-    const launched = @import("../launches/nvfp4.zig");
-    const w: launched.Weight = .{
-        .x = x.ptr,
-        .words = h.codes,
-        .scale = .{ .p = h.scale, .kind = @backingInt(h.tables) },
-        .out = wide.ptr,
-        .m = int(m),
-        .n = int(proj.n),
-        .k = int(proj.k),
-        .global = h.global,
-    };
-    // one product for every row count, so a row's bits do not depend on how many rows its round carries
-    launched.Kernels.gemmGo(&o.l.nvfp4, o.l.r, w, o.stream) catch |err|
-        return if (err == error.Invalid) error.BadShape else error.HipFailed;
-    if (f32_out) return wide;
-    const narrow: Tensor = .{ .ptr = try o.arena.take(m * proj.n * x.kind.size()), .kind = x.kind };
-    try o.cast(wide, narrow, m * proj.n);
-    return narrow;
-}
-
-/// Routed NVFP4 experts over hip.moe (items, members); out (pairs, N) fp32.
-fn nvfp4Routed(o: Ops, x: Tensor, proj: Projection, h: quant.nvfp4.Matrix, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize) Error!u64 {
-    if (pairs == 0 or count == 0 or rows == 0 or x_div == 0 or x.kind != .bf16 or !o.bf16 or
-        proj.n == 0 or proj.k == 0 or proj.k % 32 != 0 or h.globals == 0 or h.experts == 0 or (h.split_globals and proj.n % 2 != 0))
-    {
-        return error.BadShape;
-    }
-    const out = try o.arena.of(f32, pairs * proj.n);
-    if (o.stream == counting) return out;
-    const launched = @import("../launches/nvfp4.zig");
-    const arg: launched.Routed = .{
-        .x = x.ptr,
-        .words = h.codes,
-        .scale = .{ .p = h.scale, .kind = @backingInt(h.tables) },
-        .globals = h.globals,
-        .out = out,
-        .items = items,
-        .members = members,
-        .x_div = int(x_div),
-        .m = int(rows),
-        .n = int(proj.n),
-        .k = int(proj.k),
-        .split_globals = @intFromBool(h.split_globals),
-        .experts = int(h.experts),
-    };
-    launched.Kernels.routedGo(&o.l.nvfp4, o.l.r, arg, int(count), o.stream) catch |err|
-        return if (err == error.Invalid) error.BadShape else error.HipFailed;
-    return out;
-}
-
 test "a grouped product declines both ModelOpt formats; plain NVFP4 refuses stacks and routed validates before counting" {
     var arena = @import("../arena.zig").Arena.counting();
     const o: Ops = .{ .l = undefined, .bf16 = true, .stream = null, .arena = &arena };
@@ -533,9 +508,41 @@ test "a grouped product declines both ModelOpt formats; plain NVFP4 refuses stac
     try std.testing.expect(!(try projectGroup(o, x, &.{ nv, fp }, 1, &outs)));
     const stack: Projection = .{ .n = 1024, .k = 2048, .nvfp4 = .{ .codes = 1, .scale = 2, .tables = .bf16, .global = 1, .globals = 3, .split_globals = true, .experts = 4 } };
     try std.testing.expectError(error.BadShape, project(o, x, stack, 1, true));
-    try std.testing.expectError(error.BadShape, nvfp4Routed(o, x, stack, stack.nvfp4.?, 1, 1, 1, 1, 0, 1));
+    try std.testing.expectError(error.BadShape, nvfp4.routed(o, x, stack, stack.nvfp4.?, 1, 1, 1, 1, 0, 1));
     const no_exp: Projection = .{ .n = 1024, .k = 2048, .nvfp4 = .{ .codes = 1, .scale = 2, .tables = .bf16, .global = 1, .globals = 3, .split_globals = true, .experts = 0 } };
-    try std.testing.expectError(error.BadShape, nvfp4Routed(o, x, no_exp, no_exp.nvfp4.?, 1, 1, 1, 1, 1, 1));
+    try std.testing.expectError(error.BadShape, nvfp4.routed(o, x, no_exp, no_exp.nvfp4.?, 1, 1, 1, 1, 1, 1));
     const odd: Projection = .{ .n = 1025, .k = 2048, .nvfp4 = stack.nvfp4 };
-    try std.testing.expectError(error.BadShape, nvfp4Routed(o, x, odd, odd.nvfp4.?, 1, 1, 1, 1, 1, 1));
+    try std.testing.expectError(error.BadShape, nvfp4.routed(o, x, odd, odd.nvfp4.?, 1, 1, 1, 1, 1, 1));
+}
+
+test "non-drafter bf16 projections stay on rocBLAS even when gfx12 draft BF16 tiles fit" {
+    const Mock = struct {
+        var launches_n: usize = 0;
+        fn launch(_: @import("../abi.zig").Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: @import("../abi.zig").Stream, _: [*c]?*anyopaque, _: [*c]?*anyopaque) callconv(.c) @import("../abi.zig").Result {
+            launches_n += 1;
+            return 0;
+        }
+    };
+    var rt: @import("../runtime.zig").Runtime = undefined;
+    rt.api.hipModuleLaunchKernel = Mock.launch;
+    var launcher: launches.Launcher = undefined;
+    launcher.r = &rt;
+    launcher.dense.wmma12 = true;
+    launcher.draft.bf16_gemm_16x16_wk8 = .{ .r = &rt, .handle = @ptrFromInt(0x100) };
+
+    var arena = @import("../arena.zig").Arena.counting();
+    const x: Tensor = .{ .ptr = 0x1000, .kind = .bf16 };
+    const dst: Tensor = .{ .ptr = 0x4000, .kind = .bf16 };
+    const bf16_proj: Projection = .{ .n = 256, .k = 256, .handle = .{ .bf16 = .{ .weight = 0x2000 } } };
+
+    Mock.launches_n = 0;
+    const non_draft: Ops = .{ .l = &launcher, .bf16 = true, .stream = null, .arena = &arena };
+    try std.testing.expectError(error.BadShape, project(non_draft, x, bf16_proj, 16, false));
+    try std.testing.expectError(error.BadShape, projectInto(non_draft, x, bf16_proj, 16, dst));
+    try std.testing.expectEqual(@as(usize, 0), Mock.launches_n);
+
+    const draft_ops: Ops = .{ .l = &launcher, .bf16 = true, .stream = null, .arena = &arena, .draft_bf16 = true };
+    _ = try project(draft_ops, x, bf16_proj, 16, false);
+    try std.testing.expect(try projectInto(draft_ops, x, bf16_proj, 16, dst));
+    try std.testing.expectEqual(@as(usize, 2), Mock.launches_n);
 }

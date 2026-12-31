@@ -1,14 +1,11 @@
 // Packed row-major NVFP4: E2M1 nibbles, unsigned E4M3 block16 scales, FP32 projection globals.
 #include "d3_common.h"
+#include "../core/fp4_e8m0.h"
 
 struct Fp4Projection { device const uchar* w; device const uchar* s; device const float* global; };
 struct Fp4Expert { Fp4Projection g, u, d; };
 struct Fp4Args { uint K, N, prompt, cap, slots; };
 
-inline float fp4_value(uchar code) {
-  const float values[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
-  return (code & 8) ? -values[code & 7] : values[code & 7];
-}
 inline float fp4_scale(uchar code) {
   const uint exp = (code >> 3) & 15, mant = code & 7;
   return exp ? ldexp(1.0f + float(mant) / 8.0f, int(exp) - 7) : float(mant) / 512.0f;
@@ -16,12 +13,14 @@ inline float fp4_scale(uchar code) {
 inline float fp4_row(Fp4Projection w, uint n, uint K, device const bf16* x, uint lane) {
   float acc = 0.0f;
   for (uint k = lane * 16; k < K; k += 512) {
+    const device uchar* p = w.w + (ulong)n * (K / 2) + k / 2;
+    const uint w0 = uint(p[0]) | (uint(p[1]) << 8u) | (uint(p[2]) << 16u) | (uint(p[3]) << 24u);
+    const uint w1 = uint(p[4]) | (uint(p[5]) << 8u) | (uint(p[6]) << 16u) | (uint(p[7]) << 24u);
+    float v[16];
+    k3_fp4_unpack8(w0, v);
+    k3_fp4_unpack8(w1, v + 8);
     float block = 0.0f;
-    for (uint j = 0; j < 16; ++j) {
-      const uchar b = w.w[(ulong)n * (K / 2) + (k + j) / 2];
-      const uchar code = (j & 1) ? (b >> 4) : (b & 15);
-      block = fma(fp4_value(code), b2f(x[k + j]), block);
-    }
+    for (uint j = 0; j < 16; ++j) block = fma(v[j] * 16384.0f, b2f(x[k + j]), block);
     acc = fma(block, fp4_scale(w.s[(ulong)n * (K / 16) + k / 16]), acc);
   }
   return simd_sum(acc) * w.global[0];

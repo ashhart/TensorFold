@@ -108,10 +108,6 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
     if (fsr_options.refuse(o, problem)) return null;
-    if (o.horizonKvRefusal()) |why| {
-        problem.* = why;
-        return null;
-    }
     if (o.remote_prefill.on() and !std.mem.eql(u8, o.model_type, "qwen3_5")) {
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
         return null;

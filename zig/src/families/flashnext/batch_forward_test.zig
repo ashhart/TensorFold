@@ -9,7 +9,7 @@ const Engine = @import("engine.zig").Engine;
 const be = lanes.backend;
 const a0 = std.testing.allocator;
 
-fn buffers(v: anytype, b: fz.Buf) void {
+pub fn buffers(v: anytype, b: fz.Buf) void {
     const T = @TypeOf(v.*);
     if (T == fz.Buf) {
         v.* = b;
@@ -25,7 +25,7 @@ fn buffers(v: anytype, b: fz.Buf) void {
         else => {},
     }
 }
-fn site(r: *fz.Run, role: []const u8) !void {
+pub fn site(r: *fz.Run, role: []const u8) !void {
     for (@import("roles_gen.zig").entries) |entry| {
         if (!std.mem.startsWith(u8, entry.site, role) or entry.site[role.len] != '|') continue;
         const text = for (@import("kernel_sources").flashnext_gen.sources) |source| {
@@ -72,6 +72,7 @@ pub fn check(verify: Verify, keep: Keep) !void {
     m.r = &r;
     m.has_mtp = r.has_mtp;
     m.cap = 128;
+    m.horizon = null;
     m.ple.sizes = @splat(1);
     const lane: fz.Lane = .{ .six = .{ .wq = dummy, .sbt = dummy } };
     m.head = lane;

@@ -288,7 +288,7 @@ pub const Kv = struct {
 
     pub fn drain(k: *Kv) !void {
         try k.runner.stream.synchronize();
-        try k.dev.io.synchronize();
+        try k.dev.drainIo();
     }
     pub fn close(k: *Kv) !void {
         try k.drain();

@@ -8,15 +8,26 @@ const engine = @import("engine.zig");
 const ling_lanes = @import("lanes.zig");
 const tp = @import("tp.zig");
 const weights = @import("weights.zig");
+const vision_mod = @import("cuda_vision.zig");
 
 pub const model_type = "bailing_hybrid";
 pub const cuda_also_model_types: []const []const u8 = &.{"bailing_moe_v3_vl"};
-pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3" };
+pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3", "fitq" };
+pub const takes_drafter = true;
 pub const default_context: i64 = 8192;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
 
-pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, room: ?Room = null };
+pub const Options = struct {
+    context: usize,
+    drafts: bool,
+    segments: usize = 1,
+    slide: bool = false,
+    room: ?Room = null,
+    drafter: ?[]const u8 = null,
+    mtp_confidence: ?f64 = null,
+    vision: ?vision_mod.Limits = null,
+};
 
 /// Server reading of this rank's room after load (stream admission budget); null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
@@ -37,6 +48,8 @@ pub const Loaded = struct {
     lone: ?LoneRun = null,
     target: *engine.Engine, // the prompt cache keeps this engine's states (snap_*)
     peer_room: ?Peer = null, // rank 0: the server admits streams by this when it is smaller than its own
+    draft_kind: ?[]const u8 = null,
+    vision: ?*vision_mod.Images = null,
 };
 
 /// Positions a sequence holds: `context` plus a verify window, a multiple of 64.
@@ -58,6 +71,27 @@ pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64
     const p = tp.place(tp.env) catch return total;
     if (p.world == 1) return total;
     return weights.size.rankBytesAt(a, io, dir, p.rank, p.world) catch total; // each buffer the loader keeps
+}
+
+/// Device bytes the vision tower takes on this rank (rank 0 only), 0 without a vision_config.
+pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, world: u32) !u64 {
+    _ = world;
+    const p = tp.place(tp.env) catch return vision_mod.Images.weightBytes(a, io, dir, rank);
+    return vision_mod.Images.weightBytes(a, io, dir, p.rank);
+}
+
+/// Device bytes the DSpark drafter takes on this rank (0 when drafting is off or no --drafter dir).
+pub fn drafterWeightBytes(a: std.mem.Allocator, io: std.Io, o: anytype) !u64 {
+    if (!o.drafts) return 0;
+    const ddir = o.drafter orelse return 0;
+    const p = tp.place(tp.env) catch tp.Place{ .rank = 0, .world = 1 };
+    const cfg_path = try std.fs.path.join(a, &.{ o.dir, "config.json" });
+    defer a.free(cfg_path);
+    const json = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
+    defer a.free(json);
+    var why: @import("config.zig").Why = .{};
+    const tc = try @import("config.zig").parse(a, json, &why);
+    return @import("cuda_dspark_weights.zig").rankBytes(a, io, ddir, &tc, p.world);
 }
 
 /// What this build serves: contexts within the native window (no YaRN, no split latent cache past it).
@@ -102,7 +136,13 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.* = .{ .gpa = gpa, .e = undefined };
     if (p.world > 1) own.group = try tp.group(io, p);
     errdefer if (own.group) |*g| g.close();
-    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .context = o.context, .group = if (own.group) |*g| g else null });
+    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{
+        .capacity = capacity(o.context),
+        .context = o.context,
+        .group = if (own.group) |*g| g else null,
+        .drafter = if (o.drafts) o.drafter else null,
+        .vision = o.vision,
+    });
     errdefer own.e.deinit();
     var peer: ?Peer = null;
     if (own.group) |*g| {
@@ -128,7 +168,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         }
         own.e.asleep = cuda.tp_watch.open(); // the other ranks begin asleep: the first step wakes them
     }
-    own.lanes = .{ .e = own.e };
+    own.lanes = .{ .e = own.e, .mtp_confidence = o.mtp_confidence };
     return .{
         .backend = own.lanes.backend(),
         .facts = own.lanes.facts(),
@@ -138,10 +178,12 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         .deinit = close,
         .target = own.e,
         .peer_room = peer,
+        .draft_kind = if (own.e.dspark != null) "DSpark" else null,
+        .vision = own.e.images,
     };
 }
 
-/// What the ranks must agree on: config.json's bytes, the context, the checkpoint's identity and every shard byte.
+/// What the ranks must agree on: config.json, context, vision flag, drafter content identity, checkpoint bytes.
 fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes: [32]u8) ![32]u8 {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
@@ -149,9 +191,103 @@ fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes
     defer gpa.free(text);
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(text);
-    h.update(std.mem.asBytes(&[_]u64{o.context}));
+    const has_drafter = o.drafts and o.drafter != null;
+    h.update(std.mem.asBytes(&[_]u64{ o.context, @intFromBool(o.vision != null), @intFromBool(has_drafter) }));
+    if (has_drafter) {
+        const ddir = o.drafter.?;
+        const dp = try std.fs.path.join(gpa, &.{ ddir, "config.json" });
+        defer gpa.free(dp);
+        const dt = try std.Io.Dir.cwd().readFileAlloc(io, dp, gpa, .limited(8 << 20));
+        defer gpa.free(dt);
+        h.update(dt);
+        h.update(&try drafterIdentity(gpa, io, ddir));
+    }
     h.update(&try core.checkpoint_identity.identity(gpa, io, dir)); // the index, each shard's name, size and header
     h.update(&bytes);
+    return h.finalResult();
+}
+
+/// Complete checkpoint content identity for the exact DSpark shard(s) `cuda_dspark_weights` opens.
+fn drafterIdentity(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const draft_path = try std.fs.path.join(a, &.{ dir, "draft_model.safetensors" });
+    if (std.Io.Dir.cwd().openFile(io, draft_path, .{})) |file| {
+        file.close(io);
+        return hashDraftShards(gpa, io, a, dir, &.{"draft_model.safetensors"}, null);
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    }
+    // Exact shard list `Checkpoint.openModel` maps (via `checkpoint_plan.Plan.read`).
+    const full_paths = try core.checkpoint.shardFiles(gpa, io, dir);
+    defer core.checkpoint.freeShardFiles(gpa, full_paths);
+    const idx_path = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+    const idx_text: ?[]const u8 = std.Io.Dir.cwd().readFileAlloc(io, idx_path, a, .limited(1 << 26)) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    const names = try a.alloc([]const u8, full_paths.len);
+    const pfx_len = dir.len + 1;
+    for (full_paths, names) |p, *dst| {
+        std.debug.assert(p.len > pfx_len and p[dir.len] == '/');
+        dst.* = p[pfx_len..];
+    }
+    return hashDraftShards(gpa, io, a, dir, names, idx_text);
+}
+
+/// Hash config.json, optional index text, every opened shard's header, and every shard's full bytes.
+fn hashDraftShards(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, dir: []const u8, names: []const []const u8, index_text: ?[]const u8) ![32]u8 {
+    var meta = std.crypto.hash.sha2.Sha256.init(.{});
+    const cfg = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 26));
+    try core.checkpoint_identity.hashJsonValue(&meta, try std.json.parseFromSliceLeaky(std.json.Value, a, cfg, .{}), false);
+    if (index_text) |t| meta.update(t);
+
+    const root = try core.digest_cache.environmentRoot(gpa);
+    defer if (root) |p| gpa.free(p);
+    const want = try core.checkpoint_identity.blobHashes(a, io, dir, names);
+    var files_hash = std.crypto.hash.sha2.Sha256.init(.{});
+    const Reader = struct {
+        io: std.Io,
+        pub fn read(self: @This(), f: std.Io.File, n: u64) !core.digest_cache.Value {
+            var buf: [256 * 1024]u8 = undefined;
+            var sh = std.crypto.hash.sha2.Sha256.init(.{});
+            var at: u64 = 0;
+            while (at < n) {
+                const got = try f.readPositionalAll(self.io, buf[0..@intCast(@min(buf.len, n - at))], at);
+                if (got == 0) return error.FileShrank;
+                sh.update(buf[0..got]);
+                at += got;
+            }
+            return .{ .sha256 = sh.finalResult() };
+        }
+    };
+    const cache: core.digest_cache.Cache = .{ .root = root };
+    for (names, want) |name, w| {
+        const path = try std.fs.path.join(a, &.{ dir, name });
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        const size = try file.length(io);
+        var head_len: [8]u8 = undefined;
+        if (try file.readPositionalAll(io, &head_len, 0) != 8) return error.BadHeader;
+        const hlen = core.safetensors.headerSize(std.mem.readInt(u64, &head_len, .little), size) catch return error.BadHeader;
+        const hdr = try a.alloc(u8, hlen);
+        if (try file.readPositionalAll(io, hdr, 8) != hdr.len) return error.BadHeader;
+        core.checkpoint_identity.hashShard(&meta, name, size, hdr);
+
+        const cached = try cache.get(gpa, io, path, false, Reader{ .io = io });
+        if (!cached.key.equal(try core.digest_cache.Key.of(file, io))) return error.DigestFileChanged;
+        if (w) |expected| if (!std.mem.eql(u8, &cached.value.sha256, &expected)) return error.ShardBytesDiffer;
+        files_hash.update(name);
+        files_hash.update(&cached.value.sha256);
+    }
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update("TensorFold draft checkpoint v2");
+    const meta_digest = meta.finalResult();
+    const content_digest = files_hash.finalResult();
+    h.update(&meta_digest);
+    h.update(&content_digest);
     return h.finalResult();
 }
 
@@ -230,17 +366,22 @@ pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
 /// The server's words for this family's refusals.
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
-        error.Quant => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: the log names what config.json has",
-        error.LingFormat => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: NVFP4 checkpoints are not loaded yet",
+        error.Quant => "Ling on CUDA reads bf16, FP8 block-128, EXL3 and FITQ 2.0 packs: the log names what config.json has",
+        error.LingFormat => "Ling on CUDA reads bf16, FP8 block-128, EXL3 and FITQ 2.0 packs: NVFP4 checkpoints are not loaded yet",
+        error.BadFitqShape, error.UnknownFitqCode, error.MissingFitq => "Ling on CUDA FITQ 2.0 checkpoint has an unsupported code, rotation, or shape",
         error.LingContext => "Ling on CUDA serves up to the checkpoint's max_position_embeddings (up to 1,048,576): lower --context",
-        error.NoDraftHead => "Ling on CUDA drafts from the prompt's own text only: its MTP/DSpark head is not loaded yet",
+        error.NoDraftHead => "Ling on CUDA has no draft head loaded: pass --drafter <dspark-dir> or draft from prompt copies",
+        error.BadDSparkConfig, error.UnsupportedDSpark => "Ling on CUDA --drafter takes a BF16 LingV3ForCausalLMDSparkMLA checkpoint",
+        error.DraftForAnotherTarget => "Ling on CUDA --drafter targets a different model geometry than this checkpoint",
+        error.NoVision => "this Ling checkpoint has no vision tower or was opened without --vision",
+        error.UnsupportedQwenVision => "Ling on CUDA --vision takes a Qwen3-VL ViT checkpoint matching this model's hidden_size",
         error.InfiniteBiasPair => "a MoE layer's expert_bias puts +inf and -inf in one routing group (it scores NaN): the log names it",
         error.QuantizedRouter => "Ling's routing kernels read a bf16 router (mlp.gate): this checkpoint quantized it",
         error.PromptTooLong => "the prompt and its reply exceed the window: raise --context",
         error.NoRank => "Ling at TP over hosts: set TF_LING_RANK and TF_LING_WORLD (1 or 2) on every host, or neither for one GPU",
         error.TpWorld => "Ling on CUDA runs on one GPU or two ranks: set TF_LING_WORLD to 1 or 2",
         error.NoCommId => "Ling's ranks meet over NCCL: with TF_LING_WORLD 2, set NCCL_COMM_ID to rank 0's address:port on every host",
-        error.TpFormat => "TP=2 reads bf16, FP8 block-128 or EXL3 packs (their 128-wide blocks are the cuts): serve NVFP4 on one GPU",
+        error.TpFormat => "TP=2 reads bf16, FP8 block-128, EXL3 or FITQ 2.0 packs: serve NVFP4 on one GPU",
         error.TpShape => "this checkpoint's heads or widths do not split into two shares of whole 128-wide blocks (the log names which)",
         error.RopeScaling => "config.json sets rope_scaling: Ling on CUDA runs the plain rope within the native window",
         else => null,
@@ -331,4 +472,76 @@ test "the ranks' digest covers the weights: one config.json with two different p
     }
     try std.testing.expect(!std.mem.eql(u8, &got[0], &got[1]));
     try std.testing.expectEqualSlices(u8, &got[0], &got[2]);
+}
+
+test "the ranks' digest covers DSpark drafter weights for both model.safetensors and draft_model.safetensors" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root_dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+
+    const head = "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
+    var len: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len, head.len, .little);
+    const target_dir = try std.fs.path.join(a, &.{ root_dir, "target" });
+    try tmp.dir.createDirPath(io, "target");
+    try tmp.dir.writeFile(io, .{ .sub_path = "target/config.json", .data = try @import("synth.zig").configJson(a, .bf16, 2) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "target/model.safetensors", .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+    const tc = try core.checkpoint_identity.Content.start(std.testing.allocator, io, target_dir, false);
+    const target_bytes = try tc.finish();
+    const draft_cfg = "{\"architectures\":[\"LingV3ForCausalLMDSparkMLA\"],\"num_hidden_layers\":1}";
+
+    for ([_][]const u8{ "model.safetensors", "draft_model.safetensors" }) |shard_name| {
+        const sub_a = try std.fmt.allocPrint(a, "draft_a_{s}", .{shard_name});
+        const sub_b = try std.fmt.allocPrint(a, "draft_b_{s}", .{shard_name});
+        const sub_c = try std.fmt.allocPrint(a, "draft_c_{s}", .{shard_name});
+        try tmp.dir.createDirPath(io, sub_a);
+        try tmp.dir.createDirPath(io, sub_b);
+        try tmp.dir.createDirPath(io, sub_c);
+        const dir_a = try std.fs.path.join(a, &.{ root_dir, sub_a });
+        const dir_b = try std.fs.path.join(a, &.{ root_dir, sub_b });
+        const dir_c = try std.fs.path.join(a, &.{ root_dir, sub_c });
+
+        for ([_][]const u8{ sub_a, sub_b, sub_c }) |sub| {
+            try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "config.json" }), .data = draft_cfg });
+        }
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub_a, shard_name }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub_b, shard_name }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x80\x3f" }) });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub_c, shard_name }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+
+        const da = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = dir_a }, target_bytes);
+        const db = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = dir_b }, target_bytes);
+        const dc = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = dir_c }, target_bytes);
+        const no_draft = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = false, .drafter = dir_a }, target_bytes);
+        try std.testing.expect(!std.mem.eql(u8, &da, &db));
+        try std.testing.expectEqualSlices(u8, &da, &dc);
+        try std.testing.expect(!std.mem.eql(u8, &da, &no_draft));
+    }
+
+    // Fallback multi-shard unindexed dir: identical model.safetensors, differing secondary model*.safetensors.
+    const head_b = "{\"y\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
+    var len_b: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len_b, head_b.len, .little);
+    const multi_subs = [_][]const u8{ "multi_a", "multi_b", "multi_c" };
+    const multi_vals = [_][]const u8{ "\x00\x00\x00\x00", "\x00\x00\x80\x3f", "\x00\x00\x00\x00" };
+    var multi_dirs: [3][]const u8 = undefined;
+    var multi_digests: [3][32]u8 = undefined;
+    for (multi_subs, multi_vals, &multi_dirs, &multi_digests) |sub, val, *mdir, *md| {
+        try tmp.dir.createDirPath(io, sub);
+        mdir.* = try std.fs.path.join(a, &.{ root_dir, sub });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "config.json" }), .data = draft_cfg });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "model.safetensors" }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "model-extra.safetensors" }), .data = try std.mem.concat(a, u8, &.{ &len_b, head_b, val }) });
+        md.* = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = mdir.* }, target_bytes);
+    }
+    var ck_a = try core.Checkpoint.openModel(std.testing.allocator, io, multi_dirs[0]);
+    defer ck_a.close();
+    var ck_b = try core.Checkpoint.openModel(std.testing.allocator, io, multi_dirs[1]);
+    defer ck_b.close();
+    try std.testing.expect(!std.mem.eql(u8, (try ck_a.get("y")).bytes, (try ck_b.get("y")).bytes));
+    try std.testing.expect(!std.mem.eql(u8, &multi_digests[0], &multi_digests[1]));
+    try std.testing.expectEqualSlices(u8, &multi_digests[0], &multi_digests[2]);
 }

@@ -156,9 +156,36 @@ pub fn syncLogitsOffset(
 /// Maximum PLE rows that fit one slot of `TF_QWEN4_PLE_STAGING_BYTES`.
 pub const pleStagingRows = @import("cuda_ple_rows.zig").maxRowsForLimit;
 
-fn pleStagingFits(g: anytype, rows: usize) bool {
+/// True when `g.ple_staging` can stage `rows` contiguous BF16 PLE rows in one slot.
+pub fn pleStagingFits(g: anytype, rows: usize) bool {
     if (comptime !@hasField(@TypeOf(g.*), "ple_staging") or @TypeOf(g.ple_staging) == void) return false;
     return pleStagingRows(g.ple_staging.limit, g.c.ple_dim) >= rows;
+}
+
+fn stateBlocksGraph(state: anytype) bool {
+    const S = @typeInfo(@TypeOf(state)).pointer.child;
+    if (comptime @hasDecl(S, "hasFrameRotation")) {
+        if (state.hasFrameRotation()) return true;
+    }
+    if (comptime @hasDecl(S, "visionValue")) {
+        return state.visionValue() != null;
+    } else {
+        return state.vision != null;
+    }
+}
+
+/// Shared CUDA decode/verify graph admission gate including `TF_QWEN4_PLE_STAGING_BYTES`.
+pub fn canRunGraph(e: anytype, slot: anytype, rows: usize, allow_features: bool) !bool {
+    const G = @TypeOf(e.gpu);
+    if (comptime G.kind != .cuda or !@hasDecl(G, "has_decode_graph") or !G.has_decode_graph) return false;
+    if (!e.healthy()) return error.Qwen4EngineFailed;
+    if (e.gpu.hc_opt.embed_bcast == null) return false;
+    if (e.trace != null or e.gpu.profile != null or e.gpu.prompt_active or e.loop4hc != null or e.hc_cascade != null) return false;
+    if (!allow_features and e.features) return false;
+    if (stateBlocksGraph(&slot.state) or e.c.hidden != 2048 or e.c.streams != 4 or e.c.ple_count > 1) return false;
+    if (rows == 0 or rows > max_rows or rows > e.plan.rows) return false;
+    if (e.c.ple_count > 0 and !pleStagingFits(&e.gpu, rows)) return false;
+    return true;
 }
 
 /// Per-width capture/update/replay counters across `w=1..8`.
@@ -354,14 +381,8 @@ pub fn runVerifyGraph(
     p: *cfg.Problem,
 ) !bool {
     const G = @TypeOf(e.gpu);
-    if (comptime G.kind != .cuda or !@hasDecl(G, "has_decode_graph") or !G.has_decode_graph) return false;
-    if (!e.healthy()) return error.Qwen4EngineFailed;
-    if (e.gpu.hc_opt.embed_bcast == null) return false;
-    if (e.trace != null or e.gpu.profile != null or e.gpu.prompt_active or e.loop4hc != null or e.hc_cascade != null) return false;
-    if (slot.state.vision != null or e.c.hidden != 2048 or e.c.streams != 4 or e.c.ple_count > 1) return false;
     const rows = in_tokens.len;
-    if (rows == 0 or rows > max_rows or rows > e.plan.rows) return false;
-    if (e.c.ple_count > 0 and !pleStagingFits(&e.gpu, rows)) return false;
+    if (!try canRunGraph(e, slot, rows, true)) return false;
     const use_taps = e.features and !skip_taps;
     if (use_taps and (e.tap_count == 0 or e.tap_count > max_taps or e.tap_readout)) return false;
     for (in_tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
@@ -490,12 +511,7 @@ pub fn runDecodeM1(
     p: *cfg.Problem,
 ) !bool {
     const G = @TypeOf(e.gpu);
-    if (comptime G.kind != .cuda or !@hasDecl(G, "has_decode_graph") or !G.has_decode_graph) return false;
-    if (!e.healthy()) return error.Qwen4EngineFailed;
-    if (e.gpu.hc_opt.embed_bcast == null) return false;
-    if (e.trace != null or e.gpu.profile != null or e.gpu.prompt_active or e.loop4hc != null or e.hc_cascade != null or e.features) return false;
-    if (slot.state.vision != null or e.c.hidden != 2048 or e.c.streams != 4 or e.c.ple_count > 1) return false;
-    if (e.c.ple_count > 0 and !pleStagingFits(&e.gpu, 1)) return false;
+    if (!try canRunGraph(e, slot, 1, false)) return false;
     if (token >= e.c.vocab) return error.TokenOutOfRange;
     try slot.state.canBeginMode(1, false);
     const greedy = out_buf != null;

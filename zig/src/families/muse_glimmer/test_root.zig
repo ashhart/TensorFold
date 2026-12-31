@@ -27,4 +27,5 @@ test {
     _ = @import("tree_sample_test.zig");
     _ = @import("tree_sample_e2e_test.zig");
     _ = @import("attn_gqa16_test.zig");
+    _ = @import("nax_attn_test.zig");
 }

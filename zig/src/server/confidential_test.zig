@@ -60,6 +60,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ .flag = "--slide", .argv = &.{"--slide"} },
         .{ .flag = "--slide", .argv = &.{ "--slide-graph", "/tmp/graph" } },
         .{ .flag = "--compact-memory", .argv = &.{ "--compact-memory", "/tmp/notes" } },
+        .{ .flag = "--precog-dir", .argv = &.{ "--precog-dir", "/tmp/pckv" } },
         .{ .flag = "--cortheon", .argv = &.{"--cortheon"} },
         .{ .flag = "--vision-urls", .argv = &.{ "--vision", "--vision-urls" } },
         .{ .flag = "--vision-pdf", .argv = &.{ "--vision", "--vision-pdf" } },
@@ -74,6 +75,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
     }
     // GPU-only flags use direct Args here: this native host build does not serve all of them.
     try t.expectEqualStrings("--checkpoint-slots", confidential.kept(.{ .confidential = true, .checkpoint_slots = 1 }).?);
+    try t.expectEqualStrings("--horizon-kv", confidential.kept(.{ .confidential = true, .horizon_kv = "/tmp/horizon" }).?);
     try t.expectEqualStrings("--fsr-route-trace", confidential.kept(.{ .confidential = true, .fsr_trace = "/tmp/trace" }).?);
     // security: workspaces, media jobs and the remote prefill links keep or send request content as well
     const sent = [_]struct { []const u8, cli.Args }{
@@ -88,7 +90,6 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ "--myelin-day0", .{ .confidential = true, .myelin_day0 = true } },
         .{ "--myelin-cache-dir", .{ .confidential = true, .myelin_cache_dir = "/tmp/myelin-cache" } },
         .{ "--allow-myelin-install", .{ .confidential = true, .allow_myelin_install = true } },
-        .{ "--horizon-kv", .{ .confidential = true, .horizon_kv = "/tmp/hkv-cold" } },
     };
     for (sent) |c| {
         try t.expectEqualStrings(c[0], confidential.kept(c[1]).?);

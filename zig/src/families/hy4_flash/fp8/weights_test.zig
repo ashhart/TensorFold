@@ -146,3 +146,54 @@ test "fused experts: gate rows then up rows of gate_up_proj, down's inputs, each
     }
     try testing.expectError(error.SplitNotOnBlocks, cw.hostExperts(a, m, .{ .lo = 64, .len = 128 }));
 }
+
+test "bf16 fused experts: gate rows then up rows of gate_up_proj, down's inputs, exact rank offsets" {
+    const a = testing.allocator;
+    const fx16 = cuda.experts.Bf16Experts;
+    const e = 2;
+    const full = 64; // two 32-row rank shares
+    const l = 64; // two 32-col blocks
+    var gu: [e * 2 * full * l]u16 = undefined;
+    var dn: [e * l * full]u16 = undefined;
+    for (&gu, 0..) |*v, i| v.* = @truncate(i * 17 + 3);
+    for (&dn, 0..) |*v, i| v.* = @truncate(i * 23 + 11);
+    var m: names.Bf16Moe = undefined;
+    m.gate_up = tensor(.bf16, &.{ e, 2 * full, l }, std.mem.sliceAsBytes(&gu));
+    m.down = tensor(.bf16, &.{ e, l, full }, std.mem.sliceAsBytes(&dn));
+    for (0..2) |rank| {
+        const share = try partition.even(full, 32, rank, 2);
+        var h = try cw.hostBf16Experts(a, m, share);
+        defer h.deinit(a);
+        const w = share.len;
+        const per = w * l / 2;
+        for (0..e) |x| {
+            const gu_bytes = std.mem.sliceAsBytes(&gu)[x * 2 * full * l * 2 ..][0 .. 2 * full * l * 2];
+            const dn_bytes = std.mem.sliceAsBytes(&dn)[x * l * full * 2 ..][0 .. l * full * 2];
+            const want_gate = try a.alloc(u32, per);
+            defer a.free(want_gate);
+            const want_up = try a.alloc(u32, per);
+            defer a.free(want_up);
+            const want_down = try a.alloc(u32, per);
+            defer a.free(want_down);
+            fx16.packOne(want_gate, gu_bytes, l, share.lo, 0, w, l);
+            fx16.packOne(want_up, gu_bytes, l, full + share.lo, 0, w, l);
+            fx16.packOne(want_down, dn_bytes, full, 0, share.lo, l, w);
+            const got_gate = h.up[(2 * x) * per ..][0..per];
+            const got_up = h.up[(2 * x + 1) * per ..][0..per];
+            const got_down = h.down[x * per ..][0..per];
+            try testing.expectEqualSlices(u32, want_gate, got_gate);
+            try testing.expectEqualSlices(u32, want_up, got_up);
+            try testing.expectEqualSlices(u32, want_down, got_down);
+            try testing.expect(!std.mem.eql(u32, got_gate, got_up));
+            // Spot-check first packed word of up-plane and down-plane against exact source offsets.
+            const up_r0 = x * 2 * full * l + (full + share.lo) * l;
+            try testing.expectEqual(@as(u32, gu[up_r0]) | (@as(u32, gu[up_r0 + 1]) << 16), got_up[0]);
+            const dn_r0 = x * l * full + share.lo;
+            try testing.expectEqual(@as(u32, dn[dn_r0]) | (@as(u32, dn[dn_r0 + 1]) << 16), got_down[0]);
+        }
+    }
+    try testing.expectError(error.SplitNotOnBlocks, cw.hostBf16Experts(a, m, .{ .lo = 16, .len = 32 }));
+    var bad = m;
+    bad.down = tensor(.bf16, &.{ e, l, full / 2 }, std.mem.sliceAsBytes(&dn)[0 .. e * l * full]);
+    try testing.expectError(error.UnexpectedTensor, cw.hostBf16Experts(a, bad, .{ .lo = 0, .len = 32 }));
+}

@@ -116,6 +116,7 @@ pub const Drafter = struct {
     host_tree_params: [1]tree_mod.TreeParams = .{.{}},
     host_pos0: [1]i64 = .{0},
     ctx_graphs: CtxGraphCache = .{},
+    pair: ?@import("cuda_df2_pair.zig").Pair = null,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -311,6 +312,7 @@ pub const Drafter = struct {
     pub fn deinit(dr: *Drafter) void {
         dr.draft_graphs.deinit();
         dr.ctx_graphs.deinit();
+        if (dr.pair) |*p| p.deinit();
         for (dr.buffers.items) |*b| b.free();
         dr.buffers.deinit(dr.gpa);
         if (dr.vc.len > 0) dr.gpa.free(dr.vc);
@@ -401,8 +403,7 @@ pub const Drafter = struct {
                 try dr.q4_ops.launchQkvgEx(s, dr.c16, qm.mma, qm.so, dr.q, Q, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, dr.splitk_buf, B, H, 4);
             } else {
                 try dr.runMat(s, dr.c16, ly.q_proj, dr.q, B, Q, H, false);
-                try dr.runMat(s, dr.c16, ly.k_proj, dr.k_tmp, B, KV, H, false);
-                try dr.runMat(s, dr.c16, ly.v_proj, dr.v_tmp, B, KV, H, false);
+                try dr.mats.runPair(s, dr.c16, .{ ly.k_proj, ly.v_proj }, .{ dr.k_tmp, dr.v_tmp }, B, KV, H);
             }
             try dr.df_ops.launchQkNormRopeKv(
                 s,
@@ -443,8 +444,7 @@ pub const Drafter = struct {
                     try dr.q4_ops.launchGateUpSwiglu(s, dr.c16, gm.mma, gm.so, um.mma, um.so, dr.mlp_act, B, I, H);
                 },
                 .bf16, .nv => {
-                    try dr.runMat(s, dr.c16, ly.mlp_gate, dr.mlp_gate, B, I, H, false);
-                    try dr.runMat(s, dr.c16, ly.mlp_up, dr.mlp_up, B, I, H, false);
+                    try dr.mats.runPair(s, dr.c16, .{ ly.mlp_gate, ly.mlp_up }, .{ dr.mlp_gate, dr.mlp_up }, B, I, H);
                     try dr.base_ops.launchSwiglu(s, dr.mlp_gate, dr.mlp_up, dr.mlp_act, @as(u64, B) * I, .bf16);
                 },
             }

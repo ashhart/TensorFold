@@ -17,6 +17,7 @@ pub fn link(ptr: anytype, store: ?*@import("engine_api").prompt_cache.Store) voi
 
 pub fn prepare(e: anytype, budget: u64) !void {
     if (e.local.len > 0 and budget > 0) return error.SharesKeepNoStates; // a state copy holds one share's caches
+    if (e.c.kv_ranks and budget > 0) return error.KvRanksKeepNoStates; // and counts a row a position
     if (e.snap_pages != null or e.snaps.count() != 0) return error.SnapshotCacheMade;
     const count = std.math.cast(u32, budget / pages.page) orelse return error.SnapshotBudget;
     try e.snaps.ensureTotalCapacity(e.gpa, count);
@@ -57,6 +58,7 @@ pub fn keepAs(e: anytype, id: u64) !void {
     if (e.snaps.contains(id)) return error.StateKept;
     if (e.cur.st.pending != 0 or e.cur.st.mtp_len > e.cur.st.pos + @import("cuda_state.zig").window_rows)
         return error.NotAtMark;
+    if (e.cur.st.loop) |*k| if (!k.holds(e.cur.st.pos)) return error.NotAtMark; // GLM-5.4: its second keys moved on
     const pool = if (e.snap_pages) |*p| p else return error.NoSnapshotCache;
     const profiled = e.prompt_profs[0] != null;
     const started: i96 = if (profiled) std.Io.Clock.awake.now(e.io).toNanoseconds() else 0;
@@ -142,6 +144,7 @@ pub fn restore(e: anytype, id: u64) !void {
         copyOut(e, e.slot, s.pos);
         const kept = e.snaps.getPtr(id) orelse return error.NoKeptState;
         if (kept.home == null) return restore(e, id);
+        if (e.cur.st.loop) |*k| k.hold(kept.pos);
         var split = try layout.Plan.residentFor(&e.cur.st, &e.c, kept.pos, if (hasHead(e)) kept.mtp_len else null, kept.shared, kept.cur);
         if (kept.drafter_from != null) _ = try drafter_snap.span(e, &split.small);
         if (split.small.len != kept.len) return error.SnapshotSize;
@@ -160,6 +163,7 @@ pub fn restore(e: anytype, id: u64) !void {
     copyOut(e, e.slot, null);
     const kept = e.snaps.getPtr(id) orelse return error.NoKeptState;
     if (kept.len == 0) return error.UnsealedState;
+    if (e.cur.st.loop) |*k| k.hold(kept.pos);
     var plan = try layout.Plan.initFor(&e.cur.st, &e.c, kept.pos, if (hasHead(e)) kept.mtp_len else null, kept.shared, kept.cur);
     if (kept.drafter_from != null) _ = try drafter_snap.span(e, &plan);
     if (plan.len != kept.len) return error.SnapshotSize;

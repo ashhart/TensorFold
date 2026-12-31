@@ -163,8 +163,9 @@ pub const Pass = struct {
             for (l.backing()) |b| set.add(b);
         }
         if (x.w.head) |h| set.add(h.buf);
-        // TF_DSV41_EXL3_EXACT: load's copies of the drafter's trellises, which no other set holds
+        // TF_DSV41_EXL3_EXACT and _ROUND: load's copies of the drafter's trellises, which no other set holds
         if (x.p.x3) |*q| if (q.exact) |*l| for (l.unheld()) |b| set.add(b);
+        if (x.p.x3) |*q| if (q.round) |*l| for (l.copies.unheld()) |b| set.add(b);
         if (x.mk) |*m| for ([_]mtl.Buffer{ m.t.buf, m.o.buf }) |b| set.add(b);
         set.commit();
         set.requestResidency();

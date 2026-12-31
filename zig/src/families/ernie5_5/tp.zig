@@ -24,10 +24,25 @@ fn planSpin(link: ?[]const u8, own: u64) u64 {
 /// What rank 0 asks of the other rank's model before it runs the same on its own (follower.zig replays them).
 pub const Op = enum(i64) { stop = 0, open = 1, close = 2, feed = 3, window = 4, rewind = 5, save = 6, restore = 7, drop = 8, greedy = 9, draft = 10, batch = 11, batch_format = 12, taps = 13 };
 
+pub const Purpose = @import("hca_local.zig").Purpose;
+
+/// An open names the head policy on both ranks, independent of earlier streams or interrupted pricing.
+pub const Open = struct {
+    id: u64,
+    cap: u64,
+    purpose: Purpose,
+
+    pub fn start(o: Open, m: anytype) !model.Stream {
+        var st = try m.openFor(o.cap);
+        st.purpose = o.purpose;
+        return st;
+    }
+};
+
 /// An op and its arguments: `id` a stream's (rank 0's lane), `sid` a kept state's.
 pub const Call = union(Op) {
     stop: void,
-    open: struct { id: u64, cap: u64 },
+    open: Open,
     close: struct { id: u64 },
     feed: Rows,
     window: Rows,
@@ -51,6 +66,7 @@ pub fn encode(gpa: std.mem.Allocator, c: Call, out: *std.ArrayList(i64)) !void {
     try out.append(gpa, @backingInt(@as(Op, c)));
     switch (c) {
         .stop => {},
+        .open => |o| try out.appendSlice(gpa, &.{ @intCast(o.id), @intCast(o.cap), @backingInt(o.purpose) }),
         .batch => |*b| try b.write(gpa, out),
         .batch_format => |v| try out.append(gpa, @backingInt(v)),
         .taps => |layers| for (layers) |l| try out.append(gpa, l),
@@ -70,6 +86,11 @@ pub fn decode(gpa: std.mem.Allocator, words: []const i64, ids: *std.ArrayList(u3
     const f = words[1..];
     switch (op) {
         .stop => return if (f.len == 0) .stop else error.BadPlan,
+        .open => {
+            if (f.len != 3) return error.BadPlan;
+            const purpose = std.enums.fromInt(Purpose, f[2]) orelse return error.BadPlan;
+            return .{ .open = .{ .id = @intCast(f[0]), .cap = @intCast(f[1]), .purpose = purpose } };
+        },
         .batch => return .{ .batch = try Batch.read(f) },
         .batch_format => {
             if (f.len != 1) return error.BadPlan;
@@ -314,7 +335,7 @@ test "every call encodes to words that decode to it" {
     var ids: std.ArrayList(u32) = .empty;
     defer ids.deinit(gpa);
     const rows = [_]u32{ 201215, 0, 7 };
-    const calls = [_]Call{ .stop, .{ .open = .{ .id = 3, .cap = 4103 } }, .{ .close = .{ .id = 3 } }, .{ .feed = .{ .id = 4, .ids = &rows } }, .{ .window = .{ .id = 5, .ids = rows[0..1] } }, .{ .rewind = .{ .id = 4, .len = 99 } }, .{ .save = .{ .id = 4, .at = 1000, .sid = 2 } }, .{ .restore = .{ .id = 6, .sid = 2 } }, .{ .drop = .{ .sid = 2 } }, .{ .greedy = .{ .id = 7, .ids = rows[1..] } }, .{ .draft = .{ .pending = 201215 } }, .{ .taps = &rows } };
+    const calls = [_]Call{ .stop, .{ .open = .{ .id = 3, .cap = 4103, .purpose = .price } }, .{ .close = .{ .id = 3 } }, .{ .feed = .{ .id = 4, .ids = &rows } }, .{ .window = .{ .id = 5, .ids = rows[0..1] } }, .{ .rewind = .{ .id = 4, .len = 99 } }, .{ .save = .{ .id = 4, .at = 1000, .sid = 2 } }, .{ .restore = .{ .id = 6, .sid = 2 } }, .{ .drop = .{ .sid = 2 } }, .{ .greedy = .{ .id = 7, .ids = rows[1..] } }, .{ .draft = .{ .pending = 201215 } }, .{ .taps = &rows } };
     for (calls) |c| {
         try encode(gpa, c, &words);
         const back = try decode(gpa, words.items, &ids);
@@ -337,7 +358,7 @@ test "words no encode writes are refused" {
     const gpa = std.testing.allocator;
     var ids: std.ArrayList(u32) = .empty;
     defer ids.deinit(gpa);
-    const bad = [_][]const i64{ &.{}, &.{9}, &.{11}, &.{-1}, &.{ 0, 1 }, &.{ 1, 3 }, &.{ 3, 4, 2, 5 }, &.{ 3, 4, 1, 1 << 40 }, &.{ 3, 4, std.math.maxInt(i64) }, &.{ 8, 2, 2 }, &.{13}, &.{ 13, 1 << 40 }, &.{ 13, 1, 2, 3, 4, 5 } };
+    const bad = [_][]const i64{ &.{}, &.{9}, &.{11}, &.{-1}, &.{ 0, 1 }, &.{ 1, 3 }, &.{ 1, 3, 5 }, &.{ 1, 3, 5, 2 }, &.{ 1, 3, 5, 1, 0 }, &.{ 3, 4, 2, 5 }, &.{ 3, 4, 1, 1 << 40 }, &.{ 3, 4, std.math.maxInt(i64) }, &.{ 8, 2, 2 }, &.{13}, &.{ 13, 1 << 40 }, &.{ 13, 1, 2, 3, 4, 5 } };
     for (bad) |w| try std.testing.expectError(error.BadPlan, decode(gpa, w, &ids));
     std.testing.refAllDecls(@This());
 }

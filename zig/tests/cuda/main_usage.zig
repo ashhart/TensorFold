@@ -132,9 +132,11 @@ pub const usage =
     \\  ernie5_5-long <ckpt> <tokens>  a release cut by layers through a long prompt: greedy draws on the stream's own rows, on shuffled pool pages whole and in chunks, and on two virtual ranks on pages, logits byte for byte
     \\  ernie5_5-tfq6             TFQ v6 routed experts at ERNIE 5.5's widths through launchMoe with SiTU: one call, steps of 4 and of 1, and each half of the experts alone, byte for byte, at A16 and A8
     \\  tfq6-a8-staged            batched A8 MoE kernels' staged loop, X in it or ahead, byte for byte the former loop: rates 1-12, su or none, fp32/bf16, 1-40 rows
+    \\  tfq6-project              dense TFQ6 at 6 bits under A8: 1 to 8 rows in one launch bit-equal to one-row launches; full GLM's o_proj cut by heads, the ranks summed
+    \\  nemotron-tfq6 [SHARDS PLAIN]  Mamba and attention matrices in BF16, FP8 and TFQ v6: rows bit-equal to one-row launches, times; with folders, every matrix cut_mixers.py cut into PLAIN against its shard
     \\  tfq6-expert-rows          TFQ6 routed experts for a window: grouped, planned, one-launch and split gate/up rows bit-equal to one-row launches, controls red
     \\  ernie-tfq6-a8-tile        TFQ6 BF16-act prompt tiles: exact stages, three controls and single-rank times
-    \\  tfq6-rows-contract        TFQ6 A16 dense decode: each row bit-equal to its single-row launch, gates 1-4, the row-split control red
+    \\  tfq6-rows-contract        TFQ6 dense decode, A16 and 6-bit A8: each row bit-equal to its single-row launch, gates 1-4, a control of each and a bf16 sum red
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
     \\  ernie5_5-dsp-tap          ERNIE 5.5's DSpark tap (a row's 4 mHC streams averaged in fp32, rounded once): contract gates 1-4, controls red
     \\  ernie5_5-dsp-pick         ERNIE 5.5's DSpark pick (MultiMax(logits + bias), the lowest greatest index, its Markov row): contract gates 1-4, controls red
@@ -225,6 +227,7 @@ pub const usage =
     \\  qwen-pdl-stress           int8 prompt -> head norms -> FP8 RoPE: fixed PDL launches == all-plain bytes on GB10
     \\  qwen-table                qwen35's gdn_pre, conv_commit, gdn_chain, tf_q35k_conv: _table on pieces == main's, red controls
     \\  rope-yarn                 YaRN rope in tf_q35_rope, tf_q35_rope8 and tf_q36m_norm_rope against float64, to 1M
+    \\  glm-kv-ranks <ckpt>       full GLM's latent cache rows over its three ranks against rows on every rank, bit for bit
     \\  glm-loop-mla              GLM-5.4 looped MLA against its lane model: batch vs rows alone, chunk vs decode, controls red
     \\  kernel-contract-limits DIR   each registered launch against release SMs or sm_110 in DIR's fatbins
     \\  pocket-contract           Nemotron's pocket kernels (learned neurons) through gates 1-4, controls red

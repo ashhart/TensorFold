@@ -64,6 +64,10 @@ pub const Open = struct {
     /// --moe-top-k: served routed experts a token (Eq.4; null: the checkpoint's num_experts_per_tok).
     moe_top_k: ?i64 = null,
     ple_on_ssd: bool = false,
+    /// --horizon-kv: the folder attention keys and values past the newest --horizon-window tokens are kept in.
+    horizon_kv: ?[]const u8 = null,
+    horizon_window: ?u32 = null,
+    precog: bool = false, // --precog-dir: requests may splice and capture rows in the session's own buffers
     fsr_trace: ?[]const u8 = null,
     remote_prefill: @import("lane_remote.zig").Flags = .{}, // --prefill-from and --mcdma-link (#1594 step 2b)
     /// --learn: where shared prompt states are kept on disk for later sessions and servers (null: off).
@@ -138,6 +142,4 @@ pub const Open = struct {
     /// --hc-cascade: standalone HC-Cascade v4.0 adapter file/dir, "off"/"none", or null for auto-detection.
     hc_cascade: ?[]const u8 = null,
     hc_cascade_phase_gated: ?bool = null,
-    /// --horizon-kv: HorizonKV chained-key radix cold-tier directory (ashhart/HKV#27, #28; null: off).
-    horizon_kv: ?[]const u8 = null,
 };

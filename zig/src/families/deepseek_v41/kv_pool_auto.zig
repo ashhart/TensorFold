@@ -294,7 +294,9 @@ pub fn bootSetup(
     const pool_want = (try parsePoolEnv(@intCast(limit), world)) != .off and !staged;
     m.carve = try kvs.openCarveout(gpa, &m.driver, pool_want, @import("sys").environment.Process{});
     const scr = kn.streamScratch(&m.cfg, limit, m.f.opts.prefill_rows);
-    const resident: u64 = if (lazy_on) 0 else scr;
+    const fg = @import("forward_glue.zig");
+    const plain_scr = fg.plainShardScratchBytes(&m.f, fg.plain_shard_max_rows);
+    const resident: u64 = (if (lazy_on) 0 else scr) + plain_scr;
     const required_ws = !pf.state(&m.f).k4_opportunistic;
     var ws: u64 = if (o.own_prefill and required_ws) try pf.workspaceBytes(&m.f, @intCast(m.f.opts.prefill_rows)) else 0;
     ws = @import("forward_prefill_cone.zig").bootWorkspace(&m.f, ws);

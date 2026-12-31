@@ -53,12 +53,24 @@ fn projMany(e: *const Engine, ops: *const nv.Ops, ws: []const Proj, x: u64, outs
         for (ws, outs) |w, out| try proj(e, ops, w, x, out, rows);
         return;
     }
-    try ops.linear().decodeMany(e.s, ws, .{ .x = x, .part = e.nv.part }, outs, rows);
+    try ops.decodeMany(e.s, ws, .{ .x = x, .part = e.nv.part }, outs, rows);
+}
+
+/// Output columns from which a target decode call can fuse its K slices: o and down, never the grouped q and gate.
+const fused_split_columns: usize = 6656;
+/// The widest pass that fuses its K slices; 64-row tiles keep the cluster.
+const fused_split_rows: usize = 32;
+
+/// One target pass's fuse_split_n: the narrowest fused call must still put two 64-column blocks on every SM.
+fn fusedSplit(rows: usize, sms: usize) usize {
+    return if (rows <= fused_split_rows and fused_split_columns / 64 >= 2 * sms) fused_split_columns else 0;
 }
 
 /// One batched NVFP4 pass over `chains`: prompt rows by the prompt GEMM, decode and verify rows by the lane.
 pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
-    const ops = e.nv.ops orelse return error.BuiltWithoutKernels;
+    var own = (e.nv.ops orelse return error.BuiltWithoutKernels).*; // the drafter keeps the original
+    own.lane.fuse_split_n = fusedSplit(total_rows, own.prompt.sms);
+    const ops = &own;
     const nw = &(e.w.nvfp4 orelse return error.UnsupportedDtype);
     if (!e.prompt_pass and total_rows > e.nv.rows) return error.BadWindow;
     const cfg = &e.w.config;

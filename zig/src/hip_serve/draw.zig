@@ -18,6 +18,8 @@ pub const Request = struct {
     mask: []const u32 = &.{},
     /// The row's logits copied here (the prompt's last row, kept for a masked first draw).
     keep: ?[]u16 = null,
+    /// FP32 host copy of the row's logits when the drawer serves FP32 logits.
+    keep_f32: ?[]f32 = null,
     /// The checkpoint's multiplicative penalty over prompt and reply tokens, applied once per seen token in FP32.
     repetition: f32 = 1,
     /// A checkpoint-forced final EOS, after its ordinary score processors.
@@ -49,7 +51,7 @@ pub const Request = struct {
 
 /// Whether a row is drawn on the host from the whole row.
 fn whole(r: Request) bool {
-    return r.mask.len > 0 or r.keep != null or r.repetition != 1 or r.penalties.active() or r.forced != null;
+    return r.mask.len > 0 or r.keep != null or r.keep_f32 != null or r.repetition != 1 or r.penalties.active() or r.forced != null;
 }
 
 fn greedy(s: ?lanes.Sampling) bool {
@@ -103,7 +105,7 @@ pub const Drawer = struct {
         @memset(host.bytes[screen_off..][0 .. max_screen_rows * 4], 0);
         var dev = try hip.DeviceBuffer.alloc(d, bytes);
         errdefer dev.free();
-        return .{ .gpa = gpa, .d = d, .dtype = dtype, .vocab = vocab, .rows = rows, .host = host, .dev = dev, .row = try hip.HostBuffer.alloc(d, vocab * 2) };
+        return .{ .gpa = gpa, .d = d, .dtype = dtype, .vocab = vocab, .rows = rows, .host = host, .dev = dev, .row = try hip.HostBuffer.alloc(d, vocab * dtype.byteSize()) };
     }
 
     pub fn deinit(w: *Drawer) void {
@@ -135,6 +137,7 @@ pub const Drawer = struct {
     pub fn draw(w: *Drawer, o: hip.ops.Ops, stream: hip.Stream, logits: hip.ops.Tensor, reqs: []const Request, out: []u32, argmaxed: bool) !void {
         const rows = reqs.len;
         if (rows > w.rows) return error.WindowTooWide;
+        const f32_logits = logits.kind == .f32;
         const ks = w.host.slice(i32)[0..rows];
         var stride: usize = 0;
         var any_greedy = false;
@@ -143,7 +146,7 @@ pub const Drawer = struct {
             if (whole(r)) continue;
             if (greedy(r.sampling)) {
                 any_greedy = true;
-            } else {
+            } else if (!f32_logits) {
                 const n = candidates(r.sampling.?, w.vocab);
                 k.* = @intCast(n);
                 stride = @max(stride, n);
@@ -151,13 +154,14 @@ pub const Drawer = struct {
         }
         const at = w.layout(stride);
         const base = w.dev.base();
-        if (any_greedy and !argmaxed) try o.argmaxRows(logits, rows, w.vocab, base + at.arg);
+        if (any_greedy and !argmaxed and !f32_logits) try o.argmaxRows(logits, rows, w.vocab, base + at.arg);
         if (stride > 0) {
             try hip.raw.upload(w.dev, 0, std.mem.sliceAsBytes(ks), stream.handle);
             try o.topkRows(logits, rows, w.vocab, base, stride, base + at.ids, base + at.vals);
         }
         const host = w.host.bytes;
-        if (any_greedy) try hip.raw.download(w.dev, at.arg, host[at.arg..][0 .. rows * 4], stream.handle);
+        const gpu_argmax = any_greedy and (argmaxed or !f32_logits);
+        if (gpu_argmax) try hip.raw.download(w.dev, at.arg, host[at.arg..][0 .. rows * 4], stream.handle);
         if (stride > 0) try hip.raw.download(w.dev, at.ids, host[at.ids..at.total], stream.handle);
         try stream.synchronize();
         const arg = view(i32, host[at.arg..][0 .. rows * 4]);
@@ -167,16 +171,26 @@ pub const Drawer = struct {
                 continue;
             }
             if (greedy(r.sampling)) {
-                out[i] = @intCast(arg[i]);
+                if (gpu_argmax) {
+                    out[i] = @intCast(arg[i]);
+                } else {
+                    const row = try w.downloadF32(stream, logits, i);
+                    out[i] = try sample.drawWide(w.gpa, row, null, r.position);
+                }
                 continue;
             }
             const s = r.sampling.?;
             const n: usize = @intCast(ks[i]);
             if (n == 0) {
-                const bytes = w.vocab * 2;
-                try hip.runtime.check(w.d.api.hipMemcpyDtoHAsync(w.row.bytes.ptr, @ptrFromInt(logits.ptr + i * bytes), bytes, stream.handle));
-                try stream.synchronize();
-                out[i] = try sample.draw(w.gpa, w.row.slice(u16)[0..w.vocab], w.dtype, s, r.position);
+                if (f32_logits) {
+                    const row = try w.downloadF32(stream, logits, i);
+                    out[i] = try sample.drawWide(w.gpa, row, s, r.position);
+                } else {
+                    const bytes = w.vocab * 2;
+                    try hip.runtime.check(w.d.api.hipMemcpyDtoHAsync(w.row.bytes.ptr, @ptrFromInt(logits.ptr + i * bytes), bytes, stream.handle));
+                    try stream.synchronize();
+                    out[i] = try sample.draw(w.gpa, w.row.slice(u16)[0..w.vocab], w.dtype, s, r.position);
+                }
                 continue;
             }
             const ids = view(i32, host[at.ids + i * stride * 4 ..][0 .. n * 4]);
@@ -191,14 +205,39 @@ pub const Drawer = struct {
         }
     }
 
+    fn downloadF32(w: *Drawer, stream: hip.Stream, logits: hip.ops.Tensor, i: usize) ![]f32 {
+        const bytes = w.vocab * 4;
+        if (w.row.bytes.len < bytes) return error.BadShape;
+        try hip.runtime.check(w.d.api.hipMemcpyDtoHAsync(w.row.bytes.ptr, @ptrFromInt(logits.ptr + i * bytes), bytes, stream.handle));
+        try stream.synchronize();
+        return w.row.slice(f32)[0..w.vocab];
+    }
+
     /// Row `i` downloaded whole: kept if asked, masked if asked, then drawn as an unmasked whole row is.
     fn drawWhole(w: *Drawer, stream: hip.Stream, logits: hip.ops.Tensor, i: usize, r: Request) !u32 {
+        if (logits.kind == .f32) {
+            const row = try w.downloadF32(stream, logits, i);
+            if (r.keep_f32) |k| @memcpy(k, row);
+            return w.drawHostF32(row, r);
+        }
         const bytes = w.vocab * 2;
         try hip.runtime.check(w.d.api.hipMemcpyDtoHAsync(w.row.bytes.ptr, @ptrFromInt(logits.ptr + i * bytes), bytes, stream.handle));
         try stream.synchronize();
         const row = w.row.slice(u16)[0..w.vocab];
         if (r.keep) |k| @memcpy(k, row);
         return w.drawHost(row, r);
+    }
+
+    /// A host FP32 row's token per `r`: its mask and processors applied in place, then greedy or the keyed draw.
+    pub fn drawHostF32(w: *const Drawer, row: []f32, r: Request) !u32 {
+        if (r.forced) |id| {
+            if (id >= row.len) return error.BadForcedToken;
+            if (r.mask.len > 0 and (id / 32 >= r.mask.len or (r.mask[id / 32] >> @intCast(id % 32)) & 1 == 0)) return error.NoAllowedToken;
+            return id;
+        }
+        if (r.mask.len > 0) sample.maskF32(row, r.mask);
+        if (r.repetition != 1 or r.penalties.active()) try process(w.gpa, row, r);
+        return sample.drawWide(w.gpa, row, r.sampling, r.position);
     }
 
     /// A host row's token per `r`: its mask applied in place, then greedy or the keyed draw.

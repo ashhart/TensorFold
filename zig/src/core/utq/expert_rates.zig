@@ -7,9 +7,9 @@ const Allocator = std.mem.Allocator;
 pub fn pairBit(cb: luts.CodebookId, rate: u8) ?u5 {
     if (!luts.validRateCodebook(rate, cb)) return null;
     return @intCast(switch (cb) {
-        .gauss128_i8 => rate - 3,
-        .gauss512_i8 => 5 + (rate - 8),
-        .gauss1024_i8 => 10 + (rate - 8),
+        .gauss128_i8 => if (rate == 2) @as(u8, 15) else rate - 3,
+        .gauss512_i8 => if (rate <= 12) 5 + (rate - 8) else 16 + (rate - 13),
+        .gauss1024_i8 => if (rate <= 12) 10 + (rate - 8) else 20 + (rate - 13),
     });
 }
 
@@ -52,7 +52,7 @@ pub const Source = union(enum) {
 
     pub fn read(self: Source, a: Allocator, tensors: anytype, prefix: []const u8, count: usize, n_rt: usize, n_cb: usize, words: usize) !Rates {
         const tiles = try std.math.mul(u64, n_rt, n_cb);
-        const min_words = try std.math.mul(u64, try std.math.mul(u64, tiles, count), fmt.tileWords(3));
+        const min_words = try std.math.mul(u64, try std.math.mul(u64, tiles, count), fmt.tileWords(2));
         if (words < min_words or words > std.math.maxInt(u32)) return error.InvalidTrellisTensor;
         const rates = try self.table(a, tensors, prefix, ".expert_bpw_x2", count);
         const ids = try self.table(a, tensors, prefix, ".expert_codebook_id", count);

@@ -14,6 +14,7 @@ pub const ROW: u64 = 10; // its bytes a row
 pub const Fake = struct {
     log: std.ArrayList(u64) = .empty,
     ends: [4]u32 = @splat(0),
+    starts: [4]u32 = @splat(0), // each context's window start, as the drafter's skip and addTaps leave it
     cur: u32 = 0,
     cand: [16][16]u32 = undefined,
     multi: [16][16][16]u32 = undefined,
@@ -34,9 +35,12 @@ pub const Fake = struct {
     pub fn skip(f: *Fake, n: u32) void {
         f.note(&.{ 1, f.cur, n });
         f.ends[f.cur] += n;
+        f.starts[f.cur] = f.ends[f.cur];
     }
     pub fn addTaps(f: *Fake, taps: *anyopaque, n: u32) !void {
         f.note(&.{ 2, f.cur, @intFromPtr(taps), n });
+        const done = n -| M.WIN;
+        if (done > 0) f.starts[f.cur] = @max(f.starts[f.cur], f.ends[f.cur] + done);
         f.ends[f.cur] += n;
     }
     pub fn absorbMulti(f: *Fake, items: []const M.Absorb) !void {
@@ -167,7 +171,7 @@ pub const Host = struct {
     }
 };
 
-/// main's private path (native/xpu_lanes.zig before the move), its drafter calls ported as they were.
+/// main's private path (native/xpu_lanes.zig before the move); its prompt feed is the function Lanes.onTaps calls.
 pub const Private = struct {
     d: *Fake,
     h: *Host,
@@ -178,13 +182,10 @@ pub const Private = struct {
     chain_n: [4]u32 = @splat(0),
 
     pub fn prefill(p: *Private, s: *Stream, slot: u32, at: u64) !void {
-        var skip: u64 = (s.prompt_len -| M.WIN) -| at;
-        for (p.h.chunks) |c| { // onTaps, a call per chunk
+        var skip: u32 = @intCast((s.prompt_len -| M.WIN) -| at);
+        for (p.h.chunks) |c| { // Lanes.onTaps, a call per chunk, through the function it calls
             try p.d.use(slot);
-            const k = @min(c.rows, skip);
-            skip -= k;
-            p.d.skip(@intCast(k));
-            if (k < c.rows) try p.d.addTaps(@ptrFromInt(BASE + k * ROW), @intCast(c.rows - k));
+            try ad.feedPrompt(p.d, @ptrFromInt(BASE), c.rows, &skip, ROW);
         }
         p.count = 0;
     }
@@ -542,4 +543,51 @@ test "draft sources: XPU adaptive depth prices low acceptance against each strea
     for (0..6) |_| try std.testing.expectEqual(@as(i64, 0), try rule.depth(a));
     try std.testing.expectEqual(@as(i64, 1), try rule.depth(a));
     try std.testing.expectEqual(@as(?u64, 16), slow.?.wait);
+}
+
+test "draft sources: a lone XPU DFlash2 prefill keeps the last WIN prompt rows after every chunk" {
+    for ([_]u32{ 1500, 2047, 2560, 28946, 30000 }) |len| {
+        var r: Run = .{};
+        defer r.deinit();
+        var skip: u32 = len -| M.WIN;
+        var at: u32 = 0;
+        while (at < len) : (at += 1024) { // the lone prompt pass: 1,024 rows a chunk, the last row with its chunk
+            try r.fake.use(0);
+            try ad.feedPrompt(&r.fake, @ptrFromInt(BASE), @min(1024, len - at), &skip, ROW);
+        }
+        try std.testing.expectEqual(len, r.fake.ends[0]);
+        try std.testing.expectEqual(len -| M.WIN, r.fake.starts[0]); // a chunk that skips no rows must not move it
+    }
+}
+
+test "draft sources: XPU DFlash2 keeps the last WIN prompt rows in the context after every chunk and the last token" {
+    const prompt = try gpa.alloc(u32, 30000);
+    defer gpa.free(prompt);
+    for (prompt, 0..) |*t, i| t.* = @intCast(i % 97);
+    for ([_]usize{ 2560, 28946, 30000 }) |len| {
+        var s = try Stream.init(gpa, .{ .id = "long", .prompt = prompt[0..len], .max_new = 8 });
+        defer s.deinit(gpa);
+        var chunks: std.ArrayList(Chunk) = .empty;
+        defer chunks.deinit(gpa);
+        var at: u64 = 0;
+        while (at < len - 1) { // the target's prompt pass: 4,096 rows a chunk, then the last token alone
+            const rows: u32 = @intCast(@min(4096, len - 1 - at));
+            try chunks.append(gpa, .{ .start = at, .rows = rows });
+            at += rows;
+        }
+        try chunks.append(gpa, .{ .start = len - 1, .rows = 1 });
+        var r: Run = .{};
+        defer r.deinit();
+        var dflash: ad.Adapter(M, Host) = .{ .d = &r.fake, .host = &r.host };
+        var x = try Drafted.init(gpa, r.host.backend(), dflash.drafter());
+        defer x.deinit();
+        r.host.owners[0] = &s;
+        r.host.chunks = chunks.items;
+        try x.backend().prefill(&s);
+        try std.testing.expectEqual(len - 1, r.fake.ends[0]); // the last row is the first draft's to absorb
+        try std.testing.expectEqual(len - M.WIN, r.fake.starts[0]); // a skip of no rows must not move it
+        try r.fake.addTaps(@ptrFromInt(BASE), 1);
+        const c0 = @max(r.fake.ends[0] -| M.WIN, r.fake.starts[0]); // the context the lattice's attention starts from
+        try std.testing.expectEqual(@as(u32, M.WIN), r.fake.ends[0] - c0);
+    }
 }

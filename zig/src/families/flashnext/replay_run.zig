@@ -44,6 +44,7 @@ pub const Run = struct {
     serial: bool = false,
     enc: mtl.ComputeEncoder = undefined,
     fsr: ?*@import("fsr_runtime.zig").Runtime = null,
+    horizon: ?*@import("horizon.zig").Home = null, // --horizon-kv: conversations' files and copy threads
     rotary_pipe: ?mtl.Pipeline = null,
     rotary_enabled: bool = false,
     rotary_buffer: ?mtl.Buffer = null,

@@ -1,0 +1,1450 @@
+{
+ "unit": "tokens a second: the reply's between its first and last token, all streams together, or the prompt's until the first token",
+ "arms": {
+  "M": "main, matrices in BF16 as released",
+  "H": "this head, the same folder",
+  "S": "this head, the matrices in TFQ v6 shards beside it",
+  "F": "this head, the matrices in FP8"
+ },
+ "cells": {
+  "cold prompt of 2,048 tokens": {
+   "M, launch 1": [
+    6378.32,
+    6472.4,
+    6447.36
+   ],
+   "H, launch 2": [
+    6421.33,
+    6478.32,
+    6510.93
+   ],
+   "S, launch 3": [
+    6694.85,
+    6713.87,
+    6721.87
+   ],
+   "F, launch 4": [
+    7416.36,
+    7361.61,
+    7383.85
+   ],
+   "F, launch 5": [
+    7333.7,
+    7340.48,
+    7372.73
+   ],
+   "S, launch 6": [
+    6752.91,
+    6743.48,
+    6738.79
+   ],
+   "H, launch 7": [
+    6425.74,
+    6459.68,
+    6425.21
+   ],
+   "M, launch 8": [
+    6500.59,
+    6425.76,
+    6461.18
+   ]
+  },
+  "cold prompt of 32,768 tokens": {
+   "M, launch 1": [
+    6218.04,
+    6198.24,
+    6193.48
+   ],
+   "H, launch 2": [
+    6213.59,
+    6204.9,
+    6207.13
+   ],
+   "S, launch 3": [
+    6547.67,
+    6516.47,
+    6538.12
+   ],
+   "F, launch 4": [
+    6998.29,
+    6994.53,
+    7004.49
+   ],
+   "F, launch 5": [
+    7002.16,
+    7003.5,
+    7010.18
+   ],
+   "S, launch 6": [
+    6544.45,
+    6539.63,
+    6536.8
+   ],
+   "H, launch 7": [
+    6203.71,
+    6203.98,
+    6204.81
+   ],
+   "M, launch 8": [
+    6208.27,
+    6196.34,
+    6197.88
+   ]
+  },
+  "cold prompt of 65,536 tokens": {
+   "M, launch 1": [
+    5192.41,
+    5184.84,
+    5188.73
+   ],
+   "H, launch 2": [
+    5189.14,
+    5194.65,
+    5200.82
+   ],
+   "S, launch 3": [
+    5428.12,
+    5427.31,
+    5427.38
+   ],
+   "F, launch 4": [
+    5755.29,
+    5749.93,
+    5747.94
+   ],
+   "F, launch 5": [
+    5752.3,
+    5748.44,
+    5752.57
+   ],
+   "S, launch 6": [
+    5429.03,
+    5429.62,
+    5432.95
+   ],
+   "H, launch 7": [
+    5201.27,
+    5206.12,
+    5200.04
+   ],
+   "M, launch 8": [
+    5194.21,
+    5199.56,
+    5199.78
+   ]
+  },
+  "cold prompt of 8,192 tokens": {
+   "M, launch 1": [
+    7091.1,
+    7112.91,
+    7104.85
+   ],
+   "H, launch 2": [
+    7097.39,
+    7109.37,
+    7125.84
+   ],
+   "S, launch 3": [
+    7555.66,
+    7544.56,
+    7491.98
+   ],
+   "F, launch 4": [
+    8171.46,
+    8180.49,
+    8155.45
+   ],
+   "F, launch 5": [
+    8186.66,
+    8209.49,
+    8178.08
+   ],
+   "S, launch 6": [
+    7552.15,
+    7561.82,
+    7518.01
+   ],
+   "H, launch 7": [
+    7163.01,
+    7102.19,
+    7127.48
+   ],
+   "M, launch 8": [
+    7084.18,
+    7086.68,
+    7082.16
+   ]
+  },
+  "copies, 1 stream, temperature 0": {
+   "M, launch 1": [
+    62.98,
+    86.55,
+    59.42,
+    65.93,
+    82.78,
+    58.18,
+    60.14,
+    59.65,
+    62.66,
+    59.53,
+    59.17,
+    58.36,
+    58.71,
+    59.8,
+    59.7,
+    58.8
+   ],
+   "S, launch 2": [
+    82.8,
+    82.9,
+    85.24,
+    84.61,
+    110.46,
+    131.86,
+    85.06,
+    85.71,
+    81.88,
+    86.19,
+    85.21,
+    79.69,
+    85.96,
+    81.96,
+    82.18,
+    85.76
+   ],
+   "S, launch 3": [
+    82.5,
+    82.66,
+    84.64,
+    83.92,
+    110.08,
+    131.33,
+    84.71,
+    85.47,
+    81.45,
+    85.84,
+    84.82,
+    79.54,
+    85.63,
+    81.82,
+    82.26,
+    85.42
+   ],
+   "M, launch 4": [
+    62.9,
+    86.44,
+    59.65,
+    66.03,
+    83.02,
+    58.32,
+    60.19,
+    60.26,
+    62.67,
+    59.53,
+    59.2,
+    58.26,
+    59.58,
+    60.55,
+    59.96,
+    59.06
+   ]
+  },
+  "plain, 1 stream, temperature 0": {
+   "M, launch 1": [
+    59.46,
+    59.43,
+    59.57,
+    59.56,
+    59.48,
+    59.51,
+    59.53,
+    59.58,
+    59.42,
+    59.71,
+    59.68,
+    59.61,
+    59.69,
+    59.6,
+    59.56,
+    59.64
+   ],
+   "H, launch 2": [
+    60.0,
+    59.94,
+    60.05,
+    60.05,
+    60.0,
+    60.06,
+    60.04,
+    60.12,
+    59.96,
+    60.01,
+    60.03,
+    59.94,
+    60.1,
+    60.03,
+    60.01,
+    60.12
+   ],
+   "S, launch 3": [
+    86.62,
+    86.52,
+    86.63,
+    86.66,
+    86.54,
+    86.59,
+    86.6,
+    86.73,
+    86.55,
+    86.68,
+    86.62,
+    86.46,
+    86.73,
+    86.64,
+    86.58,
+    86.75
+   ],
+   "F, launch 4": [
+    79.84,
+    79.74,
+    79.81,
+    79.85,
+    79.79,
+    79.8,
+    79.78,
+    79.9,
+    79.78,
+    79.87,
+    79.86,
+    79.74,
+    79.96,
+    79.82,
+    79.75,
+    79.89
+   ],
+   "F, launch 5": [
+    79.98,
+    80.02,
+    80.07,
+    79.99,
+    79.93,
+    80.0,
+    79.98,
+    80.1,
+    79.99,
+    80.0,
+    80.05,
+    79.92,
+    80.16,
+    80.02,
+    79.97,
+    80.13
+   ],
+   "S, launch 6": [
+    86.34,
+    86.29,
+    86.32,
+    86.36,
+    86.25,
+    86.27,
+    86.32,
+    86.42,
+    86.3,
+    86.41,
+    86.37,
+    86.16,
+    86.43,
+    86.3,
+    86.29,
+    86.48
+   ],
+   "H, launch 7": [
+    60.08,
+    60.04,
+    60.08,
+    60.06,
+    60.02,
+    60.06,
+    60.04,
+    60.11,
+    60.0,
+    60.06,
+    60.06,
+    59.98,
+    60.14,
+    60.05,
+    60.04,
+    60.1
+   ],
+   "M, launch 8": [
+    60.05,
+    60.01,
+    60.07,
+    60.05,
+    60.02,
+    60.04,
+    60.02,
+    60.1,
+    60.01,
+    60.1,
+    60.07,
+    60.0,
+    60.16,
+    60.04,
+    60.03,
+    60.12
+   ]
+  },
+  "default, 1 stream, temperature 1": {
+   "M, launch 1": [
+    60.97,
+    61.79,
+    58.44,
+    58.01
+   ],
+   "S, launch 2": [
+    100.93,
+    108.19,
+    85.46,
+    83.22
+   ],
+   "H, launch 3": [
+    61.0,
+    61.71,
+    58.47,
+    57.99
+   ],
+   "H, launch 4": [
+    61.07,
+    61.87,
+    58.59,
+    58.33
+   ],
+   "S, launch 5": [
+    100.27,
+    108.13,
+    85.15,
+    82.76
+   ],
+   "M, launch 6": [
+    61.2,
+    62.03,
+    58.75,
+    58.52
+   ]
+  },
+  "default, 8 streams, temperature 1": {
+   "M, launch 1": [
+    189.2,
+    187.7,
+    185.2,
+    184.8
+   ],
+   "S, launch 2": [
+    214.6,
+    213.5,
+    210.5,
+    210.4
+   ],
+   "H, launch 3": [
+    189.6,
+    187.9,
+    185.7,
+    185.3
+   ],
+   "H, launch 4": [
+    189.8,
+    188.2,
+    185.5,
+    185.1
+   ],
+   "S, launch 5": [
+    214.6,
+    214.4,
+    211.1,
+    210.3
+   ],
+   "M, launch 6": [
+    189.8,
+    188.1,
+    185.4,
+    185.0
+   ]
+  },
+  "default, 2 streams, temperature 1": {
+   "M, launch 11": [
+    98.5,
+    91.7,
+    87.2,
+    87.1
+   ],
+   "H, launch 12": [
+    98.5,
+    91.8,
+    87.0,
+    87.0
+   ],
+   "S, launch 13": [
+    121.6,
+    136.2,
+    116.4,
+    117.2
+   ],
+   "S, launch 14": [
+    121.6,
+    136.3,
+    115.8,
+    116.9
+   ],
+   "H, launch 15": [
+    97.9,
+    91.4,
+    86.7,
+    86.9
+   ],
+   "M, launch 16": [
+    98.0,
+    91.6,
+    86.9,
+    86.8
+   ]
+  },
+  "default, 4 streams, temperature 1": {
+   "M, launch 11": [
+    144.7,
+    137.7,
+    132.1,
+    126.6
+   ],
+   "H, launch 12": [
+    144.5,
+    137.7,
+    131.9,
+    126.4
+   ],
+   "S, launch 13": [
+    163.8,
+    169.4,
+    163.3,
+    152.8
+   ],
+   "S, launch 14": [
+    162.9,
+    169.2,
+    162.8,
+    152.4
+   ],
+   "H, launch 15": [
+    143.8,
+    137.1,
+    131.3,
+    126.0
+   ],
+   "M, launch 16": [
+    143.4,
+    137.2,
+    131.6,
+    126.1
+   ]
+  },
+  "default, 1 stream, temperature 0": {
+   "M, launch 1": [
+    62.84,
+    86.25,
+    59.54,
+    65.91,
+    82.87,
+    58.14,
+    60.17,
+    59.62,
+    62.51,
+    59.48,
+    59.12,
+    58.35,
+    59.49,
+    60.46,
+    60.01,
+    59.05
+   ],
+   "S, launch 2": [
+    82.88,
+    83.13,
+    85.3,
+    84.88,
+    110.68,
+    132.01,
+    84.83,
+    85.81,
+    81.75,
+    86.27,
+    85.25,
+    79.87,
+    86.02,
+    82.07,
+    82.62,
+    85.76
+   ],
+   "H, launch 3": [
+    62.99,
+    86.68,
+    59.61,
+    65.98,
+    82.77,
+    58.29,
+    60.26,
+    59.7,
+    62.68,
+    59.54,
+    59.22,
+    58.35,
+    59.54,
+    60.53,
+    59.87,
+    59.07
+   ],
+   "H, launch 4": [
+    63.1,
+    86.51,
+    59.66,
+    66.08,
+    83.02,
+    58.34,
+    60.3,
+    59.81,
+    62.83,
+    59.61,
+    59.22,
+    58.36,
+    59.62,
+    60.49,
+    60.04,
+    59.15
+   ],
+   "S, launch 5": [
+    82.74,
+    82.72,
+    85.0,
+    84.08,
+    110.25,
+    131.43,
+    84.49,
+    85.5,
+    81.71,
+    85.9,
+    84.97,
+    79.72,
+    85.67,
+    81.99,
+    82.12,
+    85.48
+   ],
+   "M, launch 6": [
+    63.19,
+    86.62,
+    59.74,
+    66.2,
+    83.13,
+    58.39,
+    60.42,
+    59.84,
+    62.89,
+    59.68,
+    59.34,
+    58.34,
+    59.72,
+    60.64,
+    60.21,
+    59.23
+   ]
+  },
+  "default, 2 streams, temperature 0": {
+   "M, launch 1": [
+    100.5,
+    92.1,
+    93.9,
+    90.6,
+    89.7,
+    87.3,
+    91.7,
+    89.5
+   ],
+   "S, launch 2": [
+    116.2,
+    118.1,
+    151.4,
+    118.9,
+    114.6,
+    113.9,
+    118.7,
+    117.5
+   ],
+   "H, launch 3": [
+    101.2,
+    92.4,
+    94.1,
+    91.1,
+    89.9,
+    87.6,
+    91.9,
+    89.6
+   ],
+   "H, launch 4": [
+    101.5,
+    92.5,
+    94.0,
+    91.0,
+    90.1,
+    87.5,
+    92.2,
+    89.8
+   ],
+   "S, launch 5": [
+    115.8,
+    117.9,
+    150.1,
+    118.4,
+    113.8,
+    112.7,
+    118.1,
+    116.7
+   ],
+   "M, launch 6": [
+    101.4,
+    92.9,
+    94.3,
+    91.0,
+    90.0,
+    87.5,
+    91.9,
+    89.8
+   ]
+  },
+  "default, 4 streams, temperature 0": {
+   "M, launch 1": [
+    136.1,
+    133.9,
+    134.0,
+    137.1,
+    130.0,
+    131.8,
+    132.5,
+    133.3
+   ],
+   "S, launch 2": [
+    156.5,
+    167.5,
+    167.3,
+    158.5,
+    153.9,
+    156.1,
+    158.7,
+    158.8
+   ],
+   "H, launch 3": [
+    137.2,
+    134.7,
+    135.0,
+    137.4,
+    130.8,
+    132.5,
+    133.0,
+    133.9
+   ],
+   "H, launch 4": [
+    136.8,
+    134.6,
+    134.6,
+    137.7,
+    130.5,
+    132.4,
+    132.9,
+    133.6
+   ],
+   "S, launch 5": [
+    156.4,
+    166.8,
+    167.1,
+    157.8,
+    153.2,
+    156.4,
+    158.5,
+    158.2
+   ],
+   "M, launch 6": [
+    136.5,
+    134.7,
+    134.4,
+    137.4,
+    130.7,
+    131.9,
+    132.5,
+    133.6
+   ]
+  },
+  "default, 8 streams, temperature 0": {
+   "M, launch 1": [
+    188.6,
+    189.9,
+    189.3,
+    187.5,
+    185.1,
+    185.2,
+    187.2,
+    186.6
+   ],
+   "S, launch 2": [
+    207.6,
+    214.4,
+    212.8,
+    207.7,
+    207.5,
+    209.2,
+    214.9,
+    214.8
+   ],
+   "H, launch 3": [
+    189.7,
+    190.5,
+    190.3,
+    187.8,
+    185.8,
+    185.7,
+    187.8,
+    187.1
+   ],
+   "H, launch 4": [
+    189.0,
+    190.3,
+    190.1,
+    187.5,
+    185.4,
+    185.4,
+    187.7,
+    186.7
+   ],
+   "S, launch 5": [
+    207.8,
+    214.2,
+    213.1,
+    207.0,
+    207.2,
+    209.1,
+    214.3,
+    214.7
+   ],
+   "M, launch 6": [
+    189.1,
+    190.0,
+    190.0,
+    187.5,
+    185.2,
+    185.1,
+    187.3,
+    187.0
+   ]
+  },
+  "eight cold prompts together, 14,617 tokens in all": {
+   "M, launch 1": [
+    6241.31,
+    6235.34,
+    6208.78
+   ],
+   "H, launch 2": [
+    6211.45,
+    6210.47,
+    6221.93
+   ],
+   "S, launch 3": [
+    6566.07,
+    6564.89,
+    6570.3
+   ],
+   "S, launch 4": [
+    6584.22,
+    6580.24,
+    6577.43
+   ],
+   "H, launch 5": [
+    6197.96,
+    6186.44,
+    6168.82
+   ],
+   "M, launch 6": [
+    6173.58,
+    6190.68,
+    6191.08
+   ]
+  },
+  "eight cold prompts together, 58,947 tokens in all": {
+   "M, launch 1": [
+    6903.12,
+    6903.93,
+    6892.18
+   ],
+   "H, launch 2": [
+    6884.99,
+    6887.66,
+    6888.27
+   ],
+   "S, launch 3": [
+    7364.39,
+    7360.13,
+    7364.48
+   ],
+   "S, launch 4": [
+    7371.07,
+    7376.64,
+    7378.64
+   ],
+   "H, launch 5": [
+    6882.52,
+    6884.73,
+    6887.82
+   ],
+   "M, launch 6": [
+    6882.92,
+    6879.72,
+    6883.92
+   ]
+  }
+ },
+ "cold_first_token_s": {
+  "2,048 tokens": {
+   "M, launch 1": [
+    0.3211,
+    0.3164,
+    0.3176
+   ],
+   "H, launch 2": [
+    0.3189,
+    0.3161,
+    0.3145
+   ],
+   "S, launch 3": [
+    0.3059,
+    0.305,
+    0.3047
+   ],
+   "F, launch 4": [
+    0.2761,
+    0.2782,
+    0.2774
+   ],
+   "F, launch 5": [
+    0.2793,
+    0.279,
+    0.2778
+   ],
+   "S, launch 6": [
+    0.3033,
+    0.3037,
+    0.3039
+   ],
+   "H, launch 7": [
+    0.3187,
+    0.317,
+    0.3187
+   ],
+   "M, launch 8": [
+    0.315,
+    0.3187,
+    0.317
+   ]
+  },
+  "32,768 tokens": {
+   "M, launch 1": [
+    5.2698,
+    5.2867,
+    5.2907
+   ],
+   "H, launch 2": [
+    5.2736,
+    5.281,
+    5.2791
+   ],
+   "S, launch 3": [
+    5.0045,
+    5.0285,
+    5.0118
+   ],
+   "F, launch 4": [
+    4.6823,
+    4.6848,
+    4.6781
+   ],
+   "F, launch 5": [
+    4.6797,
+    4.6788,
+    4.6743
+   ],
+   "S, launch 6": [
+    5.007,
+    5.0107,
+    5.0129
+   ],
+   "H, launch 7": [
+    5.282,
+    5.2818,
+    5.2811
+   ],
+   "M, launch 8": [
+    5.2781,
+    5.2883,
+    5.287
+   ]
+  },
+  "65,536 tokens": {
+   "M, launch 1": [
+    12.6215,
+    12.6399,
+    12.6305
+   ],
+   "H, launch 2": [
+    12.6295,
+    12.6161,
+    12.6011
+   ],
+   "S, launch 3": [
+    12.0734,
+    12.0752,
+    12.0751
+   ],
+   "F, launch 4": [
+    11.3871,
+    11.3977,
+    11.4016
+   ],
+   "F, launch 5": [
+    11.393,
+    11.4007,
+    11.3925
+   ],
+   "S, launch 6": [
+    12.0714,
+    12.0701,
+    12.0627
+   ],
+   "H, launch 7": [
+    12.6,
+    12.5883,
+    12.603
+   ],
+   "M, launch 8": [
+    12.6171,
+    12.6041,
+    12.6036
+   ]
+  },
+  "8,192 tokens": {
+   "M, launch 1": [
+    1.1553,
+    1.1517,
+    1.153
+   ],
+   "H, launch 2": [
+    1.1542,
+    1.1523,
+    1.1496
+   ],
+   "S, launch 3": [
+    1.0842,
+    1.0858,
+    1.0934
+   ],
+   "F, launch 4": [
+    1.0025,
+    1.0014,
+    1.0045
+   ],
+   "F, launch 5": [
+    1.0007,
+    0.9979,
+    1.0017
+   ],
+   "S, launch 6": [
+    1.0847,
+    1.0833,
+    1.0897
+   ],
+   "H, launch 7": [
+    1.1437,
+    1.1534,
+    1.1494
+   ],
+   "M, launch 8": [
+    1.1564,
+    1.156,
+    1.1567
+   ]
+  }
+ },
+ "cold_cached_tokens": 0,
+ "drafts": {
+  "copies, dp1 runs, 1 stream, temperature 0, M": {
+   "tokens": 8192,
+   "rounds": 7424,
+   "drafted": 3212,
+   "accepted": 736
+  },
+  "copies, dp1 runs, 1 stream, temperature 0, S": {
+   "tokens": 8192,
+   "rounds": 7484,
+   "drafted": 3842,
+   "accepted": 676
+  },
+  "default, samp runs, 1 stream, temperature 1, H": {
+   "tokens": 2048,
+   "rounds": 1928,
+   "drafted": 894,
+   "accepted": 112
+  },
+  "default, samp runs, 1 stream, temperature 1, M": {
+   "tokens": 2048,
+   "rounds": 1928,
+   "drafted": 894,
+   "accepted": 112
+  },
+  "default, samp runs, 1 stream, temperature 1, S": {
+   "tokens": 2048,
+   "rounds": 1754,
+   "drafted": 868,
+   "accepted": 286
+  },
+  "default, samp runs, 2 streams, temperature 1, H": {
+   "tokens": 4096,
+   "rounds": 3722,
+   "drafted": 1628,
+   "accepted": 358
+  },
+  "default, samp runs, 2 streams, temperature 1, M": {
+   "tokens": 4096,
+   "rounds": 3722,
+   "drafted": 1628,
+   "accepted": 358
+  },
+  "default, samp runs, 2 streams, temperature 1, S": {
+   "tokens": 4096,
+   "rounds": 3632,
+   "drafted": 1690,
+   "accepted": 448
+  },
+  "default, samp runs, 4 streams, temperature 1, H": {
+   "tokens": 8192,
+   "rounds": 7158,
+   "drafted": 3206,
+   "accepted": 1002
+  },
+  "default, samp runs, 4 streams, temperature 1, M": {
+   "tokens": 8192,
+   "rounds": 7158,
+   "drafted": 3206,
+   "accepted": 1002
+  },
+  "default, samp runs, 4 streams, temperature 1, S": {
+   "tokens": 8192,
+   "rounds": 7084,
+   "drafted": 3586,
+   "accepted": 1076
+  },
+  "default, samp runs, 8 streams, temperature 1, H": {
+   "tokens": 16384,
+   "rounds": 14489,
+   "drafted": 4843,
+   "accepted": 1831
+  },
+  "default, samp runs, 8 streams, temperature 1, M": {
+   "tokens": 16384,
+   "rounds": 14489,
+   "drafted": 4843,
+   "accepted": 1831
+  },
+  "default, samp runs, 8 streams, temperature 1, S": {
+   "tokens": 16384,
+   "rounds": 14469,
+   "drafted": 5030,
+   "accepted": 1851
+  },
+  "default, solo runs, 1 stream, temperature 0, H": {
+   "tokens": 8192,
+   "rounds": 7424,
+   "drafted": 3212,
+   "accepted": 736
+  },
+  "default, solo runs, 1 stream, temperature 0, M": {
+   "tokens": 8192,
+   "rounds": 7424,
+   "drafted": 3212,
+   "accepted": 736
+  },
+  "default, solo runs, 1 stream, temperature 0, S": {
+   "tokens": 8192,
+   "rounds": 7484,
+   "drafted": 3842,
+   "accepted": 676
+  },
+  "default, wide runs, 2 streams, temperature 0, H": {
+   "tokens": 8192,
+   "rounds": 7428,
+   "drafted": 3016,
+   "accepted": 732
+  },
+  "default, wide runs, 2 streams, temperature 0, M": {
+   "tokens": 8192,
+   "rounds": 7428,
+   "drafted": 3016,
+   "accepted": 732
+  },
+  "default, wide runs, 2 streams, temperature 0, S": {
+   "tokens": 8192,
+   "rounds": 7486,
+   "drafted": 3542,
+   "accepted": 674
+  },
+  "default, wide runs, 4 streams, temperature 0, H": {
+   "tokens": 16384,
+   "rounds": 14870,
+   "drafted": 5282,
+   "accepted": 1450
+  },
+  "default, wide runs, 4 streams, temperature 0, M": {
+   "tokens": 16384,
+   "rounds": 14870,
+   "drafted": 5282,
+   "accepted": 1450
+  },
+  "default, wide runs, 4 streams, temperature 0, S": {
+   "tokens": 16384,
+   "rounds": 14992,
+   "drafted": 6166,
+   "accepted": 1328
+  },
+  "default, wide runs, 8 streams, temperature 0, H": {
+   "tokens": 32768,
+   "rounds": 29826,
+   "drafted": 7468,
+   "accepted": 2814
+  },
+  "default, wide runs, 8 streams, temperature 0, M": {
+   "tokens": 32768,
+   "rounds": 29826,
+   "drafted": 7468,
+   "accepted": 2814
+  },
+  "default, wide runs, 8 streams, temperature 0, S": {
+   "tokens": 32768,
+   "rounds": 30048,
+   "drafted": 8522,
+   "accepted": 2592
+  }
+ },
+ "tokens_sha256": {
+  "bash-line-count, temperature 0": {
+   "BF16": "73bf835ec1e4759ab0f710e5ae54a33c6c81f56548963926b4d4ab6e72e8ff5c",
+   "TFQ6": "b06eb0f8c10533c05125acfe7720e92bf9cac247c07192353ff3fbbb03551783",
+   "FP8": "a9c87af2462d5c15d464e7b71f6f2e4a243f4edfa7882db087a6051187800b48"
+  },
+  "bash-line-count, temperature 1, seed 1235": {
+   "BF16": "fed2de8f81919a3071f7eb16bffbda1e745d55b9817d19879554544ab17d3c6d",
+   "TFQ6": "552a9ff4be4265c63b53d09d3e0e62ac4f4f913d07ad0696ea1f14f44e2edd9b"
+  },
+  "bash-line-count, temperature 1, seed 1239": {
+   "BF16": "e492369ffc0d14f116e18add0fcc84d48216599b3457d6c80c6244ede327d815",
+   "TFQ6": "7455b876c069b221b1b869f6b7814252360494db142d501f637a8f632dabe843"
+  },
+  "blue-sky, temperature 0": {
+   "BF16": "faac6c76c48c47c47d9518930364b17ea19775157c4c8e4915761995019fbf45",
+   "TFQ6": "462384f57cff9a0261702a028ccc8b2277d8344717f0a0741e64c3dad9de950b",
+   "FP8": "bec6c8ae625267ee884703514ad82e44e9ddde522b47845c6607db957a3f94d7"
+  },
+  "blue-sky, temperature 1, seed 1237": {
+   "BF16": "99f069c42e246c9721a976ab53e2e4438872fb3f8ac45a97799bd37b5e09ab46",
+   "TFQ6": "5822a2ee0cdc6bd1c5705d5a40e9faf7047b14f61fec61020ad8b60bf054f667"
+  },
+  "blue-sky, temperature 1, seed 1241": {
+   "BF16": "1431cff5708bfad56af32b1cf4229661e6e2151ce043a9f5b5ec83c234f87e1c",
+   "TFQ6": "f803a5dc368bdc74d01b9c410066678c5f8e7abab0ab0a002cfa93fb2a1c8fa0"
+  },
+  "c-primes-raw, temperature 0": {
+   "BF16": "50ac0c798532ce4c0fb9f6876cc05e739844d7745c92f10ddc3bcbb5e782fb77",
+   "TFQ6": "3f458a808f01103f89247b19a106df340858f82c51f6a9fbe5de30f5f38f2b2b",
+   "FP8": "b9d01afff381714b9239b94037757ec4557f4bd54c17e6d3a50874cc6fdd82fc"
+  },
+  "c-primes-raw, temperature 1, seed 1236": {
+   "BF16": "7b918bbfb52a7d86c747190adc5670e5e97bea7a579366238e1363d8b91cd7ac",
+   "TFQ6": "420c619423cb9ac9cf3509d973cfbd9cc61731244bdb2b4c37967afc2d90594d"
+  },
+  "c-primes-raw, temperature 1, seed 1240": {
+   "BF16": "943bbd381057d1f552e5f080ed07d583e102882d1a4a1276c74f1c57df25fd2f",
+   "TFQ6": "cf32dceb1a39f0aa7556548875e1d0c98deeff3d76dd4fae7cb7ed38d4f1341c"
+  },
+  "dinner-idea, temperature 0": {
+   "BF16": "b2c32d1be36f3d89b0c5970048c31325a74164f18c68f0fd0c00e6f70ea43586",
+   "TFQ6": "cfe99e94e4a40241d7b293856259389808e29ce29eda60ff155a47be2da251a2",
+   "FP8": "67e925c464abb1f3c466142cd0ed99de91456ea60a5f224589529654bf5883bc"
+  },
+  "dinner-idea, temperature 1, seed 1235": {
+   "BF16": "16decc5700dea626b46c1193c018dee64d3c28daedcdc125439aa803a2c2e835",
+   "TFQ6": "ece7b93517969ac5e758bbf21f5c12630ff13bc7cee76a3188e86084786c2e43"
+  },
+  "dinner-idea, temperature 1, seed 1239": {
+   "BF16": "91ff2cde583e17b910c54e4fa9ec333b3349fb45e998c2791e99c8230398220a",
+   "TFQ6": "660dbf4f01b3b728f820e283a734a983bfa519812f74db8dace33101b8372aad"
+  },
+  "fishing-village, temperature 0": {
+   "BF16": "0ba8cd9e6ac020a19a6142b0da123ae5e5a866935bed088bef0fce40e73eca24",
+   "TFQ6": "a41f4c24d10793f668f314131301dfedc9e97bb32b7ce63ad66580b102e85100",
+   "FP8": "2d5f67ed339f56ded5ad7c8fdd969b0f04a498888ed196b617f6e6b75bc93e08"
+  },
+  "fishing-village, temperature 1, seed 1236": {
+   "BF16": "3b2c87ee137c0a08170f2e9815a553c5185cfc76e32d9172dc859c1281b7edb2",
+   "TFQ6": "77593ae37e992a8bab4915209833fd3258b2c21d558762b8f6af3187b7354ba7"
+  },
+  "fishing-village, temperature 1, seed 1240": {
+   "BF16": "c8078f64ba31acb8811766749ddf99769bfa7abad066cc5836359dd9cf67722a",
+   "TFQ6": "9808fde6fe6b281791ee869ffad7a96f2e7b120cacc30dba0a830f42e50127e0"
+  },
+  "heist-story, temperature 0": {
+   "BF16": "4737a478b10839a6649e510ea2cee0c9ecff10552dbc6c11a9b6332bc078456f",
+   "TFQ6": "9d7232fc5038801d567316134e71fcebc2474e224d29885022ad7277b803b071",
+   "FP8": "af9e984efc5badcbc37ef8eae273e1782781ea54fc046de253fe02a913ac236c"
+  },
+  "heist-story, temperature 1, seed 1234": {
+   "BF16": "78871785b28c386169b92b93a80d76474a582532a9ea8199799a22a68b0b3d22",
+   "TFQ6": "1539d943905db56fc6ad45c446bc437c6c7d143dbd35f9193b8a1be0d187c9b6"
+  },
+  "heist-story, temperature 1, seed 1238": {
+   "BF16": "adaeec753e2dd8905479a5d8ad1239302842288d8c8a18bf23dcb9d3d862adc6",
+   "TFQ6": "02417c31caeab053667aec94e4b413c88c4ad8dd4cf18255d301db60292ac02b"
+  },
+  "js-debounce-raw, temperature 0": {
+   "BF16": "7d2aa2548bc95c3726a2a95ec1cd398c38cfd0fa127bfaa5b727a6f45842c844",
+   "TFQ6": "5495c1988c38ac64018458c92b00da51c54a36945d99b80f6c9a9ae491e0b6e6",
+   "FP8": "3dacece3cb91c202198b42779fe2d1ac23cc6e27279d1f8e5dea05874b727cf9"
+  },
+  "js-debounce-raw, temperature 1, seed 1234": {
+   "BF16": "b5108e0fb98d8d674ecb625b57f6b1e5f1dbc63409d0289a62cc74c5bca60076",
+   "TFQ6": "3bc10ac4b35d51abd66298d15f8e8223078905c131f6a6d5d32babc5fa12f75f"
+  },
+  "js-debounce-raw, temperature 1, seed 1238": {
+   "BF16": "78e26d83d9b218b96b3382b9ff93641974e0d4d5bd8ceddabe479cc2b98e4459",
+   "TFQ6": "32b0d316377ded4466c8e8022631e6d16c3f345e9f038bdf5e1aa19ecddf13cc"
+  },
+  "linear-equation, temperature 0": {
+   "BF16": "4ee6a2f6472cb8508750321a935aa57d78478e30f45fe9e4948ea85e28b9da6b",
+   "TFQ6": "e912388e384940874fa7ea78813faeaaf00f6330d1ee12bf60b6c90d4c178509",
+   "FP8": "bf7764296943b21c2f015d4f2621d9ac2366c1d3b592424a1b071afcbecaa021"
+  },
+  "linear-equation, temperature 1, seed 1235": {
+   "BF16": "65921d2a7d1975993e733d0bbd9b622334d1f7c5878ff9203c424721c86d5d27",
+   "TFQ6": "d2baeac3db55158fc68a24c61ad81288ad9a3993fec099040a892fb0b1432d40"
+  },
+  "linear-equation, temperature 1, seed 1239": {
+   "BF16": "4b4a7b77d777db686cdb3394e0fbd277adf44efffcfbaac0fe3e350def45d8de",
+   "TFQ6": "680631678a7b53d659cca9a2c9c7ba5c3bbef9f2a3985e819e775ddce86fafa5"
+  },
+  "multiply-17-23, temperature 0": {
+   "BF16": "230a250e8eab1ffe6bcd967e8eeed6d3d62db7c31420e372b939b25e04976734",
+   "TFQ6": "1935b412da22484601bf979f61aad8f10c69e7ad2dbf920f3abf307a897673cb",
+   "FP8": "c1c43831f061baaa1785049c715720cd6655ff063f2c2c77f56c1cb8896fc93a"
+  },
+  "multiply-17-23, temperature 1, seed 1236": {
+   "BF16": "f45a39f9c2cfc15781ffa38ec6e5868a030fead6d6a8b3c651b79ad2de6906ad",
+   "TFQ6": "2adff66b81ac78328c5d38f249ac7651f4ce2456b8e58787e3bc34226cb15193"
+  },
+  "multiply-17-23, temperature 1, seed 1240": {
+   "BF16": "d7e723802acde7a5095de8070cdf08ab2ab280e6702d34f7e7946dc3d16b21b7",
+   "TFQ6": "031551a9b9a136fd7a3879c59026269cf7987d824ecfe57f5b4926a9c99702cb"
+  },
+  "prime-221, temperature 0": {
+   "BF16": "6384513aacf9dbaad6e108cbb0c98ce7b840686f0f97384b7ac223716aef61b1",
+   "TFQ6": "ebfa80ce413ba5c8fa77d4bd200658a341d845b5b044587c92be922d189da828",
+   "FP8": "5ff78711317a5df10079049bfc2cad76c468faf2bcdd19b0512cbd59942e0a6f"
+  },
+  "prime-221, temperature 1, seed 1237": {
+   "BF16": "50bce782fb1019cf45b30025d0021da8ee024cbf88421ab6c2e377c1665f82b7",
+   "TFQ6": "b9dc466d33a1e597d7304cc557bd6b8d59e514fdaca121fd4cfc723c07bd755b"
+  },
+  "prime-221, temperature 1, seed 1241": {
+   "BF16": "f6a17be8824762d5498752635835c00233e469be9cae71bc0b1ad2899b470574",
+   "TFQ6": "261787f4f0302c57a45a42706071ea29e37f79f35fdd32d3359627dd595fcad5"
+  },
+  "quicksort-raw, temperature 0": {
+   "BF16": "05a5ff13a4c3aa645e2362789d1915bc8f3516da1251e71698d715419866abd4",
+   "TFQ6": "b7dc7ceec9e9414197897fa5966b8706562a799c03a2889109ed7521d2beab73",
+   "FP8": "21c677dac2d88deebda5b214c3961c09173fe6c552053c0bde40a0dd060efadb"
+  },
+  "quicksort-raw, temperature 1, seed 1234": {
+   "BF16": "ce80f6c808f16246b9309d922fa7d05bb9fb51bf9ad2ea83223a1e32b1d8d889",
+   "TFQ6": "0991aaf56ae98c173237515f696d1dbfed43b4ec1d4ec59282ba6eed8e10f5a5"
+  },
+  "quicksort-raw, temperature 1, seed 1238": {
+   "BF16": "d736e0f15942e18139cfe2910226eb7383e61a88711b141d21dfd59ec9123610",
+   "TFQ6": "a42d4d9e247345914456c80a483b02cc2b398ac27505703415795857f1e60dbf"
+  },
+  "rectangle, temperature 0": {
+   "BF16": "33a835f66139c046e6a04f7b42f13a7c3433f05e2f1f55c1aa48ab7df11c6605",
+   "TFQ6": "8f13b299e3c61ad067dc32333516f42216369b73e7a4629f3c53f702a4db106b",
+   "FP8": "2258a4f1c3f9455dadda0efcbb7cc32095cc619fc1180052b8eb6d8dc4af5fe4"
+  },
+  "rectangle, temperature 1, seed 1234": {
+   "BF16": "6db6b1db2e63b1a16f1f16a18c0e26f867be675313709412d0c782cb9966aeaa",
+   "TFQ6": "936e52ad06b25bb39cdebb9f496a94aa9fe5c5eb6e21c68df395561892ea1f4a"
+  },
+  "rectangle, temperature 1, seed 1238": {
+   "BF16": "93b7b53e1d6c752e3466c07c679e30c7df0aa31ea9d8754f84cda4e90022d0da",
+   "TFQ6": "7dad572f75e1ae481463037ce3ceb4e3eefaa3a598d1b7fde0611d9c8868d822"
+  },
+  "rust-reverse-words, temperature 0": {
+   "BF16": "e873c3b87bdf6ec79a8d11c6c0028eca90786df6f6a4d2623b8104c74720e092",
+   "TFQ6": "38e0a80a80f3ceb32a3d21212e98310ddcf8d14230234c8771edb5898d3bce46",
+   "FP8": "8253aab0f12a9d2f456e510e13b85a1d1a17aa3c2ba0884202f1f49eefab8ba2"
+  },
+  "rust-reverse-words, temperature 1, seed 1235": {
+   "BF16": "e873c3b87bdf6ec79a8d11c6c0028eca90786df6f6a4d2623b8104c74720e092",
+   "TFQ6": "658ebc37be36ab2d9be9aca4e9db824fc9ea136bbcd8d4b9291fb1e5b30a70d4"
+  },
+  "rust-reverse-words, temperature 1, seed 1239": {
+   "BF16": "61bd563051f2b8a7140be931b014b7f044418c01a589dda0768c6ceddbcc4a64",
+   "TFQ6": "41a5bf60836ea811cdc98e16ffef43c123d44972a790592aa9627ecbe761c573"
+  },
+  "sleep-tips, temperature 0": {
+   "BF16": "6fa74e3c2282ffed7bc59130b74ddc3738394589c2197c0479cb5d6409ecc5c0",
+   "TFQ6": "f5c337a966d967b6ad5c8f545e92e452a16741dc855048dc82ca191915da61d3",
+   "FP8": "ec2c18673873f05bccbdca7873af72ef2ee5c1f626be38d54d5b8ffc3dcb092a"
+  },
+  "sleep-tips, temperature 1, seed 1237": {
+   "BF16": "4d5fa6523c31c9f90410b95f65de7da0df4bc028bd515f666d2fa5f9822b1a09",
+   "TFQ6": "859e81cc1de07ae5b2c208787bf0fa0cbde7e26dcd13d1786df4516f324ca6d0"
+  },
+  "sleep-tips, temperature 1, seed 1241": {
+   "BF16": "107d4ac0a99b8404337dc6df7e0069ffa3435ade76f7afd480bb45db2a2fe483",
+   "TFQ6": "56f1fc1e51d0fe05c191fbd5d84d4d064942e1fa8e6bb227d334b16bd9e75686"
+  },
+  "sql-left-join, temperature 0": {
+   "BF16": "60a2ed318da7b60c8b1e1e9142376b0cae73de8444369e9bba631311f559f354",
+   "TFQ6": "c2424750d26e84510369e7f1e2ae75ce08e4860f9940190109b26bfe091a680b",
+   "FP8": "0add936fc96ae7ca81be7af92eccf614291012d143a617a7cc4e5abf447419dd"
+  },
+  "sql-left-join, temperature 1, seed 1237": {
+   "BF16": "b0b8857139871b8b985987199a12656f7e495a5ddb2dcefcdc815e9a76073c95",
+   "TFQ6": "461c8ec9c25bdbdbf53ec9269dd4101d9a3c5560f2887012f77c6edb4ea6feda"
+  },
+  "sql-left-join, temperature 1, seed 1241": {
+   "BF16": "57eb3afb626dd8123d769382d0b83f0e2f11f2c7784b432df6872bcdd7866086",
+   "TFQ6": "85bc08b6a5673430b675f9ca5819182352682839573a62088a5ee7d107540974"
+  },
+  "sum-1-250, temperature 0": {
+   "BF16": "f7a44d795ed4b59635287c54bd712823b79ff3595c91f1ec32ef7661b42556e1",
+   "TFQ6": "3a276ab4b9bacdf98b874b6d8c9eab4ec83173300f8398bc5acbaf07b6f70166",
+   "FP8": "08ef9cfd6bbca61b4098becffa96c0fa276b960b309ba5036c812a620fd6082e"
+  },
+  "sum-1-250, temperature 1, seed 1236": {
+   "BF16": "0d24391cf203882364793b26587f3819e858cccb8009359a7248538e0be1ec82",
+   "TFQ6": "edb1bf02f6b1c286b79a1e8ce9cc4c6d3ce6bdbc0934a080b28b1e0eb0c06c40"
+  },
+  "sum-1-250, temperature 1, seed 1240": {
+   "BF16": "eed8a86a0baf692ed5207dde18ebf360e99f555da8ac8c232708db224b8540f0",
+   "TFQ6": "7bea74ddf68835e30ff9cbf917a6ec426015b4c46066b654bc6817f3b8eefc24"
+  }
+ }
+}

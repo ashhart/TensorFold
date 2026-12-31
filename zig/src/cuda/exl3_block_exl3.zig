@@ -7,15 +7,17 @@ const gmk = @import("exl3_block_x3gm.zig");
 // -- Instances (the copies' footers hold the matching explicit instantiations) ----------------------------------
 
 /// The (lo, hi) K2 ranges x3ld / x3pf are built for, tried in order (expert_loads.RANGES / expert_prefill.RANGES).
-pub const ranges = [_][2]u32{ .{ 8, 8 }, .{ 2, 10 }, .{ 2, 12 } };
+pub const ranges = [_][2]u32{ .{ 4, 4 }, .{ 6, 6 }, .{ 8, 8 }, .{ 2, 10 }, .{ 2, 12 } };
 /// Upstream's TF_RANGES: (8, 8), (2, 10), else (2, 16).
 pub const upstream_ranges = [_][2]u32{ .{ 8, 8 }, .{ 2, 10 }, .{ 2, 16 } };
 
 /// dispatch_ranges: the first instance whose range holds [lo, hi], or null (the binding's "unsupported").
 pub fn rangeIndex(lo: u32, hi: u32) ?usize {
-    if (lo == 8 and hi == 8) return 0;
-    if (lo >= 2 and hi <= 10) return 1;
-    if (lo >= 2 and hi <= 12) return 2;
+    if (lo == 4 and hi == 4) return 0;
+    if (lo == 6 and hi == 6) return 1;
+    if (lo == 8 and hi == 8) return 2;
+    if (lo >= 2 and hi <= 10) return 3;
+    if (lo >= 2 and hi <= 12) return 4;
     return null;
 }
 
@@ -477,10 +479,12 @@ pub const Ops = struct {
 };
 
 test "ranges as dispatch_ranges and TF_RANGES pick them" {
-    try std.testing.expectEqual(@as(?usize, 0), rangeIndex(8, 8));
-    try std.testing.expectEqual(@as(?usize, 1), rangeIndex(4, 10));
-    try std.testing.expectEqual(@as(?usize, 1), rangeIndex(8, 10));
-    try std.testing.expectEqual(@as(?usize, 2), rangeIndex(4, 12));
+    try std.testing.expectEqual(@as(?usize, 0), rangeIndex(4, 4));
+    try std.testing.expectEqual(@as(?usize, 1), rangeIndex(6, 6));
+    try std.testing.expectEqual(@as(?usize, 2), rangeIndex(8, 8));
+    try std.testing.expectEqual(@as(?usize, 3), rangeIndex(4, 10));
+    try std.testing.expectEqual(@as(?usize, 3), rangeIndex(8, 10));
+    try std.testing.expectEqual(@as(?usize, 4), rangeIndex(4, 12));
     try std.testing.expectEqual(@as(?usize, null), rangeIndex(4, 16));
     try std.testing.expectEqual(@as(?usize, null), rangeIndex(1, 4));
     try std.testing.expectEqual(@as(usize, 2), upstreamRangeIndex(4, 16));
@@ -490,7 +494,14 @@ test "x3ld checks mirror the binding's" {
     const g: Grouped = .{ .x0 = 0, .x1 = 0, .tp0 = 0, .tp1 = 0, .k2_0 = 0, .k2_1 = 0, .uids = 0, .ucount = 0, .members = 0, .z = 0, .mats = 2, .K = 4096, .N = 1024, .P = 64, .SK = 1, .slots = 8, .maxm = 64, .nexp = 64, .lo = 4, .hi = 12 };
     const c = try x3ldCheck(g, 8, 2, 0);
     try std.testing.expectEqual(@as(usize, 1), c.cfg);
-    try std.testing.expectEqual(@as(usize, 2), c.range);
+    try std.testing.expectEqual(@as(usize, 4), c.range);
+    var unif = g;
+    unif.lo = 4;
+    unif.hi = 4;
+    try std.testing.expectEqual(@as(usize, 0), (try x3ldCheck(unif, 8, 1, 0)).range);
+    unif.lo = 6;
+    unif.hi = 6;
+    try std.testing.expectEqual(@as(usize, 1), (try x3ldCheck(unif, 8, 1, 0)).range);
     try std.testing.expectError(error.Unsupported, x3ldCheck(g, 4, 2, 3));
     try std.testing.expectError(error.Unsupported, x3ldCheck(g, 4, 1, 0));
     var bad = g;

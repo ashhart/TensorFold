@@ -172,7 +172,7 @@ pub const SchedHost = struct {
         const h = self(ctx);
         const a = h.admits.get(key) orelse return;
         const hit: ?Hit = if (a.hit) |y| .{ .id = y.id, .pos = y.pos, .ram = y.ram } else null;
-        h.gt.admission = .{ .need = a.need, .hit = hit, .spills = if (h.spills_due) h.round.spills.items else &.{}, .miss = a.miss };
+        h.gt.admission = .{ .need = a.need, .hit = hit, .spills = if (h.spills_due) h.round.spills.items else &.{}, .held = h.round.used.items, .miss = a.miss };
         h.spills_due = false;
     }
 

@@ -40,6 +40,9 @@ pub const cuda = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "hy4_dfly2_glue hy4_dfly_extend_topk_k", .symbol = "hy4_dfly_extend_topk_k", .image = "hy4_dfly2_glue", .threads = 128 }, .usage = sameS(128, 0, 32, 40, 40, 40, 40) },
     .{ .launch = .{ .name = "hy4_dfly2_glue hy4_dfly_pick_argmax", .symbol = "hy4_dfly_pick_argmax", .image = "hy4_dfly2_glue", .threads = 64 }, .usage = sameS(64, 0, 12, 12, 12, 14, 14) },
     .{ .launch = .{ .name = "hy4_dfly2_glue hy4_dfly_gather_hidden", .symbol = "hy4_dfly_gather_hidden", .image = "hy4_dfly2_glue", .threads = 384 }, .usage = sameS(384, 0, 16, 16, 16, 18, 18) },
+    .{ .launch = .{ .name = "hy4_dfly2_glue hy4_dfly_fusion_gated_add_012_s1", .symbol = "hy4_dfly_fusion_gated_add_012_s1", .image = "hy4_dfly2_glue", .threads = 384 }, .usage = sameS(384, 48, 40, 40, 40, 40, 40) },
+    .{ .launch = .{ .name = "hy4_dfly2_glue hy4_dfly_lc_prep_s1", .symbol = "hy4_dfly_lc_prep_s1", .image = "hy4_dfly2_glue", .threads = 384 }, .usage = sameS(384, 0, 22, 22, 22, 18, 18) },
+    .{ .launch = .{ .name = "hy4_dfly2_glue hy4_dfly_add_scaled_logits_f32", .symbol = "hy4_dfly_add_scaled_logits_f32", .image = "hy4_dfly2_glue", .threads = 256 }, .usage = sameS(256, 0, 10, 10, 10, 10, 10) },
 };
 
 test "Hy4 route, rows, and DFly2 glue CUDA: every launch is in the live registry and fits every SM" {

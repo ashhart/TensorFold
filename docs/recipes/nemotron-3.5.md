@@ -33,6 +33,16 @@ tensorfold serve nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 --name bench
 A ModelOpt export whose `ignore` list leaves the shared experts BF16 beside NVFP4 routed experts serves too; the shared
 experts then run as stored, in BF16. Every MoE layer must store them the same way.
 
+On CUDA a ModelOpt folder may also hold its Mamba and attention matrices as TFQ v6 shards (`*.tffp6`), at 6 bits with
+8-bit rows. A shard's matrix is named as the checkpoint names it (`backbone.layers.0.mixer.in_proj`, `out_proj`,
+`o_proj`), with q, k and v stacked by rows as `qkv_proj`. The shards hold those of every such layer, an MTP head's aside,
+and run as stored in place of the safetensors' own. Such a folder is another checkpoint: its answers are its own, and
+without the shards nothing changes. It runs on one GPU, without `--segments` and without `--precision`, whose `full`
+means BF16 rows into every layer. A folder that lacks one of the matrices, or also holds expert shards
+(`moe_L*.tffp6`), is refused.
+[`cut_mixers.py`](../receipts/nemotron-mixers-tfq6/cut_mixers.py) cuts the matrices out of the same revision's BF16
+weights for TFQ's converter; the engine checks names, sizes and the shards' own checksums, not where they came from.
+
 On Metal the native engine also serves MLX checkpoints at a width per module (2, 3, 4, 5, 6 or 8 bits, not 7, in groups
 of 32, 64 or 128), such as `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-oQ4`, `-oQ6` and `-oQ8`, the three
 measured. A matrix at 4-bit in groups of 64 runs on the kernels above. Any other width runs on the shared row kernels in

@@ -30,7 +30,10 @@ pub const Config = struct {
     vocab: u32 = 154880,
     head_unit: u32 = 64, // the vocabulary's TP cut in whole units: 128 for EXL3/TFQ, whose matrices split at 128 columns
     exl3_mul1: bool = false, // all-mul1 projections, kept separate from the routed-only mcg checkpoints
+    fitq: bool = false, // FITQ 2.0 on the EXL3 kernels: exl3 and exl3_mul1 are set too
     exl3: bool = false, // EXL3 routed experts; mul1 additionally stores non-expert projections packed
+    oproj: bool = false, // o_proj from cuda_oproj.zig's shards beside the checkpoint
+    kv_ranks: bool = false, // TF_GLM_KV_RANKS: a rank's cache holds cuda_kv_ranks.zig's part of a sequence's latent rows
     tfq_align: bool = false, // 128-aligned TP splits on dense/moe/shared/vocab for TFQ3/TFQ4/TFQ5 checkpoints
     eps: f32 = 1e-5,
     dense_layers: u32 = 3,
@@ -65,6 +68,7 @@ pub const Config = struct {
     mtp: u32 = 1,
     shares: u32 = 0, // the shares every rank count sums in (full GLM-5.3: 3; 0: one a rank, as GLM-5.3-Flash)
     dsa: bool = false, // full GLM-5.3 (glm_moe_dsa): every layer MLA, a plain residual (hc 1), no KDA, SwiGLU unclamped
+    loop: @import("config_loop.zig").Loop = .{}, // GLM-5.4: its middle layers run twice (no body: every layer once)
     tp: u32 = 1, // tensor parallel: the Macs splitting the attention heads
     tp_rank: u32 = 0,
     eos: [3]u32 = .{ 154820, 154827, 154829 },
@@ -227,6 +231,12 @@ fn readActivation(root: std.json.ObjectMap, t: std.json.ObjectMap, allow_f32: bo
 /// `tensorfold_activation_dtype` in text_config or at the top level: absent or bfloat16, else refused by name.
 pub fn activation(root: std.json.ObjectMap, t: std.json.ObjectMap) !void {
     _ = try readActivation(root, t, false);
+}
+
+/// Whether a quantization_config is FITQ's.
+pub fn isFitq(q: ?std.json.ObjectMap) bool {
+    const m = (q orelse return false).get("quant_method") orelse return false;
+    return m == .string and std.mem.eql(u8, m.string, "fitq");
 }
 
 /// quantization_config at the top level, else text_config's: where and in what order cuda_exl3.zig's `block` reads it.

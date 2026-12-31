@@ -63,6 +63,7 @@ test {
     _ = @import("kernel_tests/stats.zig");
     _ = @import("kernel_tests/tap.zig");
     _ = @import("kernel_tests/draft.zig");
+    _ = @import("kernel_tests/draft_fused.zig");
     _ = @import("kernel_tests/exl3.zig");
     _ = @import("kernel_tests/exl3_routed.zig");
     _ = @import("kernel_tests/exl3_serving.zig");

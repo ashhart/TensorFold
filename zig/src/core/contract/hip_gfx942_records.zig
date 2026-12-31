@@ -63,6 +63,82 @@ const sioq_traps = [_]Row{
     affineTrap("tf_hip_sioq_hsq4_g16_prefill_blk128", 256),
 };
 
+// NVFP4 W4A16 WMMA (group 7) postdates the pinned TSV; same compiler: traps plus repack.
+const nv4_rows = [_]Row{
+    affineTrap("tf_nv4_r16", 128),
+    affineTrap("tf_nv4_r32", 256),
+    affineTrap("tf_nv4_r32_w4", 128),
+    affineTrap("tf_nv4_r32_pair", 256),
+    affineTrap("tf_nv4_r48", 256),
+    affineTrap("tf_nv4_r64", 256),
+    affineTrap("tf_nv4_d128", 256),
+    affineTrap("tf_nv4_d128_pair", 256),
+    .{ .symbol = "tf_nv4_pack", .usage = .{ .vgprs = 19, .sgprs = 26, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_embed_nvfp4", .usage = .{ .vgprs = 13, .sgprs = 25, .wave = 64, .bound = 1024 }, .agprs = 0 },
+};
+
+// Muse Glimmer NVFP4 prompt GEMMs trap off gfx12, with wave64 trap resources.
+const mg_prefill_traps = [_]Row{
+    affineTrap("tf_mg_pre_gemm_bf16", 256),
+    affineTrap("tf_mg_pre_swiglu_bf16", 256),
+    affineTrap("tf_mg_pre_gemm_bf16_tall", 512),
+    affineTrap("tf_mg_pre_swiglu_bf16_tall", 512),
+};
+
+// DFlash2 fused/batched draft and gfx12 WMMA draft kernels trap on gfx942 (RDNA-only wave32/WMMA12).
+const draft_ext_traps = [_]Row{
+    affineTrap("tf_draft_gather_batch", 256),
+    affineTrap("tf_draft_ring_put_batch", 256),
+    affineTrap("tf_draft_rms", 256),
+    affineTrap("tf_draft_dyn_conv_rms", 256),
+    affineTrap("tf_draft_dyn_conv_mask_rms", 256),
+    affineTrap("tf_draft_qk_rope", 256),
+    affineTrap("tf_draft_chain_probs", 640),
+    affineTrap("tf_draft_bf16_gemm_16x64", 128),
+    affineTrap("tf_draft_bf16_gemm_32x32_k128", 128),
+    affineTrap("tf_draft_bf16_gemm_32x32_k256", 128),
+    affineTrap("tf_draft_bf16_gemm_64x64", 128),
+    affineTrap("tf_draft_bf16_gemm_64x64_k128", 256),
+    affineTrap("tf_draft_bf16_gemm_128x64", 256),
+    affineTrap("tf_draft_bf16_gemm_128x64_k128", 256),
+    affineTrap("tf_draft_bf16_gemm_128x128", 256),
+    affineTrap("tf_draft_bf16_gemm_16x16_wk8", 256),
+    affineTrap("tf_draft_bf16_gemm_32x16_wk8", 256),
+};
+
+// Muse Glimmer lossless text and verbatim BF16 attention kernels on gfx942 (traps for gfx12-only, measured for shared).
+const mg_text_rows = [_]Row{
+    .{ .symbol = "tf_mg_embed_norm", .usage = .{ .vgprs = 32, .sgprs = 30, .lds = 32, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_rms", .usage = .{ .vgprs = 12, .sgprs = 26, .lds = 32, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_post_add_rms", .usage = .{ .vgprs = 128, .sgprs = 38, .lds = 64, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_qk", .usage = .{ .vgprs = 24, .sgprs = 23, .lds = 528, .private = 0, .wave = 64, .bound = 128 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_softcap", .usage = .{ .vgprs = 8, .sgprs = 14, .lds = 0, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_argmax_f32", .usage = .{ .vgprs = 12, .sgprs = 30, .lds = 64, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_qk_kv", .usage = .{ .vgprs = 36, .sgprs = 34, .lds = 0, .private = 0, .wave = 64, .bound = 128 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_snap_copy", .usage = .{ .vgprs = 10, .sgprs = 19, .lds = 0, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_e4m3_to_bf16", .usage = .{ .vgprs = 9, .sgprs = 12, .lds = 0, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_attn_merge", .usage = .{ .vgprs = 17, .sgprs = 29, .lds = 0, .private = 0, .wave = 64, .bound = 512 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_attn_merge128", .usage = .{ .vgprs = 25, .sgprs = 32, .lds = 0, .private = 0, .wave = 64, .bound = 32 }, .agprs = 0 },
+    .{ .symbol = "tf_mg_kv_write_bf16", .usage = .{ .vgprs = 16, .sgprs = 26, .lds = 0, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
+    affineTrap("tf_mg_qk_kv_row", 256),
+    affineTrap("tf_mg_nv4_tail_r16", 128),
+    affineTrap("tf_mg_nv4_tail_r32", 256),
+    affineTrap("tf_mg_attn_prefill_bf16", 512),
+    affineTrap("tf_mg_attn_decode_bf16", 128),
+    affineTrap("tf_mg_attn_decode_max_bf16", 128),
+    affineTrap("tf_mg_attn_verify_bf16", 512),
+    affineTrap("tf_mg_attn_verify_bf16_8w", 256),
+    affineTrap("tf_mg_attn_verify_max_bf16", 512),
+    affineTrap("tf_mg_attn_verify_max_bf16_8w", 256),
+    affineTrap("tf_mg_attn_prefix_max", 32),
+    affineTrap("tf_mg_attn_decode_bf16_qk", 128),
+    affineTrap("tf_mg_attn_decode_max_bf16_qk", 128),
+    affineTrap("tf_mg_attn_verify_bf16_qk", 512),
+    affineTrap("tf_mg_attn_verify_bf16_8w_qk", 256),
+    affineTrap("tf_mg_attn_verify_max_bf16_qk", 512),
+    affineTrap("tf_mg_attn_verify_max_bf16_8w_qk", 256),
+};
+
 fn affineTrap(symbol: []const u8, bound: u32) Row {
     return .{
         .symbol = symbol,
@@ -75,6 +151,10 @@ pub fn find(symbol: []const u8) ?*const Row {
     for (&rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&affine_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&sioq_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&nv4_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&mg_prefill_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&draft_ext_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&mg_text_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
@@ -188,6 +268,52 @@ pub const unserved = [_][]const u8{
     "tf_hip_sioq_hsq4_g16_moe_gu_silu_wmma",
     "tf_hip_sioq_hsq4_g16_prefill",
     "tf_hip_sioq_hsq4_g16_prefill_blk128",
+    nv4_rows[0].symbol,
+    nv4_rows[1].symbol,
+    nv4_rows[2].symbol,
+    nv4_rows[3].symbol,
+    nv4_rows[4].symbol,
+    nv4_rows[5].symbol,
+    nv4_rows[6].symbol,
+    nv4_rows[7].symbol,
+    mg_prefill_traps[0].symbol,
+    mg_prefill_traps[1].symbol,
+    mg_prefill_traps[2].symbol,
+    mg_prefill_traps[3].symbol,
+    "tf_draft_gather_batch",
+    "tf_draft_ring_put_batch",
+    "tf_draft_rms",
+    "tf_draft_dyn_conv_rms",
+    "tf_draft_dyn_conv_mask_rms",
+    "tf_draft_qk_rope",
+    "tf_draft_chain_probs",
+    "tf_draft_bf16_gemm_16x64",
+    "tf_draft_bf16_gemm_32x32_k128",
+    "tf_draft_bf16_gemm_32x32_k256",
+    "tf_draft_bf16_gemm_64x64",
+    "tf_draft_bf16_gemm_64x64_k128",
+    "tf_draft_bf16_gemm_128x64",
+    "tf_draft_bf16_gemm_128x64_k128",
+    "tf_draft_bf16_gemm_128x128",
+    "tf_draft_bf16_gemm_16x16_wk8",
+    "tf_draft_bf16_gemm_32x16_wk8",
+    "tf_mg_qk_kv_row",
+    "tf_mg_nv4_tail_r16",
+    "tf_mg_nv4_tail_r32",
+    "tf_mg_attn_prefill_bf16",
+    "tf_mg_attn_decode_bf16",
+    "tf_mg_attn_decode_max_bf16",
+    "tf_mg_attn_verify_bf16",
+    "tf_mg_attn_verify_bf16_8w",
+    "tf_mg_attn_verify_max_bf16",
+    "tf_mg_attn_verify_max_bf16_8w",
+    "tf_mg_attn_prefix_max",
+    "tf_mg_attn_decode_bf16_qk",
+    "tf_mg_attn_decode_max_bf16_qk",
+    "tf_mg_attn_verify_bf16_qk",
+    "tf_mg_attn_verify_bf16_8w_qk",
+    "tf_mg_attn_verify_max_bf16_qk",
+    "tf_mg_attn_verify_max_bf16_8w_qk",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

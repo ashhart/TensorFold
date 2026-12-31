@@ -11,6 +11,9 @@ const caps = @import("caps.zig");
 const affine = @import("launches/affine.zig");
 const tuning = @import("tuning/tuning.zig");
 const nvfp4 = @import("launches/nvfp4.zig");
+const nvfp4_wmma = @import("launches/nvfp4_wmma.zig");
+const mg_prefill = @import("launches/mg_prefill.zig");
+const mg_attention = @import("launches/mg_attention.zig");
 const fp8 = @import("launches/fp8.zig");
 pub const dense = @import("launches/dense.zig");
 pub const item = @import("launches/matrix_item.zig");
@@ -127,6 +130,12 @@ pub const Launcher = struct {
     dense: dense.Kernels,
     /// ModelOpt NVFP4: one product kernel for a prompt's rows and a round's, weights decoded in flight.
     nvfp4: nvfp4.Kernels,
+    /// ModelOpt NVFP4 W4A16 gfx12 WMMA decode and verify kernels over load-time records.
+    nvfp4_wmma: nvfp4_wmma.Kernels,
+    /// Muse Glimmer's lossless NVFP4 W4A16 gfx12 prompt GEMMs.
+    mg_prefill: mg_prefill.Kernels,
+    /// Muse Glimmer's verbatim BF16 GQA-16 paged attention kernels.
+    mg_attention: mg_attention.Kernels,
     /// ModelOpt FP8: the same product, E4M3 codes decoded in flight and one scale a projection.
     fp8: fp8.Kernels,
     /// Flash Next's kernels: its residual streams, n-gram rows, indexer and sparse attention.
@@ -204,6 +213,7 @@ pub const Launcher = struct {
 
     const Ops = struct {
         embed_rows: Function,
+        embed_nvfp4: Function,
         embed_dense: Function,
         cast: Function,
         silu_mul: Function,
@@ -306,6 +316,7 @@ pub const Launcher = struct {
         l.dense_text = try dense_text.Functions.load(ops);
         l.op = .{
             .embed_rows = try ops.function("tf_embed_rows"),
+            .embed_nvfp4 = try ops.function("tf_embed_nvfp4"),
             .embed_dense = try ops.function("tf_embed_dense"),
             .cast = try ops.function("tf_cast"),
             .silu_mul = try ops.function("tf_silu_mul"),
@@ -401,7 +412,7 @@ pub const Launcher = struct {
         l.softmax_stats = try att.function("tf_softmax_stats");
         l.sum_partials = try att.function("tf_sum_partials");
         l.mamba = try mamba.Fns.load(l.mods[@backingInt(kernels.Group.mamba)]);
-        l.draft = try draft.Fns.load(l.mods[@backingInt(kernels.Group.draft)]);
+        l.draft = try draft.Fns.load(l.mods[@backingInt(kernels.Group.draft)], l.mods[@backingInt(kernels.Group.draft_wmma)]);
         l.exl3 = try exl3.Fns.load(l.mods[@backingInt(kernels.Group.exl3)]);
         l.exl3_hc = try exl3_hc.Fns.load(l.mods[@backingInt(kernels.Group.exl3_hc)]);
         l.exl3_mul24 = try exl3_mul24.Fns.load(l.mods[@backingInt(kernels.Group.exl3_mul24)]);
@@ -419,6 +430,9 @@ pub const Launcher = struct {
         l.dense = try dense.Kernels.load(tiles, chip.act == .bf16, chip.matrix == .wmma12, choices.products.matrix);
         l.dense.dot2_shapes = tuning.denseDot2Shapes(kernels.arch);
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
+        l.nvfp4_wmma = try nvfp4_wmma.Kernels.load(tiles, chip.matrix == .wmma12);
+        l.mg_prefill = try mg_prefill.Kernels.load(l.mods[@backingInt(kernels.Group.mg_prefill)], kernels.arch);
+        l.mg_attention = try mg_attention.Kernels.load(l.mods[@backingInt(kernels.Group.mg_attention)]);
         l.fp8 = try fp8.Kernels.load(tiles);
         try l.affine.fillByteLut(r, dot2);
         const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
@@ -501,6 +515,7 @@ pub const Launcher = struct {
     pub const tf_gdn_gate_prefill = recurrence.tf_gdn_gate_prefill;
     pub const tf_gnorm_silu = recurrence.tf_gnorm_silu;
     pub const tf_embed_rows = elementwise.tf_embed_rows;
+    pub const tf_embed_nvfp4 = elementwise.tf_embed_nvfp4;
     pub const tf_embed_dense = elementwise.tf_embed_dense;
     pub const tf_cast = elementwise.tf_cast;
     pub const tf_silu_mul = elementwise.tf_silu_mul;
@@ -545,10 +560,18 @@ pub const Launcher = struct {
     pub const tf_mamba_gnorm = mamba.tf_mamba_gnorm;
     pub const tf_mamba_window = mamba.tf_mamba_window;
     pub const draftGather = draft.gather;
+    pub const draftGatherBatch = draft.gatherBatch;
     pub const draftRingPut = draft.ringPut;
+    pub const draftRingPutBatch = draft.ringPutBatch;
     pub const draftDynConv = draft.dynConv;
     pub const draftMaskRows = draft.maskRows;
+    pub const draftRms = draft.rms;
+    pub const draftDynConvRms = draft.dynConvRms;
+    pub const draftDynConvMaskRms = draft.dynConvMaskRms;
+    pub const draftQkRope = draft.qkRope;
     pub const draftAttention = draft.attention;
+    pub const draftChainProbs = draft.chainProbs;
+    pub const draftBf16Gemm = draft.bf16Gemm;
 
     /// Launches on `s`; the counting stream runs nothing.
     pub fn go(l: *const Launcher, f: Function, grid: Dim3, block: Dim3, shared: u32, s: S, args: *Args) Error!void {

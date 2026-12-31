@@ -20,6 +20,7 @@ pub const runtime_lattice = @import("runtime_lattice.zig");
 pub const tiled = @import("tiled.zig");
 pub const tap_ring = @import("tap_ring.zig");
 pub const drafter = @import("drafter.zig");
+pub const rope = @import("rope.zig");
 test {
     _ = checkpoint;
     _ = affine;

@@ -53,10 +53,16 @@ pub fn price(comptime F: type, a: Allocator, io: std.Io, ctx: anytype, dir: []co
 
 const Held = struct { drafted: lanes.drafted.Drafted, ctx: *anyopaque, close: *const fn (*anyopaque) void, reserve: *const fn (*anyopaque, u32) anyerror!void };
 
+fn tpSharedMtpOn() bool {
+    const sys = @import("sys");
+    if (comptime !@hasDecl(sys, "environment")) return false;
+    return sys.environment.read(bool, "TF_FLASHNEXT_TP_SHARED_MTP", false) catch false;
+}
+
 /// `loaded`'s backend, wrapped with the drafter `o.drafter` names when it does; null with `problem` set on refusal.
 pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: anytype, o: api.Open, problem: *[]const u8) !?Served {
-    // #8072: untimed shared MTP holds for one rank and multiple lanes (loader's one_stream is lanes 1)
-    const target = loaded.facts.servedBy(o.tp, o.lanes);
+    // #8072 / #7090: untimed shared MTP holds for one rank (or two with TF_FLASHNEXT_TP_SHARED_MTP=1) and lanes != 1
+    const target = loaded.facts.servedByWith(o.tp, o.lanes, o.tp == 2 and tpSharedMtpOn());
     var s: Served = .{ .backend = loaded.backend, .facts = target, .target = target, .stream_bytes = loaded.stream_bytes };
     defer if (@hasDecl(F, "finishDrafterOpen")) F.finishDrafterOpen(loaded.ctx);
     if (@hasField(@TypeOf(loaded), "draft_kind")) if (loaded.draft_kind) |kind| {

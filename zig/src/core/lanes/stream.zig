@@ -12,6 +12,7 @@ const Penalties = @import("sampling.zig").Penalties;
 const State = @import("depth.zig").State;
 const Row = @import("logprob.zig").Row;
 const long_loop = @import("long_loop.zig");
+pub const ExternalSplice = @import("external_splice.zig").ExternalSplice;
 pub const Reason = enum {
     none,
     stop,
@@ -35,18 +36,10 @@ pub fn loopCut(s: *const Stream, tokens: []const u32) ?usize {
 }
 pub const detectLoop = long_loop.detectLoop;
 pub const detectAnswerLoop = long_loop.detectAnswerLoop;
-
 /// A stop-string check over the emitted tokens (the server's StopPolicy decodes their tail).
-pub const StopCheck = struct {
-    ptr: *anyopaque,
-    check: *const fn (ptr: *anyopaque, emitted: []const u32) bool,
-};
-
+pub const StopCheck = struct { ptr: *anyopaque, check: *const fn (ptr: *anyopaque, emitted: []const u32) bool };
 /// The host's answer to whether the stream's request was cancelled, asked between prompt chunks.
-pub const CancelCheck = struct {
-    ptr: *anyopaque,
-    check: *const fn (ptr: *anyopaque) bool,
-};
+pub const CancelCheck = struct { ptr: *anyopaque, check: *const fn (ptr: *anyopaque) bool };
 
 /// Per-stream speculative draft ceiling applied at final window assembly (test-only .forced tokens exempt).
 pub const DraftBudget = struct {
@@ -146,11 +139,13 @@ pub const Spec = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null, // effective cache key and its exact optional salt
     memory_active: bool = false, // Folded Memory Weights v3 state injected as virtual prefix
+    external_splice: ExternalSplice = .{},
 };
 pub const Stream = struct {
     embedding: ?@import("embedding.zig").Batch = null,
     readout: ?*const @import("readout.zig").Spec = null, // the request's; the backend writes its logits
     memory_active: bool = false,
+    external_splice: ExternalSplice = .{},
     id: []const u8,
     prompt_len: usize,
     max_new: u32,
@@ -309,6 +304,7 @@ pub const Stream = struct {
             .key = spec.key,
             .cache_salt = spec.cache_salt,
             .memory_active = spec.memory_active,
+            .external_splice = spec.external_splice,
         };
         // under a grammar a forced close ends at the think end: the grammar takes the reply from the next token
         if (spec.grammar) |g| if (g.after) |end| if (std.mem.indexOfScalar(u32, s.think_close, end)) |at| {

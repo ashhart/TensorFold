@@ -16,10 +16,25 @@ pub fn limit(ram: u64, working_set: u64, text: ?[]const u8) error{BadLoadLimit}!
     return @min(@as(u64, @intFromFloat(gb * 1e9)), @min(ram, working_set));
 }
 
+/// Bytes for caches: `most` less what stays resident and `keep`.
+pub fn cachesFrom(most: u64, resident: u64, keep: u64) u64 {
+    return if (most > resident + keep) most - resident - keep else 0;
+}
+
+/// The limit: `ram` times the share, or `text`'s GB capped at `@min(ram, working_set)` without refusing huge values.
+pub fn limitCapped(ram: u64, working_set: u64, text: ?[]const u8) error{BadLoadLimit}!u64 {
+    const t = std.mem.trim(u8, text orelse "", " \t");
+    if (t.len == 0) return @intFromFloat(@as(f64, @floatFromInt(ram)) * default_share);
+    const gb = std.fmt.parseFloat(f64, t) catch return error.BadLoadLimit;
+    if (!std.math.isFinite(gb) or gb <= 0) return error.BadLoadLimit;
+    const cap = @min(ram, working_set);
+    const bytes = gb * 1e9; // compared as a float first: a huge limit would overflow the integer
+    return if (bytes >= @as(f64, @floatFromInt(cap))) cap else @intFromFloat(bytes);
+}
+
 /// Bytes for caches: the limit less what stays resident and the margin.
 pub fn caches(ram: u64, working_set: u64, text: ?[]const u8, resident: u64) error{BadLoadLimit}!u64 {
-    const most = try limit(ram, working_set, text);
-    return if (most > resident + margin) most - resident - margin else 0;
+    return cachesFrom(try limit(ram, working_set, text), resident, margin);
 }
 
 /// One budget for every cache a load holds: each stream's, the drafter's slots (taken or kept) and their growth copies.

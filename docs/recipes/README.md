@@ -51,7 +51,8 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Ripple-65B-Preview | [Native CUDA, the publisher's NVFP4 release](ripple-65b-cuda.md), [native CUDA, the 5.0 bpw EXL3 pack](ripple-65b-cuda.md#exl3-pack), [native Metal, the publisher's NVFP4 and bf16 releases](ripple-65b-metal.md) |
 | Ling-3.0-tiny | [Native CPU on aarch64 Linux, the Q4_K_M GGUF, exact greedy decode from token IDs](ling-3.0-tiny-cpu.md) |
 | SenseNova-Loop-9B | [Native Metal with BF16/AWQ and images; CUDA BF16 text with opt-in MTP](sensenova-loop-9b.md) |
-| Qwen4-35B-A3B | [Which CUDA build serves `qwen4_moe`, measured on one GB10](qwen4-35b-a3b-cuda.md) |
+| Qwen4-35B-A3B | [Which CUDA build serves `qwen4_moe`, measured on one GB10](qwen4-35b-a3b-cuda.md), [older attention rows on SSD on Metal](horizon-kv-metal.md) |
+| Qwen4-35B-A3B NVFP4 on Metal | [Routed experts within a byte limit, for embedding applications](qwen4-35b-a3b-metal-nvfp4.md) |
 | Mistral 5 NemoChonk 95B-A7B | [Native Radeon Vulkan (`engines/vulkan_tf`, exact BF16 + MXFP4) and Apple Silicon Metal (`engines/mlx_tf`)](nemochonk-95b.md) |
 
 [SoloSpec self-drafting quickstart](solospec-quickstart.md) covers the SoloSpec adapter contract, host gates, and `tensorfold verify` SHA-256 exactness seals and greedy parity checks.

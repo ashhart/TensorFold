@@ -15,12 +15,22 @@ constexpr int dn_exact_smem() {
     const int st = TSTAGES * (E_TPM * TXS + 2 * twords<K2>()) * 2, ep = E_TPM * DN_ES * 4;
     return st > ep ? st : ep;
 }
+// Rotated inputs of 128 columns, 4 a lane, where FITQ's fragments take them: a step's inputs t at 2t and 2t + 8.
+__device__ __forceinline__ void store_steps(half* row, int lane, const float (&v)[4]) {
+    half* at = row + 16 * (lane >> 2) + 2 * (lane & 3);
+    *reinterpret_cast<half2*>(at) = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
+    *reinterpret_cast<half2*>(at + 8) = __floats2half2_rn(v[2] * HAD_SCALE, v[3] * HAD_SCALE);
+}
 template <int K2, int CB>
 __device__ __forceinline__ void decode_tile_cb(const uint32_t* tile, int lane, uint32_t (&b0)[2], uint32_t (&b1)[2]) {
     uint32_t w[lane_words<K2>()];
-    int word, offset;
-    lane_start<K2>(lane, word, offset);
-    for (int i = 0; i < lane_words<K2>(); ++i) w[i] = tile[(word + i) % tile_words<K2>()];
+    if constexpr (K2 > FITQ) {
+        load_lane_words<K2>(tile, lane, w);
+    } else {
+        int word, offset;
+        lane_start<K2>(lane, word, offset);
+        for (int i = 0; i < lane_words<K2>(); ++i) w[i] = tile[(word + i) % tile_words<K2>()];
+    }
     decode_lane<K2, CB>(w, lane, b0, b1);
 }
 // Gate+up+SwiGLU+suh_d on 32-row items with exact exl3_experts.plan K-split and 4-warp FP32 reduction order.
@@ -29,7 +39,7 @@ __device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const
         const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items,
         const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_g,
         const half* __restrict__ svh_u, const half* __restrict__ suh_d, half* __restrict__ xd, int K, int N,
-        int xdiv, float limit, int act_mode, unsigned char* smem_raw, int* rows_sh) {
+        int xdiv, float limit, int act_mode, unsigned char* smem_raw, int* rows_sh, int held, int held_up = 0) {
     const int cb = blockIdx.x, item = blockIdx.y;
     const int e = items[3 * item], first = items[3 * item + 1], cnt = items[3 * item + 2];
     if (threadIdx.x < E_TPM) rows_sh[threadIdx.x] = (int)threadIdx.x < cnt ? members[first + threadIdx.x] : -1;
@@ -40,7 +50,7 @@ __device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const
     constexpr int SH = gu_stage_halves<XR, K2>(), TW = tile_words<K2>(), PIECES = TW / 4;
     constexpr int STAGE_BYTES = GU_STAGES * gu_stage_halves<2 * E_TPM, K2>() * 2;
     const int chunks = K / GU_TBK, sk = (K & 255) == 0 ? 4 : ((K & 127) == 0 ? 2 : 1);
-    const int per_warp_kt = (K >> 4) / (sk * 4), NTILES = N >> 4, nblocks = (cnt + 15) >> 4;
+    const int per_warp_kt = (K >> 4) / (sk * 4), NTILES = held >> 4, nblocks = (cnt + 15) >> 4;
     const uint32_t* T0 = reinterpret_cast<const uint32_t*>(Tg[e]);
     const uint32_t* T1 = reinterpret_cast<const uint32_t*>(Tu[e]);
     half* stage = reinterpret_cast<half*>(smem_raw);
@@ -68,7 +78,8 @@ __device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const
             const int q = idx / PIECES, part = idx % PIECES;
             int wm, wnt;
             ttile<2>(q, cb, wm, wnt);
-            const uint32_t* src = (wm ? T1 : T0) + ((size_t)chunk * NTILES + wnt) * TW + part * 4;
+            const int row = K2 > FITQ && wm ? held_up >> 4 : NTILES;  // tiles in a row of the matrix, by its own share
+            const uint32_t* src = (wm ? T1 : T0) + ((size_t)chunk * row + wnt) * TW + part * 4;
             cp_async16(wdst + (size_t)q * TW + part * 4, src, true);
         }
     };
@@ -173,13 +184,21 @@ __device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const
             gv[j] = Eg[(size_t)i * GU_ES + 4 * lane + j];
             uv[j] = Eg[(size_t)(E_TPM + i) * GU_ES + 4 * lane + j];
         }
-        fwht128(gv, lane);
-        fwht128(uv, lane);
+        if constexpr (K2 > FITQ) {
+            fitq_finish(gv, lane, reinterpret_cast<const float*>(svh_g) + (size_t)e * N + n, tf_exl3::fitq_unit<K2>());
+            fitq_finish(uv, lane, reinterpret_cast<const float*>(svh_u) + (size_t)e * N + n, tf_exl3::fitq_unit<K2>());
+        } else {
+            fwht128(gv, lane);
+            fwht128(uv, lane);
+        }
         float v[4];
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             float act;
-            if (act_mode == 0) {
+            if constexpr (K2 > FITQ) {
+                const float gg = bf16r(gv[j]), uu = bf16r(uv[j]);
+                act = bf16r(bf16r(gg / (1.f + expf(-gg))) * uu);
+            } else if (act_mode == 0) {
                 float gg = bf16r(gv[j] * HAD_SCALE * __half2float(svh_g[(size_t)e * N + n + j]));
                 float uu = bf16r(uv[j] * HAD_SCALE * __half2float(svh_u[(size_t)e * N + n + j]));
                 if (limit > 0) { gg = upTo(gg, limit); uu = within(uu, limit); }
@@ -194,6 +213,10 @@ __device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const
         }
         fwht128(v, lane);
         half* o = xd + (size_t)p * N + n;
+        if constexpr (K2 > FITQ) {
+            store_steps(xd + (size_t)p * N + cb * 128, lane, v);
+            continue;
+        }
 #pragma unroll
         for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
     }
@@ -202,7 +225,7 @@ __device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const
 template <int K2, int CB>
 __device__ __forceinline__ void tdown_exact(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
         const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
-        const half* __restrict__ svh_d, float* __restrict__ y, int K, int D, int skip) {
+        const half* __restrict__ svh_d, float* __restrict__ y, int K, int D, int skip, const int* held = nullptr) {
     const int cb = blockIdx.x, item = blockIdx.y;
     if (item >= counts[0]) return;
     const int e = items[3 * item];
@@ -214,7 +237,8 @@ __device__ __forceinline__ void tdown_exact(const half* __restrict__ Xd, const u
     __syncthreads();
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     constexpr int SH = E_TPM * TXS + 2 * twords<K2>(), TW = tile_words<K2>(), PIECES = TW / 4;
-    const int chunks = K / TBK, per_warp_kt = (K >> 4) / 4, NTILES = D >> 4, nblocks = (cnt + 15) >> 4;
+    const int own = held ? 128 * blocks_held(held[e]) : K; // the inputs this rank holds of the expert
+    const int chunks = own / TBK, per_warp_kt = (own >> 4) / 4, NTILES = D >> 4, nblocks = (cnt + 15) >> 4;
     const uint32_t* T0 = reinterpret_cast<const uint32_t*>(Td[e]);
     half* stage = reinterpret_cast<half*>(smem_raw);
     float sub[TMT][E_TNB][4], sp[TMT][E_TNB][4];
@@ -314,6 +338,11 @@ __device__ __forceinline__ void tdown_exact(const half* __restrict__ Xd, const u
             float v[4];
 #pragma unroll
             for (int j = 0; j < 4; ++j) v[j] = Ed[(size_t)i * DN_ES + blk * 128 + 4 * lane + j];
+            if constexpr (K2 > FITQ) {
+                fitq_finish(v, lane, reinterpret_cast<const float*>(svh_d) + (size_t)e * D + n, tf_exl3::fitq_unit<K2>());
+                *reinterpret_cast<float4*>(y + (size_t)p * D + n) = make_float4(v[0], v[1], v[2], v[3]);
+                continue;
+            }
             fwht128(v, lane);
             float* o = y + (size_t)p * D + n;
 #pragma unroll
@@ -326,14 +355,25 @@ __device__ __forceinline__ void prompt_gu_exact(const half* __restrict__ Xg, con
         const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items,
         const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_g,
         const half* __restrict__ svh_u, const half* __restrict__ suh_d, half* __restrict__ xd, int K, int N,
-        int xdiv, float limit, int act_mode, int skip) {
+        int xdiv, float limit, int act_mode, int skip, const int* held = nullptr, const int* held_u = nullptr) {
     const int item = blockIdx.y;
     if (item >= counts[0]) return;
     const int e = items[3 * item];
     if (e == skip) return;
+    const int own = held ? 128 * blocks_held(held[e]) : N; // the outputs this rank holds of the expert
+    int own_up = 0;
+    if constexpr (K2 > FITQ) {
+        own_up = 128 * blocks_held(held_u[e]);
+        if ((int)blockIdx.x * 128 >= min(own, own_up)) {  // past either matrix's share the activations are zero
+            const int lane = threadIdx.x & 31, col = blockIdx.x * 128 + 4 * lane;
+            for (int i = threadIdx.x >> 5; i < items[3 * item + 2]; i += TNW)
+                *reinterpret_cast<uint2*>(xd + (size_t)members[items[3 * item + 1] + i] * N + col) = make_uint2(0u, 0u);
+            return;
+        }
+    }
     __shared__ __align__(16) unsigned char smem_raw[gu_exact_smem<K2>()];
     __shared__ int rows_sh[E_TPM];
-    if (xdiv > 1) tgateup_exact<E_TPM, K2, CB>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, smem_raw, rows_sh);
-    else tgateup_exact<2 * E_TPM, K2, CB>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, 1, limit, act_mode, smem_raw, rows_sh);
+    if (xdiv > 1) tgateup_exact<E_TPM, K2, CB>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, smem_raw, rows_sh, own, own_up);
+    else tgateup_exact<2 * E_TPM, K2, CB>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, 1, limit, act_mode, smem_raw, rows_sh, own, own_up);
 }
 }  // namespace tf_exl3_prompt

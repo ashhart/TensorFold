@@ -8,6 +8,7 @@ const mdl = @import("model.zig");
 const kern = @import("kernels.zig");
 const pages = @import("pages.zig");
 const snapshot = @import("snapshot.zig");
+const tap_rows = @import("tap_rows.zig");
 const draws_ = @import("draws.zig");
 const recipe = @import("recipe.zig");
 const Held = @import("images.zig").Held;
@@ -35,11 +36,7 @@ const Lane = struct {
     fill: ?usize = null, // a prompt pass going a chunk at a time: where its next chunk starts
     lease: kv.Lease = .{}, // the pages it holds and is promised
     held: Held = .{}, // its images' rows in the slot's feature buffer
-    last_prompt_pos: ?u64 = null, // position of the last prompt row copied into tap_last[slot]
-    tap_gen: u64 = 0, // verify generation matching x.tap_step_gen
-    tap_row0: usize = 0, // starting row inside tap_step
-    tap_rows: usize = 0, // rows written in tap_step
-    tap_pos0: u64 = 0, // starting sequence position of those tap_step rows
+    taps: tap_rows.Rows = .{}, // the tapped rows its slot's buffer holds: the prompt's last, then the verifies'
 };
 
 pub fn Dense(comptime R: type) type {
@@ -64,11 +61,10 @@ pub fn Dense(comptime R: type) type {
         tap_layers: []u32 = &.{}, // target post-layer indices requested by an attached drafter
         tap_prompt: ?cuda.DeviceBuffer = null, // [prompt_rows, tap_layers.len, hidden] bf16
         tap_step: ?cuda.DeviceBuffer = null, // [round_rows, tap_layers.len, hidden] bf16
-        tap_last: ?cuda.DeviceBuffer = null, // [round_rows, tap_layers.len, hidden] bf16 (per-slot last prompt row)
+        tap_slots: ?tap_rows.Slots = null, // each slot's newest rows (tap_rows.zig)
         tap_chunk_stream: ?*const Stream = null,
         tap_chunk_start: u64 = 0,
         tap_chunk_rows: usize = 0,
-        tap_step_gen: u64 = 0,
 
         /// The device bytes `init` allocates: the draws and a round's slots' last rows and rules.
         pub fn openBytes(vocab: usize) usize {
@@ -157,14 +153,14 @@ pub fn Dense(comptime R: type) type {
         }
 
         fn freeTaps(x: *D) void {
-            if (x.tap_prompt != null or x.tap_step != null or x.tap_last != null)
+            if (x.tap_prompt != null or x.tap_step != null or x.tap_slots != null)
                 cuda.completion.drain(x.d, x.e.s, "the dense engine's tap buffers did not drain before they were freed");
             if (x.tap_prompt) |*b| b.free();
             if (x.tap_step) |*b| b.free();
-            if (x.tap_last) |*b| b.free();
+            if (x.tap_slots) |*b| b.deinit(x.gpa);
             x.tap_prompt = null;
             x.tap_step = null;
-            x.tap_last = null;
+            x.tap_slots = null;
             if (x.tap_layers.len > 0) x.gpa.free(x.tap_layers);
             x.tap_layers = &.{};
             x.tap_chunk_stream = null;
@@ -195,7 +191,7 @@ pub fn Dense(comptime R: type) type {
                 b.free();
                 x.tap_step = null;
             };
-            x.tap_last = try cuda.DeviceBuffer.alloc(x.d, round_rows * row_bytes);
+            x.tap_slots = try tap_rows.Slots.init(x.gpa, x.d, x.e.s, row_bytes, round_rows);
         }
 
         fn tapRowBytes(x: *const D) usize {
@@ -286,6 +282,7 @@ pub fn Dense(comptime R: type) type {
             }
             const l = got.value_ptr;
             errdefer x.dropLane(s);
+            if (x.tap_slots) |*y| try y.open(l.slot);
             try x.reach(l, p.len);
             s.cached = 0;
             l.fill = try x.resumeAt(s, l.slot, p.len);
@@ -354,9 +351,7 @@ pub fn Dense(comptime R: type) type {
                 x.tap_chunk_start = at;
                 x.tap_chunk_rows = end - at;
                 if (done) {
-                    const rb = x.tapRowBytes();
-                    try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(x.tap_last.?.ptr + l.slot * rb, x.tap_prompt.?.ptr + (end - at - 1) * rb, rb, x.e.s.handle), "cuMemcpyDtoDAsync");
-                    l.last_prompt_pos = p.len - 1;
+                    try x.tap_slots.?.store(l.slot, &l.taps, x.tap_prompt.?.ptr + (end - at - 1) * x.tapRowBytes(), p.len - 1, 1);
                 }
             }
             if (done) try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(l.last, x.m.s.logits, x.m.g.vocab * 2, x.e.s.handle), "cuMemcpyDtoDAsync");
@@ -397,14 +392,11 @@ pub fn Dense(comptime R: type) type {
             if (count == 0 or !std.mem.eql(u32, x.tap_layers, taps)) return error.FeatureTapUnavailable;
             const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
             const rb: u32 = @intCast(x.tapRowBytes());
-            if (count == 1 and l.last_prompt_pos != null and l.last_prompt_pos.? == start) {
-                return .{ .buffer = x.tap_last.?.ptr, .offset = l.slot * rb, .rows = 1, .row_bytes = rb, .space = .device, .dtype = .bf16 };
+            if (l.taps.find(start, count)) |at| {
+                return .{ .buffer = x.tap_slots.?.bufs[l.slot].?.ptr, .offset = at * rb, .rows = count, .row_bytes = rb, .space = .device, .dtype = .bf16 };
             }
             if (x.tap_chunk_stream == s and start >= x.tap_chunk_start and start + count <= x.tap_chunk_start + x.tap_chunk_rows) {
                 return .{ .buffer = x.tap_prompt.?.ptr, .offset = (start - x.tap_chunk_start) * rb, .rows = count, .row_bytes = rb, .space = .device, .dtype = .bf16 };
-            }
-            if (l.tap_gen != 0 and l.tap_gen == x.tap_step_gen and start >= l.tap_pos0 and start + count <= l.tap_pos0 + l.tap_rows) {
-                return .{ .buffer = x.tap_step.?.ptr, .offset = (l.tap_row0 + (start - l.tap_pos0)) * rb, .rows = count, .row_bytes = rb, .space = .device, .dtype = .bf16 };
             }
             return error.FeatureTapUnavailable;
         }
@@ -478,18 +470,12 @@ pub fn Dense(comptime R: type) type {
             }
             if (total > round_rows) return error.RoundTooWide;
             try x.forward(chains, false, 0, total);
-            if (x.tap_layers.len > 0) x.tap_step_gen += 1;
             var at: usize = 0;
             var sampled = false;
             for (windows) |w| {
                 const l = x.lanes.getPtr(w.stream).?;
                 const n = l.rows.items.len;
-                if (x.tap_layers.len > 0) {
-                    l.tap_gen = x.tap_step_gen;
-                    l.tap_row0 = at;
-                    l.tap_rows = n;
-                    l.tap_pos0 = l.base;
-                }
+                if (x.tap_slots) |*y| try y.store(l.slot, &l.taps, x.tap_step.?.ptr + at * x.tapRowBytes(), l.base, n);
                 @memset(x.draws.greedy[ring + at ..][0..n], !l.sampled);
                 sampled = sampled or l.sampled;
                 at += n;
@@ -522,6 +508,7 @@ pub fn Dense(comptime R: type) type {
                 if (path.len == 0 or path.len > l.rows.items.len) return error.EmptyPath;
                 for (path, 0..) |r, j| if (r != j) return error.ChainsOnly; // a chain keeps a prefix of its rows
                 l.len = l.base + path.len; // caches are positional: later rows overwrite what the rejected ones wrote
+                l.taps.cut(l.len);
             }
         }
 

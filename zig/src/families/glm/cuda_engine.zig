@@ -148,7 +148,10 @@ pub const Engine = struct {
             return err;
         };
         var c = try @import("config_dsa.zig").of(gpa, text);
+        try @import("cuda_kv_ranks.zig").admit(&c, o.settings);
         const is_tfq6 = !is_tfq3 and @import("cuda_tfq6.zig").has(gpa, io, checkpoint, &c);
+        c.oproj = try @import("cuda_oproj.zig").wanted(io, checkpoint, &c, is_tfq6);
+        if (c.oproj) std.log.info("glm: every layer's o_proj from its TFQ v6 shard, 6 bits", .{});
         if (is_tfq3 or is_tfq6) c.enableTfqAlign();
         var stream = try cuda.Stream.init(d, false);
         errdefer stream.deinit();
@@ -182,9 +185,11 @@ pub const Engine = struct {
         const spans = try gpa.alloc(shard.Span, held.total); // every share's vocabulary rows
         errdefer gpa.free(spans);
         for (spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&c, q, held.total)).vocab;
-        const block32 = if (is_tfq3 or exl3.isExl3(gpa, text)) null else try @import("cuda_experts.zig").wantsBlock32(gpa, text);
-        var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) .{ .width = share.moeMost(&c), .dims = c.hidden } else null);
+        const block32 = if (is_tfq3 or exl3.isExl3(gpa, text) or @import("cuda_admit.zig").plain(gpa, text)) null else try @import("cuda_experts.zig").wantsBlock32(gpa, text);
+        var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) .{ .width = share.moeMost(&c), .dims = c.hidden, .topk = c.topk } else null);
         errdefer m.deinit();
+        if (c.oproj) try @import("cuda_oproj.zig").reserve(&m.tfq6.?, share.mla.len() * c.v_dim, c.hidden);
+        if (c.kv_ranks) m.kv_ranks = try @import("cuda_kv_ranks.zig").Kernels.load(d, o.settings.kv_ranks_poison);
         if (c.exl3_mul1) m.mul1 = try @import("cuda_mul1.zig").Runtime.init(d);
         const pair = prompt_pair.wanted(o.settings.pair, o.settings.solo, world);
         const joint_experts = pair and o.settings.pair_experts;
@@ -193,6 +198,7 @@ pub const Engine = struct {
         if (o.settings.layers > c.layers) return error.BadLayers;
         const layers = try a.alloc(u32, if (o.settings.layers > 0) o.settings.layers else c.layers);
         for (layers, 0..) |*l, i| l.* = @intCast(i);
+        try @import("cuda_loop.zig").refused(&c, layers.len, &o);
         e.* = .{ .gpa = gpa, .io = io, .heat_gate = .{ .bands = o.settings.heat, .root = @import("cuda_engine_prof.zig").heatRoot() }, .shared_buf = undefined, .d = d, .c = c, .share = share, .spans = spans, .lib = lib, .comm = comm, .group = null, .mesh = place, .backend = backend, .collective = backend.collective(), .checkpoint_digest = checkpoint_digest, .settings = o.settings, .m = m, .stream = stream, .pieces = pieces, .w = undefined, .capacity = o.capacity, .bp = undefined, .bd = undefined, .pairs = undefined, .smp = undefined, .prompt_out = undefined, .mtp = o.mtp and (c.mtp > 0 or o.drafter), .has_drafter = o.drafter, .graphs = if (o.settings.graphs) .{} else null, .snap_drafter = @import("cuda_drafter_snap.zig").enabled(rank, world, @import("cuda_env.zig").requestStarts()) };
         // The engine copy owns mutable mul1 scratch before weights.load can reserve or grow it.
         m.mul1 = null;
@@ -221,11 +227,9 @@ pub const Engine = struct {
             e.settings.pages = false;
             e.settings.kv_split = false;
         }
+        errdefer e.seqs.deinit(gpa); // the slot list grows before its first sequence is made
         if (e.settings.pages) try pages_mod.ownSequence(e) else try e.bind(0); // pages place the unwindowed pool
-        errdefer {
-            e.free(0);
-            e.seqs.deinit(gpa);
-        }
+        errdefer e.free(0);
         e.bp = if (joint_experts) try fw.Buffers.initPairExperts(d, &e.w, prompt_solo.bufferRows(o.settings.solo), o.capacity, e.m.mla_ovn) else try fw.Buffers.init(d, &e.w, prompt_solo.bufferRows(o.settings.solo), true, o.capacity, e.m.mla_ovn);
         errdefer e.bp.deinit();
         if (o.settings.solo and rank == 0) std.log.info("glm: prompt passes of {d} rows, {d} while another stream decodes", .{ fw.solo_rows, fw.prefill_rows });
@@ -234,6 +238,7 @@ pub const Engine = struct {
         errdefer if (e.pair) |*p| p.deinit();
         e.bd = try fw.Buffers.init(d, &e.w, fw.window_rows, false, o.capacity, e.m.mla_ovn);
         errdefer e.bd.deinit();
+        if (e.bd.kv_ranks) |*x| e.bp.kv_ranks.?.lend(x);
         if (e.mtpHead()) e.bm = try fw.Buffers.init(d, &e.w, fw.window_rows, false, o.capacity, e.m.mla_ovn);
         errdefer if (e.bm) |*b| b.deinit();
         if (e.mtp) e.bs = try fw.Buffers.initShared(d, &e.w, shared_rows, o.capacity, e.m.mla_ovn);
@@ -571,6 +576,7 @@ test "resident slots: teardown after snaps deinit frees slots without touching f
         st.cur = &.{};
         st.caches = &.{};
         st.rings = &.{};
+        st.loop = null;
         const q = try t.allocator.create(Seq);
         q.* = .{ .st = st };
         try e.seqs.append(t.allocator, q);

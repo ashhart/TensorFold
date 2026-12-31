@@ -11,6 +11,7 @@ const wts = @import("cuda_weights.zig");
 const kv_mod = @import("cuda_kv.zig");
 const cvec_mod = @import("cuda_cvec.zig");
 const df2_mod = @import("cuda_dflash2.zig");
+const pair_mod = @import("cuda_df2_pair.zig");
 const fwd = @import("cuda_forward.zig");
 const be = @import("cuda_backend.zig");
 const snap = @import("cuda_snapshot.zig");
@@ -183,6 +184,7 @@ pub fn open(
     own.served = try be.MuseGlimmer.init(gpa, ctx.d, &own.engine);
     errdefer own.served.deinit();
     own.served.vision = own.vision;
+    if (own.drafter) |dr| dr.pair = try openPair(ctx.d, dr.c, nv_ptr, own.weights.nvfp4 != null, streams, avail_streams - streams * per_stream_total, o.room);
     return .{
         .backend = own.served.backend(),
         .facts = own.served.facts(),
@@ -195,6 +197,14 @@ pub fn open(
         .deinit = release,
         .target = &own.served,
     };
+}
+
+/// The shared pass of two streams' drafts, if both the plan's spare bytes and the room left now hold it.
+pub fn openPair(d: *const cuda.Driver, c: df2_mod.DConfig, ops: ?*const nv.Ops, nvfp4: bool, streams: usize, spare: u64, room: ?Room) !?pair_mod.Pair {
+    const lane = &(ops orelse return null).lane;
+    if (streams < pair_mod.width or !pair_mod.takes(lane.clusters, nvfp4, c) or spare < pair_mod.scratchBytes(c)) return null;
+    if (room) |r| if ((r.read(r.ctx) orelse 0) < pair_mod.scratchBytes(c)) return null;
+    return pair_mod.Pair.init(d, c) catch |err| if (err == error.OutOfDeviceMemory) null else err;
 }
 
 /// Whether the target or the drafter is ModelOpt NVFP4, so the lane, prompt GEMM and packer kernels load.

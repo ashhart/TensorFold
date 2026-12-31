@@ -23,6 +23,9 @@ pub fn metal(b: *std.Build) void {
     b.step("compile-qwen4-metal-device", "Compile the real Qwen4 Metal device gate without executing it").dependOn(&exe.step);
     const bench = b.addExecutable(.{ .name = "tf-qwen4-projection-bench", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bench.zig"), .target = target, .optimize = .ReleaseFast, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = device } } }) });
     b.step("tf-qwen4-projection-bench", "Build the scalar against wide Qwen4 BF16 projection timer (runs on a GPU only)").dependOn(&b.addInstallArtifact(bench, .{}).step);
+    const check_core = deviceCore(b, target, lanes, api, device);
+    const check = b.addExecutable(.{ .name = "tf-qwen4-nvfp4-pool-check", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen4_nvfp4_pool_check.zig"), .target = target, .optimize = .ReleaseFast, .link_libc = true, .imports = &.{ .{ .name = "core", .module = check_core }, .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .ReleaseFast, check_core) }, .{ .name = "metal", .module = device } } }) });
+    b.step("tf-qwen4-nvfp4-pool-check", "Build the Qwen4 NVFP4 expert pool's checkpoint check: one result at every limit (runs on a GPU only)").dependOn(&b.addInstallArtifact(check, .{}).step);
     const sources = @import("qwen4_metal_sources.zig").steps(b);
     const run = b.addRunArtifact(exe);
     run.step.dependOn(sources);
@@ -37,6 +40,11 @@ pub fn metal(b: *std.Build) void {
     const nvfp4_run = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4 }));
     nvfp4_run.has_side_effects = true;
     b.step("test-qwen4-metal-nvfp4", "Indexed NVFP4 expert kernels against the weight-only projection, bit for bit, on a GPU").dependOn(&nvfp4_run.step);
+    const pool = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_nvfp4_pool_test.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    for (root.import_table.keys(), root.import_table.values()) |name, m| pool.addImport(name, m);
+    const pool_run = b.addRunArtifact(b.addTest(.{ .root_module = pool }));
+    pool_run.has_side_effects = true;
+    b.step("test-qwen4-metal-nvfp4-pool", "Bounded NVFP4 expert pool against each expert's own projections, bit for bit, on a GPU").dependOn(&pool_run.step);
 }
 
 /// The device gate's core carries exl3_projection so `Gpu(M)` loads EXL3 packs as the served Metal build does.

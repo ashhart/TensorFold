@@ -1,4 +1,4 @@
-//! Opt-in eviction images: the worker alone opens, stats, writes, syncs, renames, reads and deletes disk files.
+//! Opt-in eviction images: background write and read workers own all disk I/O off the engine thread.
 const std = @import("std");
 const platform = @import("sys");
 pub const data = @import("eviction_spill_data.zig");
@@ -18,7 +18,7 @@ pub const Options = struct {
     load: *const fn (?*anyopaque, []const u8, data.Name, u64) anyerror!*data.Blob = loadDefault,
     staging_limit: ?u64 = null,
     ttl_s: u32 = @intCast(lifetime_s),
-    /// For tests that ask once: offer, plan and recall wait for the worker's lock. Serving leaves it off.
+    /// For tests that ask once: a call that needs the worker's lock waits for it. Serving leaves it off.
     wait_lock: bool = false,
     fn loadDefault(_: ?*anyopaque, dir: []const u8, name: data.Name, cap: u64) !*data.Blob {
         return data.load(dir, name, cap);
@@ -54,7 +54,9 @@ pub const Store = struct {
     wanted: ?data.Name = null,
     flight: ?data.Name = null,
     ready: ?*data.Blob = null,
-    reading: bool = false, // worker owns a read and its error cleanup, independent of the waiter
+    reading: bool = false, // read worker owns a read and its error cleanup, independent of the waiter
+    reading_name: ?data.Name = null, // pinned against writer prune/evict while read worker accesses its file
+    has_wanted: std.atomic.Value(bool) = .init(false),
     staged: std.atomic.Value(u64) = .init(0),
     held: std.atomic.Value(u64) = .init(0),
     written: std.atomic.Value(u64) = .init(0),
@@ -67,6 +69,7 @@ pub const Store = struct {
     closing: std.atomic.Value(bool) = .init(false),
     initialized: std.atomic.Value(bool) = .init(false),
     thread: std.Thread,
+    read_thread: std.Thread,
     sequence: u64 = 0,
     last_order: u64 = 0,
     lock_fd: c_int = -1,
@@ -80,8 +83,18 @@ pub const Store = struct {
         errdefer a.free(dir);
         const budget_root = try a.dupeSentinel(u8, std.fs.path.dirname(parent) orelse ".", 0);
         errdefer a.free(budget_root);
-        s.* = .{ .dir = dir, .budget_root = budget_root, .o = o, .cap = cap, .floor = floor, .daily = daily, .limit = o.staging_limit orelse staging, .thread = undefined };
+        s.* = .{ .dir = dir, .budget_root = budget_root, .o = o, .cap = cap, .floor = floor, .daily = daily, .limit = o.staging_limit orelse staging, .thread = undefined, .read_thread = undefined };
         s.thread = try std.Thread.spawn(.{}, run, .{s});
+        s.read_thread = std.Thread.spawn(.{}, runReader, .{s}) catch |err| {
+            s.disable();
+            s.closing.store(true, .release);
+            s.thread.join();
+            if (s.lock_fd >= 0) {
+                _ = platform.c.close(s.lock_fd);
+                s.lock_fd = -1;
+            }
+            return err;
+        };
         return s;
     }
     fn lock(s: *Store) void {
@@ -140,6 +153,7 @@ pub const Store = struct {
         if (s.flight) |flight| return std.mem.eql(u8, &flight, &name);
         s.flight = name;
         s.wanted = name;
+        s.has_wanted.store(true, .release);
         return true;
     }
     /// One bounded read may be joined; another request can run cold rather than displace its waiter.
@@ -151,7 +165,7 @@ pub const Store = struct {
     }
     pub fn pending(s: *Store, name: data.Name) bool {
         if (s.disabled.load(.acquire)) return false;
-        if (!s.mutex.tryLock()) return true;
+        if (!s.enter()) return true;
         defer s.mutex.unlock();
         const flight = s.flight orelse return false;
         return std.mem.eql(u8, &flight, &name) and s.ready == null;
@@ -159,7 +173,7 @@ pub const Store = struct {
     /// Whether any staged blob, queued write, or in-flight spill I/O is still pending.
     pub fn hasPending(s: *Store) bool {
         if (s.staged.load(.acquire) > 0) return true;
-        if (!s.mutex.tryLock()) return true;
+        if (!s.enter()) return true;
         defer s.mutex.unlock();
         if (s.reading) return true;
         if (s.disabled.load(.acquire)) return false;
@@ -169,7 +183,7 @@ pub const Store = struct {
     }
     /// Cancelled or admitted waiters release their ready buffer without any filesystem operation.
     pub fn sweep(s: *Store, ctx: anytype, comptime named: fn (@TypeOf(ctx), data.Name) bool) void {
-        if (!s.mutex.tryLock()) return;
+        if (!s.enter()) return;
         const flight = s.flight orelse {
             s.mutex.unlock();
             return;
@@ -200,7 +214,7 @@ pub const Store = struct {
     }
     pub fn snapshot(s: *Store) Snapshot {
         var count: usize = 0;
-        if (s.mutex.tryLock()) {
+        if (s.enter()) {
             for (s.records) |record| {
                 if (record != null) count += 1;
             }
@@ -216,11 +230,13 @@ pub const Store = struct {
     pub fn disable(s: *Store) void {
         s.disabled.store(true, .release);
     }
-    /// Teardown joins outside the serving loop; cache-pressure transitions never join or fence this worker.
+    /// Teardown joins outside the serving loop; cache-pressure transitions never join or fence these workers.
     pub fn close(s: *Store) void {
         s.disable();
         s.closing.store(true, .release);
+        s.read_thread.join();
         s.thread.join();
+        if (s.lock_fd >= 0) _ = platform.c.close(s.lock_fd);
         for (&s.records) |*r| if (r.*) |*record| record.deinit();
         if (s.ready) |b| s.drop(b);
         for (s.queue) |slot| if (slot) |b| s.drop(b);
@@ -231,35 +247,77 @@ pub const Store = struct {
     fn dead(s: *const Store, used: i64, now_s: i64) bool {
         return used <= now_s and now_s - used >= s.o.ttl_s;
     }
-    fn index(s: *Store, name: data.Name) ?usize {
+    fn indexLocked(s: *const Store, name: data.Name) ?usize {
         for (s.records, 0..) |record, i| if (record) |r| if (std.mem.eql(u8, &r.meta.name, &name)) return i;
         return null;
     }
-    fn remove(s: *Store, i: usize) bool {
-        const old = s.records[i] orelse return true;
-        data.unlink(s.dir, old.meta.name, s.o.io) catch return false;
+    fn isReadingLocked(s: *const Store, name: data.Name) bool {
+        return if (s.reading_name) |active| std.mem.eql(u8, &active, &name) else false;
+    }
+    fn remove(s: *Store, i: usize, allow_reading: bool) bool {
         s.lock();
-        var removed = s.records[i].?;
+        const old = s.records[i] orelse {
+            s.mutex.unlock();
+            return true;
+        };
+        if (!allow_reading and s.isReadingLocked(old.meta.name)) {
+            s.mutex.unlock();
+            return false;
+        }
+        const name = old.meta.name;
+        s.mutex.unlock();
+        data.unlink(s.dir, name, s.o.io) catch return false;
+        s.lock();
+        const cur = s.records[i] orelse {
+            s.mutex.unlock();
+            return true;
+        };
+        if (!std.mem.eql(u8, &cur.meta.name, &name)) {
+            s.mutex.unlock();
+            return true;
+        }
+        var removed = cur;
         s.records[i] = null;
         s.mutex.unlock();
         _ = s.held.fetchSub(removed.bytes, .acq_rel);
         removed.deinit();
         return true;
     }
-    fn prune(s: *Store, now_s: i64) void {
-        for (s.records, 0..) |r, i| if (r) |record| if (record.generation != s.generation.load(.acquire) or s.dead(record.used_s, now_s)) {
-            _ = s.remove(i);
-        };
-        s.lock();
-        const stale = if (s.ready) |b| b.generation != s.generation.load(.acquire) or s.index(b.meta.name) == null else false;
-        const old = if (stale) s.ready else null;
-        if (stale) {
-            s.ready = null;
+    fn dropStaleReadyLocked(s: *Store) ?*data.Blob {
+        const stale = if (s.ready) |b| b.generation != s.generation.load(.acquire) or s.indexLocked(b.meta.name) == null else false;
+        if (!stale) return null;
+        const old = s.ready;
+        s.ready = null;
+        if (!s.reading) {
             s.flight = null;
             s.wanted = null;
         }
+        return old;
+    }
+    fn prune(s: *Store, now_s: i64) void {
+        const gen = s.generation.load(.acquire);
+        var stale_idx: [max_records]u8 = undefined;
+        var stale_n: usize = 0;
+        var old_ready: ?*data.Blob = null;
+        const has_records = s.held.load(.acquire) > 0;
+        s.lock();
+        if (has_records) {
+            for (s.records, 0..) |record, i| if (record) |r| {
+                if (!s.isReadingLocked(r.meta.name) and (r.generation != gen or s.dead(r.used_s, now_s))) {
+                    stale_idx[stale_n] = @intCast(i);
+                    stale_n += 1;
+                }
+            };
+        }
+        if (stale_n == 0) old_ready = s.dropStaleReadyLocked();
         s.mutex.unlock();
-        if (old) |b| s.drop(b);
+        if (stale_n > 0) {
+            for (stale_idx[0..stale_n]) |i| _ = s.remove(i, false);
+            s.lock();
+            old_ready = s.dropStaleReadyLocked();
+            s.mutex.unlock();
+        }
+        if (old_ready) |b| s.drop(b);
     }
     fn census(s: *Store) !u64 {
         const dir = platform.c.opendir(s.dir) orelse return error.SpillDirectory;
@@ -274,7 +332,9 @@ pub const Store = struct {
             if (name.len == 67 and std.mem.endsWith(u8, name, ".ev")) {
                 var key: data.Name = undefined;
                 _ = std.fmt.hexToBytes(&key, name[0..64]) catch return error.SpillName;
-                known = s.index(key) != null;
+                s.lock();
+                known = s.indexLocked(key) != null or s.isReadingLocked(key);
+                s.mutex.unlock();
             }
             if (!known) {
                 if (s.o.io.unlink(s.o.io.ctx, path)) |_| continue else |_| {}
@@ -287,31 +347,37 @@ pub const Store = struct {
         if (bytes > s.cap or meta > @min(s.cap, 16 << 20)) return false;
         while (true) {
             var oldest: ?usize = null;
+            var oldest_order: u64 = 0;
             var count: usize = 0;
             var metadata: u64 = 0;
+            s.lock();
             for (s.records, 0..) |record, i| if (record) |r| {
                 count += 1;
                 metadata += r.meta.bytes();
-                if (oldest == null or r.order < s.records[oldest.?].?.order) oldest = i;
+                if (!s.isReadingLocked(r.meta.name) and (oldest == null or r.order < oldest_order)) {
+                    oldest = i;
+                    oldest_order = r.order;
+                }
             };
+            s.mutex.unlock();
             const disk = if (disk_census) s.census() catch return false else s.held.load(.acquire);
             if (count < max_records and metadata + meta <= @min(s.cap, 16 << 20) and disk <= s.cap - bytes) return true;
             if (oldest == null) return false;
-            if (incoming_order) |order| if (order <= s.records[oldest.?].?.order) return false;
-            if (!s.remove(oldest.?)) return false;
+            if (incoming_order) |order| if (order <= oldest_order) return false;
+            if (!s.remove(oldest.?, false)) return false;
         }
     }
     fn install(s: *Store, b: *data.Blob, bytes: u64, used: i64, recovered: bool) !void {
-        const i = for (s.records, 0..) |r, i| {
-            if (r == null) break i;
-        } else return error.SpillCapacity;
         s.lock();
+        defer s.mutex.unlock();
+        const i = for (s.records, 0..) |r, idx| {
+            if (r == null) break idx;
+        } else return error.SpillCapacity;
         const order: u64 = if (recovered) @intCast(@max(used, 0)) else s.last_order +| 1;
         s.last_order = @max(s.last_order, order);
         s.records[i] = .{ .arena = b.arena, .meta = b.meta, .bytes = bytes, .used_s = used, .generation = b.generation, .order = order };
         b.arena = .init(a);
         _ = s.held.fetchAdd(bytes, .release);
-        s.mutex.unlock();
     }
     fn save(s: *Store, b: *data.Blob) !void {
         defer s.drop(b);
@@ -321,7 +387,10 @@ pub const Store = struct {
         const bytes = b.length + b.meta.bytes() + @sizeOf(file.Trailer);
         const available = s.o.free(s.o.ctx, s.dir) orelse return error.SpillUnavailable;
         if (available < s.floor or bytes > available - s.floor) return error.SpillFloor;
-        if (s.index(b.meta.name)) |i| if (!s.remove(i)) return error.SpillDelete;
+        s.lock();
+        const existing = s.indexLocked(b.meta.name);
+        s.mutex.unlock();
+        if (existing) |i| if (!s.remove(i, false)) return error.SpillDelete;
         if (!s.room(bytes, b.meta.bytes(), true, null)) return error.SpillCapacity;
         const permit = try @import("eviction_spill_budget.zig").reserve(s.budget_root, s.daily, bytes, now_s, s.o.io);
         defer _ = platform.c.close(permit);
@@ -338,26 +407,35 @@ pub const Store = struct {
         _ = s.written.fetchAdd(1, .release);
     }
     fn readOne(s: *Store, name: data.Name) !void {
-        const i = s.index(name) orelse return;
-        const record = s.records[i].?;
-        if (record.unreadable) return;
-        const now_s = s.now() orelse return error.SpillClock;
-        if (s.dead(record.used_s, now_s)) return;
         s.lock();
+        const i = s.indexLocked(name) orelse {
+            s.mutex.unlock();
+            return;
+        };
+        const record = s.records[i].?;
+        if (record.unreadable) {
+            s.mutex.unlock();
+            return;
+        }
+        const rec_bytes = record.bytes;
+        const rec_used = record.used_s;
+        const rec_gen = record.generation;
         const old_ready = s.ready;
         s.ready = null;
         s.mutex.unlock();
         if (old_ready) |old| s.drop(old);
-        const charge = record.bytes * 2 + @import("rows_file.zig").alignment + @sizeOf(data.Blob);
+        const now_s = s.now() orelse return error.SpillClock;
+        if (s.dead(rec_used, now_s)) return;
+        const charge = rec_bytes * 2 + @import("rows_file.zig").alignment + @sizeOf(data.Blob);
         if (!s.reserve(charge)) return;
         var reserved = true;
         defer if (reserved) s.release(charge);
         const b = try s.o.load(s.o.ctx, s.dir, name, s.cap);
         errdefer b.destroy();
         b.charge = charge;
-        b.generation = record.generation;
+        b.generation = rec_gen;
         try data.touch(s.dir, name, now_s);
-        if (record.generation != s.generation.load(.acquire)) {
+        if (rec_gen != s.generation.load(.acquire)) {
             b.destroy();
             return;
         }
@@ -367,11 +445,16 @@ pub const Store = struct {
             b.destroy();
             return;
         }
+        const cur_i = s.indexLocked(name) orelse {
+            s.mutex.unlock();
+            b.destroy();
+            return;
+        };
         const old = s.ready;
         s.ready = b;
-        s.records[i].?.used_s = now_s;
+        s.records[cur_i].?.used_s = now_s;
         s.last_order +|= 1;
-        s.records[i].?.order = s.last_order;
+        s.records[cur_i].?.order = s.last_order;
         s.mutex.unlock();
         if (old) |previous| s.drop(previous);
         reserved = false;
@@ -421,10 +504,11 @@ pub const Store = struct {
         }
     }
     fn run(s: *Store) void {
-        defer if (s.lock_fd >= 0) {
-            _ = platform.c.close(s.lock_fd);
-        };
         s.scan() catch {
+            if (s.lock_fd >= 0) {
+                _ = platform.c.close(s.lock_fd);
+                s.lock_fd = -1;
+            }
             s.disable();
             _ = s.failed.fetchAdd(1, .monotonic);
             s.lock();
@@ -446,11 +530,6 @@ pub const Store = struct {
                 slot.* = null;
                 break;
             };
-            const wanted = if (job == null) s.wanted else null;
-            if (wanted != null) {
-                s.wanted = null;
-                s.reading = true;
-            }
             s.mutex.unlock();
             if (job) |b| {
                 s.save(b) catch {
@@ -458,21 +537,42 @@ pub const Store = struct {
                 };
                 continue;
             }
-            if (wanted) |name| {
-                s.readOne(name) catch {
-                    _ = s.failed.fetchAdd(1, .release);
-                    if (s.index(name)) |i| {
-                        s.lock();
-                        s.records[i].?.unreadable = true;
-                        s.mutex.unlock();
-                        _ = s.remove(i);
-                    }
-                };
+            if (s.closing.load(.acquire)) return;
+            @import("rows_io.zig").nap();
+        }
+    }
+    fn runReader(s: *Store) void {
+        while (!s.initialized.load(.acquire)) {
+            if (s.closing.load(.acquire)) return;
+            @import("rows_io.zig").nap();
+        }
+        while (true) {
+            if (s.has_wanted.load(.acquire)) {
                 s.lock();
-                s.reading = false;
-                if (s.ready == null and s.flight != null and std.mem.eql(u8, &s.flight.?, &name)) s.flight = null;
+                const wanted = s.wanted;
+                if (wanted) |name| {
+                    s.wanted = null;
+                    s.reading = true;
+                    s.reading_name = name;
+                }
+                s.has_wanted.store(false, .release);
                 s.mutex.unlock();
-                continue;
+                if (wanted) |name| {
+                    s.readOne(name) catch {
+                        _ = s.failed.fetchAdd(1, .release);
+                        s.lock();
+                        const idx = s.indexLocked(name);
+                        if (idx) |i| s.records[i].?.unreadable = true;
+                        s.mutex.unlock();
+                        if (idx) |i| _ = s.remove(i, true);
+                    };
+                    s.lock();
+                    s.reading = false;
+                    s.reading_name = null;
+                    if (s.ready == null and s.flight != null and std.mem.eql(u8, &s.flight.?, &name)) s.flight = null;
+                    s.mutex.unlock();
+                    continue;
+                }
             }
             if (s.closing.load(.acquire)) return;
             @import("rows_io.zig").nap();

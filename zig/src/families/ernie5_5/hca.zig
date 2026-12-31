@@ -116,7 +116,7 @@ pub fn chunks(n: usize) usize {
     return n / chunk + @intFromBool(n % chunk != 0);
 }
 
-/// rows query rows of `heads` heads, a row's keys listed `w` wide, nch the longest list's chunks.
+/// rows query rows of `heads` heads, each row's keys `w` wide; nch covers the longest list: keys past it are lost.
 pub const Attn = struct { rows: usize, heads: usize, w: usize, nch: usize };
 
 /// Grids that fit, chunks within a list's width, and the lists' and partials' offsets in the kernels' i64.

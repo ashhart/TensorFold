@@ -92,6 +92,13 @@ pub const inkling2_metal_host = @import("families/inkling2/metal/metal.zig");
 pub const inkling2_draft_head_q4 = @import("families/inkling2/metal/draft_head_q4.zig");
 pub const inkling2_dspark_host = @import("families/inkling2/metal/dspark_kernels.zig");
 pub const inkling2_dflash2_host = @import("families/inkling2/metal/dflash2_kernels.zig");
+pub const inkling2_semiar_host = struct {
+    pub const kernels = @import("families/inkling2/metal/semiar_kernels.zig");
+    pub const abi = @import("families/inkling2/metal/semiar_abi.zig");
+    pub const policy = @import("families/inkling2/metal/semiar_policy.zig");
+    pub const storage = @import("families/inkling2/metal/semiar_storage.zig");
+    pub const config = @import("families/inkling2/semiar_config.zig");
+};
 pub const inkling2_small_dspark_host = @import("families/inkling2/metal/small_dspark_kernels.zig");
 pub const segments = @import("core/segments.zig");
 pub const prompt_tail = @import("core/prompt_tail.zig");
@@ -137,6 +144,8 @@ pub const exlr8_dense_gpu = @import("core/exlr8_dense_gpu.zig");
 pub const exlr8_prompt = @import("core/exlr8_prompt.zig");
 /// The two-Mac pair seam's row split: the transport, its layout and the one-Mac Loopback the stage-2 checks use.
 pub const pair_rows = @import("core/pair_rows.zig");
+/// Bounded expert residency on uncached files (core/fsr), for the families built outside this module.
+pub const fsr = @import("core/fsr/fsr.zig");
 pub const pair_rows_layout = @import("core/pair_rows_layout.zig");
 pub const glm_dsa = @import("families/glm_dsa/glm_dsa.zig");
 /// DeepSeek-V4.1's Metal family in one export: tf.dsv41_metal.NAME (families/deepseek_v41/metal/contract_exports.zig).
@@ -160,7 +169,9 @@ pub const flashnext_batch_sample = @import("families/flashnext/batch_sample.zig"
 pub const flashnext_engine = @import("families/flashnext/engine.zig");
 pub const flashnext_config = @import("families/flashnext/config.zig");
 pub const flashnext_snapshot = @import("families/flashnext/snapshot.zig");
+pub const flashnext_precog_splice = @import("families/flashnext/precog_splice.zig");
 pub const flashnext_session = @import("families/flashnext/session.zig");
+pub const flashnext_horizon = @import("families/flashnext/horizon.zig");
 pub const flashnext_batch_forward = @import("families/flashnext/batch_forward.zig");
 pub const flashnext_backend = @import("families/flashnext/backend.zig");
 pub const flashnext_slots = @import("families/flashnext/slots.zig");

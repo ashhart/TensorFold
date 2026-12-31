@@ -126,6 +126,12 @@ const qwen27 = [_]Record{
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
     .{
+        .launch = .{ .name = "attn_decode1", .symbol = "attn_decode1", .image = "decode", .format = glue, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    nativeRecord("drafter128", "dscore4", 16, 0, 16),
+    nativeRecord("drafter128", "dchain_s", 64, 4096, 16),
+    .{
         .launch = .{ .name = "attn_merge", .symbol = "attn_merge", .image = "decode", .format = glue, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },

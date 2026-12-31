@@ -13,10 +13,10 @@ const cuda_head = @import("head.zig");
 const cuda_tp = @import("tp.zig");
 const cuda_prof = @import("prof.zig");
 const draft_config = @import("dfly_config.zig");
+const dfly_kernels = @import("dfly_kernels.zig");
 
 const Config = config.Config;
 const Stream = cuda.Stream;
-const Function = cuda.Function;
 const DeviceBuffer = cuda.DeviceBuffer;
 const qmmf = cuda.qmmf;
 const Rank = cuda_weights.Rank;
@@ -25,7 +25,8 @@ const fp8 = core.quant.fp8;
 
 pub const num_layers: usize = draft_config.layers.len;
 pub const max_drafts: usize = draft_config.drafts;
-pub const qw: usize = max_drafts + 1; // 6 rows per request: [bonus, MASK x 5]
+pub const max_qw: usize = max_drafts + 1; // up to 6 rows/req: DFly2 [bonus, MASK x 5], DFly2.1 [bonus, MASK x 4]
+pub const qw: usize = max_qw;
 pub const mask_token_id: u32 = draft_config.mask_token;
 pub const target_kv_layers = draft_config.layers;
 pub const hidden: usize = 3072;
@@ -38,164 +39,15 @@ pub const mla_row: usize = kv_lora + rope; // 576
 pub const total_heads: usize = 32;
 pub const ffn_width: usize = 9216;
 pub const hc_width: usize = 3072;
+pub const lc_rank: usize = draft_config.lc_rank;
 pub const topk_pad: usize = 2176; // round_up(2048 + 0 + 6, 128)
 pub const target_topk: usize = draft_config.target_topk;
 pub const max_reqs: usize = 16; // up to 16 concurrent streams drafted in one block pass (96 rows)
 pub const rope_theta: f64 = 10_000_000.0;
 
-pub const DflyRows = extern struct {
-    base: u64,
-    ids: u64 = 0,
-    ld: i64,
-    ids_stride: i32 = 1,
-    nrows: i32 = 0,
-
-    comptime {
-        std.debug.assert(@sizeOf(DflyRows) == 32);
-    }
-};
-
-pub const TopkArgs = extern struct {
-    mode: i32 = 0, // HY4D_SRC_TOK = 0
-    src: u64 = 0,
-    src_slot_stride: i64 = 0,
-    src_row_stride: i64 = 0,
-    src_rows_cap: i32 = 0,
-    dense_below: i32 = 2048,
-    layer_slot: u64 = 0,
-    num_layers: i32 = 1,
-    active: u64 = 0,
-    source_rows: u64 = 0,
-    anchors: u64 = 0,
-    b: i32 = 1,
-    qw: i32 = qw,
-    target_topk: i32 = target_topk,
-    local_window: i32 = 0,
-    k_pad: i32 = topk_pad,
-    out: u64 = 0,
-    out_layer_stride: i64 = 0,
-    slot_out: u64 = 0,
-    row_pos_out: u64 = 0,
-    block_table: u64 = 0,
-    bt_stride: i64 = 0,
-    blocks_per_req: i32 = 0,
-    block_size: i32 = 0,
-    max_model_len: i32 = 0,
-    req_stream: u64 = 0,
-    ctx: i64 = 0,
-    pad_slot: i64 = -1,
-
-    comptime {
-        std.debug.assert(@sizeOf(TopkArgs) == 192);
-    }
-};
-
-pub const Kernels = struct {
-    mod: cuda.Module,
-    dual: Function,
-    fusion: Function,
-    boundary: Function,
-    extend_topk: Function,
-    pick_argmax: Function,
-    gather_hidden: Function,
-
-    pub fn load(d: *const cuda.Driver) !Kernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.hy4_dfly2_glue);
-        errdefer mod.unload();
-        return .{
-            .mod = mod,
-            .dual = try mod.function("hy4_dfly_dual_rmsnorm_cat_s1"),
-            .fusion = try mod.function("hy4_dfly_fusion_gated_add_s1"),
-            .boundary = try mod.function("hy4_dfly_sublayer_boundary_s1"),
-            .extend_topk = try mod.function("hy4_dfly_extend_topk_k"),
-            .pick_argmax = try mod.function("hy4_dfly_pick_argmax"),
-            .gather_hidden = try mod.function("hy4_dfly_gather_hidden"),
-        };
-    }
-
-    pub fn unload(k: *Kernels) void {
-        k.mod.unload();
-        k.* = undefined;
-    }
-
-    pub fn runDual(k: *const Kernels, s: Stream, a: DflyRows, wa: u64, b: DflyRows, wb: u64, eps: f32, out: u64, ld_out: usize, rows: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(a);
-        args.add(wa);
-        args.add(b);
-        args.add(wb);
-        args.add(eps);
-        args.add(out);
-        args.add(@as(i64, @intCast(ld_out)));
-        try cuda.launch.launch(k.dual, .{ .grid = .{ .x = 1, .y = 2, .z = @intCast(rows) }, .block = .{ .x = 384 } }, s, &args);
-    }
-
-    pub fn runFusion(k: *const Kernels, s: Stream, e: DflyRows, eh: u64, gate: u64, w_norm: u64, eps: f32, res_out: u64, norm_out: u64, n: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(e);
-        args.add(eh);
-        args.add(@as(i64, hidden));
-        args.add(@as(i64, 0));
-        args.add(@as(i32, 1));
-        args.add(gate);
-        args.add(w_norm);
-        args.add(eps);
-        args.add(@as(i32, qw));
-        args.add(res_out);
-        args.add(@as(i64, hidden));
-        args.add(norm_out);
-        args.add(@as(i64, hidden));
-        try cuda.launch.launch(k.fusion, .{ .grid = .{ .x = 1, .y = @intCast(n), .z = 1 }, .block = .{ .x = 384 } }, s, &args);
-    }
-
-    pub fn runBoundary(k: *const Kernels, s: Stream, part: u64, sandwich_w: u64, res_in: u64, ld_ri: usize, next_w: u64, res_out: u64, ld_ro: usize, next_out: u64, eps: f32, rows: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(part);
-        args.add(@as(i64, hidden));
-        args.add(@as(i64, 0));
-        args.add(@as(i32, 1));
-        args.add(sandwich_w);
-        args.add(res_in);
-        args.add(@as(i64, @intCast(ld_ri)));
-        args.add(next_w);
-        args.add(res_out);
-        args.add(@as(i64, @intCast(ld_ro)));
-        args.add(next_out);
-        args.add(@as(i64, hidden));
-        args.add(eps);
-        try cuda.launch.launch(k.boundary, .{ .grid = .{ .x = 1, .y = @intCast(rows), .z = 1 }, .block = .{ .x = 384 } }, s, &args);
-    }
-
-    pub fn runExtendTopk(k: *const Kernels, s: Stream, ta: TopkArgs) !void {
-        var args: cuda.Args = .{};
-        args.add(ta);
-        const gx: u32 = @intCast(ta.b * ta.num_layers);
-        const kpad_u: u32 = @intCast(ta.k_pad);
-        const gy: u32 = ((kpad_u >> 2) + 127) / 128;
-        try cuda.launch.launch(k.extend_topk, .{ .grid = .{ .x = gx, .y = gy, .z = 1 }, .block = .{ .x = 128 } }, s, &args);
-    }
-
-    pub fn runPickArgmax(k: *const Kernels, s: Stream, argmax_full: u64, world: usize, b: usize, step: usize, stride: usize, prev_ids: u64, draft_out: u64) !void {
-        var args: cuda.Args = .{};
-        args.add(argmax_full);
-        args.add(@as(i32, @intCast(world)));
-        args.add(@as(i32, @intCast(b)));
-        args.add(@as(i32, @intCast(step)));
-        args.add(@as(i32, @intCast(stride)));
-        args.add(prev_ids);
-        args.add(draft_out);
-        try cuda.launch.launch(k.pick_argmax, .{ .grid = .{ .x = @intCast((b + 63) / 64), .y = 1, .z = 1 }, .block = .{ .x = 64 } }, s, &args);
-    }
-
-    pub fn runGatherHidden(k: *const Kernels, s: Stream, src_ptrs: u64, dst: u64, b: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(src_ptrs);
-        args.add(dst);
-        args.add(@as(i32, @intCast(b)));
-        try cuda.launch.launch(k.gather_hidden, .{ .grid = .{ .x = @intCast(b), .y = 1, .z = 1 }, .block = .{ .x = 384 } }, s, &args);
-    }
-};
+pub const DflyRows = dfly_kernels.DflyRows;
+pub const TopkArgs = dfly_kernels.TopkArgs;
+pub const Kernels = dfly_kernels.Kernels;
 
 pub const DraftLayer = struct {
     heads: usize,
@@ -218,16 +70,23 @@ pub const DraftLayer = struct {
 
 pub const Weights = struct {
     store: cuda_weights.Weights,
+    v21: bool = false,
+    qw: usize = max_qw, // 6 for DFly2, 5 for DFly2.1
+    first: usize = 1, // 1 for DFly2, 0 for DFly2.1 (sample_from_anchor)
     enorm: u64,
     hnorm: u64,
     gate: u64,
+    gate1: u64 = 0,
+    gate2: u64 = 0,
     eh_proj: qmmf.Weight, // bf16 [3072, 6144], replicated
     final_norm: u64,
     hc_hidden_norm: u64,
     hc_embed_norm: u64,
     hc_gate_up: qmmf.Weight, // bf16 [2 * hc_local, 6144]
-    hc_down: qmmf.Weight, // bf16 [3072, hc_local]
+    hc_down: qmmf.Weight, // bf16 [3072, hc_local] (DFly2) or [128, hc_local] (DFly2.1)
     hc_local: usize,
+    lc_out_proj: ?qmmf.Weight = null, // DFly2.1 bf16 [vocab_local, 128]
+    lc_slot_scale: [max_drafts]f32 = @splat(0.0),
     lm_head_fp8: ?qmmf.Weight = null, // optional 1x64 group FP8 E4M3 copy of rank's lm_head (197 MB vs 371 MB)
     freqs: u64, // fp32 [32]
     layers: [num_layers]DraftLayer,
@@ -238,6 +97,10 @@ pub const Weights = struct {
 
     pub fn fp8HeadEnabled() !bool {
         return @import("sys").environment.read(bool, "TF_HY4_DFLY_FP8_HEAD", true);
+    }
+
+    pub fn fp8LayersEnabled() !bool {
+        return @import("sys").environment.read(bool, "TF_HY4_DFLY_FP8_LAYERS", false);
     }
 
     /// Quantizes BF16 `[n, k]` (`k % 64 == 0`) into 1x64 FP8G for DFly2 drafts; target verify uses BF16 `lm_head`.
@@ -278,6 +141,83 @@ pub const Weights = struct {
         return cuda.fp8.weight(codes_ptr, scales_ptr, n, k);
     }
 
+    /// Validates that `parts` is non-empty and homogeneous; returns true when every part is BF16.
+    pub fn layerPartsAreBf16(parts: []const cuda_weights.Part) !bool {
+        if (parts.len == 0) return error.UnexpectedTensor;
+        const all_bf16 = parts[0].p == .bf16;
+        for (parts[1..]) |q| {
+            if ((q.p == .bf16) != all_bf16) return error.UnexpectedTensor;
+        }
+        return all_bf16;
+    }
+
+    /// Packs stacked BF16 `parts` sliced to `cols` into host 1x64 FP8G buffers; rejects mixed or OOB parts.
+    pub fn packPartsAsFp8gHost(gpa: std.mem.Allocator, parts: []const cuda_weights.Part, cols: Share) !cuda_weights.Packed {
+        if (!(try layerPartsAreBf16(parts))) return error.UnexpectedTensor;
+        const width = parts[0].p.bf16.dim(1);
+        var n: usize = 0;
+        for (parts) |q| {
+            const src_t = switch (q.p) {
+                .bf16 => |t| t,
+                .fp8 => return error.UnexpectedTensor,
+            };
+            if (src_t.dim(1) != width) return error.UnexpectedTensor;
+            if (q.rows.len == 0 or q.rows.lo + q.rows.len > src_t.dim(0)) return error.SplitOutOfRange;
+            n += q.rows.len;
+        }
+        if (cols.len == 0 or cols.lo + cols.len > width or cols.lo % cuda.fp8.group != 0 or cols.len % cuda.fp8.group != 0) {
+            return error.SplitNotOnBlocks;
+        }
+        const k = cols.len;
+        const npad = cuda.fp8.padded(n);
+        const kg = k / cuda.fp8.group;
+        const raw = try gpa.alloc(u8, n * k);
+        defer gpa.free(raw);
+        const scales = try gpa.alloc(f32, npad * kg);
+        errdefer gpa.free(scales);
+        @memset(scales, 1.0);
+        var at: usize = 0;
+        for (parts) |q| {
+            const src_t = q.p.bf16;
+            for (0..q.rows.len) |ri| {
+                const src_r = q.rows.lo + ri;
+                const t = at / 64;
+                const c = at % 64;
+                for (0..kg) |g| {
+                    const src_base = src_r * width + cols.lo + g * 64;
+                    const dst_base = at * k + g * 64;
+                    var vals: [64]f32 = undefined;
+                    var amax: f32 = 0.0;
+                    for (0..64) |j| {
+                        const v = bf16ToF32(src_t.bytes, src_base + j);
+                        vals[j] = v;
+                        const av = @abs(v);
+                        if (av > amax) amax = av;
+                    }
+                    const sc: f32 = if (amax > 0.0) amax / 448.0 else 1.0;
+                    const inv: f32 = if (amax > 0.0) 448.0 / amax else 0.0;
+                    scales[(t * kg + g) * 64 + c] = sc;
+                    for (0..64) |j| raw[dst_base + j] = core.exlr8.codec.e4m3FromF32(vals[j] * inv);
+                }
+                at += 1;
+            }
+        }
+        const packed_codes = try gpa.alloc(u8, npad * k);
+        errdefer gpa.free(packed_codes);
+        cuda.fp8.packCodes(packed_codes, raw, n, k);
+        return .{ .mode = .fp8g, .codes = packed_codes, .scales = scales, .n = n, .k = k };
+    }
+
+    fn packLayerProj(gpa: std.mem.Allocator, store: *cuda_weights.Weights, parts: []const cuda_weights.Part, cols: Share, fp8_bf16: bool) !qmmf.Weight {
+        const all_bf16 = try layerPartsAreBf16(parts);
+        if (fp8_bf16 and all_bf16) {
+            var p = try packPartsAsFp8gHost(gpa, parts, cols);
+            defer p.deinit(gpa);
+            return store.weight(p);
+        }
+        return store.projPin1(parts, cols);
+    }
+
     pub fn present(ck: *core.checkpoint.Checkpoint) bool {
         return ck.has("model.dfly_layers.final_norm.weight") and ck.has("model.dfly_layers.0.input_layernorm.weight");
     }
@@ -304,10 +244,15 @@ pub const Weights = struct {
     pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, ck: *core.checkpoint.Checkpoint, c: Config, at: Rank) !Weights {
         var store = cuda_weights.Weights.init(gpa, d);
         errdefer store.deinit();
+        const v21 = c.dfly_v21;
+        const fp8_head = try fp8HeadEnabled();
+        const fp8_layers = v21 and try fp8LayersEnabled();
         const wholeH: Share = .{ .lo = 0, .len = hidden };
         const whole2H: Share = .{ .lo = 0, .len = 2 * hidden };
+        const wholeR: Share = .{ .lo = 0, .len = lc_rank };
         const hc_sh = try partition.ffn(hc_width, at.rank, at.world);
         const ffn_sh = try partition.ffn(ffn_width, at.rank, at.world);
+        const vsh = try partition.vocab(c, at.rank, at.world);
         const heads_local = total_heads / at.world;
         const head_lo = at.rank * heads_local;
         const q_rows: Share = .{ .lo = head_lo * (nope + rope), .len = heads_local * (nope + rope) };
@@ -317,17 +262,32 @@ pub const Weights = struct {
         const enorm = try store.upload((try ck.expect("model.dfly_layers.mtp_fusion.enorm.weight", .bf16, &.{hidden})).bytes);
         const hnorm = try store.upload((try ck.expect("model.dfly_layers.mtp_fusion.hnorm.weight", .bf16, &.{hidden})).bytes);
         const gate = try store.upload((try ck.expect("model.dfly_layers.mtp_fusion.gate", .bf16, &.{hidden})).bytes);
+        const gate1: u64 = if (v21) try store.upload((try ck.expect("model.dfly_layers.mtp_fusion.gate1", .bf16, &.{hidden})).bytes) else 0;
+        const gate2: u64 = if (v21) try store.upload((try ck.expect("model.dfly_layers.mtp_fusion.gate2", .bf16, &.{hidden})).bytes) else 0;
         const eh_t = try ck.expect("model.dfly_layers.mtp_fusion.eh_proj.weight", .bf16, &.{ hidden, 2 * hidden });
         const eh_proj = try store.projPin1(&.{.{ .p = .{ .bf16 = eh_t }, .rows = wholeH }}, whole2H);
         const final_norm = try store.upload((try ck.expect("model.dfly_layers.final_norm.weight", .bf16, &.{hidden})).bytes);
 
-        const hc_hn = try store.upload((try ck.expect("model.dfly_layers.hidden_correction.hidden_norm.weight", .bf16, &.{hidden})).bytes);
-        const hc_en = try store.upload((try ck.expect("model.dfly_layers.hidden_correction.embed_norm.weight", .bf16, &.{hidden})).bytes);
-        const hc_g = try ck.expect("model.dfly_layers.hidden_correction.gate_proj.weight", .bf16, &.{ hc_width, 2 * hidden });
-        const hc_u = try ck.expect("model.dfly_layers.hidden_correction.up_proj.weight", .bf16, &.{ hc_width, 2 * hidden });
-        const hc_d = try ck.expect("model.dfly_layers.hidden_correction.down_proj.weight", .bf16, &.{ hidden, hc_width });
+        const c_pfx = if (v21) "model.dfly_layers.logit_correction." else "model.dfly_layers.hidden_correction.";
+        var cb: [128]u8 = undefined;
+        const hc_hn = try store.upload((try ck.expect(try std.fmt.bufPrint(&cb, "{s}hidden_norm.weight", .{c_pfx}), .bf16, &.{hidden})).bytes);
+        const hc_en = try store.upload((try ck.expect(try std.fmt.bufPrint(&cb, "{s}embed_norm.weight", .{c_pfx}), .bf16, &.{hidden})).bytes);
+        const hc_g = try ck.expect(try std.fmt.bufPrint(&cb, "{s}gate_proj.weight", .{c_pfx}), .bf16, &.{ hc_width, 2 * hidden });
+        const hc_u = try ck.expect(try std.fmt.bufPrint(&cb, "{s}up_proj.weight", .{c_pfx}), .bf16, &.{ hc_width, 2 * hidden });
+        const down_rows: usize = if (v21) lc_rank else hidden;
+        const hc_d = try ck.expect(try std.fmt.bufPrint(&cb, "{s}down_proj.weight", .{c_pfx}), .bf16, &.{ down_rows, hc_width });
         const hc_gate_up = try store.projPin1(&.{ .{ .p = .{ .bf16 = hc_g }, .rows = hc_sh }, .{ .p = .{ .bf16 = hc_u }, .rows = hc_sh } }, whole2H);
-        const hc_down = try store.projPin1(&.{.{ .p = .{ .bf16 = hc_d }, .rows = wholeH }}, hc_sh);
+        const hc_down = try store.projPin1(&.{.{ .p = .{ .bf16 = hc_d }, .rows = if (v21) wholeR else wholeH }}, hc_sh);
+
+        var lc_out_proj: ?qmmf.Weight = null;
+        var lc_slot_scale: [max_drafts]f32 = @splat(0.0);
+        if (v21) {
+            const lc_out_t = try ck.expect("model.dfly_layers.logit_correction.out_proj.weight", .bf16, &.{ c.vocab, lc_rank });
+            lc_out_proj = try store.projPin1(&.{.{ .p = .{ .bf16 = lc_out_t }, .rows = vsh }}, wholeR);
+            const slots_n = if (c.dfly_lc_slots > 0) c.dfly_lc_slots else max_drafts;
+            const sc_t = try ck.expect("model.dfly_layers.logit_correction.slot_scale", .bf16, &.{slots_n});
+            for (0..max_drafts) |si| lc_slot_scale[si] = bf16ToF32(sc_t.bytes, si);
+        }
 
         const f = cuda.mla.ropeFreqs(rope_theta);
         const freqs = try store.upload(std.mem.sliceAsBytes(&f));
@@ -374,23 +334,22 @@ pub const Weights = struct {
                 }, wholeH),
                 .q_a_norm = try store.upload(qan.bytes),
                 .kv_a_norm = try store.upload(kvan.bytes),
-                .q_b = try store.projPin1(&.{.{ .p = qb_p, .rows = q_rows }}, .{ .lo = 0, .len = q_lora }),
+                .q_b = try packLayerProj(gpa, &store, &.{.{ .p = qb_p, .rows = q_rows }}, .{ .lo = 0, .len = q_lora }, fp8_layers),
                 .uk = try store.upload(std.mem.sliceAsBytes(tiled.uk)),
                 .uv = try store.upload(std.mem.sliceAsBytes(tiled.uv)),
-                .gate = try store.projPin1(&.{.{ .p = gt_p, .rows = v_sh }}, wholeH),
-                .o = try store.projPin1(&.{.{ .p = op_p, .rows = wholeH }}, v_sh),
+                .gate = try packLayerProj(gpa, &store, &.{.{ .p = gt_p, .rows = v_sh }}, wholeH, fp8_layers),
+                .o = try packLayerProj(gpa, &store, &.{.{ .p = op_p, .rows = wholeH }}, v_sh, fp8_layers),
                 .post_norm = try store.upload(pn.bytes),
                 .sinks = try store.upload(std.mem.sliceAsBytes(sinks_f32[0..heads_local])),
-                .mlp_gate_up = try store.projPin1(&.{ .{ .p = mg_p, .rows = ffn_sh }, .{ .p = mu_p, .rows = ffn_sh } }, wholeH),
-                .mlp_down = try store.projPin1(&.{.{ .p = md_p, .rows = wholeH }}, ffn_sh),
+                .mlp_gate_up = try packLayerProj(gpa, &store, &.{ .{ .p = mg_p, .rows = ffn_sh }, .{ .p = mu_p, .rows = ffn_sh } }, wholeH, fp8_layers),
+                .mlp_down = try packLayerProj(gpa, &store, &.{.{ .p = md_p, .rows = wholeH }}, ffn_sh, fp8_layers),
                 .ffn_local = ffn_sh.len,
             };
         }
 
         var lm_head_fp8: ?qmmf.Weight = null;
-        if (try fp8HeadEnabled()) {
-            const vsh = try partition.vocab(c, at.rank, at.world);
-            // bf16 as released; an NVFP4 build stores it fp32 (widened bf16), narrowed back exactly
+        if (fp8_head) {
+            // bf16 as released; an NVFP4 build stores it fp32 (widened bf16), narrowed back exactly.
             const stored = try ck.get("lm_head.weight");
             const head_t = try ck.expect("lm_head.weight", if (stored.dtype == .f32) .f32 else .bf16, &.{ c.vocab, hidden });
             const n = vsh.len * hidden;
@@ -406,9 +365,14 @@ pub const Weights = struct {
 
         return .{
             .store = store,
+            .v21 = v21,
+            .qw = if (v21) max_drafts else max_qw,
+            .first = if (v21) 0 else 1,
             .enorm = enorm,
             .hnorm = hnorm,
             .gate = gate,
+            .gate1 = gate1,
+            .gate2 = gate2,
             .eh_proj = eh_proj,
             .final_norm = final_norm,
             .hc_hidden_norm = hc_hn,
@@ -416,6 +380,8 @@ pub const Weights = struct {
             .hc_gate_up = hc_gate_up,
             .hc_down = hc_down,
             .hc_local = hc_sh.len,
+            .lc_out_proj = lc_out_proj,
+            .lc_slot_scale = lc_slot_scale,
             .lm_head_fp8 = lm_head_fp8,
             .freqs = freqs,
             .layers = layers,
@@ -429,35 +395,37 @@ pub const Weights = struct {
 };
 
 pub const Scratch = struct {
-    bufs: [26]DeviceBuffer = undefined,
+    bufs: [28]DeviceBuffer = undefined,
     n_bufs: usize = 0,
     // pointers into bufs
     hidden_in: u64 = 0, // bf16 [max_reqs, 3072]
     src_ptrs: u64 = 0, // u64 [max_reqs]
     cat: u64 = 0, // bf16 [max_reqs, 6144]
     eh_f32: u64 = 0, // fp32 [max_reqs, 3072]
-    ids_blk: u64 = 0, // i32 [max_reqs * qw]
-    pos_blk: u64 = 0, // i32 [max_reqs * qw]
-    rot_pos_blk: u64 = 0, // i32 [max_reqs * qw]: rotary positions (`pos + mrope_delta`)
-    res: u64 = 0, // bf16 [max_reqs * qw, 3072]
-    normed: u64 = 0, // bf16 [max_reqs * qw, 3072]
-    final_h: u64 = 0, // bf16 [max_reqs * qw, 3072]
-    qkv: u64 = 0, // bf16 [max_reqs * qw, 1600]
-    qres: u64 = 0, // bf16 [max_reqs * qw, 1024]
-    qb: u64 = 0, // bf16 [max_reqs * qw, heads * 256]
-    qa: u64 = 0, // bf16 [max_reqs * qw, heads * 576] * 2 (hi+lo)
-    ol: u64 = 0, // fp32 [max_reqs * qw, heads * 512]
-    gate_buf: u64 = 0, // bf16 [max_reqs * qw, heads * 256]
-    gated: u64 = 0, // bf16 [max_reqs * qw, heads * 256]
-    mlp_gu: u64 = 0, // bf16 [max_reqs * qw, 2 * ffn_local]
-    mlp_act: u64 = 0, // bf16 [max_reqs * qw, max(ffn_local, hc_local)]
-    part_f32: u64 = 0, // fp32 [max_reqs * qw, 3072]
-    red_f32: u64 = 0, // fp32 [max_reqs * qw, 3072]
+    ids_blk: u64 = 0, // i32 [max_reqs * max_qw]
+    pos_blk: u64 = 0, // i32 [max_reqs * max_qw]
+    rot_pos_blk: u64 = 0, // i32 [max_reqs * max_qw]: rotary positions (`pos + mrope_delta`)
+    res: u64 = 0, // bf16 [max_reqs * max_qw, 3072]
+    normed: u64 = 0, // bf16 [max_reqs * max_qw, 3072]
+    final_h: u64 = 0, // bf16 [max_reqs * max_qw, 3072]
+    qkv: u64 = 0, // bf16 [max_reqs * max_qw, 1600]
+    qres: u64 = 0, // bf16 [max_reqs * max_qw, 1024]
+    qb: u64 = 0, // bf16 [max_reqs * max_qw, heads * 256]
+    qa: u64 = 0, // bf16 [max_reqs * max_qw, heads * 576] * 2 (hi+lo)
+    ol: u64 = 0, // fp32 [max_reqs * max_qw, heads * 512]
+    gate_buf: u64 = 0, // bf16 [max_reqs * max_qw, heads * 256]
+    gated: u64 = 0, // bf16 [max_reqs * max_qw, heads * 256]
+    mlp_gu: u64 = 0, // bf16 [max_reqs * max_qw, 2 * ffn_local]
+    mlp_act: u64 = 0, // bf16 [max_reqs * max_qw, max(ffn_local, hc_local)]
+    part_f32: u64 = 0, // fp32 [max_reqs * max_qw, 3072]
+    red_f32: u64 = 0, // fp32 [max_reqs * max_qw, 3072]
     prev_ids: u64 = 0, // i32 [max_reqs]
     draft_out: u64 = 0, // u32 [max_reqs * max_drafts]
-    row_caches: u64 = 0, // u64 [num_layers * max_reqs * qw]
-    row_slots: u64 = 0, // i32 [max_reqs * qw]: slot index per draft row when paged
+    row_caches: u64 = 0, // u64 [num_layers * max_reqs * max_qw]
+    row_slots: u64 = 0, // i32 [max_reqs * max_qw]: slot index per draft row when paged
     lane_part: u64 = 0, // qmmf split-K partials
+    lc_bf16: u64 = 0, // DFly2.1 bf16 [max_reqs, lc_rank]
+    lc_logits_f32: u64 = 0, // DFly2.1 fp32 [max_reqs, vocab_local]
 
     // Extended topk scratch (for anchor >= 2048): [num_layers, max_reqs * qw, topk_pad]
     ext_topk: DeviceBuffer,
@@ -531,6 +499,12 @@ pub const Scratch = struct {
             var m: usize = 1;
             while (m <= max_reqs) : (m += 1) lp = @max(lp, lane.partBytes(m, hw));
         }
+        if (w.lc_out_proj) |lcw| {
+            var m: usize = 1;
+            while (m <= max_reqs) : (m += 1) lp = @max(lp, lane.partBytes(m, lcw));
+            sc.lc_bf16 = try sc.add(d, max_reqs * lc_rank * 2);
+            sc.lc_logits_f32 = try sc.add(d, max_reqs * lcw.n * 4);
+        }
         sc.lane_part = try sc.add(d, lp);
         sc.ext_topk = try DeviceBuffer.alloc(d, num_layers * nr * topk_pad * 4);
         errdefer sc.ext_topk.free();
@@ -570,4 +544,51 @@ pub const propose = @import("dfly_run.zig").propose;
 test "cuda_dfly declarations compile on host" {
     std.testing.refAllDecls(@This());
     _ = @import("dfly_run.zig");
+}
+
+test "DFly2.1 layer projection packer rejects mixed BF16/FP8 parts and packs homogeneous BF16" {
+    const a = std.testing.allocator;
+    const Tensor = core.checkpoint.Tensor;
+    var bf_vals: [64 * 128]u16 = @splat(0x3f80); // 1.0 in bf16
+    var fp_codes: [64 * 128]u8 = @splat(0);
+    var fp_scales: [1]u16 = @splat(0x3f80);
+    const bf_t: Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 64, 128, 0, 0, 0 }, .bytes = std.mem.sliceAsBytes(&bf_vals) };
+    const fp_w: Tensor = .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ 64, 128, 0, 0, 0 }, .bytes = &fp_codes };
+    const fp_s: Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 1, 0, 0, 0 }, .bytes = std.mem.sliceAsBytes(&fp_scales) };
+    const bf_p: names.Proj = .{ .bf16 = bf_t };
+    const fp_p: names.Proj = .{ .fp8 = .{ .weight = fp_w, .scale_inv = fp_s } };
+    const rows: Share = .{ .lo = 0, .len = 64 };
+    const cols: Share = .{ .lo = 0, .len = 128 };
+    try std.testing.expectError(error.UnexpectedTensor, Weights.layerPartsAreBf16(&.{}));
+    try std.testing.expectError(error.UnexpectedTensor, Weights.layerPartsAreBf16(&.{ .{ .p = bf_p, .rows = rows }, .{ .p = fp_p, .rows = rows } }));
+    try std.testing.expectError(error.UnexpectedTensor, Weights.packPartsAsFp8gHost(a, &.{ .{ .p = bf_p, .rows = rows }, .{ .p = fp_p, .rows = rows } }, cols));
+    try std.testing.expectError(error.UnexpectedTensor, Weights.packPartsAsFp8gHost(a, &.{.{ .p = fp_p, .rows = rows }}, cols));
+    try std.testing.expectError(error.SplitNotOnBlocks, Weights.packPartsAsFp8gHost(a, &.{.{ .p = bf_p, .rows = rows }}, .{ .lo = 32, .len = 64 }));
+    try std.testing.expectError(error.SplitOutOfRange, Weights.packPartsAsFp8gHost(a, &.{.{ .p = bf_p, .rows = .{ .lo = 32, .len = 64 } }}, cols));
+    var packed_w = try Weights.packPartsAsFp8gHost(a, &.{ .{ .p = bf_p, .rows = rows }, .{ .p = bf_p, .rows = rows } }, cols);
+    defer packed_w.deinit(a);
+    try std.testing.expectEqual(qmmf.Mode.fp8g, packed_w.mode);
+    try std.testing.expectEqual(@as(usize, 128), packed_w.n);
+    try std.testing.expectEqual(@as(usize, 128), packed_w.k);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 448.0), packed_w.scales[0], 1e-6);
+}
+
+test "DFly2.1 TF_HY4_DFLY_FP8_LAYERS defaults off when unset and toggles on explicit 0/1" {
+    const sys = @import("sys");
+    const name: [:0]const u8 = "TF_HY4_DFLY_FP8_LAYERS";
+    const saved = if (sys.getenv(name)) |s| try std.testing.allocator.dupeSentinel(u8, s, 0) else null;
+    defer {
+        if (saved) |s| {
+            _ = sys.env.setenv(name.ptr, s.ptr, 1);
+            std.testing.allocator.free(s);
+        } else _ = sys.env.unsetenv(name.ptr);
+    }
+    _ = sys.env.unsetenv(name.ptr);
+    try std.testing.expectEqual(false, try Weights.fp8LayersEnabled());
+    _ = sys.env.setenv(name.ptr, "0", 1);
+    try std.testing.expectEqual(false, try Weights.fp8LayersEnabled());
+    _ = sys.env.setenv(name.ptr, "1", 1);
+    try std.testing.expectEqual(true, try Weights.fp8LayersEnabled());
+    _ = sys.env.setenv(name.ptr, "2", 1);
+    try std.testing.expectError(error.InvalidEnvironment, Weights.fp8LayersEnabled());
 }

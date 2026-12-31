@@ -477,6 +477,18 @@ accumulator. `tf_dsv41_x3x_colnorm` has two registrations that check each column
 weights in float64. Five controls go red: the certificate off (non-finite: a NaN or Inf row keeps its int8 sums), and
 at shapes the digits of x in base 512, the int8 sums 2^-13 too large, every sum redone by a fold without its low
 part, and norms 0.2% short.
+The opt-in `TF_DSV41_EXL3_ROUND` lane (`deepseek_v41/exl3_round_units.metal`, `exl3_round_wide.metal` and
+`exl3_round_row.metal`, M5 tensor units) replaces no kernel's bytes: its registrations carry their own check, each fp32 sum against the host's integer
+sum of the same halves and weights rounded once, then the launch's bytes against the default lane's rotate_out of those sums.
+Two registrations, mcg 6 bits to bf16 and 8 bits to fp32, launch `tf_dsv41_x3r_clear`, `tf_dsv41_x3r_prep`, the
+`tf_dsv41_x3r_{12,16}_{1..4}` kernels of the row count and `tf_dsv41_x3r_wide` on the rows the digits cannot hold; two
+more put `tf_dsv41_x3r_wide` on every row. The shapes are the eight dense decode shapes at 1 to 16 rows and three
+prompt launches of 40, 65 and 256 rows, with the row, N and K edges. A fifth registration is `tf_dsv41_x3r_row`, the
+one-row kernel of 6-bit matrices, on each row of the eight 6-bit decode shapes and the N and K edges, every row a launch
+of its own. Seven controls go red: no row flagged (non-finite: a NaN or Inf row keeps its int8 sums), the wide kernel
+giving a NaN row zeros (non-finite), the one-row kernel marking no row (non-finite), and at shapes a sum rounded toward
+zero, the digits of x in base 512, the wide kernel without its low limb, and the one-row kernel without one product in
+sixteen.
 The decode gate/up and down for an expert's slot of 2 to 16 rows (`tf_dsv41_xp_upc_rows`, `tf_dsv41_xp_down_rows`)
 decode its weights once for every row of a pass, each row in the one-row kernel's order: both run with every row on
 the same six experts as well, and a probe holds a launch's act, out and combine output bit-equal to each row launched
@@ -671,6 +683,24 @@ single or split gate/up global scales, 65- and 128-member multi-strip items, and
 same GPU buffers for both split and single globals; `block` is checked against float64 with tight two-stage depth
 `16 + K/16 + 1`, a two-stage exact-FP32 stress witness across sequential/pairwise/strided orders, and one planted
 control per kernel swapping the gate/up global scales (`shapes`).
+
+CUDA also checks FITQ 2.0 on the EXL3 kernels (`contract_fitq2.zig`, `contract_fitq2_step.zig`,
+`contract_fitq2_experts.zig`): dense layers at 4 and 6 bits and plain8 (`tf_exl3_linear_{72,76,80}`) with and without a
+bias, the experts' grouped products at 2, 2.5 and 4 bits (`tf_exl3_grouped_fitq_{4,5,8}`) with uneven shares, gate's and
+up's unequal too, and the two output steps, each against float64. The dense reference starts from the raw input and
+core's own FITQ reader's FP32 weights, and takes nothing from the device. A sum is scaled in the reader's order, `(sum *
+unit) * s_row`, as Metal's FITQ 2.0 kernels scale theirs. So raw inputs that rotate to a single 1 read the reader's
+weights back bit for bit, and up to four active inputs give the bits of FITQ's own `s_row * unit * sum`, through the
+output rotation, signs and bias. A sum over weights the reader rounds first is another sum, held to the float64 bound. A
+projection group must equal its members alone, and the prompt kernels must equal decode, byte for byte, over scratch
+filled with NaNs. Eleven controls: tiles in their stored word order (dense and experts), outputs without their signs
+(dense and both output steps) or their bias, weights read back under one folded scale, a width table one block short, an
+output step past its expert's share, and scales swapped in a group and between gate and up.
+The kernels take neither a record's unit nor its rotations, and trust the experts' tables. So a dense weight carries its
+record's terms and its buffers, and each launch checks them again: the width's own unit, rotations of 128, sizes,
+alignment and the columns it covers (`fitq2_tiles.launches`). `Side.table` checks each expert's record and share, uploads
+the tables itself, and decode and prompt launches take those addresses alone (`fitq2_launch_test.zig`,
+`fitq2_admit_test.zig`). GLM's loader builds both from a FITQ 2.0 folder (`cuda_fitq_load.zig`).
 
 HIP also checks EXL3's projections for decode rows (`exl3/exl3.hip`, CUDA's `exl3_block/linear.cu`): `tf_exl3_rot_in`
 (bf16 rows times suh, rotated by 128 and rounded to fp16) and `tf_exl3_linear` at 2, 3, 4, 5, 6 and 8 bits (mul1) on 4
@@ -1219,6 +1249,16 @@ Full GLM-5.3's indexer values run on the same kernels (`contract_glm_full.zig`):
 64 roped query dims against float64 (allowing the roped queries' bf16 rounding), `tf_glm_index_scores` bit-equal to
 it, `tf_glm_dsa_tokens` at pools of 1, and `tf_glm_index_write`'s LayerNormed keys roped on 64 dims, with four
 controls: queries or keys left unroped, keys read as pools of 4, and token lists one position late.
+CUDA also checks GLM-5.4's loop (`contract_glm_loop.zig`): the second cycle's key lists (`tf_glm_loop_tokens`), after
+the first cycle's picks and after every key, exact against the host's, and the gate (`tf_glm_loop_gate`) against
+float64 through its sigmoid. A row launched alone gives the bytes it gives in its batch. Two controls: the second key
+set read one row late, and bf16's epsilon in the gate's norm.
+The second cycle's attention (`contract_glm_loop_attend.zig`) is launched as the engine launches it
+(`cuda_loop.attend`): the key lists, the chunk tiles `tf_mla_chunks_r16_wp`, then `tf_glm_merge`. Each row's bytes
+equal the same tiles' over the same keys laid in order, a row a launch. Rows with two weighted keys, at 64 score gaps,
+give the bits the host computes with fp32 weights, also where the two cancel but for a weight's rounding. Four controls:
+the second key set read one row late, laid before the first set and after it, and the host's weights kept as one and
+as two bf16 parts.
 CUDA also checks `TF_GLM_KV_HOST`'s gather (`tf_glm_kvh_*` in `glm_ops.cu`, launched by `cuda_kv_host.zig`): the
 marks (a slot for each distinct pick; past its slots, the call flagged and no row left marked), the picked rows into
 their slots from host pages or the layer's row cache, the token lists' slots, the marks cleared, the dense rows through
@@ -1597,10 +1637,11 @@ GLM's chunk bodies): the head-wise gate, the rope (plain, and with YaRN's attent
 256-wide expand_v (`tf_mla_expand_v_256`), and the chunk tiles (`tf_mla_chunks_r16`, 576-wide q and keys over a linear
 cache, through `tf_glm_merge`; the split form with `tf_mla_merge_part`; and through the sink merge,
 `tf_mla_merge_sink`, which counts each head's fp32 sink once as a zero-value key, at four chunks of 32 heads, one of 64
-and two of 32), each against float64 (eleven controls, real launches each given one planted fault: the gate reading the
+and two of 32; and `tf_mla_chunks_r16_wp`, whose softmax weights stay fp32, held to a bound that `tf_mla_chunks_r16`
+fails), each against float64 (thirteen controls, real launches each given one planted fault: the gate reading the
 next head's column, the plain rope one position late, the YaRN rope without its factor, both absorb_q forms and both
-expand_v forms reading the next head's weights, the chunks the next head's queries, the split chunks reading a rank's
-page z as chunk z, the per-rank merge one chunk short, and the sink merge with every sink left out). The sink merge's
+expand_v forms reading the next head's weights, both r16 chunks the next head's queries, the split chunks reading a
+rank's page z as chunk z, the per-rank merge one chunk short, and the sink merge with every sink left out). Its
 body is Hy4-flash's (`tf_hy4_attend_merge`, which now instantiates it from `common/mla.cuh` in its own image), and
 `tf-cuda-test mla-sink` checks the two give the same bytes at Hy4-flash's shapes.
 
@@ -1801,6 +1842,11 @@ TFQ6's A16 decode rows (`tfq6_rows.cuh`, `tf_tfq6_decode_a16_rows_r3` to `_r12`)
 Each row must equal its own one-row `tf_tfq6_decode_a16` launch byte for byte: `tf-cuda-test tfq6-rows-contract` runs
 gates 1-4 at rates 8 and 10, with main's row-count split as the planted control, red at `shapes`.
 `tfq6_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc 13.3 compiles the same registers and shared bytes.
+The same command holds the 6-bit A8 projection (`tfq6_project.cuh`, `tf_tfq6_project_a8_m1` to `_m8`) to its rows'
+one-row `tf_tfq6_decode_a8_r12` launches, with columns summed in two slices as its control; later compilers are pending.
+A 128-column block's int8 dot is exact in int32 and enters the FP32 sum as one term, so gate 4 replays the sum over
+blocks, each at its own scale. FP16 and BF16 replays must miss by over 100x, and a control that puts the host's BF16
+replay in place of the kernel's outputs goes red at `sums`.
 
 Group-limited routing for a few rows (`moe_glue.cu`, `tf_moe_topk_sigmoid_score_groups_row`) gives each row a block,
 an expert a thread, where the warp form gives a row one warp. `cuda.moe_glue` keeps the warp form as default and takes
@@ -1831,6 +1877,16 @@ its stored layer and to that layer's full key bank. Each later pass also gets a 
 later pass reads the top-k picks of its first pass and runs no indexer. Every other run reads the newest indexer
 at or before it. `check` refuses a plan that breaks any of these rules, and six planted routing faults must fail it.
 
+The CUDA engine runs the first cycle on full GLM-5.3's tiles, `tf_mla_chunks_r16` and `tf_glm_merge`, which round each
+softmax weight to BF16 for the tensor cores' product with the values. The second cycle runs `tf_mla_chunks_r16_wp`,
+which multiplies the FP32 weight: the tensor cores take it as three BF16 parts, whose sum is its 24 bits for any weight
+from 2^-110 up, and add each part over a tile's keys in FP32. The row rounds to BF16 once, at the end. Scores 0 and
+-11/16 with values 0 and 1 give `0x3eab`; a BF16 weight would give `0x3eac`. The transformers model rounds its weights
+to BF16 after dividing them by their sum. `tf-cuda-test glm-loop-check` holds the engine to that model's FP32
+run: each prompt's hidden rows together no further from it than the model's own BF16 run, a single row at most 1.5 times
+as far, and at most 1.25 times that run's next-token misses. The rest of this section is about `glm_loop_mla`, which the
+engine does not launch.
+
 `glm_loop_mla` runs one warp per (row, head, split) with 128-thread blocks of four heads. No block reads another
 row, so a row's bytes are the same alone or in any batch. Bank A takes the row's own top-k count in whole
 128-key units over 16 splits, cut as the Metal family cuts them. On a later pass, split 16 holds the newest 128
@@ -1853,5 +1909,5 @@ the served bytes and equal the model's faults of the same kind. Three more fault
 
 A ring without room for the chunk breaks prompt-decode equality, and the shape check refuses it.
 
-`tf-cuda-test glm-loop-mla` repeats these comparisons on the device with 64 heads. Gate registration, the
-records and every device run remain pending; nothing serves `glm_loop` on CUDA yet.
+`tf-cuda-test glm-loop-mla` repeats these comparisons on the device with 64 heads. Its gate
+registration and its records remain pending.

@@ -3,6 +3,7 @@ pub const Profile = @import("contract_entry.zig").Profile;
 pub const Entry = @import("contract_entry.zig").Entry;
 
 pub const entries = [_]Entry{
+    .{ .group = .draft_wmma, .wmma12_only = true, .run = @import("contract_draft_wmma.zig").run },
     .{ .group = .exl3, .run = @import("contract_exl3_entry.zig").run },
     .{ .group = .exl3_hc, .run = @import("contract_exl3_hc.zig").run },
     .{ .group = .exl3_mul24, .wmma12_only = true, .run = @import("contract_exl3_mul24.zig").run },
@@ -19,6 +20,9 @@ pub const entries = [_]Entry{
     .{ .group = .qwen_vision, .run = @import("contract_qwen_vision.zig").run },
     .{ .group = .tfq6, .run = @import("contract_tfq6.zig").run },
     .{ .group = .sioq_v098, .run = @import("contract_sioq_v098.zig").run },
+    .{ .group = .mg_prefill, .wmma12_only = true, .run = @import("contract_mg_prefill.zig").run },
+    .{ .group = .muse_glimmer, .run = @import("contract_muse_glimmer.zig").run },
+    .{ .group = .mg_attention, .run = @import("contract_mg_attn.zig").run },
 };
 
 comptime { // one entry a group, so `image <group>` never has to choose

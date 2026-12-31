@@ -15,6 +15,7 @@ pub fn explain(f: Fingerprint.Field) []const u8 {
         .prompt_fixed_k => "TF_GLM_PROMPT_K",
         .tiled => "TF_GLM_MM",
         .dsa_columns => "TF_GLM_DSA_COLUMNS",
+        .kv_ranks => "TF_GLM_KV_RANKS",
         .split => "TF_GLM_PREFILL_REDUCE",
         .kda_wide => "TF_GLM_KDA_DECODE_WIDE",
         .kda_pad => "TF_GLM_KDA_PAD",

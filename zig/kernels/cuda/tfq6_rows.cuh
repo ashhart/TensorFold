@@ -1,6 +1,7 @@
 // TFQ6 A16 Split-K decode for 2-8 rows: one weight decode a block feeds every row, each in the one-row order.
 #pragma once
 #include "tfq6_common.cuh"
+#include "tfq6_project.cuh"
 
 constexpr uint32_t kTfq6RowsMax = 8u;
 

@@ -56,6 +56,10 @@ const ling_act_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_ling_act").*;
 };
 
+const glm_kv_ranks_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_glm_kv_ranks").*;
+};
+
 const nc_exl3_dense_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_exl3_dense").*;
 };
@@ -74,6 +78,10 @@ const nc_tp_image = struct {
 
 const nc_dsa_topk_par_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_dsa_topk_par").*;
+};
+
+const nc_head_screen_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_nc_head_screen").*;
 };
 
 const mg_vision_image = struct {
@@ -104,11 +112,13 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "roce_gather")) return kk.roce_gather;
     if (std.mem.eql(u8, name, "ling_glue")) return &ling_glue_image.bytes;
     if (std.mem.eql(u8, name, "ling_act")) return &ling_act_image.bytes;
+    if (std.mem.eql(u8, name, "glm_kv_ranks")) return &glm_kv_ranks_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_dense")) return &nc_exl3_dense_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_dec")) return &nc_exl3_moe_dec_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_prefill")) return &nc_exl3_moe_prefill_image.bytes;
     if (std.mem.eql(u8, name, "nc_tp")) return &nc_tp_image.bytes;
     if (std.mem.eql(u8, name, "nc_dsa_topk_par")) return &nc_dsa_topk_par_image.bytes;
+    if (std.mem.eql(u8, name, "nc_head_screen")) return &nc_head_screen_image.bytes;
     if (std.mem.eql(u8, name, "muse_glimmer_vision")) return &mg_vision_image.bytes;
     if (std.mem.eql(u8, name, "muse_glimmer_dflash2")) return &mg_dflash2_image.bytes;
     if (std.mem.eql(u8, name, "p2p_collective")) return kk.p2p_collective;

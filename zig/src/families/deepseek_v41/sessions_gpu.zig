@@ -20,6 +20,7 @@ const sessions = kv.sessions;
 const Store = sessions.Store;
 const Blob = sessions.disk.Blob;
 const Spill = sessions.restore.Spill;
+const Admission = sessions.restore.Admission;
 
 pub const Error = error{ NoPool, BadBlob, SlotNotActive };
 
@@ -234,16 +235,12 @@ pub const Sessions = struct {
         _ = try s.restoreAs(id, want, if (ids.len > 0) p else null);
     }
 
-    /// A follower: the leader's admission (forward.zig op_sess_admit: [op, need, n, spilled entries...]).
+    /// A follower: the leader's admission (op_sess_admit's message: the operation, then restore.zig's Admission).
     fn admitFn(ptr: *anyopaque, msg: []const i64) anyerror!void {
         const s: *Sessions = @ptrCast(@alignCast(ptr));
-        if (msg.len < 3 or msg[1] < 0 or msg[1] > std.math.maxInt(u32) or msg[2] < 0) return error.BadPlan;
-        const n: usize = @intCast(msg[2]);
-        if (n > msg.len or msg.len != 3 + n * Spill.words) return error.BadPlan;
-        const spills = try s.gpa.alloc(Spill, n);
-        defer s.gpa.free(spills);
-        for (spills, 0..) |*x, i| x.* = try Spill.decode(msg[3 + i * Spill.words ..][0..Spill.words]);
-        try s.applyAdmit(@intCast(msg[1]), spills);
+        const a = try Admission.decode(s.gpa, msg[1..]);
+        defer a.free(s.gpa);
+        try s.applyAdmit(a);
     }
 
     pub fn drain(s: *Sessions) !void {
@@ -441,8 +438,8 @@ pub const Sessions = struct {
 
     pub const Resumed = struct { at: u64 = 0, damaged: bool = false, miss: sessions.store.Miss = .{} };
 
-    /// The round planner's admission into the empty slot: `spills` evicted, `hit` restored, `miss` the account (#3686).
-    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, miss: sessions.store.Miss) !Resumed {
+    /// The round planner's admission: `spills` evicted, `hit` restored, `held` what its round resumes, `miss` why not.
+    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, held: []const u32, miss: sessions.store.Miss) !Resumed {
         if (s.f.slot.pos != 0 or s.kx.slot.len != 0) return error.SlotNotEmpty;
         s.stats.admits += 1;
         const named = try s.gpa.alloc(Spill, spills.len);
@@ -450,8 +447,18 @@ pub const Sessions = struct {
         for (spills, named) |id, *x| {
             x.* = .{ .id = id, .want = .{ .pos = s.store.entry(id).pos, .key = s.store.entry(id).key } };
         }
-        try s.f.sendSessAdmit(need, named);
-        try s.applyAdmit(need, named);
+        const files = try s.gpa.alloc(fwd.Forward.Want, held.len);
+        defer s.gpa.free(files);
+        var n: usize = 0;
+        for (held) |id| {
+            const e = s.store.entry(id);
+            if (!e.live or e.ram) continue;
+            files[n] = .{ .pos = e.pos, .key = e.key };
+            n += 1;
+        }
+        const a: Admission = .{ .need = need, .spills = named, .files = files[0..n] };
+        try s.f.sendSessAdmit(a);
+        try s.applyAdmit(a);
         s.ds_valid[s.cur()] = 0;
         var r = try s.resumeHit(prompt, hit);
         r.miss = miss;
@@ -470,11 +477,10 @@ pub const Sessions = struct {
         return .{ .at = h.pos };
     }
 
-    fn applyAdmit(s: *Sessions, need: u32, spills: []const Spill) !void {
-        for (spills) |x| try s.store.evictNamed(x.id, x.want);
-        try s.store.settleAll();
-        s.stats.spills += spills.len;
-        s.kx.slot.reserve(need);
+    fn applyAdmit(s: *Sessions, a: Admission) !void {
+        try s.store.makeRoom(a);
+        s.stats.spills += a.spills.len;
+        s.kx.slot.reserve(a.need);
     }
 
     /// Entry `id` into the empty slot, agreed (lockstep.zig); false: not back on some rank, so a miss everywhere.

@@ -122,7 +122,7 @@ pub fn budgetLiveFor(source_files: u64, capacity: usize, inventory: weights_plan
 
 pub fn budgetLiveForShape(s: shape.Shape, has_mtp: bool, source_files: u64, capacity: usize, inventory: weights_plan.Inventory, extra: u64, existing: u64, second_prompt: bool) !Budget {
     _ = source_files; // source file padding and transformed source payloads are not resident decode weights
-    const fixed = try std.math.add(u64, try (try planForShape(s, has_mtp, inventory.raw, capacity, second_prompt)).total(), extra);
+    const fixed = try std.math.add(u64, try (try planForShape(s, has_mtp, inventory.raw, capacity, second_prompt)).total(), extra) - inventory.paged;
     return .{
         .steady = try std.math.add(u64, fixed, try inventory.resident()),
         .building = try std.math.add(u64, try std.math.add(u64, margin, existing), try inventory.building()),
@@ -168,6 +168,16 @@ pub fn weightBytes(comptime checkpoint: type, a: std.mem.Allocator, io: std.Io, 
     const tfq3 = try tfq3_files.scan(io, dir, tfq3_files.max_layers);
     if (tfq3.any) total = try std.math.add(u64, total, tfq3.total_bytes);
     return total;
+}
+
+test "Flash Next memory: rows kept on SSD leave the serving budget and not the build's" {
+    const inventory: weights_plan.Inventory = .{ .raw = GiB, .prompt = GiB };
+    var paged = inventory;
+    paged.paged = 3 * GiB;
+    const whole = try budgetLiveForShape(shape.qwen4_35b, false, 0, 65536, inventory, 0, 0, true);
+    const less = try budgetLiveForShape(shape.qwen4_35b, false, 0, 65536, paged, 0, 0, true);
+    try std.testing.expectEqual(whole.steady - 3 * GiB, less.steady);
+    try std.testing.expectEqual(whole.building, less.building);
 }
 
 test {

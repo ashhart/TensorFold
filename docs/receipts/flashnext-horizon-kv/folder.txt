@@ -1,0 +1,20 @@
+$ serve.py names MAIN HEAD MODEL OUT
+PASS fresh and restored replies agree: (('f79ddd988bd5f378f3257eedae3c89d2193ae2c882c35669a1a741b730141f90', 0), ('f79ddd988bd5f378f3257eedae3c89d2193ae2c882c35669a1a741b730141f90', 13267))
+PASS names can't be deleted: the prompt is read again, same reply: ('f79ddd988bd5f378f3257eedae3c89d2193ae2c882c35669a1a741b730141f90', 0)
+PASS the files that keep a name are empty and logged: 1
+PASS killed with files open: no new name: 3 open files
+PASS the next start deletes and logs the files that kept a name: 1
+PASS and leaves every other file as it was, with a warning for the one that has a server's name
+PASS and serves the same reply
+PASS a link in the folder's place: the start is refused: exit 1
+PASS others may write in the folder: the start is refused: exit 1
+PASS names can't be deleted: the start is refused: exit 1
+PASS the refused start leaves one empty file
+PASS: 0 failed
+
+$ serve.py full MAIN HEAD MODEL OUT
+PASS full volume: the reply that needs room ends: error: HorizonWrite
+PASS full volume: the reply beside it goes on after that
+PASS full volume: and is the same as alone: c15b81ea5108202f
+PASS with room again: the same reply as before: 8c20a5d5f62942cd
+PASS: 0 failed

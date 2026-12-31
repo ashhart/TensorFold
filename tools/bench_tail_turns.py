@@ -214,11 +214,16 @@ def _sanitize_json(value):
     return root_box[0]
 
 
+def completed_turn(row):
+    return (isinstance(row, dict) and not row.get("error") and row.get("complete") is True
+            and type(row.get("tokens")) is int and row["tokens"] > 0 and sha(row.get("output_sha256")))
+
+
 def same_turn(a, b):
-    """Token, output and (when either side made one) tool-call hashes all equal."""
-    if not isinstance(a, dict) or not isinstance(b, dict):
+    """Completed turns must agree on length, token and output hashes, and any tool calls."""
+    if not completed_turn(a) or not completed_turn(b) or a["tokens"] != b["tokens"]:
         return False
-    if token_equal(a, b) is not True or not sha(a.get("output_sha256")) or a["output_sha256"] != b.get("output_sha256"):
+    if token_equal(a, b) is not True or a["output_sha256"] != b["output_sha256"]:
         return False
     if a.get("tool_sha256") is None and b.get("tool_sha256") is None:
         return True
@@ -230,10 +235,8 @@ def qualify(rows, reference=None):
     tool-call hashes equal the reference report's turn by turn."""
     if not isinstance(rows, list) or not rows:
         return False
-    for r in rows:
-        if (not isinstance(r, dict) or r.get("error") or r.get("complete") is not True
-                or type(r.get("tokens")) is not int or r["tokens"] <= 0 or not sha(r.get("output_sha256"))):
-            return False
+    if not all(completed_turn(r) for r in rows):
+        return False
     if any(r.get("cache_state") != "reused" for r in rows[1:]):
         return False
     if reference is None:

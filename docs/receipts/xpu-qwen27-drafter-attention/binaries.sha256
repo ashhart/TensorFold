@@ -1,0 +1,5 @@
+ead0ae3848de148f6b77e5199f4cedc24f31b703a6a605ebf2aeeb0ade218722  main 8520b7a49f tensorfold-native
+dc07c70d8552bd4da2ec9d51c5ffdddc0de5ae7dc8672b57fdc451f24f1e1377  guard (the guard commit before its test-only fixup) tensorfold-native
+c031f71a82edc7787d02919a3c81b5abc84ae818344ae9ddcf65ed8f5d2031dc  head b353a2786b tensorfold-native (also built at the measured tree before the rewrite)
+d30b2ef8b0a857c4e0586eb50fd5128e4ca2c589b71bd34f518ff51b0e1510a4  main 3e4dc8924b tensorfold-native (perf_receipt base, 2026-12-30)
+a4c08029e805bc5758df3f176b3e0ada03fad314ae982f7fda6b51aecc8ada79  head 09c6439a0d and 4e6b0dd8af tensorfold-native (perf_receipt head, 2026-12-30)

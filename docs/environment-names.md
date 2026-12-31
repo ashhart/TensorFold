@@ -436,6 +436,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_WARM` | tool, test | other |
 | `TF_DSV41_EXL3_EXACT` | release, tool, test | other |
 | `TF_DSV41_EXL3_REGLEAN` | tool, test | other |
+| `TF_DSV41_EXL3_ROUND` | release, tool, test | other |
 | `TF_DSV41_EXPERT_TOPP` | tool, test | other |
 | `TF_DSV41_EX_STACKS` | tool, test | other |
 | `TF_DSV41_FLOAT_LINEAR` | tool, test | other |
@@ -573,6 +574,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_KV_COMPRESS_LOSSLESS` | release, tool, test | other |
 | `TF_NEMOCHONK_MOE_COMPACT` | release, tool | other |
 | `TF_OOM_SCORE_ADJ` | release, tool, test | writes |
+| `TF_PASS_UNOFFERED_TOOLS` | release, tool, test | other |
 | `TF_SESSION_AUTO_PARK_MS` | release, tool, test | other |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.

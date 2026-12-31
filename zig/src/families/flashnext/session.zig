@@ -32,6 +32,9 @@ pub const Session = struct {
         var s: Session = .{ .m = e.m.* };
         errdefer s.deinit(gpa);
         s.m.cap = if (original) e.r.window.capacity else capacity;
+        s.m.horizon = null;
+        // A paged server has one session size.
+        if (e.r.horizon != null and s.m.cap != e.r.window.capacity) return error.HorizonUnsupported;
         s.m.pos = 0;
         s.m.state = 0;
         s.m.state_row = 0;
@@ -51,9 +54,9 @@ pub const Session = struct {
         s.m.t.mdims = try s.words(gpa, e, &.{ 1, 16, 0, 0, 0, 0, 0, 0 });
         s.m.t.pos8 = try s.buffer(gpa, e, fz.MAXR * 4);
         s.m.t.nk8 = try s.buffer(gpa, e, fz.MAXR * 4);
-        s.m.t.kvmeta = try s.words(gpa, e, &.{ 0, @intCast(s.m.cap), 1 });
+        s.m.t.kvmeta = try s.words(gpa, e, &.{ 0, @intCast(s.stride(e)), 1 });
         s.m.t.ple_ids = try s.buffer(gpa, e, fz.MAXR * 16 * 4);
-        s.shape = (try s.words(gpa, e, &.{ 1, @intCast(sh.kv_heads), @intCast(s.m.cap), @intCast(sh.head_dim) })).b;
+        s.shape = (try s.words(gpa, e, &.{ 1, @intCast(sh.kv_heads), @intCast(s.stride(e)), @intCast(sh.head_dim) })).b;
         s.blocks = try s.buffer(gpa, e, blockCount(s.m.cap) * 3 * 4);
         s.last = try s.buffer(gpa, e, wide * 2);
         const catch_n = sh.attentionLayerCount(s.m.has_mtp);
@@ -75,7 +78,13 @@ pub const Session = struct {
                 .n_add = try s.buffer(gpa, e, 4),
             };
         }
+        if (e.r.horizon) |home| s.m.horizon = try .init(gpa, e, &s, home);
         return s;
+    }
+
+    /// Tokens a head's keys and values span in memory: the context, or its window with `--horizon-kv`.
+    fn stride(s: *const Session, e: *const Engine) usize {
+        return if (e.r.horizon != null) e.r.window.physical() else s.m.cap;
     }
 
     fn blockCount(cap: usize) usize {
@@ -106,8 +115,8 @@ pub const Session = struct {
 
     fn attention(s: *Session, gpa: std.mem.Allocator, e: *Engine, l: anytype) !void {
         const sh = e.r.shape;
-        l.keys = try s.buffer(gpa, e, sh.kv_heads * s.m.cap * sh.head_dim * 2);
-        l.vals = try s.buffer(gpa, e, sh.kv_heads * s.m.cap * sh.head_dim * 2);
+        l.keys = try s.buffer(gpa, e, sh.kv_heads * s.stride(e) * sh.head_dim * 2);
+        l.vals = try s.buffer(gpa, e, sh.kv_heads * s.stride(e) * sh.head_dim * 2);
         l.raw = try s.buffer(gpa, e, s.m.cap * sh.index_kv_heads * sh.index_dim * 2);
         l.pooled = try s.buffer(gpa, e, (s.m.cap + 3) / 4 * sh.index_kv_heads * sh.index_dim * 2);
         l.pooled_n = 0;
@@ -172,6 +181,7 @@ pub const Session = struct {
         const m = &s.m;
         const d = &dst.m;
         if (m.state != 0 or m.state_row != 0 or s.round.pending) return error.StateNotSettled;
+        if (m.horizon != null or d.horizon != null) return error.HorizonUnsupported;
         const rows = @min(m.cap, m.pos + 2 * fz.MAXR + 2); // the cache's rows and the head's chained ones past them
         if (rows > d.cap) return error.ContextFull;
         const sh = e.r.shape;
@@ -276,6 +286,7 @@ pub const Session = struct {
 
     pub fn deinit(s: *Session, gpa: std.mem.Allocator) void {
         s.setResident(null);
+        if (s.m.horizon) |h| h.deinit(gpa);
         for (s.owned.items) |b| b.deinit();
         s.owned.deinit(gpa);
     }

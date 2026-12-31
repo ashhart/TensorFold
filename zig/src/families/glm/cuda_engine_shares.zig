@@ -51,6 +51,7 @@ pub fn load(e: anytype, h: Held, how: anytype) !void {
         errdefer l.bp.deinit();
         l.bd = try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity, e.m.mla_ovn);
         errdefer l.bd.deinit();
+        if (l.bd.kv_ranks) |*x| l.bp.kv_ranks.?.lend(x);
         l.bm = if (e.mtpHead()) try fw.Buffers.init(e.d, &l.w, fw.window_rows, false, e.capacity, e.m.mla_ovn) else null;
         made += 1;
     }
@@ -101,7 +102,7 @@ pub fn seq(e: anytype) !Seq {
     return .{ .st = st, .more = if (e.local.len > 0) try states(e) else &.{} };
 }
 
-/// Bytes sequence `q` takes on this rank: its state arena and each other share's.
+/// Bytes sequence `q` takes on this rank: its state and each other share's.
 pub fn seqBytes(q: *const Seq) u64 {
     var n: u64 = q.st.arena.buf.len;
     for (q.more) |*st| n += st.arena.buf.len;
@@ -234,4 +235,48 @@ test "held_shares.seq omits the MTP head cache when has_drafter is true" {
     try std.testing.expectEqual(@as(usize, 0), with_drafter.st.mtp_caches.pk_rows);
     try std.testing.expectEqual(@as(u64, 0), with_drafter.st.mtp_caches.ls);
     try std.testing.expect(with_drafter.st.arena.buf.len < with_mtp.st.arena.buf.len);
+}
+
+test "GLM-5.4 config: a stream is charged every byte its state takes, its second key sets too" {
+    const Fake = struct {
+        var next: u64 = 1 << 30;
+        var taken: u64 = 0;
+        fn alloc(out: *u64, n: usize) callconv(.c) cuda.abi.Result {
+            out.* = next;
+            taken += n;
+            next += std.mem.alignForward(u64, n + 1, 1 << 20);
+            return 0;
+        }
+        fn free(_: u64) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn clear(_: u64, _: u8, _: usize) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuMemAlloc_v2 = Fake.alloc;
+    d.api.cuMemFree_v2 = Fake.free;
+    d.api.cuMemsetD8_v2 = Fake.clear;
+    var layers: [3]weights.Layer = undefined;
+    for (&layers) |*l| l.mixer = .{ .mla = undefined };
+    var e: @import("cuda_engine.zig").Engine = undefined;
+    e.gpa = std.testing.allocator;
+    e.d = &d;
+    e.capacity = 4096;
+    e.local = &.{};
+    e.settings = .{};
+    e.mtp = false;
+    e.has_drafter = false;
+    for ([_]u32{ 0, 2 }) |body| {
+        const c: config.Config = .{ .layers = layers.len, .loop = .{ .prelude = 1, .body = body } };
+        e.w = .{ .gpa = std.testing.allocator, .config = c, .share = try shard.Share.of(&c, 0, 2), .layers = &layers };
+        Fake.taken = 0;
+        var q = try seq(&e);
+        defer q.st.deinit();
+        try std.testing.expectEqual(body > 0, q.st.loop != null);
+        try std.testing.expectEqual(Fake.taken, seqBytes(&q));
+        // the keys: in the arena, before the last words, which a kept state copies through to its end
+        if (q.st.loop) |k| try std.testing.expect(k.buf.ptr >= q.st.arena.buf.ptr and k.buf.ptr + k.buf.len <= q.st.mtp_pos_dev);
+    }
 }

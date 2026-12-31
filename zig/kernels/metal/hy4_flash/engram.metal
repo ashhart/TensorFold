@@ -136,8 +136,11 @@ kernel void tf_hy4_engram_gather(
     const uint cell = gid / head_width, i = gid % head_width, bits = a.x;
     const ulong row = rows[cell];
     const uint bit = i * bits;
-    const uint word = words[row * (head_width * bits / 32) + bit / 32];
-    const float code = float((word >> (bit % 32)) & ((1u << bits) - 1u));
+    const ulong idx = row * (head_width * bits / 32) + bit / 32;
+    const uint sh = bit % 32;
+    uint val = words[idx] >> sh;
+    if (sh + bits > 32) val |= words[idx + 1] << (32 - sh);
+    const float code = float(val & ((1u << bits) - 1u));
     const ulong g = row * (head_width / 32) + i / 32;
     const float s = as_type<float>(uint(scales[g]) << 16), b = as_type<float>(uint(biases[g]) << 16);
     const float prod = code * s;

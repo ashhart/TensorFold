@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("sys");
 const c = @import("vk");
+const loader = @import("loader.zig");
 
 pub const Error = error{
     DriverUnavailable,
@@ -79,11 +80,7 @@ pub const Runtime = struct {
     api: InstanceApi,
 
     pub fn open() Error!Runtime {
-        return openPath(switch (builtin.os.tag) {
-            .windows => "vulkan-1.dll",
-            .macos => "libvulkan.1.dylib",
-            else => "libvulkan.so.1",
-        });
+        return openPath(loader.name(builtin.os.tag, builtin.abi));
     }
 
     /// The loader at `path` and a Vulkan 1.3 instance with no layers or extensions.
@@ -137,7 +134,7 @@ test "absent Vulkan loader fails closed" {
 test "a real non-Vulkan library cannot satisfy admission" {
     const path = switch (builtin.os.tag) {
         .macos => "/usr/lib/libSystem.B.dylib",
-        .linux => "libc.so.6",
+        .linux => if (builtin.abi.isAndroid()) "libc.so" else "libc.so.6",
         else => return error.SkipZigTest,
     };
     try std.testing.expectError(error.MissingSymbol, Runtime.openPath(path));

@@ -66,6 +66,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("muse_glimmer_nvfp4_records.zig").cuda ++
     @import("nemochonk_tp_cuda_records.zig").cuda ++
     @import("nemochonk_dsa_topk_cuda_records.zig").cuda ++
+    @import("nemochonk_head_screen_cuda_records.zig").cuda ++
     @import("nemochonk_vision_cuda_records.zig").cuda ++
     @import("sioq_cuda_records.zig").cuda;
 pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
@@ -84,6 +85,7 @@ pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("qwen3_asr_cuda_records.zig").cuda_132 ++
     @import("nemochonk_tp_cuda_records.zig").cuda_132 ++
     @import("nemochonk_dsa_topk_cuda_records.zig").cuda_132 ++
+    @import("nemochonk_head_screen_cuda_records.zig").cuda_132 ++
     @import("nemochonk_vision_cuda_records.zig").cuda_132;
 pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("flashnext_dflash2_cuda_records.zig").cuda_133 ++
@@ -116,6 +118,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("exl3_prompt_pending.zig").records ++
     @import("exl3_items_records.zig").cuda ++
     @import("exl3_mul1_prompt_records.zig").cuda ++
+    @import("fitq2_cuda_records.zig").cuda ++
     @import("nemotron_draw_records.zig").records ++
     @import("cuda_lane_pending.zig").records ++
     @import("glm_index_nan_pending.zig").records ++
@@ -250,6 +253,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("inkling2_sample_metal_records.zig").records ++
     @import("inkling2_small_metal_records.zig").records ++
     @import("inkling2_small_dspark_metal_records.zig").records ++
+    @import("inkling2_semiar_metal_records.zig").records ++
     @import("flint_records.zig").records ++
     @import("hy4_records.zig").metal ++
     @import("uocr_records.zig").records ++
@@ -318,6 +322,7 @@ test {
     _ = @import("inkling2_exl3_units_metal_records.zig");
     _ = @import("inkling2_exl3_wave_metal_records.zig");
     _ = @import("inkling2_exl3_draft_metal_records.zig");
+    _ = @import("inkling2_semiar_metal_records.zig");
     _ = @import("inkling2_mma_metal_records.zig");
     _ = @import("inkling2_dense_metal_records.zig");
     _ = @import("inkling2_units_metal_records.zig");
@@ -352,6 +357,7 @@ test {
     _ = @import("qmmf_quarter_records.zig");
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
+    _ = @import("fitq2_cuda_records.zig");
     _ = @import("exl3_nax_records.zig");
     _ = @import("exl3_nax_int8_records.zig");
     _ = @import("muse_glimmer_exl3_records.zig");
@@ -361,6 +367,7 @@ test {
     _ = @import("nemochonk_exl3_cuda_records.zig");
     _ = @import("nemochonk_tp_cuda_records.zig");
     _ = @import("nemochonk_dsa_topk_cuda_records.zig");
+    _ = @import("nemochonk_head_screen_cuda_records.zig");
     _ = @import("nemochonk_vision_cuda_records.zig");
     _ = @import("muse_glimmer_cuda_records.zig");
     _ = @import("utq_metal_records.zig");

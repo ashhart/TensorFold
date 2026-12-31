@@ -301,6 +301,7 @@ pub const Leader = struct {
 
     /// Several streams' windows in one forward on every rank (Engine.verifyShared): parts' slots and rows, then ids.
     pub fn verifyShared(x: Leader, parts: []const engine.Part) !void {
+        try @import("cuda_kv_ranks.zig").refuseShared(&x.e.c);
         if (parts.len == 0 or parts.len > engine.max_shared) return error.WindowTooWide;
         try x.flush();
         var buf: [2 * engine.max_shared + engine.shared_rows]u32 = undefined;
@@ -317,6 +318,7 @@ pub const Leader = struct {
     }
 
     pub fn prefillMany(x: Leader, parts: []const engine.Prompt, firsts: []u32) !void {
+        try @import("cuda_kv_ranks.zig").refuseShared(&x.e.c);
         var buf: [prompt_wire.words]u32 = undefined;
         const ids = try prompt_wire.encode(parts, x.e.capacity, &buf);
         try x.flush();
@@ -326,6 +328,7 @@ pub const Leader = struct {
 
     /// TF_GLM_MULTI_FILL: a pass of prompt pieces on every rank (cuda_prompt_pieces), a `many` step with flag 1.
     pub fn prefillPieces(x: Leader, pieces: []const @import("cuda_prompt_pieces.zig").Piece, marks: []const ?engine.Marks, firsts: []?u32) !void {
+        try @import("cuda_kv_ranks.zig").refuseShared(&x.e.c);
         const pp = @import("cuda_prompt_pieces.zig");
         var buf: [pp.words]u32 = undefined;
         const ids = try pp.encode(pieces, x.e.capacity, &buf);

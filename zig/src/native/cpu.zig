@@ -47,7 +47,6 @@ pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
     if (try o.slideRefusal(a, "the CPU")) |why| return why;
     if (o.fsrRefusal("cpu")) |why| return why;
     if (o.hcCascadeRefusal()) |why| return why;
-    if (o.horizonKvRefusal()) |why| return why;
     if (o.vision != null) return "--vision: the CPU engine reads text only";
     if (o.drafter != null) return "--drafter: the CPU engine runs plain decoding; serve without --drafter";
     if (o.speed_up != null) return "--speed-up: the CPU engine runs on one host";

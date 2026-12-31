@@ -21,6 +21,7 @@ const Held = struct { config: cfg.Config, share: shard.Share, rope_inv: u64 = 0 
 
 /// What dsa asks of the loader, each upload kept by its name.
 const Kept = struct {
+    tfq6: ?@import("cuda_tfq6.zig").Source = null,
     a: std.mem.Allocator,
     gpa: std.mem.Allocator,
     ck: *core.Checkpoint,

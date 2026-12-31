@@ -5,6 +5,7 @@ const kv_copy = mtl.kv_copy;
 const config = @import("config.zig");
 const state_mod = @import("state.zig");
 const df2_state = @import("dflash2_state.zig");
+const idle = @import("idle_prefix.zig");
 
 const Config = config.Config;
 const A = std.mem.Allocator;
@@ -155,6 +156,76 @@ fn transfer(st: anytype, slot: u32, at: usize, lay: Layout, mtp_rows: usize, blo
     };
     batch.flush(blob, restoring);
     std.debug.assert(batch.off == blob.len);
+}
+
+/// A prompt's mutable state. KV/IX stay in the slot, including the MTP prefix.
+pub const Boundary = struct {
+    key: idle.Key,
+    recurrent: []u8,
+    hidden: []u8,
+    logits: []f32,
+    argmax: u32,
+
+    pub fn charge(b: Boundary) u64 {
+        return b.key.ids.len * @sizeOf(u32) + b.recurrent.len + b.hidden.len + b.logits.len * @sizeOf(f32);
+    }
+
+    pub fn deinit(b: Boundary, a: A) void {
+        a.free(b.key.ids);
+        a.free(b.recurrent);
+        a.free(b.hidden);
+        a.free(b.logits);
+    }
+};
+
+pub fn boundaryBytes(c: *const Config, at: usize, use_mtp: bool) u64 {
+    return blobBytes(c, 0, false) + at * @sizeOf(u32) + @as(u64, c.vocab) * @sizeOf(f32) +
+        (if (use_mtp) @as(u64, c.hidden) * 2 else 0);
+}
+
+pub fn saveBoundary(a: A, st: anytype, slot: u32, key: idle.Key, hidden: []const u8, logits: []const f32, argmax: u32) !Boundary {
+    const layout = Layout.of(&st.c, 0, false);
+    const ids = try a.dupe(u32, key.ids);
+    errdefer a.free(ids);
+    const recurrent = try a.alloc(u8, layout.total);
+    errdefer a.free(recurrent);
+    const h = try a.dupe(u8, hidden);
+    errdefer a.free(h);
+    const l = try a.dupe(f32, logits);
+    transfer(st, slot, 0, layout, 0, recurrent, false);
+    return .{ .key = .{ .ids = ids, .identity = key.identity }, .recurrent = recurrent, .hidden = h, .logits = l, .argmax = argmax };
+}
+
+pub fn restoreBoundary(st: anytype, slot: u32, b: Boundary, high: u32, hidden: []u8, logits: []f32) void {
+    const at: u32 = @intCast(b.key.ids.len);
+    clearTail(st, slot, at, high);
+    transfer(st, slot, 0, Layout.of(&st.c, 0, false), 0, b.recurrent, true);
+    @memcpy(hidden, b.hidden);
+    @memcpy(logits, b.logits);
+    st.streams[slot] = .{ .pos = at };
+}
+
+/// Clear the uncommitted KV/IX after the retained rows; MTP row at-1 depends on the incoming token at.
+pub fn clearTail(st: anytype, slot: u32, at: u32, high: u32) void {
+    const cap: usize = st.limits.max_ctx;
+    const stop = @min(high, st.limits.max_ctx);
+    if (stop == 0) return;
+    var runs: [64]kv_copy.Run = undefined;
+    var n: usize = 0;
+    for (st.dsa) |d| addTails(d, &runs, &n, slot, cap, at, stop);
+    if (st.mtp_dsa) |d| addTails(d, &runs, &n, slot, cap, at -| 1, stop);
+    kv_copy.clearRuns(runs[0..n]);
+}
+
+fn addTails(d: anytype, runs: []kv_copy.Run, n: *usize, slot: usize, cap: usize, at: usize, stop: usize) void {
+    if (stop <= at) return;
+    if (n.* == runs.len) {
+        kv_copy.clearRuns(runs);
+        n.* = 0;
+    }
+    runs[n.*] = kv_copy.Run.fromSlice(d.kv.slice(u8, (slot + 1) * cap * 1024)[(slot * cap + at) * 1024 .. (slot * cap + stop) * 1024]);
+    runs[n.* + 1] = kv_copy.Run.fromSlice(d.ix.slice(u8, (slot + 1) * cap * 256)[(slot * cap + at) * 256 .. (slot * cap + stop) * 256]);
+    n.* += 2;
 }
 
 pub fn save(a: A, st: *const state_mod.State, slot: u32, at: u32, h_last_slice: []const u8, logits_slice: []const f32, last_argmax: u32) !*Snap {
@@ -325,4 +396,85 @@ test "nemochonk snapshot: parallel save, restore, and BufferPool recycle are bit
     const snap2 = try saveAny(a, &pool, &st, 0, 4090, &h_last, &logits, 3);
     try std.testing.expectEqual(snap_ptr, snap2.blob.ptr);
     snap2.deinitPooled(a, &pool);
+}
+
+test "idle prefix keeps KV bytes in the original slot and clears all written tails" {
+    const a = std.testing.allocator;
+    const t = std.testing;
+    const B = struct {
+        data: []u8,
+        pub fn slice(b: @This(), comptime T: type, len: usize) []T {
+            return b.data[0..len];
+        }
+    };
+    const Gdp = struct { S: B, conv: B };
+    const Dsa = struct { kv: B, ix: B };
+    const cap = 6;
+    const at = 3;
+    const slot = 1;
+    var c: Config = undefined;
+    c.num_gdp = 1;
+    c.num_dsa = 1;
+    c.gdp_heads = 1;
+    c.gdp_qk_dim = 2;
+    c.gdp_v_dim = 2;
+    c.gdp_householder = 1;
+    c.gdp_conv = 2;
+    c.vocab = 4;
+    c.hidden = 2;
+
+    const layout = Layout.of(&c, 0, false);
+    var gdp = [_]Gdp{.{
+        .S = .{ .data = try a.alloc(u8, 2 * layout.s_one) },
+        .conv = .{ .data = try a.alloc(u8, 2 * layout.conv_one) },
+    }};
+    defer a.free(gdp[0].S.data);
+    defer a.free(gdp[0].conv.data);
+    @memset(gdp[0].S.data, 31);
+    @memset(gdp[0].conv.data, 53);
+
+    var target_kv: [2 * cap * 1024]u8 = @splat(0x47);
+    var target_ix: [2 * cap * 256]u8 = @splat(0x4e);
+    var mtp_kv: [2 * cap * 1024]u8 = @splat(0x27);
+    var mtp_ix: [2 * cap * 256]u8 = @splat(0x2e);
+    var dsa = [_]Dsa{.{ .kv = .{ .data = &target_kv }, .ix = .{ .data = &target_ix } }};
+    var streams = [_]state_mod.Stream{ .{ .pos = 2 }, .{ .pos = at } };
+    var state = .{
+        .c = c,
+        .limits = state_mod.Limits{ .slots = 2, .max_ctx = cap },
+        .gdp = &gdp,
+        .dsa = &dsa,
+        .mtp_dsa = @as(?Dsa, .{ .kv = .{ .data = &mtp_kv }, .ix = .{ .data = &mtp_ix } }),
+        .streams = &streams,
+    };
+    const ids = [_]u32{ 1, 2, 3 };
+    const b = try saveBoundary(a, &state, slot, .{ .ids = &ids, .identity = .{} }, &.{ 1, 2, 3, 4 }, &.{ 1, -4, 2, 0 }, 2);
+    defer b.deinit(a);
+    try t.expectEqual(0, b.recurrent.len - layout.gdp_s_len - layout.gdp_conv_len);
+    try t.expectEqual(boundaryBytes(&c, at, true), b.charge());
+    try t.expect(b.key.ids.ptr != ids[0..].ptr);
+
+    @memset(gdp[0].S.data[layout.s_one..], 99);
+    @memset(gdp[0].conv.data[layout.conv_one..], 99);
+    streams[slot] = .{ .pos = cap, .kept = 2 };
+    var hidden: [4]u8 = @splat(0);
+    var logits: [4]f32 = @splat(0);
+    restoreBoundary(&state, slot, b, cap, &hidden, &logits);
+
+    try t.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, &hidden);
+    try t.expectEqualSlices(f32, &.{ 1, -4, 2, 0 }, &logits);
+    try t.expectEqual(state_mod.Stream{ .pos = at }, streams[slot]);
+    try t.expectEqual(state_mod.Stream{ .pos = 2 }, streams[0]);
+    try t.expect(std.mem.allEqual(u8, gdp[0].S.data, 31));
+    try t.expect(std.mem.allEqual(u8, gdp[0].conv.data, 53));
+    const buffers = .{ &target_kv, &target_ix, &mtp_kv, &mtp_ix };
+    inline for (buffers, .{ 1024, 256, 1024, 256 }, .{ at, at, at - 1, at - 1 }, .{ 0x47, 0x4e, 0x27, 0x2e }) |buf, row, keep, byte| {
+        try t.expect(std.mem.allEqual(u8, buf[0 .. (cap + keep) * row], byte));
+        try t.expect(std.mem.allEqual(u8, buf[(cap + keep) * row ..], 0));
+    }
+
+    // A shorter or divergent prompt gets a cold slot, including a zeroed prefill tail.
+    clearTail(&state, slot, 0, at);
+    try t.expect(std.mem.allEqual(u8, target_kv[cap * 1024 ..], 0));
+    try t.expect(std.mem.allEqual(u8, target_kv[0 .. cap * 1024], 0x47));
 }

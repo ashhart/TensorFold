@@ -4,6 +4,171 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: a spill store that waits for its lock in tests waits in every call (#12814). Thanks to @Bizuayeu.
+
+inkling2(metal): serve BF16 Semi-AR drafts through the Metal lane (#12354)
+
+- Gate opt-in Flash Next CUDA TP=2 untimed shared MTP drafting behind `TF_FLASHNEXT_TP_SHARED_MTP=1` (refs #7090)
+
+- Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
+
+- Fix Metal Qwen27 contract test suite lifetimes, comptime probe hooks, and frozen reference ABI (#12774)
+
+- tools: add bit-exact GhostCake split GPU/CPU SDM prototype (#12768). Thanks to @discochuck.
+
+nemotron cuda: load Mamba and attention matrices from TFQ v6 shards (#12729)
+
+sessions: chain delta parks across RAM-adopted lineage, in-flight parents, and sibling reps (#12723)
+
+cuda tests: teach glm-loader-gate to validate TFQ v6 expert uploads (#12805)
+
+- DeepSeek-V4.1 CUDA TP: agree DSpark draft enablement across all ranks at boot before opening checkpoint packs (#12809)
+
+- Core tests: ensure gated async writers fence active sliced gathers and exit before durable-point test fixtures return (#12766)
+
+- Inkling 2 Metal: add verbatim BF16 Semi-AR drafter weights bundle, hot-head, ring storage, and snapshot planning (#12352)
+
+- `hy4_flash` (CUDA): add DFly2.1 `fuse012` and logit-correction drafter support with exactness contract checks (#12645). Thanks to @cantkow.
+
+- CLI pull: propagate cancellation cleanly through managed revision, tree, and small-file downloads without publishing partial refs (#12649)
+
+- Metal (iOS): guard macOS ANE worker paths behind `ane.supported` and wire `compile-qwen4-ios` into macOS adapter CI checks (#12745). Thanks to @ThinkOffApp.
+
+- glm(cuda): shard GLM latent KV cache rows across three ranks behind opt-in `TF_GLM_KV_RANKS=1` (#12434). Thanks to @Bizuayeu.
+
+- CUDA (`exl3`/`fitq2`): support FITQ 2.0 layer layouts on the EXL3 CUDA kernels with per-launch checked table binding and GLM-5.4 config wiring (#12465).
+
+- bench(tail_turns): require both sides of tail-turn comparisons to be completed, error-free, and matched in token count (#12781). Thanks to @jishnuvenugopal.
+
+- bench(warm_turns): verify the 4096-token grid boundary against the actual continuation and upper-bound cached tokens to continuation length (#12780). Thanks to @jishnuvenugopal.
+
+- tools(exact_receipt): reject EOS replies that exceed the requested token budget (#12779). Thanks to @jishnuvenugopal.
+
+- bench(agent_traces): verify rendered reply content, reasoning, tool functions, and finish reason independently of token IDs on repeat runs (#12778). Thanks to @jishnuvenugopal.
+
+- tools(exact_restarts): refuse overwriting the selected `--prompts` or `--recording` input with `--output` before running the matrix (#12777). Thanks to @jishnuvenugopal.
+
+- flashnext(metal): keep older attention rows on SSD with --horizon-kv (#12243). Thanks to @fchaudhryspear.
+
+- server: resolve unambiguous hashed MCP tool names across buffered and streaming tool parsers, and add opt-in `TF_PASS_UNOFFERED_TOOLS=1` passthrough for well-formed unoffered tool envelopes (#12775).
+
+- qwen4 standalone: prompt window, expert-cache options and prefill cancellation (#12746). Thanks to @ThinkOffApp.
+
+- dsv41(kv): pipeline double-buffered H2D writes and split D2H stream on DevicePool (#12739). Thanks to @discochuck.
+
+- mlx_tf: open Qwen4 through tensorfold.h in libmlxtf (#12747). Thanks to @ThinkOffApp.
+
+- Muse Glimmer HIP: add lossless DFlash-2 speculative drafter with tail-KV isolation and 8-wave verification (#12449). Thanks to @jayleaton.
+
+- tools: add bit-exact Page Parcels BF16 GEMV HIP/CUDA prototype (#12762). Thanks to @discochuck.
+
+- tools: add bit-exact PanoSpec interval-conditioned BF16 KV recovery prototype (#12758). Thanks to @discochuck.
+
+- lanes: test which table prices a shared round's drafts (#12702). Thanks to @Bizuayeu.
+
+- DeepSeek-V4.1 Metal: add fused one-row EXL3 ROUND kernel (+14.8% plain decode with TF_DSV41_EXL3_ROUND=1) (#12725)
+
+- Muse Glimmer Metal: yield warm passes with 150ms warm_quiet and disable decoded reply keeps (#12525)
+
+- Vulkan: compile Qwen4 shader images with the existing -Dglslang build option (#12751)
+
+- Tools: add double-buffered pinned-RAM MoE expert paging prototype (#12750)
+
+- Tests: update glm-lanes-cover cancellation-count and snapshot-budget expectations (#12726)
+
+- Core page disk: run read-ahead on a dedicated worker thread with writer-generation guarding (#12741)
+
+- Vulkan: cover compute hazards across in-batch buffer transfers (#12720)
+
+- Hunyuan-4 Flash Metal: add FITQ 2.0 routed experts, EXL3 NAX h5 (2.5 bpw), and 4/6-bit MLX affine backbone and DFly2.1 support (#12646)
+
+- GLM CUDA: run a full prompt chunk's TFQ v6 experts in one launch (#12673)
+
+- core(rows_file): stage Linux drop_cache writes through O_DIRECT to avoid page-cache churn (#12740). Thanks to @discochuck.
+
+- qwen4: catalog NVFP4 routed experts and read them past the OS file cache (#11339). Thanks to @ThinkOffApp.
+
+- hip_serve/draft: lossless DFlash-2 HIP kernels, runtime, shortlist widening, and GPU-event calibration (#12448). Thanks to @jayleaton.
+
+- ernie5_5: test that rank 1 keeps an open purpose (#12701).
+
+- vulkan: move Pipeline descriptor ring and cache onto the heap (#12719). Thanks to @ThinkOffApp.
+
+- sessions: carry every NVMe-resident admission entry in the round restore message and touch all held files before trimming spills on full tiers (#12672). Thanks to @Xza85hrf.
+
+- **DeepSeek-V4.1 hybrid rows:** Guard hybrid `max_rows` against `rowtab.seg_max` at boot and cover 17..32-row windows (#12467).
+
+- core(eviction_spill): run spill reads on a dedicated worker ahead of queued writes (#12717). Thanks to @discochuck.
+
+- qwen27 Metal: the token ring holds every stream opened before a round (#12694). Thanks to @Li-Lee.
+
+- hy4_flash(metal): add lossless BF16 backend with opt-in Metal 4 NAX prefill, staged page-cache release via Model.releaseCheckpoint, and verified Apple Silicon parity (#12520). Thanks to @cantkow.
+
+- sessions: separate concurrent restore read workers from background park writes with read-reserved staging, read-first lanes, PageStore mutex serialization, and extent pinning (#12716). Thanks to @discochuck.
+
+- ernie5_5: price verify windows via steadyWindows consecutive-agreement start-up passes with finite positive timing validation (#12693). Thanks to @Bizuayeu.
+
+- windows: resolve explicit dynamic library paths via GetFullPathNameW and load sibling DLLs with LOAD_WITH_ALTERED_SEARCH_PATH while rejecting failed or oversized paths (#12679). Thanks to @kirakkk.
+
+- muse_glimmer(metal): yield between warm prefill chunks via interrupted-prefill snapshots and sample unmasked logits in place without scratch copies (#12705). Thanks to @RahSwe.
+
+- muse_glimmer(metal): add opt-in TF_MUSE_GLIMMER_NAX_TREE_ATTN=1 Metal 4 NAX GQA=16 multi-row tree/linear Split-K attention for EXL3 checkpoints with pre-M5 and non-EXL3 startup refusal (#12514). Thanks to @mrv777.
+
+- vulkan(android): add compile-qwen4-android build step linking standalone vulkan_tf and Vulkan test binary for aarch64 Android API 28 with NDK headers, statx syscall, libdl linkage, and stub-NDK regression tests (#12697). Thanks to @ThinkOffApp.
+
+- qwen4(cuda): unify decode-graph admission checks, expand PLE/frame-rotation gate tests, and add warm w=8 ABBA rerun notes (#12676). Thanks to @discochuck.
+
+- dsv41(metal): opt-in TF_DSV41_EXL3_ROUND=1 computes dense 6/8-bpw mcg EXL3 sums as exact single-rounded IEEE-754 RNE on M5 tensor units with 64-bit limb fallback and row-count invariance across 1..256 rows (#11763). Thanks to @spavlenko.
+
+- hy4_flash(cuda): add lossless BF16 SM12.1 backend and clamped SwiGLU grouped experts (#12521). Thanks to @cantkow.
+
+- hy4_flash(metal): read recent per-token keys during decode and verify (#12277). Thanks to @ajensenwaud.
+
+- dsv41: execution witness at one rank on CUDA, with --confidential (Refs #10687) (#10935). Thanks to @kotevcode.
+
+- XPU Qwen3.8-27B: the drafter keeps its prompt window, and two bit-equal kernels pay for it (#7599). Thanks to @Mirrdhyn.
+
+- fsr: support direct checkpoint reads on Linux and Android (#12695). Thanks to @ThinkOffApp.
+
+- Metal FP4/MXFP4: use bit-exact bit-plane nibble decode in shared `fp4_e8m0.h` and `mxfp4_experts.h` across Kimi K3, DeepSeek-V4.1, NemoChonk, Drama 3, and Ricursive (#12506).
+
+- Inkling 2 Metal: reuse ordered depth attention for straight 2–16-row verification through 64K (#12341). Thanks to @plotarmordev.
+
+- Inkling 2 Metal: spread one-row gate ranks over two SIMD groups (#12340). Thanks to @plotarmordev.
+
+- Core config parsers: adopt shared config_fields helpers across gemma4, kolibri1, muse_spark, and qwen3_5 (#12684). Thanks to @lxman.
+
+- Serving pins: approve verified Inkling 2 Metal file hashes for #12340 and #12341 (#12699).
+
+- NemoChonk Metal: exclude named cache keys from anonymous idle prefix reuse and clear written cold-reclaim tails after eviction or cancellation (fixes #10742).
+
+- Flash Next Metal: add opt-in request-local PCKV v1 BF16 state splice and capture seam with path validation, cache isolation, and Windows guards (#12032). Thanks to @b-ostrov.
+
+- server: count `usage.completion_tokens_details.reasoning_tokens` from generated `to=self` message bodies for recipient replies (#12663). Thanks to @amir-ag.
+
+- Hy4 Flash: add tests covering image resume, shared prefixes, and placeholder guards (#12490). Thanks to @jishnuvenugopal.
+
+- ERNIE 5.5 CUDA: wire HCA row tests into the CUDA host gate and cover edge row strides (#12489). Thanks to @jishnuvenugopal.
+
+- **DeepSeek-V4.1 CUDA EXL3 uniform kernels:** Specialize uniform 2-bit `(4,4)` and 3-bit `(6,6)` `x3ld`/`x3pf`/`x3ld_epi` kernels (#12494).
+
+- **HIP `gfx12` NVFP4 WMMA & BF16 prefill:** Add lossless `gfx12` ModelOpt NVFP4 W4A16 WMMA and BF16 prefill kernels (#12447).
+
+- **GLM CUDA TFQ v6 `o_proj`:** Load GLM `o_proj` from TFQ v6 shards beside the checkpoint (#12376).
+
+- Muse Glimmer CUDA: batch two NVFP4 streams' DFlash-2 drafting into one 32-row pass and add NVFP4 window costs (#12523).
+
+- ERNIE 5.5 CUDA: at TP=2, a sampled verify window's head now runs on each rank's half of the vocabulary and gathers the FP32 logits in vocabulary order, with byte-identical logits and tokens; `TF_ERNIE55_HEAD_HALVES=0` on either rank now keeps the whole head on both (#12321). Thanks to @Bizuayeu.
+
+- muse_glimmer(cuda): group NVFP4 decode projections by K slices and fuse split-K up to 32 rows (#12503). Thanks to @kelchm.
+
+- qwen4(metal): run ModelOpt NVFP4 routed experts from a bounded pool on `core/fsr`, within `native_admission.Options.expert_cache_bytes`; tokens and logits are the same at every limit, and with the option unset nothing changes (#12370). Thanks to @ThinkOffApp.
+
+- **Liquid CUDA shared launch wrappers:** Share common CUDA launch wrappers across `lfm2_moe` and `lfm3` preserving exact kernel ABI and grids (#12464).
+
+- ernie5_5(tests): cover 8,320-wide 1M-position HCA list stride in one-launch contract (#12476).
+
+- NemoChonk CUDA: add a 0-ULP certified 4-bit shadow proxy LM head for greedy decode and `min_p` sampling without full-vocab logit materialization (#12116). Thanks to @tjm8874.
 - Ling Metal: add 2.5 bpw EXL3 NAX and FITQ 2.0 routed MoE runtime (#12052). Thanks to @cantkow.
 
 - Muse Glimmer Metal: add bit-exact GQA=16 multi-row KV-sharing split-K attention kernels for long-context tree verification and linear decode (#12456). Thanks to @mrv777.
@@ -113,6 +278,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - kimi metal: catch compact log stores in the KDA replay order test (#12475). Thanks to @jishnuvenugopal.
 
 - Desktop app: type `engineShaped` as `ParsedBenchmarkReceipt` in `receipt.test.ts` so `npm run typecheck` passes (#12504).
+
+- core(utq): support UTQ 0.3.0 `rate_1p0` (`1.0 bpw`), `rate_high` (`6.5-8.0 bpw`), encoder provenance tags, and pinned v0.3.0 conformance vectors (#12743).
 
 - Core & server: add HorizonKV native Zig radix cold tier (`hkv_radix`, `hkv_cold_tier`, `hkv_qwen4_handoff`, `hkv_radix_tier`), wire `PageDisk.Tier.openHorizonKv` and `--horizon-kv DIR` into CUDA GLM paged radix serving with explicit refusals under `--confidential` and unsupported backends (#12429).
 

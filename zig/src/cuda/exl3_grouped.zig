@@ -1,6 +1,7 @@
 //! #741's Grouped interface on #837's pointer tables and independent per-expert projection widths.
 const std = @import("std");
 const ex = @import("exl3_experts.zig");
+const exl3 = @import("exl3.zig");
 const experts = @import("experts.zig");
 const grouped = @import("grouped.zig");
 const memory = @import("memory.zig");
@@ -112,6 +113,7 @@ fn tileBlocks(tile: usize) !usize {
 
 /// The activations plan_finish runs (0 bf16, 1 fp32, 2 SwiGLU-OAI); SwiGLU-OAI needs its clamp and alpha.
 fn checkAct(w: ex.Layer, after: bool) !void {
+    if (@max(w.uniform_k2, w.uniform_k2_gu, w.uniform_k2_d) >= exl3.fitq) return error.UnsupportedExl3Width; // exl3_experts runs FITQ's
     if (w.act_mode < 0 or w.act_mode > 2) return error.BadExperts;
     if (w.act_mode == 2 and !(w.limit > 0 and w.alpha > 0)) return error.BadExperts;
     if (after and w.act_mode == 0) return error.OptionNotBuilt; // bf16 activations: no contract entry covers it
@@ -120,6 +122,9 @@ fn checkAct(w: ex.Layer, after: bool) !void {
 
 test "Grouped's SwiGLU-OAI takes act_mode 2 only with a positive clamp and alpha" {
     var w: ex.Layer = std.mem.zeroes(ex.Layer);
+    var fitq = w;
+    fitq.uniform_k2_gu = exl3.fitq + 4;
+    try std.testing.expectError(error.UnsupportedExl3Width, checkAct(fitq, false));
     try checkAct(w, false);
     w.act_mode = 2;
     try std.testing.expectError(error.BadExperts, checkAct(w, false));

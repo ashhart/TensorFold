@@ -1,0 +1,55 @@
+The CUDA test runner of 178cc1bb0aabd291fef9e62f2511828449894011 on one GB10 (sm_121),
+built by `zig build compile-cuda-tests -Dsm=121 -Dnvcc=<nvcc 13.0.88>` with Zig 0.17.0. Each command below ran as
+`tf-cuda-test <command>`. FAIL lines in front of a CONTROL line are planted faults, which must fail.
+
+tfq6-rows-contract: exit 0, 12 PASS, 3 FAIL (3 of them planted), 3 CONTROL
+    PASS nonfinite cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): the stated rule holds: each row's single-row launch's bytes: a NaN or an infinity in a row's x reaches that row's outputs alike
+    PASS repeat cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): five runs byte-identical (16384 bytes), inputs and guards untouched, no overlap
+    PASS shapes cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): 13 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+    PASS sums cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): within its bound at k 4096; fp16 sums would miss infx, bf16 1.0x (K sums of int8 weights times rotated fp32 x: no input makes them exact in fp32, so gate 4 proves fp16's miss alone)
+    PASS nonfinite cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): the stated rule holds: each row's single-row launch's bytes: a NaN or an infinity in a row's x reaches that row's outputs alike
+    PASS repeat cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): five runs byte-identical (16384 bytes), inputs and guards untouched, no overlap
+    PASS shapes cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): 13 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+    PASS sums cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): within its bound at k 4096; fp16 sums would miss infx, bf16 1.3x (K sums of int8 weights times rotated fp32 x: no input makes them exact in fp32, so gate 4 proves fp16's miss alone)
+    FAIL shapes control: tfq6 A16 decode with main's row-count split posing as its rows' single-row launches: at 3x5120x4096 its bytes differ from each row's single-row tf_tfq6_decode_a16 launch's from byte 10186
+    CONTROL control: tfq6 A16 decode with main's row-count split posing as its rows' single-row launches: red at shapes, as planted
+    PASS nonfinite cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): the stated rule holds: each row's single-row launch's bytes: a NaN or an infinity in a row's x reaches that row's outputs alike
+    PASS repeat cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): five runs byte-identical (196608 bytes), inputs and guards untouched, no overlap
+    PASS shapes cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): 9 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+    PASS sums cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): FP32 sums within their derived bound at k 5632, where fp16 sums would miss by infx and bf16 by 1323x
+    FAIL shapes control: tfq6 A8 projection's columns summed in two slices, posing as its rows' single-row launches: at 8x6144x5632 its bytes differ from each row's single-row tf_tfq6_decode_a8_r12 launch's from byte 0
+    CONTROL control: tfq6 A8 projection's columns summed in two slices, posing as its rows' single-row launches: red at shapes, as planted
+    FAIL sums control: tfq6 A8 projection's blocks summed in bf16 by the host's replay: 5246.6x over its exact-sum bound at k 5632: not fp32 sums (fp16 would miss infx, bf16 1199x)
+    CONTROL control: tfq6 A8 projection's blocks summed in bf16 by the host's replay: red at sums, as planted
+    SUMMARY tfq6 rows 3 kernels: 3 pass gates 1-4, 0 fail; 3 controls: 3 red as planted, 0 missed
+
+tfq6-project: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS tfq6-project: 1 to 8 rows in one launch equal one-row launches on each of three ranks' columns, whose sum is 2.37e-7 from the whole matrix; a changed word is seen
+
+tfq6-a8-staged: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS tfq6-a8-staged: 1728 cells (3 shapes, rates 1 to 12, own su and none, 8 in/out/act forms, 1, 7 and 40 rows), X quantized in the loop at all widths and ahead up to width 2048, matching the former loop's act and ey byte for byte. A changed x and unwritten xq regions both change ey (controls red)
+
+tfq6-expert-rows: exit 0, 108 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    SUMMARY tfq6 expert rows 98 cases: 98 equal the one-row launches, 0 differ; 10 controls: 10 red as planted, 0 missed
+
+main (dd6030b8ac1e11df7fc6aca51d301611412689d9) against this head on synthetic checkpoints without o_proj shards, one GB10,
+through a test command that is not part of this pull request: the logits of 64 verify rows after each prompt, compared
+byte for byte. `full` is full GLM at its released widths, 10 layers and an MTP layer, its three ranks in one process; the
+logits are the first rank's share of the vocabulary. `tfq6` is `glm-synth tfq6`: GLM-5.3-Flash's shape on one rank with
+one layer of TFQ v6 experts, so that this head loads the new kernels.
+    full, a prompt of 100 tokens: the same 704512 bytes, sha256 f8caa784244e7034...
+    full, a prompt of 2040 tokens: the same 704512 bytes, sha256 6ac5baf434ed6a02...
+    full, a prompt of 5000 tokens: the same 704512 bytes, sha256 fbcf3c8c81392221...
+    tfq6, a prompt of 100 tokens: the same 2097152 bytes, sha256 8a17fb0ead5cda34...
+    tfq6, a prompt of 2040 tokens: the same 2097152 bytes, sha256 6507c02d14bfeae5...
+    tfq6, a prompt of 5000 tokens: the same 2097152 bytes, sha256 c909f5b55b6b8e95...
+    One byte changed on purpose is seen.
+
+main against this head serving GLM-5.3-Flash without o_proj shards: TP=2 on two GB10s over RoCE, one launch each in the
+order main, head, head, main, `--context 40960 --parallel 4 --prompt-cache-gib 0`. The three author-*.json receipts
+beside this file hold the rounds. Every prompt has one token hash over its 12 replies: four launches, each with one chat
+drafted, one chat with `"draft": false`, and four chats drafted together. The backend refuses the pack's logprobs prompt.
+    code_greedy: 881403ea788fb54a610db6b913d1d04a8bdfd84105aa907cddd100358f26dd6e
+    prose_greedy: 54e09e5e7a66f51e695e016ef3ba59a6e7232a11077a2558f4982afaeb099566
+    prose_seeded: b084535eba98265e2678d0274aa2e2837d7fd97a00ae837e01b3f3232a17f413
+    reasoning_greedy: 43b4eaa3fe77049c84fec39aaf4d51aa758cdcaabfc81e2b5327441bd8201060

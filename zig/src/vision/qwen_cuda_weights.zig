@@ -15,11 +15,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: anytype, sin
     if (try core.fitq.v2.isDir(io, dir)) {
         var fitq_reader = try Reader.openFitq(gpa, io, dir);
         defer fitq_reader.fitq.?.deinit(gpa, io);
-        return fitq_reader.copy(gpa, c, sink);
+        return fitq_reader.copy(gpa, io, dir, c, sink);
     }
     var reader = try Reader.open(gpa, io, dir);
     defer core.checkpoint.cache.close(&reader.ck);
-    try reader.copy(gpa, c, sink);
+    try reader.copy(gpa, io, dir, c, sink);
 }
 
 const FitqV2 = struct {
@@ -193,10 +193,11 @@ const Reader = struct {
         return error.UnexpectedTensor;
     }
 
-    fn copy(r: *Reader, gpa: std.mem.Allocator, c: anytype, sink: anytype) !void {
+    fn copy(r: *Reader, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: anytype, sink: anytype) !void {
         const hidden = c.hidden;
         const intermediate = c.intermediate;
         const merged = c.merged();
+        const mid_w = if (@hasField(@TypeOf(c), "external_proj") and c.external_proj) c.out_hidden else merged;
         if (r.hf) { // HF: [hidden, C, T, P, P] already, uploaded as stored
             const tn = try r.expectTensor(hf_prefix ++ "patch_embed.proj.weight", .bf16, &.{ hidden, channels, temporal, patch, patch });
             sink.patch_w = try sink.put(tn.bytes);
@@ -230,10 +231,26 @@ const Reader = struct {
         }
         sink.merger_norm_w = try r.get(sink, "merger.norm.weight", &.{hidden});
         sink.merger_norm_b = try r.get(sink, "merger.norm.bias", &.{hidden});
-        sink.fc1_w = try r.linear(gpa, sink, "merger.linear_fc1.weight", .{ merged, merged });
-        sink.fc1_b = try r.get(sink, "merger.linear_fc1.bias", &.{merged});
-        sink.fc2_w = try r.linear(gpa, sink, "merger.linear_fc2.weight", .{ c.out_hidden, merged });
-        sink.fc2_b = try r.get(sink, "merger.linear_fc2.bias", &.{c.out_hidden});
+        if (@hasField(@TypeOf(c), "external_proj") and c.external_proj) {
+            var ext: Reader = .{
+                .gpa = gpa,
+                .io = io,
+                .ck = try core.Checkpoint.openModelPrefix(gpa, io, dir, "linear_proj."),
+                .prefix = "linear_proj.",
+                .hf = true,
+            };
+            defer core.checkpoint.cache.close(&ext.ck);
+            sink.fc1_w = try ext.linear(gpa, sink, "0.weight", .{ mid_w, merged });
+            sink.fc1_b = try ext.get(sink, "0.bias", &.{mid_w});
+            sink.fc2_w = try ext.linear(gpa, sink, "2.weight", .{ c.out_hidden, mid_w });
+            sink.fc2_b = try ext.get(sink, "2.bias", &.{c.out_hidden});
+            if (ext.ck.unused() != 0) return error.UnusedVisionTensors;
+        } else {
+            sink.fc1_w = try r.linear(gpa, sink, "merger.linear_fc1.weight", .{ mid_w, merged });
+            sink.fc1_b = try r.get(sink, "merger.linear_fc1.bias", &.{mid_w});
+            sink.fc2_w = try r.linear(gpa, sink, "merger.linear_fc2.weight", .{ c.out_hidden, mid_w });
+            sink.fc2_b = try r.get(sink, "merger.linear_fc2.bias", &.{c.out_hidden});
+        }
         const unused_count = if (r.fitq) |*v2| v2.unused(r.prefix) else r.ck.unused();
         if (unused_count != 0) return error.UnusedVisionTensors;
     }

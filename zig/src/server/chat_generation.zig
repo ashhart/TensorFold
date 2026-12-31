@@ -94,7 +94,7 @@ pub const Generation = struct {
     /// Whether the route's parser finds a call or refused envelope in `text` taken as the answer.
     fn callIn(g: *const Generation, text: []const u8) Allocator.Error!bool {
         if (g.tools.len == 0) return false;
-        const parsed = try tool_parse.parse(g.a, try tool_mistral.rewrite(g.a, try tool_lfm2.dsml(g.a, try tool_ernie.dsmlFor(g.srv, g.a, text, g.tools, true), g.tools, true), g.tools, true), g.tools, null);
+        const parsed = try tool_parse.parseWithOptions(g.a, try tool_mistral.rewrite(g.a, try tool_lfm2.dsml(g.a, try tool_ernie.dsmlFor(g.srv, g.a, text, g.tools, true), g.tools, true), g.tools, true), g.tools, null, .{ .pass_unoffered = g.srv.config.pass_unoffered_tools });
         return parsed.calls != null or parsed.rejected_envelopes > 0;
     }
 
@@ -108,7 +108,7 @@ pub const Generation = struct {
     fn closeCall(g: *const Generation, text: []const u8) Allocator.Error![]const u8 {
         const t = g.collected.items;
         if (g.tools.len == 0 or t.len == 0 or !g.eos(t[t.len - 1])) return "";
-        return tool_parse.closeCall(g.a, text, g.tools);
+        return tool_parse.closeCallWithOptions(g.a, text, g.tools, g.srv.config.pass_unoffered_tools);
     }
 
     /// The engine's stop check, here: the newest tokens' text holds a stop string.
@@ -417,7 +417,7 @@ pub const Generation = struct {
             const thought = g.streamed_reasoning.text.items;
             if (reasoning) |r| if (std.mem.startsWith(u8, r, thought) and r.len > thought.len)
                 try g.emit(sink, try deltaOf(a, "reasoning_content", r[thought.len..]));
-            const shown = if (g.calls != null) try tool_stream.endProse(a, content, if (read) content else text, g.tools, reason, g.single) else content;
+            const shown = if (g.calls != null) try tool_stream.endProseWithOptions(a, content, if (read) content else text, g.tools, reason, g.single, g.srv.config.pass_unoffered_tools) else content;
             const sent = g.streamed.text.items;
             const rest = if (std.mem.startsWith(u8, shown, sent) and shown.len > sent.len) shown[sent.len..] else "";
             if (rest.len > 0) try g.emit(sink, .{ .string = rest });
@@ -535,7 +535,7 @@ pub const Generation = struct {
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
             .cache_ticket = m.cache_ticket,
             .completion_tokens = g.collected.items.len,
-            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else if (recut) |r| r.own + 1 else reply_text.reasoningCount(g.collected.items, think_end),
+            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (g.recipient) |*r| try r.reasoningCount(a, g.srv.text, content_tokens) else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else if (recut) |r| r.own + 1 else reply_text.reasoningCount(g.collected.items, think_end),
             .remote_prefix = m.stats.remote_prefix > 0,
             .runtime = .{ .object = runtime },
             .speculative = .{ .object = spec },

@@ -13,6 +13,7 @@ const Store = store_mod.Store;
 const Bounded = store_mod.Bounded;
 const restore = @import("restore.zig");
 const Spill = restore.Spill;
+const Admission = restore.Admission;
 
 const page = 64;
 const fams = [_]Family{
@@ -236,4 +237,52 @@ test "planSpill counts freed pages per residue: a plan it accepts leaves every r
     // letting go of A and B frees B's second page only (residue 1): residue 0 stays empty
     if (ok) try testing.expect(r.pool.available() >= 1);
     try testing.expect(!ok);
+}
+
+test "a full disk tier: a round's spills trim other files, not the ones its admissions restore next" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    for ([_]usize{ 0, 1, 2 }) |nfiles| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmpRoot(gpa, &tmp, "full-tier");
+        defer gpa.free(root);
+        var ranks: [2]Rank = undefined;
+        for (&ranks, 0..) |*r, i| try r.init(gpa, root, 2, @intCast(i), 96);
+        defer for (&ranks) |*r| r.deinit();
+        var chats: [6][2]u32 = undefined;
+        for (&chats, 1..) |*c, n| {
+            const ids = try chatIds(gpa, @intCast(n), 2 * page);
+            defer gpa.free(ids);
+            for (&ranks, c) |*r, *id| id.* = try r.save(gpa, ids);
+        }
+        // the first four chats on disk, oldest first, and the tier full with them
+        for (chats[0..4]) |c| for (&ranks, c) |*r, id| {
+            _ = try r.store.evict(id);
+            try r.store.settleAll();
+        };
+        for (&ranks) |*r| r.disk.?.opts.budget = r.disk.?.used;
+
+        // chats 1 and 2 come back in one round that spills chats 5 and 6: both ranks run the leader's message
+        const lead = &ranks[0].store;
+        const back = [_]restore.Want{ named(lead, chats[0][0]).want, named(lead, chats[1][0]).want };
+        const spills = [_]Spill{ named(lead, chats[4][0]), named(lead, chats[5][0]) };
+        var msg: std.ArrayList(i64) = .empty;
+        defer msg.deinit(gpa);
+        try (Admission{ .need = 2, .spills = &spills, .files = back[0..nfiles] }).encode(gpa, &msg);
+        for (&ranks) |*r| {
+            const a = try Admission.decode(gpa, msg.items);
+            defer a.free(gpa);
+            try r.store.makeRoom(a);
+            for (back, 0..) |w, i| {
+                const id = w.resolve(&r.store.index, chats[i][0]);
+                try testing.expectEqual(i < nfiles, id != null and r.disk.?.get(w.key) != null);
+                const slot = try r.pool.newSlot(64 * page);
+                var got = (try r.store.settle(try r.store.beginRestore(id orelse continue, slot))).?;
+                got.deinit(gpa);
+                try testing.expectEqual(@as(u32, 2), slot.len);
+                _ = try slot.releaseAll();
+            }
+        }
+    }
 }

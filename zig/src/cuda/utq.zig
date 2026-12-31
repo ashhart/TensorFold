@@ -63,8 +63,17 @@ pub fn Backend(comptime utq: type) type {
             .{ .cb = .gauss1024_i8, .bpw_x2 = 12 },
         };
 
-        /// Maps a legal `(cb, bpw_x2)` pair to its dense slot index `0..14`, or null if illegal.
+        /// Returns true iff `(bpw_x2, cb)` has compiled CUDA kernels in this module.
+        pub fn supportedRateCodebook(bpw_x2: u8, cb: CodebookId) bool {
+            return utq.luts.core15RateCodebook(bpw_x2, cb);
+        }
+
+        /// Bitmask of `pairBit` indices supported by compiled CUDA kernels.
+        pub const supported_pair_mask: u32 = utq.feature_checks.core15_pair_mask;
+
+        /// Maps a CUDA-supported `(cb, bpw_x2)` pair to its dense slot index, or null if unsupported.
         pub fn pairIndex(cb: CodebookId, bpw_x2: u8) ?usize {
+            if (!supportedRateCodebook(bpw_x2, cb)) return null;
             return utq.plan.pairBit(cb, bpw_x2) orelse return null;
         }
 
@@ -145,22 +154,22 @@ pub fn Backend(comptime utq: type) type {
         }
 
         pub fn decodeSkName(buf: []u8, cb: CodebookId, bpw_x2: u8) ![:0]const u8 {
-            if (!utq.luts.validRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
+            if (!supportedRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
             return fmtZ(buf, "utq_dec_sk_cb{d}_r{d}_b1", .{ @backingInt(cb), bpw_x2 });
         }
 
         pub fn denseDecodeName(buf: []u8, cb: CodebookId, bpw_x2: u8) ![:0]const u8 {
-            if (!utq.luts.validRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
+            if (!supportedRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
             return fmtZ(buf, "utq_dense_dec_cb{d}_r{d}_b1", .{ @backingInt(cb), bpw_x2 });
         }
 
         pub fn prefillBf16Name(buf: []u8, cb: CodebookId, bpw_x2: u8) ![:0]const u8 {
-            if (!utq.luts.validRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
+            if (!supportedRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
             return fmtZ(buf, "utq_pre_bf16_cb{d}_r{d}", .{ @backingInt(cb), bpw_x2 });
         }
 
         pub fn dequantBf16Name(buf: []u8, cb: CodebookId, bpw_x2: u8) ![:0]const u8 {
-            if (!utq.luts.validRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
+            if (!supportedRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
             return fmtZ(buf, "utq_deq_bf16_cb{d}_r{d}", .{ @backingInt(cb), bpw_x2 });
         }
 

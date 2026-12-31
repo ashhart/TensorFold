@@ -9,6 +9,7 @@ pub const memory = @import("memory.zig");
 pub const mapped_host = @import("mapped_host.zig");
 pub const DeviceBuffer = memory.DeviceBuffer;
 pub const HostBuffer = memory.HostBuffer;
+pub const HostStage = @import("host_stage.zig").HostStage;
 pub const usage = memory.usage;
 /// Reserved address ranges whose pages map physical allocations (paged caches).
 pub const vmm = @import("vmm.zig");
@@ -48,6 +49,9 @@ pub const Device = @import("device.zig").Device;
 pub const Upload = @import("upload.zig").Upload;
 pub const quant = @import("core").quant;
 pub const nvfp4 = @import("launches/nvfp4.zig");
+pub const nvfp4_wmma = @import("launches/nvfp4_wmma.zig");
+pub const mg_prefill = @import("launches/mg_prefill.zig");
+pub const mg_attention = @import("launches/mg_attention.zig");
 pub const fp8 = @import("launches/fp8.zig");
 pub const tfq6 = @import("launches/tfq6.zig");
 pub const registry = @import("core").registry;
@@ -99,4 +103,10 @@ test {
     _ = @import("comm/loopback.zig");
     _ = @import("tuning/search.zig");
     _ = @import("kernel_tests/affine/cells.zig");
+    _ = nvfp4_wmma;
+    _ = mg_prefill;
+    _ = @import("ops/project.zig");
+    _ = @import("launches/draft.zig");
+    _ = mg_attention;
+    _ = @import("host_stage.zig");
 }

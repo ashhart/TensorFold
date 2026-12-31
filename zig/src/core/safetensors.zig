@@ -331,7 +331,7 @@ pub const File = struct {
         const names = try parseHeaderPrefixes(arena.allocator(), text, len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, path, 0);
         const lazy = try arena.allocator().create(Lazy);
-        lazy.* = .{};
+        lazy.* = .{ .size = len };
         lazy.clock = &lazy.ticks;
         const map: Io.File.MemoryMap = .{ .file = file, .offset = 0, .memory = Lazy.none, .section = null };
         @import("boot_progress/root.zig").mapped(path);

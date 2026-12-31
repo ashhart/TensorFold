@@ -76,7 +76,11 @@ pub const Config = struct {
     image_newline_token: u32 = 120121,
     video_token: u32 = 120124,
     vision: bool, // the checkpoint carries an image tower (refused when asked for, v1)
-    dfly_layers: usize, // DFly2 draft layers in the checkpoint (not loaded, v1)
+    dfly_layers: usize, // DFly2 / DFly2.1 draft layers in the checkpoint
+    dfly_v21: bool = false, // Hy4.1 DFly2.1 (fuse012 + logit_correction + sample_from_anchor)
+    dfly_lc_rank: usize = 0,
+    dfly_lc_width: usize = 0,
+    dfly_lc_slots: usize = 0,
     eos: [max_eos]u32 = @splat(0),
     eos_count: usize = 0,
 
@@ -286,7 +290,7 @@ pub fn parse(allocator: std.mem.Allocator, json_text: []const u8, why: *Why) !Co
     return parseStored(allocator, json_text, .fp8, why);
 }
 
-fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stored, why: *Why) !Config {
+pub fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stored, why: *Why) !Config {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_text, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.BadConfig;
@@ -321,9 +325,9 @@ fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stor
             try int(top, "dfly_num_hidden_layers", why) != 5 or
             !try flag(top, "dfly_enable_logit_correction", false))
             return error.UnsupportedQuantization;
-    } else if (stored == .nvfp4) {
+    } else if (stored == .nvfp4 or stored == .bf16) {
         if (q != null) {
-            why.set("an NVFP4 build (hf_quant_config.json) with a quantization_config in config.json: not a ModelOpt export", .{});
+            why.set("a {t} build with a quantization_config in config.json", .{stored});
             return error.UnsupportedQuantization;
         }
     } else if (!fp8 or !blocks) {
@@ -424,10 +428,17 @@ fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stor
         }
     }
     try engram(&c, text, why);
-    if (stored == .radix41) {
-        // DFly2.1 has logit correction and fuse012. Never feed it to DFly2.
+    const dfly_cfg = @import("dfly_config.zig");
+    if (stored == .radix41 and !dfly_cfg.isFullV21(top)) {
+        // Legacy partial radix41 metadata fixture without full DFly2.1 fields leaves drafter unloaded.
         c.dfly_layers = 0;
-    } else try @import("dfly_config.zig").check(top, c, why);
+    } else {
+        const dspec = try dfly_cfg.check(top, c, why);
+        c.dfly_v21 = dspec.v21;
+        c.dfly_lc_rank = dspec.lc_rank;
+        c.dfly_lc_width = dspec.lc_width;
+        c.dfly_lc_slots = dspec.lc_slots;
+    }
     const ids = try eos_ids.resolve(allocator, parsed.value, .null, c.vocab);
     defer allocator.free(ids);
     try setEos(&c, ids);
@@ -471,27 +482,6 @@ test "parse accepts both engram_fp8_embedding true and false" {
     defer testing.allocator.free(alt);
     const c_false = try parse(testing.allocator, alt, &why);
     try testing.expect(!c_false.engram_fp8_embedding);
-}
-
-test "DFly2 metadata cannot silently select another CUDA draft graph" {
-    const a = std.testing.allocator;
-    const raw = @embedFile("fixtures/config.json");
-    const changes = [_][2][]const u8{
-        .{ "\"dfly_mask_token_id\": 120009", "\"dfly_mask_token_id\": 120010" },
-        .{ "\"dfly_num_hidden_layers\": 5", "\"dfly_num_hidden_layers\": 4" },
-        .{ "\"dfly_mtp_fusion\": \"slot0\"", "\"dfly_mtp_fusion\": \"mean\"" },
-        .{ "\"dfly_enable_hidden_correction\": true", "\"dfly_enable_hidden_correction\": false" },
-        .{ "\"dfly_target_index_topk\": 2048", "\"dfly_target_index_topk\": 1024" },
-        .{ "\"dfly_context_local_window\": null", "\"dfly_context_local_window\": 512" },
-    };
-    for (changes) |pair| {
-        try std.testing.expect(std.mem.indexOf(u8, raw, pair[0]) != null);
-        const changed = try std.mem.replaceOwned(u8, a, raw, pair[0], pair[1]);
-        defer a.free(changed);
-        var why: Why = .{};
-        try std.testing.expectError(error.UnsupportedDraftConfig, parse(a, changed, &why));
-        try std.testing.expect(std.mem.indexOf(u8, why.text(), "dfly_") != null);
-    }
 }
 
 test "DFly2 metadata checks both target source maps and malformed draft counts" {

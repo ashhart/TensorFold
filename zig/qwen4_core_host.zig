@@ -15,6 +15,8 @@ pub const replay_glue = @import("src/families/flashnext/replay_glue_source.zig")
 pub const flashnext_replay = struct {
     pub const glue_source = replay_glue;
 };
+/// The bounded expert cache's host parts (families/qwen4/expert_pool.zig).
+pub const fsr = @import("src/core/fsr/fsr.zig");
 pub const api = @import("engine_api");
 pub const lanes = @import("lanes");
 pub const lanes_sampling = lanes.sampling;

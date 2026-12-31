@@ -117,7 +117,9 @@ test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same 
     return parity(.{ 6, 8, 5, 7 }, 30); // 3, 4, 2.5 and 3.5 bits; past one launch of 24 rows
 }
 
-test "Hy4 EXL3 experts of 3 and 4 bits match the float64 decode, a row the same alone or in a prompt" {
+test "Hy4 EXL3 experts of 2.5, 3 and 4 bits match the float64 decode, a row the same alone or in a prompt" {
+    try parity(.{ 5, 5, 5, 5 }, 30); // pure 2.5 bpw tiled reply launches
+    try parity(.{ 5, 6, 5, 8 }, 150); // mixed 2.5, 3 and 4 bpw prompt plan
     try parity(.{ 6, 8, 6, 8 }, 30); // two launches of a reply's plan
     return parity(.{ 6, 8, 6, 8 }, 150); // the prompt's plan
 }
@@ -154,7 +156,10 @@ fn parity(widths: [4]usize, comptime most: u32) !void {
     };
     defer rig.queue.deinit();
     defer rig.kernels.deinit();
-    try std.testing.expectEqual(widths[2] == 6, rig.weights.tiled);
+    const all_tiled = for (widths) |w| {
+        if (w != 5 and w != 6 and w != 8) break false;
+    } else true;
+    try std.testing.expectEqual(all_tiled, rig.weights.tiled);
 
     var x: [most * width]u16 = undefined;
     for (&x) |*v| v.* = bf(rng.float(f32) * 2 - 1);

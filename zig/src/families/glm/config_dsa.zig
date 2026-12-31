@@ -5,13 +5,21 @@ const cfg = @import("config.zig");
 const shard = @import("cuda_shard.zig");
 
 pub const model_type = "glm_moe_dsa";
+const loop = @import("config_loop.zig");
 
-/// The CUDA pieces' Config of either checkpoint: full GLM-5.3's by its model_type, GLM-5.3-Flash's otherwise.
+/// The CUDA pieces' Config: full GLM-5.3's and GLM-5.4's by their model_type, GLM-5.3-Flash's otherwise.
 pub fn of(gpa: std.mem.Allocator, json: []const u8) !cfg.Config {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
     const t = if (parsed.value == .object) parsed.value.object.get("model_type") else null;
     if (t != null and t.? == .string and std.mem.eql(u8, t.?.string, model_type)) return parse(gpa, json);
+    if (t != null and t.? == .string and std.mem.eql(u8, t.?.string, loop.model_type)) {
+        var problem: @import("config_fields").Problem = .{};
+        return loop.parse(gpa, json, &problem) catch |err| {
+            if (err == error.BadConfigField) std.log.err("{s}", .{problem.text()});
+            return err;
+        };
+    }
     return cfg.parse(gpa, json);
 }
 
@@ -80,6 +88,12 @@ pub fn fromText(root: std.json.ObjectMap, t: std.json.ObjectMap, d: dsa.Config) 
         c.exl3 = true;
         if (q.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
     };
+    if (cfg.isFitq(cfg.quantBlock(root))) {
+        c.head_unit = 128;
+        c.exl3 = true;
+        c.exl3_mul1 = true;
+        c.fitq = true;
+    }
     if (c.layers > cfg.max_layers or c.mtp > cfg.max_layers - c.layers) return error.BadConfig;
     for (0..c.layers + c.mtp) |i| c.mla.set(i);
     for (0..c.layers) |i| if (!d.full.isSet(i)) c.shared.set(i);
@@ -171,6 +185,20 @@ test "tensorfold_activation_dtype: bfloat16 parses, float32 refuses by name" {
     try testing.expectError(error.UnsupportedActivationDtype, parse(gpa, f32s));
 }
 
+test "GLM FITQ: the quantization block sets the EXL3 kernels' packed layout, and 128s for every cut" {
+    const json = try dsaConfig(testing.allocator, 78, 3, 256, 154880);
+    defer testing.allocator.free(json);
+    const text = try std.mem.replaceOwned(u8, testing.allocator, json, "\"exl3\", \"codebook\": \"mcg\", \"head_bits\": 16", "\"fitq\", \"manifest\": \"fitq_manifest.json\"");
+    defer testing.allocator.free(text);
+    const c = try parse(testing.allocator, text);
+    try testing.expect(c.fitq and c.exl3 and c.exl3_mul1 and c.head_unit == 128);
+    try testing.expect(!(try parse(testing.allocator, json)).fitq);
+    for (0..3) |r| {
+        const s = try shard.Share.of(&c, r, 3);
+        for ([_]shard.Span{ s.dense, s.shared, s.vocab }) |x| try testing.expect(x.lo % 128 == 0 and x.hi % 128 == 0);
+    }
+}
+
 test "full GLM-5.3 at TP=3: no KDA heads, 22/21/21 DSA heads, 768/640/640 EXL3 expert rows, 704/704/640 shared rows" {
     const json = try dsaConfig(testing.allocator, 78, 3, 256, 154880);
     defer testing.allocator.free(json);
@@ -208,6 +236,20 @@ test "full GLM-5.3 at TP=3: each layer's expert rows tile 2048 once; the 768-row
     }
     try testing.expectEqual([3]usize{ 26 * 768 + 50 * 640, 25 * 768 + 51 * 640, 25 * 768 + 51 * 640 }, rows);
     try testing.expectEqual(@as(usize, 768), (try shard.Share.of(&c, 2, 3)).moeMost(&c));
+    // FITQ cuts each expert for itself: every expert tiles 2048 once, and a layer's 256 leave the ranks a block apart
+    for ([_]usize{ 3, 77 }) |i| {
+        var held: [3]usize = @splat(0);
+        for (0..c.experts) |e| {
+            var sum: usize = 0;
+            for (0..3) |r| {
+                const cut = try (try shard.Share.of(&c, r, 3)).moeExpert(&c, i, e);
+                held[r] += cut.len();
+                sum += cut.len();
+            }
+            try testing.expectEqual(@as(usize, 2048), sum);
+        }
+        try testing.expect(std.mem.max(usize, &held) - std.mem.min(usize, &held) <= 128);
+    }
     const flash = cfg.Config{};
     try testing.expectEqual((try shard.Share.of(&flash, 0, 3)).moe, try (try shard.Share.of(&flash, 0, 3)).moeAt(&flash, 7));
 }

@@ -51,13 +51,15 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const ps: ?shard.Span = if (columns) try shard.Share.outputColumns(c.q_lora + c.latentRow(), L.w.share.rank, L.w.share.world) else null;
     var proj_parts: [2]formats.Part = undefined;
     const proj_count = projectionParts(ps, c.q_lora, &proj_parts);
-    const proj = if (c.exl3_mul1 and ps == null) try mul1.pair(L, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.kv_lora) else try formats.cutProj(L, L.prefix, i, proj_parts[0..proj_count], if (ps != null) split_wants else wants, "layers.{d}.dsa.proj");
+    const proj = if (@hasField(@TypeOf(L.*), "fitq") and L.fitq != null)
+        try @import("cuda_fitq_load.zig").beside(L, L.fitq.?, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.latentRow())
+    else if (c.exl3_mul1 and ps == null) try mul1.pair(L, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.kv_lora) else try formats.cutProj(L, L.prefix, i, proj_parts[0..proj_count], if (ps != null) split_wants else wants, "layers.{d}.dsa.proj");
     try L.whole(try L.get("layers.{d}.self_attn.q_a_layernorm.weight", .{i}), .bf16);
     const q_norm = try L.put("layers.{d}.dsa.q_norm", .{i});
     try L.whole(try L.get("layers.{d}.self_attn.kv_a_layernorm.weight", .{i}), .bf16);
     const kv_norm = try L.put("layers.{d}.dsa.kv_norm", .{i});
     const qh = qk + c.rope; // a q head's rows: its latent-path dims, then its roped ones
-    const q_b: projection.Proj = if (c.exl3_mul1) .{ .exl3 = try mul1.single(L, "layers.{d}.self_attn.q_b_proj", .{i}, c.q_lora, c.mla_heads * qh) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.q_b_proj", .rows = .{ h.lo * qh, h.hi * qh } }}, wants, "layers.{d}.dsa.q_b");
+    const q_b: projection.Proj = if (c.exl3_mul1) .{ .exl3 = try mul1.cut(L, "layers.{d}.self_attn.q_b_proj", .{i}, c.q_lora, c.mla_heads * qh, .{ .lo = 0, .hi = c.q_lora }, .{ .lo = h.lo * qh, .hi = h.hi * qh }) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.q_b_proj", .rows = .{ h.lo * qh, h.hi * qh } }}, wants, "layers.{d}.dsa.q_b");
     const kv_b = try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i});
     const per = qk + c.v_dim; // a head's kv_b rows: its keys, then its values
     const total = c.mla_heads * per;
@@ -65,7 +67,8 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const wk = try L.put("layers.{d}.dsa.absorb.wk", .{i});
     for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per + qk, (head + 1) * per, total);
     const wv = try L.put("layers.{d}.dsa.absorb.wv", .{i});
-    const o: projection.Proj = if (c.exl3_mul1) .{ .exl3 = try mul1.single(L, "layers.{d}.self_attn.o_proj", .{i}, c.mla_heads * c.v_dim, c.hidden) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.o_proj", .cols = .{ h.lo * c.v_dim, h.hi * c.v_dim } }}, wants, "layers.{d}.dsa.o");
+    const o6 = try @import("cuda_oproj.zig").load(L, i, .{ .lo = h.lo * c.v_dim, .hi = h.hi * c.v_dim });
+    const o: projection.Proj = if (o6) |q| .{ .tfq6 = q } else if (c.exl3_mul1) .{ .exl3 = try mul1.cut(L, "layers.{d}.self_attn.o_proj", .{i}, c.mla_heads * c.v_dim, c.hidden, .{ .lo = h.lo * c.v_dim, .hi = h.hi * c.v_dim }, .{ .lo = 0, .hi = c.hidden }) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.o_proj", .cols = .{ h.lo * c.v_dim, h.hi * c.v_dim } }}, wants, "layers.{d}.dsa.o");
     const inv = try ropeInv(L);
     return .{
         .proj = proj,
@@ -115,7 +118,7 @@ fn index(L: anytype, i: u32, mtp: bool, inv: u64) !dsa_block.Index {
     // full GLM's wq_b stays whole: its gather would stage in the q rows ropeQueries still reads
     const qs: ?shard.Span = if (L.w.share.dsa_columns and !mtp and !c.dsa) try shard.Share.outputColumns(c.i_heads * c.i_dim, L.w.share.rank, L.w.share.world) else null;
     if (qs != null) try L.format("layers.{d}.self_attn.indexer.wq_b", .{i}, .bf16);
-    const qb: projection.Proj = if (c.exl3_mul1 and qs == null) .{ .exl3 = try mul1.single(L, "layers.{d}.self_attn.indexer.wq_b", .{i}, c.q_lora, c.i_heads * c.i_dim) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.indexer.wq_b", .rows = if (qs) |sp| .{ sp.lo, sp.hi } else null }}, if (qs != null) &.{.bf16} else iw, "layers.{d}.dsa.index.qb");
+    const qb: projection.Proj = if (c.exl3_mul1 and !c.fitq and qs == null) .{ .exl3 = try mul1.single(L, "layers.{d}.self_attn.indexer.wq_b", .{i}, c.q_lora, c.i_heads * c.i_dim) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.indexer.wq_b", .rows = if (qs) |sp| .{ sp.lo, sp.hi } else null }}, if (qs != null) &.{.bf16} else iw, "layers.{d}.dsa.index.qb");
     try L.whole(try L.get("layers.{d}.self_attn.indexer.k_norm.weight", .{i}), .bf16);
     const ln_w = try L.put("layers.{d}.dsa.index.ln_w", .{i});
     try L.whole(try L.get("layers.{d}.self_attn.indexer.k_norm.bias", .{i}), .bf16);

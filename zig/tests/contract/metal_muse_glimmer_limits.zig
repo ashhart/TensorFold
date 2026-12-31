@@ -6,7 +6,8 @@ const Launch = @import("metal_launch_helpers.zig").Launch;
 
 pub fn tensorOnly(name: []const u8) bool {
     return std.mem.startsWith(u8, name, "muse_glimmer attn nax ") or
-        std.mem.startsWith(u8, name, "muse_glimmer exl3 dfq8_nax ");
+        std.mem.startsWith(u8, name, "muse_glimmer exl3 dfq8_nax ") or
+        std.mem.startsWith(u8, name, "muse_glimmer exl3 tree_nax ");
 }
 
 pub fn resolve(d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !Launch {
@@ -33,6 +34,10 @@ pub fn resolve(d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) 
     if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 gqa16 ")) {
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_attn_gqa16, .pre_m5 = if (d.offline) sources.muse_glimmer_attn_gqa16 else "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 tree_nax ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_tree_attn_nax, .pre_m5 = if (d.offline) sources.muse_glimmer_tree_attn_nax else "" };
     }
     if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 sample ")) {
         if (!assemble) return undefined;

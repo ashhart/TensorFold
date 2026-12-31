@@ -51,6 +51,10 @@ test "HIP record counts stay pinned in their owning files" {
         @import("hip_records_inkling2_norms.zig").records.len,
         @import("hip_records_item.zig").records.len,
         @import("hip_records_nvfp4.zig").records.len,
+        @import("hip_records_nvfp4.zig").wmma_records.len,
+        @import("hip_records_mg_prefill.zig").records.len,
+        @import("hip_records_muse_glimmer.zig").records.len,
+        @import("hip_records_mg_attention.zig").records.len,
         @import("hip_records_joint.zig").records.len,
         @import("hip_records_lighton_ocr.zig").records.len,
         @import("hip_records_pair.zig").records.len,
@@ -70,6 +74,7 @@ test "HIP record counts stay pinned in their owning files" {
         @import("hip_records_tfq6.zig").records.len,
         @import("hip_records_vision.zig").records.len,
         @import("hip_records_sioq_v098.zig").records.len,
+        @import("hip_records_draft_ext.zig").records.len,
     };
     var expected: usize = hip.own_count;
     inline for (counts) |count| expected += count;

@@ -7,4 +7,6 @@ pub const metal = @import("hy4_index_records.zig").records ++
     @import("hy4_route_records.zig").records ++
     @import("hy4_experts_records.zig").records ++
     @import("hy4_rows_records.zig").records ++
-    @import("hy4_lane_records.zig").records;
+    @import("hy4_lane_records.zig").records ++
+    @import("hy4_bf16_records.zig").records ++
+    @import("hy4_fitq2_records.zig").records;

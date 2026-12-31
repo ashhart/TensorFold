@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const lane_host = api.lane_host_setup;
+const load_budget = @import("../core/load_budget.zig");
 const vision_bridge = api.vision_bridge;
 const Model = @import("../families/inkling2/metal_exl3/model.zig").Model;
 const cfg = @import("../families/inkling2/config.zig");
@@ -357,19 +358,9 @@ pub fn cacheBudget(ram: u64, working_set: u64, text: ?[]const u8, resident: u64)
     const gib: u64 = 1 << 30;
     const value = std.mem.trim(u8, text orelse "", " \t");
     const auto_small = value.len == 0 and ram > 0 and ram <= 18 * gib;
-    var limit: u64 = @intFromFloat(@as(f64, @floatFromInt(ram)) * 0.75);
-    if (auto_small and working_set > 0) {
-        limit = @min(limit, working_set);
-    }
-    if (value.len > 0) {
-        const gb = std.fmt.parseFloat(f64, value) catch return error.BadLoadLimit;
-        if (!std.math.isFinite(gb) or gb <= 0) return error.BadLoadLimit;
-        const cap = @min(ram, working_set);
-        const bytes = gb * 1e9;
-        limit = if (bytes >= @as(f64, @floatFromInt(cap))) cap else @intFromFloat(bytes);
-    }
-    const margin: u64 = if (auto_small) 512 << 20 else 2 << 30;
-    return if (limit > resident + margin) limit - resident - margin else 0;
+    var limit = try load_budget.limitCapped(ram, working_set, text);
+    if (auto_small and working_set > 0) limit = @min(limit, working_set);
+    return load_budget.cachesFrom(limit, resident, if (auto_small) 512 << 20 else load_budget.margin);
 }
 
 pub fn longest(bytes: u64, most: u32, streams: u64, draft_fixed: u64, draft_token: u64, draft_shared_token: u64) usize {

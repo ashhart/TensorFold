@@ -92,9 +92,9 @@ fn copy(self: *serve.Metal, c: *serve.Cache, st: *State, into_state: bool) !void
             if (l.group > 0 and group == null) return error.DiskLayout;
         }
     }
-    const first = format.tailStart(st.at); // a sliding layer's rows from here; a restore puts them at slot 0
+    const first = format.tailStart(st.at); // the short buffers' rows from here; a restore puts them at slot 0
     if (into_state and first < c.base) return error.SnapshotOutOfStep;
-    const live = if (into_state) @as(usize, first - c.base) * keyRow else 0;
+    const skip: usize = if (into_state) first - c.base else 0;
     var off = l.metadata;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -102,10 +102,10 @@ fn copy(self: *serve.Metal, c: *serve.Cache, st: *State, into_state: bool) !void
     const e = cb.blit();
     for (c.kv, c.token_keys, c.group_keys, self.sliding) |kv, token, group, slide| {
         const size = if (slide) l.tail else l.kv;
-        if (into_state) e.copy(kv, if (slide) live else 0, st.buf, off, size) else e.copy(st.buf, off, kv, 0, size);
+        if (into_state) e.copy(kv, if (slide) skip * keyRow else 0, st.buf, off, size) else e.copy(st.buf, off, kv, 0, size);
         off += size;
         if (token) |tokens| {
-            if (into_state) e.copy(tokens, 0, st.buf, off, l.token) else e.copy(st.buf, off, tokens, 0, l.token);
+            if (into_state) e.copy(tokens, skip * indexRow, st.buf, off, l.token) else e.copy(st.buf, off, tokens, 0, l.token);
             off += l.token;
             if (l.group > 0) if (group) |groups| {
                 if (into_state) e.copy(groups, 0, st.buf, off, l.group) else e.copy(st.buf, off, groups, 0, l.group);
@@ -187,10 +187,10 @@ pub fn appendParts(self: *const serve.Metal, at: u32, out: anytype, a: std.mem.A
     const l = try format.layout(spec(self), at);
     try out.append(a, .{ .bytes = l.metadata });
     for (self.sliding) |slide| {
-        // a sliding layer's rows start later as the state grows, so states never share them
+        // the short buffers' rows start later as the state grows, so states never share them
         try out.append(a, if (slide) .{ .bytes = l.tail } else .{ .bytes = l.kv, .row = keyRow });
         if (!slide) {
-            try out.append(a, .{ .bytes = l.token, .row = indexRow });
+            try out.append(a, .{ .bytes = l.token });
             try out.append(a, .{ .bytes = l.group, .row = indexRow, .per = 4 });
         }
     }

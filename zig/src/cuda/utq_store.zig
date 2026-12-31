@@ -102,12 +102,13 @@ pub fn Store(comptime utq: type) type {
                 if (t.kind == .embedding) continue;
                 if (!std.mem.eql(u8, rel, t.shard_rel)) continue;
                 const rate = try t.expertPair(0);
-                const bit = utq.plan.pairBit(rate.codebook, rate.bpw_x2) orelse return error.InvalidRateCodebook;
-                var mask = @as(u32, 1) << bit;
+                const bit = uc.pairIndex(rate.codebook, rate.bpw_x2) orelse return error.InvalidRateCodebook;
+                var mask = @as(u32, 1) << @intCast(bit);
                 var offsets: u64 = 0;
                 var pairs: u64 = 0;
                 if (t.rate == .per_expert) {
                     const r = t.rate.per_expert;
+                    if ((r.pair_mask & ~uc.supported_pair_mask) != 0) return error.InvalidRateCodebook;
                     mask = r.pair_mask;
                     if ((cursor.* & 7) != 0) return error.UtqPlacementMismatch;
                     offsets = try std.math.add(u64, base, cursor.*);

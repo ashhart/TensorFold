@@ -202,7 +202,7 @@ fn fetchTreePage(a: Allocator, client: *std.http.Client, auth: Auth, url: []cons
     var req: std.http.Client.Request = undefined;
     var redirect_buf: [8 << 10]u8 = undefined;
     var response = auth.send(client, &req, .GET, uri, .{}, &redirect_buf) catch |e| switch (e) {
-        error.HubDenied, error.HubCredentialRedirect => return e,
+        error.HubDenied, error.HubCredentialRedirect, error.Canceled => return e,
         else => return error.HubUnreachable,
     };
     defer req.deinit();

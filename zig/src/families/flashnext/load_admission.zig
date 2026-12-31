@@ -76,6 +76,7 @@ pub fn inspect(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusa
 
 /// Reject unsupported FSR residency and trace options for bare-text or 35B checkpoints before device creation.
 pub fn checkFsr(admitted: Admitted, settings: @import("window_config.zig").Settings) !void {
+    if (settings.paged() != null and (admitted.has_mtp or admitted.shape.id != .qwen4_35b)) return error.HorizonNeedsQwen435B;
     if (admitted.bare_text) {
         if (settings.ssd_experts != null) return error.BareTextSsdExpertsUnsupported;
         if (settings.fsr_trace != null) return error.BareTextFsrTraceUnsupported;

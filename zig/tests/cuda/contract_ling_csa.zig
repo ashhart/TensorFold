@@ -44,20 +44,26 @@ pub const UpdateKeys = struct {
     rig: rig_.Rig,
     f: cuda.Function,
     control: bool = false,
+    use_mrope: bool = false,
     shape: c.Shape = undefined,
     fill: g.Fill = .random,
     layernorm: bool = true,
     weighted: bool = true,
     rope_base: c_int = 0,
     eps: f32 = 1e-6,
+    frame_end: c_int = 0,
+    mrope_delta: c_int = 0,
+    hw_n: c_int = 0,
     wk: []u16 = &.{},
     wkg: []u16 = &.{},
     ape: []f32 = &.{},
     kn_w: []f32 = &.{},
     kn_b: []f32 = &.{},
     inv_freq: []f32 = &.{},
+    pos3_host: []i32 = &.{},
     rope_mag: []f64 = &.{},
     in: [7]u64 = @splat(0),
+    pos3_dev: u64 = 0,
     raw_k: u64 = 0,
     raw_g: u64 = 0,
     out: u64 = 0,
@@ -71,7 +77,7 @@ pub const UpdateKeys = struct {
 
     fn free(self: *UpdateKeys) void {
         const a = self.rig.gpu.gpa;
-        inline for (.{ "wk", "wkg", "ape", "kn_w", "kn_b", "inv_freq", "rope_mag" }) |field| {
+        inline for (.{ "wk", "wkg", "ape", "kn_w", "kn_b", "inv_freq", "pos3_host", "rope_mag" }) |field| {
             a.free(@field(self, field));
             @field(self, field) = &.{};
         }
@@ -80,6 +86,8 @@ pub const UpdateKeys = struct {
     pub fn kernel(self: *UpdateKeys) g.Kernel {
         const name = if (self.control)
             "control: cuda ling ling_glue tf_ling_csa_update_keys fp16 mean sum"
+        else if (self.use_mrope)
+            "cuda ling ling_glue tf_ling_csa_update_keys (3D M-RoPE)"
         else
             "cuda ling ling_glue tf_ling_csa_update_keys";
         return .{
@@ -160,6 +168,21 @@ pub const UpdateKeys = struct {
         self.in[4] = try self.rig.input(std.mem.sliceAsBytes(self.kn_b));
         self.in[5] = try self.rig.input(std.mem.sliceAsBytes(self.inv_freq));
         self.in[6] = try self.rig.input(std.mem.sliceAsBytes(&pos0));
+        if (self.use_mrope) {
+            const img = @import("lanes").stream.Image{ .pixels = &.{}, .gh = 4, .gw = 6, .tokens = 6, .at = 1 };
+            self.pos3_host = try a.alloc(i32, 7 * 3);
+            var delta: i32 = 0;
+            @import("ling_cuda").vision.Images.buildPos3(&.{img}, 2, true, self.pos3_host, &delta);
+            self.pos3_dev = try self.rig.input(std.mem.sliceAsBytes(self.pos3_host));
+            self.frame_end = 7;
+            self.mrope_delta = delta;
+            self.hw_n = 20;
+        } else {
+            self.pos3_dev = 0;
+            self.frame_end = 0;
+            self.mrope_delta = 0;
+            self.hw_n = 0;
+        }
         self.raw_k = try self.rig.scratch(8 * csa_ratio * idx_dim * 2);
         self.raw_g = try self.rig.scratch(8 * csa_ratio * idx_dim * 2);
         self.out = try self.rig.output(blocks * idx_dim * 2);
@@ -173,6 +196,8 @@ pub const UpdateKeys = struct {
         const tok_rows: c_int = @intCast(self.shape.rows * csa_ratio);
         inline for (.{ tok_rows, @as(c_int, @intCast(self.shape.rows)), @as(c_int, csa_ratio), self.rope_base, @as(c_int, @intFromBool(self.layernorm)), @as(c_int, @intFromBool(self.weighted)) }) |v| a.add(v);
         a.add(self.eps);
+        a.add(self.pos3_dev);
+        inline for (.{ self.frame_end, self.mrope_delta, self.hw_n }) |v| a.add(v);
         try cuda.launch.launch(self.f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 128 } }, self.rig.s, &a);
         try self.rig.s.synchronize();
     }
@@ -182,8 +207,9 @@ pub const UpdateKeys = struct {
     }
 
     pub fn reference(self: *UpdateKeys, want: []f64, mag: []f64) !void {
+        const p3: ?[]const i32 = if (self.use_mrope) self.pos3_host else null;
         for (0..self.shape.rows) |blk| {
-            ref.evalUpdateBlock(self.wk, self.wkg, self.ape, self.kn_w, self.kn_b, self.inv_freq, blk, self.rope_base, self.layernorm, self.weighted, self.eps, null, .sequential, want[blk * idx_dim ..][0..idx_dim], self.rope_mag[blk * idx_dim ..][0..idx_dim], mag[blk * idx_dim ..][0..idx_dim]);
+            ref.evalUpdateBlock(self.wk, self.wkg, self.ape, self.kn_w, self.kn_b, self.inv_freq, blk, self.rope_base, self.layernorm, self.weighted, self.eps, p3, @intCast(self.frame_end), self.mrope_delta, @intCast(self.hw_n), null, .sequential, want[blk * idx_dim ..][0..idx_dim], self.rope_mag[blk * idx_dim ..][0..idx_dim], mag[blk * idx_dim ..][0..idx_dim]);
         }
     }
 
@@ -196,8 +222,9 @@ pub const UpdateKeys = struct {
     }
 
     pub fn simulate(self: *UpdateKeys, acc: c.Accum, order: g.Order, out: []f64) !void {
+        const p3: ?[]const i32 = if (self.use_mrope) self.pos3_host else null;
         for (0..self.shape.rows) |blk| {
-            ref.evalUpdateBlock(self.wk, self.wkg, self.ape, self.kn_w, self.kn_b, self.inv_freq, blk, self.rope_base, self.layernorm, self.weighted, self.eps, acc, order, out[blk * idx_dim ..][0..idx_dim], self.rope_mag[blk * idx_dim ..][0..idx_dim], null);
+            ref.evalUpdateBlock(self.wk, self.wkg, self.ape, self.kn_w, self.kn_b, self.inv_freq, blk, self.rope_base, self.layernorm, self.weighted, self.eps, p3, @intCast(self.frame_end), self.mrope_delta, @intCast(self.hw_n), acc, order, out[blk * idx_dim ..][0..idx_dim], self.rope_mag[blk * idx_dim ..][0..idx_dim], null);
         }
     }
 };
@@ -457,7 +484,7 @@ pub const TopkExpand = struct {
 
 pub const Set = struct {
     ctl: cuda.Module,
-    upd: [2]UpdateKeys = undefined,
+    upd: [3]UpdateKeys = undefined,
     sc: [2]Score = undefined,
     tk: [2]TopkExpand = undefined,
 
@@ -468,7 +495,8 @@ pub const Set = struct {
         const rig: rig_.Rig = .{ .gpu = gpu, .s = s };
         var out: Set = .{ .ctl = ctl };
         out.upd[0] = .{ .rig = rig, .f = try lg.function("tf_ling_csa_update_keys") };
-        out.upd[1] = .{ .rig = rig, .f = try ctl.function("tf_ctl_ling_csa_update_keys_f16_sum"), .control = true };
+        out.upd[1] = .{ .rig = rig, .f = try lg.function("tf_ling_csa_update_keys"), .use_mrope = true };
+        out.upd[2] = .{ .rig = rig, .f = try ctl.function("tf_ctl_ling_csa_update_keys_f16_sum"), .control = true };
         out.sc[0] = .{ .rig = rig, .f = try lg.function("tf_ling_csa_score") };
         out.sc[1] = .{ .rig = rig, .f = try ctl.function("tf_ctl_ling_csa_score_f16_sum"), .control = true };
         out.tk[0] = .{ .rig = rig, .f = try lg.function("tf_ling_csa_topk_expand") };

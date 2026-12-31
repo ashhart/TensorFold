@@ -1,4 +1,4 @@
-//! Combined CUDA contract set for all 26 `hy4_route`, `hy4_rows`, and `hy4_dfly2_glue` kernels + 16 controls.
+//! Combined CUDA contract set for `hy4_route`, `hy4_rows`, and `hy4_dfly2_glue` kernels and controls.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -13,6 +13,7 @@ const copy_k = @import("contract_hy4_rows_copy.zig");
 const ops_k = @import("contract_hy4_rows_ops.zig");
 const exact_k = @import("contract_hy4_rows_exact.zig");
 const dfly_k = @import("contract_hy4_dfly2.zig");
+const dfly21_k = @import("contract_hy4_dfly21.zig");
 
 const g = core.contract.gates;
 
@@ -47,6 +48,12 @@ pub const Set = struct {
     dfly_norm_n: usize = 0,
     dfly_exact_cases: [4]dfly_k.ExactCase = undefined,
     dfly_exact_n: usize = 0,
+    dfly21_fusion_cases: [3]dfly21_k.Fusion012Case = undefined,
+    dfly21_fusion_n: usize = 0,
+    dfly21_lc_cases: [3]dfly21_k.LcPrepCase = undefined,
+    dfly21_lc_n: usize = 0,
+    dfly21_add_cases: [2]dfly21_k.AddScaledCase = undefined,
+    dfly21_add_n: usize = 0,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
@@ -101,6 +108,16 @@ pub const Set = struct {
         for (dfly_exacts, 0..) |kind, i| set.dfly_exact_cases[i] = .{ .rig = .{ .gpu = gpu, .s = s }, .k = &set.dfly, .kind = kind };
         set.dfly_exact_n = dfly_exacts.len;
 
+        const fn_f012 = try set.dfly.mod.function("hy4_dfly_fusion_gated_add_012_s1");
+        const fn_lc = try set.dfly.mod.function("hy4_dfly_lc_prep_s1");
+        const fn_add = try set.dfly.mod.function("hy4_dfly_add_scaled_logits_f32");
+        set.dfly21_fusion_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_f012 };
+        set.dfly21_fusion_n = 1;
+        set.dfly21_lc_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lc };
+        set.dfly21_lc_n = 1;
+        set.dfly21_add_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_add };
+        set.dfly21_add_n = 1;
+
         if (set.ctl_mod) |m| {
             const row_ctls = [_]struct { tile: hr.Tile, sym: [:0]const u8, gate: g.Gate, name: []const u8 }{
                 .{ .tile = .wide, .sym = "hy4_rows_wide_bad_nan", .gate = .nonfinite, .name = "control: hy4_rows hy4_rows_wide drops NaN" },
@@ -129,6 +146,14 @@ pub const Set = struct {
             set.kv_paged_n = 2;
             set.dfly_exact_cases[3] = .{ .rig = .{ .gpu = gpu, .s = s }, .k = &set.dfly, .kind = .extend_topk, .control = try m.function("tf_ctl_hy4_dfly_extend_topk_stale_causal") };
             set.dfly_exact_n = 4;
+            set.dfly21_fusion_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_f012, .fn_ctl = set.dfly.fusion, .ctl_mode = .drop_slots_12 };
+            set.dfly21_fusion_cases[2] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_f012, .fn_ctl = try m.function("tf_ctl_hy4_dfly_fusion_012_qw6"), .ctl_mode = .hardcoded_qw6 };
+            set.dfly21_fusion_n = 3;
+            set.dfly21_lc_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lc, .fn_ctl = try m.function("tf_ctl_hy4_dfly_lc_prep_skip_lc"), .ctl_mode = .skip_lc };
+            set.dfly21_lc_cases[2] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lc, .fn_ctl = try m.function("tf_ctl_hy4_dfly_lc_prep_trunc_64"), .ctl_mode = .trunc_64 };
+            set.dfly21_lc_n = 3;
+            set.dfly21_add_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_add, .fn_ctl = try m.function("tf_ctl_hy4_dfly_add_scaled_no_scale") };
+            set.dfly21_add_n = 2;
         }
         for (set.rows_cases[0..set.rows_n]) |*x| try list.append(a, x.kernel());
         for (set.route_cases[0..set.route_n]) |*x| try list.append(a, x.kernel());
@@ -139,10 +164,16 @@ pub const Set = struct {
         for (set.kv_paged_cases[0..set.kv_paged_n]) |*x| try list.append(a, x.kernel());
         for (set.dfly_norm_cases[0..set.dfly_norm_n]) |*x| try list.append(a, x.kernel());
         for (set.dfly_exact_cases[0..set.dfly_exact_n]) |*x| try list.append(a, x.kernel());
+        for (set.dfly21_fusion_cases[0..set.dfly21_fusion_n]) |*x| try list.append(a, x.kernel());
+        for (set.dfly21_lc_cases[0..set.dfly21_lc_n]) |*x| try list.append(a, x.kernel());
+        for (set.dfly21_add_cases[0..set.dfly21_add_n]) |*x| try list.append(a, x.kernel());
         return set;
     }
 
     pub fn deinit(set: *Set) void {
+        for (set.dfly21_add_cases[0..set.dfly21_add_n]) |*x| x.deinit();
+        for (set.dfly21_lc_cases[0..set.dfly21_lc_n]) |*x| x.deinit();
+        for (set.dfly21_fusion_cases[0..set.dfly21_fusion_n]) |*x| x.deinit();
         for (set.dfly_exact_cases[0..set.dfly_exact_n]) |*x| x.deinit();
         for (set.dfly_norm_cases[0..set.dfly_norm_n]) |*x| x.deinit();
         for (set.kv_paged_cases[0..set.kv_paged_n]) |*x| x.deinit();

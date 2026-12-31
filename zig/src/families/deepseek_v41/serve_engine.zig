@@ -20,8 +20,10 @@ const timed = @import("phases_timed.zig");
 const Allocator = std.mem.Allocator;
 const sched_host = @import("sched_host.zig");
 const serve_line = @import("serve_line.zig");
+const rowtab = @import("rowtab.zig");
 const round_graph = @import("round_graph.zig");
 const Place = @import("rank_place.zig").Place;
+const cuda_witness = @import("cuda_witness.zig");
 
 /// The accepted settings of this rank; logging does not change the model or session.
 pub fn logStartup(m: *model.Model, pieces_floor: bool) void {
@@ -52,10 +54,13 @@ pub fn chip(_: Allocator) ?[]const u8 {
 /// The engine for `o.dir`, or null with `problem` set (the native_engines contract).
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const assets = try startable(a, o, problem) orelse return null;
+    const w = try cuda_witness.opened(gpa, io, o, assets); // stamped before the load reads them, bound after it
     const s = Served.openWithLanes(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.lanes, o.lanes_fixed, null, Place.of(o)) catch |e| {
+        cuda_witness.Witness.release(w);
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
+    if (w) |x| cuda_witness.attach(x, s, io, o.dir);
     return .{ .engine = s.engine(), .close = Served.close, .ctx = s, .halt = Served.halt };
 }
 
@@ -122,6 +127,7 @@ pub const Served = struct {
     sched: ?*sched_host.SchedHost = null,
     /// TF_DSV41_LOOKUP_PLAN=1 (draft/lookup.zig): priced lookup drafts for each request's copies
     lookup: ?*lookup.Planner = null,
+    witness: ?*cuda_witness.Witness = null, // --execution-witness on its path: the host's Info.witness
 
     /// Rank 0's engine over a loaded model (`drafts`: DSpark's pass, else serial windows through the same lanes).
     pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64) !*Served {
@@ -174,6 +180,12 @@ pub const Served = struct {
         s.io = io;
         s.m = m;
         s.nd = .{};
+        s.witness = null;
+        // Validate draft trees and hybrid row limits before acquiring owned cost tables or phase state.
+        const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
+        const gs = if (m.rows) |b| b.settings else try @import("graphs.zig").Settings.fromEnvOr(m.f.graphs_default);
+        const forward_rows: usize = if (m.rows) |b| b.cap else m.f.planned_rows;
+        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, hybridSlotRows(m.rows != null, forward_rows), @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // draft pricing: the cached calibration and depth knobs (TF_DSV41_CALIB=measure: timed now, stored)
         const knobs = calib_env.Knobs.fromEnv();
         const want: calib_env.Shape = .{ .slots = m.slots, .world = m.f.comm.world(), .dspark = m.pass != null, .context = @import("kv_pool_auto.zig").resolvedWindow(context, m.f.opts.limit) };
@@ -189,10 +201,15 @@ pub const Served = struct {
             cal.path = got.path;
         }
         s.costs = cal.costs;
+        errdefer s.costs.deinit(gpa);
         std.log.info("dsv41 draft costs: {t}{s}{s}, verify 1 / 16 rows {d:.3} / {d:.3} ms, pass {d:.3} ms", .{ cal.source, if (cal.path != null) " " else "", cal.path orelse "", s.costs.windowMs(1), s.costs.windowMs(16), s.costs.draft });
         var pass = m.draftPass() orelse s.nd.pass();
         var tgt = m.gt.target();
         s.phases = try ph.Phases.fromEnv(gpa);
+        errdefer if (s.phases) |x| {
+            m.f.phases = null;
+            gpa.destroy(x);
+        };
         if (s.phases) |x| {
             x.sync = .{ .ctx = m, .run = syncStream };
             m.f.phases = x;
@@ -202,11 +219,6 @@ pub const Served = struct {
             tgt = s.tt.target();
             pass = s.tpass.pass();
         }
-        // draft trees (TF_DSV41_TREE / _DUP_MS / _ROWS; off by default): first-position siblings
-        const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
-        const gs = if (m.rows) |b| b.settings else try @import("graphs.zig").Settings.fromEnvOr(m.f.graphs_default);
-        const forward_rows: usize = if (m.rows) |b| b.cap else m.f.planned_rows;
-        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, forward_rows, @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // Only rank 0 allocates; its explicit row plans keep every TP follower on the same windows.
         const lane_alloc = try @import("sys").environment.read(bool, "TF_DSV41_LANE_ALLOC", false);
         s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .step_rows = m.gt.prefill_rows, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dsettings, .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
@@ -330,6 +342,7 @@ pub const Served = struct {
     pub fn close(ctx: *anyopaque) void {
         const s: *Served = @ptrCast(@alignCast(ctx));
         const gpa = s.gpa;
+        if (s.witness) |w| cuda_witness.close(w);
         s.host.stop();
         if (s.lookup) |pl| gpa.destroy(pl);
         if (s.sched) |sh| {
@@ -506,6 +519,10 @@ pub fn hostInfo(o: HostInfo) api.Info {
 
 fn draftSources(dspark: bool, copies: bool) api.DraftSources {
     return .{ .copies = copies, .drafter = if (dspark) .{ .kind = "DSpark" } else null };
+}
+
+pub fn hybridSlotRows(row_mode: bool, forward_rows: usize) usize {
+    return if (row_mode) @min(forward_rows, rowtab.seg_max) else forward_rows;
 }
 
 test "host info: DeepSeek CUDA advertises warm_turns iff sessions and interruptible pieces are active" {

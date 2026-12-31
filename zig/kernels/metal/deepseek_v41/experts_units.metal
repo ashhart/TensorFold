@@ -111,17 +111,21 @@ inline float xu_exact_sum(device const uchar* wcol, device const half* xh, devic
   _Pragma("unroll") for (int i = 0; i < 4; ++i)
     xq[i] = FP8 ? ((device const uint4*)xh)[i] : ((device const uint4*)xb)[i];
   float p = 0.0f;
-  _Pragma("unroll") for (uint k = 0; k < 32; ++k) {
-    const float2 f = k3_fp4_pair((wq[k / 8] >> (8 * ((k / 2) % 4))) & 0xFFu);
-    float x;
-    if (FP8) {
-      const uint at = xu_pos(k);
-      x = float(as_type<half2>(xq[at / 8][(at / 2) % 4])[at % 2]);
-    } else {
-      x = float(as_type<bfloat2>(xq[k / 8][(k / 2) % 4])[k % 2]);
-      if (TF_CTL == 1 && !isfinite(x)) x = 0.0f;
+  _Pragma("unroll") for (uint w = 0; w < 4; ++w) {
+    float wf[8];
+    k3_fp4_unpack8(wq[w], wf);
+    _Pragma("unroll") for (uint j = 0; j < 8; ++j) {
+      const uint k = 8 * w + j;
+      float x;
+      if (FP8) {
+        const uint at = xu_pos(k);
+        x = float(as_type<half2>(xq[at / 8][(at / 2) % 4])[at % 2]);
+      } else {
+        x = float(as_type<bfloat2>(xq[k / 8][(k / 2) % 4])[k % 2]);
+        if (TF_CTL == 1 && !isfinite(x)) x = 0.0f;
+      }
+      p = fma(x, wf[j], p);
     }
-    p = fma(x, (k & 1) ? f.y : f.x, p);
   }
   return p;
 }

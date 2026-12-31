@@ -8,22 +8,27 @@ test "serve_engine: RuntimeEnv reads defaults without panic and rejects invalid 
     const t = std.testing;
     const Map = struct {
         tp_graphs: ?[]const u8 = null,
+        head_screen: ?[]const u8 = null,
         roce_kb: ?[]const u8 = null,
         pub fn get(self: @This(), name: []const u8) ?[]const u8 {
             if (std.mem.eql(u8, name, "TF_NEMOCHONK_TP_GRAPHS")) return self.tp_graphs;
+            if (std.mem.eql(u8, name, "TF_NEMOCHONK_HEAD_SCREEN")) return self.head_screen;
             if (std.mem.eql(u8, name, "TF_ROCE_MAX_KB")) return self.roce_kb;
             return null;
         }
     };
     const def = try se.RuntimeEnv.readFrom(Map{}, true);
     try t.expect(def.use_tp_graphs);
+    try t.expect(def.use_head_screen);
     try t.expectEqual(@as(usize, 4096), def.roce_kb);
 
-    const custom = try se.RuntimeEnv.readFrom(Map{ .tp_graphs = "0", .roce_kb = "512" }, false);
+    const custom = try se.RuntimeEnv.readFrom(Map{ .tp_graphs = "0", .head_screen = "0", .roce_kb = "512" }, false);
     try t.expect(!custom.use_tp_graphs);
+    try t.expect(!custom.use_head_screen);
     try t.expectEqual(@as(usize, 512), custom.roce_kb);
 
     try t.expectError(error.InvalidEnvironment, se.RuntimeEnv.readFrom(Map{ .tp_graphs = "2" }, true));
+    try t.expectError(error.InvalidEnvironment, se.RuntimeEnv.readFrom(Map{ .head_screen = "2" }, true));
     try t.expectError(error.InvalidEnvironment, se.RuntimeEnv.readFrom(Map{ .roce_kb = "0" }, true));
     try t.expectError(error.InvalidEnvironment, se.RuntimeEnv.readFrom(Map{ .roce_kb = "4194304" }, true));
     try t.expectError(error.InvalidEnvironment, se.RuntimeEnv.readFrom(Map{ .roce_kb = "bad" }, true));

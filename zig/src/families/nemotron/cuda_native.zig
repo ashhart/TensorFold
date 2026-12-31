@@ -251,7 +251,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.CheckpointMathNeedsBlackwell => "--precision checkpoint: NVIDIA's FP4 math runs on Blackwell (compute capability 12.x); serve with --precision full",
         error.RendezvousDisagree => "NCCL_COMM_ID differs from --master:--master-port: give one of them, or equal values",
         error.MasterTooLong => "--master: too long for NCCL's root address (host:port in 320 bytes); give rank 0's address",
-        else => null,
+        else => @import("cuda_tfq6.zig").words(err),
     };
 }
 
@@ -319,7 +319,7 @@ fn env(name: [:0]const u8) ?[]const u8 {
 
 /// The tensors this family loads; the early check uses the same vision switch as open().
 pub fn tensorWeightBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, vision_on: bool) !u64 {
-    return @import("core").checkpoint_weights.count(a, io, dir, vision_on);
+    return @import("cuda_tfq6.zig").weightBytes(a, io, dir, try core.checkpoint_weights.count(a, io, dir, vision_on));
 }
 
 test "pocket usage: final learner capability controls native capture" {

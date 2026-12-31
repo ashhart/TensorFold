@@ -5,6 +5,7 @@ const config = @import("../config.zig");
 const shards_mod = @import("shards.zig");
 const kernels = @import("kernels.zig");
 const kt = @import("kernel_types.zig");
+const head_screen = @import("head_screen.zig");
 
 const TensorLoc = shards_mod.TensorLoc;
 const Driver = cuda.Driver;
@@ -15,6 +16,7 @@ const DenseWeight = kernels.DenseWeight;
 pub const LoadOptions = struct {
     load_mtp: bool = true,
     build_shortlist: bool = false,
+    build_head_screen: bool = true,
     rank: u32 = 0,
     world: u32 = 1,
     load_vision: bool = false,
@@ -179,6 +181,7 @@ pub const Head = struct {
     lm_head_hi: DenseWeight,
     draft_lm_head: ?DenseWeight = null,
     draft_lut: ?Ref = null,
+    head_screen: ?head_screen.Proxy = null,
 };
 
 pub const Mtp = struct {

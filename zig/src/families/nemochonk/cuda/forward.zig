@@ -19,6 +19,7 @@ pub const ForwardOpts = struct {
     logits_rows: u32 = 1,
     stop_after_block: ?u32 = null,
     argmax_only: bool = false,
+    sample_screen: bool = false,
     taps: ?taps_mod.TapCtx = null,
     adaptive_topk: bool = false,
     tp: tp_mod.TpGroup = .{},

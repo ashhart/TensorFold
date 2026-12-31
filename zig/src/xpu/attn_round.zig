@@ -50,7 +50,9 @@ pub fn decode(d: *Dev, a: *const fwd.Acts, kc: *anyopaque, vc: *anyopaque, r: Ro
     const t32: i32 = @intCast(r.T);
     const p0: i32 = @intCast(r.p0);
     if (nch == 0) {
-        try d.launch(d.k.attn_decode, .{ .x = r.T, .y = sh.akv, .z = r.ns }, .{ a.q, kc, vc, a.pm, a.pl, a.po, p0, @as(i32, @intCast(r.ns)), scale, if (multi) r.tree else r.table, r.mt, r.mpos, fwd.kvCap() });
+        // One stream, bf16 cache, TP 1: attn_decode's bytes with those branches fixed at compile time
+        const k = if (!multi and fwd.kvCap() == 0 and q.TP == 1) d.k.attn_decode1 else d.k.attn_decode;
+        try d.launch(k, .{ .x = r.T, .y = sh.akv, .z = r.ns }, .{ a.q, kc, vc, a.pm, a.pl, a.po, p0, @as(i32, @intCast(r.ns)), scale, if (multi) r.tree else r.table, r.mt, r.mpos, fwd.kvCap() });
         return d.launch(d.k.attn_merge, .{ .x = sh.aq * 16, .y = r.T }, .{ a.pm, a.pl, a.po, a.y, p0, @as(i32, @intCast(r.ns)), r.table, r.mpos });
     }
     const npc: i32 = @intCast(q.MAX_CTX / pre + 1);

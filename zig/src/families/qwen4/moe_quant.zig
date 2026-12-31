@@ -9,6 +9,14 @@ pub fn shardName(buffer: []u8, layer: usize) ![]const u8 {
     return std.fmt.bufPrint(buffer, "moe_L{d:0>2}.tffp5", .{layer});
 }
 
+/// Whether `dir` holds a TFQ5 routed pack.
+pub fn hasPack(io: std.Io, dir: []const u8) bool {
+    var folder = std.Io.Dir.cwd().openDir(io, dir, .{}) catch return false;
+    defer folder.close(io);
+    folder.access(io, "moe_L00.tffp5", .{}) catch return false;
+    return true;
+}
+
 pub fn geometry(c: *const cfg.Config) !void {
     const ok_35b = c.experts == experts and c.top_k == top;
     const ok_180b = c.experts == 512 and c.top_k == 10;

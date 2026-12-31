@@ -1,0 +1,100 @@
+The CUDA test runner of d6feea5182833699813a87abc74ace7625dd6caa on one GB10 (sm_121),
+built by `zig build compile-cuda-tests -Dsm=121 -Dnvcc=<nvcc 13.3.73>` with Zig 0.17.0. Each command below ran as
+`tf-cuda-test <command>`. FAIL lines in front of a CONTROL line are planted faults, which must fail.
+
+nemotron-tfq6: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    RESULT mamba in 10304 x 2688, 1 rows: BF16 232.8 FP8 117.9 TFQ6 96.8 us
+    RESULT mamba in 10304 x 2688, 2 rows: BF16 233.1 FP8 117.8 TFQ6 96.8 us
+    RESULT mamba in 10304 x 2688, 3 rows: BF16 233.3 FP8 118.1 TFQ6 97.0 us
+    RESULT mamba in 10304 x 2688, 4 rows: BF16 233.7 FP8 118.2 TFQ6 96.8 us
+    RESULT mamba in 10304 x 2688, 5 rows: BF16 235.9 FP8 118.4 TFQ6 97.4 us
+    RESULT mamba in 10304 x 2688, 6 rows: BF16 234.2 FP8 118.5 TFQ6 97.4 us
+    RESULT mamba in 10304 x 2688, 7 rows: BF16 234.5 FP8 118.7 TFQ6 97.7 us
+    RESULT mamba in 10304 x 2688, 8 rows: BF16 234.8 FP8 118.8 TFQ6 97.8 us
+    RESULT mamba in 10304 x 2688, 9 rows: BF16 237.8 FP8 119.0 TFQ6 96.9 us
+    RESULT mamba in 10304 x 2688, 16 rows: BF16 237.9 FP8 119.8 TFQ6 101.6 us
+    RESULT mamba in 10304 x 2688, 512 rows: BF16 607.1 FP8 404.5 TFQ6 475.1 us
+    RESULT mamba in 10304 x 2688, 4096 rows: BF16 4746.1 FP8 2975.3 TFQ6 3615.4 us
+    RESULT mamba out 2688 x 4096, 1 rows: BF16 106.0 FP8 61.4 TFQ6 46.7 us
+    RESULT mamba out 2688 x 4096, 2 rows: BF16 106.2 FP8 61.3 TFQ6 46.7 us
+    RESULT mamba out 2688 x 4096, 3 rows: BF16 105.6 FP8 61.5 TFQ6 46.8 us
+    RESULT mamba out 2688 x 4096, 4 rows: BF16 106.3 FP8 61.5 TFQ6 47.3 us
+    RESULT mamba out 2688 x 4096, 5 rows: BF16 105.9 FP8 61.2 TFQ6 46.9 us
+    RESULT mamba out 2688 x 4096, 6 rows: BF16 105.9 FP8 61.8 TFQ6 46.9 us
+    RESULT mamba out 2688 x 4096, 7 rows: BF16 105.9 FP8 61.2 TFQ6 46.9 us
+    RESULT mamba out 2688 x 4096, 8 rows: BF16 106.4 FP8 61.4 TFQ6 47.0 us
+    RESULT mamba out 2688 x 4096, 9 rows: BF16 106.6 FP8 61.7 TFQ6 64.4 us
+    RESULT mamba out 2688 x 4096, 16 rows: BF16 106.4 FP8 61.8 TFQ6 64.7 us
+    RESULT mamba out 2688 x 4096, 512 rows: BF16 299.4 FP8 177.0 TFQ6 197.3 us
+    RESULT mamba out 2688 x 4096, 4096 rows: BF16 2213.6 FP8 1205.9 TFQ6 1622.5 us
+    RESULT attention qkv 4608 x 2688, 1 rows: BF16 105.6 FP8 54.9 TFQ6 47.6 us
+    RESULT attention qkv 4608 x 2688, 2 rows: BF16 105.7 FP8 55.0 TFQ6 47.5 us
+    RESULT attention qkv 4608 x 2688, 3 rows: BF16 105.8 FP8 55.0 TFQ6 47.5 us
+    RESULT attention qkv 4608 x 2688, 4 rows: BF16 105.9 FP8 54.9 TFQ6 47.6 us
+    RESULT attention qkv 4608 x 2688, 5 rows: BF16 106.2 FP8 54.9 TFQ6 47.5 us
+    RESULT attention qkv 4608 x 2688, 6 rows: BF16 106.1 FP8 54.9 TFQ6 47.5 us
+    RESULT attention qkv 4608 x 2688, 7 rows: BF16 106.2 FP8 55.0 TFQ6 47.6 us
+    RESULT attention qkv 4608 x 2688, 8 rows: BF16 106.2 FP8 55.0 TFQ6 47.6 us
+    RESULT attention qkv 4608 x 2688, 9 rows: BF16 106.3 FP8 55.1 TFQ6 52.6 us
+    RESULT attention qkv 4608 x 2688, 16 rows: BF16 106.7 FP8 55.1 TFQ6 52.8 us
+    RESULT attention qkv 4608 x 2688, 512 rows: BF16 267.6 FP8 188.1 TFQ6 197.2 us
+    RESULT attention qkv 4608 x 2688, 4096 rows: BF16 2165.5 FP8 1331.4 TFQ6 1585.6 us
+    RESULT attention o 2688 x 4096, 1 rows: BF16 106.2 FP8 60.9 TFQ6 46.3 us
+    RESULT attention o 2688 x 4096, 2 rows: BF16 106.2 FP8 60.8 TFQ6 46.5 us
+    RESULT attention o 2688 x 4096, 3 rows: BF16 105.7 FP8 60.7 TFQ6 46.7 us
+    RESULT attention o 2688 x 4096, 4 rows: BF16 106.1 FP8 60.9 TFQ6 47.0 us
+    RESULT attention o 2688 x 4096, 5 rows: BF16 106.0 FP8 60.9 TFQ6 46.7 us
+    RESULT attention o 2688 x 4096, 6 rows: BF16 105.7 FP8 61.2 TFQ6 46.8 us
+    RESULT attention o 2688 x 4096, 7 rows: BF16 105.8 FP8 60.7 TFQ6 46.6 us
+    RESULT attention o 2688 x 4096, 8 rows: BF16 105.9 FP8 61.0 TFQ6 46.7 us
+    RESULT attention o 2688 x 4096, 9 rows: BF16 106.3 FP8 61.2 TFQ6 64.5 us
+    RESULT attention o 2688 x 4096, 16 rows: BF16 106.4 FP8 61.3 TFQ6 64.7 us
+    RESULT attention o 2688 x 4096, 512 rows: BF16 299.7 FP8 176.7 TFQ6 197.7 us
+    RESULT attention o 2688 x 4096, 4096 rows: BF16 2219.9 FP8 1208.0 TFQ6 1619.0 us
+    RESULT window 1 rows: BF16 9.06 FP8 4.82 TFQ6 3.86 ms, TFQ6 - BF16 -5.20, TFQ6 - FP8 -0.96
+    RESULT window 2 rows: BF16 9.07 FP8 4.81 TFQ6 3.86 ms, TFQ6 - BF16 -5.21, TFQ6 - FP8 -0.95
+    RESULT window 3 rows: BF16 9.07 FP8 4.82 TFQ6 3.87 ms, TFQ6 - BF16 -5.19, TFQ6 - FP8 -0.95
+    RESULT window 4 rows: BF16 9.09 FP8 4.83 TFQ6 3.88 ms, TFQ6 - BF16 -5.21, TFQ6 - FP8 -0.95
+    RESULT window 5 rows: BF16 9.13 FP8 4.83 TFQ6 3.88 ms, TFQ6 - BF16 -5.25, TFQ6 - FP8 -0.94
+    RESULT window 6 rows: BF16 9.09 FP8 4.84 TFQ6 3.88 ms, TFQ6 - BF16 -5.21, TFQ6 - FP8 -0.96
+    RESULT window 7 rows: BF16 9.10 FP8 4.83 TFQ6 3.89 ms, TFQ6 - BF16 -5.21, TFQ6 - FP8 -0.94
+    RESULT window 8 rows: BF16 9.12 FP8 4.84 TFQ6 3.90 ms, TFQ6 - BF16 -5.22, TFQ6 - FP8 -0.94
+    RESULT window 9 rows: BF16 9.20 FP8 4.85 TFQ6 4.41 ms, TFQ6 - BF16 -4.78, TFQ6 - FP8 -0.44
+    RESULT window 16 rows: BF16 9.20 FP8 4.88 TFQ6 4.53 ms, TFQ6 - BF16 -4.67, TFQ6 - FP8 -0.35
+    RESULT window 512 rows: BF16 24.25 FP8 15.56 TFQ6 17.83 ms, TFQ6 - BF16 -6.42, TFQ6 - FP8 2.27
+    RESULT window 4096 rows: BF16 186.39 FP8 111.40 TFQ6 139.70 ms, TFQ6 - BF16 -46.69, TFQ6 - FP8 28.30
+    PASS nemotron-tfq6: rows of 4 shapes at 18 counts equal their one-row launches
+
+tfq6-project: exit 0, 1 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS tfq6-project: 1 to 8 rows in one launch equal one-row launches on each of three ranks' columns, whose sum is 2.37e-7 from the whole matrix; a changed word is seen
+
+tfq6-rows-contract: exit 0, 12 PASS, 3 FAIL (3 of them planted), 3 CONTROL
+    PASS nonfinite cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): the stated rule holds: each row's single-row launch's bytes: a NaN or an infinity in a row's x reaches that row's outputs alike
+    PASS repeat cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): five runs byte-identical (16384 bytes), inputs and guards untouched, no overlap
+    PASS shapes cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): 13 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+    PASS sums cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8): within its bound at k 4096; fp16 sums would miss infx, bf16 1.0x (K sums of int8 weights times rotated fp32 x: no input makes them exact in fp32, so gate 4 proves fp16's miss alone)
+    PASS nonfinite cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): the stated rule holds: each row's single-row launch's bytes: a NaN or an infinity in a row's x reaches that row's outputs alike
+    PASS repeat cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): five runs byte-identical (16384 bytes), inputs and guards untouched, no overlap
+    PASS shapes cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): 13 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+    PASS sums cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10): within its bound at k 4096; fp16 sums would miss infx, bf16 1.3x (K sums of int8 weights times rotated fp32 x: no input makes them exact in fp32, so gate 4 proves fp16's miss alone)
+    FAIL shapes control: tfq6 A16 decode with main's row-count split posing as its rows' single-row launches: at 3x5120x4096 its bytes differ from each row's single-row tf_tfq6_decode_a16 launch's from byte 10186
+    CONTROL control: tfq6 A16 decode with main's row-count split posing as its rows' single-row launches: red at shapes, as planted
+    PASS nonfinite cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): the stated rule holds: each row's single-row launch's bytes: a NaN or an infinity in a row's x reaches that row's outputs alike
+    PASS repeat cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): five runs byte-identical (196608 bytes), inputs and guards untouched, no overlap
+    PASS shapes cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): 9 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+    PASS sums cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8): FP32 sums within their derived bound at k 5632, where fp16 sums would miss by infx and bf16 by 1323x
+    FAIL shapes control: tfq6 A8 projection's columns summed in two slices, posing as its rows' single-row launches: at 8x6144x5632 its bytes differ from each row's single-row tf_tfq6_decode_a8_r12 launch's from byte 0
+    CONTROL control: tfq6 A8 projection's columns summed in two slices, posing as its rows' single-row launches: red at shapes, as planted
+    FAIL sums control: tfq6 A8 projection's blocks summed in bf16 by the host's replay: 5246.6x over its exact-sum bound at k 5632: not fp32 sums (fp16 would miss infx, bf16 1199x)
+    CONTROL control: tfq6 A8 projection's blocks summed in bf16 by the host's replay: red at sums, as planted
+    SUMMARY tfq6 rows 3 kernels: 3 pass gates 1-4, 0 fail; 3 controls: 3 red as planted, 0 missed
+
+nemotron-draws: exit 0, 5 PASS, 0 FAIL (0 of them planted), 0 CONTROL
+    PASS nemotron-draws: 72 batched rows equal the per-row draw
+    PASS nemotron-draws: 36 greedy rows equal the per-row keyed draw
+    PASS nemotron-draws: 36 target rows equal one tf_draw a row
+    PASS nemotron-draws: 36 argmax rows equal the per-row argmax
+    PASS nemotron-draws: gather, ordered last-row gather and scatter keep their rows
+
+nemotron-tfq6 shards cut: exit 0. The shards of this receipt against the matrices cut_mixers.py cut from the checkpoint, 64 rows each
+    PASS nemotron-tfq6: 58 matrices stand 0.0188 to 0.0296 from the checkpoint's own

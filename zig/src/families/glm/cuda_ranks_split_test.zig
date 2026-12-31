@@ -1,4 +1,4 @@
-//! TF_GLM_KV_SPLIT in cuda_ranks: read from the environment, carried in the fingerprint, and agreed by every rank.
+//! TF_GLM_KV_SPLIT and TF_GLM_KV_RANKS: read from the environment, in the fingerprint, and agreed by every rank.
 const std = @import("std");
 const ranks = @import("cuda_ranks.zig");
 const Settings = ranks.Settings;
@@ -36,4 +36,28 @@ test "TF_GLM_KV_SPLIT: off by default, 0, off, 1 or on, refused otherwise by nam
     const m = mismatch(&all) orelse return error.RanksAgree; // a rank that ignores the switch would serve unsplit
     try std.testing.expectEqualStrings("kv_split", @tagName(m.field));
     try std.testing.expectEqual(@as(usize, 1), m.rank);
+}
+
+test "TF_GLM_KV_RANKS: a rank alone with it is refused by its name" {
+    const env = struct {
+        fn off(_: [:0]const u8) ?[]const u8 {
+            return null;
+        }
+        fn kv_ranks(name: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, "TF_GLM_KV_RANKS")) "1" else null;
+        }
+    };
+    const odd = struct {
+        fn field(comptime get: *const fn ([:0]const u8) ?[]const u8) ![]const u8 {
+            var problem: []const u8 = "";
+            const h: [32]u8 = @splat(0);
+            const all = [_]Fingerprint{
+                Fingerprint.of(3, 0, try Settings.read(&env.off, &problem), 8192, true, h, h, hashBytes("/m")),
+                Fingerprint.of(3, 1, try Settings.read(get, &problem), 8192, true, h, h, hashBytes("/m")),
+            };
+            return @tagName((mismatch(&all) orelse return error.RanksAgree).field);
+        }
+    }.field;
+    try std.testing.expectEqualStrings("kv_ranks", try odd(&env.kv_ranks));
+    try std.testing.expectEqual(@as(usize, 360), @sizeOf(Fingerprint)); // as before: an older build sends as much, and its layout is refused
 }

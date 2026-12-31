@@ -12,10 +12,10 @@ const grouped = cuda.grouped;
 const ex_ = cuda.experts;
 const Bf16 = ex_.Bf16Experts;
 
-pub const Kind = enum { up, swiglu, down_f32, down_bf16 };
+pub const Kind = enum { up, swiglu, swiglu_lim, down_f32, down_bf16 };
 
-/// A planted fault: the fp32 down launched one 32-input group short, or contract_controls.cu's bf16-summing down.
-pub const Fault = enum { none, short, bf16_sums, swapped };
+/// A planted fault: short K, bf16 sums, swapped planes, or clamped SwiGLU launched without a limit.
+pub const Fault = enum { none, short, bf16_sums, swapped, no_limit };
 
 pub const Entry = struct { name: []const u8, kind: Kind, prompt: bool, fault: Fault = .none };
 
@@ -28,10 +28,15 @@ pub const entries = [_]Entry{
     .{ .name = "cuda bf16 experts prompt down tf_bf16_experts_prompt_down_bf16", .kind = .down_bf16, .prompt = true },
     .{ .name = "cuda bf16 experts gate-up tf_bf16_experts_swiglu", .kind = .swiglu, .prompt = false },
     .{ .name = "cuda bf16 experts prompt gate-up tf_bf16_experts_prompt_swiglu", .kind = .swiglu, .prompt = true },
+    .{ .name = "cuda bf16 experts gate-up clamped tf_bf16_experts_swiglu_lim", .kind = .swiglu_lim, .prompt = false },
+    .{ .name = "cuda bf16 experts prompt gate-up clamped tf_bf16_experts_prompt_swiglu_lim", .kind = .swiglu_lim, .prompt = true },
     .{ .name = "control: bf16 experts fp32 down launched one 32-input group short", .kind = .down_f32, .prompt = false, .fault = .short },
     .{ .name = "control: bf16 experts fp32 down summing in bf16", .kind = .down_f32, .prompt = false, .fault = .bf16_sums },
     .{ .name = "control: bf16 experts gate-up with gate and value planes swapped", .kind = .swiglu, .prompt = false, .fault = .swapped },
+    .{ .name = "control: bf16 experts clamped gate-up without SwiGLU limit", .kind = .swiglu_lim, .prompt = false, .fault = .no_limit },
 };
+
+const swiglu_clamp_limit: f32 = 5.0;
 
 const experts = 4;
 const slots = 8; // pairs a token row: Transcribe's 6 routed picks and its shared expert's two halves
@@ -49,14 +54,14 @@ const gate_ups = [2][]const c.Shape{ &.{ .{ .rows = 1, .n = 512, .k = 2048 }, .{
 pub fn spec(e: Entry) c.Spec {
     const served = (switch (e.kind) {
         .up => ups,
-        .swiglu => gate_ups,
+        .swiglu, .swiglu_lim => gate_ups,
         else => downs,
     })[@intFromBool(e.prompt)];
     const tiles = [3]c.Tile{ .{ .size = (if (e.prompt) ex_.promptTile(.bf16) else 16) / slots }, .{ .size = 64, .step = 32, .min = 32 }, .{ .size = 64, .step = 32, .min = 32 } };
     return switch (e.kind) {
         // bf16(acc)'s rounding enters the square twice
         .up => .{ .name = e.name, .accum = .f32, .depth = depth, .ops = 1, .mids = 2, .out = .bf16, .tiles = tiles, .served = served, .sums = .{ .f16 = 30, .bf16 = 30, .why = "a sum that collapses below 0 gives relu^2 0, which misses by want itself, and the bf16 roundings already allow 3 u of it: at most 1 / (3 u) = 85x is provable" } },
-        .swiglu => .{ .name = e.name, .accum = .f32, .depth = depth, .ops = 5, .mids = 3, .out = .bf16, .tiles = tiles, .served = served, .sums = .{ .bf16 = 30, .why = "the collapse of a projected sum changes the result by about the output; three BF16 intermediate roundings bound the distinguishable error" } },
+        .swiglu, .swiglu_lim => .{ .name = e.name, .accum = .f32, .depth = depth, .ops = 5, .mids = 3, .out = .bf16, .tiles = tiles, .served = served, .sums = .{ .bf16 = 30, .why = "the collapse of a projected sum changes the result by about the output; three BF16 intermediate roundings bound the distinguishable error" } },
         .down_f32 => .{ .name = e.name, .accum = .f32, .depth = depth, .out = .f32, .tiles = tiles, .served = served },
         .down_bf16 => .{ .name = e.name, .accum = .f32, .depth = depth, .out = .bf16, .tiles = tiles, .served = served },
     };
@@ -96,7 +101,7 @@ pub const Experts = struct {
     pub fn kernel(self: *Experts) g.Kernel {
         const control: ?g.Gate = switch (self.entry.fault) {
             .none => null,
-            .short, .swapped => .shapes,
+            .short, .swapped, .no_limit => .shapes,
             .bf16_sums => .sums,
         };
         return .{ .spec = spec(self.entry), .ctx = self, .vt = &vt, .control = control };
@@ -104,8 +109,12 @@ pub const Experts = struct {
 
     const vt = g.hooks(Experts);
 
+    fn isSwiglu(self: *const Experts) bool {
+        return self.entry.kind == .swiglu or self.entry.kind == .swiglu_lim;
+    }
+
     fn up(self: *const Experts) bool {
-        return self.entry.kind == .up or self.entry.kind == .swiglu;
+        return self.entry.kind == .up or self.isSwiglu();
     }
 
     fn pairs(self: *const Experts) usize {
@@ -136,11 +145,12 @@ pub const Experts = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         self.x = try a.alloc(u16, self.xRows() * k);
-        const mat_rows = if (self.entry.kind == .swiglu) 2 * n else n;
+        const mat_rows = if (self.isSwiglu()) 2 * n else n;
         self.w = try a.alloc(u16, experts * mat_rows * k);
         self.picks = try a.alloc(i32, self.pairs());
         for (self.x) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
-        for (self.w) |*v| v.* = c.toBf16((rng.float(f32) - 0.5) * 0.25);
+        const w_scale: f32 = if (self.entry.kind == .swiglu_lim) 0.5 else 0.25;
+        for (self.w) |*v| v.* = c.toBf16((rng.float(f32) - 0.5) * w_scale);
         for (self.picks, 0..) |*p, i| p.* = @intCast(if (i < experts) i else rng.uintLessThan(usize, experts));
         switch (fill) {
             .random => {},
@@ -187,10 +197,12 @@ pub const Experts = struct {
             self.w[j * k + i] = c.toBf16(v);
             self.w[j * k + h + i] = c.toBf16(v);
         };
+        const tail: usize = if (self.entry.kind == .swiglu_lim) 1 else 8;
+        const delta: f32 = if (self.entry.kind == .swiglu_lim) 2 else 4;
         for (0..self.xRows()) |r| for (0..h) |i| {
             const v: f32 = @floatFromInt(4 * (1 + 2 * rng.uintLessThan(u32, 64)));
             self.x[r * k + i] = c.toBf16(v);
-            self.x[r * k + h + i] = c.toBf16(if (i < 8) 4 - v else -v);
+            self.x[r * k + h + i] = c.toBf16(if (i < tail) delta - v else -v);
         };
     }
 
@@ -199,14 +211,15 @@ pub const Experts = struct {
         const k = self.shape.k;
         const in: ex_.Rows = .{ .x = self.xd, .stride = k, .slots = if (self.up()) slots else 0 };
         switch (self.entry.fault) {
-            .none, .swapped => {
+            .none, .swapped, .no_limit => {
                 const epi: ex_.Epi = switch (self.entry.kind) {
-                    .up, .swiglu => .up,
+                    .up, .swiglu, .swiglu_lim => .up,
                     .down_f32 => .down_f32,
                     .down_bf16 => .down_bf16,
                 };
-                const swiglu = self.entry.kind == .swiglu;
-                const l: ex_.Layer = .{ .format = .bf16, .up = self.wd, .down = self.wd, .width = if (self.up()) n else k, .dims = if (self.up()) k else n, .experts = experts, .relu2 = !swiglu, .swiglu = swiglu };
+                const swiglu = self.isSwiglu();
+                const lim: f32 = if (self.entry.kind == .swiglu_lim and self.entry.fault != .no_limit) swiglu_clamp_limit else 0.0;
+                const l: ex_.Layer = .{ .format = .bf16, .up = self.wd, .down = self.wd, .width = if (self.up()) n else k, .dims = if (self.up()) k else n, .experts = experts, .limit = lim, .relu2 = !swiglu, .swiglu = swiglu };
                 try self.kx.run(self.rig.s, self.entry.prompt, epi, in, l, self.plan, self.out, self.items(), -1);
             },
             .short => try self.launch(self.kx.fns[0][1], k / 32 - 1, .{ .x = @intCast((self.items() * n / Bf16.cols + Bf16.warps - 1) / Bf16.warps) }, Bf16.warps * 32),
@@ -238,9 +251,17 @@ pub const Experts = struct {
     fn terms(self: *const Experts, p: usize, j: usize, m: usize, t: []f64) void {
         const k = self.shape.k;
         const xr = (if (self.up()) p / slots else p) * k;
-        const matrices: usize = if (self.entry.kind == .swiglu) 2 else 1;
+        const matrices: usize = if (self.isSwiglu()) 2 else 1;
         const wr = ((@as(usize, @intCast(self.picks[p])) * matrices + m) * self.shape.n + j) * k;
         for (t, 0..) |*o, i| o.* = c.fromBf16(self.x[xr + i]) * c.fromBf16(self.w[wr + i]);
+    }
+
+    fn clampSwiglu(self: *const Experts, g_in: f64, u_in: f64) struct { f64, f64 } {
+        if (self.entry.kind != .swiglu_lim) return .{ g_in, u_in };
+        const lim: f64 = swiglu_clamp_limit;
+        const gv = if (std.math.isNan(g_in)) g_in else @min(g_in, lim);
+        const uv = if (std.math.isNan(u_in)) u_in else std.math.clamp(u_in, -lim, lim);
+        return .{ gv, uv };
     }
 
     /// relu^2 for up, as float64 keeps a NaN; down's sum as it is.
@@ -262,7 +283,7 @@ pub const Experts = struct {
                 abs += @abs(v);
             }
             const o = p * self.shape.n + j;
-            if (self.entry.kind == .swiglu) {
+            if (self.isSwiglu()) {
                 self.terms(p, j, 1, t);
                 var value: f64 = 0;
                 var value_abs: f64 = 0;
@@ -270,10 +291,11 @@ pub const Experts = struct {
                     value += v;
                     value_abs += @abs(v);
                 }
-                const silu = sum / (1 + @exp(-sum));
-                want[o] = silu * value;
+                const gv, const uv = self.clampSwiglu(sum, value);
+                const silu = gv / (1 + @exp(-gv));
+                want[o] = silu * uv;
                 // SiLU's derivative has magnitude below 2.
-                mag[o] = 2 * @abs(value) * abs + @abs(silu) * value_abs;
+                mag[o] = 2 * @abs(uv) * abs + @abs(silu) * value_abs;
                 continue;
             }
             want[o] = self.epilogue(sum);
@@ -289,10 +311,11 @@ pub const Experts = struct {
             self.terms(p, j, 0, t);
             const sum = contract.rows.sumIn(acc, order, t);
             const o = p * self.shape.n + j;
-            if (self.entry.kind == .swiglu) {
+            if (self.isSwiglu()) {
                 self.terms(p, j, 1, t);
                 const value = contract.rows.sumIn(acc, order, t);
-                out[o] = sum / (1 + @exp(-sum)) * value;
+                const gv, const uv = self.clampSwiglu(sum, value);
+                out[o] = gv / (1 + @exp(-gv)) * uv;
             } else out[o] = self.epilogue(sum);
         };
     }

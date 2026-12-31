@@ -88,11 +88,13 @@ pub const Sets = struct {
     exl3_mul1_k8: *@import("contract_exl3_mul1_k8.zig").Set,
     exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
     exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
+    fitq2: *@import("contract_fitq2.zig").Set,
     ling: *@import("contract_ling.zig").Set,
     vonly: *@import("contract_window_vonly.zig").Set,
     nemochonk_exl3: *@import("contract_nemochonk_exl3.zig").Set,
     nemochonk_tp: *@import("contract_nemochonk_tp.zig").Set,
     nemochonk_dsa_topk: *@import("contract_nemochonk_dsa_topk.zig").Set,
+    nemochonk_head_screen: *@import("contract_nemochonk_head_screen.zig").Set,
     muse_glimmer: *@import("contract_muse_glimmer_attn.zig").Set,
     sioq_v098: *@import("contract_sioq_v098.zig").Set,
 
@@ -287,6 +289,8 @@ pub const Sets = struct {
         errdefer exl3_mul1_k8.deinit();
         const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
         errdefer exl3_mul1_prompt.deinit();
+        const fitq2 = try @import("contract_fitq2.zig").Set.init(gpu, s, a, list);
+        errdefer fitq2.deinit();
         const ling, const vonly = try initPair(
             @import("contract_ling.zig").Set,
             @import("contract_window_vonly.zig").Set,
@@ -303,6 +307,8 @@ pub const Sets = struct {
         errdefer nemochonk_tp.deinit();
         const nemochonk_dsa_topk = try @import("contract_nemochonk_dsa_topk.zig").Set.init(gpu, s, controls, a, list);
         errdefer nemochonk_dsa_topk.deinit();
+        const nemochonk_head_screen = try @import("contract_nemochonk_head_screen.zig").Set.init(gpu, s, a, list);
+        errdefer nemochonk_head_screen.deinit();
         const muse_glimmer = try @import("contract_muse_glimmer_attn.zig").Set.init(gpu, s, controls, a, list);
         errdefer muse_glimmer.deinit();
         const sioq_v098 = try @import("contract_sioq_v098.zig").Set.init(gpu, s, a, list);
@@ -386,22 +392,26 @@ pub const Sets = struct {
             .exl3_mul1_k8 = exl3_mul1_k8,
             .exl3_mul1_rot = exl3_mul1_rot,
             .exl3_mul1_prompt = exl3_mul1_prompt,
+            .fitq2 = fitq2,
             .flashnext_scale_idx = flashnext_scale_idx,
             .ling = ling,
             .nemochonk_exl3 = nemochonk_exl3,
             .nemochonk_tp = nemochonk_tp,
             .nemochonk_dsa_topk = nemochonk_dsa_topk,
+            .nemochonk_head_screen = nemochonk_head_screen,
             .muse_glimmer = muse_glimmer,
             .sioq_v098 = sioq_v098,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.nemochonk_head_screen.deinit();
         sets.nemochonk_dsa_topk.deinit();
         sets.nemochonk_tp.deinit();
         sets.nemochonk_exl3.deinit();
         sets.sioq_v098.deinit();
         sets.exl3_mul1_prompt.deinit();
+        sets.fitq2.deinit();
         sets.exl3_mul1_rot.deinit();
         sets.exl3_mul1_k8.deinit();
         sets.qmmf_quarter.deinit();

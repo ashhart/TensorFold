@@ -37,8 +37,10 @@ fn uniform24(seed: u64, stream_id: u64, abs_pos: u32, vocab_id: u32) f32 {
     return @min(u, @as(f32, @bitCast(@as(u32, 0x3F7F_FFFF))));
 }
 
-/// Rows one append takes (the device absorb pass's limit); longer spans go in pieces.
+/// Rows one append takes unless the target's ops take more (`absorb_rows`); longer spans go in pieces.
 pub const chunk = 128;
+/// The most any target's append takes.
+pub const most_absorb = 512;
 /// Streams batched into one stacked DFlash2 absorb+block frame.
 pub const max_batch = 4;
 /// TF_QWEN4_DFLASH_SHARED_2=1: block rows a reader takes in a shared pass of exactly two (8 rows in all).
@@ -70,11 +72,19 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         lone_only: bool = false,
         /// Ops supports batched `encodeStacked` + `encodeStreams` + `lattices` in one frame.
         batched: bool = false,
+        absorb_rows: u32 = chunk, // rows one append takes at most
         /// Rows a reader in a round of exactly two drafting readers (0: off, every round keeps the stock block).
         pair_block: u32 = 0,
         pair_rounds: u64 = 0, // rounds drafted in one shared pass of 2 x `pair_block` rows
         coupled_verify: bool = false,
         stream_bytes: usize = 0, // per-slot draft cache device bytes once opened (Facts.stream_bytes)
+        lazy_rows: u32 = 0, // rows a round without drafts may owe, where the target keeps them (Facts.lazy_rows)
+        shared_costs: []const L.config.Cost = &.{}, // the target's round ms by rows, timed at load (Facts.shared_costs)
+        hold_costs: []const L.hold_price.HoldCost = &.{}, // one block's ms (Facts.hold_costs)
+        hold_row_ms: f64 = 0, // and a context row's (Facts.hold_row_ms)
+        verify_row_ms: f64 = 0, // the target's own, behind each verified row (Facts.verify_row_ms)
+        shared_most: u32 = 0, // the most streams a shared round holds blocks for (Facts.shared_most)
+        copy_first: bool = false, // a stream with a copy ahead holds no block (Facts.copy_first)
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -90,7 +100,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
             d.gpa.free(d.entries);
         }
         pub fn drafter(d: *Self) dr.Drafter {
-            return .{ .kind = "DFlash2", .ptr = d, .vtable = &vtable };
+            return .{ .kind = "DFlash2", .lazy = d.lazy_rows > 0, .ptr = d, .vtable = &vtable };
         }
         const vtable: dr.Drafter.VTable = .{ .taps = taps, .facts = facts, .open = open, .absorb = absorb, .hold = hold, .draft_round = draftRound, .held = held, .release = release };
         fn of(p: *anyopaque) *Self {
@@ -101,7 +111,23 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         }
         fn facts(p: *anyopaque) dr.Facts {
             const d = of(p);
-            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .stream_bytes = d.stream_bytes, .plain_guard = false, .batched = d.batched, .shared_heads = !d.lone_only, .prompt_reach = d.graph.config.span() - 1 };
+            return .{
+                .fixed_block = true,
+                .depth = d.depth,
+                .step_ms = d.step_ms,
+                .stream_bytes = d.stream_bytes,
+                .plain_guard = false,
+                .batched = d.batched,
+                .shared_heads = !d.lone_only,
+                .prompt_reach = d.graph.config.span() - 1,
+                .lazy_rows = d.lazy_rows,
+                .shared_costs = d.shared_costs,
+                .hold_costs = d.hold_costs,
+                .hold_row_ms = d.hold_row_ms,
+                .verify_row_ms = d.verify_row_ms,
+                .shared_most = d.shared_most,
+                .copy_first = d.copy_first,
+            };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
             for (d.entries) |*e| if (e.stream == s) return e;
@@ -116,23 +142,30 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
             if (cache == 0) return error.DFlash2Cache;
             e.* = .{ .stream = s, .context = .{ .cache = cache, .begin = 0, .end = 0 } };
         }
-        /// Committed rows in order; rows already held are skipped, a gap is refused.
+        /// Committed rows in order, a stream's back-to-back items as one; held rows are skipped, a gap is refused.
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = of(p);
-            for (items) |item| {
+            var joined: ?u64 = null; // where a run of one stream's back-to-back items began
+            for (items, 1..) |item, after| {
                 const e = try d.entry(item.stream);
                 e.count = 0;
                 if (item.rows != null) return error.DFlash2TreeRows;
+                const start = joined orelse item.start;
+                joined = null;
+                if (after < items.len and items[after].stream == item.stream and items[after].rows == null and items[after].start == item.start + item.features.rows) {
+                    joined = start;
+                    continue;
+                }
                 const end = item.start + item.features.rows;
                 if (end <= e.context.end) continue;
                 const span: u64 = d.graph.config.span();
                 // nothing kept yet (new or resumed stream): start at its first row or last window's if later
-                const first = @max(item.start, end -| (span - 1));
+                const first = @max(start, end -| (span - 1));
                 if (e.context.begin == e.context.end and first > e.context.end) e.context = .{ .cache = e.context.cache, .begin = first, .end = first };
-                if (item.start > e.context.end) return error.DFlash2ContextGap;
-                var positions: [chunk]u64 = undefined;
+                if (start > e.context.end) return error.DFlash2ContextGap;
+                var positions: [most_absorb]u64 = undefined;
                 while (e.context.end < end) {
-                    const n: u32 = @intCast(@min(chunk, end - e.context.end));
+                    const n: u32 = @intCast(@min(d.absorb_rows, most_absorb, end - e.context.end));
                     for (positions[0..n], 0..) |*q, i| q.* = e.context.end + i;
                     const view = try d.source.taps(d.source.ptr, item.stream, e.context.end, n);
                     const last = e.context.end + n;

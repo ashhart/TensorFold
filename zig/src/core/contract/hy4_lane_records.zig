@@ -16,10 +16,10 @@ fn regBytes(k: u32, sk: u32, sums: bool) u32 {
 }
 
 pub const records = blk: {
-    @setEvalBranchQuota(20000);
-    var out: [shapes.len * 2 * 3]M = undefined;
+    @setEvalBranchQuota(30000);
+    var out: [shapes.len * 3 * 3]M = undefined;
     var at = 0;
-    for ([_]u32{ 4, 8 }) |bits| for (shapes) |s| {
+    for ([_]u32{ 4, 6, 8 }) |bits| for (shapes) |s| {
         const head = std.fmt.comptimePrint("hy4 units lane q{d} n{d} k{d} sk{d}", .{ bits, s[0], s[1], s[2] });
         out[at] = .{ .name = head ++ " tf_lane_reg", .threads = 32 * s[2], .tg_memory = regBytes(s[1], s[2], false), .offline = false };
         out[at + 1] = .{ .name = head ++ " inline tf_lane_reg", .threads = 32 * s[2], .tg_memory = regBytes(s[1], s[2], true), .offline = false };

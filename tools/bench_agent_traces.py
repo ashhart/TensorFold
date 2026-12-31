@@ -160,7 +160,7 @@ def _merge_stream_tool_calls(acc, deltas):
 
 def _read_sse_reply(resp, t_start):
     """Read a streaming SSE chat completion response and measure real TTFT and decode span."""
-    content_parts, tool_acc, token_ids = [], {}, []
+    content_parts, reasoning_parts, tool_acc, token_ids = [], [], {}, []
     usage = finish_reason = server_token_sha = server_decode_tps = tf_token_ids = None
     t_first = t_last = None
     seen_done = False
@@ -205,6 +205,7 @@ def _read_sse_reply(resp, t_start):
             content_parts.append(delta["content"])
             emitted = True
         if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
+            reasoning_parts.append(delta["reasoning_content"])
             emitted = True
         raw_delta_tools = delta.get("tool_calls")
         if raw_delta_tools is not None:
@@ -230,7 +231,8 @@ def _read_sse_reply(resp, t_start):
     ttft_s = (t_first - t_start) if t_first is not None else (t_end - t_start)
     decode_span_s = (t_last - t_first) if (t_first is not None and t_last is not None and t_last > t_first) else None
     return {
-        "content": "".join(content_parts), "tool_calls": [tool_acc[k] for k in sorted(tool_acc)],
+        "content": "".join(content_parts), "reasoning_content": "".join(reasoning_parts),
+        "tool_calls": [tool_acc[k] for k in sorted(tool_acc)],
         "token_ids": final_token_ids, "server_token_sha": server_token_sha, "usage": usage,
         "finish_reason": finish_reason,
         "ttft_ms": round(check_finite_nonneg(ttft_s * 1000.0, "ttft_ms"), 3),
@@ -263,7 +265,8 @@ def _read_json_reply(resp, t_start):
     ttft_ms = tf_ttft_ms if tf_ttft_ms is not None else wall_ms
     raw_tools = msg.get("tool_calls")
     return {
-        "content": msg.get("content") or "", "tool_calls": [] if raw_tools is None else raw_tools,
+        "content": msg.get("content") or "", "reasoning_content": msg.get("reasoning_content") or "",
+        "tool_calls": [] if raw_tools is None else raw_tools,
         "token_ids": token_ids, "server_token_sha": server_token_sha,
         "usage": doc.get("usage"), "finish_reason": c0.get("finish_reason"),
         "ttft_ms": ttft_ms, "turn_wall_ms": wall_ms, "decode_span_s": None, "server_decode_tps": server_tps,
@@ -329,6 +332,10 @@ def execute_turn(base_url, model, messages, turn_spec, session_id, temperature, 
     )
     if comp_toks == 0 and not reply["content"] and not norm_tools:
         raise AssertionError(f"turn {turn_spec['turn']}: empty assistant response")
+    # Compare rendered output independently of token IDs; call IDs are transport metadata.
+    rendered = {"content": reply["content"], "reasoning_content": reply["reasoning_content"],
+                "tool_calls": [call["function"] for call in norm_tools], "finish_reason": reply["finish_reason"]}
+    output_sha = sha256_text(json.dumps(rendered, sort_keys=True, separators=(",", ":")))
     if reply["token_ids"]:
         resp_sha = sha256_text(",".join(str(t) for t in reply["token_ids"]))
         hash_basis = "token_ids"
@@ -359,6 +366,7 @@ def execute_turn(base_url, model, messages, turn_spec, session_id, temperature, 
         "completion_tokens": comp_toks, "decode_tok_s": decode_tps, "tool_calls_count": len(norm_tools),
         "tool_calls_valid": len(norm_tools), "expected_tool_call": turn_spec["expect_tool_call"],
         "finish_reason": reply["finish_reason"], "hash_basis": hash_basis, "response_sha256": resp_sha,
+        "_output_sha256": output_sha,
         "_assistant_msg": assistant_msg, "_tool_calls": norm_tools, "_token_ids": reply["token_ids"],
     }
 
@@ -510,6 +518,8 @@ def run_benchmark(args):
                 raise AssertionError(
                     f"greedy hash divergence at turn {r1['turn']}: {r1['response_sha256']} != {r2['response_sha256']}"
                 )
+            if r1["_output_sha256"] != r2["_output_sha256"]:
+                raise AssertionError(f"greedy output divergence at turn {r1['turn']}")
         greedy_invariant = True
 
     public_turns = [{k: v for k, v in r.items() if not k.startswith("_")} for r in pass1]

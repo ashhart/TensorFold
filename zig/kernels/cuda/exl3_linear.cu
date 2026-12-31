@@ -69,7 +69,17 @@ __device__ __forceinline__ void store4(void* p, int dtype, size_t i, const float
 }
 
 // The finished outputs of one row's 128 columns from their fp32 sums (4 a lane): H / sqrt(128), * svh, + bias.
+template <int K2 = 0>
 __device__ __forceinline__ void finish(float (&v)[4], int lane, const half* svh, const half* bias, int col) {
+    if constexpr (K2 > FITQ) {
+        const float* scale = reinterpret_cast<const float*>(svh) + col;
+        if constexpr (K2 == FITQ + 16) plain_finish(v, scale);
+        else fitq_finish(v, lane, scale, fitq_unit<K2>());
+        if (!bias) return;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = __fadd_rn(v[j], __half2float(__ldg(bias + col + j)));
+        return;
+    }
     fwht128(v, lane);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
@@ -80,10 +90,29 @@ __device__ __forceinline__ void finish(float (&v)[4], int lane, const half* svh,
     }
 }
 
+// Whether a program holds the next k step's words while it decodes this one (they must fit its registers).
+template <int K2>
+__host__ __device__ constexpr bool reads_ahead() { return K2 > FITQ ? lane_words<K2>() <= 6 : K2 <= 12; }
+
 // A k step's words for one lane: the step is 8 tiles back to back, each lane takes the same slice of every tile.
 template <int K2>
 __device__ __forceinline__ void load_step(const uint32_t* step, int lane, uint32_t (&raw)[8 * lane_words<K2>()]) {
     constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
+    if constexpr (K2 > FITQ) {
+        using C = typename FitqOf<K2>::C;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const uint32_t* tile = step + j * TW;
+            if constexpr (C::PLAIN) {
+#pragma unroll
+                for (int q = 0; q < LW; ++q) raw[j * LW + q] = __ldg(tile + tf_fitq2::word_at<C>(lane, q));
+            } else {
+                tf_fitq2::read_pairs<C>([&](int at) { return __ldg(reinterpret_cast<const uint2*>(tile + at)); }, lane,
+                                        raw + j * LW);
+            }
+        }
+        return;
+    }
     int word, offset;
     lane_start<K2>(lane, word, offset);
 #pragma unroll
@@ -144,7 +173,7 @@ extern "C" __global__ void __launch_bounds__(128) tf_exl3_rot_group(RotGroupArgs
 template <int K2, int CB, int WK>
 __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
     constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
-    constexpr bool PF = K2 <= 12;                             // the next k step's words load while this one decodes
+    constexpr bool PF = reads_ahead<K2>();                    // the next k step's words load while this one decodes
     constexpr int SR = 8 * LW;
     extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats
     __shared__ int last;
@@ -182,10 +211,17 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
 
         // x's fragments of k step kt: rows g (and g + 8): [0] [2] k 2t.., 2t + 8..; [1] [3] the same of row g + 8
         auto load_x = [&](int kt, uint32_t (&u)[4]) {
-            u[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t));
-            u[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8));
-            u[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t));
-            u[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8));
+            if constexpr (K2 > FITQ) {
+                u[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + input_at<K2>(t)));
+                u[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + input_at<K2>(t) + input_pair<K2>()));
+                u[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + input_at<K2>(t)));
+                u[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + input_at<K2>(t) + input_pair<K2>()));
+            } else {
+                u[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t));
+                u[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8));
+                u[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t));
+                u[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8));
+            }
         };
 #pragma unroll 1
         for (int i = 0; i < per_warp; ++i) {
@@ -238,7 +274,7 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
                         const float4 q = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + 4 * lane);
                         v[0] += q.x; v[1] += q.y; v[2] += q.z; v[3] += q.w;
                     }
-                    finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
+                    finish<K2>(v, lane, a.svh, a.bias, col0 + 4 * lane);
                     store4(a.y, a.y_dtype, (size_t)(m0 + rlo + r) * N + col0 + 4 * lane, v);
                 }
             } else {
@@ -269,7 +305,7 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
                         s.x += u.x; s.y += u.y; s.z += u.z; s.w += u.w;
                     }
                     float v[4] = {s.x, s.y, s.z, s.w};
-                    finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
+                    finish<K2>(v, lane, a.svh, a.bias, col0 + 4 * lane);
                     store4(a.y, a.y_dtype, (size_t)(m0 + r) * N + col0 + 4 * lane, v);
                 }
                 if (threadIdx.x == 0) a.counters[pass * NB + nb] = 0;   // every program of the block has arrived
@@ -283,7 +319,7 @@ __device__ __forceinline__ void linear_body(const LinearArgs& a, int bid) {
 template <int K2, int CB, int WK, int P>
 __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
     constexpr int TW = tile_words<K2>(), LW = lane_words<K2>();
-    constexpr bool PF = K2 <= 12;
+    constexpr bool PF = reads_ahead<K2>();
     constexpr int SR = 8 * LW;
     extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats
     __shared__ int last;
@@ -385,7 +421,7 @@ __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
                         const float4 o = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + 4 * lane);
                         v[0] += o.x; v[1] += o.y; v[2] += o.z; v[3] += o.w;
                     }
-                    finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
+                    finish<K2>(v, lane, a.svh, a.bias, col0 + 4 * lane);
                     store4(a.y, a.y_dtype, (size_t)(m0 + rlo + r) * N + col0 + 4 * lane, v);
                 }
             } else {
@@ -416,7 +452,7 @@ __device__ __forceinline__ void linear_mpg_body(LinearArgs a) {
                         s4.x += v4.x; s4.y += v4.y; s4.z += v4.z; s4.w += v4.w;
                     }
                     float v[4] = {s4.x, s4.y, s4.z, s4.w};
-                    finish(v, lane, a.svh, a.bias, col0 + 4 * lane);
+                    finish<K2>(v, lane, a.svh, a.bias, col0 + 4 * lane);
                     store4(a.y, a.y_dtype, (size_t)(m0 + r) * N + col0 + 4 * lane, v);
                 }
                 if (threadIdx.x == 0) a.counters[pass * NB + nb] = 0;
@@ -443,6 +479,7 @@ TF_EXL3_CODEBOOK(2) // mul1
 TF_EXL3_WIDTHS(3, 2) TF_EXL3_WIDTHS(5, 2) TF_EXL3_WIDTHS(7, 2) TF_EXL3_WIDTHS(9, 2)
 TF_EXL3_WIDTHS(11, 2) TF_EXL3_WIDTHS(13, 2)
 TF_EXL3_CODEBOOK(1) // mcg
+TF_EXL3_WIDTHS(5, 1) // 2.5-bit mcg
 TF_EXL3_CODEBOOK(0) // inst3
 // The mid-M kernels for the mul1 widths a dense family serves (3 to 6 bits), P = 1 (17-48 rows) and 2 (49-128).
 #define TF_EXL3_MPG(K2, WK, P)                                                           \
@@ -464,14 +501,14 @@ struct GroupArgs {
 __device__ __forceinline__ int group_member(const tf_exl3::GroupArgs& g, int b) {
     return b < g.ends[0] ? 0 : b < g.ends[1] ? 1 : 2;
 }
-extern "C" __global__ void __launch_bounds__(128) tf_exl3_group_8_2_4(tf_exl3::GroupArgs g) {
-    const int b = blockIdx.x, i = group_member(g, b);
-    tf_exl3::linear_body<8, 2, 4>(g.l[i], b - (i ? g.ends[i - 1] : 0));
-}
-extern "C" __global__ void __launch_bounds__(256) tf_exl3_group_8_2_8(tf_exl3::GroupArgs g) {
-    const int b = blockIdx.x, i = group_member(g, b);
-    tf_exl3::linear_body<8, 2, 8>(g.l[i], b - (i ? g.ends[i - 1] : 0));
-}
+#define TF_EXL3_GROUP(K2, WK)                                                                                     \
+    extern "C" __global__ void __launch_bounds__((WK) * 32) tf_exl3_group_##K2##_2_##WK(tf_exl3::GroupArgs g) { \
+        const int b = blockIdx.x, i = group_member(g, b);                                                      \
+        tf_exl3::linear_body<K2, 2, WK>(g.l[i], b - (i ? g.ends[i - 1] : 0));                                  \
+    }
+TF_EXL3_GROUP(8, 4) TF_EXL3_GROUP(8, 8)
+TF_EXL3_GROUP(72, 4) TF_EXL3_GROUP(72, 8) // FITQ's 4 bits
+#undef TF_EXL3_GROUP
 // A visit's projections (Inkling 2: q, gate, r, k, v): up to five layers of one K, each its own input rows and scales.
 struct RotGroup5Args {
     const void* x[5];
@@ -507,6 +544,8 @@ TF_EXL3_GROUP5(tf_exl3_group5_10_2_4, 10, 4)
 TF_EXL3_GROUP5(tf_exl3_group5_10_2_8, 10, 8)
 TF_EXL3_GROUP5(tf_exl3_group5_12_2_4, 12, 4)
 TF_EXL3_GROUP5(tf_exl3_group5_12_2_8, 12, 8)
+// FITQ 2.0 layers of 4 and 6 bits, and plain8: svh is fp32 [n], unit * s_row with the output's sign.
+TF_EXL3_WIDTHS(72, 2) TF_EXL3_WIDTHS(76, 2) TF_EXL3_WIDTHS(80, 2)
 #undef TF_EXL3_GROUP5
 #undef TF_EXL3_CODEBOOK
 #undef TF_EXL3_WIDTHS

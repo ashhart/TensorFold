@@ -62,6 +62,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_HY4_LAYERS", .scope = .cuda, .kind = .size, .forms = "a whole layer count for Hy4-flash (unset: all layers)" },
     .{ .name = "TF_HY4_DFLY", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (built-in 5-layer DFly2 speculative drafting on Hy4-flash CUDA; default 1)" },
     .{ .name = "TF_HY4_DFLY_FP8_HEAD", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 packs DFly2's draft-only lm_head as 1x64 FP8G while verification keeps bf16; default 1)" },
+    .{ .name = "TF_HY4_DFLY_FP8_LAYERS", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps DFly2.1 draft layers in stored bf16; 1 packs BF16 DFly2.1 draft-layer projections as 1x64 FP8G while verification keeps bf16)" },
     .{ .name = "TF_HY4_DFLY_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (CUDA Graph replay for DFly2 draft steps on Hy4-flash CUDA; default 1)" },
     .{ .name = "TF_HY4_SWA_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (CUDA Graph replay for sliding-window decode layers on Hy4-flash CUDA; default 1)" },
     .{ .name = "TF_HY4_SHARD_REP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 shards replicated qkv_a and latent_down decode rows across ranks; default 1)" },
@@ -122,7 +123,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_NEMOTRON_SALM_DRAFT_COVERAGE", .scope = .nemotron, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_NEMOTRON_SALM_MTP_4BIT", .scope = .nemotron, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_HY4_ENGRAM", .scope = .metal, .kind = .word, .words = &.{ "nvme", "ram", "gpu" }, .forms = "nvme, ram or gpu (where Hy4-flash's Engram tables live; default nvme)" },
-    .{ .name = "TF_HY4_DRAFT_BITS", .scope = .metal, .kind = .u32, .only = &.{ 4, 8, 16 }, .forms = "4, 8 or 16 (Hy4-flash's DFly2 linears quantized at load; default 16, BF16)" },
+    .{ .name = "TF_HY4_DRAFT_BITS", .scope = .metal, .kind = .u32, .only = &.{ 4, 6, 8, 16 }, .forms = "4, 6, 8 or 16 (Hy4-flash's DFly2 linears quantized at load; default 16, BF16)" },
     .{ .name = "HF_TOKEN", .scope = .hub, .kind = .path, .trim = " \t\n\r\x0b\x0c", .forms = "a Hugging Face token without control characters (pull only)" },
     .{ .name = "HUGGING_FACE_HUB_TOKEN", .scope = .hub, .kind = .path, .trim = " \t\n\r\x0b\x0c", .forms = "a Hugging Face token without control characters (pull only)" },
     .{ .name = "HF_TOKEN_PATH", .scope = .hub, .kind = .path, .forms = "a path without control characters to the Hugging Face token file (pull only)" },
@@ -157,6 +158,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_METAL_EARLY_DRAFT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1: commit built-in MTP drafts early and reuse one-stream absorb outputs; default 0)" },
     .{ .name = "TF_GLM_PREFILL_OVERLAP", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_DSA_COLUMNS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 shards DSA output columns: Flash's BF16 or MXFP8 q_a|kv_a and BF16 indexer.qb over exactly two tiled ranks, full GLM's q_a|kv_a over exactly three; unset or blank keeps replicated weights)" },
+    .{ .name = "TF_GLM_KV_RANKS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 puts one sequence's latent rows over full GLM's ranks; unset or blank keeps them on every rank)" },
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
@@ -181,6 +183,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_MUSE_GLIMMER_CVEC", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "GGUF v3 control vector path for Muse-Glimmer (unset or blank keeps it off)" },
     .{ .name = "TF_MUSE_GLIMMER_CVEC_SCALE", .scope = .cuda, .kind = .signed_real, .forms = "finite control-vector scale multiplier (default 1.0)" },
     .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "inclusive layer range FIRST:LAST for Muse-Glimmer control vector (default 1:51)" },
+    .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables Metal 4 NAX GQA=16 multi-row tree/linear Split-K attention for Muse-Glimmer EXL3; non-exact; refused before M5 or on non-EXL3)" },
     .{ .name = "TF_Q35_DFLASH_DIRECT_ABSORB", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules ++ @import("environment_diffusion_rules.zig").rules;
 
@@ -213,6 +216,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_MUSE_GLIMMER_CVEC", .raw = "/tmp/vec.gguf", .n = 0 },
             .{ .name = "TF_MUSE_GLIMMER_CVEC_SCALE", .raw = "1.0", .n = @bitCast(@as(f64, 1.0)) },
             .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .raw = "1:51", .n = 0 },
+            .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .raw = "0", .n = 0 },
+            .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .raw = "1", .n = 1 },
         };
     };
 }
@@ -221,6 +226,8 @@ test "environment: Ling rank and world reject out-of-range values" {
     const e = @import("environment.zig");
     try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_RANK", "2"));
     try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_WORLD", "3"));
+    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_MUSE_GLIMMER_NAX_TREE_ATTN", "true"));
+    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_MUSE_GLIMMER_NAX_TREE_ATTN", "2"));
 }
 
 test {

@@ -80,6 +80,10 @@ pub fn evalUpdateBlock(
     layernorm: bool,
     weighted: bool,
     eps: f32,
+    pos3: ?[]const i32,
+    frame_end: usize,
+    mrope_delta: i32,
+    hw_n: usize,
     acc: ?c.Accum,
     order: g.Order,
     dst: []f64,
@@ -131,7 +135,13 @@ pub fn evalUpdateBlock(
             const pi = d >> 1;
             const x0 = nv[2 * pi];
             const x1 = nv[2 * pi + 1];
-            const ang: f64 = @as(f64, inv_freq[pi]) * @as(f64, @floatFromInt(@as(i64, @intCast(blk * csa_ratio)) + rope_base));
+            const axis: usize = if (hw_n > 0 and hw_n <= 32) (if (pi < hw_n) (if ((pi & 1) == 0) 1 else 2) else 0) else 0;
+            const seq_p: i64 = @intCast(blk * csa_ratio);
+            const rp: i64 = if (pos3 != null and seq_p >= 0 and seq_p < @as(i64, @intCast(frame_end)))
+                @as(i64, pos3.?[@as(usize, @intCast(seq_p)) * 3 + axis]) + rope_base
+            else
+                seq_p + mrope_delta + rope_base;
+            const ang: f64 = @as(f64, inv_freq[pi]) * @as(f64, @floatFromInt(rp));
             const sv = @sin(ang);
             const cv = @cos(ang);
             const rot = if ((d & 1) == 0) x0 * cv - x1 * sv else x1 * cv + x0 * sv;

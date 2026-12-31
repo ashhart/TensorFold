@@ -9,6 +9,7 @@ const b16 = @import("cuda_b16.zig");
 pub const Proj = union(enum) {
     exl3: cuda.exl3.Weight,
     exl3_pair: [2]cuda.exl3.Weight,
+    exl3_beside: struct { first: cuda.exl3.Weight, rest: u64 }, // the first outputs packed, the rest bf16
     bf16: u64,
     fp8g: cuda.qmmf.Weight,
     mxfp8: cuda.qmmf.Weight,
@@ -16,6 +17,7 @@ pub const Proj = union(enum) {
     tfq3_pair: [2]cuda.tfq3.DenseWeight,
     tfq5: cuda.tfq5.DenseWeight,
     tfq5_pair: [2]cuda.tfq5.DenseWeight,
+    tfq6: cuda.tfq6.DenseWeight,
 };
 
 /// x [m][k] (rows `x_stride` apart) by `w` into out [m][n]: bf16, or fp32 with `wide`; `part` the bf16 path's slices.
@@ -31,6 +33,12 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
             const r = set.mul1 orelse return error.FormatNotLoaded;
             try r.run(stream, p[0], x, x_stride, out, n, m, wide, set.prompt);
             return r.run(stream, p[1], x, x_stride, out + @as(usize, p[0].n) * (if (wide) @as(usize, 4) else 2), n, m, wide, set.prompt);
+        },
+        .exl3_beside => |p| {
+            if (p.first.k != k or n <= p.first.n) return error.ShapeMismatch;
+            const r = set.mul1 orelse return error.FormatNotLoaded;
+            try r.run(stream, p.first, x, x_stride, out, n, m, wide, set.prompt);
+            return r.besides(set, stream, p.rest, x, x_stride, out, part, m, n, p.first.n, k, wide);
         },
         .bf16 => |p| return b16.matmul(set, stream, x, x_stride, p, out, part, m, n, k, wide),
         .fp8g, .mxfp8 => |q| {
@@ -72,6 +80,11 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
             if (q.n != n or q.k != k) return error.ShapeMismatch;
             const tk = set.tfq5 orelse return error.FormatNotLoaded;
             return tk.dense(stream, q, x, x_stride, out, n, m, false, wide, set.tfq5_prefill);
+        },
+        .tfq6 => |q| {
+            if (q.n != n or q.k != k) return error.ShapeMismatch;
+            const tk = set.tfq6 orelse return error.FormatNotLoaded;
+            return tk.projectA8(stream, q, x, x_stride, out, n, m, false, wide);
         },
         .tfq5_pair => |p| {
             if (p[0].n + p[1].n != n or p[0].k != k or p[1].k != k) return error.ShapeMismatch;

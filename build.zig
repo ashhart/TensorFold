@@ -57,7 +57,6 @@ fn poolChecks(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.B
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = checks })).step);
     test_step.dependOn(step);
 }
-
 pub fn build(b: *std.Build) void {
     @import("zig/build/fixed_cpu.zig").apply(b); // first: everything below compiles for the host it sets
     // -Dgpu: one server for one GPU, nothing else (zig/build/product.zig)
@@ -81,7 +80,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/boot_profile_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
-    @import("zig/build/residency_host.zig").steps(b);
+    @import("zig/build/residency_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/tokenizer_host.zig").steps(b);
     @import("zig/build/cluster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/oecp_cxl_host.zig").steps(b, selected_optimize orelse .debug);
@@ -217,6 +216,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen4_metal_fitq_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_mtp_qsa_host.zig").steps(b, optimize, test_step);
     @import("zig/build/qwen4_fused_router_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/qwen4_expert_source_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_hc_cascade_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
     @import("zig/build/fsr.zig").steps(b, test_step);
@@ -498,7 +498,7 @@ pub fn build(b: *std.Build) void {
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
     @import("zig/build/vulkan_greedy_words.zig").tests(b, test_step);
     const vulkan_options = vulkan_build.options(b); // declared on every target, used only with -Dvulkan=true
-    vulkan_build.sourceTests(b, test_step);
+    vulkan_build.sourceTests(b, test_step, selected_optimize orelse .debug, vulkan_options);
     if (with_vulkan) {
         vulkan_build.steps(b, target, optimize, test_step, vulkan_options);
         @import("zig/build/vulkan_model.zig").steps(b, target, optimize, test_step, vulkan_options, build_options);
@@ -516,15 +516,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .debug,
     }) });
     b.step("test-comb-host", "Comb topology, target acceptance and allocation failure without a GPU").dependOn(&b.addRunArtifact(comb_tests).step);
-    const disk_cpu = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/src/glm_disk_tests.zig"),
-        .target = b.graph.host,
-        .optimize = .debug,
-        .link_libc = true,
-        .imports = &.{.{ .name = "lanes", .module = lanes_cpu }},
-    }) });
-    const learn_recovery = b.step("test-learn-recovery", "CPU learned-state recovery and admission tests");
-    for (@import("zig/build/shard_helper.zig").attach(b, learn_recovery, disk_cpu, 4)) |run| test_step.dependOn(&run.step);
+    @import("zig/build/learn_recovery.zig").steps(b, test_step, lanes_cpu);
     @import("zig/build/qwen27_required.zig").tests(b, lanes_cpu);
     glm_expiry_build.steps(b, test_step, lanes_cpu);
     const warning = b.addExecutable(.{ .name = "learned-warning-test", .root_module = b.createModule(.{

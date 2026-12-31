@@ -27,6 +27,9 @@ pub const index_ring = 2 * prefill_rows;
 /// A solo prompt pass's rows (TF_GLM_CHUNK_SOLO): a whole ring, which a rebase at a grid point leaves it.
 pub const solo_rows = index_ring;
 
+const b16Shapes = @import("cuda_state_shapes.zig").b16Shapes;
+const loop_mod = @import("cuda_loop.zig");
+const kv_ranks = @import("cuda_kv_ranks.zig");
 const Arena = @import("cuda_state_arena.zig").Arena;
 const arena = @import("cuda_state_arena.zig").arena;
 /// Rows a KV page holds: one dense latent chunk (latent.chunk), and the keys of its 128 pools.
@@ -102,46 +105,17 @@ fn stateSizes(gpa: std.mem.Allocator, w: *const weights.Weights, capacity: usize
     try sizes.appendSlice(gpa, &.{ nk * window_rows * n * 4, nk * window_rows * n * 2, nk * window_rows * n * 4, nk * window_rows * s.kda.len() * 4 });
     const lc_bytes = try latent.cacheBytes(capacity, c.latentRow(), kv8);
     const shape = shapeOf(w);
+    const part = if (c.kv_ranks) kv_ranks.localRows(capacity, s.world) * kv_ranks.rowBytes(c) else lc_bytes; // the MTP layer's stay whole
     for (0..nd + 1) |j| { // a shared layer's cache: its latent rows alone
         const keep: usize = @intFromBool(j < nd or head);
         const k: usize = @intFromBool(shape.pooled(j)) * keep;
-        try sizes.appendSlice(gpa, &.{ rows * keep * lc_bytes, k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * pk_rows * c.i_dim * 2 });
+        try sizes.appendSlice(gpa, &.{ rows * keep * (if (j < nd) part else lc_bytes), k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * pk_rows * c.i_dim * 2 });
     }
+    try sizes.append(gpa, loop_mod.Keys.bytes(c, w.layers.len)); // GLM-5.4's second keys, apart from the words after them that a kept state copies whole
     try sizes.appendSlice(gpa, &.{ 4, c.hidden * 2 }); // MTP position and sequence-owned first-draft row
     if (table) |t| try sizes.append(gpa, t * 4);
     if (table) |t| if (ltable) try sizes.append(gpa, t * 4);
     return sizes.toOwnedSlice(gpa);
-}
-/// A rank's B16 matmul shapes ([n, k]) whose split-K partials the buffers hold.
-fn b16Shapes(w: *const weights.Weights) [12][2]usize {
-    const c = &w.config;
-    const s = &w.share;
-    const n = s.kda.len() * c.kda_dim;
-    const kw = @import("cuda_kda_block.zig").rowWidth(s.kda.len()); // TF_GLM_KDA_PAD
-    const row = c.latentRow(); // kv_a: the latent, then its roped key columns
-    const qh = c.nope + c.rope; // a q head
-    return .{
-        .{ kw, c.hidden },                  .{ n, c.kda_dim },                    .{ c.hidden, n },
-        .{ c.q_lora + row, c.hidden },      .{ s.mla.len() * qh, c.q_lora },      .{ c.i_dim + c.i_heads, c.hidden },
-        .{ c.i_heads * c.i_dim, c.q_lora }, .{ c.hidden, s.mla.len() * c.v_dim }, .{ 2 * s.shared.len(), c.hidden },
-        .{ c.hidden, 2 * c.hidden }, // the MTP head's eh_proj
-        if (c.exl3) .{ 2 * s.dense.len(), c.hidden } else .{ c.hidden, 2 * c.hidden }, // bf16 dense layers: [gate | up]
-        if (c.exl3) .{ c.hidden, s.dense.len() } else .{ c.hidden, 2 * c.hidden }, // and down
-    };
-}
-
-test "GLM TP3: existing scratch covers raw projections through the 127-row split-K boundary" {
-    const c = @import("config.zig").Config{};
-    const Share = @import("cuda_shard.zig").Share;
-    for (0..3) |rank| {
-        const w: weights.Weights = .{ .gpa = std.testing.allocator, .config = c, .share = try Share.of(&c, rank, 3) };
-        const shapes = b16Shapes(&w);
-        for ([_]usize{ 1, 17, 64, 65, 127, 128, 2066 }) |rows| {
-            var planned: usize = 4;
-            for (shapes) |shape| planned = @max(planned, b16.partBytes(@min(rows, b16.rows_from - 1), shape[0], shape[1]));
-            for (shapes[0..2]) |shape| try std.testing.expect(b16.partBytes(rows, shape[0], shape[1]) <= planned);
-        }
-    }
 }
 /// selectTokens' `ls` bytes in a Buffers and its decode select's rows of bit words (0 on a prompt's buffers).
 fn selectLs(rows: usize, prefill: bool, seg: usize, np_max: usize) struct { bytes: usize, bits_rows: usize } {
@@ -171,6 +145,7 @@ test "GLM buffers: a paired chunk keeps its own token lists, which its shared in
 
 test {
     _ = @import("cuda_state_fused_test.zig");
+    _ = @import("cuda_state_shapes.zig");
 }
 /// The partials' row count: dense calls, or one sparse call; a fused launch reads none, roped rows never fuse.
 pub fn partialRows(latent_row: usize, width: usize, rows: usize, prefill: bool, seg: usize, capacity: usize, fuse_rows: usize) usize {
@@ -209,6 +184,8 @@ pub const Buffers = struct {
     mcat: u64, // bf16 [rows][2 dims]: [enorm(me) | hnorm(hin)]
     mx: u64, // bf16 [rows][dims]: its stream
     part: u64, // fp32 [rows][dims]: this rank's partial rows a split exchange sends from
+    loop: ?loop_mod.Scratch = null, // GLM-5.4: the first cycle's picks and each cycle's input
+    kv_ranks: ?kv_ranks.Room = null, // TF_GLM_KV_RANKS: the window's stored rows and the bank they are gathered into
 
     pub fn init(d: *const cuda.Driver, w: *const weights.Weights, rows: usize, prefill: bool, capacity: usize, mla_ovn: glue.Mla) !Buffers {
         return make(d, w, rows, prefill, capacity, rows, prefill, null, false, mla_ovn);
@@ -259,7 +236,7 @@ pub const Buffers = struct {
         const qh: usize = c.nope + c.rope; // a q head
         const part_rows = if (prefill) @min(rows, dsa_block.prompt_att_rows) else seg;
         const nch = latent.chunksFor(@min(capacity, dense_reach) + seg);
-        const width: usize = c.keyWidth(); // a token list (sparse.Geometry.width)
+        const width: usize = c.keyWidth() + if (c.loop.body > 0) c.loop.window else 0; // a token list, GLM-5.4's with its window
         const partial_rows = partialRows(row, width, rows, prefill, seg, capacity, mla_ovn.fuse_rows);
         const np_max = capacity / c.kpool;
         const sel = selectLs(rows, prefill, seg, np_max);
@@ -387,9 +364,15 @@ pub const Buffers = struct {
             }
             return t;
         }
+        errdefer out.arena.buf.free();
+        out.loop = try loop_mod.Scratch.init(d, c, rows);
+        errdefer if (out.loop) |*x| x.buf.free();
+        out.kv_ranks = try kv_ranks.Room.init(d, c, rows, prefill, capacity, w.share.world);
         return out;
     }
     pub fn deinit(b: *Buffers) void {
+        if (b.kv_ranks) |*x| x.free();
+        if (b.loop) |*x| x.buf.free();
         b.arena.buf.free();
         b.* = undefined;
     }
@@ -432,6 +415,7 @@ pub const State = struct {
     ltable: u64 = 0, // TF_GLM_KV_SPLIT: its latent rows' table, after `table` (the same ids until rows have owners)
     kv8: bool = false, // E4M3 latent rows (codes and fp32 scales): on pages each part holds both
     head: bool = true, // the target MTP head's cache holds rows (and on pages takes the pages' last part)
+    loop: ?loop_mod.Keys = null, // GLM-5.4: the looped layers' second key sets
     pages: []const u32 = &.{}, // on pages: the page ids its table holds, in row order (none while no stream holds it)
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const weights.Weights, capacity: usize) !State {
@@ -486,13 +470,14 @@ pub const State = struct {
         const rings = try gpa.alloc(u64, 2 * (nd + 1));
         for (0..nd + 1) |j| rings[2 * j ..][0..2].* = .{ p[9 + 4 * j], p[10 + 4 * j] };
         const ring_rows = @min(capacity, shapeOf(w).keys);
-        var st: State = .{ .pool = c.kpool, .ring_rows = ring_rows, .ring_row = c.i_dim * 2, .rings = rings, .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cur = cur, .heads = s.kda.len(), .mtp_caches = .{ .lc = p[8 + 4 * nd], .ls = if (kv8 and head) p[8 + 4 * nd] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * nd], .ig = p[10 + 4 * nd], .pk = p[11 + 4 * nd], .pk_rows = if (head) pk_rows else 0 }, .mtp_pos_dev = p[12 + 4 * nd], .prompt_hidden = p[13 + 4 * nd], .kda_layers = nk, .caches = caches, .conv_c = 3 * n, .rec_layer = s.kda.len() * kda.dk * kda.dv * 4, .proj_layer = window_rows * kw, .proj_row = kw, .kv8 = kv8, .head = head };
+        var st: State = .{ .pool = c.kpool, .ring_rows = ring_rows, .ring_row = c.i_dim * 2, .rings = rings, .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cur = cur, .heads = s.kda.len(), .mtp_caches = .{ .lc = p[8 + 4 * nd], .ls = if (kv8 and head) p[8 + 4 * nd] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * nd], .ig = p[10 + 4 * nd], .pk = p[11 + 4 * nd], .pk_rows = if (head) pk_rows else 0 }, .mtp_pos_dev = p[13 + 4 * nd], .prompt_hidden = p[14 + 4 * nd], .kda_layers = nk, .caches = caches, .conv_c = 3 * n, .rec_layer = s.kda.len() * kda.dk * kda.dv * 4, .proj_layer = window_rows * kw, .proj_row = kw, .kv8 = kv8, .head = head };
         if (paged) |q| {
-            st.table = p[14 + 4 * nd];
-            if (q.split) st.ltable = p[15 + 4 * nd];
+            st.table = p[15 + 4 * nd];
+            if (q.split) st.ltable = p[16 + 4 * nd];
             st.capacity = 0; // no rows until a stream's pages are mapped
             st.place(w, q);
         }
+        st.loop = loop_mod.Keys.init(d, c, w.layers.len, p[12 + 4 * nd]);
         return st;
     }
 
@@ -527,6 +512,7 @@ pub const State = struct {
     pub fn restoreHost(st: *State, stream: cuda.Stream, pos: usize, mtp_len: usize, cur: []const u1, bases: [2]usize) !void {
         @memcpy(st.cur, cur);
         st.setBases(bases[0], bases[1]);
+        if (st.loop) |*k| k.hold(pos);
         st.pending = 0;
         st.prompt = false;
         try st.setPos(stream, pos);

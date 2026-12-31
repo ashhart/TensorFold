@@ -148,6 +148,11 @@ def start_mock_server(fault=None, cold_delay_s=0.025, warm_delay_s=0.001, chunk_
             if active_fault == "malformed_tool_args":
                 tool_args = "{not-valid-json"
 
+            replay = sess_hdr and sess_hdr.endswith("-r2")
+            if replay and active_fault == "argument_drift":
+                tool_args = '{"path":"other.zig"}'
+            call_id = "another-id" if replay and active_fault == "id_drift" else f"call_{turn_idx}"
+            thought = "other" if replay and active_fault == "reasoning_drift" else ""
             emit_tool = need_tool and active_fault != "silent_tool_drop"
             usage = {
                 "prompt_tokens": prompt_toks, "completion_tokens": len(tok_ids),
@@ -165,12 +170,12 @@ def start_mock_server(fault=None, cold_delay_s=0.025, warm_delay_s=0.001, chunk_
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                chunks = []
+                chunks = [{"choices": [{"delta": {"reasoning_content": thought}}]}] if thought else []
                 if active_fault == "bad_sse_tool_delta":
                     chunks.append({"choices": [{"delta": {"tool_calls": ["corrupt-item"]}}]})
                 elif emit_tool:
                     half = len(tool_args) // 2
-                    chunks.append({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": f"call_{turn_idx}", "type": "function", "function": {"name": tool_name, "arguments": tool_args[:half]}}]}}]})
+                    chunks.append({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": call_id, "type": "function", "function": {"name": tool_name, "arguments": tool_args[:half]}}]}}]})
                     chunks.append({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": tool_args[half:]}}]}}]})
                 else:
                     chunks.append({"choices": [{"delta": {"content": f"step-{turn_idx} "}}]})
@@ -190,10 +195,12 @@ def start_mock_server(fault=None, cold_delay_s=0.025, warm_delay_s=0.001, chunk_
                 return
 
             msg = {"role": "assistant", "content": "" if emit_tool else f"step-{turn_idx} verified."}
+            if thought:
+                msg["reasoning_content"] = thought
             if active_fault == "bad_json_tool_calls":
                 msg["tool_calls"] = ""
             elif emit_tool:
-                msg["tool_calls"] = [{"id": f"call_{turn_idx}", "type": "function", "function": {"name": tool_name, "arguments": tool_args}}]
+                msg["tool_calls"] = [{"id": call_id, "type": "function", "function": {"name": tool_name, "arguments": tool_args}}]
             self._send_json(200, {
                 "choices": [{"message": msg, "finish_reason": "tool_calls" if emit_tool else "stop"}],
                 "usage": usage, "tensorfold": tf_block,
@@ -323,6 +330,22 @@ class AgentTraceBenchTest(unittest.TestCase):
                 argv = ["--url", url, "--turns", "2"] + (["--no-stream"] if no_stream else [])
                 with self.subTest(fault=fault), self.assertRaises(exc_type):
                     bench.run_benchmark(bench.parse_args(argv))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_repeat_compares_rendered_reply_even_when_token_ids_match(self):
+        for fault in ("argument_drift", "reasoning_drift", "id_drift"):
+            srv, url, _ = start_mock_server(fault=fault, cold_delay_s=0.001)
+            try:
+                for flags in ([], ["--no-stream"]):
+                    with self.subTest(fault=fault, flags=flags):
+                        args = bench.parse_args(["--url", url, "--turns", "1", "--verify-repeat", *flags])
+                        if fault == "id_drift":
+                            self.assertTrue(bench.run_benchmark(args)["summary"]["greedy_hash_invariant"])
+                        else:
+                            with self.assertRaisesRegex(AssertionError, "output divergence at turn 1"):
+                                bench.run_benchmark(args)
             finally:
                 srv.shutdown()
                 srv.server_close()

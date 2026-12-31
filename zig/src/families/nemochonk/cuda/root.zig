@@ -1,6 +1,7 @@
 // Native TensorFold CUDA SM12.1 backend for Mistral 5 Nano (NemoChonk).
 pub const config = @import("../config.zig");
 pub const kernel_types = @import("kernel_types.zig");
+pub const head_screen = @import("head_screen.zig");
 pub const kernels = @import("kernels.zig");
 pub const kernels_exl3 = @import("kernels_exl3.zig");
 pub const kernels_tp = @import("kernels_tp.zig");
@@ -33,6 +34,7 @@ pub const backend = @import("backend.zig");
 
 test {
     _ = config;
+    _ = head_screen;
     _ = kernels_exl3;
     _ = tp;
     _ = tp_identity;
