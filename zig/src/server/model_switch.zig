@@ -439,20 +439,17 @@ fn closeOutgoing(srv: *Server, sw: *Switch) bool {
     sw.mutex.unlock(srv.io);
     if (done) return true;
     srv.stopKeepalive();
-    var closed = false;
-    if (srv.idle_manager) |m| {
-        const allowance = if (sw.plan) |p| p.persistent else api.Owned{};
-        closed = switch (idle_unload.closeForSwitch(m, allowance)) {
-            .closed, .nothing_resident => true,
-            .stay_resident => false,
-        };
-    } else {
+    const closed = if (srv.idle_manager) |m|
+        idle_unload.closeForSwitch(m, if (sw.plan) |p| p.persistent else api.Owned{}) != .stay_resident
+    else blk: {
         srv.load.detach(false);
         srv.load.markParked();
+        sw.mutex.lockUncancelable(srv.io);
         if (sw.stand_in) |stub| srv.engine = stub.engine();
+        sw.mutex.unlock(srv.io);
         sw.re.close_held(sw.re.ctx);
-        closed = true;
-    }
+        break :blk true;
+    };
     sw.mutex.lockUncancelable(srv.io);
     sw.readings.engine_closed = closed;
     sw.mutex.unlock(srv.io);
