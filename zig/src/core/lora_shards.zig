@@ -117,15 +117,27 @@ pub const Job = struct {
     }
 };
 
-/// Equivalent language-model prefixes across dense HF checkpoints, MLX conversions and PEFT adapters (longest first).
-const lm_prefixes = [_][]const u8{
-    "model.language_model.",
-    "language_model.model.",
-    "language_model.",
-};
+/// Legacy prefix rewrites between a dense source and an MLX conversion: (dense, shipped), tried both ways.
+const prefix_rewrites = [_][2][]const u8{.{ "model.language_model.", "language_model.model." }};
+
+/// Equivalent language-model prefixes tried as fallback when no exact/legacy pair resolves (longest first).
+const lm_prefixes = [_][]const u8{ "model.language_model.", "language_model.model.", "language_model." };
 
 /// One module's name in the dense source and in the shipped checkpoint.
 pub const Names = struct { dense: []const u8, shipped: []const u8 };
+
+fn appendLegacy(arena: Allocator, out: *std.ArrayList(Names), has_dense: bool, module: []const u8) !void {
+    try out.append(arena, .{ .dense = module, .shipped = module });
+    for (prefix_rewrites) |r| {
+        if (std.mem.startsWith(u8, module, r[0])) {
+            try out.append(arena, .{ .dense = module, .shipped = try std.fmt.allocPrint(arena, "{s}{s}", .{ r[1], module[r[0].len..] }) });
+        }
+        if (std.mem.startsWith(u8, module, r[1])) {
+            const other = try std.fmt.allocPrint(arena, "{s}{s}", .{ r[0], module[r[1].len..] });
+            try out.append(arena, if (has_dense) .{ .dense = other, .shipped = module } else .{ .dense = module, .shipped = other });
+        }
+    }
+}
 
 /// Candidate spellings of `module` across equivalent language-model prefixes: exact name first, no duplicates.
 fn lmCandidates(arena: Allocator, module: []const u8) ![]const []const u8 {
@@ -142,34 +154,62 @@ fn lmCandidates(arena: Allocator, module: []const u8) ![]const []const u8 {
     return out.items;
 }
 
-/// `module`'s dense and shipped names, in either namespace: the pair both folders hold a weight for, or SHIPPED's.
-pub fn resolve(arena: Allocator, w: *Io.Writer, dense: ?*Shards, shipped: *Shards, module: []const u8) !Names {
-    const names = try lmCandidates(arena, module);
-    var list: std.ArrayList(u8) = .empty;
-    const d = dense orelse {
-        var found: std.ArrayList([]const u8) = .empty;
-        for (names) |name| {
-            const in_shipped = (try shipped.get(try std.fmt.allocPrint(arena, "{s}.weight", .{name}))) != null;
-            try list.print(arena, "{s}{s}.weight {s}", .{ if (list.items.len == 0) "" else "; ", name, if (in_shipped) "found" else "missing" });
-            if (in_shipped) try found.append(arena, name);
-        }
-        if (found.items.len == 0) return refuse(w, module, try std.fmt.allocPrint(arena, "not found in the checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
-        if (found.items.len > 1) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name resolves (tried: {s})", .{list.items}));
-        return .{ .dense = module, .shipped = found.items[0] };
-    };
-    var d_found: std.ArrayList([]const u8) = .empty;
-    var s_found: std.ArrayList([]const u8) = .empty;
-    for (names) |name| {
-        const wname = try std.fmt.allocPrint(arena, "{s}.weight", .{name});
-        const in_dense = (try d.get(wname)) != null;
-        const in_shipped = (try shipped.get(wname)) != null;
-        try list.print(arena, "{s}dense {s} {s}, shipped {s} {s}", .{ if (list.items.len == 0) "" else "; ", wname, if (in_dense) "found" else "missing", wname, if (in_shipped) "found" else "missing" });
-        if (in_dense) try d_found.append(arena, name);
-        if (in_shipped) try s_found.append(arena, name);
+fn hasShipped(pairs: []const Names, shipped_name: []const u8) bool {
+    for (pairs) |p| if (std.mem.eql(u8, p.shipped, shipped_name)) return true;
+    return false;
+}
+
+fn probePairs(arena: Allocator, dense: ?*Shards, shipped: *Shards, cands: []const Names, found: *std.ArrayList(Names), list: *std.ArrayList(u8)) !void {
+    for (cands) |c| {
+        const in_shipped = (try shipped.get(try std.fmt.allocPrint(arena, "{s}.weight", .{c.shipped}))) != null;
+        const d = dense orelse {
+            try list.print(arena, "{s}{s}.weight {s}", .{ if (list.items.len == 0) "" else "; ", c.shipped, if (in_shipped) "found" else "missing" });
+            if (in_shipped) try found.append(arena, c);
+            continue;
+        };
+        const in_dense = (try d.get(try std.fmt.allocPrint(arena, "{s}.weight", .{c.dense}))) != null;
+        try list.print(arena, "{s}dense {s}.weight {s}, shipped {s}.weight {s}", .{ if (list.items.len == 0) "" else "; ", c.dense, if (in_dense) "found" else "missing", c.shipped, if (in_shipped) "found" else "missing" });
+        if (in_dense and in_shipped) try found.append(arena, c);
     }
-    if (d_found.items.len == 0 or s_found.items.len == 0) return refuse(w, module, try std.fmt.allocPrint(arena, "not found in both the dense base and the shipped checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
-    if (d_found.items.len > 1 or s_found.items.len > 1) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name pair resolves (tried: {s})", .{list.items}));
-    return .{ .dense = d_found.items[0], .shipped = s_found.items[0] };
+}
+
+/// `module`'s dense and shipped names: exact/legacy pair first, then `language_model.` aliases if none resolves.
+pub fn resolve(arena: Allocator, w: *Io.Writer, dense: ?*Shards, shipped: *Shards, module: []const u8) !Names {
+    var legacy: std.ArrayList(Names) = .empty;
+    try appendLegacy(arena, &legacy, dense != null, module);
+    var found: std.ArrayList(Names) = .empty;
+    var list: std.ArrayList(u8) = .empty;
+    try probePairs(arena, dense, shipped, legacy.items, &found, &list);
+    if (found.items.len == 1) return found.items[0];
+    if (found.items.len > 1) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name pair resolves (tried: {s})", .{list.items}));
+
+    // No exact/legacy pair resolved: fall back to equivalent language_model.* aliases.
+    const names = try lmCandidates(arena, module);
+    if (names.len > 1) {
+        if (dense) |d| {
+            var d_found: std.ArrayList([]const u8) = .empty;
+            var s_found: std.ArrayList([]const u8) = .empty;
+            var extra_list: std.ArrayList(u8) = .empty;
+            for (names) |name| {
+                const wname = try std.fmt.allocPrint(arena, "{s}.weight", .{name});
+                const in_dense = (try d.get(wname)) != null;
+                const in_shipped = (try shipped.get(wname)) != null;
+                try extra_list.print(arena, "{s}dense {s} {s}, shipped {s} {s}", .{ if (extra_list.items.len == 0) "" else "; ", wname, if (in_dense) "found" else "missing", wname, if (in_shipped) "found" else "missing" });
+                if (in_dense) try d_found.append(arena, name);
+                if (in_shipped) try s_found.append(arena, name);
+            }
+            if (d_found.items.len == 1 and s_found.items.len == 1) return .{ .dense = d_found.items[0], .shipped = s_found.items[0] };
+            if (d_found.items.len > 0 and s_found.items.len > 0) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name pair resolves (tried: {s})", .{extra_list.items}));
+            return refuse(w, module, try std.fmt.allocPrint(arena, "not found in both the dense base and the shipped checkpoint (tried: {s}); a fused projection stores another name", .{extra_list.items}));
+        }
+        var extra: std.ArrayList(Names) = .empty;
+        for (names) |s| if (!hasShipped(legacy.items, s)) try extra.append(arena, .{ .dense = module, .shipped = s });
+        try probePairs(arena, null, shipped, extra.items, &found, &list);
+        if (found.items.len == 1) return found.items[0];
+        if (found.items.len > 1) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name resolves (tried: {s})", .{list.items}));
+    }
+    if (dense == null) return refuse(w, module, try std.fmt.allocPrint(arena, "not found in the checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
+    return refuse(w, module, try std.fmt.allocPrint(arena, "not found in both the dense base and the shipped checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
 }
 
 /// How a checkpoint's projections are stored for `merge`: MLX affine 4-bit or dense f32/bf16/f16.
