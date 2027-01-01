@@ -63,14 +63,20 @@ fn number(v: json.Value) ?f64 {
 
 fn optional(cx: *errors.Cx, raw: json.Value, comptime name: []const u8) errors.Refused!?f64 {
     const v = raw.field(name) orelse return null;
-    return number(v) orelse cx.refuse(prefix ++ name ++ " must be a number");
+    const x = number(v) orelse return cx.refuse(prefix ++ name ++ " must be a finite number");
+    if (!std.math.isFinite(x)) return cx.refuse(prefix ++ name ++ " must be a finite number");
+    return x;
 }
 
 /// `{"<set>.<direction>": dose}` in the request's order.
 fn doses(cx: *errors.Cx, comptime what: []const u8, value: json.Value) errors.Refused![]const bundle_mod.Dose {
     if (value != .object) return cx.refuse(prefix ++ what ++ " must be an object of control names and doses");
     const out = try cx.a.alloc(bundle_mod.Dose, value.object.keys().len);
-    for (out, value.object.keys(), value.object.values()) |*d, id, v| d.* = .{ .id = id, .value = number(v) orelse return cx.refuse(prefix ++ what ++ ": every dose must be a number") };
+    for (out, value.object.keys(), value.object.values()) |*d, id, v| {
+        const x = number(v) orelse return cx.refuse(prefix ++ what ++ ": every dose must be a finite number");
+        if (!std.math.isFinite(x)) return cx.refuse(prefix ++ what ++ ": every dose must be a finite number");
+        d.* = .{ .id = id, .value = x };
+    }
     return out;
 }
 
@@ -213,4 +219,27 @@ test "--steer-bundle and --laci-heads name their files" {
     try std.testing.expect((try cli.parse(arena.allocator(), &.{"m"}, &u)).zonos.steer_bundle == null);
     try std.testing.expectEqualStrings("b/bundle.json", (try cli.parse(arena.allocator(), &.{ "m", "--steer-bundle", "b/bundle.json" }, &u)).zonos.steer_bundle.?);
     try std.testing.expectEqualStrings("heads", (try cli.parse(arena.allocator(), &.{ "m", "--laci-heads=heads" }, &u)).zonos.laci_heads.?);
+}
+
+test "panic hardening: zonos_steer refuses NaN and Infinity in doses and optional parameters" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "{\"controls\":{\"a.b\":NaN}}",
+        "{\"controls\":{\"a.b\":Infinity}}",
+        "{\"steer_hold\":NaN}",
+        "{\"steer_onset_seconds\":Infinity}",
+        "{\"steer_ramp_seconds\":-Infinity}",
+        "{\"control_span_rate\":NaN}",
+    }) |raw_text| {
+        const parsed = switch (try json.parse(a, raw_text)) {
+            .ok => |v| v,
+            .err => return error.BadJson,
+        };
+        var cx: errors.Cx = .{ .a = a };
+        try t.expectError(error.Refused, plan(null, &cx, parsed, 10, null, false));
+        try t.expect(std.mem.indexOf(u8, cx.message, "finite number") != null);
+    }
 }
