@@ -8,6 +8,8 @@ The MTP lane owns its QSA indexer weights, pooled-key cache, query anchor and se
 
 The first eligible sparse row runs fresh scoring and selection and saves the query and ordered pooled IDs in that draft's private scratch. Reuse is allowed only on the immediately following position in the same proposal, while the completed pool count is unchanged and every BF16 query word matches bit for bit. Any query mismatch, pool growth, position gap or unsupported selector path runs fresh selection. A hit copies the pooled IDs and rebuilds the current causal tail, valid-ID count and sparse metadata. Reuse eligibility is stack-local to the proposal; stale scratch is ignored by the next proposal.
 
+On GPUs with the clustered selector, eager MTP falls back to fresh selection from 128K tokens because that selector has a different tie order. Scored MTP pieces captured as window graphs use the ordinary selector during capture, so exact reuse remains eligible at those contexts when the graph path is active.
+
 Each enabled draft reserves 9,216 extra bytes after its output row: 512 BF16 query words and 2,048 ordered 32-bit IDs. The allocation is charged consistently for owned, carved and paged drafts. Fresh MTP selection remains available by leaving the switch unset or setting it to `0`.
 
 ## Selector contract

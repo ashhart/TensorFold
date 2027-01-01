@@ -65,12 +65,21 @@ pub fn NS(comptime S: geom.Shape) type {
             previous: ?usize = null,
             step: usize = 0,
 
-            pub fn plan(self: *Proposal, d: anytype, k: anytype, rows: usize) ?Call {
+            pub fn plan(
+                self: *Proposal,
+                d: anytype,
+                k: anytype,
+                rows: usize,
+                graph_uses_standard_selector: bool,
+            ) ?Call {
                 const prev = self.previous;
                 self.previous = null;
                 if (!supported or rows != 1 or d.media != null or d.out.len < S.wide * 2 + anchor_bytes or k.reuse == null) return null;
                 const end = d.len + 1;
-                if (end <= S.dense_keys or (k.select_cl != null and selection_policy.clustered(1, end, S.index_ratio))) return null;
+                // Eager selection switches to the cluster kernel at long contexts, whose tie order differs.
+                // A captured MTP piece uses the ordinary selector, so exact reuse remains valid there.
+                const cluster_selector = k.select_cl != null and selection_policy.clustered(1, end, S.index_ratio);
+                if (end <= S.dense_keys or (cluster_selector and !graph_uses_standard_selector)) return null;
                 const allow = prev != null and prev.? == d.len and d.len / S.index_ratio == end / S.index_ratio;
                 self.previous = end;
                 const proposal_step = self.step;
@@ -172,26 +181,41 @@ test "Qwen4 MTP QSA anchors are proposal local and invalidate on pool growth or 
     const Drafter = struct { len: usize, media: ?u8, out: struct { ptr: u64, len: usize } };
     var d: Drafter = .{ .len = 2050, .media = null, .out = .{ .ptr = 1, .len = 65536 } };
     const k = .{ .reuse = @as(?Settings, .{}), .select_cl = @as(?u8, 1) };
-    try t.expect(a.plan(d, k, 1) == null);
+    try t.expect(a.plan(d, k, 1, false) == null);
     d.len += 1;
-    try t.expect(!a.plan(d, k, 1).?.allow);
+    try t.expect(!a.plan(d, k, 1, false).?.allow);
     d.len += 1;
-    try t.expect(a.plan(d, k, 1).?.allow);
-    try t.expect(!b.plan(d, k, 1).?.allow);
+    try t.expect(a.plan(d, k, 1, false).?.allow);
+    try t.expect(!b.plan(d, k, 1, false).?.allow);
     d.len += 2;
-    try t.expect(!a.plan(d, k, 1).?.allow);
+    try t.expect(!a.plan(d, k, 1, false).?.allow);
     d.len += 1;
-    try t.expect(!a.plan(d, k, 1).?.allow);
+    try t.expect(!a.plan(d, k, 1, false).?.allow);
     d.len -= 2;
-    try t.expect(!a.plan(d, k, 1).?.allow);
-    try t.expect(a.plan(d, k, 2) == null);
+    try t.expect(!a.plan(d, k, 1, false).?.allow);
+    try t.expect(a.plan(d, k, 2, false) == null);
     d.len += 1;
-    try t.expect(!a.plan(d, k, 1).?.allow);
+    try t.expect(!a.plan(d, k, 1, false).?.allow);
+    d.len = 131070;
+    try t.expect(a.plan(d, k, 1, false) != null);
     d.len = 131071;
-    try t.expect(a.plan(d, k, 1) == null);
+    try t.expect(a.plan(d, k, 1, false) == null);
+    const captured_long = a.plan(d, k, 1, true) orelse return error.TestUnexpectedResult;
+    try t.expect(!captured_long.allow);
+    d.len = 131072;
+    const captured_long_hit = a.plan(d, k, 1, true) orelse return error.TestUnexpectedResult;
+    try t.expect(captured_long_hit.allow);
+    var near_capacity: q.Proposal = .{};
+    d.len = 262000;
+    try t.expect(near_capacity.plan(d, k, 1, false) == null);
+    const captured_near_capacity = near_capacity.plan(d, k, 1, true) orelse return error.TestUnexpectedResult;
+    try t.expect(!captured_near_capacity.allow);
+    d.len = 262001;
+    const captured_near_capacity_hit = near_capacity.plan(d, k, 1, true) orelse return error.TestUnexpectedResult;
+    try t.expect(captured_near_capacity_hit.allow);
     d.len = 16384;
     d.out.len = geom.qwen4_moe.wide * 2;
-    try t.expect(a.plan(d, k, 1) == null);
+    try t.expect(a.plan(d, k, 1, false) == null);
 }
 
 test "Qwen4 MTP QSA mapped draft reserves and exposes its anchor before the next piece" {
@@ -239,13 +263,13 @@ test "Qwen4 MTP QSA mapped draft reserves and exposes its anchor before the next
         draft.len = 2051;
         var proposal: NS(shape).Proposal = .{};
         const kernels = .{ .reuse = @as(?Settings, .{}), .select_cl = @as(?u8, null) };
-        const call = proposal.plan(&draft, kernels, 1);
+        const call = proposal.plan(&draft, kernels, 1, false);
         try t.expectEqual(flag[0] == '1', call != null);
         if (call) |prime| {
             try t.expect(!prime.allow);
             try t.expectEqual(draft.out.ptr + shape.wide * 2, prime.anchor);
             draft.len += 1;
-            try t.expect(proposal.plan(&draft, kernels, 1).?.allow);
+            try t.expect(proposal.plan(&draft, kernels, 1, false).?.allow);
         }
     }
 }

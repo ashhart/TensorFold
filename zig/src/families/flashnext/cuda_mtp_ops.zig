@@ -15,6 +15,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const plan = @import("cuda_mtp_plan.zig");
         const roll = @import("cuda_mtp_roll.zig").NS(S);
         const pieces = @import("cuda_mtp_pieces.zig").NS(S);
+        const window_graph = @import("cuda_window_graph.zig").NS(S);
         const draw = @import("cuda_mtp_draw.zig").NS(S);
         const graph_tail = @import("cuda_graph_tail.zig").NS(S);
         const module = @This();
@@ -195,7 +196,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         const paged = d.stream_blocks.len > 0 and rows == d.streams.ptr and at + m > mtp.max_rows;
                         if (paged) try d.gatherStreams(&p, at, m);
                         const one: pieces.Piece(Self, batch.Pass(Tri)) = .{ .o = o, .p = &p, .d = d, .input = if (paged) s.h else rows + at * wide * 2, .m = m, .last = at + m == next.len, .score = at + m == next.len and scores, .kv_only = lean };
-                        if (o.proposal) |proposal| p.reuse = proposal.plan(d, p.k, next.len);
+                        if (o.proposal) |proposal| {
+                            const measuring_overlap = if (p.k.reuse) |reuse| reuse.measure_overlap else false;
+                            const graph_uses_standard_selector = pieces.graphedPiece(lean, one.score, d.media != null, window_graph.enabled(), measuring_overlap);
+                            p.reuse = proposal.plan(d, p.k, next.len, graph_uses_standard_selector);
+                        }
                         try pieces.runPiece(one, score_rows);
                         d.len += m;
                         at += m;
