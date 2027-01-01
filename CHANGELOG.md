@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs(nemochonk): add CUDA sm_121 GB10 recipe and drafter guidance (#13022). Thanks to @olekslev.
+
 - Carry CUDA TP=2 execution witness checks across ranks during DeepSeek-V4.1 startup (#12847, Closes #10687)
 
 - Mobile: bump `js-yaml` to `4.3.3` and `3.15.3` in `/app/mobile` lockfile (#12873).
