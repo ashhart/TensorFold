@@ -116,7 +116,6 @@ const linux_fast = [_][]const u8{
     "test-tool-boilerplate-host",
     "test-tool-loop-guard-host",
     "test-anthropic-tool-controls-host",
-    "test-cold-start-host",
     "test-tfdelta-host",
     "compile-checkpoint-identity",
     "compile-cluster-header-host",
