@@ -227,3 +227,33 @@ test "CUDA prefill ledger: live Linux process RSS reaches the emitted stage" {
     try t.expectEqual(@as(usize, 0), waits);
     try t.expectEqual(@as(usize, 0), events);
 }
+
+test "CUDA prefill ledger: collect cursor skips leading emitted prefix and holds at open outer spans" {
+    var d = driver();
+    const owner = try setup(&d);
+    defer trace.Trace.close();
+
+    // Two sequential host spans advance the cursor past both emitted entries.
+    const s0 = owner.begin(.{ .stage = .scratch }, owner.stream, false);
+    owner.end(s0, 0);
+    try t.expectEqual(@as(usize, 1), owner.collect_cursor);
+    const s1 = owner.begin(.{ .stage = .scratch }, owner.stream, false);
+    owner.end(s1, 0);
+    try t.expectEqual(@as(usize, 2), owner.collect_cursor);
+
+    // An open outer span holds the cursor at index 2 while its child emits at index 3.
+    const outer = owner.begin(.{ .stage = .drafter_absorb }, owner.stream, false);
+    const inner = owner.begin(.{ .stage = .scratch }, owner.stream, false);
+    owner.end(inner, 0);
+    try t.expectEqual(@as(usize, 3), count);
+    try t.expectEqual(@as(usize, 2), owner.collect_cursor);
+
+    // Ending the outer span emits it and advances the cursor past both outer and inner.
+    owner.end(outer, 0);
+    try t.expectEqual(@as(usize, 4), count);
+    try t.expectEqual(@as(usize, 4), owner.collect_cursor);
+    try t.expectEqual(@as(usize, 0), emitted[0].sequence);
+    try t.expectEqual(@as(usize, 1), emitted[1].sequence);
+    try t.expectEqual(@as(usize, 3), emitted[2].sequence);
+    try t.expectEqual(@as(usize, 2), emitted[3].sequence);
+}

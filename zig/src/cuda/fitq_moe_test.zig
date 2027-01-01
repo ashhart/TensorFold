@@ -230,3 +230,174 @@ test "fitq moe: runTok16 self-plan raises quarter-tile nitems to tile-16 bound" 
     const p_table = mix.tok16TabPlan(p_in, nseg_t16, false);
     try t.expectEqual(@as(i32, @intCast(nseg_q64)), p_table.nitems);
 }
+
+fn fitqStubApiFn(comptime FnPtr: type) FnPtr {
+    const abi = @import("abi.zig");
+    const info = @typeInfo(@typeInfo(FnPtr).pointer.child).@"fn";
+    const P = info.param_types;
+    const R = info.return_type.?;
+    const ret: R = if (R == abi.Result) abi.error_not_found else @compileError("unexpected abi return type");
+    return switch (P.len) {
+        0 => &struct {
+            fn f() callconv(.c) R {
+                return ret;
+            }
+        }.f,
+        1 => &struct {
+            fn f(_: P[0].?) callconv(.c) R {
+                return ret;
+            }
+        }.f,
+        2 => &struct {
+            fn f(_: P[0].?, _: P[1].?) callconv(.c) R {
+                return ret;
+            }
+        }.f,
+        3 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?) callconv(.c) R {
+                return ret;
+            }
+        }.f,
+        4 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?) callconv(.c) R {
+                return ret;
+            }
+        }.f,
+        5 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?, _: P[4].?) callconv(.c) R {
+                return ret;
+            }
+        }.f,
+        11 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?, _: P[4].?, _: P[5].?, _: P[6].?, _: P[7].?, _: P[8].?, _: P[9].?, _: P[10].?) callconv(.c) R {
+                return ret;
+            }
+        }.f,
+        else => @compileError("unhandled abi.Api arity"),
+    };
+}
+
+fn fitqStubDriver() @import("driver.zig").Driver {
+    const abi = @import("abi.zig");
+    var api: abi.Api = undefined;
+    const info = @typeInfo(abi.Api).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| {
+        @field(api, name) = fitqStubApiFn(T);
+    }
+    return .{ .lib = undefined, .api = api, .func_name = null, .write_value32 = null };
+}
+
+test "fitq moe work: Work.init zeros ks_cnt on device via memset without host H2D transfer and frees on failure" {
+    const t = std.testing;
+    const abi = @import("abi.zig");
+    const Fake = struct {
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        var h2d_calls: usize = 0;
+        var memset_calls: usize = 0;
+        var last_memset_ptr: abi.DevicePtr = 0;
+        var last_memset_val: u8 = 0xff;
+        var last_memset_len: usize = 0;
+        var fail_memset: bool = false;
+        fn devAlloc(out: *abi.DevicePtr, _: usize) callconv(.c) abi.Result {
+            allocs += 1;
+            out.* = 0x200000;
+            return abi.success;
+        }
+        fn devFree(_: abi.DevicePtr) callconv(.c) abi.Result {
+            frees += 1;
+            return abi.success;
+        }
+        fn h2d(_: abi.DevicePtr, _: ?*const anyopaque, _: usize) callconv(.c) abi.Result {
+            h2d_calls += 1;
+            return abi.success;
+        }
+        fn memsetD8(dst: abi.DevicePtr, val: u8, n: usize) callconv(.c) abi.Result {
+            memset_calls += 1;
+            last_memset_ptr = dst;
+            last_memset_val = val;
+            last_memset_len = n;
+            return if (fail_memset) abi.error_not_ready else abi.success;
+        }
+    };
+    Fake.allocs = 0;
+    Fake.frees = 0;
+    Fake.h2d_calls = 0;
+    Fake.memset_calls = 0;
+    Fake.fail_memset = false;
+
+    var d = fitqStubDriver();
+    d.api.cuMemAlloc_v2 = Fake.devAlloc;
+    d.api.cuMemFree_v2 = Fake.devFree;
+    d.api.cuMemcpyHtoD_v2 = Fake.h2d;
+    d.api.cuMemsetD8_v2 = Fake.memsetD8;
+
+    var work = try moe.Work.init(&d, 4, 2, 8, 64, 64);
+    try t.expectEqual(@as(usize, 1), Fake.allocs);
+    try t.expectEqual(@as(usize, 0), Fake.h2d_calls);
+    try t.expectEqual(@as(usize, 1), Fake.memset_calls);
+    try t.expectEqual(work.at(.ks_cnt), Fake.last_memset_ptr);
+    try t.expectEqual(@as(u8, 0), Fake.last_memset_val);
+    try t.expectEqual(@as(usize, 1024 * 4), Fake.last_memset_len);
+    work.free();
+    try t.expectEqual(@as(usize, 1), Fake.frees);
+
+    // Failed device memset releases the newly allocated workspace cleanly.
+    Fake.fail_memset = true;
+    try t.expectError(error.NotReady, moe.Work.init(&d, 4, 2, 8, 64, 64));
+    try t.expectEqual(@as(usize, 2), Fake.allocs);
+    try t.expectEqual(@as(usize, 2), Fake.frees);
+}
+
+test "fitq moe work: Owned.init WFE waiter drains pending marker strictly before stream destroy" {
+    const t = std.testing;
+    const abi = @import("abi.zig");
+    const host_wait = @import("host_wait.zig");
+    const HostBuffer = @import("memory.zig").HostBuffer;
+    const Stream = @import("stream.zig").Stream;
+    const Order = struct {
+        var mem: [64]u8 align(16) = @splat(0);
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var syncs: usize = 0;
+        var freed: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) abi.Result {
+            out.* = &mem;
+            return abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) abi.Result {
+            freed += 1;
+            return abi.success;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return abi.success;
+        }
+        fn destroy(_: abi.Stream) callconv(.c) abi.Result {
+            destroyed = true;
+            return abi.success;
+        }
+    };
+    Order.destroyed = false;
+    Order.sync_after_destroy = 0;
+    Order.syncs = 0;
+    Order.freed = 0;
+
+    var d = fitqStubDriver();
+    d.api.cuMemHostAlloc = Order.hostAlloc;
+    d.api.cuMemFreeHost = Order.hostFree;
+    d.api.cuStreamSynchronize = Order.sync;
+    d.api.cuStreamDestroy_v2 = Order.destroy;
+    {
+        var s: Stream = .{ .d = &d, .handle = @ptrFromInt(0xd1) };
+        defer s.deinit();
+        var waiter: host_wait.Waiter = .{};
+        defer waiter.deinit();
+        waiter.buf = try HostBuffer.alloc(&d, 64);
+        waiter.pending = s;
+    }
+    try t.expectEqual(@as(usize, 0), Order.sync_after_destroy);
+    try t.expectEqual(@as(usize, 1), Order.syncs);
+    try t.expectEqual(@as(usize, 1), Order.freed);
+}
