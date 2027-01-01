@@ -1,5 +1,7 @@
 //! A PEFT LoRA folded into a projection, onto its shipped grid or into dense weights quantized fresh; FP64 error.
 const std = @import("std");
+const bf16_round = @import("bf16_round");
+const st = @import("safetensors.zig");
 const host4 = @import("affine4_host.zig");
 const lq = @import("lora_quant.zig");
 
@@ -243,6 +245,152 @@ fn errorOf(gpa: std.mem.Allocator, group: usize, n: usize, k: usize, dense: []co
         }
     }
     return r;
+}
+
+fn checkDenseShape(dtype: st.DType, n: usize, k: usize, bytes_len: usize, l: Lora) Error!void {
+    switch (dtype) {
+        .f32, .bf16, .f16 => {},
+        else => return error.BadShape,
+    }
+    const ak = std.math.mul(usize, l.r, k) catch return error.BadShape;
+    const bn = std.math.mul(usize, n, l.r) catch return error.BadShape;
+    const count = std.math.mul(usize, n, k) catch return error.BadShape;
+    const expected = std.math.mul(usize, count, dtype.size()) catch return error.BadShape;
+    if (n == 0 or k == 0 or l.r == 0 or l.a.len != ak or l.b.len != bn or bytes_len != expected) return error.BadShape;
+}
+
+fn decodeDense64(dtype: st.DType, bytes: []const u8, i: usize) f64 {
+    return switch (dtype) {
+        .f32 => @as(f32, @bitCast(std.mem.readInt(u32, bytes[4 * i ..][0..4], .little))),
+        .bf16 => host4.f32of(std.mem.readInt(u16, bytes[2 * i ..][0..2], .little)),
+        .f16 => @as(f16, @bitCast(std.mem.readInt(u16, bytes[2 * i ..][0..2], .little))),
+        else => unreachable,
+    };
+}
+
+fn encodeDense64(dtype: st.DType, v: f64, dst: []u8) error{NonFinite}!void {
+    switch (dtype) {
+        .f32 => {
+            const r: f32 = @floatCast(v);
+            if (!std.math.isFinite(r)) return error.NonFinite;
+            std.mem.writeInt(u32, dst[0..4], @bitCast(r), .little);
+        },
+        .bf16 => {
+            const r = bf16_round.bf16(v);
+            if (!std.math.isFinite(r)) return error.NonFinite;
+            std.mem.writeInt(u16, dst[0..2], bf16_round.bits(@floatCast(r)), .little);
+        },
+        .f16 => {
+            const r: f16 = @floatCast(v);
+            if (!std.math.isFinite(r)) return error.NonFinite;
+            std.mem.writeInt(u16, dst[0..2], @bitCast(r), .little);
+        },
+        else => unreachable,
+    }
+}
+
+/// `src + scale * B * A` in FP64, rounded once to `dtype` (f32/bf16/f16); returns changed weights or NonFinite row.
+pub fn mergeDenseBytes(gpa: std.mem.Allocator, dtype: st.DType, n: usize, k: usize, src: []const u8, l: Lora, out: []u8, bad_row: *usize) !usize {
+    try checkDenseShape(dtype, n, k, src.len, l);
+    if (out.len != src.len) return error.BadShape;
+    const step = dtype.size();
+    const delta = try gpa.alloc(f64, k);
+    defer gpa.free(delta);
+    var changed: usize = 0;
+    for (0..n) |o| {
+        deltaRow(l, k, o, delta);
+        for (0..k) |c| {
+            const i = o * k + c;
+            const off = i * step;
+            const w = decodeDense64(dtype, src, i);
+            if (!std.math.isFinite(w)) {
+                bad_row.* = o;
+                return error.NonFinite;
+            }
+            if (delta[c] == 0) {
+                @memcpy(out[off..][0..step], src[off..][0..step]);
+                continue;
+            }
+            const t = w + delta[c];
+            if (!std.math.isFinite(t)) {
+                bad_row.* = o;
+                return error.NonFinite;
+            }
+            encodeDense64(dtype, t, out[off..][0..step]) catch {
+                bad_row.* = o;
+                return error.NonFinite;
+            };
+            changed += @intFromBool(!std.mem.eql(u8, src[off..][0..step], out[off..][0..step]));
+        }
+    }
+    return changed;
+}
+
+/// Number of `dtype` elements whose raw bytes differ between `a` and `b`.
+pub fn differingDense(dtype: st.DType, a: []const u8, b: []const u8) usize {
+    const step = dtype.size();
+    var diff: usize = 0;
+    var off: usize = 0;
+    while (off + step <= a.len and off + step <= b.len) : (off += step) {
+        diff += @intFromBool(!std.mem.eql(u8, a[off..][0..step], b[off..][0..step]));
+    }
+    return diff;
+}
+
+fn denseHalfUlp(dtype: st.DType, target: f64, got: f64) f64 {
+    const min_exp: i32, const sig_bits: i32 = switch (dtype) {
+        .bf16 => .{ -125, 8 },
+        .f16 => .{ -13, 11 },
+        .f32 => .{ -125, 24 },
+        else => unreachable,
+    };
+    if (target == 0) return std.math.ldexp(@as(f64, 0.5), min_exp - sig_bits);
+    const f = std.math.frexp(target);
+    const toward_zero = (target > 0 and got < target) or (target < 0 and got > target);
+    const exact_pow2 = @abs(f.significand) == 0.5;
+    const e = @max(if (toward_zero and exact_pow2) f.exponent - 1 else f.exponent, min_exp);
+    return std.math.ldexp(@as(f64, 0.5), e - sig_bits);
+}
+
+fn denseOverflowTie(dtype: st.DType) f64 {
+    return switch (dtype) {
+        .bf16 => 0x1p128 - 0x1p119,
+        .f16 => 65520.0,
+        .f32 => 0x1p128 - 0x1p103,
+        else => unreachable,
+    };
+}
+
+/// Dense weights off by over half a ULP from `shipped + scale * B * A`, non-finite, or moved where delta is zero.
+pub fn offDenseUlp(gpa: std.mem.Allocator, dtype: st.DType, n: usize, k: usize, shipped: []const u8, l: Lora, merged: []const u8) !usize {
+    try checkDenseShape(dtype, n, k, shipped.len, l);
+    if (merged.len != shipped.len) return error.BadShape;
+    const step = dtype.size();
+    const overflow_tie = denseOverflowTie(dtype);
+    const delta = try gpa.alloc(f64, k);
+    defer gpa.free(delta);
+    var far: usize = 0;
+    for (0..n) |o| {
+        deltaRow(l, k, o, delta);
+        for (0..k) |c| {
+            const i = o * k + c;
+            const off = i * step;
+            const w = decodeDense64(dtype, shipped, i);
+            if (!std.math.isFinite(w)) {
+                far += 1;
+                continue;
+            }
+            if (delta[c] == 0) {
+                far += @intFromBool(!std.mem.eql(u8, shipped[off..][0..step], merged[off..][0..step]));
+                continue;
+            }
+            const target = w + delta[c];
+            const got = decodeDense64(dtype, merged, i);
+            const ok = std.math.isFinite(got) and std.math.isFinite(target) and @abs(target) < overflow_tie and @abs(got - target) <= denseHalfUlp(dtype, target, got);
+            far += @intFromBool(!ok);
+        }
+    }
+    return far;
 }
 
 pub fn measure(gpa: std.mem.Allocator, group: usize, n: usize, k: usize, dense: []const f32, l: Lora, shipped: View, merged: View) !Report {
