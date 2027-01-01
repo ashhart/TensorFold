@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Protect shared system-prompt and branch-point slots from cache eviction while preserving longest pre-edit checkpoints (#12997)
+
 - core: adopt `config_fields` across Ergo, GLM Metal DFlash, Inkling 2 Semi-AR, and Nemotron DFlash2 config parsers (#12999, @lxman)
 
 - core: reject corrupt media job records and fix result-byte accounting
