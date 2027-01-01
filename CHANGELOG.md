@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Share Qwen4 Metal UTQ sibling input rotations and stage exact BF16 prefill rows (#12945)
+
 - docs(nemochonk): add CUDA sm_121 GB10 recipe and drafter guidance (#13022). Thanks to @olekslev.
 
 - Carry CUDA TP=2 execution witness checks across ranks during DeepSeek-V4.1 startup (#12847, Closes #10687)
@@ -168,7 +170,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
-- Qwen4 on Metal shares UTQ input rotations across sibling projections and stages BF16 rows for dense, routed and auxiliary products while preserving the exact accumulation order (#12945).
 
 ## 1.5.2
 
