@@ -57,3 +57,22 @@ pub const cuda = [_]registry.CudaRecord{
     rec("muse_dflash2 dfl_topk", "dfl_topk", "muse_dflash2", 256, 0, 1, .{ .regs = 20, .static = 3072, .bound = 256 }),
     rec("muse_dflash2 dfl_walk", "dfl_walk", "muse_dflash2", 512, 0, 1, .{ .regs = 40, .static = 196, .bound = 512 }),
 };
+
+/// TP=4 multi-rank glue launches for 4x GB10 (#5935): pending nvcc sm_121 usage receipts.
+pub const pending = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "muse_glue muse_parts_fold", .symbol = "muse_parts_fold", .image = "muse_glue", .threads = 256, .min_sm = 121 }, .usage = registry.none, .later_pending = true },
+    .{ .launch = .{ .name = "muse_glue muse_argmax_n", .symbol = "muse_argmax_n", .image = "muse_glue", .threads = 256, .min_sm = 121 }, .usage = registry.none, .later_pending = true },
+};
+
+test "Muse Spark TP=4 pending launches are unique, in all_cuda, and refuse qualification until measured" {
+    const std = @import("std");
+    for (pending, 0..) |r, i| {
+        for (pending[i + 1 ..]) |o| try std.testing.expect(!std.mem.eql(u8, r.launch.symbol, o.launch.symbol));
+        for (cuda) |m| try std.testing.expect(!std.mem.eql(u8, r.launch.symbol, m.launch.symbol));
+        var found: usize = 0;
+        for (registry.all_cuda) |active| found += @intFromBool(std.mem.eql(u8, active.launch.name, r.launch.name));
+        try std.testing.expectEqual(@as(usize, 1), found);
+        try std.testing.expectEqualDeep(registry.none, registry.usageFor(r, .{ .major = 13, .minor = 0 }));
+        try std.testing.expectEqual(@as(usize, 1), try registry.checkCuda(std.testing.allocator, &.{r}, true));
+    }
+}

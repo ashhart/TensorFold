@@ -291,7 +291,9 @@ pub const Drafter = struct {
         if (dr.m.comm) |comm| {
             try comm.allGather(dr.b.part, dr.b.recv, n * D, .f32, s.handle);
             y0 = dr.b.recv;
-            y1 = dr.b.recv + n * D * 4;
+            if (dr.m.w.world == 2) {
+                y1 = dr.b.recv + n * D * 4;
+            } else try dr.m.foldParts(s, dr.b.recv, n * D);
         }
         var a: cuda.Args = .{};
         inline for (.{ dr.b.x32, y0, y1, dr.b.dyn, cv.base + dr.c.conv_k * D * 4 }) |p| a.add(p);

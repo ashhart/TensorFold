@@ -126,9 +126,8 @@ pub const Config = struct {
         c.eos_len += 1;
     }
 
-    /// A rank's view at two ranks (as `admit`): heads, KV heads and the expert width split; the latent stays whole.
+    /// A rank's view at a served world (2 or 4 ranks): heads, KV heads and expert width split; latent stays whole.
     pub fn rankView(c: Config, world: usize) !Config {
-        if (world != 2) return error.MuseSparkRequiresTwoRanks;
         return c.rankViewFor(world);
     }
 
@@ -146,10 +145,10 @@ pub const Config = struct {
     }
 };
 
-/// Muse Spark is served only as it was gated: on GB10 (sm_121), at two TP ranks.
-pub fn admit(sm: u32, world: usize) error{ MuseSparkRequiresSm121, MuseSparkRequiresTwoRanks }!void {
+/// Muse Spark is served on GB10 (sm_121) at two or four TP ranks (2x or 4x DGX Sparks).
+pub fn admit(sm: u32, world: usize) error{ MuseSparkRequiresSm121, MuseSparkUnsupportedWorld }!void {
     if (sm != 121) return error.MuseSparkRequiresSm121;
-    if (world != 2) return error.MuseSparkRequiresTwoRanks;
+    if (world != 2 and world != 4) return error.MuseSparkUnsupportedWorld;
 }
 
 /// One EXL3 matrix a rank loads: its tensors' prefix and the cut: outputs (`n`) or inputs (`k`).
@@ -209,6 +208,42 @@ pub fn headStride(n: usize, world: usize) usize {
     if (world <= 1) return n;
     const blocks = n / 128;
     return ((blocks + world - 1) / world) * 128;
+}
+
+/// Layout of `world` gathered head slices for `n` rows in `recv` (or rank 0's `head` at world 1).
+pub const HeadLayout = struct {
+    world: usize,
+    w_big: usize,
+    w_small: usize,
+    big_ranks: usize,
+    part: usize,
+
+    pub const Slice = struct { lo: usize, width: usize, offset: usize };
+
+    pub fn slice(self: HeadLayout, rank: usize) Slice {
+        const width = if (rank < self.big_ranks) self.w_big else self.w_small;
+        const lo = if (rank < self.big_ranks)
+            rank * self.w_big
+        else
+            self.big_ranks * self.w_big + (rank - self.big_ranks) * self.w_small;
+        return .{ .lo = lo, .width = width, .offset = rank * self.part };
+    }
+};
+
+/// Balanced 128-row head gather layout matching headCut and headStride for world 1, 2 or 4.
+pub fn headLayout(head_rows: usize, world: usize, n: usize) HeadLayout {
+    if (world <= 1) return .{ .world = 1, .w_big = head_rows, .w_small = head_rows, .big_ranks = 1, .part = 0 };
+    const blocks = head_rows / 128;
+    const q = blocks / world;
+    const rem = blocks % world;
+    const w_big = headStride(head_rows, world);
+    return .{
+        .world = world,
+        .w_big = w_big,
+        .w_small = if (rem == 0) w_big else q * 128,
+        .big_ranks = if (rem == 0) world else rem,
+        .part = n * w_big,
+    };
 }
 
 /// Verify that `world` ranks (2 or 4) form an exact disjoint partition of every EXL3 layer matrix and padded lm_head.
@@ -336,14 +371,18 @@ test "Config.parse reads the 2-layer pack as exllamav3's MuseSparkConfig does" {
     try std.testing.expectEqual(@as(usize, 4096), r.latent);
 }
 
-test "Muse Spark is admitted on GB10 (sm_121) at two TP ranks only" {
+test "Muse Spark is admitted on GB10 (sm_121) at two or four TP ranks only" {
     try admit(121, 2);
+    try admit(121, 4);
     try std.testing.expectError(error.MuseSparkRequiresSm121, admit(120, 2));
+    try std.testing.expectError(error.MuseSparkRequiresSm121, admit(120, 4));
     try std.testing.expectError(error.MuseSparkRequiresSm121, admit(90, 2));
-    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, admit(121, 1));
-    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, admit(121, 4));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, admit(121, 1));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, admit(121, 3));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, admit(121, 5));
     const c = try Config.parse(std.testing.allocator, fixture, null);
-    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, c.rankView(1));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, c.rankView(1));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, c.rankView(3));
 }
 
 test "Config.parse refuses what the forward does not wire" {
@@ -427,14 +466,12 @@ test "rank cuts" {
     try std.testing.expectEqual(@as(usize, 101120), headStride(202112, 2));
 }
 
-test "four-rank partition: rankViewFor, layerCuts, and headCut partition every matrix cleanly at TP=4" {
+test "four-rank partition: rankView, layerCuts, and headCut partition every matrix cleanly at TP=4" {
     const a = std.testing.allocator;
     const c = try Config.parse(a, fixture, null);
-    // Live serving admission stays TP=2 until 4-rank GB10 qualification lands.
-    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, admit(121, 4));
-    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, c.rankView(4));
-
-    const v4 = try c.rankViewFor(4);
+    try admit(121, 4);
+    const v4 = try c.rankView(4);
+    try std.testing.expectEqual(v4, try c.rankViewFor(4));
     try std.testing.expectEqual(@as(usize, 32), v4.heads);
     try std.testing.expectEqual(@as(usize, 4), v4.kv_heads);
     try std.testing.expectEqual(@as(usize, 1024), v4.width);

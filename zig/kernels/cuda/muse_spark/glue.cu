@@ -396,3 +396,60 @@ extern "C" __global__ void muse_rope_tables(float* __restrict__ cos_out, float* 
         sin_out[i] = __double2float_rn(sin(ang));
     }
 }
+
+// Rank-ordered fp32 fold of world gathered partials [world, n] in place into recv[0..n]: rank 0 + rank 1 + ...
+extern "C" __global__ void __launch_bounds__(256)
+    muse_parts_fold(float* __restrict__ recv, int64_t n, int world) {
+    for (int64_t i = (int64_t)blockIdx.x * 256LL + threadIdx.x; i < n; i += (int64_t)gridDim.x * 256LL) {
+        float acc = recv[i];
+        for (int r = 1; r < world; ++r) acc = __fadd_rn(acc, recv[(int64_t)r * n + i]);
+        recv[i] = acc;
+    }
+}
+
+// Argmax over the first `vocab` columns across `world` gathered head slices: first NaN, else first maximum.
+extern "C" __global__ void __launch_bounds__(256)
+    muse_argmax_n(const float* __restrict__ recv, int32_t* __restrict__ out, int w_big, int w_small, int big_ranks,
+                  int world, int64_t part, int vocab) {
+    __shared__ float bv[256];
+    __shared__ int bi[256];
+    const int64_t r = blockIdx.x;
+    const int tid = threadIdx.x;
+    float best = -CUDART_INF_F;
+    int idx = 0x7fffffff;
+    int col_base = 0;
+    for (int rank = 0; rank < world && col_base < vocab; ++rank) {
+        const int wr = rank < big_ranks ? w_big : w_small;
+        const int lim = vocab - col_base < wr ? vocab - col_base : wr;
+        const float* slice = recv + (int64_t)rank * part + r * wr;
+        for (int lc = tid; lc < lim; lc += 256) {
+            const int c = col_base + lc;
+            const float v = slice[lc];
+            const bool nan_v = v != v, nan_b = best != best;
+            if (idx == 0x7fffffff || (nan_v && !nan_b) || (!nan_b && v > best)) {
+                best = v;
+                idx = c;
+            }
+        }
+        col_base += wr;
+    }
+    bv[tid] = best;
+    bi[tid] = idx;
+    __syncthreads();
+    for (int o = 128; o > 0; o >>= 1) {
+        if (tid < o) {
+            const float v = bv[tid + o], b = bv[tid];
+            const int i = bi[tid + o];
+            const bool nv = v != v, nb = b != b;
+            const bool take = i != 0x7fffffff &&
+                              (bi[tid] == 0x7fffffff || (nv && !nb) ||
+                               (nv == nb && (nv ? i < bi[tid] : (v > b || (v == b && i < bi[tid])))));
+            if (take) {
+                bv[tid] = v;
+                bi[tid] = i;
+            }
+        }
+        __syncthreads();
+    }
+    if (tid == 0) out[r] = bi[0];
+}
