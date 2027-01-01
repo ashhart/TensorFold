@@ -247,6 +247,13 @@ def _reset() -> None:
     _cached = None
 
 
+def _is_spark_unified(name: str, cc: tuple[int, int], memory_bytes: int | None) -> bool:
+    """Detect GB10 / DGX Spark / OEM RTX Spark (sm_121) unified-memory hosts."""
+    low = name.lower()
+    is_spark = cc == (12, 1) or "gb10" in low or "dgx spark" in low or "rtx spark" in low
+    return is_spark and (memory_bytes is None or memory_bytes >= 100 * GIB)
+
+
 def _probe() -> tuple[Machine, bool]:
     system = platform.system()
     names = {"Darwin": "macOS", "Linux": "Linux", "Windows": "Windows"}
@@ -276,14 +283,16 @@ def _probe() -> tuple[Machine, bool]:
         floor = cuda_floor(m.arch)
         if cc >= floor:
             m.backend = "cuda"
-            m.backend_note = f"{best.name}: TensorFold's CUDA engine runs here (compute capability {best.compute_capability})."
-            # the GB10 (DGX Spark and its relatives) shares its RAM with the GPU; nvidia-smi gives no memory for it
-            if "GB10" in best.name and (best.memory_bytes is None or best.memory_bytes >= 100 * GIB):
+            if _is_spark_unified(best.name, cc, best.memory_bytes):
                 m.unified_memory = True
+                m.backend_note = (f"{best.name}: TensorFold's CUDA engine runs here "
+                                  f"(compute capability {best.compute_capability}, sm_121 unified 273 GB/s LPDDR5X).")
+            else:
+                m.backend_note = f"{best.name}: TensorFold's CUDA engine runs here (compute capability {best.compute_capability})."
         else:
             m.backend_note = (f"{best.name} is compute capability {best.compute_capability}; TensorFold needs {floor[0]}.{floor[1]} or newer "
                               + ("(RTX 30 and newer, A6000, A10, A40)." if floor == CUDA_FLOOR_X86_NATIVE else
-                                 "(RTX 40, RTX 50, RTX PRO, DGX Spark)."))
+                                 "(RTX 40, RTX 50, RTX PRO, DGX Spark / RTX Spark)."))
     elif _use_amd(m):
         pass
     elif smi_error:
