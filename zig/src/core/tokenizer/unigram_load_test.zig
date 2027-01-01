@@ -233,3 +233,14 @@ test "security: a tokenizer.json or spiece.model of 128 MiB or more is refused, 
         return error.TestUnexpectedResult;
     } else |err| try std.testing.expect(err != error.StreamTooLong);
 }
+
+test "tokenizer model rejects non-finite unigram scores and negative or non-finite BPE dropout" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.InvalidTokenizer, tokenizer.parse(a, "{\"model\":{\"type\":\"Unigram\",\"vocab\":[[\"a\",1e999]]}}"));
+    try std.testing.expectError(error.InvalidTokenizer, tokenizer.parse(a, "{\"model\":{\"type\":\"Unigram\",\"vocab\":[[\"a\",-1e999]]}}"));
+    try std.testing.expectError(error.InvalidTokenizer, tokenizer.parse(a, "{\"model\":{\"type\":\"BPE\",\"dropout\":-0.5,\"vocab\":{\"a\":0},\"merges\":[]}}"));
+    try std.testing.expectError(error.InvalidTokenizer, tokenizer.parse(a, "{\"model\":{\"type\":\"BPE\",\"dropout\":-1e999,\"vocab\":{\"a\":0},\"merges\":[]}}"));
+    try std.testing.expectError(error.UnsupportedModel, tokenizer.parse(a, "{\"model\":{\"type\":\"BPE\",\"dropout\":0.1,\"vocab\":{\"a\":0},\"merges\":[]}}"));
+    var ok = try tokenizer.parse(a, "{\"model\":{\"type\":\"BPE\",\"dropout\":0.0,\"vocab\":{\"a\":0},\"merges\":[]}}");
+    ok.deinit();
+}

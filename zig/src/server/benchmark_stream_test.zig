@@ -565,3 +565,14 @@ test "thinking benchmark: unsupported and inapplicable thinking omit the off fie
     try checkDefaultMode(true, false);
     try checkDefaultMode(null, false);
 }
+
+test "benchmark stream: rawHeader rejects C0/DEL after non-Latin-1 UTF-8 and nanoseconds clamps non-finite" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqual(@as(?[]const u8, null), stream.rawHeader(&buf, "\u{20AC}\r\nX-Test: 1"));
+    try std.testing.expectEqual(@as(?[]const u8, null), stream.rawHeader(&buf, "\u{0085}\nX-Test: 1"));
+    try std.testing.expectEqual(@as(?[]const u8, null), stream.rawHeader(buf[0..3], "tok"));
+    try std.testing.expectEqualStrings("Bearer \u{20AC}ok", stream.rawHeader(&buf, "\u{20AC}ok").?);
+    try std.testing.expectEqual(@as(i96, 0), stream.nanoseconds(std.math.nan(f64)));
+    try std.testing.expectEqual(@as(i96, 0), stream.nanoseconds(-std.math.inf(f64)));
+    try std.testing.expectEqual(@as(i96, 10_000_000_000_000_000), stream.nanoseconds(std.math.inf(f64)));
+}
