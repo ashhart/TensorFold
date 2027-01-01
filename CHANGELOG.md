@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer HIP: add vision tower and multimodal image serving support. Thanks to @jayleaton.
+
 - CUDA CI: add MoE grouped-launch audit tool across model families (#13056).
 
 - CUDA CI: add Blackwell sm_120 and DGX Spark GB10 sm_121 SM geometry audit tool (#13054).
@@ -95,8 +97,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - qwen4(cuda): fuse prompt attention residual writeback with next MLP HC norm on GB10 (`tf_q4wide_hc_norm`) (#8509, @jschmied)
 
 - Build zig_cache_restat test fixtures for Zig baseline CPU so cache keys stay deterministic across heterogeneous cores (#12951)
-
-- Muse Glimmer HIP: add `gfx12` HIP vision tower with 0-bit-diff packed/BF16 parity and `--vision` multimodal serving (#12450). Thanks to @jayleaton.
 
 - Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)
 
