@@ -354,7 +354,11 @@ fn parseManifest(a: Allocator, text: []const u8, every: bool, why: ?*check.Why) 
         for (rf.v.array) |item| {
             const feat = item.string() orelse return refuse(why, error.BadFieldType, "meta.required_features: non-string", .{});
             if (feat.len == 0) return refuse(why, error.BadFieldType, "meta.required_features: empty", .{});
-            if (!supportsRequiredFeature(feat)) return refuse(why, error.UnsupportedFeature, "meta.required_features: unsupported '{s}'", .{feat});
+            if (supportsRequiredFeature(feat)) continue;
+            if (std.mem.eql(u8, feat, "output_mask"))
+                return refuse(why, error.UnsupportedFeature, "meta.required_features: unsupported 'output_mask'; " ++
+                    "the format does not specify how to apply pre_mask and output_mask; use a pack that does not require masks (docs/fitq2.md)", .{});
+            return refuse(why, error.UnsupportedFeature, "meta.required_features: unsupported '{s}'", .{feat});
         }
     };
     const partial = try check.parsePartial(a, meta, why);
@@ -553,4 +557,21 @@ test "FITQ 2.0: supported_required_features is empty and rejects output_mask" {
     try std.testing.expectEqualStrings("input_major", expected_tile_order);
     try std.testing.expectEqual(@as(usize, 0), supported_required_features.len);
     try std.testing.expect(!supportsRequiredFeature("output_mask"));
+}
+
+test "FITQ 2.0: explain mask refusal only for a required output_mask" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const prefix =
+        \\{"format":"FITQ","meta":{"names":{"embedding":"e","experts":"x","head":"h","layers":"l"},"required_features":["
+    ;
+    const suffix =
+        \\"]},"tensors":{},"tile_order":"input_major","version":2}
+    ;
+    var why: check.Why = .{};
+    try std.testing.expectError(error.UnsupportedFeature, parseManifest(arena.allocator(), prefix ++ "output_mask" ++ suffix, false, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), "pre_mask") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), "use a pack") != null);
+    try std.testing.expectError(error.UnsupportedFeature, parseManifest(arena.allocator(), prefix ++ "future" ++ suffix, false, &why));
+    try std.testing.expectEqualStrings("meta.required_features: unsupported 'future'", why.text());
 }
