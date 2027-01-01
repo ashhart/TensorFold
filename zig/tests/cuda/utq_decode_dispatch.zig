@@ -82,26 +82,31 @@ const Recorder = struct {
     }
 };
 
-test "CUDA UTQ resolves optional symbols independently on the current SM120 device" {
+test "CUDA UTQ resolves optional symbols independently on SM120 and SM121" {
     var d: C.Driver = undefined;
     var k: U.Kernels = undefined;
-    for ([_]c_int{ 80, 86, 89, 90, 120, 121 }) |sm| {
+    for ([_]c_int{ 80, 86, 89, 90, 110, 120, 121 }) |sm| {
+        const supported = sm == 120 or sm == 121;
+        try t.expectEqual(supported, C.utq.supportsDecodeAccelerators(@intCast(sm)));
         Recorder.capability = sm;
         for (0..16) |mask| {
             Recorder.init(&d, &k);
             Recorder.missing = @intCast(mask);
             try k.loadDecodeAccelerators();
-            try t.expectEqual(@as(u32, if (sm == 120) 4 else 0), Recorder.queries);
+            try t.expectEqual(@as(u32, if (supported) 4 else 0), Recorder.queries);
             for ([_]?C.Function{ k.mixed_lookup, k.fast.batch2, k.fast.batch4, k.fast.batch8 }, 0..) |f, i| {
-                const present = sm == 120 and (mask & (@as(usize, 1) << @intCast(i))) == 0;
+                const present = supported and (mask & (@as(usize, 1) << @intCast(i))) == 0;
                 try t.expectEqual(present, f != null);
                 if (f) |value| try t.expectEqual(i + 1, @intFromPtr(value.handle));
             }
         }
     }
-    Recorder.capability = 120;
-    Recorder.unavailable = true;
-    try t.expectError(error.NotReady, k.loadDecodeAccelerators());
+    for ([_]c_int{ 120, 121 }) |sm| {
+        Recorder.init(&d, &k);
+        Recorder.capability = sm;
+        Recorder.unavailable = true;
+        try t.expectError(error.NotReady, k.loadDecodeAccelerators());
+    }
 }
 
 test "CUDA UTQ reuses dense weights with original grids on fallback and propagates launch errors" {
@@ -123,31 +128,66 @@ test "CUDA UTQ reuses dense weights with original grids on fallback and propagat
         .num_experts = 1,
         .signs_shared = true,
     };
-    Recorder.capability = 120;
-    for ([_]u4{ 0, 8 }) |missing| {
-        Recorder.init(&d, &k);
-        Recorder.missing = missing;
-        try k.loadDecodeAccelerators();
-        k.fast.dense_rot2[U.pairIndex(w.codebook, w.bpw_x2).?] = old;
-        for ([_]u32{ 1, 4, 7, 8, 15, 16 }) |rows| {
+    const pair_idx = U.pairIndex(w.codebook, w.bpw_x2).?;
+    for ([_]c_int{ 120, 121 }) |sm| {
+        Recorder.capability = sm;
+        for ([_]u4{ 0, 8 }) |missing| {
+            Recorder.init(&d, &k);
+            Recorder.missing = missing;
+            try k.loadDecodeAccelerators();
+            k.fast.dense_rot2[pair_idx] = old;
+            for ([_]u32{ 1, 4, 7, 8, 15, 16 }) |rows| {
+                Recorder.calls = 0;
+                try k.fast.launchFusedDenseRotM1(old, stream, &.{w}, &.{0}, w.n, 1, 2, 3, rows);
+                const reuse = missing == 0 and (rows == 8 or rows == 16);
+                const expected: Recorder.Launch = .{
+                    .id = if (reuse) 4 else 5,
+                    .x = if (reuse) 7760 else 3880,
+                    .y = if (reuse) rows / 8 else rows,
+                    .z = 1,
+                    .threads = 256,
+                };
+                try t.expectEqual(expected, Recorder.first);
+                try t.expectEqual(@as(usize, 1), Recorder.calls);
+            }
             Recorder.calls = 0;
-            try k.fast.launchFusedDenseRotM1(old, stream, &.{w}, &.{0}, w.n, 1, 2, 3, rows);
-            const reuse = missing == 0 and (rows == 8 or rows == 16);
-            const expected: Recorder.Launch = .{
-                .id = if (reuse) 4 else 5,
-                .x = if (reuse) 7760 else 3880,
-                .y = if (reuse) rows / 8 else rows,
-                .z = 1,
-                .threads = 256,
-            };
-            try t.expectEqual(expected, Recorder.first);
+            Recorder.blocked = true;
+            try t.expectError(error.NotReady, k.fast.launchFusedDenseRotM1(old, stream, &.{w}, &.{0}, w.n, 1, 2, 3, 8));
             try t.expectEqual(@as(usize, 1), Recorder.calls);
+            try t.expectEqual(@as(u32, 4), Recorder.queries);
         }
-        Recorder.calls = 0;
-        Recorder.blocked = true;
-        try t.expectError(error.NotReady, k.fast.launchFusedDenseRotM1(old, stream, &.{w}, &.{0}, w.n, 1, 2, 3, 8));
+    }
+    // Verify 4-warp b2/b4 accelerators on SM121 and baseline-only dispatch on non-SM12x devices.
+    Recorder.init(&d, &k);
+    Recorder.capability = 121;
+    Recorder.missing = 0;
+    try k.loadDecodeAccelerators();
+    k.fast.dense_rot1[pair_idx] = old;
+    k.fast.dense_rot2[pair_idx] = old;
+    var w4 = w;
+    w4.n = 4096;
+    w4.eff_n = 4096;
+    Recorder.calls = 0;
+    try k.fast.launchFusedDenseRotM1(old, stream, &.{w4}, &.{0}, w4.n, 1, 2, 3, 8);
+    try t.expectEqual(Recorder.Launch{ .id = 3, .x = 128, .y = 2, .z = 2, .threads = 128 }, Recorder.first);
+    try t.expectEqual(@as(usize, 2), Recorder.calls);
+    var w2 = w;
+    w2.n = 512;
+    w2.eff_n = 512;
+    Recorder.calls = 0;
+    try k.fast.launchFusedDenseRotM1(old, stream, &.{w2}, &.{0}, w2.n, 1, 2, 3, 8);
+    try t.expectEqual(Recorder.Launch{ .id = 2, .x = 16, .y = 4, .z = 8, .threads = 128 }, Recorder.first);
+    try t.expectEqual(@as(usize, 2), Recorder.calls);
+    for ([_]c_int{ 80, 90, 110 }) |sm| {
+        Recorder.init(&d, &k);
+        Recorder.capability = sm;
+        Recorder.missing = 0;
+        try k.loadDecodeAccelerators();
+        k.fast.dense_rot2[pair_idx] = old;
+        try k.fast.launchFusedDenseRotM1(old, stream, &.{w}, &.{0}, w.n, 1, 2, 3, 8);
+        try t.expectEqual(Recorder.Launch{ .id = 5, .x = 3880, .y = 8, .z = 1, .threads = 256 }, Recorder.first);
         try t.expectEqual(@as(usize, 1), Recorder.calls);
-        try t.expectEqual(@as(u32, 4), Recorder.queries);
+        try t.expectEqual(@as(u32, 0), Recorder.queries);
     }
 }
 
@@ -172,17 +212,6 @@ test "CUDA UTQ mixed experts launch once and decline absent symbols or incompati
         .e_word_off = 0x200,
         .pair_mask = 0x1c,
     };
-    Recorder.init(&d, &k);
-    Recorder.capability = 120;
-    Recorder.missing = 1;
-    try k.loadDecodeAccelerators();
-    try t.expect(!try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
-    Recorder.missing = 0;
-    try k.loadDecodeAccelerators();
-    try t.expect(!try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 4));
-    w.pair_mask = 0x38;
-    try t.expect(!try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
-    try t.expectEqual(@as(usize, 0), Recorder.calls);
     const bit = utq.plan.pairBit;
     const a = @as(u32, 1) << bit(.gauss128_i8, 5).?;
     const b = @as(u32, 1) << bit(.gauss128_i8, 6).?;
@@ -190,14 +219,36 @@ test "CUDA UTQ mixed experts launch once and decline absent symbols or incompati
     const d8 = @as(u32, 1) << bit(.gauss1024_i8, 8).?;
     const d9 = @as(u32, 1) << bit(.gauss1024_i8, 9).?;
     try t.expectEqual(a | b | c | d8 | d9, U.mixed_supported_mask);
-    for ([_]u32{ a | b | c, a | c | d8, b | c | d8, b | d8 | d9, c | d8 | d9 }) |mask| {
-        w.pair_mask = mask;
-        Recorder.calls = 0;
-        try t.expect(try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
-        try t.expectEqual(Recorder.Launch{ .id = 1, .x = 8, .y = 128, .z = 8, .threads = 256 }, Recorder.first);
-        try t.expectEqual(@as(usize, 1), Recorder.calls);
+    for ([_]c_int{ 120, 121 }) |sm| {
+        w.pair_mask = 0x1c;
+        Recorder.init(&d, &k);
+        Recorder.capability = sm;
+        Recorder.missing = 1;
+        try k.loadDecodeAccelerators();
+        try t.expect(!try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
+        Recorder.missing = 0;
+        try k.loadDecodeAccelerators();
+        try t.expect(!try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 4));
+        w.pair_mask = 0x38;
+        try t.expect(!try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
+        try t.expectEqual(@as(usize, 0), Recorder.calls);
+        for ([_]u32{ a | b | c, a | c | d8, b | c | d8, b | d8 | d9, c | d8 | d9 }) |mask| {
+            w.pair_mask = mask;
+            Recorder.calls = 0;
+            try t.expect(try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
+            try t.expectEqual(Recorder.Launch{ .id = 1, .x = 8, .y = 128, .z = 8, .threads = 256 }, Recorder.first);
+            try t.expectEqual(@as(usize, 1), Recorder.calls);
+        }
+        Recorder.blocked = true;
+        try t.expectError(error.NotReady, k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
+        try t.expectEqual(@as(usize, 2), Recorder.calls);
     }
-    Recorder.blocked = true;
-    try t.expectError(error.NotReady, k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
-    try t.expectEqual(@as(usize, 2), Recorder.calls);
+    w.pair_mask = a | b | c;
+    Recorder.init(&d, &k);
+    Recorder.capability = 110;
+    Recorder.missing = 0;
+    try k.loadDecodeAccelerators();
+    try t.expect(!try k.tryMixedLookup(stream, w, 1, 2, 3, 128, 8));
+    try t.expectEqual(@as(usize, 0), Recorder.calls);
+    try t.expectEqual(@as(u32, 0), Recorder.queries);
 }

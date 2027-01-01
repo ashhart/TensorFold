@@ -1,4 +1,4 @@
-//! SM120 UTQ decode replacements compared with the original per-row and per-pair launches.
+//! SM120/SM121 UTQ decode replacements compared with the original per-row and per-pair launches.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
