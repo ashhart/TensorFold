@@ -248,11 +248,11 @@ fn errorBody(a: Allocator, message: []const u8, kind: []const u8, code: []const 
 }
 
 fn fail(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: []const u8) void {
-    routes.sendValue(conn, a, code, errorBody(a, message, "server_error", name) catch return);
+    routes.sendValue(conn, a, code, errorBody(a, message, "server_error", name) catch return routes.sendOom(conn));
 }
 
 fn failRequest(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: []const u8) void {
-    routes.sendValue(conn, a, code, errorBody(a, message, "invalid_request_error", name) catch return);
+    routes.sendValue(conn, a, code, errorBody(a, message, "invalid_request_error", name) catch return routes.sendOom(conn));
 }
 
 pub const ExecTiming = struct { stage_ms: u64 = 0, drain_ms: u64 = 0, unload_ms: u64 = 0, load_ms: u64 = 0, commit_ms: u64 = 0, total_ms: u64 = 0 };

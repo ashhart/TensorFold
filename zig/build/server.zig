@@ -222,6 +222,9 @@ fn lingChat(b: *std.Build, server: *std.Build.Module) *std.Build.Module {
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
     @import("host_ci.zig").toolGuards(b, server, all);
     b.step("test-chat-render-host", "POST /v1/chat/completions/render: the chat route's prompt ids, refusals and key gate, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "chat render:", "auth scopes:" } })).step);
+    const mem_refusal = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"memory refusal contract:"} }));
+    b.step("test-memory-refusal-contract-host", "Fail-closed HTTP 500/503/413 JSON refusal contracts under OOM and memory pressure").dependOn(&mem_refusal.step);
+    all.dependOn(&mem_refusal.step);
     b.step("test-muse-glimmer-schema-host", "Muse Glimmer chat templates get a json response_format; HfText and the chat route, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"muse_schema_test."} })).step);
     b.step("test-recipient-grammar-host", "Muse replies under response_format: the grammar the engine gets and the reply read back, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "recipient grammar:", "recipient replies:", "recipient cut:", "structure field:" } })).step);
     b.step("test-tool-grammar-xml-host", "XML tool parameter schema sanitization and style isolation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "tool_grammar.", "tool_grammar_xml_schema." } })).step);
