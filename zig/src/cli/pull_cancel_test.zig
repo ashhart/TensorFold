@@ -21,10 +21,17 @@ const Stop = struct {
 };
 
 test "boot pull cancellation: a stalled worker read observes the managed stop before the stall timeout" {
-    var pipes: [2]c_int = undefined;
-    if (std.c.pipe(&pipes) != 0) return error.PipeFailed;
-    defer _ = std.c.close(pipes[0]);
-    defer _ = std.c.close(pipes[1]);
+    const io = http.forClient(t.io);
+    const loopback: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = loopback.listen(io, .{}) catch |err| switch (err) {
+        error.AddressFamilyUnsupported, error.NetworkDown => return error.SkipZigTest,
+        else => return err,
+    };
+    defer server.deinit(io);
+    const stream = try server.socket.address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    const peer = try server.accept(io);
+    defer peer.close(io);
     const route = @import("pull_route.zig");
     const old_stall = route.settings.stall_s;
     defer route.settings.stall_s = old_stall;
@@ -32,10 +39,11 @@ test "boot pull cancellation: a stalled worker read observes the managed stop be
     Stop.calls = 0;
     cancel.active.store(Stop.requested, .release);
     defer cancel.active.store(null, .release);
-    const io = http.forClient(t.io);
     var byte: [1]u8 = undefined;
     var buffers = [_][]u8{&byte};
-    try t.expectError(error.Canceled, io.vtable.operate(io.userdata, .{ .net_read = .{ .socket_handle = pipes[0], .data = &buffers } }));
+    const start = std.Io.Clock.awake.now(io);
+    try t.expectError(error.Canceled, io.vtable.operate(io.userdata, .{ .net_read = .{ .socket_handle = stream.socket.handle, .data = &buffers } }));
+    try t.expect(start.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds() < std.time.ns_per_s);
     try t.expect(Stop.calls >= 4);
 }
 
