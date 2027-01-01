@@ -78,6 +78,7 @@ const Ctx = struct {
     k: *const kern.Kernels,
     ck: *core.checkpoint.Checkpoint,
     stage: DeviceBuffer,
+    waiter: cuda.host_wait.Waiter = .{},
 
     fn tensor(x: *Ctx, name: []const u8, dtype: core.checkpoint.DType, shape: []const usize) !u64 {
         return x.w.upload(x.d, (try x.ck.expect(name, dtype, shape)).bytes);
@@ -100,7 +101,7 @@ const Ctx = struct {
     fn pack(x: *Ctx, src: u64, n: usize, k: usize) !Proj {
         const out = try x.w.alloc(x.d, cuda.modelopt.padded(n) * k * 2);
         try x.k.pack.bf16Lane(x.s, src, out, n, k);
-        try x.s.synchronize(); // the next projection's staging overwrites this one's
+        try x.waiter.synchronize(x.s); // the next projection's staging overwrites this one's
         return .{ .bf16 = cuda.modelopt.bf16Weight(out, n, k) };
     }
 
@@ -123,7 +124,7 @@ const Ctx = struct {
             at = (at + 255) / 256 * 256;
         }
         const q = try x.affineFrom(raw, n, k);
-        try x.s.synchronize(); // the next projection's staging overwrites this one's
+        try x.waiter.synchronize(x.s); // the next projection's staging overwrites this one's
         return q;
     }
 
@@ -159,7 +160,7 @@ const Ctx = struct {
         const words = try x.w.alloc(x.d, cuda.modelopt.padded(n) * k / 2);
         const tiles = try x.w.alloc(x.d, cuda.modelopt.padded(n) * k / 16);
         try x.k.pack.fp4Lane(x.s, x.stage.ptr, x.stage.ptr + codes_bytes, words, tiles, n, k);
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         return .{ .nvfp4 = cuda.nvfp4.weight(words, tiles, global.?, n, k) };
     }
 
@@ -187,7 +188,7 @@ const Ctx = struct {
         defer x.w.gpa.free(tiles);
         cuda.fp8.packScales(tiles, blocks, n, k);
         const sd = try x.w.upload(x.d, std.mem.sliceAsBytes(tiles));
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         return .{ .fp8g = cuda.fp8.weight(words, sd, n, k) };
     }
 };
@@ -240,6 +241,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
     var stage = try DeviceBuffer.alloc(d, stage_bytes);
     defer stage.free();
     var x: Ctx = .{ .w = &w, .d = d, .s = s, .k = k, .ck = &ck, .stage = stage };
+    defer x.waiter.deinit();
     var b1: [128]u8 = undefined;
     var b2: [128]u8 = undefined;
     var b3: [128]u8 = undefined;
@@ -251,7 +253,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
         e[2] = try x.tensor(try named(&b1, pre, "embed_tokens.biases"), .bf16, &.{ c.vocab, h / 64 });
         w.embed_affine = e;
         w.head = try x.affineFrom(e, c.vocab, h); // tied: the embedding's own codes as tiles
-        try s.synchronize();
+        try x.waiter.synchronize(s);
     } else {
         w.embed = try x.tensor(try named(&b1, pre, "embed_tokens.weight"), .bf16, &.{ c.vocab, h });
         w.head = try x.pack(w.embed, c.vocab, h); // tied: the lane's copy of the embedding
@@ -329,4 +331,52 @@ test "the stage holds conv in's bf16 rows and the FFN's stacked codes and scales
     try std.testing.expect(stage_bytes >= 2 * c.intermediate * c.hidden / 2 + 2 * c.intermediate * c.hidden / 16);
     try std.testing.expect(stage_bytes >= qkvg_rows * c.hidden * 2);
     try std.testing.expectEqual(@as(usize, 3088), qkvg_rows);
+}
+
+test "lfm3 loader waiter drains pending WFE marker strictly before stream destroy" {
+    const t = std.testing;
+    const Fake = struct {
+        var mem: [64]u8 align(16) = @splat(0);
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var syncs: usize = 0;
+        var freed: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &mem;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            freed += 1;
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return 0;
+        }
+        fn destroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            destroyed = true;
+            return 0;
+        }
+    };
+    Fake.destroyed = false;
+    Fake.sync_after_destroy = 0;
+    Fake.syncs = 0;
+    Fake.freed = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuStreamDestroy_v2 = Fake.destroy;
+    {
+        var s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0xb1) };
+        defer s.deinit();
+        var waiter: cuda.host_wait.Waiter = .{};
+        defer waiter.deinit();
+        waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+        waiter.pending = s;
+    }
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+    try t.expectEqual(@as(usize, 2), Fake.syncs);
+    try t.expectEqual(@as(usize, 1), Fake.freed);
 }

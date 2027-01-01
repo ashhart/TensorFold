@@ -43,8 +43,12 @@ test "Snapshot state: failed page I/O keeps private transfer storage and never b
     p.write_mu = .unlocked;
     p.read_mu = .unlocked;
     p.io = .{ .d = &d, .handle = null };
+    p.waiter = .{};
+    p.io_waiter = .{};
     defer {
         mock.fail_sync = false;
+        p.waiter.deinit();
+        p.io_waiter.deinit();
         p.io.synchronize() catch unreachable;
         if (p.staging) |*h| h.free();
         if (p.h2d_staging2) |*h| h.free();
@@ -78,6 +82,8 @@ test "Snapshot state: failed page table publication restores the dirty range for
     p.host_table = &ht;
     p.host_local = &hl;
     p.compute = .{ .d = &d, .handle = null };
+    p.waiter = .{};
+    p.io_waiter = .{};
     p.skip_clean_sync = false;
     p.table = try cuda.DeviceBuffer.alloc(&d, 8);
     p.local = try cuda.DeviceBuffer.alloc(&d, 8);
@@ -85,6 +91,8 @@ test "Snapshot state: failed page table publication restores the dirty range for
         _ = env.unsetenv("TF_DSV41_KV_SKIP_CLEAN_SYNC");
         mock.fail_sync = false;
         mock.fail_copy = false;
+        p.waiter.deinit();
+        p.io_waiter.deinit();
         p.compute.synchronize() catch unreachable;
         p.table.free();
         p.local.free();
