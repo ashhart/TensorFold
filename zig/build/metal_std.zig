@@ -6,11 +6,24 @@ pub const Spec = struct {
     min_os: ?[]const u8 = null,
 };
 
+/// Metal math profiles supported by portable build helpers: always safe IEEE math and precise FP32 functions.
 pub const MathProfile = enum {
-    fast,
     precise,
     precise_no_fma,
 };
+
+/// True when `flags` enables any fast-math, relaxed-math, or approximate FP32 Metal compiler flag.
+pub fn hasFastMathFlags(flags: []const []const u8) bool {
+    for (flags) |f| {
+        if (std.mem.eql(u8, f, "-fmetal-math-mode=fast") or
+            std.mem.eql(u8, f, "-fmetal-math-mode=relaxed") or
+            std.mem.eql(u8, f, "-fmetal-math-fp32-functions=fast") or
+            std.mem.eql(u8, f, "-ffast-math") or
+            std.mem.eql(u8, f, "-Ofast"))
+            return true;
+    }
+    return false;
+}
 
 pub const Plan = struct {
     speech: Spec,
@@ -95,7 +108,6 @@ pub fn withMinOs(b: *std.Build, base: []const []const u8, min_os: ?[]const u8) [
 
 pub fn compileFlagsAlloc(a: std.mem.Allocator, spec: Spec, profile: MathProfile) ![]const []const u8 {
     return switch (profile) {
-        .fast => joinFlagsAlloc(a, spec, &.{ "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast" }),
         .precise => joinFlagsAlloc(a, spec, &.{ "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise" }),
         .precise_no_fma => joinFlagsAlloc(a, spec, &.{ "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise", "-ffp-contract=off" }),
     };
@@ -164,25 +176,41 @@ test "portable dist never stamps host macOS 27 metal4.1 or 27.x deployment targe
     const cases = [_]struct { spec: Spec, profile: MathProfile, min_flag: []const u8 }{
         .{ .spec = plan.speech, .profile = .precise, .min_flag = "-mmacosx-version-min=13.0" },
         .{ .spec = plan.speech, .profile = .precise_no_fma, .min_flag = "-mmacosx-version-min=13.0" },
-        .{ .spec = plan.baseline, .profile = .fast, .min_flag = "-mmacosx-version-min=14.0" },
-        .{ .spec = plan.nemochonk_baseline, .profile = .fast, .min_flag = "-mmacosx-version-min=15.0" },
-        .{ .spec = plan.metal4, .profile = .fast, .min_flag = "-mmacosx-version-min=26.2" },
+        .{ .spec = plan.baseline, .profile = .precise, .min_flag = "-mmacosx-version-min=14.0" },
+        .{ .spec = plan.nemochonk_baseline, .profile = .precise, .min_flag = "-mmacosx-version-min=15.0" },
+        .{ .spec = plan.metal4, .profile = .precise, .min_flag = "-mmacosx-version-min=26.2" },
     };
     for (cases) |c| {
         const flags = try compileFlagsAlloc(a, c.spec, c.profile);
         defer freeFlags(a, flags);
+        try std.testing.expect(!hasFastMathFlags(flags));
         var has_min = false;
+        var has_safe = false;
+        var has_precise = false;
         for (flags) |arg| {
             try std.testing.expect(std.mem.indexOf(u8, arg, "metal4.1") == null);
             try std.testing.expect(std.mem.indexOf(u8, arg, "version-min=27") == null);
             if (std.mem.eql(u8, arg, c.min_flag)) has_min = true;
+            if (std.mem.eql(u8, arg, "-fmetal-math-mode=safe")) has_safe = true;
+            if (std.mem.eql(u8, arg, "-fmetal-math-fp32-functions=precise")) has_precise = true;
         }
         try std.testing.expect(has_min);
+        try std.testing.expect(has_safe);
+        try std.testing.expect(has_precise);
     }
 }
 
 test "compileFlagsAlloc preserves math profiles and explicit dist override keeps baselines portable" {
     const a = std.testing.allocator;
+    const drama = try compileFlagsAlloc(a, distPlan(null).speech, .precise);
+    defer freeFlags(a, drama);
+    try std.testing.expectEqual(@as(usize, 4), drama.len);
+    try std.testing.expectEqualStrings("-std=metal3.0", drama[0]);
+    try std.testing.expectEqualStrings("-mmacosx-version-min=13.0", drama[1]);
+    try std.testing.expectEqualStrings("-fmetal-math-mode=safe", drama[2]);
+    try std.testing.expectEqualStrings("-fmetal-math-fp32-functions=precise", drama[3]);
+    try std.testing.expect(!hasFastMathFlags(drama));
+
     const zonos = try compileFlagsAlloc(a, distPlan(null).speech, .precise_no_fma);
     defer freeFlags(a, zonos);
     try std.testing.expectEqual(@as(usize, 5), zonos.len);
@@ -191,6 +219,7 @@ test "compileFlagsAlloc preserves math profiles and explicit dist override keeps
     try std.testing.expectEqualStrings("-fmetal-math-mode=safe", zonos[2]);
     try std.testing.expectEqualStrings("-fmetal-math-fp32-functions=precise", zonos[3]);
     try std.testing.expectEqualStrings("-ffp-contract=off", zonos[4]);
+    try std.testing.expect(!hasFastMathFlags(zonos));
 
     const ov = distPlan("metal4.1");
     try std.testing.expectEqualStrings("metal4.1", ov.metal4.std_ver);
@@ -203,14 +232,30 @@ test "compileFlagsAlloc preserves math profiles and explicit dist override keeps
     try std.testing.expect(!dev.dual);
     try std.testing.expectEqualStrings("metal4.1", dev.baseline.std_ver);
 
-    const base_mlx = [_][]const u8{ "-std=metal4.0", "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast" };
-    const appended = try withMinOsAlloc(a, &base_mlx, minOsFor("metal4.0"));
+    const base_metal4 = [_][]const u8{ "-std=metal4.0", "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise" };
+    const appended = try withMinOsAlloc(a, &base_metal4, minOsFor("metal4.0"));
     defer {
-        a.free(appended[base_mlx.len]);
+        a.free(appended[base_metal4.len]);
         a.free(appended);
     }
     try std.testing.expectEqual(@as(usize, 4), appended.len);
     try std.testing.expectEqualStrings("-mmacosx-version-min=26.2", appended[3]);
+    try std.testing.expect(!hasFastMathFlags(appended));
+}
+
+test "hasFastMathFlags rejects every fast or relaxed Metal math flag" {
+    const safe_flags = [_][]const u8{ "-std=metal4.0", "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise" };
+    try std.testing.expect(!hasFastMathFlags(&safe_flags));
+    for ([_][]const u8{
+        "-fmetal-math-mode=fast",
+        "-fmetal-math-mode=relaxed",
+        "-fmetal-math-fp32-functions=fast",
+        "-ffast-math",
+        "-Ofast",
+    }) |bad| {
+        const planted = [_][]const u8{ "-std=metal4.0", bad };
+        try std.testing.expect(hasFastMathFlags(&planted));
+    }
 }
 
 test "NemoChonk Metal 4 GDP AOT deployment target supports cooperative tensors" {
