@@ -1,4 +1,4 @@
-//! RTX 5090 Mobile qualification of the opt-in small-row FP8 prompt tile; run with TF_QMMF_PROMPT16_SMALLM=1.
+//! SM120/82 and SM121/48 qualification of the opt-in small-row FP8 prompt tile (TF_QMMF_PROMPT16_SMALLM=1).
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -22,7 +22,7 @@ const output_poison: u8 = 0xff;
 pub fn run(gpu: check.Gpu) !void {
     const capability = try gpu.ctx.capability();
     const sms: usize = @intCast(try gpu.ctx.attribute(.multiprocessor_count));
-    if (capability != 120 or sms != 82) return error.RequiresRtx5090MobileSm120;
+    if (!cuda.nvfp4.Prompt.supportsSmallm(capability, sms)) return error.UnsupportedSmallmDevice;
 
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
@@ -35,11 +35,11 @@ pub fn run(gpu: check.Gpu) !void {
     defer prompt.unload();
     if (!prompt.smallm_enabled) return error.Prompt16SmallmDisabled;
 
-    try boundaryBytes(&prompt, &r, a, random);
+    try boundaryBytes(&prompt, &r, a, random, capability, sms);
     try productionTiming(&prompt, &r, a, random);
 }
 
-fn boundaryBytes(prompt: *const cuda.nvfp4.Prompt, r: *Rig, a: std.mem.Allocator, random: std.Random) !void {
+fn boundaryBytes(prompt: *const cuda.nvfp4.Prompt, r: *Rig, a: std.mem.Allocator, random: std.Random, capability: u32, sms: usize) !void {
     const input = r.bfs(129 * 5248, 0.5);
     const x = try r.dev(std.mem.sliceAsBytes(input));
     const output_capacity = 129 * 1025 * 2 + output_guard_bytes;
@@ -86,7 +86,7 @@ fn boundaryBytes(prompt: *const cuda.nvfp4.Prompt, r: *Rig, a: std.mem.Allocator
         cases += 1;
     }
 
-    std.debug.print("RESULT prompt16 boundary bytes: {d} shapes exact (143 K=5120 dispatch cases + 2 K fallbacks at 4992/5248); SM120/82, N edges 1..1025, M edges 16..129\n", .{cases});
+    std.debug.print("RESULT prompt16 boundary bytes: {d} shapes exact (143 K=5120 dispatch cases + 2 K fallbacks at 4992/5248); SM{d}/{d}, N edges 1..1025, M edges 16..129\n", .{ cases, capability, sms });
     check.pass("prompt16 default dispatch matches classic bytes across M, N and K selection boundaries", .{});
 }
 

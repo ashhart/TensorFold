@@ -132,9 +132,14 @@ pub const Prompt = struct {
         return 2 * stage;
     }
 
-    /// Select the measured 16-row FP8 tile only on the RTX 5090 Mobile's SM120/82-SM geometry.
+    /// Low-SM Blackwell targets for the opt-in 16-row FP8 prompt tile: SM120/82 (5090 Mobile) and SM121/48 (GB10).
+    pub fn supportsSmallm(capability: u32, sms: usize) bool {
+        return (capability == 120 and sms == 82) or (capability == 121 and sms == 48);
+    }
+
+    /// Select the opt-in 16-row FP8 tile on supported low-SM Blackwell geometries (SM120/82 and SM121/48).
     pub fn useSmallm(p: Prompt, m: usize, w: qmmf.Weight) bool {
-        if (p.capability != 120 or p.sms != 82) return false;
+        if (!supportsSmallm(p.capability, p.sms)) return false;
         if (w.mode != .fp8 or w.k != 5120 or w.n != 1024 or m <= 16 or m > 128) return false;
         const columns = (w.n + 127) / 128;
         const classic = columns;
@@ -170,7 +175,7 @@ pub const Prompt = struct {
         const physical_sms: usize = @intCast(@max(sms, 1));
         const requested = try smallmRequested();
         var fp8_smallm: ?Function = null;
-        if (requested and capability == 120 and physical_sms == 82) {
+        if (requested and supportsSmallm(capability, physical_sms)) {
             const function = try mod.function(fp8_smallm_symbol);
             try function.allowDynamicShared(smallmSharedBytes());
             fp8_smallm = function;
@@ -308,41 +313,46 @@ test "the prompt tile's shared bytes and instance names" {
 }
 
 test "FP8 small-row prompt dispatch matches its exact SM and shape boundaries" {
-    var p: Prompt = undefined;
-    p.capability = 120;
-    p.sms = 82;
     const w: qmmf.Weight = .{ .mode = .fp8, .codes = 1, .scales = 0, .scale = 0.125, .n = 1024, .k = 5120, .npad = 1024 };
-    for ([_]usize{1024}) |n| {
-        var shape = w;
-        shape.n = @intCast(n);
+    for ([_]struct { cap: u32, sms: usize }{ .{ .cap = 120, .sms = 82 }, .{ .cap = 121, .sms = 48 } }) |dev| {
+        try std.testing.expect(Prompt.supportsSmallm(dev.cap, dev.sms));
+        var p: Prompt = undefined;
+        p.capability = dev.cap;
+        p.sms = dev.sms;
         for ([_]usize{ 17, 31, 32, 33, 63, 64, 65, 127, 128 }) |m|
-            try std.testing.expect(p.useSmallm(m, shape));
+            try std.testing.expect(p.useSmallm(m, w));
+        for ([_]usize{ 0, 1, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1023, 1025, 2048 }) |n| {
+            var shape = w;
+            shape.n = @intCast(n);
+            try std.testing.expect(!p.useSmallm(128, shape));
+        }
+        try std.testing.expect(!p.useSmallm(16, w));
+        try std.testing.expect(!p.useSmallm(129, w));
+        for ([_]u32{ 4992, 5248 }) |k| {
+            var shape = w;
+            shape.k = k;
+            try std.testing.expect(!p.useSmallm(64, shape));
+        }
+        var wrong_mode = w;
+        wrong_mode.mode = .fp4;
+        try std.testing.expect(!p.useSmallm(64, wrong_mode));
     }
-    for ([_]usize{ 0, 1, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1023, 1025, 2048 }) |n| {
-        var shape = w;
-        shape.n = @intCast(n);
-        try std.testing.expect(!p.useSmallm(128, shape));
+    for ([_]struct { cap: u32, sms: usize }{
+        .{ .cap = 120, .sms = 48 },
+        .{ .cap = 120, .sms = 170 },
+        .{ .cap = 120, .sms = 0 },
+        .{ .cap = 121, .sms = 82 },
+        .{ .cap = 121, .sms = 170 },
+        .{ .cap = 121, .sms = 0 },
+        .{ .cap = 89, .sms = 48 },
+        .{ .cap = 90, .sms = 82 },
+    }) |bad| {
+        try std.testing.expect(!Prompt.supportsSmallm(bad.cap, bad.sms));
+        var p: Prompt = undefined;
+        p.capability = bad.cap;
+        p.sms = bad.sms;
+        try std.testing.expect(!p.useSmallm(128, w));
     }
-    try std.testing.expect(!p.useSmallm(16, w));
-    try std.testing.expect(!p.useSmallm(129, w));
-    for ([_]u32{ 4992, 5248 }) |k| {
-        var shape = w;
-        shape.k = k;
-        try std.testing.expect(!p.useSmallm(64, shape));
-    }
-    var wrong_mode = w;
-    wrong_mode.mode = .fp4;
-    try std.testing.expect(!p.useSmallm(64, wrong_mode));
-    p.sms = 48;
-    try std.testing.expect(!p.useSmallm(128, w));
-    p.sms = 170;
-    try std.testing.expect(!p.useSmallm(128, w));
-    p.sms = 82;
-    p.capability = 121;
-    try std.testing.expect(!p.useSmallm(128, w));
-    p.capability = 120;
-    p.sms = 0;
-    try std.testing.expect(!p.useSmallm(128, w));
 }
 
 test "word tiling reads each nibble where qmm.pack puts it" {
