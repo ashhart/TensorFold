@@ -124,9 +124,30 @@ fn consumeBody(conn: *Conn, a: Allocator) bool {
     }
 }
 
+pub const oom_body = "{\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"param\":null,\"code\":\"out_of_memory\"}}";
+pub const pressure_body = "{\"error\":{\"message\":\"memory pressure: retry shortly\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"memory_pressure\"}}";
+
+/// Zero-allocation 500 JSON reply when request allocation fails before a response is sent.
+pub fn sendOom(conn: *Conn) void {
+    conn.close = true;
+    conn.sendJsonWith(500, oom_body, &.{.{ "Connection", "close" }});
+}
+
+/// Zero-allocation 503 memory-pressure reply when allocating the structured error body itself fails.
+pub fn sendPressure(conn: *Conn) void {
+    conn.close = true;
+    conn.sendJsonWith(503, pressure_body, &.{ .{ "Retry-After", std.fmt.comptimePrint("{d}", .{retry_after_s}) }, .{ "Connection", "close" } });
+}
+
+/// Zero-allocation error fallback matching `cx` when allocating the structured error JSON fails.
+pub fn sendRefusalFallback(conn: *Conn, cx: *const @import("errors.zig").Cx) void {
+    if (cx.kind == .capacity and cx.code != null and std.mem.eql(u8, cx.code.?, wait.memory_pressure)) return sendPressure(conn);
+    sendOom(conn);
+}
+
 /// Python's ``json.dumps(payload)`` sent as a JSON reply.
 pub fn sendValue(conn: *Conn, a: Allocator, code: u16, payload: json.Value) void {
-    const body = json.stringify(a, payload, .{}) catch return;
+    const body = json.stringify(a, payload, .{}) catch return sendOom(conn);
     if (code == 503) if (payload.get("error")) |err| if (err.get("retry_after")) |retry| {
         if (retry.int64()) |seconds| if (seconds > 0) {
             var text: [24]u8 = undefined;

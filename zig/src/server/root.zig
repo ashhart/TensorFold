@@ -594,4 +594,5 @@ test {
     _ = @import("session_gate_test.zig");
     _ = @import("session_json.zig");
     _ = @import("session_files.zig");
+    _ = @import("memory_refusal_contract_test.zig");
 }
