@@ -3,6 +3,7 @@
 const std = @import("std");
 const lesson_route = @import("living").lesson_route;
 const cuda = @import("cuda");
+const l2_persist = cuda.memory_receipt.l2_persist;
 const Config = @import("config.zig").Config;
 const kern = @import("cuda_kernels.zig");
 const glue = @import("cuda_glue.zig");
@@ -214,6 +215,7 @@ pub const Seq = struct {
         for (&s.ptr, sizes, 0..) |*p, n, i| p.* = if (carved != null and i < 2) carved.?.kv[i].ptr else a.take(n);
         for (s.head[0..head.len], head) |*p, n| p.* = a.take(n);
         s.arena = a;
+        _ = l2_persist.applySpan(d, stream, s.recurrentSpan(c));
         return s;
     }
 
@@ -240,7 +242,11 @@ pub const Seq = struct {
         if (head.len > 0) s.head[0..2].* = .{ kv + c.count(.attention) * 2 * plane, kv + (c.count(.attention) * 2 + 1) * plane };
         s.table = a.take(pages * 4);
         s.arena = a;
+        _ = l2_persist.applySpan(d, stream, s.recurrentSpan(c));
         return s;
+    }
+    pub fn recurrentSpan(s: *const Seq, c: Config) l2_persist.Span {
+        return mambaSpan(s.ptr[2], s.ptr[3], mambaPlanes(c));
     }
 
     /// The engine's own buffers as a sequence.
@@ -484,6 +490,10 @@ pub const Buffers = struct {
     /// Engine.reset: fixed state zeroed as a fresh request starts; KV capacity is written before any read.
     pub fn reset(b: *const Buffers, ops: kern.Ops) !void {
         for (b.planes()[2..], b.state_bytes[2..]) |p, n| try ops.fill32(p, 0, n / 4);
+        _ = l2_persist.applySpan(ops.k.d, ops.s, b.recurrentSpan());
+    }
+    pub fn recurrentSpan(b: *const Buffers) l2_persist.Span {
+        return mambaSpan(b.ssm, b.conv_base, .{ b.state_bytes[2], b.state_bytes[3] });
     }
 
     /// Bytes of the own sequence's planes in the display carveout.
@@ -491,6 +501,12 @@ pub const Buffers = struct {
         return if (b.carved) |x| x.kv[0].len + x.kv[1].len else 0;
     }
 };
+
+fn mambaSpan(ssm: u64, conv: u64, planes: [2]usize) l2_persist.Span {
+    if (planes[0] == 0 or ssm == 0) return .{};
+    if (planes[1] > 0 and conv >= ssm + planes[0] and conv - (ssm + planes[0]) <= 4096) return l2_persist.contiguousSpan(ssm, conv + planes[1]);
+    return .{ .ptr = ssm, .bytes = planes[0] };
+}
 
 test "each row count's latent shared plan holds its pairs and items, apart from the next, inside the shared slot" {
     var c: Config = undefined;

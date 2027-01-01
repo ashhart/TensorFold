@@ -2,6 +2,8 @@
 const std = @import("std");
 const platform = @import("sys");
 const memory = @import("memory.zig");
+/// Shared Blackwell (sm_120) and Grace-Blackwell (sm_121) recurrent-state L2 persistence helper.
+pub const l2_persist = @import("l2_persist.zig");
 
 pub const Phase = enum { load_begin, load_end, cleanup_begin, cleanup_end, reset };
 
@@ -56,4 +58,8 @@ test "rank and reset boundaries survive JSON without physical footprint claims" 
         try std.testing.expectEqual(receipt.usage.host, parsed.value.usage.host_peak);
         try std.testing.expectEqual(receipt.usage.device, parsed.value.usage.peak);
     }
+}
+
+test {
+    _ = l2_persist;
 }
