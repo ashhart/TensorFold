@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal FITQ 2.0: add 0-ULP row-invariant batched-decode planner and bounded-buffer encoder for 1 to 64 rows (#13021).
+
 - Isolate failed prefills and padding rows in mixed-batch packed prefill so sibling streams decode bit-exact without stalling (#13018)
 
 - Fail closed with structured JSON 500/503 error responses on request-arena OOM across chat, responses, embeddings, and switch routes (#12995)
