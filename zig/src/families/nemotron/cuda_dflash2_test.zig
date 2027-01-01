@@ -138,7 +138,7 @@ test "Nemotron DFlash2: a round without drafts owes its rows, within what the ta
     g.config = try config.parse(std.testing.allocator, published, target, &field);
     var x: dflash2.Draft = undefined;
     x.absorb_ms = 0.45;
-    for (x.holds[0..4], [_]u32{ 1, 2, 4, 8 }, [_]f64{ 6, 6.5, 7, 8 }) |*h, n, ms| h.* = .{ .streams = n, .depth = 7, .ms = dflash2.stackCost(n, ms, x.absorb_ms) };
+    for (x.holds[0..4], [_]u32{ 1, 2, 4, 8 }, [_]f64{ 6, 6.5, 7, 8 }) |*h, n, ms| h.* = .{ .streams = n, .depth = 7, .ms = dflash2.stackCost(ms, 0.4 + 0.05 * @as(f64, @floatFromInt(n)), x.absorb_ms) };
     for ([_]u32{ 8, 9, 12, 16 }, [_]usize{ 0, 1, 3, 4 }) |streams, more| try std.testing.expectEqual(more, dflash2.secondPasses(&x.holds, streams, x.absorb_ms));
     x.timed = x.holds.len;
     x.inner = .{ .gpa = std.testing.allocator, .ops = undefined, .graph = &g, .source = undefined, .depth = 7, .step_ms = 1, .entries = &.{} };
@@ -147,13 +147,13 @@ test "Nemotron DFlash2: a round without drafts owes its rows, within what the ta
     try std.testing.expect(f.plain_guard and f.fixed_block and f.lazy_rows > 0 and x.drafter().lazy);
     try std.testing.expectEqual(@as(f64, 0.45), f.absorb_ms);
     try std.testing.expectEqual(@as(usize, f.depth), f.prior.len); // a rate for each depth the published block drafts
-    // a shared round prices one pass of its streams' blocks, and an absorb for each past the one it is charged
+    // a shared round prices one pass of its streams' blocks and one of their rows, less the lone absorb it is charged
     try std.testing.expect(f.limit_shared_drafts and f.copy_first and f.zero_streams and f.copy_match == 12);
     try std.testing.expect(f.lone_chances and !f.chances and x.drafter().vtable.chances != null); // alone, the block's own
     try std.testing.expectEqual(@as(f64, 6), lanes.hold_price.holdMs(f.hold_costs, 1, 7));
-    try std.testing.expectApproxEqAbs(@as(f64, 8 + 7 * 0.45), lanes.hold_price.holdMs(f.hold_costs, 8, 7), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 8 + 7 * 0.05), lanes.hold_price.holdMs(f.hold_costs, 8, 7), 1e-9);
     for ([_]usize{ 9, 12, 16 }, [_]f64{ 8 + 6, 8 + 7, 8 + 8 }) |n, passes| // past a full stack, a second pass
-        try std.testing.expectApproxEqAbs(passes + @as(f64, @floatFromInt(n - 1)) * 0.45, lanes.hold_price.holdMs(f.hold_costs, n, 7), 1e-9);
+        try std.testing.expectApproxEqAbs(passes + 0.45 + @as(f64, @floatFromInt(n - 2)) * 0.05, lanes.hold_price.holdMs(f.hold_costs, n, 7), 1e-9);
     const verified = @import("cuda_state.zig").max_rows; // the round's own rows, taken with the owed ones
     try std.testing.expect(f.lazy_rows <= lanes.drafter.owed_max and f.lazy_rows + verified <= dflash2.ringRows(g.config));
     for ([_]u64{ g.config.block, g.config.span() }) |span| { // the load times eight rows, past a short window

@@ -106,6 +106,8 @@ pub const Ops = struct {
     taps: Rows = .{ .ptr = 0, .rows = 0, .width = 0, .stride = 0 },
     views: std.ArrayList(Rows) = .empty,
     caches: []Cache,
+    begun: [df.execution.max_streams]u64 = undefined, // the frame's open contexts, in a stacked append's order
+    opened: usize = 0,
     cap: usize,
     /// RoPE's table as last sent.
     turned: struct { positions: [absorb_rows]u64 = undefined, rows: usize = 0, dim: u32 = 0, theta: f64 = 0 } = .{},
@@ -314,6 +316,7 @@ pub const Ops = struct {
         const o = of(p);
         o.views.clearRetainingCapacity();
         o.used = 0;
+        o.opened = 0;
         o.last_fused = null;
         return 1;
     }
@@ -502,14 +505,16 @@ pub const Ops = struct {
         try lattices_.read(of(p), h, projected, c, 1, out);
     }
 
-    fn streamAppend(_: *anyopaque, _: u64, _: u32, _: u32, _: op.View, _: op.View, _: []const u64) !void {
-        return error.DFlash2NotBatched;
+    fn streamAppend(p: *anyopaque, frame: u64, stream: u32, layer: u32, keys: op.View, values: op.View, positions: []const u64) !void {
+        const o = of(p);
+        if (stream >= o.opened) return error.BadDraftContext;
+        return contextAppend(p, o.begun[stream], frame, layer, keys, values, positions);
     }
 
     fn contextBegin(p: *anyopaque, context: op.Context) !u64 {
         const o = of(p);
         const x = try o.cacheOf(context.cache);
-        if (x.pending or x.staged != null) return error.BadDraftContext;
+        if (x.pending or x.staged != null or o.opened == o.begun.len) return error.BadDraftContext;
         // nothing kept: the cache re-bases on the drafter's context
         if (x.begin == x.end and context.begin == context.end) {
             x.begin = context.end;
@@ -517,6 +522,8 @@ pub const Ops = struct {
         }
         if (x.end != context.end or x.begin > context.begin) return error.BadDraftContext;
         x.pending = true;
+        o.begun[o.opened] = context.cache;
+        o.opened += 1;
         return context.cache;
     }
 

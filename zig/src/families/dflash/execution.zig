@@ -3,7 +3,7 @@ const std = @import("std");
 const w = @import("weights.zig");
 const op = @import("operators.zig");
 const Config = @import("config.zig").Config;
-const Span = @import("absorb_batch.zig").Span;
+pub const Span = @import("absorb_batch.zig").Span;
 // Host-only core views have no timing owner, including macOS cross-compile fixtures.
 const metrics = if (@hasDecl(@import("core"), "dflash_metrics")) @import("core").dflash_metrics else struct {
     const Scope = struct {
@@ -48,18 +48,35 @@ fn convolve(ops: op.Ops, frame: u64, x: op.View, dynamic: op.View, weights: w.Co
 }
 
 pub fn append(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation, context: op.Context, taps: op.View, positions: []const u64, next: op.Context) !void {
-    try preparation.check();
-    const c = g.config;
-    try c.check();
-    if (context.cache == 0 or context.begin > context.end or next.cache != context.cache or positions.len == 0 or next.end != try std.math.add(u64, context.end, positions.len) or next.begin != @max(context.begin, next.end -| (@as(u64, c.span()) - 1))) return error.BadDraftContext;
-    for (positions, 0..) |p, i| if (p != context.end + i or p >= next.end) return error.BadCommittedTaps;
-    try taps.check(@intCast(positions.len), c.ringWidth(), .bf16);
+    try checkAppend(g, preparation, context, taps, positions, next);
     const frame = try ops.vtable.begin(ops.ptr);
     defer ops.vtable.release(ops.ptr, frame);
     const transaction = try ops.vtable.context_begin(ops.ptr, context);
     errdefer ops.vtable.context_abort(ops.ptr, transaction);
     try encodeAppend(ops, g, preparation, taps, positions, frame, transaction);
     try ops.vtable.context_commit(ops.ptr, transaction, frame, next);
+}
+
+/// `append` for several streams in one pass: span k's rows go to contexts[k], which becomes nexts[k].
+pub fn appendStacked(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation, contexts: []const op.Context, s: Stacked, nexts: []const op.Context) !void {
+    if (contexts.len == 0 or contexts.len > max_streams or contexts.len != s.spans.len or nexts.len != s.spans.len) return error.BadCommittedTaps;
+    for (s.spans, contexts, nexts, 0..) |span, context, next, k| {
+        if (span.stream != k or span.first > s.positions.len or span.rows > s.positions.len - span.first) return error.BadCommittedTaps;
+        var taps = s.taps;
+        taps.rows = span.rows;
+        try checkAppend(g, preparation, context, taps, s.positions[span.first..][0..span.rows], next);
+    }
+    const frame = try ops.vtable.begin(ops.ptr);
+    defer ops.vtable.release(ops.ptr, frame);
+    var transactions: [max_streams]u64 = undefined;
+    var opened: usize = 0;
+    errdefer for (transactions[0..opened]) |t| ops.vtable.context_abort(ops.ptr, t);
+    for (contexts) |context| {
+        transactions[opened] = try ops.vtable.context_begin(ops.ptr, context);
+        opened += 1;
+    }
+    try encodeStacked(ops, g, preparation, frame, s);
+    for (transactions[0..opened], nexts) |t, next| try ops.vtable.context_commit(ops.ptr, t, frame, next);
 }
 
 fn checkAppend(g: *const w.Graph, preparation: op.Preparation, context: op.Context, taps: op.View, positions: []const u64, next: op.Context) !void {

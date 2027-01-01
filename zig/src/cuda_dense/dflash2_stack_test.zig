@@ -16,6 +16,8 @@ const Device = struct {
     var gathered: std.ArrayList([2]u64) = .empty; // each head-major gather's source and destination
     var kept: std.ArrayList(i32) = .empty; // the kept rows each attention was told of, a stream each
     var tables: std.ArrayList([2]u64) = .empty; // and where it finds them: a stream's keys and values
+    var copies: std.ArrayList([3]u64) = .empty; // each copy's destination, source and bytes
+    var copies_left: usize = std.math.maxInt(usize); // the copies that go through before one is refused
     var small: u64 = 0;
     var lens: [ex.max_streams]i32 = undefined;
     var table: [ex.max_streams][2]u64 = undefined;
@@ -27,6 +29,7 @@ const Device = struct {
         launches = .initFill(0);
         for ([_]*std.ArrayList([2]u64){ &gathered, &tables }) |l| l.clearRetainingCapacity();
         kept.clearRetainingCapacity();
+        copies.clearRetainingCapacity();
     }
     fn host(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) cuda.abi.Result {
         out.* = std.c.malloc(len) orelse return cuda.abi.error_not_ready;
@@ -52,7 +55,9 @@ const Device = struct {
         told = len / 4;
         return 0;
     }
-    fn across(_: u64, _: u64, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    fn across(to: u64, from: u64, len: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        if (copies.items.len == copies_left) return cuda.abi.error_not_ready;
+        copies.append(t.allocator, .{ to, from, len }) catch return cuda.abi.error_not_ready;
         return 0;
     }
     fn planes(_: *const cuda.abi.Memcpy2D, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
@@ -177,6 +182,7 @@ const Rig = struct {
         r.store.deinit();
         for ([_]*std.ArrayList([2]u64){ &Device.gathered, &Device.tables }) |l| l.clearAndFree(a);
         Device.kept.clearAndFree(a);
+        Device.copies.clearAndFree(a);
     }
 
     /// Stream `i`'s context over `end` kept rows, as absorbing them leaves it.
@@ -287,29 +293,55 @@ test "a lattice that is refused or finds no memory leaves every staged range to 
     return error.NeverRead;
 }
 
+/// A target's tapped rows over the rig: what each pass asked for, a stream's letter, first row and count.
+const Source = struct {
+    var asked: std.ArrayList([3]u64) = .empty;
+    var passes: usize = 0;
+
+    fn reset() void {
+        asked.clearRetainingCapacity();
+        passes = 0;
+    }
+    fn taps(p: *anyopaque, s: *lanes.Stream, start: u64, count: u32) !op.View {
+        return tapsStacked(p, &.{s}, &.{start}, &.{count});
+    }
+    fn tapsStacked(p: *anyopaque, among: []const *lanes.Stream, starts: []const u64, counts: []const u32) !op.View {
+        passes += 1;
+        var rows: u32 = 0;
+        for (among, starts, counts) |s, start, count| {
+            try asked.append(t.allocator, .{ s.id[0], start, count });
+            rows += count;
+        }
+        return of(p).ops.tapView(4096, rows);
+    }
+    fn cache(p: *anyopaque, s: *lanes.Stream) !u64 {
+        return of(p).ops.reset(s.id[0] - 'a');
+    }
+    fn of(p: *anyopaque) *Rig {
+        return @ptrCast(@alignCast(p));
+    }
+    fn item(s: *lanes.Stream, start: u64, rows: u32) lanes.drafter.Absorb {
+        return .{ .stream = s, .start = start, .features = .{ .buffer = 4096, .rows = rows, .row_bytes = Rig.narrow.tapWidth() * 2, .space = .device, .dtype = .bf16 }, .follow = &.{} };
+    }
+};
+
 test "the drafter absorbs a stream's owed rows with the round's own, then stacks every stream's block" {
+    for ([_]bool{ false, true }) |stacked| try ownThenStacked(stacked);
+}
+
+/// One round of eight streams and a ninth, their rows an absorb a stream or `stacked` in as few as they fit.
+fn ownThenStacked(stacked: bool) !void {
     var r: Rig = .{};
     try r.open(Rig.narrow);
     defer r.close();
     const a = t.allocator;
+    defer Source.asked.clearAndFree(a);
     const c = Rig.narrow;
-    const Source = struct {
-        var passes: usize = 0;
-        fn taps(p: *anyopaque, _: *lanes.Stream, start: u64, count: u32) !op.View {
-            passes += 1;
-            return of(p).ops.tapView(4096 + start * 512, count);
-        }
-        fn cache(p: *anyopaque, s: *lanes.Stream) !u64 {
-            return of(p).ops.reset(s.id[0] - 'a');
-        }
-        fn of(p: *anyopaque) *Rig {
-            return @ptrCast(@alignCast(p));
-        }
-    };
-    var d = try df.drafter.Drafter(lanes).init(a, r.ops.ops(), &r.graph, .{ .ptr = &r, .taps = Source.taps, .cache = Source.cache }, c.depth(), 1, Rig.streams);
+    var d = try df.drafter.Drafter(lanes).init(a, r.ops.ops(), &r.graph, .{ .ptr = &r, .taps = Source.taps, .cache = Source.cache, .taps_stacked = if (stacked) Source.tapsStacked else null }, c.depth(), 1, Rig.streams);
     defer d.deinit();
     d.batched = true;
     d.stack = ex.max_streams;
+    if (stacked) d.absorb_streams = ex.max_streams;
     const dr = d.drafter();
     var streams: [Rig.streams]lanes.Stream = undefined;
     var opened: usize = 0;
@@ -321,16 +353,22 @@ test "the drafter absorbs a stream's owed rows with the round's own, then stacks
         opened += 1;
         try dr.open(s);
         const owed: u32 = @intCast(3 + i);
-        for ([_]u64{ 0, owed }, [_]u32{ owed, 2 }, absorbs[2 * i ..][0..2]) |start, rows, *x|
-            x.* = .{ .stream = s, .start = start, .features = .{ .buffer = 4096, .rows = rows, .row_bytes = c.tapWidth() * 2, .space = .device, .dtype = .bf16 }, .follow = &.{} };
+        for ([_]u64{ 0, owed }, [_]u32{ owed, 2 }, absorbs[2 * i ..][0..2]) |start, rows, *x| x.* = Source.item(s, start, rows);
         h.* = .{ .stream = s, .pending = 1, .position = owed + 3, .depth = c.depth() };
     }
     absorbs[16].features.rows = 13; // the ninth stream owes nothing: its rows and block share a frame
     for ([_]usize{ 8, 1 }, [_]usize{ 0, 8 }, [_]usize{ 16, 1 }) |n, from, items| { // eight in one pass, a ninth alone
         Device.reset();
-        Source.passes = 0;
+        Source.reset();
         try dr.vtable.draft_round.?(dr.ptr, absorbs[2 * from ..][0..items], holds[from..][0..n]);
-        try t.expectEqual(n, Source.passes); // an absorb a stream, whatever it owed
+        try t.expectEqual(if (stacked) 1 else n, Source.passes); // an absorb a stream, whatever it owed, or one for all
+        for (Source.asked.items, from..) |x, i| try t.expectEqual([3]u64{ 'a' + i, 0, if (i < 8) 5 + i else 13 }, x);
+        for (0..if (n > 1) n else 0) |i| for (0..c.layers) |l| { // its rows alone, from the start of its own rings
+            const own = Device.copies.items[if (stacked) 2 * (l * n + i) else 2 * (i * c.layers + l)..][0..2];
+            try t.expectEqual([2]u64{ r.caches[i].keys[l].ptr, r.caches[i].values[l].ptr }, .{ own[0][0], own[1][0] });
+            for (own) |x| try t.expectEqual((5 + i) * c.kvWidth() * 2, x[2]);
+            if (stacked and i > 0) try t.expectEqual(Device.copies.items[2 * (l * n + i - 1)][1] + (4 + i) * c.kvWidth() * 2, own[0][1]);
+        };
         try t.expectEqual(@as(usize, 1), Device.launches.get(.topk));
         for (0..n) |i| try t.expectEqual(@as(i32, @intCast(5 + from + i)), Device.kept.items[i]);
     }
@@ -345,6 +383,68 @@ test "the drafter absorbs a stream's owed rows with the round's own, then stacks
         try t.expectEqual(@as(u64, 5 + i), r.caches[i].end); // the kept rows are the committed ones
         try t.expect(r.caches[i].staged == null and !r.caches[i].pending);
     }
+}
+
+test "rows past one append's go on in the next, and a refused copy keeps each stream at its last whole append" {
+    var r: Rig = .{};
+    try r.open(Rig.narrow);
+    defer r.close();
+    const a = t.allocator;
+    defer Source.asked.clearAndFree(a);
+    var d = try df.drafter.Drafter(lanes).init(a, r.ops.ops(), &r.graph, .{ .ptr = &r, .taps = Source.taps, .cache = Source.cache, .taps_stacked = Source.tapsStacked }, Rig.narrow.depth(), 1, Rig.streams);
+    defer d.deinit();
+    d.batched = true;
+    d.absorb_streams = ex.max_streams;
+    const dr = d.drafter();
+    var streams: [4]lanes.Stream = undefined;
+    var opened: usize = 0;
+    defer for (streams[0..opened]) |*s| s.deinit(a);
+    var items: [streams.len]lanes.drafter.Absorb = undefined;
+    for (&streams, &items, 0..) |*s, *x, i| {
+        s.* = try lanes.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = &.{ 1, 2 }, .max_new = 64 });
+        opened += 1;
+        try dr.open(s);
+        x.* = Source.item(s, 0, 50);
+    }
+    Source.reset();
+    Device.reset();
+    Device.copies_left = 3 * 2 * Rig.narrow.layers + 1; // the first append's three streams, then one copy of the second's
+    defer Device.copies_left = std.math.maxInt(usize);
+    try t.expect(std.meta.isError(dr.absorb(&items)));
+    for (d.entries[0..4], r.caches[0..4], [_]u64{ 50, 50, 28, 0 }) |e, x, end| {
+        try t.expectEqual([2]u64{ end, end }, .{ e.context.end, x.end });
+        try t.expect(!x.pending and x.staged == null);
+    }
+    Device.copies_left = std.math.maxInt(usize);
+    try dr.absorb(&items); // asked again: only what is missing
+    const second = [_][3]u64{ .{ 'c', 28, 22 }, .{ 'd', 0, 50 } };
+    try t.expectEqualSlices([3]u64, &([_][3]u64{ .{ 'a', 0, 50 }, .{ 'b', 0, 50 }, .{ 'c', 0, 28 } } ++ second ++ second), Source.asked.items);
+    for (d.entries[0..4], r.caches[0..4]) |e, x| try t.expectEqual([2]u64{ 50, 50 }, .{ e.context.end, x.end });
+}
+
+test "a stacked append refuses spans that do not fit its rows before any context opens" {
+    var r: Rig = .{};
+    try r.open(Rig.narrow);
+    defer r.close();
+    const ops = r.ops.ops();
+    var from: [2]op.Context = undefined;
+    var to: [2]op.Context = undefined;
+    for (&from, &to, 0..) |*f, *n, i| {
+        f.* = .{ .cache = try r.ops.reset(i), .begin = 0, .end = 0 };
+        n.* = .{ .cache = f.cache, .begin = 0, .end = 2 };
+    }
+    const good = [2]ex.Span{ .{ .stream = 0, .first = 0, .rows = 2 }, .{ .stream = 1, .first = 2, .rows = 2 } };
+    const all = std.math.maxInt(u32);
+    for ([_][2]ex.Span{ .{ good[1], good[0] }, .{ good[0], .{ .stream = 1, .first = 3, .rows = 2 } }, .{ good[0], .{ .stream = 1, .first = all, .rows = 2 } }, .{ good[0], .{ .stream = 1, .first = 2, .rows = all } } }) |spans| {
+        const s: ex.Stacked = .{ .taps = try r.ops.tapView(4096, 4), .positions = &.{ 0, 1, 0, 1 }, .spans = &spans };
+        try t.expectError(error.BadCommittedTaps, ex.appendStacked(ops, &r.graph, Rig.prep, &from, s, &to));
+    }
+    const s: ex.Stacked = .{ .taps = try r.ops.tapView(4096, 4), .positions = &.{ 0, 1, 0, 1 }, .spans = &good };
+    try t.expectError(error.BadCommittedTaps, ex.appendStacked(ops, &r.graph, Rig.prep, &.{}, .{ .taps = s.taps, .positions = s.positions, .spans = &.{} }, &.{}));
+    try t.expectError(error.BadDraftContext, ex.appendStacked(ops, &r.graph, Rig.prep, &.{ from[0], from[0] }, s, &.{ to[0], to[0] })); // one cache twice
+    for (r.caches[0..2]) |x| try t.expect(!x.pending and x.end == 0);
+    try ex.appendStacked(ops, &r.graph, Rig.prep, &from, s, &to);
+    for (r.caches[0..2]) |x| try t.expectEqual(@as(u64, 2), x.end);
 }
 
 test "a pass of prompt rows projects once a matrix however many it takes, and its ring keeps their order past a wrap" {
