@@ -63,6 +63,7 @@ pub fn limits() api.VideoInfo {
     return .{
         .max_width = 1280,
         .max_height = 768,
+        .side_align = 32,
         .min_frames = 9,
         .max_frames = 257,
         .frame_stride = 8,
@@ -70,12 +71,23 @@ pub fn limits() api.VideoInfo {
         .min_fps = 1.0,
         .max_fps = 60.0,
         .max_pixel_frames = 1280 * 768 * 257,
-        .max_prompt_tokens = 1024,
+        .max_prompt_tokens = ltx2.sampler.max_raw_prompt_tokens,
         .max_negative_tokens = 0,
         .progress = false,
         .loras = false,
         .image_to_video = false,
     };
+}
+
+/// True when `e` means `libtfvideo` cannot mux audio-video MP4s (non-fatal to engine health).
+fn isEncoderUnavailableError(e: anyerror) bool {
+    return e == error.NoLibrary or e == error.EncoderUnavailable or e == error.NoEncoder or e == error.GplEncoder;
+}
+
+/// True when `e` indicates device/runtime failure that must mark the Metal host `broken`.
+fn isFatalError(e: anyerror) bool {
+    if (e == error.Cancelled or isEncoderUnavailableError(e) or e == error.PromptTooLong) return false;
+    return e != error.OutOfMemory;
 }
 
 fn fpsRatio(fps: f32) struct { num: u32, den: u32 } {
@@ -138,7 +150,7 @@ pub const Host = struct {
     fn valid(h: *const Host, r: *const api.VideoRequest) bool {
         const cap = h.info_.video.?;
         cap.admit(r) catch return false;
-        if (r.prompt.len == 0) return false;
+        if (r.prompt.len == 0 or ltx2.sampler.promptTokenCount(r.prompt) > ltx2.cfg.gemma4.max_tokens) return false;
         if (r.width % 32 != 0 or r.height % 32 != 0) return false;
         return r.clip.items.len == 0;
     }
@@ -226,7 +238,7 @@ pub const Host = struct {
         v_ctx: mtl.Buffer,
         a_ctx: mtl.Buffer,
         sigmas: []const f32,
-        step_seed: u64,
+        tw: *ltx2.sampler.Twister,
     ) !void {
         const v_x0 = try h.gpa.alloc(f32, v_lat.len);
         defer h.gpa.free(v_x0);
@@ -237,15 +249,14 @@ pub const Host = struct {
         const a_noise = try h.gpa.alloc(f32, a_lat.len);
         defer h.gpa.free(a_noise);
 
-        var tw = ltx2.sampler.Twister.init(step_seed);
         for (0..sigmas.len - 1) |step| {
             if (h.stopped(slot, r)) return error.Cancelled;
             const sig = sigmas[step];
             const sig_next = sigmas[step + 1];
             try ltx2.dit.forwardX0(model, ws, h.q, &h.kernels, v_lat, a_lat, v_ctx, a_ctx, sig, sig, v_x0, a_x0);
             if (sig_next > 0.0) {
-                ltx2.sampler.fillNormalWith(&tw, v_noise);
-                ltx2.sampler.fillNormalWith(&tw, a_noise);
+                ltx2.sampler.fillNormalWith(tw, v_noise);
+                ltx2.sampler.fillNormalWith(tw, a_noise);
                 ltx2.sampler.ancestralStep(v_lat, v_x0, sig, sig_next, v_noise, v_lat);
                 ltx2.sampler.ancestralStep(a_lat, a_x0, sig, sig_next, a_noise, a_lat);
             } else {
@@ -261,7 +272,7 @@ pub const Host = struct {
 
         const two_stage = (r.width % 64 == 0) and (r.height % 64 == 0) and (h.layout.spatial_upscaler != null);
         const shape = try ltx2.cfg.Shape.init(r.width, r.height, r.frames, r.fps, two_stage);
-        const prompt_toks = ltx2.sampler.formatPromptTokens(r.prompt);
+        const prompt_toks = try ltx2.sampler.formatPromptTokensExact(r.prompt);
 
         if (h.stopped(slot, r)) return error.Cancelled;
         var feats = try ltx2.enc.runGemma4AndExtract(h.gpa, h.dev, h.q, &h.kernels, h.layout.text_encoder, &prompt_toks.ids, &prompt_toks.mask, null);
@@ -281,13 +292,13 @@ pub const Host = struct {
 
             const v_s1 = try h.gpa.alloc(f32, shape.v_tokens_stage1 * ltx2.cfg.dit.v_in_ch);
             defer h.gpa.free(v_s1);
-            var init_tw = ltx2.sampler.Twister.init(r.seed);
-            ltx2.sampler.fillNormalWith(&init_tw, v_s1);
-            ltx2.sampler.fillNormalWith(&init_tw, a_final);
+            var tw = ltx2.sampler.Twister.init(r.seed);
+            ltx2.sampler.fillNormalWith(&tw, v_s1);
+            ltx2.sampler.fillNormalWith(&tw, a_final);
 
             var ws1 = try ltx2.dit.DitWorkspace.init(h.gpa, h.dev, shape.f_lat, shape.h1_lat, shape.w1_lat, shape.t_audio, r.fps);
             defer ws1.deinit();
-            try h.runDenoiseLoop(slot, r, &model, &ws1, v_s1, a_final, ctx.v_ctx, ctx.a_ctx, &ltx2.cfg.distilled_stage1_sigmas, r.seed +% 10000);
+            try h.runDenoiseLoop(slot, r, &model, &ws1, v_s1, a_final, ctx.v_ctx, ctx.a_ctx, &ltx2.cfg.distilled_stage1_sigmas, &tw);
 
             if (two_stage) {
                 if (h.stopped(slot, r)) return error.Cancelled;
@@ -306,16 +317,15 @@ pub const Host = struct {
                 defer h.gpa.free(nv2);
                 const na2 = try h.gpa.alloc(f32, a_final.len);
                 defer h.gpa.free(na2);
-                var s2_tw = ltx2.sampler.Twister.init(r.seed +% 1);
-                ltx2.sampler.fillNormalWith(&s2_tw, nv2);
-                ltx2.sampler.fillNormalWith(&s2_tw, na2);
+                ltx2.sampler.fillNormalWith(&tw, nv2);
+                ltx2.sampler.fillNormalWith(&tw, na2);
                 const s0 = ltx2.cfg.distilled_stage2_sigmas[0];
                 for (v_final, nv2) |*x, n| x.* = (1.0 - s0) * x.* + s0 * n;
                 for (a_final, na2) |*x, n| x.* = (1.0 - s0) * x.* + s0 * n;
 
                 var ws2 = try ltx2.dit.DitWorkspace.init(h.gpa, h.dev, shape.f_lat, shape.h2_lat, shape.w2_lat, shape.t_audio, r.fps);
                 defer ws2.deinit();
-                try h.runDenoiseLoop(slot, r, &model, &ws2, v_final, a_final, ctx.v_ctx, ctx.a_ctx, &ltx2.cfg.distilled_stage2_sigmas, r.seed +% 20000);
+                try h.runDenoiseLoop(slot, r, &model, &ws2, v_final, a_final, ctx.v_ctx, ctx.a_ctx, &ltx2.cfg.distilled_stage2_sigmas, &tw);
             } else {
                 @memcpy(v_final, v_s1);
             }
@@ -383,10 +393,10 @@ pub const Host = struct {
 
     fn fail(h: *Host, slot: usize, e: anyerror) void {
         if (e == error.Cancelled) return h.finish(slot, .cancelled, "");
-        if (e == error.LibraryNotFound or e == error.MissingSymbol) {
+        if (isEncoderUnavailableError(e)) {
             return h.finish(slot, .failed, "libtfvideo with audio-video muxing support (tf_video_enc_open_av) is required");
         }
-        if (e != error.OutOfMemory) {
+        if (isFatalError(e)) {
             h.lock();
             h.broken = true;
             h.unlock();
@@ -426,6 +436,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     return openCheckpoint(gpa, io, o.dir) catch |e| {
         problem.* = switch (e) {
             error.MissingTransformer => try std.fmt.allocPrint(a, "LTX-2.5 requires diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors under {s}", .{o.dir}),
+            error.UnsupportedDevVariant => try std.fmt.allocPrint(a, "LTX-2.5 serving requires the distilled checkpoint (diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors); dev checkpoints are not yet supported", .{}),
+            error.NoLibrary, error.EncoderUnavailable => try std.fmt.allocPrint(a, "LTX-2.5 requires libtfvideo with audio-video muxing support (tf_video_enc_open_av); build with `zig build video`", .{}),
             error.MissingTextEncoder => try std.fmt.allocPrint(a, "LTX-2.5 requires text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors under {s}", .{o.dir}),
             error.MissingVideoVae => try std.fmt.allocPrint(a, "LTX-2.5 requires vae/ltx-2.5-video-vae-conv-bf16.safetensors or vae/ltx-2.5-video-vae-bf16.safetensors under {s}", .{o.dir}),
             error.MissingAudioVae => try std.fmt.allocPrint(a, "LTX-2.5 requires vae/ltx-2.5-audio-vae-bf16.safetensors under {s}", .{o.dir}),
@@ -438,6 +450,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     var layout = try ltx2.ckpt.Layout.discover(gpa, io, dir);
     errdefer layout.deinit();
+    try layout.requireDistilled();
+    try api.tfvideo.requireAudioEncoder();
     const dev = try mtl.Device.init();
     errdefer dev.deinit();
     const q = try dev.queue();
@@ -467,4 +481,41 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     };
     h.worker = try std.Thread.spawn(.{}, Host.run, .{h});
     return .{ .engine = .{ .ctx = h, .vtable = &Host.vtable }, .ctx = h, .close = Host.close };
+}
+
+test "ltx2 metal host: limits advertise 32-pixel alignment and BOS-safe prompt cap, and encoder errors do not poison" {
+    const t = std.testing;
+    const cap = limits();
+    try t.expect(cap.usable());
+    try t.expectEqual(@as(u16, 32), cap.side_align);
+    try t.expectEqual(@as(u32, 1023), cap.max_prompt_tokens);
+
+    try t.expect(isEncoderUnavailableError(error.NoLibrary));
+    try t.expect(isEncoderUnavailableError(error.EncoderUnavailable));
+    try t.expect(isEncoderUnavailableError(error.NoEncoder));
+    try t.expect(isEncoderUnavailableError(error.GplEncoder));
+    try t.expect(!isFatalError(error.NoLibrary));
+    try t.expect(!isFatalError(error.EncoderUnavailable));
+    try t.expect(!isFatalError(error.NoEncoder));
+    try t.expect(!isFatalError(error.GplEncoder));
+    try t.expect(!isFatalError(error.PromptTooLong));
+    try t.expect(isFatalError(error.Invalid));
+
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = t.io;
+    try tmp.dir.createDirPath(io, "diffusion_models");
+    try tmp.dir.createDirPath(io, "text_encoders");
+    try tmp.dir.createDirPath(io, "vae");
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.ckpt.dev_transformer_rel, .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.ckpt.text_encoder_rel, .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.ckpt.video_vae_diff_rel, .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.ckpt.audio_vae_rel, .data = "x" });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var problem: []const u8 = "";
+    try t.expect((try open(a, t.allocator, io, .{ .dir = dir, .model_type = "unknown" }, &problem)) == null);
+    try t.expect(std.mem.indexOf(u8, problem, "dev checkpoints are not yet supported") != null);
 }

@@ -98,12 +98,27 @@ pub fn fillNormalWith(twister: *Twister, dst: []f32) void {
     @memcpy(dst, tmp[0..dst.len]);
 }
 
+/// Maximum raw prompt tokens accepted without truncation when BOS (2) must be prepended.
+pub const max_raw_prompt_tokens: usize = cfg.gemma4.max_tokens - 1;
+
 /// Left-padded 1024-token Gemma 4 prompt buffer with attention mask and valid token count.
 pub const PromptTokens = struct {
     ids: [cfg.gemma4.max_tokens]u32,
     mask: [cfg.gemma4.max_tokens]u8,
     valid_count: usize,
 };
+
+/// Prompt token slots `formatPromptTokens` needs (adds 1 when BOS is not already at index 0).
+pub fn promptTokenCount(raw_tokens: []const u32) usize {
+    const has_bos = raw_tokens.len > 0 and raw_tokens[0] == cfg.gemma4.bos_id;
+    return if (has_bos) raw_tokens.len else raw_tokens.len + 1;
+}
+
+/// Formats `raw_tokens` with BOS + left-padding and refuses any prompt that would truncate.
+pub fn formatPromptTokensExact(raw_tokens: []const u32) error{PromptTooLong}!PromptTokens {
+    if (promptTokenCount(raw_tokens) > cfg.gemma4.max_tokens) return error.PromptTooLong;
+    return formatPromptTokens(raw_tokens);
+}
 
 /// Prepends BOS (2) if missing, truncates to 1024, and left-pads with PAD (0) to 1024 tokens.
 pub fn formatPromptTokens(raw_tokens: []const u32) PromptTokens {
@@ -193,4 +208,18 @@ test "sampler: formatPromptTokens prepends BOS, truncates, and left-pads to 1024
     try std.testing.expectEqual(@as(u32, 10), trunc.ids[1]);
     try std.testing.expectEqual(@as(u32, 1032), trunc.ids[1023]);
     try std.testing.expectEqual(@as(u8, 1), trunc.mask[0]);
+
+    // Exact formatter enforces BOS budget so a 1024-token raw prompt never drops its final token.
+    const exact_1023 = try formatPromptTokensExact(long_raw[0..1023]);
+    try std.testing.expectEqual(@as(usize, 1024), exact_1023.valid_count);
+    try std.testing.expectEqual(@as(u32, 2), exact_1023.ids[0]);
+    try std.testing.expectEqual(long_raw[1022], exact_1023.ids[1023]);
+    try std.testing.expectError(error.PromptTooLong, formatPromptTokensExact(long_raw[0..1024]));
+
+    var bos_1024: [1024]u32 = undefined;
+    bos_1024[0] = cfg.gemma4.bos_id;
+    for (1..1024) |i| bos_1024[i] = @intCast(i + 100);
+    const exact_bos = try formatPromptTokensExact(&bos_1024);
+    try std.testing.expectEqual(@as(usize, 1024), exact_bos.valid_count);
+    try std.testing.expectEqual(bos_1024[1023], exact_bos.ids[1023]);
 }

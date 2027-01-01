@@ -38,9 +38,16 @@ test "encoder: a frame's byte count is checked multiplication at both ends" {
 test "encoder: a host without libtfvideo names the missing library, and an older one names the missing symbols" {
     const installed = tfvideo.version() != null;
     if (!installed) {
+        try std.testing.expect(!tfvideo.audioEncoderAvailable());
+        try std.testing.expectError(error.NoLibrary, tfvideo.requireAudioEncoder());
         try std.testing.expectError(error.NoLibrary, tfvideo.Encoder.open(options));
         try std.testing.expectError(error.NoLibrary, tfvideo.Encoder.openWithAudio(options, .{}));
         return;
+    }
+    if (tfvideo.audioEncoderAvailable()) {
+        try tfvideo.requireAudioEncoder();
+    } else {
+        try std.testing.expectError(error.EncoderUnavailable, tfvideo.requireAudioEncoder());
     }
     var encoder = tfvideo.Encoder.open(options) catch |err| switch (err) {
         // An older or encoder-less library: decode still works, encode refuses.

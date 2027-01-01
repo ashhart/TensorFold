@@ -151,3 +151,7 @@ test "cuda pipeline dispatch: official LTX-2.5 split directory dispatches to ltx
     const volta: refusals.Targets = .{ .built_sm = 70, .sms = &.{70}, .with_kernels = true };
     try std.testing.expectEqual(@as(?pipeline.ImageHost, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, volta, noCapability, &problem));
 }
+
+test {
+    _ = @import("ltx2_cuda_host.zig");
+}

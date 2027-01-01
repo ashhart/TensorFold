@@ -180,8 +180,8 @@ fn prepare(srv: *Server, cx: *Cx, cap: api.VideoInfo, raw: Value) errors.Refused
     const excluded = reply_text.pyStrip(negative);
     if (excluded.len > max_prompt_bytes) return cx.fail(.request, "prompt must be at most {d} bytes", .{max_prompt_bytes});
     const negative_ids = if (excluded.len == 0) &[_]u32{} else try encode(cx, srv, excluded);
-    const width = try sideOf(cx, raw, "width", @min(default_width, cap.max_width));
-    const height = try sideOf(cx, raw, "height", @min(default_height, cap.max_height));
+    const width = try sideOf(cx, raw, "width", defaultSide(default_width, cap.max_width, cap.side_align));
+    const height = try sideOf(cx, raw, "height", defaultSide(default_height, cap.max_height, cap.side_align));
     const frames = if (raw.get("frames")) |v| blk: {
         const n = v.int64() orelse return cx.refuse("frames must be an integer from 1 through 4294967295");
         if (n < 1 or n > std.math.maxInt(u32)) return cx.refuse("frames must be an integer from 1 through 4294967295");
@@ -236,6 +236,14 @@ fn defaultFrames(cap: api.VideoInfo) u32 {
     return if (first > cap.max_frames) cap.max_frames else @intCast(first);
 }
 
+/// Largest multiple of `side_align` at or below `min(preferred, max)` (falls back to `side_align`).
+fn defaultSide(preferred: u16, max: u16, side_align: u16) u16 {
+    const capped = @min(preferred, max);
+    if (side_align <= 1) return capped;
+    const aligned = (capped / side_align) * side_align;
+    return if (aligned > 0) aligned else side_align;
+}
+
 fn sideOf(cx: *Cx, raw: Value, name: []const u8, default: u16) errors.Refused!u16 {
     const v = raw.get(name) orelse return default;
     const n = v.int64() orelse return cx.fail(.request, "{s} must be an integer from 0 through 65535", .{name});
@@ -285,8 +293,14 @@ fn encode(cx: *Cx, srv: *Server, text: []const u8) errors.Refused![]const u32 {
 /// P1-1's admission verdict, in the route's own named refusals.
 fn refuseAdmit(cx: *Cx, cap: api.VideoInfo, request: *const api.VideoRequest, e: api.VideoError) errors.Refused {
     return switch (e) {
-        error.Width => cx.fail(.request, "width must be from 1 to {d}", .{cap.max_width}),
-        error.Height => cx.fail(.request, "height must be from 1 to {d}", .{cap.max_height}),
+        error.Width => if (cap.side_align > 1)
+            cx.fail(.request, "width must be a multiple of {d} from {d} to {d}", .{ cap.side_align, cap.side_align, cap.max_width })
+        else
+            cx.fail(.request, "width must be from 1 to {d}", .{cap.max_width}),
+        error.Height => if (cap.side_align > 1)
+            cx.fail(.request, "height must be a multiple of {d} from {d} to {d}", .{ cap.side_align, cap.side_align, cap.max_height })
+        else
+            cx.fail(.request, "height must be from 1 to {d}", .{cap.max_height}),
         error.FrameCount => cx.fail(.request, "frames must be from {d} to {d} and land every {d} frames after {d}", .{ cap.min_frames, cap.max_frames, cap.frame_stride, cap.frame_offset }),
         error.Fps => cx.fail(.request, "fps must be a finite number from {d} to {d}", .{ cap.min_fps, cap.max_fps }),
         error.PixelFrames => cx.fail(.request, "width x height x frames is past the {d} pixel-frame limit", .{cap.max_pixel_frames}),
