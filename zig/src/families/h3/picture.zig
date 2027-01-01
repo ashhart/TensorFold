@@ -90,6 +90,7 @@ pub fn pdd(a: std.mem.Allocator, json: []const u8) !Pdd {
 
 /// Each sigma through a float32 timestep: u = f32(1 - sigma), sigma' = 1 - u and t = 1 - sigma' in float32.
 pub fn roundTrip(a: std.mem.Allocator, raw: []const f64) !Pdd {
+    if (raw.len < 2) return error.H3PddSigmaCount;
     const n = raw.len - 1;
     const sigmas = try a.alloc(f32, n + 1);
     const timesteps = try a.alloc(f32, n);
@@ -189,8 +190,9 @@ pub fn rotary(a: std.mem.Allocator, p: []const [3]f32, inv_freq: []const f32) !s
 /// A latent [24, rows, columns] (channel-major) as rows of 96: patches row-major, each channel's 2 x 2 in order.
 pub fn patchify(latent: []const f32, g: Grid, out: []f32) !void {
     const n = try gridRows(g);
-    if (latent.len != n * row_width or out.len != latent.len) return error.H3BadLatentLength;
-    const plane = g.rows * g.columns;
+    const expected_len = std.math.mul(usize, n, row_width) catch return error.H3BadLatentLength;
+    if (latent.len != expected_len or out.len != latent.len) return error.H3BadLatentLength;
+    const plane = std.math.mul(usize, g.rows, g.columns) catch return error.H3BadLatentLength;
     for (0..g.rows / 2) |pr| for (0..g.columns / 2) |pc| for (0..channels) |c| for (0..2) |dy| for (0..2) |dx| {
         out[(pr * (g.columns / 2) + pc) * row_width + c * 4 + dy * 2 + dx] = latent[c * plane + (2 * pr + dy) * g.columns + 2 * pc + dx];
     };
@@ -199,8 +201,9 @@ pub fn patchify(latent: []const f32, g: Grid, out: []f32) !void {
 /// patchify's inverse.
 pub fn unpatchify(rows: []const f32, g: Grid, out: []f32) !void {
     const n = try gridRows(g);
-    if (rows.len != n * row_width or out.len != rows.len) return error.H3BadLatentLength;
-    const plane = g.rows * g.columns;
+    const expected_len = std.math.mul(usize, n, row_width) catch return error.H3BadLatentLength;
+    if (rows.len != expected_len or out.len != rows.len) return error.H3BadLatentLength;
+    const plane = std.math.mul(usize, g.rows, g.columns) catch return error.H3BadLatentLength;
     for (0..g.rows / 2) |pr| for (0..g.columns / 2) |pc| for (0..channels) |c| for (0..2) |dy| for (0..2) |dx| {
         out[c * plane + (2 * pr + dy) * g.columns + 2 * pc + dx] = rows[(pr * (g.columns / 2) + pc) * row_width + c * 4 + dy * 2 + dx];
     };
@@ -239,7 +242,9 @@ pub fn checkIndex(a: std.mem.Allocator, json: []const u8) ![]const u8 {
     const partition = try field(ext.object, "partition");
     if (partition != .string or !std.mem.eql(u8, partition.string, "image")) return error.H3NotPictureModel;
     const heads = try field(ext.object, "pdd_fused_heads");
-    if (heads != .string or heads.string.len == 0 or std.mem.indexOf(u8, heads.string, "..") != null or heads.string[0] == '/')
+    if (heads != .string or heads.string.len == 0 or heads.string[0] == '/' or
+        std.mem.indexOf(u8, heads.string, "..") != null or
+        std.mem.indexOfAny(u8, heads.string, "\\\x00") != null)
         return error.H3NotPictureModel;
     return heads.string;
 }
@@ -271,10 +276,20 @@ pub fn shardCount(a: std.mem.Allocator, json: []const u8) !usize {
     for (map.object.values()) |v| {
         if (v != .string) return error.H3BadShardIndex;
         const name = v.string;
-        const of = std.mem.indexOf(u8, name, "-of-") orelse return error.H3BadShardIndex;
-        if (!std.mem.startsWith(u8, name, "model-") or !std.mem.endsWith(u8, name, ".safetensors")) return error.H3BadShardIndex;
-        const n = std.fmt.parseInt(usize, name[of + 4 .. name.len - ".safetensors".len], 10) catch return error.H3BadShardIndex;
-        if (n == 0 or (count != null and count.? != n)) return error.H3BadShardIndex;
+        const head = "model-";
+        const tail = ".safetensors";
+        if (!std.mem.startsWith(u8, name, head) or !std.mem.endsWith(u8, name, tail)) return error.H3BadShardIndex;
+        if (name.len <= head.len + tail.len) return error.H3BadShardIndex;
+        const mid = name[head.len .. name.len - tail.len];
+        const of = std.mem.indexOf(u8, mid, "-of-") orelse return error.H3BadShardIndex;
+        const idx_part = mid[0..of];
+        const total_part = mid[of + 4 ..];
+        if (idx_part.len == 0 or total_part.len == 0) return error.H3BadShardIndex;
+        for (idx_part) |ch| if (!std.ascii.isDigit(ch)) return error.H3BadShardIndex;
+        for (total_part) |ch| if (!std.ascii.isDigit(ch)) return error.H3BadShardIndex;
+        const shard_idx = std.fmt.parseInt(usize, idx_part, 10) catch return error.H3BadShardIndex;
+        const n = std.fmt.parseInt(usize, total_part, 10) catch return error.H3BadShardIndex;
+        if (shard_idx == 0 or n == 0 or shard_idx > n or (count != null and count.? != n)) return error.H3BadShardIndex;
         count = n;
     }
     return count.?;

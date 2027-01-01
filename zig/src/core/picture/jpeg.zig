@@ -168,7 +168,9 @@ pub fn decodeWithLimits(io: std.Io, a: Allocator, data: []const u8, limits: pict
     if (!same or f.tj3Get(h, param_precision) != 8) return error.Invalid;
     const w: usize = m.width;
     const ht: usize = m.height;
-    const rgb = try a.alloc(u8, w * ht * 3);
+    const pixels = std.math.mul(usize, w, ht) catch return error.Invalid;
+    const rgb_bytes = std.math.mul(usize, pixels, 3) catch return error.Invalid;
+    const rgb = try a.alloc(u8, rgb_bytes);
     errdefer a.free(rgb);
     const gray = m.components == 1;
     const pf: c_int = if (gray) pf_gray else pf_rgb;
@@ -201,6 +203,7 @@ fn wroteAll(f: Fns, h: ?*anyopaque, a: Allocator, data: []const u8, out: []const
 
 /// Pillow's open: markers up to the first scan (EXIF, XMP, JFIF density, the frame), then on to the end marker.
 fn walk(a: Allocator, data: []const u8, m: *Markers) picture.Error!void {
+    if (data.len < 2 or data[0] != 0xFF or data[1] != 0xD8) return error.Invalid;
     var at: usize = 2;
     while (true) {
         if (at >= data.len) return error.Invalid;
@@ -235,7 +238,7 @@ fn walk(a: Allocator, data: []const u8, m: *Markers) picture.Error!void {
 
 /// A segment's body after its two length bytes; Pillow read nothing for a length under 2.
 fn segment(data: []const u8, at: usize) error{Invalid}![]const u8 {
-    if (data.len - at < 4) return error.Invalid;
+    if (at > data.len or data.len - at < 4) return error.Invalid;
     const len = std.mem.readInt(u16, data[at + 2 ..][0..2], .big);
     if (len < 2) return data[at + 4 ..][0..0];
     if (data.len - at - 4 < len - 2) return error.Invalid;
@@ -277,7 +280,7 @@ fn appExif(a: Allocator, m: *Markers, b: []const u8) Allocator.Error!void {
 /// Whether the data after the first scan's header reaches an end marker: scans, stuffed bytes and segments skipped.
 fn reachesEnd(data: []const u8, from: usize) bool {
     var at = from;
-    while (at + 1 < data.len) {
+    while (at < data.len and data.len - at >= 2) {
         if (data[at] != 0xFF) {
             at += 1;
             continue;
@@ -289,7 +292,11 @@ fn reachesEnd(data: []const u8, from: usize) bool {
             0x01, 0xD0...0xD8 => at += 2,
             else => {
                 if (data.len - at < 4) return false;
-                at += 2 + std.mem.readInt(u16, data[at + 2 ..][0..2], .big);
+                const seg_len = std.mem.readInt(u16, data[at + 2 ..][0..2], .big);
+                if (seg_len < 2) return false;
+                const step: usize = @as(usize, 2) + seg_len;
+                if (step > data.len - at) return false;
+                at += step;
             },
         }
     }
@@ -306,4 +313,8 @@ test "the end marker is found past stuffed bytes, restarts and segments, and mis
     try std.testing.expect(reachesEnd(scan ++ "\xff\xd9", 0));
     try std.testing.expect(!reachesEnd(scan, 0));
     try std.testing.expect(!reachesEnd("\x12\xff\xda\x00\x10", 0));
+    try std.testing.expect(!reachesEnd("\xff\xc4\x00\x00\xff\xd9", 0));
+    try std.testing.expect(!reachesEnd("\xff\xc4\x00\x01\xff\xd9", 0));
+    try std.testing.expect(!reachesEnd("\xff\xd9", 10));
+    try std.testing.expectError(error.Invalid, segment("\xff\xc4\x00\x04", 10));
 }
