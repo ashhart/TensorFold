@@ -398,7 +398,9 @@ test "Qwen4 PLE populate: CUDA host admission refuses in Native.open before CUDA
     try t.expectError(error.UnsupportedQwen4, Native.open(a, io, request, &problem));
     const expected = if (@import("builtin").os.tag == .linux) "Qwen4 PLE host-memory admission" else "Qwen4 releases capped PLE pages on Linux only";
     try t.expect(std.mem.indexOf(u8, problem.name(), expected) != null);
-    try t.expect(std.mem.indexOf(u8, problem.name(), "TF_QWEN4_PLE_HOST_MIB") != null);
+    if (@import("builtin").os.tag == .linux) {
+        try t.expect(std.mem.indexOf(u8, problem.name(), "TF_QWEN4_PLE_HOST_MIB") != null);
+    }
 }
 
 test "Qwen4 PLE populate: default admission uses portable host counters when the mapped cap is unset" {
