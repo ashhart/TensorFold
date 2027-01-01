@@ -5,8 +5,11 @@ native CUDA server. The design comes from sxuff's MIT recipe, which served this 
 Python engine at 30.73 tok/s: [github.com/sxuff/glm53-flash-single-spark](https://github.com/sxuff/glm53-flash-single-spark)
 (commit ad513bf740). Thanks to @sxuff.
 
-**Status: not served yet.** The native build refuses this checkpoint at startup, by name. Only part of the port has
-landed. The sections below say what is done, what is missing and what must be checked on a GB10.
+**Status: not served yet.** The native build still refuses `mul1` EXL3 checkpoints at startup (`EXL3 codebook "mul1":
+MTP and vision projections are not loaded by the CUDA family`, `zig/src/families/glm/cuda_exl3.zig`). For currently
+served GLM-5.3-Flash native CUDA checkpoints on two or three GB10s (NVFP4, FP4-Local, XSFP4, Jammed XSFP4, EXL3 `mcg`,
+and FITQ/TFQ, all with verbatim BF16 KV caches), see [GLM-5.3-Flash on CUDA](glm-5.3-flash-cuda.md). The sections below
+track what is done, what is missing, and what must be checked on one GB10 before this single-Spark `mul1` recipe is served.
 
 ## The checkpoint
 
@@ -58,9 +61,12 @@ for this checkpoint does not exist yet; it needs the EXL3 projections' bytes.
 
 ## Missing
 
-- MTP `eh_proj` and the remaining MTP load path, plus vision projections in the GLM CUDA family.
+- MTP load path for non-looped `mul1` checkpoints (`zig/src/families/glm/cuda_weights.zig` still returns
+  `error.Mul1MtpNotLoaded` for non-looped `mul1` checkpoints when MTP is requested, though `cuda_mtp_load.zig` already
+  wires `eh_proj` EXL3 loading for FITQ/looped builds), plus vision projections in the GLM CUDA family.
 - Actual checkpoint loading and CUDA arithmetic, graph replay, output equality and performance for the new linears.
-  The loader is limited to one rank; packed K-axis tensor-parallel slicing is not implemented.
+  The non-FITQ `mul1` loader is limited to one rank (`error.Mul1NeedsSingleRank` at `world != 1`); packed K-axis
+  tensor-parallel slicing is not implemented.
 - The load and memory plan for this checkpoint at 262,144 slots on one GB10.
 - A separate change, not part of this page's series: an opt-in keep-alive sent as an empty content delta, for
   clients that ignore SSE comments during a long prompt fill. The recipe's patch 04 did the same in its Python server.
