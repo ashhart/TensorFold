@@ -206,13 +206,15 @@ pub fn gateUpPromptFits(ex: Experts, x: u64, x_stride: usize, out: u64) bool {
     return ex.width % cols == 0 and ex.dims % checkpoint_group == 0 and x_stride % 8 == 0 and x % 16 == 0 and ex.up % 16 == 0 and ex.up_s % 16 == 0 and out % 8 == 0;
 }
 
-/// The active context's device and the two limits `Kernels.load` sizes from.
+/// The active context's device and the limits `Kernels.load` sizes from.
 pub const Limits = struct {
     device: c_int,
     /// multiprocessor count: resident blocks are an occupancy times this
     sms: usize,
     /// max_shared_memory_per_block_optin: the prompt gate/up is admitted only when its block fits this
     optin: usize,
+    /// programmatic dependent launches on Hopper/Blackwell (compute capability >= 9)
+    pdl: bool = false,
 };
 
 /// The limits of the device the current context runs on, through `cuCtxGetDevice`; ordinal 0's are another GPU's.
@@ -221,9 +223,11 @@ pub fn activeLimits(d: *const driver.Driver) !Limits {
     try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
     var sms: c_int = 0;
     var optin: c_int = 0;
+    var major: c_int = 0;
     try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, device), "cuDeviceGetAttribute");
     try d.check(d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, device), "cuDeviceGetAttribute");
-    return .{ .device = device, .sms = @intCast(sms), .optin = @intCast(optin) };
+    try d.check(d.api.cuDeviceGetAttribute(&major, .compute_capability_major, device), "cuDeviceGetAttribute");
+    return .{ .device = device, .sms = @intCast(sms), .optin = @intCast(optin), .pdl = major >= 9 };
 }
 
 /// Resident blocks of a kernel on a device: its occupancy an SM (at least one), times the device's SM count.
@@ -243,6 +247,7 @@ pub const Kernels = struct {
     pgu_fn: module_.Function,
     pgu_blocks: usize,
     pgu_ready: bool,
+    pdl: bool = false,
 
     pub fn load(d: *const driver.Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -255,6 +260,7 @@ pub const Kernels = struct {
         k.module = module;
         errdefer k.module.unload(); // ownership passes first: every later error unloads it once
         const limits = try activeLimits(d);
+        k.pdl = limits.pdl;
         const sms = limits.sms;
         for (symbols, 0..) |row, i| for (row, 0..) |cols, j| for (cols, 0..) |s, q| {
             k.fns[i][j][q] = try k.module.function(s);
@@ -330,7 +336,7 @@ fn launch(k: *const Kernels, s: stream_.Stream, kind: usize, max_items: usize, x
     a.add(int(out_stride));
     a.add(@as(f32, 0));
     a.add(skip);
-    try launch_.launch(k.fns[kind][j][q], .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = warps * 32, .y = 1, .z = 1 } }, s, &a);
+    try launch_.launch(k.fns[kind][j][q], .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = warps * 32, .y = 1, .z = 1 }, .pdl = k.pdl }, s, &a);
 }
 
 /// The routed gate/up with SwiGLU: x [R, D] token rows -> out [R * slots, width] bf16, `skip` the expert to leave.
@@ -371,7 +377,7 @@ pub fn downPrompt(k: *const Kernels, s: stream_.Stream, act: u64, act_stride: us
     a.add(int(n));
     a.add(@as(f32, 0));
     a.add(skip);
-    try launch_.launch(k.pdown[g], .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = prompt_threads, .y = 1, .z = 1 }, .shared = promptSmem(prompt_stages[g]) }, s, &a);
+    try launch_.launch(k.pdown[g], .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = prompt_threads, .y = 1, .z = 1 }, .shared = promptSmem(prompt_stages[g]), .pdl = k.pdl }, s, &a);
 }
 
 /// The routed gate/up of a prompt call on int4_prompt_kernel (prompt_gu): `gateUp`'s outputs, byte for byte.
@@ -397,7 +403,7 @@ pub fn gateUpPrompt(k: *const Kernels, s: stream_.Stream, x: u64, x_stride: usiz
     a.add(int(n));
     a.add(@as(f32, 0));
     a.add(skip);
-    try launch_.launch(k.pgu_fn, .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = @intCast(sh.wr * sh.wc * 32), .y = 1, .z = 1 }, .shared = promptGuSmem(sh) }, s, &a);
+    try launch_.launch(k.pgu_fn, .{ .grid = .{ .x = @intCast(grid), .y = 1, .z = 1 }, .block = .{ .x = @intCast(sh.wr * sh.wc * 32), .y = 1, .z = 1 }, .shared = promptGuSmem(sh), .pdl = k.pdl }, s, &a);
 }
 
 /// A dense matmul (the head): x [rows, k] -> out [rows, n] bf16 (or fp32), rows `x_stride` apart.

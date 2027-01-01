@@ -9,6 +9,7 @@
 
 #include "../exl3_decode.cuh"
 #include "common/cp_async.cuh"
+#include "common/qmm_frag.cuh"
 #include "steps.cuh"
 
 using namespace tf_exl3;
@@ -34,14 +35,16 @@ __device__ __forceinline__ void load4(const void* p, int dtype, size_t i, float 
     }
 }
 
-__global__ void __launch_bounds__(128) rot_in_kernel(const void* __restrict__ x, int x_dtype,
+__global__ void __launch_bounds__(128) rot_in_kernel(const void* x, int x_dtype,
                                                      const half* __restrict__ suh, half* __restrict__ xh, int K) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), row = blockIdx.y, lane = threadIdx.x & 31;
     if (blk * 128 >= K) return;
     const int k = blk * 128 + 4 * lane;
     float v[4], s[4];
-    load4(x, x_dtype, (size_t)row * K + k, v);
     load4(suh, F16, k, s);
+    load4(x, x_dtype, (size_t)row * K + k, v);
 #pragma unroll
     for (int j = 0; j < 4; ++j) v[j] *= s[j];
     fwht128(v, lane);
@@ -52,9 +55,11 @@ __global__ void __launch_bounds__(128) rot_in_kernel(const void* __restrict__ x,
 
 template <int K2, int CB, int WK>
 __global__ void __launch_bounds__(WK * 32) linear_kernel(
-    const half* __restrict__ xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,
+    const half* xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,
     const half* __restrict__ svh, const half* __restrict__ bias, void* __restrict__ y, int y_dtype,
-    float* __restrict__ Z, int* __restrict__ counters, int M, int K, int N, int SK, const int* __restrict__ skip) {
+    float* __restrict__ Z, int* __restrict__ counters, int M, int K, int N, int SK, const int* skip) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (skip != nullptr && *skip != 0) return;                // a device-side skip (every program: no counter moves)
     constexpr int TW = tile_words<K2>();
     constexpr int LW = lane_words<K2>();
@@ -101,10 +106,10 @@ __global__ void __launch_bounds__(WK * 32) linear_kernel(
         for (int i = 0; i < per_warp; ++i) {
             const int kt = kt0 + i;
             uint32_t a[4];
-            a[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t));
-            a[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t));
-            a[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8));
-            a[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8));
+            a[0] = *reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t);
+            a[1] = *reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t);
+            a[2] = *reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8);
+            a[3] = *reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8);
             if constexpr (PF) {
                 if (i + 1 < per_warp) load_step<K2>(tile + (size_t)(i + 1) * stride_k, lane, nxt);
             }
@@ -195,6 +200,8 @@ __global__ void __launch_bounds__(WK * 32) linear_kernel(
 template <int K2, int CB>
 __global__ void __launch_bounds__(32) unpack_kernel(const uint32_t* __restrict__ T, half* __restrict__ W, int N,
                                                     int64_t stride_k, int64_t stride_nb) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int kt = blockIdx.y, nt = blockIdx.x, lane = threadIdx.x;
     uint32_t w[lane_words<K2>()];
     ldg_lane_words<K2>(T + kt * stride_k + (nt >> 3) * stride_nb + (nt & 7) * tile_words<K2>(), lane, w);
@@ -211,124 +218,124 @@ __global__ void __launch_bounds__(32) unpack_kernel(const uint32_t* __restrict__
 }  // namespace tf_exl3_linear
 
 // Launched at mul1 (TF_EXL3_WIDTHS(X, 2) + K2 3, 5, 7): linear_kernel<K2, 2, WK> at WK 2 / 4 / 8, unpack_kernel<K2, 2>.
-template __global__ void tf_exl3_linear::linear_kernel<2, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<2, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<2, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<2, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<2, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<2, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<2, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<3, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<3, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<3, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<3, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<3, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<3, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<3, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<4, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<4, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<4, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<4, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<4, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<4, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<4, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<5, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<5, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<5, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<5, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<5, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<5, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<5, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<6, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<6, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<6, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<6, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<6, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<6, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<6, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<7, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<7, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<7, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<7, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<7, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<7, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<7, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<8, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<8, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<8, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<8, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<8, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<8, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<8, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<10, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<10, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<10, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<10, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<10, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<10, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<10, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<12, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<12, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<12, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<12, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<12, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<12, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<12, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<14, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<14, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<14, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<14, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<14, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<14, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<14, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
-template __global__ void tf_exl3_linear::linear_kernel<16, 2, 2>(const half* __restrict__, \
+template __global__ void tf_exl3_linear::linear_kernel<16, 2, 2>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<16, 2, 4>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<16, 2, 4>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
-template __global__ void tf_exl3_linear::linear_kernel<16, 2, 8>(const half* __restrict__, \
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
+template __global__ void tf_exl3_linear::linear_kernel<16, 2, 8>(const half*, \
     const uint32_t* __restrict__, long long, long long, const half* __restrict__, const half* __restrict__, \
-    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int* __restrict__);
+    void* __restrict__, int, float* __restrict__, int* __restrict__, int, int, int, int, const int*);
 template __global__ void tf_exl3_linear::unpack_kernel<16, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
