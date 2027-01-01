@@ -89,3 +89,30 @@ test "qwen27 quant: three or more rows of a mixed stack share products of at mos
         try t.expectEqual(if (blocks > 0) @as(usize, 128 * 128 * 2) else 0, k.stage_bytes);
     };
 }
+
+test "qwen27 quant: 5-, 6- and 8-bit rows past 16 pair their blocks on an Ultra, elsewhere a prompt's groups of eight do" {
+    for ([_]u8{ 5, 6, 8 }) |bits| {
+        var r: mtl.Record = .{};
+        const m = projection.Linear{ .words = .{ .buffer = r.virtual() }, .pairs = .{ .buffer = r.virtual() }, .n = 64, .k = 5120, .tile = 32, .slices = 4, .bits = bits };
+        const ref: quant.Ref = .{ .buffer = r.virtual() };
+        // chip, pass, rows, launches, the last one's grid: two tiles, by blocks or pairs of blocks
+        for ([_]struct { bool, bool, u32, usize, usize, usize }{
+            .{ true, false, 16, 1, 2, 1 },   .{ true, false, 17, 1, 1, 2 },  .{ true, false, 48, 1, 2, 2 },  .{ true, false, 128, 1, 4, 2 },
+            .{ true, true, 2048, 1, 64, 2 }, .{ true, true, 48, 1, 2, 2 },   .{ false, false, 48, 1, 2, 3 }, .{ false, false, 128, 1, 2, 8 },
+            .{ false, true, 48, 1, 2, 3 },   .{ false, true, 128, 1, 2, 4 }, .{ false, true, 144, 2, 2, 1 }, .{ false, true, 300, 3, 2, 3 },
+        }) |x| {
+            var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = x[0] };
+            defer k.deinit();
+            try k.prepareDecode(m);
+            const prepared = r.libraries;
+            k.prompt = x[1];
+            r.count = 0;
+            try k.quant(r.encoder(), m, ref, .{ .ref = ref, .stride = 2048 }, ref, ref, x[2]);
+            try t.expectEqual(x[3], r.count);
+            try t.expectEqual(mtl.Size.of(x[4], x[5], 1), r.launches[r.count - 1].grid);
+            if (x[3] > 1) try t.expectEqual(mtl.Size.of(2, 4, 1), r.launches[0].grid); // its whole dispatches pair
+            if (!x[1]) try t.expectEqual(prepared, r.libraries); // decoded rows compile nothing after load
+            try t.expectError(error.BadCoreProjectionRows, k.quant(r.encoder(), m, ref, .{ .ref = ref, .stride = 2160 }, ref, ref, 2160));
+        }
+    }
+}

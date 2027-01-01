@@ -19,6 +19,9 @@ pub const Key = quant_source.Key;
 pub const Kind = quant_source.Kind;
 pub const longPrompt = @import("quant_schedule.zig").longPrompt;
 pub const longKey = @import("quant_schedule.zig").longKey;
+const regBlocks = @import("quant_schedule.zig").regBlocks;
+const pairedRows = @import("quant_schedule.zig").pairedRows;
+const Blocks = @import("quant_schedule.zig").Blocks;
 
 pub const MyelinOpenHook = @import("myelin_open.zig").Hook;
 pub const MyelinHook = @import("quant_myelin.zig").Hook;
@@ -209,6 +212,8 @@ pub const Kernels = struct {
         /// A plain matrix with no reg copy: tf_lane_pair, which reads weight_layout and writes tf_lane_reg's words.
         cooperative: bool,
         standalone_sums: bool,
+        /// 16-row blocks a threadgroup; two come with the grid turned where a tile's next pair finds its codes cached.
+        blocks: Blocks,
     ) !std.AutoHashMapUnmanaged(Key, lane.Projection).GetOrPutResult {
         const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64 and !cooperative;
         var key = Key{
@@ -222,11 +227,14 @@ pub const Kernels = struct {
             .group = p.group,
             .long = long,
             .cooperative = cooperative,
+            .blocks = blocks.n,
+            .lone_block = blocks.lone,
+            .tile_y = blocks.n > 1 and k.long_prompt,
         };
         const half = p.n / 64;
         const ranges = [_][2]usize{ .{ skip, half - skip }, .{ half + skip, half - skip } };
-        var layout = lane.Layout{ .n = p.n, .k = p.k, .format = .{ .bits = p.bits, .group = p.group }, .sk = key.slices, .ranges = if (skip > 0) &ranges else &.{}, .groups = if (cut[1] > 0) .{ cut[0], cut[1] } else null, .output = if (cut[1] > 0) .f32 else .bf16, .precompute_sums = reg or (p.bits == 8 and p.group == 64), .reg = reg, .cooperative = cooperative, .row_blocks = long and !reg, .rows = if (long) lane.max_reg_rows else if (reg or cooperative) lane.reg_rows else 16 };
-        layout.inline_sums = k.inline_sums and p.bits == 4 and !k.prompt and standalone_sums and layout.inlineSumsFit();
+        var layout = lane.Layout{ .n = p.n, .k = p.k, .format = .{ .bits = p.bits, .group = p.group }, .sk = key.slices, .ranges = if (skip > 0) &ranges else &.{}, .groups = if (cut[1] > 0) .{ cut[0], cut[1] } else null, .output = if (cut[1] > 0) .f32 else .bf16, .precompute_sums = reg or (p.bits == 8 and p.group == 64), .reg = reg, .cooperative = cooperative, .row_blocks = long and !reg, .rows = if (long) lane.max_reg_rows else if (reg or cooperative) lane.reg_rows else 16, .blocks = key.blocks, .lone_block = key.lone_block, .tile_y = key.tile_y };
+        layout.inline_sums = blocks.n == 1 and k.inline_sums and p.bits == 4 and !k.prompt and standalone_sums and layout.inlineSumsFit();
         key.inline_sums = layout.inline_sums;
         const entry = try k.lanes.getOrPut(k.allocator, key);
         if (!entry.found_existing) {
@@ -254,7 +262,12 @@ pub const Kernels = struct {
             for ([_]u32{ 8, 16 }) |block| _ = try k.qks.?.get(p.slices, block);
             return;
         }
-        _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, p.plain and p.reg_copy == null, true);
+        const cooperative = p.plain and p.reg_copy == null;
+        _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, cooperative, true, .{});
+        if (p.group == 64) for ([_]u32{ 32, 48 }) |rows| { // both kinds of pairs
+            const blocks = regBlocks(k.long_prompt, false, p.bits, rows);
+            if (blocks.n > 1) _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, false, true, blocks);
+        };
     }
 
     pub fn quantOne(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
@@ -285,6 +298,15 @@ pub const Kernels = struct {
             }
             return;
         };
+        const on_reg = p.raw == null and (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64 and (!p.plain or p.reg_copy != null);
+        const whole = if (on_reg and rows <= @import("gpu_frame.zig").max_rows) pairedRows(k.long_prompt, k.prompt, p.bits, rows) else 0;
+        if (whole > 0) { // the rows after the last whole dispatch are a call of their own, in single blocks
+            const xr = Ref{ .buffer = x.buffer, .offset = x.offset + @as(usize, whole) * p.k * 2 };
+            const yr = Ref{ .buffer = y.buffer, .offset = y.offset + @as(usize, whole) * p.n * @as(usize, if (cut[1] > 0) 4 else 2) };
+            const rest: ?Sums = if (xs) |s| .{ .ref = .{ .buffer = s.ref.buffer, .offset = s.ref.offset + @as(usize, whole) * 4 }, .stride = s.stride } else null;
+            try k.quantOne(input_encoder, p, x, xs, dims, y, whole, skip, cut);
+            return k.quantOne(input_encoder, p, xr, rest, dims, yr, rows - whole, skip, cut);
+        }
         var span = profile.begin(k.profiler, input_encoder, .dense);
         // Prompt rows take the checkpoint matrix's split, as decoded rows already do through `p.slices`.
         const gn = if (p.gn != 0) p.gn else p.n;
@@ -292,7 +314,6 @@ pub const Kernels = struct {
         span.shape = .{ .n = p.n, .k = p.k, .sk = sk, .bits = p.bits };
         errdefer span.cancel();
         const e = span.encoder;
-        _ = dims;
         if (rows == 0 or rows > @import("gpu_frame.zig").max_rows or p.tile != 32) return error.BadCoreProjectionRows;
         if (p.raw) |raw| {
             if (raw.bits == 4 and raw.group == 64 and raw.sum == .f32 and raw.n % 8 == 0) {
@@ -341,12 +362,11 @@ pub const Kernels = struct {
             return;
         }
         // A plain matrix off qk: tf_lane_reg on its reg copy when it has one, else the cooperative kernel.
-        const on_reg = reg and (!p.plain or p.reg_copy != null);
         const words = if (p.plain) p.reg_copy orelse p.words else p.words;
         // Long keys: reg rows past 128 on Ultras; non-reg rows past 16 on tensor units; cooperative stays short.
         const long = if (on_reg) longKey(k.long_prompt, k.prompt, rows) else !reg and k.prompt and rows > 16 and (k.long_prompt or k.device.tensorUnits());
         const sums: ?Sums = if (on_reg or (p.bits == 8 and p.group == 64)) xs else null;
-        const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg, sums == null);
+        const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg, sums == null, if (on_reg) regBlocks(k.long_prompt, k.prompt, p.bits, rows) else .{});
         const w = lane.Ref{ .buf = words.buffer, .off = words.offset };
         const sb = lane.Ref{ .buf = p.pairs.buffer, .off = p.pairs.offset };
         const active: *const lane.Projection = if (k.myelin) |mh| blk: {
@@ -370,7 +390,7 @@ pub const Kernels = struct {
     fn quantQk(k: *Kernels, e: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, y: Ref, rows: u32, sk: u32) !void {
         if (k.qks == null) k.qks = qk.Pipelines.init(k.allocator, k.device);
         k.qks.?.single = if (k.prompt) 0 else k.single_qk;
-        const own = if (xs == null) try k.laneEntry(p, sk, 0, .{ 0, 0 }, false, false, false) else null;
+        const own = if (xs == null) try k.laneEntry(p, sk, 0, .{ 0, 0 }, false, false, false, .{}) else null;
         return @import("quant_qk.zig").encode(&k.qks.?, e, p, x, xs, y, rows, sk, own);
     }
 

@@ -384,6 +384,9 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
 #ifndef TF_TPT
 #define TF_TPT 1
 #endif
+#ifndef TF_BLOCKS
+#define TF_BLOCKS 1 // 16-row blocks a threadgroup multiplies by one read of the codes, 1 or 2
+#endif
 
 // tf_lane's arithmetic with codes unpacked straight into tensor-op registers (4, 4+1, 4+2, and 8-bit).
 [[kernel]] void tf_lane_reg(const device bfloat* X [[buffer(0)]], const device uint4* W [[buffer(1)]], const device bfloat* SB [[buffer(2)]],
@@ -393,7 +396,12 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
     const device bfloat* A3 [[buffer(9)]], const device bfloat* A4 [[buffer(10)]], const device bfloat* A5 [[buffer(11)]],
     device bfloat* O0 [[buffer(12)]], device bfloat* O1 [[buffer(13)]], constant float4& F [[buffer(14)]], constant int4& I [[buffer(15)]],
 #endif
-    uint sgi [[simdgroup_index_in_threadgroup]], uint lanei [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+    uint sgi [[simdgroup_index_in_threadgroup]], uint lanei [[thread_index_in_simdgroup]], uint2 at [[threadgroup_position_in_grid]]) {
+#if TF_TILE_Y // the grid's y counts tiles
+  const uint2 tg = at.yx;
+#else
+  const uint2 tg = at;
+#endif
 #ifdef TF_FUSED
   const int r0 = int(tg.y) * TF_ROW_TILE, M = min(mdims[0] - r0, TF_ROW_TILE), stride = TF_ROW_TILE;
   if (M <= 0) return;
@@ -406,12 +414,12 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
   const int lane = int(lanei), ks = int(sgi) % TF_SK;
   const int tile = tf_tile(int(tg.x) * TF_TPT + int(sgi) / TF_SK), n0 = tile * NT, tp = int(sgi) / TF_SK;
 #else
-  const int r0 = int(tg.y) * 16, rows = mdims[0] - r0;
+  const int r0 = int(tg.y) * 16 * TF_BLOCKS, rows = mdims[0] - r0;
   if (rows <= 0) return;
   X += (size_t)r0 * TF_K;
   Y += (size_t)r0 * TF_YS;
   XS += r0;
-  const int lane = int(lanei), ks = int(sgi), M = min(rows, 16), stride = mdims[1], tile = tf_tile(int(tg.x)), n0 = tile * NT;
+  const int lane = int(lanei), ks = int(sgi), M = min(rows, 16 * TF_BLOCKS), stride = mdims[1], tile = tf_tile(int(tg.x)), n0 = tile * NT;
 #endif
   const int nb = 4 * (lane & 1) + 8 * ((lane >> 3) & 1), mb = ((lane >> 1) & 3) + 4 * ((lane >> 4) & 1);
   const int first = TF_G0 + (ks * TF_GN) / TF_SK, last = TF_G0 + ((ks + 1) * TF_GN) / TF_SK;
@@ -451,8 +459,9 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
   const device uint4* sbv = (const device uint4*)SB;
 #endif
   const half2 bias = half2(1024.0h);
-  float C[16];
-  for (int i = 0; i < 16; i++) C[i] = 0.0f;
+  constexpr int NV = 16 * TF_BLOCKS;
+  float C[NV];
+  for (int i = 0; i < NV; i++) C[i] = 0.0f;
 #ifdef TF_FUSED
   if (first < last) tf_reg_sums(next, xsp, first, mb, stride);
 #define TF_REG_FETCH(g) tf_reg_fetch(wt, sbv, xsp, g, n0 + nb, mb, stride, lane)
@@ -507,6 +516,24 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
 #endif
     }
     if (g + 1 < last) next = TF_REG_FETCH(g + 1);
+#if TF_BLOCKS > 1
+#if TF_LONE_BLOCK
+    if (M > 16) // the last threadgroup may hold one block
+#endif
+    { // the second block's rows on the same codes and scales; it runs first, which an M5 Ultra finishes sooner
+      auto x2 = a.slice(g * GS, min(16, M - 1)); // inside x when the pass has no second block
+      op.run(x2, cb, P);
+      const float y0 = XS[g * stride + min(16 + mb, M - 1)], y1 = XS[g * stride + min(24 + mb, M - 1)];
+      for (int j = 0; j < 4; j++) {
+        const float s0 = as_type<float>(cur.q0[j] << 16), b0 = as_type<float>(cur.q0[j] & 0xFFFF0000u);
+        const float s1 = as_type<float>(cur.q1[j] << 16), b1 = as_type<float>(cur.q1[j] & 0xFFFF0000u);
+        C[16 + j] = fma(s0, P[j], fma(b0, y0, C[16 + j]));
+        C[20 + j] = fma(s0, P[4 + j], fma(b0, y1, C[20 + j]));
+        C[24 + j] = fma(s1, P[8 + j], fma(b1, y0, C[24 + j]));
+        C[28 + j] = fma(s1, P[12 + j], fma(b1, y1, C[28 + j]));
+      }
+    }
+#endif
     auto x = a.slice(g * GS, 0);
     op.run(x, cb, P);
     for (int j = 0; j < 4; j++) {
@@ -542,11 +569,11 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
     if (ks == 0) for (int s2 = 1; s2 < TF_SK; s2++) for (int i = 0; i < 16; i++) C[i] += part[((tp * (TF_SK - 1) + s2 - 1) * 16 + i) * 32 + lane];
   }
 #else
-  threadgroup float part[(TF_SK > 1 ? TF_SK - 1 : 1) * 16 * 32];
+  threadgroup float part[(TF_SK > 1 ? TF_SK - 1 : 1) * NV * 32];
   if (TF_SK > 1) {
-    if (ks > 0) for (int i = 0; i < 16; i++) part[((ks - 1) * 16 + i) * 32 + lane] = C[i];
+    if (ks > 0) for (int i = 0; i < NV; i++) part[((ks - 1) * NV + i) * 32 + lane] = C[i];
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (ks == 0) for (int s2 = 1; s2 < TF_SK; s2++) for (int i = 0; i < 16; i++) C[i] += part[((s2 - 1) * 16 + i) * 32 + lane];
+    if (ks == 0) for (int s2 = 1; s2 < TF_SK; s2++) for (int i = 0; i < NV; i++) C[i] += part[((s2 - 1) * NV + i) * 32 + lane];
   }
 #endif
   if (ks != 0) return;
@@ -557,6 +584,12 @@ inline tf_reg_load tf_reg_fetch_tg(const device uint4* wt, const device uint4* s
     const int m = mb + 8 * ((i >> 2) & 1), n = n0 + nb + 16 * (i >> 3) + (i & 3);
     if (m < M && n < TF_N) Y[(size_t)m * TF_YS + n] = static_cast<TF_OUT>(C[i]);
   }
+#if TF_BLOCKS > 1
+  for (int i = 0; i < 16; i++) {
+    const int m = 16 + mb + 8 * ((i >> 2) & 1), n = n0 + nb + 16 * (i >> 3) + (i & 3);
+    if (m < M && n < TF_N) Y[(size_t)m * TF_YS + n] = static_cast<TF_OUT>(C[16 + i]);
+  }
+#endif
 #endif
 }
 #endif
