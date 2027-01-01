@@ -91,13 +91,13 @@ pub const TapStore = struct {
 
     fn saveLastRow(ts: *TapStore, stream: Stream, slot: u32, src_row: usize, pos: u64) !void {
         const rb = ts.row_bytes;
+        // Same-stream FIFO ordering keeps `last_buf` coherent for DFlash2 without stalling the host.
         try ts.d.check(ts.d.api.cuMemcpyDtoDAsync_v2(
             ts.last_buf.ptr + @as(usize, slot) * rb,
             ts.scratch_buf.ptr + src_row * rb,
             rb,
             stream.handle,
         ), "cuMemcpyDtoDAsync");
-        try stream.synchronize();
         ts.slots[slot].last_valid = true;
         ts.slots[slot].last_pos = pos;
     }

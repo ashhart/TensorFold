@@ -63,6 +63,7 @@ pub const Drafter = struct {
     block_ms: f64 = 0,
 
     fn ensureCtx(self: *const Drafter) !void {
+        if (cuda.launch.currentContext() == self.ctx.handle and cuda.copy_source.current() == self.ctx.handle) return;
         try self.d.check(self.d.api.cuCtxSetCurrent(self.ctx.handle), "cuCtxSetCurrent");
         cuda.launch.setCurrentContext(self.ctx.handle);
         cuda.copy_source.setCurrent(self.ctx.handle);
