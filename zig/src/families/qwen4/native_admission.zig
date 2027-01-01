@@ -181,6 +181,37 @@ pub fn conservativeScratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: 
     return scratch;
 }
 
+test "Qwen4 native admission: CUDA covers packed QSA rows and one shared lane table at the budget boundary" {
+    const t = std.testing;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    c.context = 32768;
+    c.index_heads = 4;
+    const batch = @import("cuda_batch_plan.zig");
+    for ([_]usize{ 32, c.context }) |capacity| {
+        var o: Options = .{ .streams = 32, .capacity = capacity, .budget = std.math.maxInt(u64) };
+        const plan = try Plan.make(&c, .cuda, 0, o, &p);
+        try t.expectEqual(batch.max_rows, plan.rows);
+        try t.expectEqual((3 + c.rotary / 2) * 4 + try batch.stageBytes(c.streams), plan.auxiliary);
+        const call: qsa.Call = .{
+            .rows = plan.rows,
+            .start = capacity -| plan.rows,
+            .capacity = @max(capacity, plan.rows),
+            .eps = c.eps,
+            .gate = false,
+            .phase_scratch = true,
+        };
+        const z = try qsa.sizes(try check(&c, .cuda, &p), call);
+        const workspace = try @import("cuda_scratch.zig").layout(z, call);
+        try t.expect(plan.scratch >= workspace.stats.peak + z.bytes[0] + z.bytes[20]);
+        o.budget = plan.device - 1;
+        try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 0, o, &p));
+        o.budget += 1;
+        try t.expectEqual(plan, try Plan.make(&c, .cuda, 0, o, &p));
+    }
+}
+
 test "Qwen4 native admission: named geometry refusals and the complete device path precede allocation" {
     const t = std.testing;
     const a = t.allocator;

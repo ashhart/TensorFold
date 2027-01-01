@@ -15,7 +15,7 @@ fn isM1Opt(name: []const u8) bool {
     for (m1_opt.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
-fn isHcnGs64Pending(name: []const u8) bool {
+fn isHcnGs64OrBatchPending(name: []const u8) bool {
     for (utq_cuda.qwen4_hcn_gs64 ++ @import("qwen4_batch_records.zig").cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
@@ -75,7 +75,7 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
             try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{fresh}, true));
             continue;
         }
-        if (isHcnGs64Pending(record.launch.name)) {
+        if (isHcnGs64OrBatchPending(record.launch.name)) {
             // The HCN gs64 and batch launches carry five-SM 13.2 receipts; earlier and later compilers stay pending.
             try t.expect(record.later_pending);
             for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 14, .minor = 0 } }) |version|

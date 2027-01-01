@@ -310,6 +310,13 @@ pub fn Engine(comptime G: type) type {
         pub fn reclaimIdle(e: *Self, slots: bool) !void {
             try @import("idle_buffers.zig").reclaim(e, slots);
         }
+        fn checkItems(e: *Self, items: []const Segment, last_only: bool) !void {
+            for (items) |item| {
+                _ = try e.own(item.state);
+                try item.state.canBeginMode(item.tokens.len, last_only);
+                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
+            }
+        }
         pub const slotOf = own;
         fn own(e: *Self, state: *State) !*Slot {
             if (e.slots.len == 0) return error.Qwen4ForeignStream;
@@ -365,11 +372,7 @@ pub fn Engine(comptime G: type) type {
             if (count > e.plan.rows) return error.Qwen4BatchRows;
             const head_rows = try selection.range(count);
             if (e.trace != null and (head_rows.start != 0 or head_rows.count != count)) return error.Qwen4HeadTraceRequiresAll;
-            for (items) |item| {
-                _ = try e.own(item.state);
-                try item.state.canBeginMode(item.tokens.len, last_only);
-                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
-            }
+            try e.checkItems(items, last_only);
             var local: @import("verifier_plan.zig").Plan = .{};
             const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
             const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);
@@ -536,11 +539,7 @@ pub fn Engine(comptime G: type) type {
             var batch: Batch = .{ .items = items, .in_place = G.kind == .cuda };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
-            for (items) |item| {
-                _ = try e.own(item.state);
-                try item.state.canBegin(item.tokens.len);
-                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
-            }
+            try e.checkItems(items, false);
             var local: @import("verifier_plan.zig").Plan = .{};
             const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
             const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);

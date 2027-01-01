@@ -35,7 +35,7 @@ pub fn Kernels(comptime C: type) type {
                 self.conv = try k.module.optionalFunction("qwen4_ple_lanes");
                 self.tails = try k.module.optionalFunction("qwen4_ple_tails");
             }
-            if (g.attention) |k| self.attn = attention(k) catch null;
+            if (g.attention) |k| self.attn = try attention(k);
             if (self.chain == null and self.conv == null and self.attn == null) return;
             const bytes = try plan.stageBytes(g.c.streams);
             self.stage = try g.backend.allocate(bytes);
@@ -193,7 +193,7 @@ pub fn indexedBatch(g: anytype, scratch: anytype, w: anytype, segments: anytype,
     const layout = work.layout(z, call) catch return false;
     const mark = scratch.used;
     defer scratch.rewind(mark) catch unreachable;
-    const tmp = scratch.take(1, (layout.stats.peak + 3) / 4, .f32) catch return false;
+    const tmp = try scratch.take(1, (try std.math.add(usize, layout.stats.peak, 3)) / 4, .f32);
     if (!valid(g, tmp.buffer, tmp.offset, layout.stats.peak, 16)) return false;
     var b: [23]u64 = @splat(0);
     for (work.transient, layout.offsets) |i, offset| b[i] = ptr(tmp) + offset;
