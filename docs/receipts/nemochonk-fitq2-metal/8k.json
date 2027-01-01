@@ -7,7 +7,7 @@
   "command": "tf-nemochonk-check --bench --chunk 4096 --prefill 8192",
   "git": {
     "base_sha": "95723eff10d9978374aabb627e2933ca70f19298",
-    "head_sha": "28736fa232d6e54e4ce7f97c1d86644afed566c2",
+    "head_sha": "6476f8a7ae4657e5f91fb2b0ce2245e0a6bf8a81",
     "worktree_dirty": false
   },
   "kl": 0.0,

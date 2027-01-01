@@ -28,7 +28,7 @@
   "generated_at_utc": "2027-01-01T10:39:17Z",
   "git": {
     "base_sha": "95723eff10d9978374aabb627e2933ca70f19298",
-    "head_sha": "28736fa232d6e54e4ce7f97c1d86644afed566c2",
+    "head_sha": "6476f8a7ae4657e5f91fb2b0ce2245e0a6bf8a81",
     "worktree_dirty": false
   },
   "m1_decode": {
@@ -101,5 +101,5 @@
   ],
   "prefill_only": true,
   "receipt_class": "prefill-author",
-  "receipt_sha256": "26783cd16cb5888aa7b651f945df6f8fdc1da56f14d18c4d29a6e90513d10664"
+  "receipt_sha256": "3b3dc517c7058fa34c72ae86e61138b01abdf2c55de4e26b33c2bd0dcdde1005"
 }
