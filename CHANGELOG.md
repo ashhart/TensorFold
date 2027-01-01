@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools: enforce bit-exact serving flag and environment checks across benchmark, conformance, and receipt harnesses (#13043).
+
 - Docs: expand DGX Spark and NemoChonk CUDA serving recipes, RoCE guidance, and add NemoChonk CUDA conformance profile (#13041).
 
 - Tools: remove retired lossy KV cache options from standalone Python attribution and receipt helpers (#13040).
