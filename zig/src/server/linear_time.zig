@@ -41,12 +41,12 @@ test "fastest's work leaves out a sleep in a run" {
     if (builtin.os.tag != .windows and clock(std.testing.io) != .cpu_thread) return error.SkipZigTest;
     const Nap = struct {
         fn run(_: void, i: usize) anyerror!void {
+            if (i == 1) return std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake);
             for (0..1 << 20) |n| std.mem.doNotOptimizeAway(n);
-            if (i == 1) try std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake);
         }
     };
     const f = try fastest(3, {}, Nap.run);
-    try std.testing.expect(f.work[1] < 2 * f.work[0]);
+    try std.testing.expect(f.work[1] < f.work[0]);
 }
 
 test "the CPU clock leaves out a sleep that the awake clock counts" {
