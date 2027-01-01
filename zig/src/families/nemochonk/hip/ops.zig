@@ -1,13 +1,14 @@
-//! Strict MXFP4 expert and BF16 dense launch bindings for gfx1151.
+//! The four strict family images and the shared BF16 LayerNorm used by the indexer.
 const std = @import("std");
 const hip = @import("hip");
 pub const abi = @import("abi.zig");
 pub const plan = @import("plan.zig");
 pub const testing = if (@import("builtin").is_test) @import("mock.zig") else void;
+const g = abi.Grid;
 const Stream = hip.Stream;
 const Config = hip.launch.Config;
 const Group = hip.kernels.Group;
-const groups = [_]Group{ .nemochonk_mxfp4, .nemochonk_dense };
+const groups = [_]Group{ .nemochonk_mxfp4, .nemochonk_dense, .nemochonk_gdp, .nemochonk_dsa, .ops };
 
 pub const Kernel = enum {
     nc_router_topk,
@@ -29,11 +30,32 @@ pub const Kernel = enum {
     nc_wide_read_norm,
     nc_wide_write_read,
     nc_wide_write,
+    tf_nc_gdp_dec,
+    tf_nc_gdp_chunk_qkv,
+    tf_nc_gdp_chunk_wy,
+    tf_nc_gdp_chunk_recur,
+    tf_nc_gdp_onorm,
+    tf_nc_dsa_kv_ix_write,
+    tf_nc_dsa_ix_scores,
+    tf_nc_dsa_ix_topk,
+    tf_nc_dsa_ix_topk_init,
+    tf_nc_dsa_ix_topk_hist,
+    tf_nc_dsa_ix_topk_pick,
+    tf_nc_dsa_ix_topk_count,
+    tf_nc_dsa_ix_topk_scatter,
+    tf_nc_dsa_mqa_direct,
+    tf_nc_dsa_mqa_prefill,
+    tf_nc_dsa_mqa_attend,
+    tf_nc_dsa_mqa_merge,
+    tf_nc_dsa_kv_compact,
+    tf_layer_norm_bf16,
 
     fn image(k: Kernel) usize {
         const name = @tagName(k);
+        if (std.mem.startsWith(u8, name, "tf_nc_gdp_")) return 2;
+        if (std.mem.startsWith(u8, name, "tf_nc_dsa_")) return 3;
         if (std.mem.startsWith(u8, name, "nc_xp_") or std.mem.startsWith(u8, name, "nc_route")) return 0;
-        return 1;
+        return if (k == .tf_layer_norm_bf16) 4 else 1;
     }
 
     pub fn group(k: Kernel) Group {
@@ -43,13 +65,18 @@ pub const Kernel = enum {
     pub fn threads(k: Kernel) u32 {
         return switch (k) {
             .nc_router_topk => 32,
-            .nc_route_plan, .nc_dense_bf16_wmma, .nc_dense_f32_wmma => 512,
+            .nc_route_plan, .tf_nc_gdp_dec, .nc_dense_bf16_wmma, .nc_dense_f32_wmma => 512,
             .nc_xp_w1,
             .nc_xp_w2,
             .nc_xp_gather_x,
             .nc_dense_bf16,
             .nc_dense_f32,
             .nc_lm_head,
+            .tf_nc_gdp_chunk_qkv,
+            .tf_nc_gdp_chunk_wy,
+            .tf_nc_gdp_chunk_recur,
+            .tf_nc_gdp_onorm,
+            .tf_nc_dsa_ix_scores,
             => 128,
             else => 256,
         };
@@ -58,16 +85,24 @@ pub const Kernel = enum {
     /// The explicit kernarg segment, without trailing padding or the compiler's hidden arguments.
     pub fn bytes(k: Kernel) u16 {
         return switch (k) {
-            .nc_router_topk, .nc_dense_bf16, .nc_dense_f32, .nc_dense_bf16_wmma, .nc_dense_f32_wmma => 48,
-            .nc_route_plan, .nc_xp_w1, .nc_xp_w2 => 52,
-            .nc_xp_gather_x, .nc_xp_w1_wmma, .nc_xp_w2_wmma => 60,
-            .nc_xp_w1_swiglu, .nc_embed_wide => 32,
-            .nc_xp_w2_combine => 64,
+            .nc_router_topk, .nc_dense_bf16, .nc_dense_f32, .nc_dense_bf16_wmma, .nc_dense_f32_wmma, .tf_nc_dsa_ix_topk_pick => 48,
+            .nc_route_plan, .nc_xp_w1, .nc_xp_w2, .tf_nc_dsa_mqa_merge => 52,
+            .nc_xp_gather_x, .nc_xp_w1_wmma, .nc_xp_w2_wmma, .tf_nc_dsa_ix_topk, .tf_nc_dsa_ix_topk_count => 60,
+            .nc_xp_w1_swiglu, .nc_embed_wide, .tf_nc_gdp_onorm => 32,
+            .nc_xp_w2_combine, .tf_nc_dsa_ix_topk_hist => 64,
             .nc_lm_head => 56,
-            .nc_rms_norm => 40,
+            .nc_rms_norm, .tf_layer_norm_bf16 => 40,
             .nc_wide_read_norm => 104,
             .nc_wide_write_read => 120,
             .nc_wide_write => 88,
+            .tf_nc_gdp_dec => 148,
+            .tf_nc_gdp_chunk_qkv => 232,
+            .tf_nc_gdp_chunk_wy => 112,
+            .tf_nc_gdp_chunk_recur => 192,
+            .tf_nc_dsa_kv_ix_write => 84,
+            .tf_nc_dsa_ix_scores, .tf_nc_dsa_mqa_direct, .tf_nc_dsa_mqa_prefill, .tf_nc_dsa_mqa_attend => 76,
+            .tf_nc_dsa_ix_topk_init, .tf_nc_dsa_ix_topk_scatter => 68,
+            .tf_nc_dsa_kv_compact => 44,
         };
     }
 };
@@ -87,6 +122,20 @@ pub fn Signature(comptime k: Kernel) type {
         .nc_wide_read_norm => struct { u64, u64, u64, u64, u64, abi.WideFastArgs },
         .nc_wide_write_read => struct { u64, u64, u64, u64, u64, u64, u64, abi.WideFastArgs },
         .nc_wide_write => struct { u64, u64, u64, abi.WideFastArgs },
+        .tf_nc_gdp_dec => struct { u64, u64, u64, abi.GdpState, abi.GdpWeights, abi.GdpArgs },
+        .tf_nc_gdp_chunk_qkv => struct { u64, u64, abi.GdpState, abi.GdpWeights, abi.GdpChunkArgs },
+        .tf_nc_gdp_chunk_wy => struct { u64, abi.GdpChunkArgs },
+        .tf_nc_gdp_chunk_recur => struct { u64, u64, u64, abi.GdpState, abi.GdpChunkArgs },
+        .tf_nc_gdp_onorm => struct { u64, u64, u64, f32, u32 },
+        .tf_nc_dsa_kv_ix_write => struct { u64, u64, u64, u64, u64, u64, abi.DsaArgs },
+        .tf_nc_dsa_ix_scores, .tf_nc_dsa_mqa_direct, .tf_nc_dsa_mqa_prefill, .tf_nc_dsa_mqa_attend => struct { u64, u64, u64, u64, u64, abi.DsaArgs },
+        .tf_nc_dsa_ix_topk, .tf_nc_dsa_ix_topk_count => struct { u64, u64, u64, abi.DsaArgs },
+        .tf_nc_dsa_ix_topk_init, .tf_nc_dsa_ix_topk_scatter => struct { u64, u64, u64, u64, abi.DsaArgs },
+        .tf_nc_dsa_ix_topk_hist => struct { u64, u64, u64, abi.DsaArgs, u32 },
+        .tf_nc_dsa_ix_topk_pick => struct { u64, abi.DsaArgs, u32 },
+        .tf_nc_dsa_mqa_merge => struct { u64, u64, abi.DsaArgs },
+        .tf_nc_dsa_kv_compact => struct { u64, u64, u32, u32, u32, u32, u64, u32 },
+        .tf_layer_norm_bf16 => struct { u64, u64, u64, u64, c_int, f32 },
     };
 }
 
@@ -142,6 +191,28 @@ pub const Ops = struct {
         inline for (values) |v| try args.add(v);
         try o.submit(k, s, cfg, &args);
     }
+
+    pub fn select(o: *const Ops, s: Stream, batch: abi.Index, refs: abi.Index.Refs) !void {
+        var index = batch;
+        while (index.next()) |step| {
+            const k: Kernel = switch (step.op) {
+                .scores => .tf_nc_dsa_ix_scores,
+                .topk => .tf_nc_dsa_ix_topk,
+                .init => .tf_nc_dsa_ix_topk_init,
+                .hist => .tf_nc_dsa_ix_topk_hist,
+                .pick => .tf_nc_dsa_ix_topk_pick,
+                .count => .tf_nc_dsa_ix_topk_count,
+                .scatter => .tf_nc_dsa_ix_topk_scatter,
+            };
+            var args = try step.pack(index.args, refs);
+            try o.submit(k, s, step.cfg, &args);
+        }
+    }
+
+    pub fn compact(o: *const Ops, s: Stream, layer: abi.DsaState, desc: abi.Compact) !void {
+        var args = try desc.pack(layer.kv, layer.ix);
+        try o.submit(.tf_nc_dsa_kv_compact, s, g.compact, &args);
+    }
 };
 
 test "the selected architecture loads each image once and every failure releases its prefix" {
@@ -177,8 +248,8 @@ test "the selected architecture loads each image once and every failure releases
     const images: [hip.kernels.group_count][]align(8) const u8 = @splat(&bytes);
     const expect = std.testing.expectEqual;
     try expect(38, @backingInt(Group.nemochonk_mxfp4));
-    try expect(39, @backingInt(Group.nemochonk_dense));
-    try expect(19, kernels.len);
+    try expect(41, @backingInt(Group.nemochonk_dsa));
+    try expect(37, kernels.len - 1);
     try std.testing.expectError(error.UnsupportedArchitecture, Ops.loadImages(&r, "gfx1150", "gfx1151", &images));
     try std.testing.expectError(error.UnsupportedArchitecture, Ops.loadImages(&r, "gfx1151", "gfx1100", &images));
     for (0..groups.len) |i| {

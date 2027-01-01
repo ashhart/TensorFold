@@ -4,7 +4,7 @@ const core = @import("core");
 const records = core.contract.hip_records;
 const cdna = records.gfx942;
 const t = std.testing;
-const nemochonk_count = 19;
+const nemochonk_count = 37;
 
 test "gfx942 resources: every receiving main launch is measured and supported resources fit" {
     try t.expectEqual(@as(usize, 670 + nemochonk_count), records.records.len);

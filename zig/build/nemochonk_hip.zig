@@ -8,6 +8,8 @@ const family_dir = "zig/src/families/nemochonk/";
 const paths = [_][]const u8{
     "nemochonk/mxfp4.hip",
     "nemochonk/dense_wide.hip",
+    "nemochonk/gdp.hip",
+    "nemochonk/dsa.hip",
 };
 
 pub fn groups(comptime Source: type) [paths.len]Source {
@@ -36,7 +38,7 @@ pub fn tests(b: *std.Build, hip: *Module, api: *Module, test_step: *std.Build.St
     family.addImport("engine_api", api);
     const step = b.step("test-nemochonk-hip-host", "NemoChonk HIP plans, ABI and CPU numerical references");
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family })).step);
-    inline for (.{"mxfp4"}) |name| {
+    inline for (.{ "mxfp4", "gdp_dsa" }) |name| {
         const path = "zig/tests/hip/nemochonk/" ++ name ++ "_ref_";
         const ref = b.createModule(.{
             .root_source_file = b.path(path ++ "test.zig"),

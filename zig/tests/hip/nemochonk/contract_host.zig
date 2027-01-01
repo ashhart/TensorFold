@@ -84,3 +84,11 @@ test "NemoChonk gate: dense projections, logits and wide residual gate inputs se
 test "NemoChonk gate: packed decode and sorted WMMA fixture sums distinguish both half formats" {
     try fixture(@import("contract_experts.zig").cases);
 }
+
+test "NemoChonk gate: independent coordinates cover accepted GDP ancestors and two WY panels" {
+    try fixture(@import("contract_gdp.zig").cases);
+}
+
+test "NemoChonk gate: dense, short and striped MQA fixtures distinguish reduced-precision sums" {
+    try fixture(@import("contract_dsa.zig").cases);
+}

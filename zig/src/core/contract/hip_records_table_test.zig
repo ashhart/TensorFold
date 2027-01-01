@@ -3,7 +3,7 @@ const hip = @import("hip_records.zig");
 const nc = @import("hip_records_nemochonk.zig").records;
 
 test "table rows: HIP base records retain all original values and order" {
-    try std.testing.expectEqual(@as(usize, 19), nc.len);
+    try std.testing.expectEqual(@as(usize, 37), nc.len);
     try std.testing.expectEqual(@as(usize, 41), hip.own_count);
     try std.testing.expectEqual(@as(usize, 450), hip.base_records.len);
     const fnd = @import("hip_records_flashnext_decode.zig").records;

@@ -7,6 +7,8 @@ const Profile = @import("../contract_entry.zig").Profile;
 
 pub const mxfp4 = runner(@import("contract_experts.zig").cases);
 pub const dense = runner(@import("contract_dense.zig").cases);
+pub const gdp = runner(@import("contract_gdp.zig").cases);
+pub const dsa = runner(@import("contract_dsa.zig").cases);
 
 fn runner(comptime cases: anytype) fn (std.mem.Allocator, std.Io, Profile) anyerror!t.g.Tally {
     return struct {

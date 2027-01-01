@@ -8,6 +8,8 @@ const arch = @import("hip").kernels.arch;
 const nano = if (arch.len == 0 or @import("std").mem.eql(u8, arch, "gfx1151")) [_]Entry{
     .{ .group = .nemochonk_mxfp4, .run = nc.mxfp4 },
     .{ .group = .nemochonk_dense, .run = nc.dense },
+    .{ .group = .nemochonk_gdp, .run = nc.gdp },
+    .{ .group = .nemochonk_dsa, .run = nc.dsa },
 } else [_]Entry{};
 
 pub const entries = [_]Entry{
@@ -44,14 +46,14 @@ test {
     _ = @import("nemochonk/contract_host.zig");
 }
 
-test "NemoChonk gate: both WMMA11 selectors resolve exactly their own contract records" {
+test "NemoChonk gate: all four WMMA11 selectors resolve exactly their own contract records" {
     const std = @import("std");
     const a = std.testing.allocator;
     const table = @import("core").contract.hip_records.records;
     const select = @import("contract_select.zig");
     var bad: []const u8 = "";
-    try std.testing.expectEqual(2, nano.len);
-    for (nano, [_]usize{ 9, 10 }) |expected, count| {
+    try std.testing.expectEqual(4, nano.len);
+    for (nano, [_]usize{ 9, 10, 5, 13 }) |expected, count| {
         const name = @tagName(expected.group);
         const choice = try select.resolve(a, &entries, &table, name, &bad);
         defer a.free(choice.records);
