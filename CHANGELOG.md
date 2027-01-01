@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fail closed with structured JSON 500/503 error responses on request-arena OOM across chat, responses, embeddings, and switch routes (#12995)
+
 - Docs & App: remove retired lossy runtime flags and quantized KV cache references to match strict bit-exact serving (#13057).
 
 - Add River1 Day-0 Phase-1 config parser, 2,949-tensor layout validation, and host test suite (#13008)
