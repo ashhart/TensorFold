@@ -352,4 +352,9 @@ TF_Q4WIDE_ENTRY(tf_q4wide_bf16_tiny, 128) {
 
 #ifndef TF_Q4WIDE_HOST_TEST
 #include "q4wide_hc.cuh"
+extern "C" __global__ void __launch_bounds__(256) tf_q4wide_hc_norm(
+    unsigned short* h, const unsigned short* branch, const unsigned short* injection,
+    const float* scale, unsigned short* norm, float eps, int round_mid) {
+    q4wide::hc_norm<false>(h, branch, injection, scale, norm, eps, round_mid);
+}
 #endif
