@@ -172,6 +172,7 @@ pub const Drafter = struct {
     k: *const kern.Kernels,
     gb: *be.Gemma,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     c: Config,
     w: Weights,
     ba: cuda.block_attention.BlockAttention,
@@ -241,17 +242,15 @@ pub const Drafter = struct {
     }
 
     fn alloc(x: *Drafter, bytes: usize) !u64 {
-        const b = try DeviceBuffer.alloc(x.d, @max(bytes, 256));
-        errdefer {
-            var y = b;
-            y.free();
-        }
+        var b = try DeviceBuffer.alloc(x.d, @max(bytes, 256));
+        errdefer b.free();
         try x.buffers.append(x.gpa, b);
         return b.ptr;
     }
 
     pub fn deinit(x: *Drafter) void {
         x.s.synchronize() catch {};
+        x.waiter.deinit();
         var it = x.lanes.valueIterator();
         while (it.next()) |l| x.dropLane(l.*);
         x.lanes.deinit(x.gpa);
@@ -507,7 +506,7 @@ pub const Drafter = struct {
             }
             try x.blocks(bs[0..n], width);
             var picks: [rows_most]Pick = undefined;
-            try x.s.synchronize();
+            try x.waiter.synchronize(x.s);
             try cuda.memory.download(x.d, x.x.picks, std.mem.asBytes(&picks)[0 .. n * width * @sizeOf(Pick)]);
             for (bs[0..n], 0..) |b, j| {
                 for (picks[j * width + 1 ..][0..b.depth], 0..) |p, i| {
@@ -564,7 +563,7 @@ pub const Drafter = struct {
         for ([_]u32{ block_rows - 1, 1, block_rows - 1, 1, block_rows - 1 }, 0..) |depth, i| {
             const t0 = std.Io.Clock.awake.now(x.io);
             try x.blocks(&.{.{ .lane = l, .pending = 2, .anchor = 0, .depth = depth }}, depth + 1);
-            try x.s.synchronize();
+            try x.waiter.synchronize(x.s);
             if (i >= 3) ms[i - 3] = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(x.io)).toNanoseconds())) / 1e6;
         }
         x.step_ms = @max(ms[1] - ms[0], 0) / @as(f64, block_rows - 2);
@@ -574,7 +573,7 @@ pub const Drafter = struct {
             for (0..4) |i| {
                 const t0 = std.Io.Clock.awake.now(x.io);
                 try x.gb.run(&.{.{ .slot = 0, .p0 = 128, .tokens = tokens[0..n] }}, false, 0, n);
-                try x.s.synchronize();
+                try x.waiter.synchronize(x.s);
                 const t = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(x.io)).toNanoseconds())) / 1e6;
                 if (i > 0) best = @min(best, t);
             }

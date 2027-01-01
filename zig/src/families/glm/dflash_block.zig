@@ -61,15 +61,15 @@ fn read(dr: *const Drafter, e: anytype, dst: []u8, src: u64) !void {
 
 /// After the pass: the stream idle, a failed RoCE gather's error raised, `src` read into `dst`.
 pub fn download(dr: *const Drafter, e: anytype, dst: []u8, src: u64) !void {
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     try read(dr, e, dst, src);
 }
 
 /// Candidate IDs/scores and hidden projections: one wait when opted in, else the original two.
 pub fn downloadResults(dr: *const Drafter, e: anytype, cand: []u8, gtk: u64, gh: []u8, g: u64, one_sync: bool) !void {
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     try read(dr, e, cand, gtk);
-    if (!one_sync) try e.stream.synchronize();
+    if (!one_sync) try e.waiter.synchronize(e.stream);
     try read(dr, e, gh, g);
 }
 

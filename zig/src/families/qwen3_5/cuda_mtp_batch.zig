@@ -274,7 +274,7 @@ fn fetchChains(d: *Mtp, chains: []const Chain) !void {
         try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + at, c.ctx.held_dev.ptr, bytes, e.stream.handle), "cuMemcpyDtoHAsync");
         queued = true;
     }
-    if (queued) try e.stream.synchronize();
+    if (queued) try d.waiter.synchronize(e.stream);
     for (chains, 0..) |c, i| if (c.ctx.held_n > 0) {
         const count = c.ctx.held_n;
         const at = Mtp.chain_tok_at + i * Mtp.max_chain_tokens * 4;

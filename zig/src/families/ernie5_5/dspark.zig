@@ -218,7 +218,7 @@ pub const Draft = struct {
             for (0..n) |j| t[seen + j] = @intCast(window + j);
             x.cnt_host[r] = @intCast(seen + n);
         }
-        try s.synchronize();
+        try m.waiter.synchronize(s);
         try (DeviceBuffer{ .d = m.d, .ptr = x.tok, .len = n * width * 4, .borrowed = true }).upload(0, std.mem.sliceAsBytes(x.tok_host));
         try (DeviceBuffer{ .d = m.d, .ptr = x.cnt, .len = n * 4, .borrowed = true }).upload(0, std.mem.sliceAsBytes(x.cnt_host));
         const l: forward.Lists = .{ .w = width, .nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk };
@@ -267,7 +267,7 @@ pub const Draft = struct {
                 try m.k.head.pick(s, .{ .logits = m.logits + i * v * 4, .bias = x.bias, .vocab = v, .k = coeffs, .w1 = x.w.w1, .rank = rank, .ev = x.ev, .out = x.picks + i * 4, .fault = x.picks + (n + i) * 4 });
             }
         }
-        try s.synchronize();
+        try m.waiter.synchronize(s);
         if (halved) try m.checkPeer();
         try (DeviceBuffer{ .d = m.d, .ptr = m.row, .len = n * hidden * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.head));
         try (DeviceBuffer{ .d = m.d, .ptr = picks, .len = 2 * n * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.picks_host));
@@ -311,14 +311,14 @@ pub const Draft = struct {
         defer x.gpa.free(base);
         const bias = try x.gpa.alloc(f32, v);
         defer x.gpa.free(bias);
-        try s.synchronize();
+        try m.waiter.synchronize(s);
         try (DeviceBuffer{ .d = m.d, .ptr = m.logits, .len = x.rows * v * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(base));
         const coeffs = multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
         var prev: usize = pending;
         for (out, 0..) |*o, i| {
             try k.copy2d(s, x.w.w1 + prev * rank * 2, rank * 2, x.ev, rank * 2, rank * 2, 1);
             try m.k.lane.matmulOut(s, x.ev, rank, 1, x.w.w2, x.bias, .f32, k.part);
-            try s.synchronize();
+            try m.waiter.synchronize(s);
             try (DeviceBuffer{ .d = m.d, .ptr = x.bias, .len = v * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(bias));
             var best: usize = 0;
             var top = -std.math.inf(f32);
@@ -361,4 +361,31 @@ test "a draft context: rows in order, a gap past its end starts it over, only th
     try std.testing.expectError(error.DraftContextGap, c.admit(149, 1));
     try c.admit(300, 7);
     try std.testing.expectEqual([2]u64{ 300, 307 }, [2]u64{ c.from, c.end });
+}
+
+test "ERNIE 5.5 Model owns a WFE waiter wired through draw, draft, and readLogits waits" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        var fail: bool = false;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return if (fail) cuda.abi.error_not_ready else cuda.abi.success;
+        }
+    };
+    Fake.syncs = 0;
+    Fake.fail = false;
+    var drv: cuda.Driver = undefined;
+    drv.api.cuStreamSynchronize = Fake.sync;
+    drv.write_value32 = null;
+    var m: model.Model = undefined;
+    m.s = .{ .d = &drv, .handle = null };
+    m.waiter = .{};
+    defer m.waiter.deinit();
+    try m.waiter.synchronize(m.s);
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
+    try std.testing.expect(!m.waiter.refused);
+    Fake.fail = true;
+    try std.testing.expectError(error.NotReady, m.waiter.synchronize(m.s));
+    try std.testing.expect(m.waiter.refused);
+    try std.testing.expectEqual(@as(usize, 2), Fake.syncs);
 }

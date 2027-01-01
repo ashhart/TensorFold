@@ -11,7 +11,7 @@ const Gpu = struct {
     }
     pub fn download(b: anytype, raw: []f32) !void {
         try b.e.ops().download(std.mem.sliceAsBytes(raw), b.head.?.probs);
-        try b.e.stream.synchronize();
+        try b.e.waiter.synchronize(b.e.stream);
     }
 };
 

@@ -66,6 +66,7 @@ test "work rows: whole, virtual pair and each real half keep only the scratch th
             m.buffers = .empty;
             m.paging = null;
             m.l2 = null;
+            m.waiter = .{};
             defer m.deinit();
             try init(&m);
             try t.expect(m.hb.qrn != 0 and m.hb.st_wrap != 0 and m.hb.tok != 0);

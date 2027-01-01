@@ -588,7 +588,7 @@ pub fn forward(d: anytype, s: *Spine, items: []const dr.Hold, contexts: []const 
     }
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + frame.words_at, d.words, rows * lp_words * 4, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + frame.hp_at, b.table, rows * c.topk * c.topk * 4, e.stream.handle), "cuMemcpyDtoHAsync");
-    try e.stream.synchronize();
+    try d.waiter.synchronize(e.stream);
     for (contexts, 0..) |ctx, i| if (spanned != null or (mixed and !ctx.wide)) {
         for (0..c.block - 1) |r| {
             const row = i * (c.block - 1) + r;

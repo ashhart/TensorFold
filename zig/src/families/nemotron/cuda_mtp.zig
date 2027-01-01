@@ -535,7 +535,7 @@ pub const Head = struct {
         var prob: [1]f32 = undefined;
         try e.ops().download(std.mem.sliceAsBytes(&tok), e.b.ids + j * 4);
         try e.ops().download(std.mem.sliceAsBytes(&prob), h.probs + (j - 1) * 4);
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         return .{ .token = tok[0], .prob = prob[0] };
     }
 

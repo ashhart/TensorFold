@@ -99,7 +99,7 @@ const Held = struct {
 fn windowRows(b: *Cuda, k: u8, picks: []const u32, out: []LogRow) !void {
     const e = b.e;
     try e.ops().logprobRows(e.b.logits, e.c.vocab, e.b.sampled, k, false, b.rows_dev, picks.len);
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     const words = b.rows_out.slice(u32);
     for (out, picks, 0..) |*r, pick, i| r.* = LogRow.fromWords(words[i * row_words ..][0..row_words], pick, k);
 }

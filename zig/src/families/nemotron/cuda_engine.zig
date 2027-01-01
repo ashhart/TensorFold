@@ -86,6 +86,7 @@ pub const Engine = struct {
     io: std.Io,
     ctx: *const cuda.Context,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     side: @import("cuda_forward.zig").Side = undefined, // the decode MoE's shared expert runs here
     k: kern.Kernels,
     w: weights.Weights,
@@ -319,6 +320,7 @@ pub const Engine = struct {
         load_owner.closeEntry(e.ctx) catch {}; // this engine's context current first, whichever one the caller had
         if (e.tp != null) @import("cuda_worker.zig").end(e) catch {}; // the other ranks leave their job loops
         e.stream.synchronize() catch {};
+        e.waiter.deinit();
         e.snaps.deinit();
         e.spares.deinit();
         if (e.serial) |*g| g.deinit();

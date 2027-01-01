@@ -26,7 +26,7 @@ pub fn generate(gpa: std.mem.Allocator, io: std.Io, e: *Engine, drafter: ?*draft
     const t0 = std.Io.Clock.awake.now(io);
     try out.append(gpa, try e.prefill(prompt, null, head));
     const prefill_s = seconds(io, t0);
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     const t1 = std.Io.Clock.awake.now(io);
     var st: drafts.Stats = .{};
     if (out.items.len < count and !(o.stop_eos and e.c.isEos(out.items[0]))) {
@@ -41,7 +41,7 @@ pub fn generate(gpa: std.mem.Allocator, io: std.Io, e: *Engine, drafter: ?*draft
         }
     }
     const decode_s = seconds(io, t1);
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     return .{ .tokens = try out.toOwnedSlice(gpa), .prefill_seconds = prefill_s, .decode_seconds = decode_s, .rounds = st.rounds, .drafted = st.drafted, .accepted = st.accepted };
 }
 

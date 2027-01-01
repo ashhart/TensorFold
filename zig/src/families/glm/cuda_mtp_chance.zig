@@ -53,7 +53,7 @@ pub fn score(e: anytype, rows: usize) !void {
 
 pub fn scoreOne(e: anytype) !f64 {
     try score(e, 1);
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     return share(e.prompt_out.slice(u32), 0);
 }
 

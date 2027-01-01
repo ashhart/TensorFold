@@ -79,7 +79,7 @@ pub fn segmented(e: *const Engine, prompt: []const u32, from: usize, dump: ?*Dum
 pub fn firstToken(e: *Engine) !u32 {
     const host = e.pinned.slice(u32)[pin_sampled..][0..1];
     try e.ops().download(std.mem.sliceAsBytes(host), e.b.p_sampled);
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     if (e.trace) e.traceLessons();
     return host[0];
 }
@@ -92,7 +92,7 @@ pub fn redrawFirst(e: *Engine, position: u64, mask: Mask) !u32 {
     try e.forward(null).sample(e.b.p_logits, 1, e.b.p_meta, e.b.p_sampled, e.sampling != null, e.b.rule);
     const host = e.pinned.slice(u32)[pin_sampled..][0..1];
     try o.download(std.mem.sliceAsBytes(host), e.b.p_sampled);
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     return host[0];
 }
 
@@ -135,7 +135,7 @@ pub const Pass = struct {
         const s = p.s;
         if (s >= prompt.len) return true;
         const keep = p.keep;
-        if (p.background) try e.stream.synchronize(); // one chunk in flight: a request that arrives waits for that one alone
+        if (p.background) try e.waiter.synchronize(e.stream); // one chunk in flight: a request that arrives waits for that one alone
         if (Cancel.now(p.cancel)) {
             if (p.background and s > p.from) if (keep) |k| k.call(k.ctx, @intCast(s)); // what it prefilled stays for the next turn
             return error.Cancelled;

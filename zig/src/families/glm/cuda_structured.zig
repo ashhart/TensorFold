@@ -13,7 +13,7 @@ pub fn drawWhole(e: anytype, logits: u64, rows: usize, first: u64, bits: u64, ou
     const processor = if (comptime @hasDecl(@TypeOf(e.*), "processor")) try e.processor(rows, first) else null;
     try e.smp.gather(e.stream, e.exchange(), e.spans, &.{.{ .rank = e.share.rank, .logits = logits }}, rows, e.smp.stage.ptr, e.smp.full.ptr);
     if (e.share.rank != 0) {
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         return e.checkGathers();
     }
     if (bits != 0) try e.smp.mask(e.stream, rows, bits, (e.c.vocab + 31) / 32);
@@ -33,7 +33,7 @@ pub fn drawWhole(e: anytype, logits: u64, rows: usize, first: u64, bits: u64, ou
         a.add(e.pairs.ptr);
         try cuda_pdl.launch(e.m.glue.top1, .{ .grid = .{ .x = 1 }, .block = .{ .x = 1024 } }, e.stream, &a);
         var pick: [2]u32 = undefined;
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         try e.checkGathers();
         try cuda.memory.download(e.d, e.pairs.ptr, std.mem.asBytes(&pick)[0..8]);
         out[r] = pick[1];
