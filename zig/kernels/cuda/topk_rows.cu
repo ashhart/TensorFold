@@ -1,10 +1,13 @@
 // Every family's exact row top-k (common/topk_rows.cuh): row r's k best of its first counts[r] scores, in index order.
+#include "common/qmm_frag.cuh"
 #include "common/topk_rows.cuh"
 
 // out[r] gets min(k, n) indices ascending, -1 after them; picked[r] their count; n = counts[r] in [0, ld], else ld.
 template <int T>
 __device__ __forceinline__ void topk_rows(const float* scores, int64_t ld, const int* counts, int k, int* out,
                                           int* picked) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t r = blockIdx.x;
   const int64_t c = counts ? (int64_t)counts[r] : ld, n = c < 0 ? 0 : (c > ld ? ld : c);  // a count clamps to [0, ld]
   const int take = n < k ? (int)n : k;

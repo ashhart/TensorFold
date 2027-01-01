@@ -8,7 +8,7 @@ namespace tf_round_ids {
 enum : int { FALLBACK = 1 };
 constexpr int ALL = 1;
 
-__device__ __forceinline__ void pick_ids(const uint32_t* __restrict__ picks, int* __restrict__ ids, unsigned rows,
+__device__ __forceinline__ void pick_ids(const uint32_t* picks, int* __restrict__ ids, unsigned rows,
                                          unsigned vocab, int fallback, int keep) {
     const unsigned r = blockIdx.x * blockDim.x + threadIdx.x;
     if (r >= rows) return;

@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "common/index_tiles.cuh"
+#include "common/qmm_frag.cuh"
 
 namespace tf_iscore {
 
@@ -85,6 +86,8 @@ __device__ __forceinline__ float summary(const __nv_bfloat16* k, int64_t ks, int
 extern "C" __global__ void __launch_bounds__(64)
     tf_index_scores(const __nv_bfloat16* q, const __nv_bfloat16* k, int64_t ks, const float* w, const int* counts,
                     float* out, int64_t ld, int n, int H, int hk, float scale, int relu, int max) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_iscore::scores(q, k, ks, w, counts, out, ld, n, H, hk, scale, relu, max);
 }
 
@@ -92,6 +95,8 @@ extern "C" __global__ void __launch_bounds__(64)
 extern "C" __global__ void __launch_bounds__(128)
     tf_index_scores_r8(const __nv_bfloat16* q, const __nv_bfloat16* k, int64_t ks, const float* w, const int* counts,
                        float* out, int64_t ld, int n, int H, int hk, float scale, int relu, int max, int rows) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_iscore::scores_rows<8>(q, k, ks, w, counts, out, ld, n, H, hk, scale, relu, max, rows);
 }
 
@@ -99,6 +104,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_index_blocks(const __nv_bfloat16* k, int64_t ks, __nv_bfloat16* out, int64_t os, int64_t n, int B, int mode,
                     int unit) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t lo = (int64_t)blockIdx.x * B, hi = lo + B < n ? lo + B : n;
   out[(int64_t)blockIdx.x * os + threadIdx.x] = __float2bfloat16_rn(tf_iscore::summary(k, ks, lo, hi, mode, unit));
 }
@@ -107,6 +114,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_index_open_blocks(const __nv_bfloat16* k, int64_t ks, __nv_bfloat16* out, int64_t os, const int* ends, int64_t n,
                          int B, int mode, int unit) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t e = ends[blockIdx.x], end = e < 0 ? 0 : (e > n ? n : e), lo = end - end % B;
   const float v = lo < end ? tf_iscore::summary(k, ks, lo, end, mode, unit) : 0.0f;
   out[(int64_t)blockIdx.x * os + threadIdx.x] = __float2bfloat16_rn(v);

@@ -13,9 +13,11 @@ using namespace attn_fold;
 
 // Block rows r see context key k when lens[j] + r - k <= window, then block keys c < L (c <= r if causal).
 extern "C" __global__ void __launch_bounds__(256) tf_block_attention(
-    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kb, const __nv_bfloat16* __restrict__ vb,
-    const long long* __restrict__ table, const int* __restrict__ lens, __nv_bfloat16* __restrict__ out, float scale,
+    const __nv_bfloat16* q, const __nv_bfloat16* kb, const __nv_bfloat16* vb,
+    const long long* table, const int* lens, __nv_bfloat16* __restrict__ out, float scale,
     int window, int rows, int h, int hk, int L, int causal) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     extern __shared__ uint4 smem[];
     uint4* ks = smem;
     uint4* vs = ks + KT * C;

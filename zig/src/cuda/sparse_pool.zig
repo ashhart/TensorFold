@@ -1,5 +1,6 @@
 //! sparse_pool.cu for every CUDA family: a two-stage indexer's block summaries, ring and pool (core/sparse_index.zig).
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -10,6 +11,13 @@ const Driver = @import("driver.zig").Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 pub const dim = sparse_rows.dim;
 const keys_a_block = 64;
@@ -44,6 +52,7 @@ pub const SparsePool = struct {
     ring: Function,
     scores: Function,
     positions: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !SparsePool {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -55,6 +64,7 @@ pub const SparsePool = struct {
             .ring = try mod.function("tf_pool_ring"),
             .scores = try mod.function("tf_pool_scores"),
             .positions = try mod.function("tf_pool_positions"),
+            .pdl = dependentLaunches(d),
         };
     }
 
@@ -79,7 +89,7 @@ pub const SparsePool = struct {
         a.add(@as(i32, @intCast(st.block)));
         a.add(r.last);
         const grid: launch_.Dim3 = .{ .x = @intCast(r.rows), .y = 1, .z = 1 };
-        try launch_.launch(x.summaries, .{ .grid = grid, .block = .{ .x = dim } }, s, &a);
+        try launch_.launch(x.summaries, .{ .grid = grid, .block = .{ .x = dim }, .pdl = x.pdl }, s, &a);
         var b: launch_.Args = .{};
         b.add(r.k);
         b.add(@as(i64, @intCast(r.ks)));
@@ -87,7 +97,7 @@ pub const SparsePool = struct {
         b.add(@as(i32, @intCast(r.rows)));
         b.add(st.ring);
         b.add(@as(i32, @intCast(st.ring_rows)));
-        try launch_.launch(x.ring, .{ .grid = grid, .block = .{ .x = dim } }, s, &b);
+        try launch_.launch(x.ring, .{ .grid = grid, .block = .{ .x = dim }, .pdl = x.pdl }, s, &b);
     }
 
     /// The pool's P tokens a row scored (sparse_rows.Scores' q, h, scale, phi, reduce, round_q); out f32 [rows, P].
@@ -114,7 +124,7 @@ pub const SparsePool = struct {
         a.add(@backingInt(sh.reduce));
         a.add(@as(i32, @intFromBool(sh.round_q)));
         const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + keys_a_block - 1) / keys_a_block), .y = @intCast(sh.rows), .z = 1 };
-        try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = @intCast(sh.h * dim * 2) }, s, &a);
+        try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = @intCast(sh.h * dim * 2), .pdl = x.pdl }, s, &a);
     }
 
     /// top i32 [rows, k] pool indices (topk_rows' out) in place as positions - sink, picked [rows] their counts.
@@ -126,7 +136,7 @@ pub const SparsePool = struct {
         a.add(@as(i32, @intCast(k)));
         a.add(p.blocks);
         for ([_]usize{ p.kb, p.block, p.sink }) |v| a.add(@as(i32, @intCast(v)));
-        try launch_.launch(x.positions, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        try launch_.launch(x.positions, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 256 }, .pdl = x.pdl }, s, &a);
     }
 };
 

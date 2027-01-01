@@ -32,9 +32,11 @@ using namespace tf_sparse;
 
 // Numerators are fp32 as block_attention's fold: past its range (128 equal keys of V 2^122) a head is +-inf there too.
 extern "C" __global__ void __launch_bounds__(128) tf_sparse_attention(
-    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc, const __nv_bfloat16* __restrict__ vc,
-    const int* __restrict__ list, const int* __restrict__ counts, __nv_bfloat16* __restrict__ out, float scale, int h,
+    const __nv_bfloat16* q, const __nv_bfloat16* kc, const __nv_bfloat16* vc,
+    const int* list, const int* counts, __nv_bfloat16* __restrict__ out, float scale, int h,
     int hk, int cap, int rows_kv, long long stride) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     extern __shared__ uint4 smem[];
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, g8 = lane / 4, qd = lane % 4;
     const int64_t row = blockIdx.x;

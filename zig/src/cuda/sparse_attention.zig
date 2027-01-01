@@ -1,5 +1,6 @@
 //! sparse_attention.cu for every CUDA family: query rows over listed cache rows (top-k, local and sink keys).
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -9,6 +10,13 @@ const Driver = @import("driver.zig").Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 /// Head dim, query heads a key head at most (a warp's mma rows), warps a block and their K and V tiles' bytes.
 pub const dim = 128;
@@ -37,6 +45,7 @@ pub fn check(sh: Shape) error{SparseShape}!void {
 pub const SparseAttention = struct {
     mod: Module,
     fn_: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !SparseAttention {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -44,7 +53,7 @@ pub const SparseAttention = struct {
         errdefer mod.unload();
         const f = try mod.function("tf_sparse_attention");
         try f.allowDynamicShared(smem);
-        return .{ .mod = mod, .fn_ = f };
+        return .{ .mod = mod, .fn_ = f, .pdl = dependentLaunches(d) };
     }
 
     pub fn unload(g: *SparseAttention) void {
@@ -61,7 +70,7 @@ pub const SparseAttention = struct {
         for ([_]usize{ sh.h, sh.hk, sh.cap, sh.keys }) |x| a.add(@as(i32, @intCast(x)));
         a.add(@as(i64, @intCast(sh.stride)));
         const grid: launch_.Dim3 = .{ .x = @intCast(sh.rows), .y = @intCast(sh.hk), .z = 1 };
-        try launch_.launch(g.fn_, .{ .grid = grid, .block = .{ .x = 32 * warps }, .shared = smem }, s, &a);
+        try launch_.launch(g.fn_, .{ .grid = grid, .block = .{ .x = 32 * warps }, .shared = smem, .pdl = g.pdl }, s, &a);
     }
 };
 

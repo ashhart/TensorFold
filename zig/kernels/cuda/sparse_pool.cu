@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "common/index_rows.cuh"
+#include "common/qmm_frag.cuh"
 
 namespace tf_ipool {
 
@@ -19,6 +20,8 @@ __device__ __forceinline__ bool in_call(const int* pos, const int* slots, int ro
 extern "C" __global__ void __launch_bounds__(128)
     tf_pool_summaries(const __nv_bfloat16* k, int64_t ks, const int* pos, const int* slots, int rows,
                       const __nv_bfloat16* ring, int R, __nv_bfloat16* sums, int64_t nb, int B, int* last) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t r = blockIdx.x, t = pos[r];
   const int s = slots[r], d = threadIdx.x;
   if (d == 0) last[r] = (int)((t + 1) / B) - 1;
@@ -47,6 +50,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_pool_ring(const __nv_bfloat16* k, int64_t ks, const int* pos, const int* slots, int rows, __nv_bfloat16* ring,
                  int R) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t r = blockIdx.x, t = pos[r];
   const int s = slots[r];
   if (tf_ipool::in_call(pos, slots, rows, r, t, s, t + R)) return;
@@ -59,6 +64,8 @@ extern "C" __global__ void __launch_bounds__(64)
                    const int* slots, const int* table, int64_t tstride, int pt, int64_t ctx, const int* blocks,
                    const int* picked, int kb, int B, int sink, int local, float* out, int* counts, int64_t P, int H,
                    float scale, int relu, int max, int round_q) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   extern __shared__ __align__(16) unsigned char smem[];
   __nv_bfloat16* qs_ = reinterpret_cast<__nv_bfloat16*>(smem);
   const int64_t r = blockIdx.y;
@@ -87,6 +94,8 @@ extern "C" __global__ void __launch_bounds__(64)
 // A row a block: top-k pool indices (topk_rows' out, -1 past its picks) to positions - sink, as tf_index_lists takes.
 extern "C" __global__ void __launch_bounds__(256)
     tf_pool_positions(int* top, const int* picked, int k, const int* blocks, int kb, int B, int sink) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t r = blockIdx.x;
   const int n = picked[r] < 0 ? 0 : (picked[r] > k ? k : picked[r]);
   for (int i = threadIdx.x; i < n; i += blockDim.x) {
