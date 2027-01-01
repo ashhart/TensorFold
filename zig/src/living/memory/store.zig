@@ -145,9 +145,13 @@ pub fn writeFileAtomicWithSync(gpa: Allocator, io: Io, path: []const u8, meta: [
 
 /// The rename itself made durable: the directory holding `path` synced (POSIX; Windows has no directory sync).
 pub fn syncParent(io: Io, path: []const u8) !void {
+    try syncDir(io, std.fs.path.dirname(path) orelse ".");
+}
+
+pub fn syncDir(io: Io, dir: []const u8) !void {
     if (comptime @import("builtin").os.tag == .windows) return;
     // iterate opens a real descriptor (not O_PATH), which fsync takes
-    var d = try Io.Dir.cwd().openDir(io, std.fs.path.dirname(path) orelse ".", .{ .iterate = true });
+    var d = try Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
     defer d.close(io);
     const handle: Io.File = .{ .handle = d.handle, .flags = .{ .nonblocking = false } };
     try handle.sync(io);

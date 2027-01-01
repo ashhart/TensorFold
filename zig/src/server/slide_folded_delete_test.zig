@@ -159,49 +159,55 @@ test "folded delete: inconsistent or zero revived reports are deleted=false and 
     }
 }
 
-test "folded delete: post-publication sync failure reports deleted=false, updates the graph, and clears pending" {
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
-    defer t.allocator.free(dir);
-    const path = try std.fs.path.join(t.allocator, &.{ dir, "graph.json" });
-    defer t.allocator.free(path);
-    var p: Pair = undefined;
-    {
+test "folded delete: post-publication bank sync failure preserves the graph and pending evidence until durable" {
+    for ([_]bool{ false, true }) |rolled_back| {
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const path = try support.tempGraphPath(&tmp);
+        defer t.allocator.free(path);
+        var p: Pair = undefined;
+        {
+            var b: Bench = .{};
+            try b.start(path);
+            defer b.stop();
+            p = try supersede(b.srv, &b.script, "The old code is ORBIT-417.", "The new code is ORBIT-418.");
+            b.script.restored_for = p.new;
+            b.script.restored_ids[0] = p.old;
+            b.script.restored_count = 1;
+            b.script.bankAdd(p.old, 1, 0);
+            b.script.bankAdd(p.new, 1, 1);
+            b.script.forget_published_error = "injected post-publication sync failure";
+            try b.delete(p.new, "stale");
+            const ev = try support.requireForgot(&b, p.new);
+            try t.expect(std.mem.indexOf(u8, ev, "\"deleted\": false") != null);
+            try t.expect(std.mem.indexOf(u8, ev, "injected post-publication sync failure") != null);
+            try t.expectEqual(graph.State.learned, b.srv.slide.find(p.new).?.state);
+            try t.expectEqual(graph.State.replaced, b.srv.slide.find(p.old).?.state);
+            const pending = try tmp.dir.readFileAlloc(t.io, "graph.json.restore-pending", b.a(), .limited(recovery.max_bytes));
+            b.wire.capture.bytes.clearRetainingCapacity();
+            b.script.bank_sync_error = "bank sync still failing";
+            try b.deleteMany(&.{p.new}, "retry");
+            const retry = try support.requireForgot(&b, p.new);
+            try t.expect(std.mem.indexOf(u8, retry, "\"deleted\": false") != null);
+            try t.expect(std.mem.indexOf(u8, retry, "bank sync still failing") != null);
+            try t.expectEqual(@as(u32, 1), b.script.forget_ops);
+            try t.expectEqualStrings(pending, try tmp.dir.readFileAlloc(t.io, "graph.json.restore-pending", b.a(), .limited(recovery.max_bytes)));
+        }
         var b: Bench = .{};
         try b.start(path);
         defer b.stop();
-        p = try supersede(b.srv, &b.script, "The old code is ORBIT-417.", "The new code is ORBIT-418.");
-        b.script.restored_for = p.new;
-        b.script.restored_ids[0] = p.old;
-        b.script.restored_count = 1;
-        b.script.bankAdd(p.old, 1, 0);
-        b.script.bankAdd(p.new, 1, 1);
-        b.script.forget_published_error = "injected post-publication sync failure";
-        try b.delete(p.new, "stale");
-        const bytes = b.wire.capture.bytes.items;
-        try t.expect(std.mem.indexOf(u8, bytes, "event: forgot") != null);
-        try t.expect(std.mem.indexOf(u8, bytes, "\"deleted\": false") != null);
-        try t.expect(std.mem.indexOf(u8, bytes, "injected post-publication sync failure") != null);
-        try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.new).?.state);
-        try t.expectEqual(graph.State.learned, b.srv.slide.find(p.old).?.state);
+        try t.expectEqual(graph.State.learned, b.srv.slide.find(p.new).?.state);
+        try t.expectEqual(graph.State.replaced, b.srv.slide.find(p.old).?.state);
+        b.script.bankAdd(p.old, 1, if (rolled_back) 0 else 1);
+        if (rolled_back) b.script.bankAdd(p.new, 1, 1);
+        const victim = learned(b.srv, "another fact after restart");
+        b.script.bankAdd(victim, 1, 1);
+        try b.delete(victim, "after restart");
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(victim).?.state);
+        try t.expectEqual(if (rolled_back) graph.State.learned else graph.State.deleted, b.srv.slide.find(p.new).?.state);
+        try t.expectEqual(if (rolled_back) graph.State.replaced else graph.State.learned, b.srv.slide.find(p.old).?.state);
         try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
     }
-    {
-        var g = graph.Graph.init(t.allocator, t.io, path);
-        defer g.deinit();
-        try t.expectEqual(graph.State.deleted, g.find(p.new).?.state);
-        try t.expectEqual(graph.State.learned, g.find(p.old).?.state);
-    }
-    // reopen the graph in a fresh server and verify a later delete still works without pending records
-    var b2: Bench = .{};
-    try b2.start(path);
-    defer b2.stop();
-    const victim = learned(b2.srv, "another fact after restart");
-    b2.script.restored_for = 0;
-    try b2.delete(victim, "after restart");
-    try t.expect(std.mem.indexOf(u8, b2.wire.capture.bytes.items, "\"deleted\": true") != null);
-    try t.expectEqual(graph.State.deleted, b2.srv.slide.find(victim).?.state);
 }
 
 // batch mixed outcome is covered below.
