@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini: add lossless BF16 shared-KV VMM planner, CPU-RAM swap bookkeeping, and exact block verify guards (Refs #7697, #13023).
+
 - web,docs: remove retired lossy settings references and scrub legacy keys on load
 
 - tools: add NemoChonk CUDA roofline bandwidth gap analyzer with chip-tier peak lookup
