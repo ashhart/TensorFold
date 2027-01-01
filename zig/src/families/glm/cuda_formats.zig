@@ -187,6 +187,7 @@ pub const Part = struct { rel: []const u8, rows: ?[2]usize = null, cols: ?[2]usi
 
 /// Layer `i`'s projection `name` of `parts` stacked, as `cut` reads them.
 pub fn cutProj(L: anytype, prefix: []const u8, i: u32, parts: []const Part, wants: []const Format, comptime name: []const u8) !projection.Proj {
+    if (try @import("cuda_tfq6_mats.zig").cut(L, i, parts, name)) |w| return w;
     var bufs: [3][192]u8 = undefined;
     var mods: [3][]const u8 = undefined;
     if (parts.len == 0 or parts.len > bufs.len) return error.UnreadableFormat; // a tensor, [q_a | kv_a], [q | k | v]

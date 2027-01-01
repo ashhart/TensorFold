@@ -229,7 +229,10 @@ fn prepareMode(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
     const ix = l.index;
     const pc = try activeColumns(l.proj_columns, exchange, width);
     const qc = if (!keys_only and qi and ix.own) try activeColumns(ix.qb_columns, exchange, ix.heads * ix.d) else null;
-    if (pc != null and l.proj != .bf16 and l.proj != .mxfp8) return error.BadDsaColumnShard;
+    if (pc != null) switch (l.proj) {
+        .bf16, .mxfp8, .tfq6, .tfq6_pair => {},
+        else => return error.BadDsaColumnShard,
+    };
     if (qc != null and ix.qb != .bf16) return error.BadDsaColumnShard;
     if ((rows > 1 or l.rope != 0) and (pc != null or qc != null) and set.copy_rows == null) return error.FormatNotLoaded;
     if (rows > 1 and qc != null and (l.rope != 0 or ix.apart or ix.geom.rope != 0)) return error.BadDsaColumnShard;

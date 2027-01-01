@@ -84,7 +84,7 @@ const Sources = struct {
                 s.add(p.first.trellis);
                 s.add(p.rest);
             },
-            .tfq3, .tfq3_pair, .tfq5, .tfq5_pair, .tfq6 => {},
+            .tfq3, .tfq3_pair, .tfq5, .tfq5_pair, .tfq6, .tfq6_pair => {},
         }
     }
 };
@@ -122,7 +122,7 @@ fn sources(l: weights.Layer, site: Site) Sources {
                 .bf16 => |x| s.add(x.gu),
                 .mxfp8 => |x| s.lane(x.gu),
                 .exl3 => |x| for (x.gu) |g| s.add(g.trellis),
-                .tfq3, .tfq5 => {},
+                .tfq3, .tfq5, .tfq6 => {},
             },
         },
         .o => switch (l.mixer) {

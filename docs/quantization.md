@@ -187,6 +187,13 @@ blocks is rounded once to FP16 for the tensor cores, as EXL3's is, and the sums 
 stays FP32, which reads a prompt more slowly. `o_proj_L*.tffp6` files, which take their inputs in 8 bits, are not
 read: `o_proj` comes from the release's own tensors, which the folder keeps.
 
+`proj_L00.tffp6` to `proj_L78.tffp6` may hold some of their layer's own matrices as TFQ v6 at 6 bits, under the
+checkpoint's names: `q_a`, `kv_a`, `q_b` and `o_proj`, the indexer's `wq_b`, the shared expert's three, and the dense
+MLP's in layers 0 to 2. They take BF16 inputs as the experts do, also from a file marked A8. A matrix that a layer's
+file does not hold comes from the release's tensors, which the folder keeps. Two that the engine stacks, `q_a` with
+`kv_a` and a gate with its up, come from the file together or not at all: with one of them alone the layer is refused.
+`kv_b` and the indexer's `wk` are always the release's.
+
 - A release's own routed experts are not read: without layer 3's file it is refused before any layer loads, unless
   `TF_GLM_LAYERS` stops before layer 3.
 - A later body layer without its file is refused by that layer's name.

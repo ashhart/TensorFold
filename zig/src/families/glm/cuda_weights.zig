@@ -112,6 +112,7 @@ const Loader = struct {
     recipes: ?*const core.modelopt.Recipes = null, // MIXED_PRECISION's table; null: the tensors decide (NVFP4)
     prefix: []const u8 = "model.language_model.", // prefixOf the config
     tfq6: ?tfq6.Source = null, // routed experts in TFQ v6 shards beside the safetensors
+    mats: @import("cuda_tfq6_mats.zig").Shard = .{}, // the layer's own projections at 6 bits, beside them
 
     pub fn get(L: *Loader, comptime fmt: []const u8, args: anytype) !Tensor {
         L.last = try std.fmt.bufPrint(&L.name_buf, "{s}" ++ fmt, .{L.prefix} ++ args);
@@ -273,6 +274,7 @@ const Loader = struct {
     fn dense(L: *Loader, i: u32) !mlp.Layer {
         const c = &L.w.config;
         if (c.exl3_mul1) return mul1.dense(L, i);
+        if (try @import("cuda_tfq6_mats.zig").dense(L, i)) |l| return l;
         const s = L.w.share.dense;
         const d = c.hidden;
         const kind = mlp.held(c.exl3, (try L.get("layers.{d}.mlp.gate_proj.weight", .{i})).dtype);
@@ -494,6 +496,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     try @import("cuda_dfloat11.zig").attach(gpa, io, dir, &c, &.{ &ck, &head_ck });
     var L: Loader = .{ .gpa = gpa, .d = d, .stream = stream, .pack_dense = tools.pack_dense, .tools = tools, .w = &w, .ck = &ck, .prefix = prefix };
     defer L.host.deinit(gpa);
+    defer L.mats.close();
     defer L.staging.deinit();
     var pack = if (c.fitq) try @import("cuda_fitq_load.zig").Pack.open(gpa, io, dir) else null;
     defer if (pack) |*p| p.close();
@@ -567,6 +570,7 @@ test {
     try @import("cuda_dsa_mxfp8_test.zig").releaseNames(Loader);
     _ = @import("cuda_tfq6.zig");
     _ = @import("cuda_oproj.zig");
+    _ = @import("cuda_tfq6_mats.zig");
     _ = @import("cuda_dfloat11.zig");
     _ = @import("cuda_load_ahead.zig");
     _ = @import("cuda_load_pack.zig");
