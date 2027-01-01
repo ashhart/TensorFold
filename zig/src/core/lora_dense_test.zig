@@ -332,8 +332,8 @@ test "Thinkingless-shaped PEFT (language_model. -> model.language_model., r=1, s
     try std.testing.expectEqualSlices(u8, f1_base.get(mlp_g51 ++ ".weight").?.bytes, f1_out.get(mlp_g51 ++ ".weight").?.bytes);
 }
 
-test "language_model. prefix rewrite refuses ambiguous checkpoints, duplicate adapter spellings, and avoids bogus double-model candidates" {
-    // 1. Checkpoint storing both model.language_model. and language_model. is refused as ambiguous
+test "language_model. prefix rewrite preserves exact/legacy pairs, refuses ambiguous fallbacks, and avoids double-model" {
+    // 1. Fallback aliases refuse ambiguity when checkpoint lacks exact name and holds both rewrites
     {
         var s = try fx.Scratch.init();
         defer s.deinit();
@@ -342,7 +342,7 @@ test "language_model. prefix rewrite refuses ambiguous checkpoints, duplicate ad
         const raw = try bf16Bytes(a, try fx.randomValues(a, 6 * 8, 41));
         try se.create(gpa, try s.path(&.{ "base", "model.safetensors" }), &.{}, &.{
             .{ .name = "model.language_model.layers.3.self_attn.o_proj.weight", .dtype = .bf16, .shape = &.{ 6, 8 }, .bytes = raw },
-            .{ .name = "language_model.layers.3.self_attn.o_proj.weight", .dtype = .bf16, .shape = &.{ 6, 8 }, .bytes = raw },
+            .{ .name = "language_model.model.layers.3.self_attn.o_proj.weight", .dtype = .bf16, .shape = &.{ 6, 8 }, .bytes = raw },
         });
         try s.write("base", "config.json", glimmer_cfg);
         const adapter = try makeBf16Adapter(&s, &.{.{ .module = "language_model.layers.3.self_attn.o_proj", .n = 6, .k = 8, .r = 1 }}, "1", "1");
@@ -351,8 +351,32 @@ test "language_model. prefix rewrite refuses ambiguous checkpoints, duplicate ad
         try std.testing.expectEqual(@as(u8, 1), r.code);
         try std.testing.expect(contains(r.err, "ambiguous"));
         try std.testing.expect(contains(r.err, "model.language_model.layers.3.self_attn.o_proj.weight"));
-        try std.testing.expect(contains(r.err, "language_model.layers.3.self_attn.o_proj.weight"));
+        try std.testing.expect(contains(r.err, "language_model.model.layers.3.self_attn.o_proj.weight"));
         try absent(&s, "merged");
+    }
+    // 1b. Exact match wins when dense checkpoint also holds an extra language_model.model. alias (--quantize)
+    {
+        var s = try fx.Scratch.init();
+        defer s.deinit();
+        const a = s.arena.allocator();
+        const exact = "model.language_model.layers.0.mlp.down_proj";
+        const alias = "language_model.model.layers.0.mlp.down_proj";
+        const base = try fx.makeNamed(&s, &.{.{ .dense = exact, .shipped = exact }});
+        var f = try st.File.open(gpa, io, try s.path(&.{ "dense", "model.safetensors" }));
+        const orig = try a.dupe(u8, f.get(exact ++ ".weight").?.bytes);
+        f.close(io);
+        const alt = try bf16Bytes(a, try fx.randomValues(a, 8 * 128, 99));
+        try se.create(gpa, try s.path(&.{ "dense", "model.safetensors" }), &.{}, &.{
+            .{ .name = exact ++ ".weight", .dtype = .bf16, .shape = &.{ 8, 128 }, .bytes = orig },
+            .{ .name = alias ++ ".weight", .dtype = .bf16, .shape = &.{ 8, 128 }, .bytes = alt },
+        });
+        const adapter = try fx.makeAdapter(&s, .{ .specs = &.{.{ .module = exact }} });
+        var buf: [4096]u8 = undefined;
+        try std.testing.expectEqual(@as(u8, 0), (try fx.merge(&s, base, adapter, &buf)).code);
+        var big: [16384]u8 = undefined;
+        try std.testing.expect((try fx.gates(&s, base, adapter, &big)).ok);
+        var qw = Io.Writer.fixed(&big);
+        try std.testing.expect(try dir.gate.quantizerCheck(gpa, a, io, &qw, try s.path(&.{"dense"}), base, &.{exact}));
     }
     // 2. Two adapter modules resolving to one dense projection (language_model. + model.language_model.) are refused
     {
