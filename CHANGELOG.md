@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enforce full prompt-cache key and state integrity checks on restore, rewind, and offloaded lookup (#12976)
+
 - Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
 
 - Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)
