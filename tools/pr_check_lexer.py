@@ -45,7 +45,7 @@ CALLEE = re.compile(r'([A-Za-z_]\w*)\s*$')
 KEYWORDS = {'for', 'while', 'if', 'elif', 'switch', 'return', 'and', 'or', 'not', 'else', 'orelse', 'catch', 'try'}
 MEMBER = re.compile(r'\bin\s*$')
 ITERATES = re.compile(r'\bfor\b[^:=;{}]*\bin\s*$')
-COMPARED_BEFORE = re.compile(r'(?:==|!=)\s*["\']?$')
+COMPARED_BEFORE = re.compile(r'(?:==|!=)\s*["\'.]?$')
 COMPARED_AFTER = re.compile(r'["\']?\s*(?:==|!=|(?:not\s+)?in\b)')
 ASSIGNS = re.compile(r'^[^-/].*?(?:(?<![=!<>])=(?!=)|(?<!:):(?!:)\s*\S)', re.S)
 ZIG_TEST = re.compile(r'^\s*test\b\s*(?:"|[A-Za-z_{])')

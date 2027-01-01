@@ -515,5 +515,70 @@ class Lexer(unittest.TestCase):
         self.assertEqual(lexer.concatenated(lexed, 0, 4), ('f = ', None))
 
 
+class HardenedLossyBypasses(unittest.TestCase):
+    KV = 'KV cache quantization switch or scheme'
+    SKIP = 'layer skipping, early exiting, token pruning, expert dropping or step caching switch'
+    ACT = 'online activation quantization switch (8-bit activation matmul)'
+
+    def test_kv_skip_and_activation_bypasses_concat_escapes_and_camelcase(self):
+        cases = (
+            ('zig/src/a.zig', '    const k = "kv_" ++ "quant";', self.KV),
+            ('zig/src/a.zig', '    const k = "fp8\x5fkv";', self.KV),
+            ('zig/src/a.zig', '    const k = "cache_" ++ "type_k";', self.KV),
+            ('zig/src/a.zig', '    pub fn enableKvQuant() void {}', self.KV),
+            ('zig/src/a.zig', '    pub fn setCacheTypeV() void {}', self.KV),
+            ('zig/src/a.zig', '    pub var useManifoldKv: bool = false;', self.KV),
+            ('zig/src/a.zig', '    pub var useTurboQuant: bool = false;', self.KV),
+            ('zig/src/a.zig', '    pub var usePolarQuant: bool = false;', self.KV),
+            ('zig/src/a.zig', '    const s = "tea" ++ "cache";', self.SKIP),
+            ('zig/src/a.zig', '    const s = "h2o\x5fevict";', self.SKIP),
+            ('zig/src/a.zig', '    pub fn enableLayerSkip() void {}', self.SKIP),
+            ('zig/src/a.zig', '    pub fn enableEarlyExit() void {}', self.SKIP),
+            ('zig/src/a.zig', '    pub fn useDropExpert() void {}', self.SKIP),
+            ('zig/src/a.zig', '    pub fn useTokenPrune() void {}', self.SKIP),
+            ('zig/src/a.zig', '    pub fn useSnapKv() void {}', self.SKIP),
+            ('zig/src/a.zig', '    pub fn enableTeaCache() void {}', self.SKIP),
+            ('zig/src/a.zig', '    const a = "w8" ++ "a8";', self.ACT),
+            ('zig/src/a.zig', '    const a = "w4\x618";', self.ACT),
+            ('zig/src/a.zig', '    pub fn enableW8A8Prefill() void {}', self.ACT),
+            ('tools/k.sh', 'export XPU_KV_INT8=1', self.KV),
+            ('tools/k.sh', 'unset FOO; export TF_X_FP8_KV=1', self.KV),
+        )
+        for path, line, label in cases:
+            with self.subTest(line=line):
+                self.assertEqual(labels(path, line), [label])
+
+    def test_tf_and_xpu_a8_env_switches_do_not_bypass_hint_prefilter(self):
+        for line in (
+            '    const x = env("TF_QWEN4_A8");',
+            '    const x = env("TF_FOO_A8");',
+            '    const x = env("TF_FOO_A8_BITS");',
+            '    const x = env("TF_FOO_A8_ROT");',
+            '    const x = env("TF_FOO_A8_SITES");',
+            '    const x = env("XPU_FOO_A8");',
+            '    const x = env("XPU_A8_BITS");',
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(labels('zig/src/a.zig', line), [self.ACT])
+
+    def test_refusals_shell_unset_and_bit_exact_loaders_have_zero_false_positives(self):
+        clean = (
+            ('tools/k.sh', 'unset XPU_KV_INT8'),
+            ('zig/src/a.zig', '    if (std.mem.eql(u8, arg, "--cache-type-k")) return error.Unsupported;'),
+            ('zig/src/a.zig', '    if (mode == .fp8_kv) return error.LossyRefused;'),
+            ('zig/src/a.zig', '    return "--kv-cache fp8 is unsupported; TensorFold keeps BF16 KV";'),
+            ('zig/src/a.zig', '    if (o.get("kv_cache_quant_algo")) |v| if (v != .null) return error.Refused;'),
+            ('zig/src/a.zig', '    const y = kv_compress_lossless(src, dst);'),
+            ('zig/src/a.zig', '    const w = loadExl3(p) + loadExlr8(p) + loadFitq2(p) + loadUtq(p) + loadMlx4(p);'),
+            ('zig/src/a.zig', '    const f = loadFp8Weights(p) + loadMxfp4(p) + loadNvfp4(p) + w4a16(x);'),
+            ('zig/src/a.zig', '    // Never enable kv_quant, layer_skip, early_exit, teacache, snapkv or w8a8.'),
+            ('app/electron/a.ts', '    const onEarlyExit = (code: number) => handle(code);'),
+            ('engines/vulkan_tf/src/d.zig', '    const t = REACH_EARLY_EXIT_THRESH_F32;'),
+        )
+        for path, line in clean:
+            with self.subTest(line=line):
+                self.assertEqual(labels(path, line), [])
+
+
 if __name__ == '__main__':
     unittest.main()
