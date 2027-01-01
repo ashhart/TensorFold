@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
+
 ## 1.5.3
 
 - CUDA (UTQ): enable bit-exact UTQ decode accelerators on DGX Spark GB10 (`sm_121`) (#13095).
