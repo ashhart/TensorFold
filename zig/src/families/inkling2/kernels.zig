@@ -88,6 +88,13 @@ pub fn partialBytes(rows: usize, heads: u32, n_chunks: u32) usize {
     return rows * heads * n_chunks * (head_dim * 4 + 8);
 }
 
+fn dependentLaunches(d: *const cuda.Driver) bool {
+    var dev: cuda.abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     mod: cuda.Module,
     prep: cuda.Function,
@@ -100,6 +107,7 @@ pub const Kernels = struct {
     attn_slide: cuda.Function,
     attn_slide_v2: cuda.Function,
     sliding_v2: u8 = 0,
+    pdl: bool = false,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -119,6 +127,7 @@ pub const Kernels = struct {
             .attn_slide = attn_slide,
             .attn_slide_v2 = try mod.function("tf_ink2_attn_slide_v2"),
             .sliding_v2 = sliding_v2,
+            .pdl = dependentLaunches(d),
             .prep = try mod.function("tf_ink2_prep"),
             .rel_table = try mod.function("tf_ink2_rel_table"),
             .attn = try mod.function("tf_ink2_attn"),
@@ -161,6 +170,10 @@ fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, a: *cuda.
 
 fn goShared(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, shared: u32, a: *cuda.Args) !void {
     try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = threads }, .shared = shared }, s, a);
+}
+
+fn goSharedPdl(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, shared: u32, pdl: bool, a: *cuda.Args) !void {
+    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = threads }, .shared = shared, .pdl = pdl }, s, a);
 }
 
 /// q, rel (per head) and k, v (per key head, written to the caches at pos % ring) from the projections' rows.
@@ -225,7 +238,7 @@ pub fn attend(k: *const Kernels, s: cuda.Stream, r: Rows, l: Layer, stride: u32,
         for ([_]u32{ r.heads, r.kv_heads, l.ring, l.chunk, 0, stride }) |v| p.add(int(v));
         p.add(scale);
         const blocks = std.math.divCeil(u32, r.rows * (r.heads / r.kv_heads), prompt_pairs) catch unreachable;
-        try goShared(k.attn_prompt, s, .{ .x = blocks, .y = r.kv_heads, .z = stride }, prompt_threads, prompt_shared, &p);
+        try goSharedPdl(k.attn_prompt, s, .{ .x = blocks, .y = r.kv_heads, .z = stride }, prompt_threads, prompt_shared, k.pdl, &p);
     } else { // a block a chunk, its sub-chunks folded in order
         for ([_]u32{ r.heads, r.kv_heads, l.ring, l.chunk, 0, stride }) |v| a.add(int(v));
         a.add(scale);
@@ -249,7 +262,7 @@ pub fn slide(k: *const Kernels, s: cuda.Stream, r: Rows, l: Layer, q: u64, kv: C
     for ([_]u32{ r.heads, r.kv_heads, l.ring, l.window, l.chunk }) |v| a.add(int(v));
     a.add(@as(f32, 1.0 / @sqrt(@as(f32, head_dim))));
     const blocks = std.math.divCeil(u32, r.rows * (r.heads / r.kv_heads), prompt_pairs) catch unreachable;
-    try goShared(k.attn_slide, s, .{ .x = blocks, .y = r.kv_heads }, prompt_threads, prompt_shared, &a);
+    try goSharedPdl(k.attn_slide, s, .{ .x = blocks, .y = r.kv_heads }, prompt_threads, prompt_shared, k.pdl, &a);
 }
 
 /// Whether a global call runs a block a sub-chunk: few rows, and partials for every row, head and sub-chunk.
@@ -278,6 +291,100 @@ pub fn partialSlot(l: Layer, c: usize, pos: usize) ?usize {
     const lo = if (l.window > 0) (pos + 1) -| l.window else 0;
     if (c < lo / l.chunk or c > pos / l.chunk) return null;
     return c - lo / l.chunk;
+}
+
+test "inkling2 kernels: sm_90+ wires PDL on prompt attention while sm_89 stays on plain launch" {
+    const Fake = struct {
+        var major: c_int = 12;
+        var plain_calls: usize = 0;
+        var ex_calls: usize = 0;
+        var saw_pdl: usize = 0;
+
+        fn ctxDev(out: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = 0;
+            return cuda.abi.success;
+        }
+        fn attr(out: *c_int, which: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = if (which == .compute_capability_major) major else 0;
+            return cuda.abi.success;
+        }
+        fn launchPlain(
+            _: cuda.abi.Function,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: c_uint,
+            _: cuda.abi.Stream,
+            _: ?[*]?*anyopaque,
+            _: ?[*]?*anyopaque,
+        ) callconv(.c) cuda.abi.Result {
+            plain_calls += 1;
+            return cuda.abi.success;
+        }
+        fn launchEx(
+            cfg: *const cuda.abi.LaunchConfig,
+            _: cuda.abi.Function,
+            _: ?[*]?*anyopaque,
+            _: ?[*]?*anyopaque,
+        ) callconv(.c) cuda.abi.Result {
+            ex_calls += 1;
+            if (cfg.attrs) |attrs| {
+                for (attrs[0..cfg.num_attrs]) |a| {
+                    if (a.id == .programmatic_stream_serialization and a.value.int == 1) saw_pdl += 1;
+                }
+            }
+            return cuda.abi.success;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuCtxGetDevice = Fake.ctxDev;
+    d.api.cuDeviceGetAttribute = Fake.attr;
+    d.api.cuLaunchKernel = Fake.launchPlain;
+    d.api.cuLaunchKernelEx = Fake.launchEx;
+    const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var kern: Kernels = .{
+        .mod = .{ .d = &d, .handle = null },
+        .prep = f,
+        .rel_table = f,
+        .attn = f,
+        .attn_fold = f,
+        .merge = f,
+        .pmod = .{ .d = &d, .handle = null },
+        .attn_prompt = f,
+        .attn_slide = f,
+        .attn_slide_v2 = f,
+    };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    const r: Rows = .{ .rows = 2048, .heads = 24, .kv_heads = 4, .pos = 0, .seg_of = 0, .segs = 0, .tiles = 0, .n_tiles = 1, .last_pos = 2047 };
+    const gl = Layer.global(131072);
+    const sl = Layer.sliding(1024, 2048);
+
+    Fake.major = 8;
+    try std.testing.expect(!dependentLaunches(&d));
+    kern.pdl = dependentLaunches(&d);
+    Fake.plain_calls = 0;
+    Fake.ex_calls = 0;
+    Fake.saw_pdl = 0;
+    try attend(&kern, s, r, gl, 8, 2048 * 24 * 8, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
+    try slide(&kern, s, r, sl, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0);
+    try std.testing.expectEqual(@as(usize, 3), Fake.plain_calls);
+    try std.testing.expectEqual(@as(usize, 0), Fake.ex_calls);
+    try std.testing.expectEqual(@as(usize, 0), Fake.saw_pdl);
+
+    Fake.major = 12;
+    try std.testing.expect(dependentLaunches(&d));
+    kern.pdl = dependentLaunches(&d);
+    Fake.plain_calls = 0;
+    Fake.ex_calls = 0;
+    Fake.saw_pdl = 0;
+    try attend(&kern, s, r, gl, 8, 2048 * 24 * 8, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
+    try slide(&kern, s, r, sl, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0);
+    try std.testing.expectEqual(@as(usize, 1), Fake.plain_calls); // merge stays plain
+    try std.testing.expectEqual(@as(usize, 2), Fake.ex_calls); // attn_prompt + attn_slide use PDL
+    try std.testing.expectEqual(@as(usize, 2), Fake.saw_pdl);
 }
 
 test {
