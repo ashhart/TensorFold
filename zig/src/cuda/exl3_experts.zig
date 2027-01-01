@@ -1,5 +1,6 @@
 //! The EXL3 routed experts (exl3/experts.cu's device code): the group, the grouped GEMMs, the epilogues.
 const std = @import("std");
+const builtin = @import("builtin");
 const abi = @import("abi.zig");
 const driver = @import("driver.zig");
 const module = @import("module.zig");
@@ -198,6 +199,7 @@ pub const Experts = struct {
     plan_rotate: Function = undefined,
     plan_finish: Function = undefined,
     plan_finish_after: Function = undefined, // the same, the clamp on silu's output (experts.Layer.after: Ling)
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !Experts {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -236,6 +238,12 @@ pub const Experts = struct {
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
         e.sm_count = @intCast(@max(sms, 1));
+        if (!builtin.is_test) {
+            var major: c_int = 0;
+            if (d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9) {
+                e.pdl = true;
+            }
+        }
         return e;
     }
 
@@ -298,6 +306,7 @@ pub const Experts = struct {
         const std_a: i32 = if (items) 1 else 0;
         const skip_a: i32 = if (items) i32d(l.experts) else -1;
 
+        const use_pdl = if (builtin.is_test) false else e.pdl;
         if (items) {
             const route_experts = if (it.?.reject_invalid) l.experts else l.experts + 1;
             try it.?.router.route(s, pick, p, route_experts, tile, it.?.plan);
@@ -311,7 +320,7 @@ pub const Experts = struct {
             a.add(i32d(slots));
             a.add(i32d(l.experts));
             a.add(i32d(rows));
-            try launch_.launch(e.group, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 1024, .y = 1, .z = 1 }, .shared = @intCast(rows * slots * 4) }, s, &a);
+            try launch_.launch(e.group, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 1024, .y = 1, .z = 1 }, .shared = @intCast(rows * slots * 4), .pdl = use_pdl }, s, &a);
         }
 
         var r: launch_.Args = .{};
@@ -331,7 +340,7 @@ pub const Experts = struct {
         const fold: ?Function = if (fitq == null and !l.shared_input and items and !wide and l.codebook == .mul1 and g_sk == 4 and (d / 16) % 16 == 0) e.gateup_fold else null;
         const fold_items: usize = @min(nx, @max(1, (6 << 20) / (tile * d * 2)));
         const ep_sk: usize = if (fold != null) 1 else g_sk;
-        try launch_.launch(e.rot_in, .{ .grid = .{ .x = @intCast(p), .y = @intCast(d / 128), .z = if (l.shared_input) 1 else 2 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &r);
+        try launch_.launch(e.rot_in, .{ .grid = .{ .x = @intCast(p), .y = @intCast(d / 128), .z = if (l.shared_input) 1 else 2 }, .block = .{ .x = 32, .y = 1, .z = 1 }, .pdl = use_pdl }, s, &r);
 
         const kw = prompt.widths(l);
         const narrow_k8 = !wide and l.codebook == .mul1 and e.sm_count >= high_sm_min;
@@ -360,7 +369,7 @@ pub const Experts = struct {
         g.add(i32d(l.gu_stride));
         g.add(std_a);
         g.add(skip_a);
-        if (fold == null) try launch_.launch(gu_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(w / gu_cols), .z = @intCast(2 * g_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &g);
+        if (fold == null) try launch_.launch(gu_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(w / gu_cols), .z = @intCast(2 * g_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 }, .pdl = use_pdl }, s, &g);
 
         var ep: launch_.Args = .{};
         ep.add(sc.z);
@@ -386,10 +395,10 @@ pub const Experts = struct {
                 const n = @min(fold_items, nx - first);
                 var fa = g;
                 fa.add(@as(i64, @intCast(first))); // FoldArgs.first
-                try launch_.launch(f, .{ .grid = .{ .x = @intCast(n), .y = @intCast(w / 128), .z = 2 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &fa);
+                try launch_.launch(f, .{ .grid = .{ .x = @intCast(n), .y = @intCast(w / 128), .z = 2 }, .block = .{ .x = 128, .y = 1, .z = 1 }, .pdl = use_pdl }, s, &fa);
             }
         }
-        try launch_.launch(if (fitq != null) e.fitq_gateup else if (l.act_mode == 3) e.capped else e.gateup, .{ .grid = .{ .x = @intCast(p), .y = @intCast(w / 128), .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &ep);
+        try launch_.launch(if (fitq != null) e.fitq_gateup else if (l.act_mode == 3) e.capped else e.gateup, .{ .grid = .{ .x = @intCast(p), .y = @intCast(w / 128), .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 }, .pdl = use_pdl }, s, &ep);
 
         const dn_k8_nt2 = narrow_k8 and kw.d == 8 and rows <= 2 and d % 32 == 0;
         const dn_k8_nt4 = !dn_k8_nt2 and narrow_k8 and kw.d == 8 and d % 64 == 0;
@@ -422,9 +431,9 @@ pub const Experts = struct {
         if (down_items) |f| {
             dn.add(l.svh_d);
             dn.add(if (ey != 0) ey else sc.y);
-            return launch_.launch(f, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / 128), .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &dn);
+            return launch_.launch(f, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / 128), .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 }, .pdl = use_pdl }, s, &dn);
         }
-        try launch_.launch(dn_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / dn_cols), .z = @intCast(d_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &dn);
+        try launch_.launch(dn_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / dn_cols), .z = @intCast(d_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 }, .pdl = use_pdl }, s, &dn);
 
         var cb: launch_.Args = .{};
         cb.add(sc.z);
@@ -442,7 +451,7 @@ pub const Experts = struct {
             cb.add(@as(i32, 0));
             cb.add(fitqUnit(f[1]));
         }
-        try launch_.launch(if (fitq != null) e.fitq_down else e.down_combine, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(d / 128), .z = 1 }, .block = .{ .x = @intCast(32 * slots), .y = 1, .z = 1 } }, s, &cb);
+        try launch_.launch(if (fitq != null) e.fitq_down else e.down_combine, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(d / 128), .z = 1 }, .block = .{ .x = @intCast(32 * slots), .y = 1, .z = 1 }, .pdl = use_pdl }, s, &cb);
     }
 };
 

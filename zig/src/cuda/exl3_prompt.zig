@@ -1,5 +1,6 @@
 //! The common EXL3 prompt path, after @BobClawblaw's #976 design and MiaAI-Lab's transposed kernels.
 const std = @import("std");
+const builtin = @import("builtin");
 const ex = @import("exl3_experts.zig");
 const launch = @import("launch.zig");
 const grouped = @import("grouped.zig");
@@ -72,10 +73,10 @@ pub fn scratch(base: u64, l: ex.Layer, rows: usize, slots: usize) !Scratch {
     _ = std.math.add(u64, base, total) catch return error.Exl3Shape;
     return .{ .xg = base, .xu = if (l.shared_input) base else base + ns[0], .xd = base + ns[0] + ns[1], .rows = rows, .slots = slots };
 }
-fn go(f: Function, s: Stream, grid: [3]usize, threads: u32, values: anytype) !void {
+fn go(f: Function, s: Stream, grid: [3]usize, threads: u32, pdl: bool, values: anytype) !void {
     var args: launch.Args = .{};
     inline for (values) |v| args.add(v);
-    try launch.launch(f, .{ .grid = .{ .x = @intCast(grid[0]), .y = @intCast(grid[1]), .z = @intCast(grid[2]) }, .block = .{ .x = threads } }, s, &args);
+    try launch.launch(f, .{ .grid = .{ .x = @intCast(grid[0]), .y = @intCast(grid[1]), .z = @intCast(grid[2]) }, .block = .{ .x = threads }, .pdl = pdl }, s, &args);
 }
 fn i(n: usize) i32 {
     return @intCast(n);
@@ -118,38 +119,39 @@ pub const Kernels = struct {
         const pairs = rows * sc.slots;
         const w = widths(l);
         const row_tile: usize = if (l.codebook == .mul1) mul1_tile else tile;
+        const use_pdl = if (builtin.is_test) false else e.pdl;
         try router.route(s, picks, pairs, count, row_tile, p);
         if (l.shared_input) {
-            try go(if (w.gu > fitq) k.fitq.?[0] else k.rotate, s, .{ rows, l.dims / 128, 1 }, 32, .{ x, i(stride), l.suh_g, sc.xg, i(l.dims) });
+            try go(if (w.gu > fitq) k.fitq.?[0] else k.rotate, s, .{ rows, l.dims / 128, 1 }, 32, use_pdl, .{ x, i(stride), l.suh_g, sc.xg, i(l.dims) });
         } else if (l.dims % 1024 == 0 and stride % 4 == 0 and k.rot_in_fused != null) {
             var args: launch.Args = .{};
             inline for (.{ x, i(stride), @as(i32, @backingInt(ex.DType.bf16)), picks, l.suh_g, l.suh_u, sc.xg, sc.xu, i(l.dims), i(sc.slots), i(l.experts) }) |v| args.add(v);
-            try launch.launch(k.rot_in_fused.?, .{ .grid = .{ .x = @intCast(pairs), .y = @intCast(l.dims / 1024), .z = 1 }, .block = .{ .x = 256 } }, s, &args);
+            try launch.launch(k.rot_in_fused.?, .{ .grid = .{ .x = @intCast(pairs), .y = @intCast(l.dims / 1024), .z = 1 }, .block = .{ .x = 256 }, .pdl = use_pdl }, s, &args);
         } else {
             var args: launch.Args = .{};
             inline for (.{ x, i(stride), @as(i32, @backingInt(ex.DType.bf16)), picks, l.suh_g, l.suh_u, sc.xg, sc.xu, i(l.dims), i(sc.slots), i(l.experts) }) |v| args.add(v);
-            try launch.launch(e.rot_in, .{ .grid = .{ .x = @intCast(pairs), .y = @intCast(l.dims / 128), .z = 2 }, .block = .{ .x = 32 } }, s, &args);
+            try launch.launch(e.rot_in, .{ .grid = .{ .x = @intCast(pairs), .y = @intCast(l.dims / 128), .z = 2 }, .block = .{ .x = 32 }, .pdl = use_pdl }, s, &args);
         }
         const items = grouped.maxItems(pairs, count, row_tile);
         const gu = .{ sc.xg, sc.xu, l.gate, l.up, p.items, p.counts, p.members, l.svh_g, l.svh_u, l.suh_d, sc.xd, i(l.dims), i(l.width), i(if (l.shared_input) sc.slots else 1), l.limit, l.act_mode, skip_id };
         if (w.gu > fitq) {
-            try go(k.fitq.?[1], s, .{ l.width / 128, items, 1 }, 256, gu ++ .{ l.gate_k2, l.up_k2 });
+            try go(k.fitq.?[1], s, .{ l.width / 128, items, 1 }, 256, use_pdl, gu ++ .{ l.gate_k2, l.up_k2 });
         } else if (l.codebook == .mul1) {
-            try go(k.gateup_mul1.?, s, .{ l.width / 128, items, 1 }, 256, gu);
+            try go(k.gateup_mul1.?, s, .{ l.width / 128, items, 1 }, 256, use_pdl, gu);
         } else if (built(w.gu)) {
-            try go(if (w.gu == 6) k.gateup_k6 else k.gateup, s, .{ l.width / 128, items, 1 }, 256, gu);
+            try go(if (w.gu == 6) k.gateup_k6 else k.gateup, s, .{ l.width / 128, items, 1 }, 256, use_pdl, gu);
         } else for (k.gateup_m, mixed_widths) |f, k2| { // a launch a width the layer has
-            if (l.mixed_gu & @as(u32, 1) << k2 != 0) try go(f, s, .{ l.width / 128, items, 1 }, 256, gu ++ .{l.gate_k2});
+            if (l.mixed_gu & @as(u32, 1) << k2 != 0) try go(f, s, .{ l.width / 128, items, 1 }, 256, use_pdl, gu ++ .{l.gate_k2});
         }
         const dn = .{ sc.xd, l.down, p.items, p.counts, p.members, l.svh_d, y, i(l.width), i(l.dims), skip_id };
         if (w.d > fitq) {
-            try go(k.fitq.?[2], s, .{ l.dims / 256, items, 1 }, 256, dn ++ .{l.down_k2});
+            try go(k.fitq.?[2], s, .{ l.dims / 256, items, 1 }, 256, use_pdl, dn ++ .{l.down_k2});
         } else if (l.codebook == .mul1) {
-            try go(k.down_mul1.?, s, .{ l.dims / 256, items, 1 }, 256, dn);
+            try go(k.down_mul1.?, s, .{ l.dims / 256, items, 1 }, 256, use_pdl, dn);
         } else if (built(w.d)) {
-            try go(if (w.d == 6) k.down_k6 else k.down, s, .{ l.dims / 256, items, 1 }, 256, dn);
+            try go(if (w.d == 6) k.down_k6 else k.down, s, .{ l.dims / 256, items, 1 }, 256, use_pdl, dn);
         } else for (k.down_m, mixed_widths) |f, k2| {
-            if (l.mixed_d & @as(u32, 1) << k2 != 0) try go(f, s, .{ l.dims / 256, items, 1 }, 256, dn ++ .{l.down_k2});
+            if (l.mixed_d & @as(u32, 1) << k2 != 0) try go(f, s, .{ l.dims / 256, items, 1 }, 256, use_pdl, dn ++ .{l.down_k2});
         }
     }
 };

@@ -60,7 +60,7 @@ __device__ __forceinline__ void tfq3_wmma_bc(
     if constexpr (BITS == 4u) {
         const uint4* p = reinterpret_cast<const uint4*>(w_s + static_cast<uint64_t>(bc) * 8ull * 32ull);
         for (uint32_t h = 0u; h < 2u; ++h) {
-            uint4 v = __ldg(&p[h * 32u + lane]);
+            uint4 v = tf_common::ld_nc_evict_first(&p[h * 32u + lane]);
             uint32_t uv[4] = {v.x, v.y, v.z, v.w};
             int kb = static_cast<int>(h * 4u);
             #pragma unroll
@@ -74,7 +74,9 @@ __device__ __forceinline__ void tfq3_wmma_bc(
     } else if constexpr (BITS == 3u) {
         for (uint32_t h = 0u; h < 2u; ++h) {
             const uint32_t* p = w_s + (static_cast<uint64_t>(bc) * 6ull + h * 3ull) * 32ull + lane;
-            uint32_t a0 = __ldg(&p[0]), a1 = __ldg(&p[32]), a2 = __ldg(&p[64]);
+            uint32_t a0 = tf_common::ld_nc_evict_first32(&p[0]);
+            uint32_t a1 = tf_common::ld_nc_evict_first32(&p[32]);
+            uint32_t a2 = tf_common::ld_nc_evict_first32(&p[64]);
             uint32_t mv[4] = {a0 >> 8, ((a0 << 16) | (a1 >> 16)) & 0xFFFFFFu, ((a1 << 8) | (a2 >> 24)) & 0xFFFFFFu, a2 & 0xFFFFFFu};
             int kb = static_cast<int>(h * 4u);
             #pragma unroll
@@ -88,7 +90,11 @@ __device__ __forceinline__ void tfq3_wmma_bc(
     } else {
         for (uint32_t h = 0u; h < 2u; ++h) {
             const uint32_t* p = w_s + (static_cast<uint64_t>(bc) * 10ull + h * 5ull) * 32ull + lane;
-            uint32_t w0 = __ldg(&p[0]), w1 = __ldg(&p[32]), w2 = __ldg(&p[64]), w3 = __ldg(&p[96]), w4 = __ldg(&p[128]);
+            uint32_t w0 = tf_common::ld_nc_evict_first32(&p[0]);
+            uint32_t w1 = tf_common::ld_nc_evict_first32(&p[32]);
+            uint32_t w2 = tf_common::ld_nc_evict_first32(&p[64]);
+            uint32_t w3 = tf_common::ld_nc_evict_first32(&p[96]);
+            uint32_t w4 = tf_common::ld_nc_evict_first32(&p[128]);
             uint32_t hv[4] = {w0 >> 24, (w1 >> 16) & 255u, (w2 >> 8) & 255u, w3 & 255u};
             uint32_t lv[4] = {(w0 << 8) | (w1 >> 24), (w1 << 16) | (w2 >> 16), (w2 << 24) | (w3 >> 8), w4};
             int kb = static_cast<int>(h * 4u);
@@ -110,9 +116,10 @@ __device__ __forceinline__ void tfq3_wmma_bc(
 template <uint32_t BITS>
 __device__ void tfq3_wmma_sk8_impl(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot,
     float* __restrict__ YR, uint32_t rows, uint32_t n, uint32_t k
 ) {
+    qmm_frag::grid_launch();
     uint32_t blk = blockIdx.x, kp = blockIdx.y, m0 = blockIdx.z * 16u, n_bc = k >> 7;
     if (m0 >= rows) return;
     uint32_t nb = min(16u, rows - m0);
@@ -125,6 +132,7 @@ __device__ void tfq3_wmma_sk8_impl(
     __shared__ __half sm_a[16 * 136];
     __shared__ __half sm_b[4][16 * 24];
     float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    qmm_frag::grid_wait();
     for (uint32_t bc = bc0; bc < bc1; ++bc) {
         for (uint32_t idx = tid; idx < 256u; idx += 128u) {
             uint32_t rl = idx >> 4, cl = (idx & 15u) << 3;
@@ -153,10 +161,11 @@ __device__ void tfq3_wmma_sk8_impl(
 template <uint32_t BITS>
 __device__ void tfq3_wmma_fused_impl(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot,
     void* __restrict__ OUT, uint32_t rows, uint32_t k, uint32_t ldo,
     uint32_t sr_split, uint32_t row_off, uint32_t out_f32
 ) {
+    qmm_frag::grid_launch();
     uint32_t rb = blockIdx.x, r0 = rb * 128u, m0 = blockIdx.y * 16u;
     if (m0 >= rows) return;
     uint32_t nb = min(16u, rows - m0), n_bc = k >> 7;
@@ -170,6 +179,7 @@ __device__ void tfq3_wmma_fused_impl(
         float f[16 * 128];
     } sm;
     float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    qmm_frag::grid_wait();
     for (uint32_t bc = 0u; bc < n_bc; ++bc) {
         uint32_t rl = tid >> 4, cl = (tid & 15u) << 3;
         uint4 v = (rl < nb) ? *reinterpret_cast<const uint4*>(X_rot + static_cast<uint64_t>(m0 + rl) * k + (bc << 7) + cl) : make_uint4(0u, 0u, 0u, 0u);
@@ -201,10 +211,11 @@ __device__ void tfq3_wmma_fused_impl(
 template <uint32_t BITS>
 __device__ void tfq3_wmma_prefill64_impl(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot,
     void* __restrict__ OUT, uint32_t rows, uint32_t k, uint32_t ldo,
     uint32_t sr_split, uint32_t row_off, uint32_t out_f32
 ) {
+    qmm_frag::grid_launch();
     uint32_t rb = blockIdx.x, r0 = rb * 128u, m0 = blockIdx.y * 64u;
     if (m0 >= rows) return;
     uint32_t nb = min(64u, rows - m0), n_bc = k >> 7;
@@ -223,6 +234,7 @@ __device__ void tfq3_wmma_prefill64_impl(
         #pragma unroll
         for (int i = 0; i < 8; ++i) acc[ms][i] = 0.0f;
     }
+    qmm_frag::grid_wait();
     for (uint32_t bc = 0u; bc < n_bc; ++bc) {
         #pragma unroll
         for (uint32_t u = 0u; u < 4u; ++u) {
@@ -241,7 +253,7 @@ __device__ void tfq3_wmma_prefill64_impl(
         if constexpr (BITS == 4u) {
             const uint4* p = reinterpret_cast<const uint4*>(w_s + static_cast<uint64_t>(bc) * 8ull * 32ull);
             for (uint32_t h = 0u; h < 2u; ++h) {
-                uint4 v = __ldg(&p[h * 32u + lane]);
+                uint4 v = tf_common::ld_nc_evict_first(&p[h * 32u + lane]);
                 uint32_t uv[4] = {v.x, v.y, v.z, v.w};
                 int kb = static_cast<int>(h * 4u);
                 #pragma unroll
@@ -258,7 +270,9 @@ __device__ void tfq3_wmma_prefill64_impl(
         } else if constexpr (BITS == 3u) {
             for (uint32_t h = 0u; h < 2u; ++h) {
                 const uint32_t* p = w_s + (static_cast<uint64_t>(bc) * 6ull + h * 3ull) * 32ull + lane;
-                uint32_t a0 = __ldg(&p[0]), a1 = __ldg(&p[32]), a2 = __ldg(&p[64]);
+                uint32_t a0 = tf_common::ld_nc_evict_first32(&p[0]);
+                uint32_t a1 = tf_common::ld_nc_evict_first32(&p[32]);
+                uint32_t a2 = tf_common::ld_nc_evict_first32(&p[64]);
                 uint32_t mv[4] = {a0 >> 8, ((a0 << 16) | (a1 >> 16)) & 0xFFFFFFu, ((a1 << 8) | (a2 >> 24)) & 0xFFFFFFu, a2 & 0xFFFFFFu};
                 int kb = static_cast<int>(h * 4u);
                 #pragma unroll
@@ -275,7 +289,11 @@ __device__ void tfq3_wmma_prefill64_impl(
         } else {
             for (uint32_t h = 0u; h < 2u; ++h) {
                 const uint32_t* p = w_s + (static_cast<uint64_t>(bc) * 10ull + h * 5ull) * 32ull + lane;
-                uint32_t w0 = __ldg(&p[0]), w1 = __ldg(&p[32]), w2 = __ldg(&p[64]), w3 = __ldg(&p[96]), w4 = __ldg(&p[128]);
+                uint32_t w0 = tf_common::ld_nc_evict_first32(&p[0]);
+                uint32_t w1 = tf_common::ld_nc_evict_first32(&p[32]);
+                uint32_t w2 = tf_common::ld_nc_evict_first32(&p[64]);
+                uint32_t w3 = tf_common::ld_nc_evict_first32(&p[96]);
+                uint32_t w4 = tf_common::ld_nc_evict_first32(&p[128]);
                 uint32_t hv[4] = {w0 >> 24, (w1 >> 16) & 255u, (w2 >> 8) & 255u, w3 & 255u};
                 uint32_t lv[4] = {(w0 << 8) | (w1 >> 24), (w1 << 16) | (w2 >> 16), (w2 << 24) | (w3 >> 8), w4};
                 int kb = static_cast<int>(h * 4u);
@@ -326,10 +344,11 @@ __device__ void tfq3_wmma_prefill64_impl(
 template <uint32_t BITS>
 __device__ void tfq3_wmma_rowtp_impl(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot,
     void* __restrict__ OUT, uint32_t rows, uint32_t k, uint32_t ldo,
     uint32_t sr_split, uint32_t row_off, uint32_t bc_lead, uint32_t out_f32
 ) {
+    qmm_frag::grid_launch();
     uint32_t rb = blockIdx.x, r0 = rb * 128u, m0 = blockIdx.y * 16u;
     if (m0 >= rows) return;
     uint32_t nb = min(16u, rows - m0), n_bc = k >> 7;
@@ -344,6 +363,7 @@ __device__ void tfq3_wmma_rowtp_impl(
         float f[16 * 128];
     } sm;
     float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    qmm_frag::grid_wait();
     for (uint32_t bc = 0u; bc < n_bc; ++bc) {
         uint32_t rl = tid >> 4, cl = (tid & 15u) << 3;
         uint4 v = (rl < nb) ? *reinterpret_cast<const uint4*>(X_rot + static_cast<uint64_t>(m0 + rl) * k + (bc << 7) + cl) : make_uint4(0u, 0u, 0u, 0u);
@@ -373,14 +393,20 @@ __device__ void tfq3_wmma_rowtp_impl(
 
 extern "C" {
 
-__global__ void tf_tfq3_fwht_x_off(const __nv_bfloat16* __restrict__ x, __half* __restrict__ x_rot, uint32_t k, uint32_t ldx, uint32_t k_sign_off) {
+__global__ void tf_tfq3_fwht_x_off(const __nv_bfloat16* x, __half* __restrict__ x_rot, uint32_t k, uint32_t ldx, uint32_t k_sign_off) {
+    qmm_frag::grid_launch();
     uint32_t bc = blockIdx.x, r = blockIdx.y, c0 = bc * 128u, lane = threadIdx.x;
+    const float s0 = tfq3_sgn(0x12345678u, k_sign_off + c0 + lane +  0u);
+    const float s1 = tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 32u);
+    const float s2 = tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 64u);
+    const float s3 = tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 96u);
+    qmm_frag::grid_wait();
     const __nv_bfloat16* src = x + static_cast<uint64_t>(r) * ldx + c0;
     float4 v = make_float4(
-        __bfloat162float(src[lane +  0u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane +  0u),
-        __bfloat162float(src[lane + 32u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 32u),
-        __bfloat162float(src[lane + 64u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 64u),
-        __bfloat162float(src[lane + 96u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 96u));
+        __bfloat162float(src[lane +  0u]) * s0,
+        __bfloat162float(src[lane + 32u]) * s1,
+        __bfloat162float(src[lane + 64u]) * s2,
+        __bfloat162float(src[lane + 96u]) * s3);
     tfq3_fwht128_simd4(v, lane);
     __half* dst = x_rot + static_cast<uint64_t>(r) * k + c0;
     dst[lane +  0u] = __float2half(v.x); dst[lane + 32u] = __float2half(v.y);
@@ -391,21 +417,29 @@ __global__ void tf_tfq3_wmma_rowtp_3b(const uint32_t* W, const __half* S, const 
 __global__ void tf_tfq3_wmma_rowtp_4b(const uint32_t* W, const __half* S, const Tfq3Tables* T, const __half* X, void* O, uint32_t rows, uint32_t k, uint32_t ldo, uint32_t sr, uint32_t ro, uint32_t bl, uint32_t f32) { tfq3_wmma_rowtp_impl<4>(W, S, T, X, O, rows, k, ldo, sr, ro, bl, f32); }
 __global__ void tf_tfq3_wmma_rowtp_5b(const uint32_t* W, const __half* S, const Tfq3Tables* T, const __half* X, void* O, uint32_t rows, uint32_t k, uint32_t ldo, uint32_t sr, uint32_t ro, uint32_t bl, uint32_t f32) { tfq3_wmma_rowtp_impl<5>(W, S, T, X, O, rows, k, ldo, sr, ro, bl, f32); }
 
-__global__ void tf_tfq3_fwht_x(const __nv_bfloat16* __restrict__ x, __half* __restrict__ x_rot, uint32_t k, uint32_t ldx) {
+__global__ void tf_tfq3_fwht_x(const __nv_bfloat16* x, __half* __restrict__ x_rot, uint32_t k, uint32_t ldx) {
+    qmm_frag::grid_launch();
     uint32_t bc = blockIdx.x, r = blockIdx.y, c0 = bc * 128u, lane = threadIdx.x;
+    const float s0 = tfq3_sgn(0x12345678u, c0 + lane +  0u);
+    const float s1 = tfq3_sgn(0x12345678u, c0 + lane + 32u);
+    const float s2 = tfq3_sgn(0x12345678u, c0 + lane + 64u);
+    const float s3 = tfq3_sgn(0x12345678u, c0 + lane + 96u);
+    qmm_frag::grid_wait();
     const __nv_bfloat16* src = x + static_cast<uint64_t>(r) * ldx + c0;
     float4 v = make_float4(
-        __bfloat162float(src[lane +  0u]) * tfq3_sgn(0x12345678u, c0 + lane +  0u),
-        __bfloat162float(src[lane + 32u]) * tfq3_sgn(0x12345678u, c0 + lane + 32u),
-        __bfloat162float(src[lane + 64u]) * tfq3_sgn(0x12345678u, c0 + lane + 64u),
-        __bfloat162float(src[lane + 96u]) * tfq3_sgn(0x12345678u, c0 + lane + 96u));
+        __bfloat162float(src[lane +  0u]) * s0,
+        __bfloat162float(src[lane + 32u]) * s1,
+        __bfloat162float(src[lane + 64u]) * s2,
+        __bfloat162float(src[lane + 96u]) * s3);
     tfq3_fwht128_simd4(v, lane);
     __half* dst = x_rot + static_cast<uint64_t>(r) * k + c0;
     dst[lane +  0u] = __float2half(v.x); dst[lane + 32u] = __float2half(v.y);
     dst[lane + 64u] = __float2half(v.z); dst[lane + 96u] = __float2half(v.w);
 }
 
-__global__ void tf_tfq3_fwht_y(const float* __restrict__ yr, void* __restrict__ out, uint32_t rows, uint32_t n, uint32_t ldo, uint32_t sr_split, uint32_t row_off, uint32_t ksplit, uint32_t out_f32) {
+__global__ void tf_tfq3_fwht_y(const float* yr, void* __restrict__ out, uint32_t rows, uint32_t n, uint32_t ldo, uint32_t sr_split, uint32_t row_off, uint32_t ksplit, uint32_t out_f32) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     uint32_t br = blockIdx.x, r = blockIdx.y, r0 = br * 128u, lane = threadIdx.x;
     uint64_t plane = static_cast<uint64_t>(rows) * n, off = static_cast<uint64_t>(r) * n + r0;
     float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);

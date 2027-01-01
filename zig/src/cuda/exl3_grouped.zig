@@ -1,5 +1,6 @@
 //! #741's Grouped interface on #837's pointer tables and independent per-expert projection widths.
 const std = @import("std");
+const builtin = @import("builtin");
 const ex = @import("exl3_experts.zig");
 const exl3 = @import("exl3.zig");
 const experts = @import("experts.zig");
@@ -87,18 +88,19 @@ pub const Grouped = struct {
             .down_f32 => 0,
             .down_bf16 => 3,
         }, .act_mode = w.act_mode, .limit = w.limit, .alpha = w.alpha };
+        const use_pdl = if (builtin.is_test) false else g.kernels.pdl;
         var rot: launch.Args = .{};
         rot.add(a);
-        try launch.launch(g.kernels.plan_rotate, .{ .grid = .{ .x = @intCast(items), .y = @intCast(k / 128), .z = @intCast(mats) }, .block = .{ .x = 32 } }, s, &rot);
+        try launch.launch(g.kernels.plan_rotate, .{ .grid = .{ .x = @intCast(items), .y = @intCast(k / 128), .z = @intCast(mats) }, .block = .{ .x = 32 }, .pdl = use_pdl }, s, &rot);
         var args: launch.Args = .{};
         for ([_]u64{ x0, x1, if (up) w.gate else w.down, if (up) w.up else w.down, if (up) w.gate_k2 else w.down_k2, if (up) w.up_k2 else w.down_k2, p.items, p.counts, p.members, z }) |v| args.add(v);
         for ([_]usize{ k, n, pairs, sk, tile, in.slots, items, mats, if (up) w.gu_stride else 0, 1 }) |v|
             args.add(@as(i32, @intCast(v)));
         args.add(skip);
-        try launch.launch(g.kernels.grouped[@backingInt(w.codebook)], .{ .grid = .{ .x = @intCast(items), .y = @intCast(n / 128), .z = @intCast(mats * sk * mt) }, .block = .{ .x = 128 } }, s, &args);
+        try launch.launch(g.kernels.grouped[@backingInt(w.codebook)], .{ .grid = .{ .x = @intCast(items), .y = @intCast(n / 128), .z = @intCast(mats * sk * mt) }, .block = .{ .x = 128 }, .pdl = use_pdl }, s, &args);
         var finish: launch.Args = .{};
         finish.add(a);
-        try launch.launch(if (l.after) g.kernels.plan_finish_after else g.kernels.plan_finish, .{ .grid = .{ .x = @intCast(items), .y = @intCast(n / 128) }, .block = .{ .x = 32 } }, s, &finish);
+        try launch.launch(if (l.after) g.kernels.plan_finish_after else g.kernels.plan_finish, .{ .grid = .{ .x = @intCast(items), .y = @intCast(n / 128) }, .block = .{ .x = 32 }, .pdl = use_pdl }, s, &finish);
     }
 };
 

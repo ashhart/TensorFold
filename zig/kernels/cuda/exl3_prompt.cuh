@@ -45,7 +45,7 @@ __device__ __forceinline__ void ttile(int q, int cb, int& mat, int& nt) {
 
 // Main loop: acc[i][nb] = warp tile i x members nb * 8 .. + 7 over K; XR rows a stage (TPM if X0 == X1, else 2 TPM).
 template <int MATS, int XR, int K2>
-__device__ __forceinline__ void tmain(const half* __restrict__ X0, const half* __restrict__ X1, const uint64_t* __restrict__ tp0,
+__device__ __forceinline__ void tmain(const half* X0, const half* X1, const uint64_t* __restrict__ tp0,
         const uint64_t* __restrict__ tp1, const int* rows_sh, int cnt, int e, int K, int NTILES, int cb, int xdiv,
         half* stage, float (&acc)[TMT][TNB][4]) {
     constexpr int SH = tstage_halves<XR, K2>();
@@ -141,8 +141,8 @@ __device__ __forceinline__ void tspill(float* E, int ES, int col0, const float (
 }
 
 template <int XR, int K2>
-__device__ __forceinline__ void tgateup(const half* __restrict__ Xg, const half* __restrict__ Xu, const uint64_t* __restrict__ Tg,
-        const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
+__device__ __forceinline__ void tgateup(const half* Xg, const half* Xu, const uint64_t* __restrict__ Tg,
+        const uint64_t* __restrict__ Tu, const int* items, const int* counts, const int* members,
         const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d, half* __restrict__ xd,
         int K, int N, int xdiv, float limit, int act_mode, unsigned char* smem_raw, int* rows_sh) {
     const int cb = blockIdx.x, item = blockIdx.y;

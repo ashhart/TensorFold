@@ -32,6 +32,8 @@ struct FitqGateUpArgs {
 
 // tf_exl3_gateup_epilogue (bf16 roundings, act_mode 0) with FITQ's output step; zeros past an expert's share.
 extern "C" __global__ void tf_exl3_gateup_fitq(const FitqGateUpArgs c) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const GateUpArgs& a = c.g;
     const int p = blockIdx.x, lane = threadIdx.x, col = blockIdx.y * 128 + 4 * lane;
     const int e = a.pick[p];
@@ -63,6 +65,8 @@ static_assert(offsetof(FitqGateUpArgs, unit) == 88 && offsetof(FitqDownArgs, uni
 
 // tf_exl3_down_combine with FITQ's output step: the slots' rows, then their weighted sum if there are weights.
 extern "C" __global__ void tf_exl3_down_fitq(const FitqDownArgs c) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const DownArgs& a = c.d;
     __shared__ float4 part[32][32];                          // [slot][lane]: the slot's 4 outputs of the lane
     const int r = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31, col = blockIdx.y * 128 + 4 * lane;
