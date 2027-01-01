@@ -35,7 +35,7 @@ pub fn route(path: []const u8) ?[]const u8 {
 pub const Store = store_mod.Store;
 
 pub fn refuse(conn: *Conn, a: Allocator, message: []const u8, status: u16, param: ?[]const u8) void {
-    routes.sendValue(conn, a, status, refusal(a, message, param) catch return);
+    routes.sendValue(conn, a, status, refusal(a, message, param) catch return routes.sendOom(conn));
 }
 
 pub fn refusal(a: Allocator, message: []const u8, param: ?[]const u8) !Value {
@@ -96,7 +96,7 @@ fn finishPost(srv: *Server, conn: *Conn, a: Allocator, cx: *Cx, r: incoming.Requ
     if (r.t.background) return background.create(srv, conn, a, r.body, r.t, held);
     switch (turn(srv, a, conn, cx, r.body, r.t, @import("responses_sink.zig").sse(conn), .{})) {
         .streamed => {},
-        .refused => |x| routes.sendValue(conn, a, x.status, x.payload),
+        .refused => |x| if (x.payload == .null) (if (x.status == 503) routes.sendPressure(conn) else routes.sendOom(conn)) else routes.sendValue(conn, a, x.status, x.payload),
         .whole => |final| routes.sendValue(conn, a, 200, final),
     }
 }
@@ -121,8 +121,8 @@ pub const TurnOptions = struct {
 
 /// One translated Responses request run as its chat completion, its events sent through ``sink``.
 pub fn turn(srv: *Server, a: Allocator, conn: *Conn, cx: *Cx, body: Value, t: translate_mod.Request, sink: Sink, opts: TurnOptions) Outcome {
-    const base = opts.base orelse (newBase(srv, a, body, t) catch return .{ .streamed = null });
-    if (incoming.unofferedLogprobs(srv, a, t) catch return .{ .streamed = null }) |payload| return .{ .refused = .{ .status = 400, .payload = payload } };
+    const base = opts.base orelse (newBase(srv, a, body, t) catch return .{ .refused = .{ .status = 500, .payload = .null } });
+    if (incoming.unofferedLogprobs(srv, a, t) catch return .{ .refused = .{ .status = 500, .payload = .null } }) |payload| return .{ .refused = .{ .status = 400, .payload = payload } };
     // a reply with tools gets its rows once its calls are parsed: each item's done events wait for them
     const late = json.truthyField(t.chat, "logprobs") and json.truthyField(t.chat, "tools");
     var reply: Reply = .{ .srv = srv, .a = a, .sink = sink, .base = base, .streaming = t.stream, .strict = srv.config.responses_strict, .keep = t.store, .added = t.added, .cx = cx, .owner = conn.key_digest, .call_ids = .{ .key = &srv.tool_ids, .body = t.chat }, .whole_history = opts.whole_history, .late_rows = late };
@@ -133,7 +133,7 @@ pub fn turn(srv: *Server, a: Allocator, conn: *Conn, cx: *Cx, body: Value, t: tr
     if (out.opened or conn.broken) return .{ .streamed = reply.final };
     const status = out.status orelse return .{ .streamed = null };
     if (status != 200) return .{ .refused = .{ .status = status, .payload = out.payload } };
-    return .{ .whole = reply.completion(out.payload) catch return .{ .streamed = null } };
+    return .{ .whole = reply.completion(out.payload) catch return .{ .refused = .{ .status = 500, .payload = .null } } };
 }
 
 /// A ``generate: false`` turn: created, in progress, then completed with no output and ``prompt_tokens`` of input.

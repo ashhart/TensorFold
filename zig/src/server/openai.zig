@@ -54,9 +54,10 @@ pub const Out = struct {
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, is_chat: bool) void {
     const startup_at = @import("core").startup_receipt.offset();
     var cx: Cx = .{ .a = a };
-    const body = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(@import("audio.zig").bodyLimit(srv.info))) catch {
-        const err = errorBody(a, &cx, if (is_chat) "messages" else "prompt") catch return;
-        return routes.sendValue(conn, a, cx.status(), wrapError(a, err) catch return);
+    const body = http_body.readJsonMax(conn, &cx, srv.requestBodyLimit(@import("audio.zig").bodyLimit(srv.info))) catch |e| {
+        if (e == error.OutOfMemory) return routes.sendOom(conn);
+        const err = errorBody(a, &cx, if (is_chat) "messages" else "prompt") catch return routes.sendRefusalFallback(conn, &cx);
+        return routes.sendValue(conn, a, cx.status(), wrapError(a, err) catch return routes.sendRefusalFallback(conn, &cx));
     };
     if (@import("auth_scope.zig").witnessDenial(conn.key_scopes, body)) |why| return @import("auth_scope_reply.zig").deny(conn, false, why);
     var client: ClientOut = .{ .conn = conn, .a = a, .startup_at = startup_at };
@@ -216,7 +217,7 @@ pub fn run(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw:
 /// ``run`` with the client's grammar field name (Responses' text.format, Messages' output_config.format).
 pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool, raw: Value, format: ?[]const u8, client_thinking: bool, skip_request_log: bool, openai_route: bool) void {
     const field: []const u8 = if (is_chat) "messages" else "prompt";
-    const id = ids.make(a, if (is_chat) "chatcmpl-" else "cmpl-", 32) catch return;
+    const id = ids.make(a, if (is_chat) "chatcmpl-" else "cmpl-", 32) catch return out.vt.reply(out.ctx, 500, .null);
     gone.conn.id = id;
     gone.conn.nameRequest(cancel_ids.alias orelse id); // the X-Request-Id: an id the cancel route takes
     var cx: Cx = .{ .a = a, .skip_request_log = skip_request_log, .request_id = id };
@@ -228,10 +229,14 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     const observed = trace.out();
     if (trace.begin(raw, is_chat, gone.conn.key_label orelse "")) return trace.refuse(id);
     var p = plan(srv, &cx, is_chat, raw, format, client_thinking) catch |e| {
-        if (e == error.OutOfMemory) cx.message = "out of memory";
+        if (e == error.OutOfMemory) {
+            cx.kind = .server;
+            cx.message = "out of memory";
+        }
         logRefused(id, cx.message);
-        const body = errorBody(a, &cx, field) catch return;
-        observed.vt.reply(observed.ctx, cx.status(), wrapError(a, body) catch return);
+        const fallback: u16 = if (cx.status() == 503) 503 else 500;
+        const body = errorBody(a, &cx, field) catch return observed.vt.reply(observed.ctx, fallback, .null);
+        observed.vt.reply(observed.ctx, cx.status(), wrapError(a, body) catch return observed.vt.reply(observed.ctx, fallback, .null));
         return;
     };
     var usage = @import("slide_usage_stream.zig").Scope.init(srv);
@@ -357,8 +362,10 @@ pub const Run = struct {
 
     fn fail(r: *Run, cx: *const Cx, field: []const u8) void {
         const a = r.a;
-        const body = errorBody(a, cx, field) catch return;
-        r.out.vt.reply(r.out.ctx, failStatus(cx), wrapError(a, body) catch return);
+        const status = failStatus(cx);
+        const fallback: u16 = if (status == 503) 503 else 500;
+        const body = errorBody(a, cx, field) catch return r.out.vt.reply(r.out.ctx, fallback, .null);
+        r.out.vt.reply(r.out.ctx, status, wrapError(a, body) catch return r.out.vt.reply(r.out.ctx, fallback, .null));
     }
 
     /// An unsent reply: request 400, unavailable 503, failure 500, nothing when the client left.

@@ -33,6 +33,10 @@ pub const ClientOut = struct {
 
     fn reply(ctx: *anyopaque, status: u16, payload: Value) void {
         const c: *ClientOut = @ptrCast(@alignCast(ctx));
+        if (payload == .null) {
+            if (status == 503) return routes.sendPressure(c.conn);
+            return routes.sendOom(c.conn);
+        }
         routes.sendValue(c.conn, c.a, status, payload);
         if (status == 200 and c.conn.response_complete and !c.conn.broken) @import("startup_receipt.zig").complete(c.startup_at, payload);
     }
