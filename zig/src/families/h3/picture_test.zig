@@ -261,3 +261,16 @@ test "picture start rows: one draw of the whole channel-major latent, seeded, th
     try testing.expectEqual(@as(f32, 5 * 24 + 3 * 6 + 2), rows[4 * 96 + 5 * 4 + 2]);
     try testing.expectError(error.H3BadPictureGrid, p.startRows(testing.allocator, .{ .rows = 3, .columns = 6 }, 0, &fake.draw));
 }
+
+test "picture bounds: short roundTrip, traversal heads and malformed shard prefixes are refused" {
+    var a = arena();
+    defer a.deinit();
+    const x = a.allocator();
+    try testing.expectError(error.H3PddSigmaCount, p.roundTrip(x, &.{}));
+    try testing.expectError(error.H3PddSigmaCount, p.roundTrip(x, &.{1.0}));
+    try testing.expectError(error.H3NotPictureModel, p.checkIndex(x, "{\"_class_name\": \"MiniMaxH3ImagePipeline\", \"_minimax_h3\": {\"partition\": \"image\", \"pdd_fused_heads\": \"a\\\\b.safetensors\"}}"));
+    try testing.expectError(error.H3NotPictureModel, p.checkIndex(x, "{\"_class_name\": \"MiniMaxH3ImagePipeline\", \"_minimax_h3\": {\"partition\": \"image\", \"pdd_fused_heads\": \"h\\u0000.safetensors\"}}"));
+    try testing.expectError(error.H3BadShardIndex, p.shardCount(x, "{\"weight_map\": {\"a\": \"model-../x-of-00002.safetensors\"}}"));
+    try testing.expectError(error.H3BadShardIndex, p.shardCount(x, "{\"weight_map\": {\"a\": \"model-00000-of-00002.safetensors\"}}"));
+    try testing.expectError(error.H3BadShardIndex, p.shardCount(x, "{\"weight_map\": {\"a\": \"model-00003-of-00002.safetensors\"}}"));
+}

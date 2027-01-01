@@ -60,12 +60,12 @@ pub const Checkpoint = struct {
 
     pub fn bytes(c: Checkpoint) u64 {
         var sum: u64 = 0;
-        for (c.tensors) |t| sum += t.bytes;
+        for (c.tensors) |t| sum +|= t.bytes;
         return sum;
     }
 
     pub fn fileIndex(c: Checkpoint, name: []const u8) ?u32 {
-        for (c.files, 0..) |f, i| if (std.mem.eql(u8, f.name, name)) return @intCast(i);
+        for (c.files, 0..) |f, i| if (std.mem.eql(u8, f.name, name)) return std.math.cast(u32, i);
         return null;
     }
 };
@@ -79,7 +79,7 @@ pub fn parseHeader(a: Allocator, file: u32, bytes: []const u8) ![]Tensor {
 
 /// A header-only read with the actual file length, using the core parser for every tensor entry.
 pub fn parseHeaderInFile(a: Allocator, file: u32, bytes: []const u8, file_len: u64) ![]Tensor {
-    if (bytes.len < 8) return error.BadHeader;
+    if (bytes.len < 8 or file_len > std.math.maxInt(i64)) return error.BadHeader;
     const n = safetensors.headerSize(std.mem.readInt(u64, bytes[0..8], .little), file_len) catch return error.BadHeader;
     if (n > bytes.len - 8) return error.BadHeader;
     const data_len = std.math.cast(usize, file_len - 8 - n) orelse return error.BadHeader;
@@ -88,10 +88,15 @@ pub fn parseHeaderInFile(a: Allocator, file: u32, bytes: []const u8, file_len: u
         error.UnsupportedDType => error.BadDType,
         else => error.BadHeader,
     };
+    const data_base = std.math.add(u64, 8, n) catch return error.BadHeader;
     var out: std.ArrayList(Tensor) = .empty;
     for (header.keys(), header.values()) |name, entry| {
-        if (entry.rank > max_rank) return error.BadHeader;
-        var t: Tensor = .{ .name = try a.dupe(u8, name), .file = file, .start = 8 + n + entry.begin, .bytes = entry.end - entry.begin, .dtype = dtype(entry.dtype), .rank = entry.rank };
+        if (entry.rank > max_rank or entry.end < entry.begin) return error.BadHeader;
+        const start = std.math.add(u64, data_base, entry.begin) catch return error.BadHeader;
+        const span: u64 = entry.end - entry.begin;
+        const end_abs = std.math.add(u64, start, span) catch return error.BadHeader;
+        if (end_abs > file_len) return error.BadHeader;
+        var t: Tensor = .{ .name = try a.dupe(u8, name), .file = file, .start = start, .bytes = span, .dtype = dtype(entry.dtype), .rank = entry.rank };
         for (entry.shape[0..entry.rank], 0..) |d, i| t.shape[i] = d;
         t.class = roles.classify(t.name);
         try out.append(a, t);
@@ -137,10 +142,12 @@ pub fn load(io: std.Io, a: Allocator, dir: []const u8) !Checkpoint {
         var head: [8]u8 = undefined;
         if (try file.readPositionalAll(io, &head, 0) != 8) return error.BadHeader;
         const n = safetensors.headerSize(std.mem.readInt(u64, &head, .little), len) catch return error.BadHeader;
-        const buf = try a.alloc(u8, 8 + n);
+        const header_bytes = std.math.add(usize, 8, n) catch return error.BadHeader;
+        const buf = try a.alloc(u8, header_bytes);
         if (try file.readPositionalAll(io, buf, 0) != buf.len) return error.BadHeader;
-        try tensors.appendSlice(a, try parseHeaderInFile(a, @intCast(i), buf, len));
-        try files.append(a, .{ .name = f, .size = len, .header_bytes = 8 + n });
+        const file_idx = std.math.cast(u32, i) orelse return error.BadIndex;
+        try tensors.appendSlice(a, try parseHeaderInFile(a, file_idx, buf, len));
+        try files.append(a, .{ .name = f, .size = len, .header_bytes = header_bytes });
     }
     return .{ .files = files.items, .tensors = tensors.items };
 }
@@ -308,4 +315,18 @@ test "cluster checkpoint index refuses traversal and hidden paths while allowing
     try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = "{\"weight_map\":{\"w\":\"../outside.safetensors\"}}" });
     const dir = try tmp.dir.realPathFileAlloc(io, "model", a);
     try std.testing.expectError(error.BadIndex, load(io, a, dir));
+}
+
+test "checkpoint bytes saturates and parseHeaderInFile rejects file lengths past signed off_t" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ts = [_]Tensor{
+        .{ .name = "a", .file = 0, .start = 0, .bytes = std.math.maxInt(u64) - 4, .dtype = .u8 },
+        .{ .name = "b", .file = 0, .start = 0, .bytes = 16, .dtype = .u8 },
+    };
+    const cp = Checkpoint{ .files = &.{}, .tensors = &ts };
+    try std.testing.expectEqual(std.math.maxInt(u64), cp.bytes());
+    const img = try image(a, &.{.{ .name = "w", .dtype = "U8", .shape = &.{4}, .fill = 1 }});
+    try std.testing.expectError(error.BadHeader, parseHeaderInFile(a, 0, img, @as(u64, std.math.maxInt(i64)) + 1));
 }

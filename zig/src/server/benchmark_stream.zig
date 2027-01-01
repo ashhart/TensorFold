@@ -26,6 +26,7 @@ pub fn splitUrl(text: []const u8) ?Url {
     if (host.len == 0) return null;
     if (uri.query) |q| if (!q.isEmpty()) return null;
     if (uri.fragment) |f| if (!f.isEmpty()) return null;
+    if (text.len < uri.scheme.len + 3 or !std.mem.eql(u8, text[uri.scheme.len..][0..3], "://")) return null;
     const after = text[uri.scheme.len + 3 ..];
     const end = std.mem.indexOfAny(u8, after, "/?#") orelse after.len;
     const path = uri.path.percent_encoded;
@@ -93,7 +94,9 @@ pub fn deadlineAfter(io: std.Io, seconds: f64) i96 {
 
 /// Seconds as nanoseconds through i64, so no 128-bit float conversion is linked.
 pub fn nanoseconds(seconds: f64) i96 {
-    return @as(i64, @intFromFloat(@min(@max(seconds, 0), 1e7) * 1e9));
+    if (std.math.isNan(seconds) or seconds <= 0) return 0;
+    if (!std.math.isFinite(seconds) or seconds >= 1e7) return 10_000_000_000_000_000;
+    return @as(i64, @intFromFloat(seconds * 1e9));
 }
 
 pub const Ended = enum { finished, deadline, stopped, unavailable };
@@ -338,7 +341,8 @@ pub fn run(a: Allocator, io: std.Io, t: Target, o: Opts, progress: ?Progress) ![
             if (warm.error_code == .cancelled) return samples.items;
         }
         for (0..o.reps) |r| {
-            const s = attempt(a, io, &client, t, o, f, temp, suite.seed_base + @as(u32, @intCast(r)), @intCast(r), &said);
+            const rep_i32 = std.math.cast(i32, r) orelse std.math.maxInt(i32);
+            const s = attempt(a, io, &client, t, o, f, temp, suite.seed_base +% @as(u32, @intCast(r)), rep_i32, &said);
             try samples.append(a, s);
             tell(progress, &s, said);
             if (s.error_code == .cancelled) return samples.items;
@@ -375,7 +379,7 @@ pub const Fetched = struct {
 /// Latin-1 uses Python's header bytes; other legacy UTF-8 keeps main's bytes, with C0 and DEL excluded.
 pub fn rawHeader(buf: []u8, token: []const u8) ?[]const u8 {
     const prefix = "Bearer ";
-    if (prefix.len + token.len > buf.len) return null;
+    if (buf.len < prefix.len or token.len > buf.len - prefix.len) return null;
     @memcpy(buf[0..prefix.len], prefix);
     var view = std.unicode.Utf8View.init(token) catch {
         for (token) |ch| if (ch < 0x20 or ch == 0x7f) return null;
@@ -387,6 +391,7 @@ pub fn rawHeader(buf: []u8, token: []const u8) ?[]const u8 {
     while (it.nextCodepoint()) |cp| {
         if (cp < 0x20 or cp == 0x7f) return null;
         if (cp > 0xff or (cp >= 0x7f and cp <= 0x9f)) {
+            for (token) |ch| if (ch < 0x20 or ch == 0x7f) return null;
             @memcpy(buf[prefix.len..][0..token.len], token);
             return buf[0 .. prefix.len + token.len];
         }

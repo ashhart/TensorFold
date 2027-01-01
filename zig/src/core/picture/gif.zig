@@ -4,7 +4,7 @@ const Allocator = std.mem.Allocator;
 const picture = @import("picture.zig");
 
 fn le16(b: []const u8, off: usize) !u16 {
-    if (off + 2 > b.len) return error.Invalid;
+    if (off > b.len or b.len - off < 2) return error.Invalid;
     return @as(u16, b[off]) | (@as(u16, b[off + 1]) << 8);
 }
 
@@ -13,7 +13,7 @@ fn skipSubBlocks(b: []const u8, off: *usize) error{Invalid}!void {
         const n = b[off.*];
         off.* += 1;
         if (n == 0) return;
-        if (off.* + n > b.len) return error.Invalid;
+        if (n > b.len - off.*) return error.Invalid;
         off.* += n;
     }
 }
@@ -23,7 +23,10 @@ const BitReader = struct {
     bit: usize = 0,
 
     fn read(self: *BitReader, n: u4) ?u16 {
-        const tail = self.data[self.bit / 8 ..];
+        if (n == 0 or n > 12) return null;
+        const byte_off = self.bit / 8;
+        if (byte_off >= self.data.len) return null;
+        const tail = self.data[byte_off..];
         const shift: u3 = @truncate(self.bit);
         // A 12-bit LZW code starting at bit 7 fits in three bytes.
         const window: u24 = if (tail.len >= 3)
@@ -42,9 +45,9 @@ fn lzwDecode(a: Allocator, data: []const u8, min_code_size: u8, out: []u8) !void
     if (min_code_size < 2 or min_code_size > 8) return error.Invalid;
     const clear: u16 = @as(u16, 1) << @intCast(min_code_size);
     const end: u16 = clear + 1;
-    var prefix: [4096]i16 = undefined;
-    var suffix: [4096]u8 = undefined;
-    var first: [4096]u8 = undefined;
+    var prefix: [4096]i16 = @splat(-1);
+    var suffix: [4096]u8 = @splat(0);
+    var first: [4096]u8 = @splat(0);
     var stack: [4096]u8 = undefined;
     var next = clear + 2;
     var code_size: u4 = @intCast(min_code_size + 1);
@@ -77,7 +80,9 @@ fn lzwDecode(a: Allocator, data: []const u8, min_code_size: u8, out: []u8) !void
                 if (len >= stack.len) return error.Invalid;
                 stack[len] = suffix[cur];
                 len += 1;
-                cur = @intCast(prefix[cur]);
+                const p = prefix[cur];
+                if (p < 0) return error.Invalid;
+                cur = @intCast(p);
             }
             if (len >= stack.len) return error.Invalid;
             stack[len] = @intCast(cur);
@@ -96,7 +101,9 @@ fn lzwDecode(a: Allocator, data: []const u8, min_code_size: u8, out: []u8) !void
                 if (len >= stack.len) return error.Invalid;
                 stack[len] = suffix[cur];
                 len += 1;
-                cur = @intCast(prefix[cur]);
+                const p = prefix[cur];
+                if (p < 0) return error.Invalid;
+                cur = @intCast(p);
             }
             if (len >= stack.len) return error.Invalid;
             stack[len] = @intCast(cur);
@@ -133,7 +140,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
     var palette: []const u8 = &.{};
     if (packed_bits & 0x80 != 0) {
         const n = @as(usize, 2) << @intCast(packed_bits & 0x07);
-        if (off + n * 3 > bytes.len) return error.Invalid;
+        if (n * 3 > bytes.len - off) return error.Invalid;
         palette = bytes[off .. off + n * 3];
         off += n * 3;
     }
@@ -149,10 +156,10 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
             const label = bytes[off];
             off += 1;
             if (label == 0xF9) { // graphic control
-                if (off + 1 > bytes.len) return error.Invalid;
+                if (off >= bytes.len) return error.Invalid;
                 const n = bytes[off];
                 off += 1;
-                if (n != 4 or off + 4 > bytes.len) return error.Invalid;
+                if (n != 4 or 4 > bytes.len - off) return error.Invalid;
                 const f = bytes[off];
                 off += 4;
                 transparent = if (f & 1 != 0) bytes[off - 1] else null;
@@ -161,7 +168,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
             continue;
         }
         if (block != 0x2C) return error.Invalid; // only the first image is decoded
-        if (off + 9 > bytes.len) return error.Invalid;
+        if (9 > bytes.len - off) return error.Invalid;
         const left = try le16(bytes, off);
         const top = try le16(bytes, off + 2);
         const fw = try le16(bytes, off + 4);
@@ -172,7 +179,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
         try limits.fits(fw, fh);
         if (ip & 0x80 != 0) {
             const n = @as(usize, 2) << @intCast(ip & 0x07);
-            if (off + n * 3 > bytes.len) return error.Invalid;
+            if (n * 3 > bytes.len - off) return error.Invalid;
             palette = bytes[off .. off + n * 3];
             off += n * 3;
         }
@@ -186,18 +193,21 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
             const n = bytes[off];
             off += 1;
             if (n == 0) break;
-            if (off + n > bytes.len) return error.Invalid;
+            if (n > bytes.len - off) return error.Invalid;
             try data.appendSlice(a, bytes[off .. off + n]);
             off += n;
         }
         if (palette.len < 3) return error.Invalid;
-        const idx = try a.alloc(u8, @as(usize, fw) * fh);
+        const frame_pixels = std.math.mul(usize, fw, fh) catch return error.Invalid;
+        const idx = try a.alloc(u8, frame_pixels);
         defer a.free(idx);
         @memset(idx, 0);
         try lzwDecode(a, data.items, min_code, idx);
         const canvas_w: usize = screen_w;
         const canvas_h: usize = screen_h;
-        const out = try a.alloc(u8, canvas_w * canvas_h * 4);
+        const canvas_pixels = std.math.mul(usize, canvas_w, canvas_h) catch return error.Invalid;
+        const out_bytes = std.math.mul(usize, canvas_pixels, 4) catch return error.Invalid;
+        const out = try a.alloc(u8, out_bytes);
         errdefer a.free(out);
         @memset(out, 0);
         // GIF's background colour is opaque unless it is the transparent index.
@@ -313,4 +323,18 @@ test "GIF89a transparency uses graphic control byte 3 instead of delay high byte
     var rgb = try picture.decode(std.testing.io, std.testing.allocator, &bytes);
     defer rgb.deinit(std.testing.allocator);
     try std.testing.expectEqualSlices(u8, &.{ 255, 255, 255, 0, 0, 255 }, rgb.pixels);
+}
+
+test "GIF BitReader and LZW reject out-of-range offsets, widths and invalid code sizes" {
+    var br = BitReader{ .data = &.{ 0x01, 0x02 }, .bit = 64 };
+    try std.testing.expectEqual(@as(?u16, null), br.read(3));
+    var br0 = BitReader{ .data = &.{0xFF}, .bit = 0 };
+    try std.testing.expectEqual(@as(?u16, null), br0.read(0));
+    try std.testing.expectEqual(@as(?u16, null), br0.read(13));
+    try std.testing.expectError(error.Invalid, le16(&.{0x01}, std.math.maxInt(usize)));
+    var out: [4]u8 = @splat(0);
+    try std.testing.expectError(error.Invalid, lzwDecode(std.testing.allocator, &.{0x00}, 1, &out));
+    try std.testing.expectError(error.Invalid, lzwDecode(std.testing.allocator, &.{0x00}, 9, &out));
+    // min_code_size=2 -> clear=4, end=5, next=6; first 3-bit code=6 before any prev must fail.
+    try std.testing.expectError(error.Invalid, lzwDecode(std.testing.allocator, &.{0x06}, 2, &out));
 }

@@ -464,3 +464,25 @@ test "request journal: off, a request's output path is the caller's and its toke
     try t.expectEqualStrings(replies[0].tokens(), replies[1].tokens());
     try t.expect(json.equal(replies[0].last.get("choices").?, replies[1].last.get("choices").?));
 }
+
+test "request journal: overflowing quarantine timestamp skips record instead of panicking" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try journalPath(a, tmp, "overflow.jsonl");
+    const fp = journal_mod.fingerprint("", true, (try json.parse(a, hello ++ "}")).ok);
+    const hex = std.fmt.bytesToHex(fp, .lower);
+    {
+        const j = try Journal.open(t.allocator, t.io, path);
+        defer j.close();
+        for (0..2) |_| {
+            const line = try std.fmt.allocPrint(a, "{{\"version\":1,\"kind\":\"quarantine\",\"id\":\"x\",\"fingerprint\":\"{s}\",\"at\":{d}}}\n", .{ hex, std.math.maxInt(i64) });
+            try t.expectEqual(@as(isize, @intCast(line.len)), platform.c.write(j.fd, line.ptr, line.len));
+        }
+    }
+    const j = try Journal.open(t.allocator, t.io, path);
+    defer j.close();
+    try t.expect(!j.quarantined(fp));
+}

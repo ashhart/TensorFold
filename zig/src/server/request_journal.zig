@@ -80,7 +80,10 @@ pub const Journal = struct {
         try r.scan(j.fd);
         j.bytes = r.whole;
         // a crash mid-write leaves a torn last line; the next record starts on a fresh one
-        if (r.size > r.whole and c.ftruncate(j.fd, @intCast(r.whole)) != 0) return error.JournalWrite;
+        if (r.size > r.whole) {
+            const whole_off = std.math.cast(c.off_t, r.whole) orelse return error.JournalWrite;
+            if (c.ftruncate(j.fd, whole_off) != 0) return error.JournalWrite;
+        }
         try r.settle(j);
         if (r.skipped > 0) log.line("request journal {s}: {d} unreadable record(s) passed over", .{ path, r.skipped });
         if (j.blocked.count() > 0) log.line("request journal {s}: {d} request(s) quarantined after crashes", .{ path, j.blocked.count() });
@@ -133,14 +136,16 @@ pub const Journal = struct {
         if (line.len > record_limit) return j.lose();
         j.mutex.lockUncancelable(j.io);
         defer j.mutex.unlock(j.io);
-        if (j.fd >= 0 and j.bytes > 0 and j.bytes + line.len > j.limit) j.rotate();
+        if (j.fd >= 0 and j.bytes > 0 and (line.len > j.limit or j.bytes > j.limit - line.len)) j.rotate();
         if (j.fd < 0) return j.lose();
         const n = c.write(j.fd, line.ptr, line.len);
         if (n == @as(isize, @intCast(line.len))) {
             j.bytes += line.len;
             return;
         }
-        if (n > 0) _ = c.ftruncate(j.fd, @intCast(j.bytes)); // no torn line for the next record to follow
+        if (n > 0) if (std.math.cast(c.off_t, j.bytes)) |off| {
+            _ = c.ftruncate(j.fd, off); // no torn line for the next record to follow
+        };
         j.lose();
     }
 
@@ -208,7 +213,7 @@ const Recovery = struct {
             if (n < 0) return error.JournalRead;
             if (n == 0) break;
             var rest: []const u8 = chunk[0..@intCast(n)];
-            r.size += rest.len;
+            r.size = std.math.add(usize, r.size, rest.len) catch return error.JournalRead;
             while (std.mem.indexOfScalar(u8, rest, '\n')) |at| {
                 if (!over) try line.appendSlice(r.gpa, rest[0..at]);
                 if (over) r.skipped += 1 else try r.entry(scratch.allocator(), line.items);
@@ -218,7 +223,7 @@ const Recovery = struct {
                 rest = rest[at + 1 ..];
                 r.whole = r.size - rest.len;
             }
-            if (!over and line.items.len + rest.len > record_limit) {
+            if (!over and (rest.len > record_limit or line.items.len > record_limit - rest.len)) {
                 over = true;
                 line.clearRetainingCapacity();
             } else if (!over) try line.appendSlice(r.gpa, rest);
@@ -245,14 +250,15 @@ const Recovery = struct {
         _ = r.pending.orderedRemove(id);
         if (!eql(kind, "quarantine")) return;
         const at = (v.get("at") orelse return r.skip()).int64() orelse return r.skip();
-        try r.add(hexOf(v) orelse return r.skip(), at + quarantine_s);
+        const until = std.math.add(i64, at, quarantine_s) catch return r.skip();
+        try r.add(hexOf(v) orelse return r.skip(), until);
     }
 
     fn add(r: *Recovery, fp: Fingerprint, until: i64) !void {
         if (until <= r.now) return;
         const w = try r.crashes.getOrPut(r.a, fp);
         if (!w.found_existing) w.value_ptr.* = .{};
-        w.value_ptr.n += 1;
+        w.value_ptr.n +|= 1;
         w.value_ptr.until = @max(w.value_ptr.until, until);
     }
 
@@ -263,7 +269,7 @@ const Recovery = struct {
             const hex = std.fmt.bytesToHex(fp, .lower);
             try o.put(r.a, "fingerprint", .{ .string = try r.a.dupe(u8, &hex) });
             j.append(r.a, .{ .object = o });
-            try r.add(fp, r.now + quarantine_s);
+            try r.add(fp, r.now +| quarantine_s);
         }
         for (r.crashes.keys(), r.crashes.values()) |fp, w| {
             if (w.n >= refuse_at and j.blocked.count() < quarantine_limit) try j.blocked.put(j.gpa, fp, w.until);

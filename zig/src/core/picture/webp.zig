@@ -103,12 +103,13 @@ const Chunks = struct {
 
 /// The container's chunks after "RIFF size WEBP"; error.Invalid when a chunk runs past the bytes.
 fn chunks(data: []const u8) picture.Error!Chunks {
-    if (data.len < 12) return error.Invalid;
+    if (data.len < 12 or !std.mem.eql(u8, data[0..4], "RIFF") or !std.mem.eql(u8, data[8..12], "WEBP")) return error.Invalid;
     const riff = std.mem.readInt(u32, data[4..8], .little);
-    const end = @min(data.len, @as(usize, riff) + 8);
+    const riff_end = std.math.add(usize, riff, 8) catch data.len;
+    const end = @min(data.len, riff_end);
     var c: Chunks = .{};
     var at: usize = 12;
-    while (at + 8 <= end) {
+    while (at <= end and end - at >= 8) {
         const id = data[at..][0..4];
         const n = std.mem.readInt(u32, data[at + 4 ..][0..4], .little);
         const body = at + 8;
@@ -124,7 +125,10 @@ fn chunks(data: []const u8) picture.Error!Chunks {
         } else if (std.mem.eql(u8, id, "XMP ")) {
             c.xmp = bytes;
         }
-        at = body + n + (n & 1); // chunks pad to an even size
+        const pad: usize = n & 1;
+        const step = std.math.add(usize, n, pad) catch return error.Invalid;
+        if (step > end - body) break;
+        at = body + step;
     }
     return c;
 }
@@ -145,9 +149,13 @@ pub fn decodeWithLimits(io: std.Io, a: Allocator, data: []const u8, limits: pict
     try limits.fits(@intCast(w), @intCast(h));
     const width: usize = @intCast(w);
     const height: usize = @intCast(h);
-    const rgba = try a.alloc(u8, width * height * 4);
+    const pixels = std.math.mul(usize, width, height) catch return error.Invalid;
+    const rgba_bytes = std.math.mul(usize, pixels, 4) catch return error.Invalid;
+    const stride_bytes = std.math.mul(usize, width, 4) catch return error.Invalid;
+    const stride = std.math.cast(c_int, stride_bytes) orelse return error.Invalid;
+    const rgba = try a.alloc(u8, rgba_bytes);
     errdefer a.free(rgba);
-    if (f.WebPDecodeRGBAInto(data.ptr, data.len, rgba.ptr, rgba.len, @intCast(width * 4)) == null) return error.Invalid;
+    if (f.WebPDecodeRGBAInto(data.ptr, data.len, rgba.ptr, rgba.len, stride) == null) return error.Invalid;
     const o = try tags.orientation(c.exif, c.xmp, .refuse);
     return .{ .width = width, .height = height, .channels = 4, .data = rgba, .orientation = o };
 }
@@ -162,4 +170,9 @@ test "a WebP's chunks: the animation flag, its EXIF, and a chunk past the bytes 
     try std.testing.expectEqualStrings("abc", got.exif.?);
     try std.testing.expectEqualStrings("", got.xmp.?);
     try std.testing.expectError(error.Invalid, chunks("RIFF\x10\x00\x00\x00WEBPVP8 \xff\x00\x00\x00"));
+    try std.testing.expectError(error.Invalid, chunks("NOPE\x04\x00\x00\x00WEBP"));
+    try std.testing.expectError(error.Invalid, chunks("RIFF\x04\x00\x00\x00NOPE"));
+    try std.testing.expectError(error.Invalid, chunks("RIFF\xff\xff\xff\xffWEBPVP8 \xff\xff\xff\xff"));
+    const odd_tail = try chunks("RIFF\x0f\x00\x00\x00WEBPEXIF\x03\x00\x00\x00abc");
+    try std.testing.expectEqualStrings("abc", odd_tail.exif.?);
 }
