@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core & Server: harden load-budget, resize, tap allocation, and header arithmetic bounds and wire `test-load-budget-host` into Linux CI (#13067).
+
 - Cleanup: remove five zero-caller prototype islands (`cold_start`, `cta_raster`, `derive`, `refined`, `scope`) and ratchet unwired-island baseline to 90 (#13037).
 
 - Fail closed on unquantized flat BF16 MiniCPM-o 5.5 MoE checkpoints on CUDA while keeping quantized and Metal/HIP paths intact (#13000)
