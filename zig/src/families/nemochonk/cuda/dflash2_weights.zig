@@ -160,17 +160,54 @@ fn layerFind(map: *const std.StringHashMapUnmanaged(Entry), i: usize, suffix: []
     return find(map, name, shape);
 }
 
-fn uploadRaw(d: *const Driver, s: Stream, owned: *wt.Owned, fds: []const sys.fd_t, e: Entry, stage: []u8) !Ref {
+// Byte offset of [k_proj | v_proj] inside a staged BF16 [q_proj | k_proj | v_proj] buffer.
+pub fn kvFusedByteOffset(qw: u32, hidden: u32) usize {
+    return @as(usize, qw) * @as(usize, hidden) * 2;
+}
+
+fn uploadRaw(
+    d: *const Driver,
+    s: Stream,
+    owned: *wt.Owned,
+    fds: []const sys.fd_t,
+    e: Entry,
+    stage: []u8,
+    stage_busy: *bool,
+) !Ref {
     const sl = try owned.allocSlice(e.bytes);
     var done: usize = 0;
     while (done < e.bytes) {
         const chunk = @min(stage.len, e.bytes - done);
+        if (stage_busy.*) {
+            try s.synchronize();
+            stage_busy.* = false;
+        }
         try preadAll(fds[e.shard], e.offset + done, stage[0..chunk]);
         try d.check(d.api.cuMemcpyHtoDAsync_v2(sl.ptr + done, stage.ptr, chunk, s.handle), "cuMemcpyHtoDAsync");
-        try s.synchronize();
+        stage_busy.* = true;
         done += chunk;
     }
     return .{ .ptr = sl.ptr };
+}
+
+fn packDevice(
+    d: *const Driver,
+    s: Stream,
+    owned: *wt.Owned,
+    ps: *lbf11.PackStage,
+    src_ptr: u64,
+    byte_len: usize,
+    N: u32,
+    K: u32,
+) !DenseWeight {
+    if (K % 256 != 0) {
+        const sl = try owned.allocSlice(byte_len);
+        try d.check(d.api.cuMemcpyDtoDAsync_v2(sl.ptr, src_ptr, byte_len, s.handle), "cuMemcpyDtoDAsync");
+        try s.synchronize();
+        return .{ .bf16 = .{ .w = .{ .ptr = sl.ptr }, .N = N, .K = K } };
+    }
+    const lw = try ps.packFromDevice(owned, .{ .ptr = src_ptr }, N, K);
+    return .{ .lbf11 = lw };
 }
 
 fn packLbf11(
@@ -184,27 +221,27 @@ fn packLbf11(
     K: u32,
     d_stage: cuda.DeviceBuffer,
     h_stage: []u8,
+    stage_busy: *bool,
 ) !DenseWeight {
     var dst_off: usize = 0;
     for (items) |e| {
         var done: usize = 0;
         while (done < e.bytes) {
             const chunk = @min(h_stage.len, e.bytes - done);
+            if (stage_busy.*) {
+                try s.synchronize();
+                stage_busy.* = false;
+            }
             try preadAll(fds[e.shard], e.offset + done, h_stage[0..chunk]);
             try d.check(d.api.cuMemcpyHtoDAsync_v2(d_stage.ptr + dst_off + done, h_stage.ptr, chunk, s.handle), "cuMemcpyHtoDAsync");
-            try s.synchronize();
+            stage_busy.* = true;
             done += chunk;
         }
         dst_off += e.bytes;
     }
-    if (K % 256 != 0) {
-        const sl = try owned.allocSlice(dst_off);
-        try d.check(d.api.cuMemcpyDtoDAsync_v2(sl.ptr, d_stage.ptr, dst_off, s.handle), "cuMemcpyDtoDAsync");
-        try s.synchronize();
-        return .{ .bf16 = .{ .w = .{ .ptr = sl.ptr }, .N = N, .K = K } };
-    }
-    const lw = try ps.packFromDevice(owned, Ref.fromBuf(d_stage), N, K);
-    return .{ .lbf11 = lw };
+    const res = try packDevice(d, s, owned, ps, d_stage.ptr, dst_off, N, K);
+    stage_busy.* = false;
+    return res;
 }
 
 pub fn load(
@@ -239,42 +276,64 @@ pub fn load(
     defer ps.deinit();
     var d_stage = try cuda.DeviceBuffer.alloc(d, max_w_bytes);
     defer d_stage.free();
-    const h_stage = try gpa.alloc(u8, 64 * 1024 * 1024);
-    defer gpa.free(h_stage);
+    var h_stage_buf = try cuda.HostBuffer.alloc(d, 64 * 1024 * 1024);
+    defer h_stage_buf.free();
+    var stage_busy = false;
+    defer if (stage_busy) {
+        s.synchronize() catch {};
+    };
+    const h_stage = h_stage_buf.bytes;
 
     const mp = &sh.map;
-    out.weights.fc = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try find(mp, "fc.weight", &.{ h, c.tapWidth() })}, h, c.tapWidth(), d_stage, h_stage);
-    out.weights.hidden_norm = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "hidden_norm.weight", &.{h}), h_stage);
-    out.weights.norm = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "norm.weight", &.{h}), h_stage);
-    out.weights.hproj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try find(mp, "candidate_selector.hidden_projection.weight", &.{ c.rank, h })}, c.rank, h, d_stage, h_stage);
-    out.weights.pred_cb = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "candidate_selector.predecessor_codebook", &.{ c.vocab, c.rank }), h_stage);
-    out.weights.succ_cb = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "candidate_selector.successor_codebook", &.{ c.vocab, c.rank }), h_stage);
+    out.weights.fc = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try find(mp, "fc.weight", &.{ h, c.tapWidth() })}, h, c.tapWidth(), d_stage, h_stage, &stage_busy);
+    out.weights.hidden_norm = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "hidden_norm.weight", &.{h}), h_stage, &stage_busy);
+    out.weights.norm = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "norm.weight", &.{h}), h_stage, &stage_busy);
+    out.weights.hproj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try find(mp, "candidate_selector.hidden_projection.weight", &.{ c.rank, h })}, c.rank, h, d_stage, h_stage, &stage_busy);
+    out.weights.pred_cb = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "candidate_selector.predecessor_codebook", &.{ c.vocab, c.rank }), h_stage, &stage_busy);
+    out.weights.succ_cb = try uploadRaw(d, s, &out.owned, sh.fds, try find(mp, "candidate_selector.successor_codebook", &.{ c.vocab, c.rank }), h_stage, &stage_busy);
 
+    const kv_off = kvFusedByteOffset(qw, h);
     for (0..c.layers) |i| {
         const q = try layerFind(mp, i, "self_attn.q_proj.weight", &.{ qw, h });
         const kt = try layerFind(mp, i, "self_attn.k_proj.weight", &.{ kvw, h });
         const vt = try layerFind(mp, i, "self_attn.v_proj.weight", &.{ kvw, h });
         const gate = try layerFind(mp, i, "mlp.gate_proj.weight", &.{ c.ffn, h });
         const up = try layerFind(mp, i, "mlp.up_proj.weight", &.{ c.ffn, h });
-        out.weights.layers[i] = .{
-            .in_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "input_layernorm.weight", &.{h}), h_stage),
-            .post_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "post_attention_layernorm.weight", &.{h}), h_stage),
-            .q_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "self_attn.q_norm.weight", &.{cfg.head_dim}), h_stage),
-            .k_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "self_attn.k_norm.weight", &.{cfg.head_dim}), h_stage),
-            .qkv_fused = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{ q, kt, vt }, qw + 2 * kvw, h, d_stage, h_stage),
-            .kv_fused = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{ kt, vt }, 2 * kvw, h, d_stage, h_stage),
-            .o_proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "self_attn.o_proj.weight", &.{ h, qw })}, h, qw, d_stage, h_stage),
-            .gate_up_fused = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{ gate, up }, 2 * c.ffn, h, d_stage, h_stage),
-            .down_proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "mlp.down_proj.weight", &.{ h, c.ffn })}, h, c.ffn, d_stage, h_stage),
-            .attn_conv = .{
-                .base = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "attention_conv.base_kernel", &.{ 2, c.conv, h }), h_stage),
-                .proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "attention_conv.kernel_projection.weight", &.{ c.dyn(), h })}, c.dyn(), h, d_stage, h_stage),
-            },
-            .mlp_conv = .{
-                .base = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "mlp_conv.base_kernel", &.{ 2, c.conv, h }), h_stage),
-                .proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "mlp_conv.kernel_projection.weight", &.{ c.dyn(), h })}, c.dyn(), h, d_stage, h_stage),
-            },
+        const in_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "input_layernorm.weight", &.{h}), h_stage, &stage_busy);
+        const post_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "post_attention_layernorm.weight", &.{h}), h_stage, &stage_busy);
+        const q_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "self_attn.q_norm.weight", &.{cfg.head_dim}), h_stage, &stage_busy);
+        const k_norm = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "self_attn.k_norm.weight", &.{cfg.head_dim}), h_stage, &stage_busy);
+        const qkv_fused = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{ q, kt, vt }, qw + 2 * kvw, h, d_stage, h_stage, &stage_busy);
+        // Reuse staged [k_proj | v_proj] already resident in d_stage without re-reading disk or H2D.
+        const kv_fused = try packDevice(d, s, &out.owned, &ps, d_stage.ptr + kv_off, kt.bytes + vt.bytes, 2 * kvw, h);
+        const o_proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "self_attn.o_proj.weight", &.{ h, qw })}, h, qw, d_stage, h_stage, &stage_busy);
+        const gate_up_fused = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{ gate, up }, 2 * c.ffn, h, d_stage, h_stage, &stage_busy);
+        const down_proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "mlp.down_proj.weight", &.{ h, c.ffn })}, h, c.ffn, d_stage, h_stage, &stage_busy);
+        const attn_conv = ConvWeights{
+            .base = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "attention_conv.base_kernel", &.{ 2, c.conv, h }), h_stage, &stage_busy),
+            .proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "attention_conv.kernel_projection.weight", &.{ c.dyn(), h })}, c.dyn(), h, d_stage, h_stage, &stage_busy),
         };
+        const mlp_conv = ConvWeights{
+            .base = try uploadRaw(d, s, &out.owned, sh.fds, try layerFind(mp, i, "mlp_conv.base_kernel", &.{ 2, c.conv, h }), h_stage, &stage_busy),
+            .proj = try packLbf11(d, s, &out.owned, &ps, sh.fds, &.{try layerFind(mp, i, "mlp_conv.kernel_projection.weight", &.{ c.dyn(), h })}, c.dyn(), h, d_stage, h_stage, &stage_busy),
+        };
+        out.weights.layers[i] = .{
+            .in_norm = in_norm,
+            .post_norm = post_norm,
+            .q_norm = q_norm,
+            .k_norm = k_norm,
+            .qkv_fused = qkv_fused,
+            .kv_fused = kv_fused,
+            .o_proj = o_proj,
+            .gate_up_fused = gate_up_fused,
+            .down_proj = down_proj,
+            .attn_conv = attn_conv,
+            .mlp_conv = mlp_conv,
+        };
+    }
+    if (stage_busy) {
+        try s.synchronize();
+        stage_busy = false;
     }
     return out;
 }

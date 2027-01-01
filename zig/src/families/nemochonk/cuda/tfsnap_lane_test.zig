@@ -6,6 +6,8 @@ const config = @import("../config.zig");
 const state_mod = @import("state.zig");
 const backend = @import("backend.zig");
 const lane_mod = @import("tfsnap_lane.zig");
+const weights_lbf11 = @import("weights_lbf11.zig");
+const dflash2_weights = @import("dflash2_weights.zig");
 
 const t = std.testing;
 const A = std.mem.Allocator;
@@ -14,6 +16,17 @@ const hib = core.agent_hibernate;
 /// Device memory is host memory: every copy and fill lands at the address the driver handed out.
 const MemDriver = struct {
     var live: usize = 0;
+    var htod_calls: usize = 0;
+    var dtoh_calls: usize = 0;
+    var dtod_async_calls: usize = 0;
+    var dtod_bytes: usize = 0;
+
+    fn resetCounters() void {
+        htod_calls = 0;
+        dtoh_calls = 0;
+        dtod_async_calls = 0;
+        dtod_bytes = 0;
+    }
 
     fn bytes(p: cuda.abi.DevicePtr, n: usize) []u8 {
         return @as([*]u8, @ptrFromInt(@as(usize, @intCast(p))))[0..n];
@@ -34,11 +47,19 @@ const MemDriver = struct {
         return cuda.abi.success;
     }
     fn htod(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize) callconv(.c) cuda.abi.Result {
+        htod_calls += 1;
         @memcpy(bytes(dst, n), @as([*]const u8, @ptrCast(src.?))[0..n]);
         return cuda.abi.success;
     }
     fn dtoh(dst: ?*anyopaque, src: cuda.abi.DevicePtr, n: usize) callconv(.c) cuda.abi.Result {
+        dtoh_calls += 1;
         @memcpy(@as([*]u8, @ptrCast(dst.?))[0..n], bytes(src, n));
+        return cuda.abi.success;
+    }
+    fn dtodAsync(dst: cuda.abi.DevicePtr, src: cuda.abi.DevicePtr, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        dtod_async_calls += 1;
+        dtod_bytes += n;
+        @memcpy(bytes(dst, n), bytes(src, n));
         return cuda.abi.success;
     }
     fn set8(p: cuda.abi.DevicePtr, v: u8, n: usize) callconv(.c) cuda.abi.Result {
@@ -69,6 +90,7 @@ const MemDriver = struct {
         d.api.cuMemFree_v2 = free;
         d.api.cuMemcpyHtoD_v2 = htod;
         d.api.cuMemcpyDtoH_v2 = dtoh;
+        d.api.cuMemcpyDtoDAsync_v2 = dtodAsync;
         d.api.cuMemsetD8_v2 = set8;
         d.api.cuMemsetD8Async = set8Async;
         d.api.cuStreamSynchronize = streamSync;
@@ -387,4 +409,76 @@ test "nemochonk tfsnap: the lane adapter instantiates over the live CudaBackend"
     _ = &L.vtable;
     _ = &L.exportLaneSnapshot;
     _ = &L.importLaneSnapshot;
+}
+
+test "nemochonk tfsnap: fork copies lane state directly on device without host bounce and guards errors" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = MemDriver.make();
+    var be = try HostBackend.init(t.allocator, &d, smallConfig(true), true, 8);
+    defer be.deinit();
+    try be.prefill(a, 0, 2, 11);
+    try be.prefill(a, 1, 6, 47);
+
+    const src_dev = try be.laneBytes(a, 1);
+    const src_h = try a.dupe(u8, be.hLastBytes(1));
+    const src_logits = try a.dupe(f32, be.logits(1));
+    const src_next = try continuation(&be, a, 1);
+    const dst_before = try be.laneBytes(a, 0);
+
+    var lanes = lane_mod.Lanes(HostBackend){ .gpa = t.allocator, .be = &be, .model_digest = model };
+    const vt = lanes.vtable();
+
+    be.state.streams[1].kept = 1;
+    MemDriver.resetCounters();
+    try t.expectError(error.LaneNotSettled, vt.fork_lane(&lanes, 1, 0));
+    try t.expectEqual(@as(usize, 0), MemDriver.dtod_async_calls);
+    be.state.streams[1].kept = 0;
+
+    try t.expectError(error.UnknownLane, vt.fork_lane(&lanes, 1, 2));
+    be.state.world = 2;
+    try t.expectError(error.LaneTensorParallel, vt.fork_lane(&lanes, 1, 0));
+    be.state.world = 1;
+    try t.expectEqualSlices(u8, dst_before, try be.laneBytes(a, 0));
+
+    MemDriver.resetCounters();
+    try vt.fork_lane(&lanes, 1, 1);
+    try t.expectEqual(@as(usize, 0), MemDriver.dtod_async_calls);
+
+    MemDriver.resetCounters();
+    try vt.fork_lane(&lanes, 1, 0);
+    const g = lane_mod.Geometry.of(&be.state);
+    const l = g.lens(6);
+    const want_bytes = l.gdp_s + l.gdp_conv + l.dsa_kv + l.dsa_ix + l.mtp_kv + l.mtp_ix;
+    try t.expectEqual(@as(usize, 0), MemDriver.htod_calls);
+    try t.expectEqual(@as(usize, 0), MemDriver.dtoh_calls);
+    try t.expect(MemDriver.dtod_async_calls > 0);
+    try t.expectEqual(want_bytes, MemDriver.dtod_bytes);
+
+    try t.expectEqualSlices(u8, src_dev, try be.laneBytes(a, 0));
+    try t.expectEqualSlices(u8, src_h, be.hLastBytes(0));
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(src_logits), std.mem.sliceAsBytes(be.logits(0)));
+    try t.expectEqualSlices(u32, src_next, try continuation(&be, a, 0));
+    try t.expectEqual(@as(u32, 6), be.state.streams[0].pos);
+    try t.expectEqual(@as(u32, 7 + 47), be.slots[0].last_argmax);
+    try t.expectEqual(@as(u32, 5), be.slots[0].mtp_pos);
+}
+
+test "nemochonk cuda boot helpers: LBF11 exponent window selection and DFlash2 KV offset math" {
+    var empty: [256]u32 = @splat(0);
+    try t.expectEqual(@as(u32, 116), weights_lbf11.PackStage.pickBaseExp(&empty));
+
+    var peak: [256]u32 = @splat(0);
+    peak[120] = 5;
+    peak[126] = 9;
+    try t.expectEqual(@as(u32, 120), weights_lbf11.PackStage.pickBaseExp(&peak));
+
+    var edge: [256]u32 = @splat(0);
+    edge[249] = 1;
+    edge[255] = 4;
+    try t.expectEqual(@as(u32, 249), weights_lbf11.PackStage.pickBaseExp(&edge));
+
+    try t.expectEqual(@as(usize, 4096 * 4096 * 2), dflash2_weights.kvFusedByteOffset(4096, 4096));
+    try t.expectEqual(@as(usize, 0), dflash2_weights.kvFusedByteOffset(4096, 4096) % 256);
 }

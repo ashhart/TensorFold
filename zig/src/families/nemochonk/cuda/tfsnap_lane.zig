@@ -1,5 +1,6 @@
 // NemoChonk CUDA lane state as `.tfsnap`: BF16 DSA KV pages, GDP S/conv, IX and MTP rows, h_last, logits, cursor.
 const std = @import("std");
+const cuda = @import("cuda");
 const core = @import("core");
 const config = @import("../config.zig");
 const state_mod = @import("state.zig");
@@ -303,13 +304,63 @@ pub fn Lanes(comptime B: type) type {
             if (@hasField(@TypeOf(self.be.slots[0]), "held_count")) self.be.slots[lane].held_count = 0;
         }
 
+        fn copyDevAsync(buf: cuda.DeviceBuffer, dst_off: usize, src_off: usize, n: usize, stream: cuda.abi.Stream) !void {
+            if (n == 0) return;
+            if (dst_off > buf.len or n > buf.len - dst_off) return error.Invalid;
+            if (src_off > buf.len or n > buf.len - src_off) return error.Invalid;
+            try buf.d.check(buf.d.api.cuMemcpyDtoDAsync_v2(buf.ptr + dst_off, buf.ptr + src_off, n, stream), "cuMemcpyDtoDAsync");
+        }
+
         fn fork(ctx: *anyopaque, src: u32, dst: u32) anyerror!void {
             const self = of(ctx);
             if (src == dst) return;
-            var arena = std.heap.ArenaAllocator.init(self.gpa);
-            defer arena.deinit();
-            const s = try evict(ctx, src, arena.allocator());
-            try restore(ctx, dst, &s);
+            try self.check(src);
+            try self.check(dst);
+            const st = &self.be.state;
+            const ss = st.streams[src];
+            if (ss.kept != 0) return error.LaneNotSettled;
+            const at = ss.pos;
+            if (at > st.limits.max_ctx) return error.LaneShapeMismatch;
+
+            const g = Geometry.of(st);
+            const l = g.lens(at);
+            const h: usize = g.local_gdp_heads;
+            const dk: usize = g.qk_dim;
+            const dv: usize = g.v_dim;
+            const head_ch: usize = dk + @as(usize, g.householder) * (dk + dv);
+            const s_one = h * dv * dk * 4;
+            const c_one = h * (@as(usize, g.conv) - 1) * head_ch * 2;
+            const kv_slot = @as(usize, st.limits.max_ctx) * kv_row;
+            const ix_slot = @as(usize, st.limits.max_ctx) * ix_row;
+            const used_kv = @as(usize, at) * kv_row;
+            const used_ix = @as(usize, at) * ix_row;
+            const mtp_rows: usize = l.mtp_rows;
+            const src_sl: usize = src;
+            const dst_sl: usize = dst;
+            const st_handle: cuda.abi.Stream = if (@hasField(B, "stream")) self.be.stream.handle else null;
+
+            for (st.gdp) |gd| {
+                try copyDevAsync(gd.S, dst_sl * s_one, src_sl * s_one, s_one, st_handle);
+                try copyDevAsync(gd.conv, dst_sl * c_one, src_sl * c_one, c_one, st_handle);
+            }
+            if (at > 0) {
+                for (st.dsa) |da| {
+                    try copyDevAsync(da.kv, dst_sl * kv_slot, src_sl * kv_slot, used_kv, st_handle);
+                    try copyDevAsync(da.ix, dst_sl * ix_slot, src_sl * ix_slot, used_ix, st_handle);
+                }
+            }
+            if (st.mtp_dsa) |md| if (mtp_rows > 0) {
+                try copyDevAsync(md.kv, dst_sl * kv_slot, src_sl * kv_slot, mtp_rows * kv_row, st_handle);
+                try copyDevAsync(md.ix, dst_sl * ix_slot, src_sl * ix_slot, mtp_rows * ix_row, st_handle);
+            };
+            try st.d.check(st.d.api.cuStreamSynchronize(st_handle), "cuStreamSynchronize");
+
+            @memcpy(self.be.hLastBytes(dst), self.be.hLastBytes(src));
+            @memcpy(self.be.logits(dst), self.be.logits(src));
+            st.streams[dst] = .{ .pos = at, .kept = 0 };
+            self.be.slots[dst].last_argmax = self.be.slots[src].last_argmax;
+            self.be.slots[dst].mtp_pos = if (at > 0) at - 1 else 0;
+            if (@hasField(@TypeOf(self.be.slots[0]), "held_count")) self.be.slots[dst].held_count = 0;
         }
 
         fn contract(ctx: *anyopaque) [32]u8 {

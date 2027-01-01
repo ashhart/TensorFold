@@ -26,25 +26,41 @@ pub const PackStage = struct {
     stream: Stream,
     d_hist: DeviceBuffer,
     d_cnts: DeviceBuffer,
+    h_hist: HostBuffer,
+    h_cnts_buf: HostBuffer,
     h_cnts: []u32,
 
     pub fn init(gpa: std.mem.Allocator, d: *const Driver, k: *const kernels.Kernels, stream: Stream, max_blks: usize) !PackStage {
         var d_hist = try DeviceBuffer.alloc(d, 256 * 4);
         errdefer d_hist.free();
-        var d_cnts = try DeviceBuffer.alloc(d, @max(max_blks, 256) * 4);
+        const cnt_len = @max(max_blks, 256);
+        var d_cnts = try DeviceBuffer.alloc(d, cnt_len * 4);
         errdefer d_cnts.free();
-        const h_cnts = try gpa.alloc(u32, @max(max_blks, 256));
-        errdefer gpa.free(h_cnts);
-        return .{ .gpa = gpa, .d = d, .k = k, .stream = stream, .d_hist = d_hist, .d_cnts = d_cnts, .h_cnts = h_cnts };
+        var h_hist = try HostBuffer.alloc(d, 256 * 4);
+        errdefer h_hist.free();
+        var h_cnts_buf = try HostBuffer.alloc(d, cnt_len * 4);
+        errdefer h_cnts_buf.free();
+        return .{
+            .gpa = gpa,
+            .d = d,
+            .k = k,
+            .stream = stream,
+            .d_hist = d_hist,
+            .d_cnts = d_cnts,
+            .h_hist = h_hist,
+            .h_cnts_buf = h_cnts_buf,
+            .h_cnts = h_cnts_buf.slice(u32),
+        };
     }
 
     pub fn deinit(ps: *PackStage) void {
-        ps.gpa.free(ps.h_cnts);
+        ps.h_cnts_buf.free();
+        ps.h_hist.free();
         ps.d_cnts.free();
         ps.d_hist.free();
     }
 
-    fn pickBaseExp(hist: [256]u32) u32 {
+    pub fn pickBaseExp(hist: *const [256]u32) u32 {
         var best_base: u32 = 116;
         var best_sum: u64 = 0;
         for (0..250) |b| {
@@ -67,15 +83,14 @@ pub const PackStage = struct {
 
         try ps.d.check(ps.d.api.cuMemsetD8Async(ps.d_hist.ptr, 0, 256 * 4, ps.stream.handle), "cuMemsetD8Async");
         try ps.k.lbf11Hist(ps.stream, src_bf16, Ref.fromBuf(ps.d_hist), total_u32);
+        try ps.d_hist.downloadAsync(0, ps.h_hist.bytes, ps.stream.handle);
         try ps.stream.synchronize();
-        var hist: [256]u32 = undefined;
-        try ps.d_hist.download(0, std.mem.sliceAsBytes(&hist));
-        const e_base = pickBaseExp(hist);
+        const e_base = pickBaseExp(ps.h_hist.slice(u32)[0..256]);
 
         try ps.k.lbf11Count(ps.stream, src_bf16, Ref.fromBuf(ps.d_cnts), num_blks, e_base);
-        try ps.stream.synchronize();
         const cnts = ps.h_cnts[0..num_blks];
-        try ps.d_cnts.download(0, std.mem.sliceAsBytes(cnts));
+        try ps.d_cnts.downloadAsync(0, std.mem.sliceAsBytes(cnts), ps.stream.handle);
+        try ps.stream.synchronize();
 
         var total_esc: u32 = 0;
         for (cnts) |*c| {
@@ -89,7 +104,9 @@ pub const PackStage = struct {
         const eo_sl = try owned.allocSlice(@as(usize, num_blks) * 4);
         const es_sl = try owned.allocSlice(@max(@as(usize, total_esc), 16));
 
-        try ps.d.check(ps.d.api.cuMemcpyHtoDAsync_v2(eo_sl.ptr, cnts.ptr, cnts.len * 4, ps.stream.handle), "cuMemcpyHtoDAsync");
+        if (cnts.len > 0) {
+            try ps.d.check(ps.d.api.cuMemcpyHtoDAsync_v2(eo_sl.ptr, cnts.ptr, cnts.len * 4, ps.stream.handle), "cuMemcpyHtoDAsync");
+        }
         try ps.k.lbf11Pack(
             ps.stream,
             src_bf16,
@@ -126,15 +143,21 @@ pub const PackStage = struct {
         d_tmp: DeviceBuffer,
     ) !Lbf11Weight {
         const cap = @min(h_stage.bytes.len, cpu_stage.len);
+        var h_busy = false;
+        errdefer if (h_busy) ps.stream.synchronize() catch {};
         var off: usize = 0;
         for (items) |loc| {
             var done: usize = 0;
             while (done < loc.bytes) {
                 const ch = @min(cap, loc.bytes - done);
                 try shards.readRange(loc.shard, loc.offset + done, cpu_stage[0..ch]);
-                try ps.stream.synchronize();
+                if (h_busy) {
+                    try ps.stream.synchronize();
+                    h_busy = false;
+                }
                 @memcpy(h_stage.bytes[0..ch], cpu_stage[0..ch]);
                 try ps.d.check(ps.d.api.cuMemcpyHtoDAsync_v2(d_tmp.ptr + off + done, h_stage.bytes.ptr, ch, ps.stream.handle), "cuMemcpyHtoDAsync");
+                h_busy = true;
                 done += ch;
             }
             off += loc.bytes;
@@ -160,16 +183,22 @@ pub const PackStage = struct {
         const col_byte_off: usize = @as(usize, k_off) * 2;
         const cap = @min(h_stage.bytes.len, cpu_stage.len);
         const rows_per_batch = @max(@as(usize, 1), cap / full_row_bytes);
+        var h_busy = false;
+        errdefer if (h_busy) ps.stream.synchronize() catch {};
         var r0: usize = 0;
         while (r0 < N) {
             const take = @min(rows_per_batch, @as(usize, N) - r0);
             try shards.readRange(loc.shard, loc.offset + r0 * full_row_bytes, cpu_stage[0 .. take * full_row_bytes]);
-            try ps.stream.synchronize();
+            if (h_busy) {
+                try ps.stream.synchronize();
+                h_busy = false;
+            }
             for (0..take) |i| {
                 const src = cpu_stage[i * full_row_bytes + col_byte_off ..][0..slice_row_bytes];
                 @memcpy(h_stage.bytes[i * slice_row_bytes ..][0..slice_row_bytes], src);
             }
             try ps.d.check(ps.d.api.cuMemcpyHtoDAsync_v2(d_tmp.ptr + r0 * slice_row_bytes, h_stage.bytes.ptr, take * slice_row_bytes, ps.stream.handle), "cuMemcpyHtoDAsync");
+            h_busy = true;
             r0 += take;
         }
         return ps.packFromDevice(owned, Ref.fromBuf(d_tmp), N, K);
@@ -192,9 +221,9 @@ pub const PackStage = struct {
         defer ps.gpa.free(host_lut);
         const lut_sl = try owned.allocSlice(host_lut.len * 4);
         try ps.d.check(ps.d.api.cuMemcpyHtoDAsync_v2(lut_sl.ptr, host_lut.ptr, host_lut.len * 4, ps.stream.handle), "cuMemcpyHtoDAsync");
+        errdefer ps.stream.synchronize() catch {};
         const lut_ref = Ref{ .ptr = lut_sl.ptr };
         try ps.k.lbf11GatherLutBf16(ps.stream, lm_lo, lm_hi, lut_ref, Ref.fromBuf(d_tmp), ascii.ascii_32k_len, lm_lo.N);
-        try ps.stream.synchronize();
         const packed_w = try ps.packFromDevice(owned, Ref.fromBuf(d_tmp), ascii.ascii_32k_len, lm_lo.K);
         return .{ .head = .{ .lbf11 = packed_w }, .lut = lut_ref };
     }
@@ -215,13 +244,14 @@ pub const PackStage = struct {
         defer ps.gpa.free(host_lut);
         const lut_sl = try owned.allocSlice(host_lut.len * 4);
         try ps.d.check(ps.d.api.cuMemcpyHtoDAsync_v2(lut_sl.ptr, host_lut.ptr, host_lut.len * 4, ps.stream.handle), "cuMemcpyHtoDAsync");
+        errdefer ps.stream.synchronize() catch {};
         const lut_ref = Ref{ .ptr = lut_sl.ptr };
         const row_b: usize = @as(usize, K) * 2;
         const rows_per_batch: usize = @max(1, h_stage.bytes.len / row_b);
         var i: usize = 0;
         while (i < host_lut.len) {
             const take = @min(rows_per_batch, host_lut.len - i);
-            try ps.stream.synchronize();
+            if (i > 0) try ps.stream.synchronize();
             for (0..take) |j| {
                 const tok = host_lut[i + j];
                 try shards.readRangeSingle(lm_loc.shard, lm_loc.offset + @as(u64, tok) * row_b, h_stage.bytes[j * row_b ..][0..row_b]);
@@ -229,7 +259,6 @@ pub const PackStage = struct {
             try ps.d.check(ps.d.api.cuMemcpyHtoDAsync_v2(d_tmp.ptr + i * row_b, h_stage.bytes.ptr, take * row_b, ps.stream.handle), "cuMemcpyHtoDAsync");
             i += take;
         }
-        try ps.stream.synchronize();
         const packed_w = try ps.packFromDevice(owned, Ref.fromBuf(d_tmp), ascii.ascii_32k_len, K);
         return .{ .head = .{ .lbf11 = packed_w }, .lut = lut_ref };
     }
@@ -295,12 +324,17 @@ pub fn executeRaw(
     const drop_interval: u64 = 512 * 1024 * 1024;
     var batch = std.ArrayList(BatchJob).empty;
     defer batch.deinit(gpa);
+    var stage_busy = false;
+    errdefer if (stage_busy) stream.synchronize() catch {};
 
     var ji: usize = 0;
     while (ji < jobs.items.len) {
         const first = jobs.items[ji];
         if (cur_shard) |prev| if (prev != first.loc.shard) {
-            try stream.synchronize();
+            if (stage_busy) {
+                try stream.synchronize();
+                stage_busy = false;
+            }
             shards.dropShardCache(prev);
             bytes_since_drop = 0;
             std.log.info("nemochonk_cuda: finished raw shard {d} (dropped page cache)", .{prev + 1});
@@ -312,9 +346,13 @@ pub fn executeRaw(
             while (done < first.loc.bytes) {
                 const chunk = @min(stage_cap, first.loc.bytes - done);
                 try shards.readRange(first.loc.shard, first.loc.offset + done, cpu_stage[0..chunk]);
-                try stream.synchronize();
+                if (stage_busy) {
+                    try stream.synchronize();
+                    stage_busy = false;
+                }
                 @memcpy(h_stage.bytes[0..chunk], cpu_stage[0..chunk]);
                 try d.check(d.api.cuMemcpyHtoDAsync_v2(first.dst_ptr + done, h_stage.bytes.ptr, chunk, stream.handle), "cuMemcpyHtoDAsync");
+                stage_busy = true;
                 done += chunk;
             }
             bytes_since_drop += first.loc.bytes;
@@ -340,7 +378,10 @@ pub fn executeRaw(
         }
 
         try readBatch4(shards, first.loc.shard, batch.items, cpu_stage);
-        try stream.synchronize();
+        if (stage_busy) {
+            try stream.synchronize();
+            stage_busy = false;
+        }
         @memcpy(h_stage.bytes[0..used], cpu_stage[0..used]);
 
         var bi: usize = 0;
@@ -357,6 +398,7 @@ pub fn executeRaw(
                 bi += 1;
             }
             try d.check(d.api.cuMemcpyHtoDAsync_v2(bj.job.dst_ptr, h_stage.bytes.ptr + bj.buf_off, run_len, stream.handle), "cuMemcpyHtoDAsync");
+            stage_busy = true;
         }
 
         bytes_since_drop += used;
@@ -365,7 +407,7 @@ pub fn executeRaw(
             bytes_since_drop = 0;
         }
     }
-    try stream.synchronize();
+    if (stage_busy) try stream.synchronize();
     if (cur_shard) |last| shards.dropShardCache(last);
     jobs.clearRetainingCapacity();
 }

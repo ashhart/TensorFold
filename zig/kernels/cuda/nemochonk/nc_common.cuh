@@ -57,26 +57,24 @@ __device__ __forceinline__ float4 nc_round_bf4(float4 v) {
   return nc_bf16x4(nc_pack_bf4(v));
 }
 
+// Coherent 64-bit aligned BF16x4 load (safe on PDL producer-written activations).
 __device__ __forceinline__ float4 nc_load_bf16x4(const __nv_bfloat16* p) {
   if ((reinterpret_cast<uintptr_t>(p) & 7u) == 0u) {
-    return nc_bf16x4(__ldg(reinterpret_cast<const uint2*>(p)));
+    return nc_bf16x4(*reinterpret_cast<const uint2*>(p));
   }
   return make_float4(
-      __bfloat162float(__ldg(p + 0)),
-      __bfloat162float(__ldg(p + 1)),
-      __bfloat162float(__ldg(p + 2)),
-      __bfloat162float(__ldg(p + 3)));
+      __bfloat162float(p[0]),
+      __bfloat162float(p[1]),
+      __bfloat162float(p[2]),
+      __bfloat162float(p[3]));
 }
 
 __device__ __forceinline__ uint2 nc_load_bf4_u2(const __nv_bfloat16* p) {
   if ((reinterpret_cast<uintptr_t>(p) & 7u) == 0u) {
-    return __ldg(reinterpret_cast<const uint2*>(p));
+    return *reinterpret_cast<const uint2*>(p);
   }
-  const uint16_t u0 = __ldg(reinterpret_cast<const uint16_t*>(p + 0));
-  const uint16_t u1 = __ldg(reinterpret_cast<const uint16_t*>(p + 1));
-  const uint16_t u2 = __ldg(reinterpret_cast<const uint16_t*>(p + 2));
-  const uint16_t u3 = __ldg(reinterpret_cast<const uint16_t*>(p + 3));
-  return make_uint2(uint32_t(u0) | (uint32_t(u1) << 16), uint32_t(u2) | (uint32_t(u3) << 16));
+  const uint16_t* q = reinterpret_cast<const uint16_t*>(p);
+  return make_uint2(uint32_t(q[0]) | (uint32_t(q[1]) << 16), uint32_t(q[2]) | (uint32_t(q[3]) << 16));
 }
 
 __device__ __forceinline__ float nc_dot4(float4 a, float4 b) {
