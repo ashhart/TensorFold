@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: document `worthwhile()` room and whole-block threshold semantics in `block_pay.zig` (#12907, @Bizuayeu)
+
 - **Qwen4 Living Weights backward hardening** (#12954): adds checked shape/overflow validation, input-output alias rejection, `errdefer` non-finite cleanup, and binary64 adjoint verification in `living_backward.zig` (refs #1804).
 
 - **Unwired module cleanup batch 3** (#12952): removes four zero-caller modules (`multi_stream_spec`, `warm_pool`, `hetero_tp_plan`, `weight_readout`) and lowers the unwired-island baseline ratchet to 99.
