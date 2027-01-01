@@ -1,6 +1,9 @@
 //! The Qwen3.5-2B affine projection and RMS norm on the host's cores: the Metal kernels' rounding points and orders.
 const std = @import("std");
+const builtin = @import("builtin");
 const bf16_round = @import("bf16_round");
+const cpu_pool = @import("cpu_pool.zig");
+const self_mod = @This();
 
 pub const f32of = bf16_round.value;
 pub const bf16of = bf16_round.bits;
@@ -12,6 +15,8 @@ pub const max_rows = 128;
 pub const max_threads = 64;
 const V8 = @Vector(8, f32);
 const U8 = @Vector(8, u32);
+const V16 = @Vector(16, f32);
+const U16 = @Vector(16, u32);
 
 /// Affine words in tiles of eight columns: (tile, group, word j) holds the eight columns' word j; tables likewise.
 pub const Linear = struct {
@@ -81,13 +86,53 @@ pub fn prepareRow(x: []const u16, xf: []f32, xs: []f32) void {
 }
 
 /// The chains' pairwise reduction, `v[k] = v[k + w] + v[k]` for w = 1, 2, 4, ... (simd_sum's order too).
-fn reduceChains(v: []V8) V8 {
+fn reduceChains(comptime V: type, v: []V) V {
     var width: usize = 1;
     while (width < v.len) : (width *= 2) {
         var k: usize = 0;
         while (k + width < v.len) : (k += 2 * width) v[k] = v[k + width] + v[k];
     }
     return v[0];
+}
+
+/// Two adjacent 8-column tiles in 16-wide SIMD (native 512-bit AVX-512 on Zen 5), exact per-column order.
+fn tileRows16(comptime RB: usize, l: Linear, tile: usize, xf: []const f32, xs: []const f32, rb: usize, y: []u16) void {
+    const groups = l.inputs / group;
+    const chains = l.chains;
+    var acc: [RB][32]V16 = undefined;
+    for (&acc) |*row| @memset(row[0..chains], @splat(0));
+    const mask: U16 = @splat(0xF);
+    const t0_base = tile * groups;
+    const t1_base = (tile + 1) * groups;
+    for (0..groups) |g| {
+        var p: [RB]V16 = @splat(@splat(0));
+        inline for (0..8) |s| {
+            const shift: @Vector(16, u5) = @splat(@intCast(4 * s));
+            inline for (0..8) |j| {
+                const w0: U8 = l.tiles[((t0_base + g) * 8 + j) * 8 ..][0..8].*;
+                const w1: U8 = l.tiles[((t1_base + g) * 8 + j) * 8 ..][0..8].*;
+                const w: U16 = std.simd.join(w0, w1);
+                const codes: V16 = @floatFromInt((w >> shift) & mask);
+                inline for (0..RB) |r| p[r] = @mulAdd(V16, codes, @splat(xf[(rb + r) * l.inputs + g * group + 8 * j + s]), p[r]);
+            }
+        }
+        const chain = g % chains;
+        const at0 = (t0_base + g) * 8;
+        const at1 = (t1_base + g) * 8;
+        var sc: V16 = undefined;
+        var bi: V16 = undefined;
+        inline for (0..8) |col| {
+            sc[col] = f32of(l.scales[at0 + col]);
+            bi[col] = f32of(l.biases[at0 + col]);
+            sc[8 + col] = f32of(l.scales[at1 + col]);
+            bi[8 + col] = f32of(l.biases[at1 + col]);
+        }
+        inline for (0..RB) |r| acc[r][chain] = @mulAdd(V16, bi, @splat(xs[(rb + r) * groups + g]), @mulAdd(V16, sc, p[r], acc[r][chain]));
+    }
+    inline for (0..RB) |r| {
+        const sum = reduceChains(V16, acc[r][0..chains]);
+        inline for (0..16) |col| y[(rb + r) * l.outputs + tile * 8 + col] = bf16of(sum[col]);
+    }
 }
 
 /// TB tiles over RB rows: per group the MMA's own 64-term fma chain (step outer, word inner), then qmm's chain update.
@@ -122,25 +167,187 @@ fn tileRows(comptime TB: usize, comptime RB: usize, l: Linear, tile: usize, xf: 
         }
     }
     inline for (0..TB) |t| inline for (0..RB) |r| {
-        const sum = reduceChains(acc[t][r][0..chains]);
+        const sum = reduceChains(V8, acc[t][r][0..chains]);
         inline for (0..8) |col| y[(rb + r) * l.outputs + (tile + t) * 8 + col] = bf16of(sum[col]);
     };
 }
 
-/// Columns [n0, n1) of y = x · Wᵀ: eight rows a pass over one tile, then single rows over four tiles (latency hidden).
+/// Columns [n0, n1) of y = x · Wᵀ: 16-column pairs (native AVX-512) over 8 rows, then single rows over pairs.
 pub fn project(l: Linear, xf: []const f32, xs: []const f32, rows: usize, y: []u16, n0: usize, n1: usize) void {
     std.debug.assert(rows <= max_rows and n0 % 8 == 0 and n1 % 8 == 0 and n1 <= l.outputs);
     const tiles = n1 / 8;
     var rb: usize = 0;
     while (rb + 8 <= rows) : (rb += 8) {
         var tile = n0 / 8;
+        while (tile + 2 <= tiles) : (tile += 2) tileRows16(8, l, tile, xf, xs, rb, y);
         while (tile < tiles) : (tile += 1) tileRows(1, 8, l, tile, xf, xs, rb, y);
     }
     while (rb < rows) : (rb += 1) {
         var tile = n0 / 8;
-        while (tile + 4 <= tiles) : (tile += 4) tileRows(4, 1, l, tile, xf, xs, rb, y);
+        while (tile + 2 <= tiles) : (tile += 2) tileRows16(1, l, tile, xf, xs, rb, y);
         while (tile < tiles) : (tile += 1) tileRows(1, 1, l, tile, xf, xs, rb, y);
     }
+}
+
+const RangeFn = *const fn (*const anyopaque, usize, usize) void;
+
+/// Owned Linux physical-core-pinned worker pool (keep address stable after first use; zero-sized on non-Linux).
+pub const LinuxPool = if (builtin.os.tag == .linux) struct {
+    const max_workers = max_threads;
+    const spin_iters: usize = 40_000;
+    const wait_op: std.os.linux.FUTEX_OP = .{ .cmd = .WAIT, .private = true };
+    const wake_op: std.os.linux.FUTEX_OP = .{ .cmd = .WAKE, .private = true };
+
+    const Slot = struct {
+        dispatch: std.atomic.Value(u32) align(64) = .init(0),
+        ack: std.atomic.Value(u32) = .init(0),
+        parked: std.atomic.Value(u32) = .init(0),
+    };
+
+    call_lock: std.atomic.Value(u32) align(64) = .init(0),
+    stop: std.atomic.Value(bool) align(64) = .init(false),
+    slots: [max_workers]Slot = @splat(.{}),
+
+    topo_ready: bool = false,
+    cpus: [max_threads]usize = @splat(0),
+    cpu_count: usize = 0,
+    spawned: usize = 0,
+    workers: [max_workers]std.Thread = undefined,
+
+    cur_fn: RangeFn = undefined,
+    cur_ctx: *const anyopaque = undefined,
+    cur_units: usize = 0,
+    cur_nt: usize = 1,
+
+    fn lock(self: *LinuxPool) void {
+        while (self.call_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) _ = std.os.linux.futex_4arg(&self.call_lock.raw, wait_op, 1, null);
+    }
+
+    fn unlock(self: *LinuxPool) void {
+        self.call_lock.store(0, .release);
+        _ = std.os.linux.futex_3arg(&self.call_lock.raw, wake_op, 1);
+    }
+
+    /// Stops and joins every spawned worker thread, resetting the pool for teardown or reuse.
+    pub fn deinit(self: *LinuxPool) void {
+        self.lock();
+        defer self.unlock();
+        if (self.spawned == 0) return;
+        self.stop.store(true, .seq_cst);
+        for (0..self.spawned) |id| {
+            _ = self.slots[id].dispatch.fetchAdd(1, .seq_cst);
+            _ = std.os.linux.futex_3arg(&self.slots[id].dispatch.raw, wake_op, 1);
+        }
+        for (0..self.spawned) |id| self.workers[id].join();
+        for (0..self.spawned) |id| self.slots[id] = .{};
+        self.spawned = 0;
+        self.stop.store(false, .release);
+    }
+
+    fn initTopo(self: *LinuxPool) void {
+        if (self.topo_ready) return;
+        self.topo_ready = true;
+        var mask: std.os.linux.cpu_set_t = @splat(0);
+        if (std.os.linux.errno(std.os.linux.sched_getaffinity(0, @sizeOf(std.os.linux.cpu_set_t), &mask)) != .SUCCESS) return;
+        self.cpu_count = cpu_pool.extractPhysicalFirstCpus(&mask, &self.cpus);
+    }
+
+    fn workerMain(self: *LinuxPool, id: usize) void {
+        if (id < self.cpu_count) cpu_pool.pinSingleCpu(self.cpus[id]);
+        const slot = &self.slots[id];
+        var seen: u32 = 0;
+        while (true) {
+            var spins: usize = 0;
+            while (true) {
+                const target = slot.dispatch.load(.acquire);
+                if (target != seen) {
+                    if (self.stop.load(.acquire)) return;
+                    const lo = id * self.cur_units / self.cur_nt;
+                    const hi = (id + 1) * self.cur_units / self.cur_nt;
+                    if (lo < hi) self.cur_fn(self.cur_ctx, lo, hi);
+                    seen = target;
+                    slot.ack.store(target, .release);
+                    break;
+                }
+                if (self.stop.load(.acquire)) return;
+                if (spins < spin_iters) {
+                    std.atomic.spinLoopHint();
+                    spins += 1;
+                } else {
+                    slot.parked.store(1, .seq_cst);
+                    if (slot.dispatch.load(.seq_cst) == seen and !self.stop.load(.seq_cst)) _ = std.os.linux.futex_4arg(&slot.dispatch.raw, wait_op, seen, null);
+                    slot.parked.store(0, .seq_cst);
+                    spins = 0;
+                }
+            }
+        }
+    }
+
+    fn run(self: *LinuxPool, func: RangeFn, ctx: *const anyopaque, units: usize, n: usize) !void {
+        if (n <= 1) return func(ctx, 0, units);
+        self.lock();
+        defer self.unlock();
+        self.initTopo();
+        while (self.spawned < n) {
+            const id = self.spawned;
+            self.slots[id] = .{};
+            self.workers[id] = try std.Thread.spawn(.{}, workerMain, .{ self, id });
+            self.spawned += 1;
+        }
+        self.cur_fn = func;
+        self.cur_ctx = ctx;
+        self.cur_units = units;
+        self.cur_nt = n;
+        var expected: [max_workers]u32 = undefined;
+        for (0..n) |id| {
+            const slot = &self.slots[id];
+            const next = slot.dispatch.load(.monotonic) +% 1;
+            expected[id] = next;
+            slot.dispatch.store(next, .seq_cst);
+            if (slot.parked.load(.seq_cst) != 0) _ = std.os.linux.futex_3arg(&slot.dispatch.raw, wake_op, 1);
+        }
+        for (0..n) |id| {
+            var spins: usize = 0;
+            while (self.slots[id].ack.load(.acquire) != expected[id]) {
+                if (spins < spin_iters) {
+                    std.atomic.spinLoopHint();
+                    spins += 1;
+                } else std.Thread.yield() catch {};
+            }
+        }
+    }
+
+    /// Runs `project` over `threads` pinned pool workers, returning only after every active worker acknowledges.
+    pub fn projectOn(self: *LinuxPool, l: Linear, xf: []const f32, xs: []const f32, rows: usize, y: []u16, threads: usize) !void {
+        const tiles = l.outputs / 8;
+        const n = @max(1, @min(threads, tiles, max_threads));
+        const job: ProjJob = .{ .l = l, .xf = xf, .xs = xs, .rows = rows, .y = y };
+        return self.run(projectSlice, @ptrCast(&job), tiles, n);
+    }
+
+    /// Runs `rmsnorm` over `threads` pinned pool workers, returning only after every active worker acknowledges.
+    pub fn rmsnormOn(self: *LinuxPool, x: []const u16, w: []const u16, eps: f32, rows: usize, out: []u16, threads: usize) !void {
+        const n = @max(1, @min(threads, rows, max_threads));
+        const norm: Norm = .{ .x = x, .w = w, .eps = eps, .out = out };
+        return self.run(normSlice, @ptrCast(&norm), rows, n);
+    }
+} else struct {
+    pub fn deinit(_: *@This()) void {}
+
+    pub fn projectOn(_: *@This(), l: Linear, xf: []const f32, xs: []const f32, rows: usize, y: []u16, threads: usize) !void {
+        return self_mod.projectOn(l, xf, xs, rows, y, threads);
+    }
+
+    pub fn rmsnormOn(_: *@This(), x: []const u16, w: []const u16, eps: f32, rows: usize, out: []u16, threads: usize) !void {
+        return self_mod.rmsnormOn(x, w, eps, rows, out, threads);
+    }
+};
+
+const ProjJob = struct { l: Linear, xf: []const f32, xs: []const f32, rows: usize, y: []u16 };
+
+fn projectSlice(ctx: *const anyopaque, lo_tile: usize, hi_tile: usize) void {
+    const j: *const ProjJob = @ptrCast(@alignCast(ctx));
+    project(j.l, j.xf, j.xs, j.rows, j.y, 8 * lo_tile, 8 * hi_tile);
 }
 
 /// The same projection over `threads` threads, the caller one of them, each over a run of whole tiles.
@@ -195,6 +402,11 @@ const Norm = struct { x: []const u16, w: []const u16, eps: f32, out: []u16 };
 fn normRows(n: Norm, first: usize, end: usize) void {
     const k = n.w.len;
     for (first..end) |r| rmsnorm(n.x[r * k ..][0..k], n.w, n.eps, n.out[r * k ..][0..k]);
+}
+
+fn normSlice(ctx: *const anyopaque, first: usize, end: usize) void {
+    const n: *const Norm = @ptrCast(@alignCast(ctx));
+    normRows(n.*, first, end);
 }
 
 /// `rows` rows of the norm over `threads` threads, the caller one of them, each over a run of whole rows.
@@ -302,9 +514,14 @@ test "the same bytes at 1 to 16 threads and at column splits every 8 columns to 
     project(l, xf, xs, rows, want, 0, n);
     const got = try a.alloc(u16, rows * n);
     defer a.free(got);
+    var pool: LinuxPool = .{};
+    defer pool.deinit();
     for (1..17) |threads| {
         @memset(got, 0xffff);
         try projectOn(l, xf, xs, rows, got, threads);
+        try std.testing.expectEqualSlices(u16, want, got);
+        @memset(got, 0xffff);
+        try pool.projectOn(l, xf, xs, rows, got, threads);
         try std.testing.expectEqualSlices(u16, want, got);
     }
     const part = 9;
@@ -331,9 +548,42 @@ test "the same bytes at 1 to 16 threads and at column splits every 8 columns to 
         @memset(got_norm, 0xffff);
         try rmsnormOn(h, w, 1e-6, rows, got_norm, threads);
         try std.testing.expectEqualSlices(u16, want_norm, got_norm);
+        @memset(got_norm, 0xffff);
+        try pool.rmsnormOn(h, w, 1e-6, rows, got_norm, threads);
+        try std.testing.expectEqualSlices(u16, want_norm, got_norm);
     }
     var hash = std.hash.Wyhash.init(0);
     hash.update(std.mem.sliceAsBytes(want));
     hash.update(std.mem.sliceAsBytes(want_norm));
     try std.testing.expectEqual(portable_digest, hash.final());
+}
+
+test "LinuxPool runs every unit once across shrinking/growing thread counts and joins cleanly on deinit" {
+    if (comptime builtin.os.tag != .linux) return std.testing.expectEqual(@as(usize, 0), @sizeOf(LinuxPool));
+    const Ctx = struct {
+        hits: []std.atomic.Value(u32),
+        fn run(raw: *const anyopaque, lo: usize, hi: usize) void {
+            const c: *const @This() = @ptrCast(@alignCast(raw));
+            for (lo..hi) |i| _ = c.hits[i].fetchAdd(1, .monotonic);
+        }
+    };
+    var pool: LinuxPool = .{};
+    defer pool.deinit();
+    for (0..40) |_| for ([_]usize{ 8, 2, 8, 1, 5, 12, 3, 12, 2, 8 }) |nt| {
+        var hits: [64]std.atomic.Value(u32) = @splat(.init(0));
+        const ctx: Ctx = .{ .hits = &hits };
+        try pool.run(Ctx.run, @ptrCast(&ctx), hits.len, nt);
+        for (&hits) |*h| try std.testing.expectEqual(@as(u32, 1), h.load(.monotonic));
+    };
+    pool.deinit();
+    try std.testing.expectEqual(@as(usize, 0), pool.spawned);
+    for (0..25) |_| {
+        var tmp: LinuxPool = .{};
+        var hits: [16]std.atomic.Value(u32) = @splat(.init(0));
+        const ctx: Ctx = .{ .hits = &hits };
+        try tmp.run(Ctx.run, @ptrCast(&ctx), hits.len, 4);
+        tmp.deinit();
+        try std.testing.expectEqual(@as(usize, 0), tmp.spawned);
+        for (&hits) |*h| try std.testing.expectEqual(@as(u32, 1), h.load(.monotonic));
+    }
 }

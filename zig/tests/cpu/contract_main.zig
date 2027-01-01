@@ -9,12 +9,14 @@ const attn = @import("contract_attention.zig");
 const norms = @import("contract_norms.zig");
 const delta = @import("contract_delta.zig");
 const pre = @import("contract_delta_inputs.zig");
+const kernels = @import("cpu_mixers").ops.kernels;
 
 const g = contract.gates;
 const seed: u64 = 0x6370_7531;
 
 /// Every registration and control: the projection's chain classes, the norms, the rows, the attention, the delta rule.
 const Suite = struct {
+    pool: kernels.LinuxPool = .{},
     projs: [std.enums.values(proj.Which).len]proj.Proj,
     norms: [std.enums.values(norm.Which).len]norm.Norm,
     rows: [std.enums.values(rows.Which).len]rows.Row,
@@ -26,6 +28,7 @@ const Suite = struct {
 
     fn init(a: std.mem.Allocator) Suite {
         var s: Suite = undefined;
+        s.pool = .{};
         for (&s.projs, std.enums.values(proj.Which)) |*p, w| p.* = proj.Proj.init(a, w);
         for (&s.norms, std.enums.values(norm.Which)) |*n, w| n.* = norm.Norm.init(a, w);
         for (&s.rows, std.enums.values(rows.Which)) |*r, w| r.* = rows.Row.init(a, w);
@@ -38,6 +41,8 @@ const Suite = struct {
 
     /// The kernels before the controls, so the gates' PASS lines come first.
     fn list(s: *Suite) []g.Kernel {
+        for (&s.projs) |*p| p.pool = &s.pool;
+        for (&s.norms) |*n| n.pool = &s.pool;
         var at: usize = 0;
         for (&s.projs) |*p| if (p.kernel().control == null) {
             s.kernels[at] = p.kernel();
@@ -99,6 +104,7 @@ const Suite = struct {
     }
 
     fn deinit(s: *Suite) void {
+        s.pool.deinit();
         for (&s.projs) |*p| p.deinit();
         for (&s.norms) |*n| n.deinit();
         for (&s.rows) |*r| r.deinit();

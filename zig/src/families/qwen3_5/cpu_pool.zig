@@ -21,6 +21,8 @@ pub const Pool = struct {
     task: Task = undefined,
     ctx: *anyopaque = undefined,
     count: std.atomic.Value(usize) = .init(0), // a worker leaving the last job may still read it
+    cpus: if (builtin.os.tag == .linux) [max_workers]usize else void = if (builtin.os.tag == .linux) @splat(0) else {},
+    cpu_count: if (builtin.os.tag == .linux) usize else void = if (builtin.os.tag == .linux) 0 else {},
 
     /// The caller plus `threads` workers (the host's logical CPUs less one when null, at least one worker).
     pub fn init(gpa: std.mem.Allocator, io: std.Io, threads: ?usize) !*Pool {
@@ -30,6 +32,12 @@ pub const Pool = struct {
         const n = threads orelse @max(1, @min(cpus, max_workers) - 1);
         p.* = .{ .gpa = gpa, .io = io, .threads = try gpa.alloc(std.Thread, n) };
         errdefer gpa.free(p.threads);
+        if (comptime builtin.os.tag == .linux) {
+            var mask: std.os.linux.cpu_set_t = @splat(0);
+            if (std.os.linux.errno(std.os.linux.sched_getaffinity(0, @sizeOf(std.os.linux.cpu_set_t), &mask)) == .SUCCESS) {
+                p.cpu_count = extractPhysicalFirstCpus(&mask, &p.cpus);
+            }
+        }
         var spawned: usize = 0;
         errdefer p.shutdown(spawned);
         for (p.threads, 1..) |*t, worker| {
@@ -117,6 +125,9 @@ pub const Pool = struct {
     }
 
     fn serve(p: *Pool, worker: usize) void {
+        if (comptime builtin.os.tag == .linux) {
+            if (worker < p.cpu_count) pinSingleCpu(p.cpus[worker]);
+        }
         var seen: u32 = 0;
         while (true) {
             var spins: usize = 0;
@@ -142,6 +153,75 @@ pub const Pool = struct {
         }
     }
 };
+
+/// Reorder `cpus` so primary physical cores come before SMT siblings.
+pub fn orderPhysicalFirst(cpus: []const usize, primary_sibling: []const usize, out: []usize) usize {
+    const n = @min(cpus.len, primary_sibling.len);
+    var count: usize = 0;
+    for (0..n) |i| {
+        if (count >= out.len) return count;
+        if (primary_sibling[i] == cpus[i]) {
+            out[count] = cpus[i];
+            count += 1;
+        }
+    }
+    for (0..n) |i| {
+        if (count >= out.len) return count;
+        if (primary_sibling[i] != cpus[i]) {
+            out[count] = cpus[i];
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn firstSiblingCpu(cpu: usize) usize {
+    if (comptime builtin.os.tag != .linux) return cpu;
+    var pbuf: [96]u8 = undefined;
+    var vbuf: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(pbuf[0 .. pbuf.len - 1], "/sys/devices/system/cpu/cpu{d}/topology/thread_siblings_list", .{cpu}) catch return cpu;
+    pbuf[s.len] = 0;
+    const fd_rc = std.os.linux.open(@ptrCast(&pbuf), .{ .ACCMODE = .RDONLY }, 0);
+    if (std.os.linux.errno(fd_rc) != .SUCCESS) return cpu;
+    const fd: std.os.linux.fd_t = @intCast(fd_rc);
+    const n_rc = std.os.linux.read(fd, &vbuf, vbuf.len);
+    _ = std.os.linux.close(fd);
+    if (std.os.linux.errno(n_rc) != .SUCCESS or n_rc == 0) return cpu;
+    var i: usize = 0;
+    while (i < n_rc and (vbuf[i] < '0' or vbuf[i] > '9')) : (i += 1) {}
+    if (i >= n_rc) return cpu;
+    var first: usize = 0;
+    while (i < n_rc and vbuf[i] >= '0' and vbuf[i] <= '9') : (i += 1) first = first *| 10 +| (vbuf[i] - '0');
+    return first;
+}
+
+/// Extracts allowed Linux CPUs ordered with primary physical cores ahead of SMT siblings.
+pub fn extractPhysicalFirstCpus(words: []const usize, out: []usize) usize {
+    var raw: [128]usize = undefined;
+    var n: usize = 0;
+    const bits = @bitSizeOf(usize);
+    for (words, 0..) |word_init, wi| {
+        var w = word_init;
+        while (w != 0 and n < raw.len) {
+            raw[n] = wi * bits + @ctz(w);
+            n += 1;
+            w &= w - 1;
+        }
+    }
+    var prim: [128]usize = undefined;
+    for (0..n) |i| prim[i] = firstSiblingCpu(raw[i]);
+    return orderPhysicalFirst(raw[0..n], prim[0..n], out);
+}
+
+/// Pins the calling Linux thread to a single logical CPU index.
+pub fn pinSingleCpu(cpu: usize) void {
+    if (comptime builtin.os.tag != .linux) return;
+    const bits = @bitSizeOf(usize);
+    var set: std.os.linux.cpu_set_t = @splat(0);
+    if (cpu >= set.len * bits) return;
+    set[cpu / bits] = @as(usize, 1) << @intCast(cpu % bits);
+    std.os.linux.sched_setaffinity(0, &set) catch {};
+}
 
 const max_workers = 64;
 /// Two wraps taken in turn, never by a job: a worker may still hold the last wrap, never the next one.
@@ -417,4 +497,17 @@ test "a shutdown after a whole cycle ends a worker asleep since the cycle's wrap
     try std.testing.expect(!watch.rescued);
     try std.testing.expectEqual(@as(u32, 1), Parked.parks.load(.acquire));
     for (&jobs) |*job| for (&job.hits) |*h| try std.testing.expectEqual(@as(u32, 1), h.load(.monotonic));
+}
+
+test "orderPhysicalFirst places primary physical cores ahead of interleaved and split SMT siblings" {
+    const interleaved = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    const inter_prim = [_]usize{ 0, 0, 2, 2, 4, 4, 6, 6 };
+    var out8: [8]usize = undefined;
+    try std.testing.expectEqual(@as(usize, 8), orderPhysicalFirst(&interleaved, &inter_prim, &out8));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 2, 4, 6, 1, 3, 5, 7 }, &out8);
+    const amd = [_]usize{ 0, 1, 2, 3, 8, 9, 10, 11 };
+    const amd_prim = [_]usize{ 0, 1, 2, 3, 0, 1, 2, 3 };
+    var out4: [4]usize = undefined;
+    try std.testing.expectEqual(@as(usize, 4), orderPhysicalFirst(&amd, &amd_prim, &out4));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3 }, &out4);
 }
