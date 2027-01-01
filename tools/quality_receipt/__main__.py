@@ -84,6 +84,14 @@ def switch(a, arm, env, args, url):
     return ",".join(env) or "default"
 
 
+def _exact_guard():
+    tools_dir = str(Path(__file__).resolve().parents[1])
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import perf_receipt_server
+    return perf_receipt_server
+
+
 def check_options(a, arm):
     """Refuse settings that cannot reach ``arm``'s server: launch-only ones with a URL, a binary hash without one."""
     url = getattr(a, f"{arm}_url")
@@ -93,6 +101,12 @@ def check_options(a, arm):
                            f"that server with them and label them with --{arm}-switch")
     if not url and getattr(a, f"{arm}_binary_sha256"):
         raise QualityError(f"--{arm}-binary-sha256 is for --{arm}-url; a launched arm hashes --bin")
+    guard = _exact_guard()
+    try:
+        guard.reject_non_exact_args(shlex.split(getattr(a, f"{arm}_args")))
+        guard.reject_non_exact_env(getattr(a, f"{arm}_env"))
+    except ValueError as err:
+        raise QualityError(f"--{arm}: {err}") from None
 
 
 @contextlib.contextmanager
@@ -249,6 +263,8 @@ def main(argv=None):
         used = list(ARMS) if a.command == "run" else [a.arm]
         if (a.bin or a.model) and all(getattr(a, f"{arm}_url") for arm in used):
             raise QualityError("--bin and --model launch a server, and every arm here is a --ARM-url")
+        for arm in used:
+            check_options(a, arm)
         if a.command == "fill":
             pack, sha = qr_pack.load(a.pack)
             other = json.loads(a.against.read_bytes())

@@ -484,6 +484,23 @@ class GateRunTests(unittest.TestCase):
                 self.assertEqual(conformance.lifecycle_gaps({**base, gate: block}), [gate])
                 self.assertEqual(conformance.lifecycle_gaps({**base, gate: block, "skip": {gate: "why"}}), [])
 
+    def test_lossy_profile_serve_flags_and_fresh_env_are_refused(self):
+        base = json.loads(PROFILE.read_text())
+        for label, patch in (
+            ("kv_fp8", {"serve": [*base["serve"], "--kv-cache", "fp8"]}),
+            ("allow_lossy", {"serve": [*base["serve"], "--allow-lossy"]}),
+            ("retired_env", {"fresh_env": {"TF_NEMOCHONK_MOE_COMPACT": "1"}}),
+            ("lossy_env", {"fresh_env": {"TF_TEST_LOSSY": "1"}}),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "lossy.json"
+                path.write_text(json.dumps({**base, **patch}), encoding="utf-8")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                    conformance.parse([str(path), "--url", "http://127.0.0.1:8080"])
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("refused", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
