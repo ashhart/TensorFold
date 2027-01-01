@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
+
 - Validate Kimi K3 AttnRes block/layer bounds in explicit and default config paths before scratch allocation (#12996)
 
 - Read full EXL3 dense linear and Engram packs for Hy4-flash on Metal (#12963)
