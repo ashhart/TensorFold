@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- web,docs: remove retired lossy settings references and scrub legacy keys on load
+
 - tools: add NemoChonk CUDA roofline bandwidth gap analyzer with chip-tier peak lookup
 
 - Metal FITQ 2.0: add 0-ULP row-invariant batched-decode planner and bounded-buffer encoder for 1 to 64 rows (#13021).
