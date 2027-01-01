@@ -2,6 +2,8 @@
 const std = @import("std");
 const mtl = @import("metal");
 const st = @import("core_bridge").safetensors;
+const paced_read = @import("core_bridge").paced_read;
+const file_cache = @import("core_bridge").file_cache;
 const config = @import("config.zig");
 const store = @import("store.zig");
 const sys = @import("sys").c;
@@ -66,15 +68,7 @@ fn parseShardHeader(a: std.mem.Allocator, bytes: []const u8, size: usize, includ
     return out;
 }
 
-fn readAll(fd: sys.fd_t, to: []u8, at: usize) !void {
-    var done: usize = 0;
-    while (done < to.len) {
-        const n = sys.pread(fd, to.ptr + done, @min(to.len - done, 1 << 30), @intCast(at + done));
-        if (n < 0 and std.posix.errno(n) == .INTR) continue;
-        if (n <= 0) return error.ShardRead;
-        done += @intCast(n);
-    }
-}
+const page_buf_bytes = 8 << 20;
 
 pub const Shards = struct {
     gpa: std.mem.Allocator,
@@ -87,6 +81,8 @@ pub const Shards = struct {
     include_vision: bool = false,
     /// Tensors are read into staging memory for a copy, past the file cache; null: the files are mapped for the GPU.
     stage: ?Stage = null,
+    /// Page-aligned buffer of the staged reads; empty until the first one.
+    page_buf: paced_read.Stage = &.{},
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8, staged: bool) !Shards {
         return openWith(gpa, io, device, dir, false, staged);
@@ -148,15 +144,15 @@ pub const Shards = struct {
             const fd = sys.open(f.path, .{ .ACCMODE = .RDONLY });
             if (fd < 0) return error.ShardOpen;
             errdefer _ = sys.close(fd);
-            _ = sys.fcntl(fd, sys.F.NOCACHE, @as(c_int, 1)); // else the file cache holds the model a second time
+            _ = file_cache.bypass(fd); // else the file cache holds the model twice
             const end = sys.lseek(fd, 0, sys.SEEK.END);
             if (end < 8) return error.BadSafetensors;
             const size: usize = @intCast(end);
             var first: [8]u8 = undefined;
-            try readAll(fd, &first, 0);
+            try s.readAt(fd, &first, 0);
             const head = try s.gpa.alloc(u8, try dataStart(&first, size));
             defer s.gpa.free(head);
-            try readAll(fd, head, 0);
+            try s.readAt(fd, head, 0);
             f.entries = try parseShardHeader(a, head, size, s.include_vision);
             f.fd = fd;
             return f;
@@ -170,13 +166,32 @@ pub const Shards = struct {
         return f;
     }
 
+    /// F_NOCACHE only skips the file cache for page-aligned reads, and tensors start anywhere.
+    fn readAt(s: *Shards, fd: sys.fd_t, to: []u8, at: usize) !void {
+        if (s.page_buf.len == 0) s.page_buf = try paced_read.stage(s.gpa, page_buf_bytes);
+        var short: paced_read.Memory = .{ .free = 0, .reclaimable = 0 };
+        paced_read.read(fd, to, at, s.page_buf, &short) catch |err| {
+            if (err == error.MemoryShort) {
+                var buf: [400]u8 = undefined;
+                std.log.err("nemochonk: {s}", .{paced_read.refusal(&buf, short, paced_read.floor())});
+            }
+            return err;
+        };
+    }
+
+    fn dropStage(s: *Shards) void {
+        if (s.stage) |*stage| stage.deinit();
+        s.gpa.free(s.page_buf);
+        s.page_buf = &.{};
+    }
+
     pub fn source(s: *Shards) store.Source {
         return .{ .ptr = s, .getFn = getFn, .flushedFn = flushed };
     }
 
     fn flushed(ptr: *anyopaque, last: bool) void {
         const s: *Shards = @ptrCast(@alignCast(ptr));
-        if (s.stage) |*stage| if (last) stage.deinit() else stage.flushed();
+        if (last) s.dropStage() else if (s.stage) |*stage| stage.flushed();
     }
 
     fn getFn(ptr: *anyopaque, name: []const u8, dtype: store.DType, shape: []const u32, optional: bool) anyerror!?store.Tensor {
@@ -203,7 +218,7 @@ pub const Shards = struct {
         };
         const ref: store.Ref = if (s.stage) |*stage| blk: {
             const part = try stage.take(e.bytes);
-            try readAll(f.fd.?, part.bytes, e.offset);
+            try s.readAt(f.fd.?, part.bytes, e.offset);
             break :blk .{ .buf = part.buf, .off = part.off };
         } else .{ .buf = f.buffer.?, .off = e.offset };
         const t = store.Tensor{
@@ -241,7 +256,51 @@ pub const Shards = struct {
             if (f.map) |*m| m.deinit();
             if (f.fd) |fd| _ = sys.close(fd);
         }
-        if (s.stage) |*stage| stage.deinit();
+        s.dropStage();
         s.arena.deinit();
     }
 };
+
+extern "c" fn mincore(addr: *const anyopaque, len: usize, vec: [*]u8) c_int;
+
+fn cachedPages(fd: sys.fd_t, len: usize) !usize {
+    const map = try std.posix.mmap(null, len, .{}, .{ .TYPE = .SHARED }, fd, 0);
+    defer std.posix.munmap(map);
+    const vec = try std.testing.allocator.alloc(u8, std.mem.alignForward(usize, len, 16384) / 16384);
+    defer std.testing.allocator.free(vec);
+    try std.testing.expectEqual(@as(c_int, 0), mincore(map.ptr, len, vec.ptr));
+    var n: usize = 0;
+    for (vec) |v| n += v & 1;
+    return n;
+}
+
+test "staged reads at any offset return the file's bytes, leave none in the file cache, and fail past the end" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const want = try a.alloc(u8, page_buf_bytes + 3 * paced_read.alignment + 5);
+    defer a.free(want);
+    for (want, 0..) |*x, i| x.* = @truncate(i *% 31 +% (i >> 9));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "shard", .data = want });
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, "shard", a);
+    defer a.free(path);
+    const fd = sys.open(path, .{ .ACCMODE = .RDONLY });
+    try std.testing.expect(fd >= 0);
+    defer _ = sys.close(fd);
+    try std.testing.expectEqual(@as(c_int, 0), sys.fsync(fd));
+    file_cache.release(fd); // the writer's pages
+    try std.testing.expectEqual(@as(usize, 0), try cachedPages(fd, want.len));
+    try std.testing.expect(file_cache.bypass(fd));
+    var s = Shards{ .gpa = a, .arena = .init(a), .device = undefined };
+    defer s.deinit();
+    const got = try a.alloc(u8, want.len);
+    defer a.free(got);
+    const cases = [_][2]usize{ .{ 0, 8 }, .{ 8, 100 }, .{ 16383, 2 }, .{ 16384, 16384 }, .{ 7, want.len - 7 }, .{ want.len - 3, 3 } };
+    for (cases) |c| {
+        try s.readAt(fd, got[0..c[1]], c[0]);
+        try std.testing.expectEqualSlices(u8, want[c[0]..][0..c[1]], got[0..c[1]]);
+    }
+    try std.testing.expectEqual(@as(usize, 0), try cachedPages(fd, want.len));
+    try std.testing.expectError(error.ShortRead, s.readAt(fd, got[0..4], want.len - 3));
+}
