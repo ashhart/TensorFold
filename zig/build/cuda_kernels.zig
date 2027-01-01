@@ -81,6 +81,9 @@ const torch_ops = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false" };
 /// IEEE division and square root, no contraction or flush: host glue references match bit for bit.
 const glue = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true" };
 
+/// Exact IEEE denormals, division and square root without fast-math approximations.
+const exact_ieee = &[_][]const u8{ "-O3", "--ftz=false", "--prec-div=true", "--prec-sqrt=true" };
+
 pub const kernels = [_]Kernel{
     .{ .name = "q4wide_fp8", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "q4wide_dense", .flags = glue, .min_sm = 80 },
@@ -284,16 +287,16 @@ pub const kernels = [_]Kernel{
     .{ .name = "exl3_experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exl3/experts.cu's device code, tensorfold_exl3_experts
     .{ .name = "exl3_candidate", .flags = &.{ "-O3", "--fmad=false", "--ftz=false" }, .min_sm = 80 }, // #806's EXL3 tiles: Dense's candidate
     // TFQ3 dense 3/4/5-bit 2D-AffineCoset + FWHT-128.
-    .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    .{ .name = "tfq3", .flags = exact_ieee, .min_sm = 80 },
     // TFQ3 routed MoE 3/4/5-bit HeatAlloc kernels.
-    .{ .name = "tfq3_moe", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    .{ .name = "tfq3_moe", .flags = exact_ieee, .min_sm = 80 },
     // Opt-in TFQ3 grouped MoE, fused dense SwiGLU and PDL prefill copies (TF_GLM_TFQ3_GROUPED_MOE=1 loads it).
-    .{ .name = "tfq3_grouped", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    .{ .name = "tfq3_grouped", .flags = exact_ieee, .min_sm = 80 },
     // TFQ4 dense 2/2.25-bit 8D E8P and hybrid 2/2.25/3/4/5-bit TFPW MoE kernels.
-    .{ .name = "tfq4", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    .{ .name = "tfq4", .flags = exact_ieee, .min_sm = 80 },
     // TFQ5 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis Split-K decode and FP16/FP8 MMA prefill kernels.
-    .{ .name = "tfq5", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80, .arch_specific = true }, // sm_12xa mma
-    .{ .name = "tfq6", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    .{ .name = "tfq5", .flags = exact_ieee, .min_sm = 80, .arch_specific = true }, // sm_12xa mma
+    .{ .name = "tfq6", .flags = exact_ieee, .min_sm = 80 },
     // Amazon-FMR/Ergo (ErgoForCausalLM) fused residual/norm, QK-norm+RoPE/NoPE, router, ReLU^2, and expert.
     .{ .name = "ergo", .flags = glue, .min_sm = 80 },
     .{ .name = "glm_vision", .flags = &.{"-O3"} }, // ours: GLM's image tower steps around cuBLASLt (norms, rotary, softmax, merger)
@@ -358,13 +361,14 @@ pub const standalone = [_]Kernel{
     .{ .name = "exl3_quant_beam", .flags = &.{"-O3"}, .min_sm = 80 },
 };
 
-/// Exact legacy TFQ units built with `--use_fast_math`; every other CUDA unit stays off fast math.
-pub const fast_math_allowlist = [_][]const u8{ "tfq3", "tfq3_moe", "tfq3_grouped", "tfq4", "tfq5", "tfq6" };
+/// No CUDA unit builds with `--use_fast_math`; every CUDA unit stays off fast math.
+pub const fast_math_allowlist = [_][]const u8{};
 
 /// Whether `flags` enables nvcc fast-math or non-IEEE sub-flags (`ftz`, `prec-div`, `prec-sqrt`).
 pub fn hasFastMathFlags(flags: []const []const u8) bool {
     for (flags) |f| {
         if (std.mem.eql(u8, f, "--use_fast_math") or std.mem.eql(u8, f, "-use_fast_math") or
+            std.mem.eql(u8, f, "-ffast-math") or std.mem.eql(u8, f, "-Ofast") or
             std.mem.eql(u8, f, "--ftz=true") or std.mem.eql(u8, f, "-ftz=true") or
             std.mem.eql(u8, f, "--prec-div=false") or std.mem.eql(u8, f, "-prec-div=false") or
             std.mem.eql(u8, f, "--prec-sqrt=false") or std.mem.eql(u8, f, "-prec-sqrt=false"))
@@ -458,20 +462,19 @@ test "native_fp units: exactly fp8_experts, qmmf and prompt16 (without the flag 
     try std.testing.expectEqual(want.len, seen);
 }
 
-test "use_fast_math allowlist: exact 6 TFQ units only; no FP8, BF16, FP16, EXL3, FITQ, Qwen4 or standalone unit" {
-    const want = [_][]const u8{ "tfq3", "tfq3_moe", "tfq3_grouped", "tfq4", "tfq5", "tfq6" };
-    try std.testing.expectEqual(want.len, fast_math_allowlist.len);
-    for (want, fast_math_allowlist) |a, b| try std.testing.expectEqualStrings(a, b);
+test "use_fast_math allowlist: zero fast-math units across all CUDA kernels, standalone and torch flags" {
+    try std.testing.expectEqual(@as(usize, 0), fast_math_allowlist.len);
     try checkFastMathAllowlist(&kernels, &fast_math_allowlist);
     try checkFastMathAllowlist(&standalone, &.{});
     try std.testing.expect(!hasFastMathFlags(&torch_flags));
-    const ieee_units = [_][]const u8{
-        "fp8_experts",      "qmmf",         "prompt16", "experts_bf16",
-        "qwen4_projection", "qwen4_gdn",    "qwen4_hc", "qwen4_ple",
-        "exl3_linear",      "exl3_experts", "fitq_dec", "fitq_pre",
-        "fitq_moe",         "fitq_mix",
-    };
-    for (ieee_units) |name| {
+    for ([_][]const u8{ "tfq3", "tfq3_moe", "tfq3_grouped", "tfq4", "tfq5", "tfq6" }) |name| {
+        const k = for (kernels) |k| {
+            if (std.mem.eql(u8, k.name, name)) break k;
+        } else return error.MissingKernel;
+        try std.testing.expect(!hasFastMathFlags(k.flags));
+        try std.testing.expectEqualSlices([]const u8, exact_ieee, k.flags);
+    }
+    for ([_][]const u8{ "fp8_experts", "qmmf", "prompt16", "experts_bf16", "qwen4_projection", "exl3_linear", "fitq_dec" }) |name| {
         const k = for (kernels) |k| {
             if (std.mem.eql(u8, k.name, name)) break k;
         } else return error.MissingKernel;
@@ -479,22 +482,20 @@ test "use_fast_math allowlist: exact 6 TFQ units only; no FP8, BF16, FP16, EXL3,
     }
 }
 
-test "use_fast_math allowlist: planted controls reject unlisted fast-math, sub-flags, missing and duplicate units" {
+test "use_fast_math allowlist: planted controls reject any fast-math flag, sub-flag, missing and duplicate units" {
     const ok_units = [_]Kernel{
         .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" } },
         .{ .name = "fp8_experts", .flags = &.{"-O3"} },
     };
     try checkFastMathAllowlist(&ok_units, &.{"tfq3"});
     const bad_flags = [_][]const u8{
-        "--use_fast_math",  "-use_fast_math",  "--ftz=true",        "-ftz=true",
-        "--prec-div=false", "-prec-div=false", "--prec-sqrt=false", "-prec-sqrt=false",
+        "--use_fast_math",   "-use_fast_math",   "-ffast-math",      "-Ofast",
+        "--ftz=true",        "-ftz=true",        "--prec-div=false", "-prec-div=false",
+        "--prec-sqrt=false", "-prec-sqrt=false",
     };
     for (bad_flags) |flag| {
-        const planted = [_]Kernel{
-            .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" } },
-            .{ .name = "qwen4_projection", .flags = &.{ "-O3", flag } },
-        };
-        try std.testing.expectError(error.UnexpectedFastMathUnit, checkFastMathAllowlist(&planted, &.{"tfq3"}));
+        const planted = [_]Kernel{.{ .name = "tfq3", .flags = &.{ "-O3", flag } }};
+        try std.testing.expectError(error.UnexpectedFastMathUnit, checkFastMathAllowlist(&planted, &.{}));
     }
     const dropped = [_]Kernel{
         .{ .name = "tfq3", .flags = &.{"-O3"} },

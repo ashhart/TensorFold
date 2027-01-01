@@ -307,7 +307,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_fatbins.zig"), .target = host }) })).step);
     // the SASS profile rule (cuda_kernels.zig), compiler compatibility and the -Dgpu check of prebuilt images
     const cuda_kernels_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/cuda_kernels.zig"), .target = host }) }));
-    b.step("test-cuda-kernels-host", "CUDA kernel catalog SASS profiles, native_fp and fast-math allowlist").dependOn(&cuda_kernels_test.step);
+    b.step("test-cuda-kernels-host", "CUDA kernel catalog SASS profiles, native_fp and zero-fast-math check").dependOn(&cuda_kernels_test.step);
     step.dependOn(&cuda_kernels_test.step);
     for ([_][]const u8{ "zig/build/cuda_compiler.zig", "zig/build/check_product_fatbins.zig", "zig/product_gpu_test.zig" }) |root|
         step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = host }) })).step);

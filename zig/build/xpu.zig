@@ -36,7 +36,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .{ "flashnext35", "zig/kernels/xpu/flashnext/flashnext.cl", " -I zig/kernels/xpu/flashnext -DFN_SHAPE_35" },
         .{ "flashnext_gdnexact", "zig/kernels/xpu/flashnext/fn_gdn_exact.cl", "" },
         .{ "flashnext35_gdnexact", "zig/kernels/xpu/flashnext/fn_gdn_exact.cl", " -DFN_SHAPE_35" },
-        .{ "flashnext_dflash2", "zig/kernels/xpu/flashnext/fn_dflash2.cl", " -cl-mad-enable" },
+        .{ "flashnext_dflash2", "zig/kernels/xpu/flashnext/fn_dflash2.cl", "" },
         .{ "flashnext_ctrlfast", "zig/kernels/xpu/flashnext/fn_ctrl_fast.cl", "" },
         .{ "flashnext35_ctrlfast", "zig/kernels/xpu/flashnext/fn_ctrl_fast.cl", " -DFN_SHAPE_35" },
         .{ "flashnext_graphkv", "zig/kernels/xpu/flashnext/fn_graph_kv.cl", "" },

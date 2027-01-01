@@ -1,4 +1,4 @@
-//! Release CUDA images carry no source line information and keep fast-math pinned to the TFQ allowlist.
+//! Release CUDA images carry no source line information and allow zero fast-math units.
 const std = @import("std");
 const catalog = @import("cuda_kernels.zig");
 const deepseek = @import("dsv41_units.zig");
@@ -15,7 +15,8 @@ test "release CUDA flags omit source line information in every image" {
     }
 }
 
-test "release CUDA flags restrict fast-math to the pinned TFQ allowlist across all image sets" {
+test "release CUDA flags enforce zero fast-math units across all image sets" {
+    try std.testing.expectEqual(@as(usize, 0), catalog.fast_math_allowlist.len);
     try catalog.checkFastMathAllowlist(
         &(catalog.kernels ++ catalog.standalone ++ deepseek.units ++ deepseek.optional ++ deepseek.release ++ muse_glimmer.units),
         &catalog.fast_math_allowlist,

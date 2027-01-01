@@ -29,7 +29,6 @@ comptime {
 }
 const metal_lists = @import("zig/build/metal_source_lists.zig");
 const kernels = metal_lists.kernels;
-const generated = metal_lists.generated;
 const kimi_dir = metal_lists.kimi_dir;
 const kimi_kernels = metal_lists.kimi_kernels;
 const nemotron_packed = metal_lists.nemotron_packed;
