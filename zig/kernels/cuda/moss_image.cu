@@ -1,6 +1,7 @@
 // MOSS-Image's glue on CUDA: moss_image.metal's kernels op for op, rounded where the publisher's torch code rounds.
 #include <cuda_bf16.h>
 #include <stdint.h>
+#include "common/l2_policy.cuh"
 #include "common/reduce.cuh"
 
 namespace tf_moss {
@@ -17,10 +18,12 @@ using tf_common::warp_sum;
 using namespace tf_moss;
 
 // y = bf16(bf16(x * rsqrt(mean(x^2) + eps)) * w), then if modulated bf16(bf16(y * s) + b); a block of 256 a row.
-extern "C" __global__ void __launch_bounds__(256) tf_moss_norm(const bf16* __restrict__ X, const bf16* __restrict__ W,
-                                                               const bf16* __restrict__ S, const bf16* __restrict__ B,
+extern "C" __global__ void __launch_bounds__(256) tf_moss_norm(const bf16* X, const bf16* __restrict__ W,
+                                                               const bf16* S, const bf16* B,
                                                                bf16* __restrict__ Y, int width, float eps,
                                                                int modulated) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   __shared__ float part[8];
   const bf16* x = X + (size_t)blockIdx.x * width;
   bf16* y = Y + (size_t)blockIdx.x * width;
@@ -41,11 +44,13 @@ extern "C" __global__ void __launch_bounds__(256) tf_moss_norm(const bf16* __res
 }
 
 // q, k heads RMSNormed, halves (c, c + 64) turned by cos, sin; q | k | v packed for full attention. A warp a head.
-extern "C" __global__ void __launch_bounds__(256) tf_moss_qk(const bf16* __restrict__ QR, const bf16* __restrict__ KR,
-                                                             const bf16* __restrict__ VR, const bf16* __restrict__ NQ,
-                                                             const bf16* __restrict__ NK, const float* __restrict__ CS,
-                                                             const float* __restrict__ SN, bf16* __restrict__ QKV,
+extern "C" __global__ void __launch_bounds__(256) tf_moss_qk(const bf16* QR, const bf16* KR,
+                                                             const bf16* VR, const bf16* __restrict__ NQ,
+                                                             const bf16* __restrict__ NK, const float* CS,
+                                                             const float* SN, bf16* __restrict__ QKV,
                                                              int rows, int heads, int stride, float eps) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int r = blockIdx.x, h = blockIdx.y * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
   if (h >= heads || r >= rows) return;
   const size_t from = (size_t)r * stride + h * 128 + lane * 4;
@@ -83,8 +88,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_moss_qk(const bf16* __restr
 }
 
 // o = situ(h, g) = (4 tanh(g / 4) sigmoid(g)) (25 tanh(h / 25)), each op rounded to bf16; h and g rows `stride` apart.
-extern "C" __global__ void __launch_bounds__(256) tf_moss_situ(const bf16* __restrict__ H, const bf16* __restrict__ G,
+extern "C" __global__ void __launch_bounds__(256) tf_moss_situ(const bf16* H, const bf16* G,
                                                                bf16* __restrict__ O, int width, int stride, int rows) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int c = blockIdx.y * 256 + threadIdx.x, r = blockIdx.x;
   if (c >= width || r >= rows) return;
   const size_t i = (size_t)r * stride + c;
@@ -97,8 +104,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_moss_situ(const bf16* __res
 }
 
 // x = bf16(x + bf16(g * y)) by column; g is a modulation gate, or ones for an ungated residual.
-extern "C" __global__ void __launch_bounds__(256) tf_moss_gate_add(bf16* __restrict__ X, const bf16* __restrict__ Y,
-                                                                   const bf16* __restrict__ G, int width, int rows) {
+extern "C" __global__ void __launch_bounds__(256) tf_moss_gate_add(bf16* X, const bf16* Y,
+                                                                   const bf16* G, int width, int rows) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int c = blockIdx.y * 256 + threadIdx.x, r = blockIdx.x;
   if (c >= width || r >= rows) return;
   const size_t i = (size_t)r * width + c;

@@ -12,8 +12,8 @@ __device__ __forceinline__ float bfr(float v) { return __bfloat162float(__float2
 
 // Block (row, head), thread j: dims j and j + 64 of rows [q | k | v heads of 128]; Q [rows][H], KV [rows][k HK | v HK].
 template <bool TORCH, bool HAS_BIAS = true>  // true: each product and the sum round to bf16 (HF's ops); false: the fp32 sum rounds once
-__device__ __forceinline__ void qkv_rope(const float* __restrict__ ACC, const __nv_bfloat16* __restrict__ BIAS,
-                                         const float* __restrict__ INV, const int* __restrict__ POS,
+__device__ __forceinline__ void qkv_rope(const float* ACC, const __nv_bfloat16* __restrict__ BIAS,
+                                         const float* __restrict__ INV, const int* POS,
                                          __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KV, int H, int HK) {
     const int r = blockIdx.x, h = blockIdx.y, j = threadIdx.x;
     const int64_t at = static_cast<int64_t>(r) * (H + 2 * HK) * HD + h * HD;

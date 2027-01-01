@@ -18,6 +18,14 @@ pub fn chunks(n: usize) usize {
     return (n + chunk - 1) / chunk;
 }
 
+/// Whether the active context's device supports Hopper+ programmatic dependent launches (sm_90+).
+pub fn dependentLaunches(d: *const cuda.Driver) bool {
+    var dev: cuda.abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     mod: cuda.Module,
     unpack: cuda.Function,
@@ -27,6 +35,7 @@ pub const Kernels = struct {
     group_finish: cuda.Function,
     norm: cuda.Function,
     softmax: cuda.Function,
+    pdl: bool = false,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -41,6 +50,7 @@ pub const Kernels = struct {
             .group_finish = try mod.function("tf_md_group_finish"),
             .norm = try mod.function("tf_md_norm"),
             .softmax = try mod.function("tf_md_softmax"),
+            .pdl = dependentLaunches(d),
         };
     }
 
@@ -49,8 +59,8 @@ pub const Kernels = struct {
     }
 };
 
-fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.launch.Dim3, threads: u32, a: *cuda.Args) !void {
-    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = threads } }, s, a);
+fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.launch.Dim3, threads: u32, pdl: bool, a: *cuda.Args) !void {
+    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = threads }, .pdl = pdl }, s, a);
 }
 
 /// z = the latents [rows, columns, 128] with the batch norm undone, each 2 x 2 patch unpacked: [2 rows, 2 columns, 32].
@@ -58,7 +68,7 @@ pub fn unpack(k: *const Kernels, s: cuda.Stream, x: u64, scale: u64, mean: u64, 
     var a: cuda.Args = .{};
     for ([_]u64{ x, scale, mean, z }) |v| a.add(v);
     for ([_]usize{ rows, columns }) |v| a.add(int(v));
-    try go(k.unpack, s, .{ .x = ceil(rows * columns * 4, 8) }, 256, &a);
+    try go(k.unpack, s, .{ .x = ceil(rows * columns * 4, 8) }, 256, k.pdl, &a);
 }
 
 /// y [m, n] = x [m, k] . w + bias (+ r): w is [k, n] rows apart by `ldb`, or [n, k] when `transposed`.
@@ -68,7 +78,7 @@ pub fn gemm(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, bias: u64, r: u64
     for ([_]usize{ m, n, width, lda, ldb }) |v| a.add(int(v));
     a.add(@as(c_int, @intFromBool(transposed)));
     a.add(@as(c_int, @intFromBool(add)));
-    try go(k.gemm, s, .{ .x = ceil(n, 64), .y = ceil(m, 64) }, 256, &a);
+    try go(k.gemm, s, .{ .x = ceil(n, 64), .y = ceil(m, 64) }, 256, k.pdl, &a);
 }
 
 /// A 3x3 convolution's size: its output picture, its channels, and whether x is read nearest from half size.
@@ -81,7 +91,7 @@ pub fn conv3x3(k: *const Kernels, s: cuda.Stream, x: u64, u: u64, bias: u64, r: 
     for ([_]usize{ shape.rows, shape.cols, shape.cin, shape.cout }) |v| a.add(int(v));
     a.add(@as(c_int, @intFromBool(shape.up)));
     a.add(@as(c_int, @intFromBool(add)));
-    try go(k.conv3x3, s, .{ .x = ceil(shape.cout, 32), .y = ceil(shape.rows, 8), .z = ceil(shape.cols, 16) }, 256, &a);
+    try go(k.conv3x3, s, .{ .x = ceil(shape.cout, 32), .y = ceil(shape.rows, 8), .z = ceil(shape.cols, 16) }, 256, k.pdl, &a);
 }
 
 /// A chunk of pixels' sums of a GroupNorm's group, or of (x - mean)^2 when centered, into part [32, chunks].
@@ -90,7 +100,7 @@ pub fn groupPart(k: *const Kernels, s: cuda.Stream, x: u64, stats: u64, part: u6
     for ([_]u64{ x, stats, part }) |v| a.add(v);
     for ([_]usize{ pixels, channels, chunk, chunks(pixels) }) |v| a.add(int(v));
     a.add(@as(c_int, @intFromBool(centered)));
-    try go(k.group_part, s, .{ .x = @intCast(chunks(pixels)) }, @intCast(channels), &a);
+    try go(k.group_part, s, .{ .x = @intCast(chunks(pixels)) }, @intCast(channels), k.pdl, &a);
 }
 
 /// stats' 32 means from part, or (centered) its 32 rstd: 1 / sqrt(var + eps).
@@ -100,7 +110,7 @@ pub fn groupFinish(k: *const Kernels, s: cuda.Stream, part: u64, stats: u64, pix
     for ([_]usize{ pixels, channels, chunks(pixels) }) |v| a.add(int(v));
     a.add(@as(c_int, @intFromBool(centered)));
     a.add(eps);
-    try go(k.group_finish, s, .{ .x = 1 }, 1024, &a);
+    try go(k.group_finish, s, .{ .x = 1 }, 1024, k.pdl, &a);
 }
 
 /// y = GroupNorm(x) by stats (mean, rstd a group) with g and beta, then SiLU when silu; x, y [pixels, channels].
@@ -109,7 +119,7 @@ pub fn norm(k: *const Kernels, s: cuda.Stream, x: u64, stats: u64, g: u64, beta:
     for ([_]u64{ x, stats, g, beta, y }) |v| a.add(v);
     a.add(int(channels));
     a.add(@as(c_int, @intFromBool(silu)));
-    try go(k.norm, s, .{ .x = @intCast(pixels) }, @intCast(channels), &a);
+    try go(k.norm, s, .{ .x = @intCast(pixels) }, @intCast(channels), k.pdl, &a);
 }
 
 /// scores [rows, rows] = softmax(scores * scale) of each row, in place.
@@ -118,7 +128,7 @@ pub fn softmax(k: *const Kernels, s: cuda.Stream, scores: u64, rows: usize, scal
     a.add(scores);
     a.add(int(rows));
     a.add(scale);
-    try go(k.softmax, s, .{ .x = @intCast(rows) }, 256, &a);
+    try go(k.softmax, s, .{ .x = @intCast(rows) }, 256, k.pdl, &a);
 }
 
 test "launch geometry: the channels' tiles, the pixel chunks and the blocks a picture launches" {
@@ -130,4 +140,64 @@ test "launch geometry: the channels' tiles, the pixel chunks and the blocks a pi
     try std.testing.expectEqual(@as(usize, 4096), chunks(1024 * 1024));
     try std.testing.expectEqual(@as(usize, 64), chunks(16384));
     try std.testing.expectEqual(@as(usize, 1), chunks(1));
+}
+
+test "moss_image_decoder: Hopper+ PDL gate and launch attribute dispatch" {
+    const abi = cuda.abi;
+    const Mock = struct {
+        var ctx_res: abi.Result = abi.success;
+        var major: c_int = 8;
+        var plain: usize = 0;
+        var pdl_ex: usize = 0;
+        fn ctxDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev.* = 0;
+            return ctx_res;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.attrs) |attrs| for (attrs[0..cfg.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl_ex += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    Mock.ctx_res = abi.success;
+    Mock.major = 8;
+    try std.testing.expect(!dependentLaunches(&d));
+    Mock.major = 9;
+    try std.testing.expect(dependentLaunches(&d));
+    Mock.ctx_res = abi.error_not_ready;
+    try std.testing.expect(!dependentLaunches(&d));
+
+    const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    const shape: ConvShape = .{ .rows = 8, .cols = 16, .cin = 32, .cout = 32 };
+    var k: Kernels = .{ .mod = .{ .d = &d, .handle = null }, .unpack = f, .gemm = f, .conv3x3 = f, .group_part = f, .group_finish = f, .norm = f, .softmax = f };
+    try std.testing.expect(!k.pdl);
+    Mock.plain = 0;
+    Mock.pdl_ex = 0;
+    for ([_]bool{ false, true }) |en| {
+        k.pdl = en;
+        try unpack(&k, s, 1, 2, 3, 4, 4, 4);
+        try gemm(&k, s, 1, 2, 3, 4, 5, 64, 64, 32, 32, 64, false, false);
+        try conv3x3(&k, s, 1, 2, 3, 4, 5, shape, false);
+        try groupPart(&k, s, 1, 2, 3, 256, 128, false);
+        try groupFinish(&k, s, 1, 2, 256, 128, true, 1e-6);
+        try norm(&k, s, 1, 2, 3, 4, 5, 256, 128, true);
+        try softmax(&k, s, 1, 64, 0.125);
+    }
+    try std.testing.expectEqual(@as(usize, 7), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 7), Mock.pdl_ex);
 }

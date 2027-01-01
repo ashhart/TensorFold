@@ -12,7 +12,7 @@ __device__ __forceinline__ float bfr(float v) { return __bfloat162float(__float2
 
 // Block (row, head of q then k), thread j: dims j and j + 64 of QKV [n][q 12 | k 12 | v 12][128], in place.
 template <bool HF>  // true: fp32 cos and sin as HF's freqs.cos(); false: each rounded to bf16 (the text rotary's)
-__device__ __forceinline__ void rope(__nv_bfloat16* __restrict__ QKV, const int* __restrict__ HW,
+__device__ __forceinline__ void rope(__nv_bfloat16* QKV, const int* HW,
                                      const float* __restrict__ INV) {
     const int r = blockIdx.x, j = threadIdx.x;
     __nv_bfloat16* t = QKV + static_cast<int64_t>(r) * ROW + blockIdx.y * HD;
