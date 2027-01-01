@@ -21,6 +21,8 @@ pub fn canScreenSample(s: lanes.Sampling, has_mask: bool) bool {
     return true;
 }
 
+pub const stack_cap: usize = 256;
+
 /// Pairwise ascending-ID sort + `lanes.gpu_full.sample` over compacted exact `min_p` survivors.
 pub fn sampleFromCompacted(
     gpa: std.mem.Allocator,
@@ -37,14 +39,30 @@ pub fn sampleFromCompacted(
             return a.id < b.id;
         }
     };
-    const pairs = try gpa.alloc(Pair, ids_in.len);
+    const n = ids_in.len;
+    if (n <= stack_cap) {
+        var pairs_buf: [stack_cap]Pair = undefined;
+        var ids_buf: [stack_cap]u32 = undefined;
+        var vals_buf: [stack_cap]f32 = undefined;
+        const pairs = pairs_buf[0..n];
+        for (pairs, ids_in, vals_in) |*p, id, v| p.* = .{ .id = id, .val = v };
+        std.mem.sort(Pair, pairs, {}, Pair.lt);
+        const s_ids = ids_buf[0..n];
+        const s_vals = vals_buf[0..n];
+        for (pairs, s_ids, s_vals) |p, *id, *v| {
+            id.* = p.id;
+            v.* = p.val;
+        }
+        return lanes.gpu_full.sample(gpa, s_vals, s, pos, s_ids);
+    }
+    const pairs = try gpa.alloc(Pair, n);
     defer gpa.free(pairs);
     for (pairs, ids_in, vals_in) |*p, id, v| p.* = .{ .id = id, .val = v };
     std.mem.sort(Pair, pairs, {}, Pair.lt);
 
-    const s_ids = try gpa.alloc(u32, pairs.len);
+    const s_ids = try gpa.alloc(u32, n);
     defer gpa.free(s_ids);
-    const s_vals = try gpa.alloc(f32, pairs.len);
+    const s_vals = try gpa.alloc(f32, n);
     defer gpa.free(s_vals);
     for (pairs, s_ids, s_vals) |p, *id, *v| {
         id.* = p.id;
@@ -103,7 +121,7 @@ pub fn encodeSampleMinP(
         a.add(layout.ptr(hs_buf, layout.off_b_proxy));
         a.add(layout.ptr(hs_buf, layout.off_b_seed));
         a.add(layout.ptr(hs_buf, layout.off_b_ub));
-        try hs.launch(f.scan_r1, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 } }, stream, &a);
+        try hs.launch(f.scan_r1, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 }, .pdl = f.pdl }, stream, &a);
     } else {
         var a = Args{};
         a.add(x.ptr);
@@ -118,7 +136,7 @@ pub fn encodeSampleMinP(
         a.add(layout.ptr(hs_buf, layout.off_b_proxy));
         a.add(layout.ptr(hs_buf, layout.off_b_seed));
         a.add(layout.ptr(hs_buf, layout.off_b_ub));
-        try hs.launch(if (rows <= 4) f.scan_mr else f.scan_r8, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 } }, stream, &a);
+        try hs.launch(if (rows <= 4) f.scan_mr else f.scan_r8, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 }, .pdl = f.pdl }, stream, &a);
     }
 
     // 3. Fused top-1 seed selection + exact seed eval.
@@ -146,4 +164,44 @@ pub fn encodeSampleMinP(
 
     // 5. Exact rescore on compacted suspect blocks (sample mode = 1).
     try hs.launchRescore(f, stream, proxy, lo, hi, x, x_stride, hs_buf, layout, 1, s_cap);
+}
+
+test "head_screen_sample: stack fast-path, boundary 256, and heap fallback match bit-for-bit" {
+    const t = std.testing;
+    const gpa = t.allocator;
+    const s: lanes.Sampling = .{ .seed = 2027, .temperature = 0.8, .top_k = 0, .top_p = 1.0, .min_p = 0.01 };
+    for ([_]usize{ 12, stack_cap, stack_cap + 64 }) |n| {
+        const ids = try gpa.alloc(u32, n);
+        defer gpa.free(ids);
+        const vals = try gpa.alloc(f32, n);
+        defer gpa.free(vals);
+        const sorted_ids = try gpa.alloc(u32, n);
+        defer gpa.free(sorted_ids);
+        const sorted_vals = try gpa.alloc(f32, n);
+        defer gpa.free(sorted_vals);
+        for (0..n) |i| {
+            const id: u32 = @intCast(i * 3 + 7);
+            const v: f32 = 10.0 - @as(f32, @floatFromInt(i % 19)) * 0.125;
+            sorted_ids[i] = id;
+            sorted_vals[i] = v;
+            ids[n - 1 - i] = id;
+            vals[n - 1 - i] = v;
+        }
+        for ([_]u32{ 0, 5, 42 }) |pos| {
+            const want = try lanes.gpu_full.sample(gpa, sorted_vals, s, pos, sorted_ids);
+            const got = try sampleFromCompacted(gpa, ids, vals, s, pos);
+            try t.expectEqual(want, got);
+        }
+    }
+    try t.expectError(error.EmptyScreenSurvivors, sampleFromCompacted(gpa, &.{}, &.{}, s, 0));
+}
+
+test "head_screen: pdlSupported enables sm_90+ and disables pre-Hopper" {
+    const t = std.testing;
+    try t.expect(!hs.pdlSupported(0));
+    try t.expect(!hs.pdlSupported(80));
+    try t.expect(!hs.pdlSupported(89));
+    try t.expect(hs.pdlSupported(90));
+    try t.expect(hs.pdlSupported(120));
+    try t.expect(hs.pdlSupported(121));
 }

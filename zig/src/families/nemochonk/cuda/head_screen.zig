@@ -1,5 +1,6 @@
 //! Certified-lossless 0-ULP 4-bit Shadow Proxy LM Head + exact min_p cutoff for NemoChonk CUDA.
 const std = @import("std");
+const builtin = @import("builtin");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const kt = @import("kernel_types.zig");
@@ -133,6 +134,10 @@ pub const Proxy = struct {
     bytes: usize = 0,
 };
 
+pub fn pdlSupported(cap: u32) bool {
+    return cap >= 90;
+}
+
 pub const Funcs = struct {
     pack_lbf11: Function,
     pack_bf16: Function,
@@ -148,8 +153,10 @@ pub const Funcs = struct {
     fallback_lbf11: Function,
     fallback_bf16: Function,
     finalize: Function,
+    pdl: bool = false,
 
     pub fn load(mod: Module) !Funcs {
+        const pdl = if (builtin.is_test) false else pdlSupported(mod.d.currentCapability() catch 0);
         return .{
             .pack_lbf11 = try mod.function("nc_hs_pack_lbf11"),
             .pack_bf16 = try mod.function("nc_hs_pack_bf16"),
@@ -165,6 +172,7 @@ pub const Funcs = struct {
             .fallback_lbf11 = try mod.function("nc_hs_fallback_lbf11"),
             .fallback_bf16 = try mod.function("nc_hs_fallback_bf16"),
             .finalize = try mod.function("nc_hs_finalize"),
+            .pdl = pdl,
         };
     }
 };
@@ -327,7 +335,7 @@ pub fn encodeGreedy(
         a.add(layout.ptr(hs_buf, layout.off_b_proxy));
         a.add(layout.ptr(hs_buf, layout.off_b_seed));
         a.add(layout.ptr(hs_buf, layout.off_b_ub));
-        try launch(f.scan_r1, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 } }, stream, &a);
+        try launch(f.scan_r1, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 }, .pdl = f.pdl }, stream, &a);
     } else {
         var a = Args{};
         a.add(x.ptr);
@@ -342,7 +350,7 @@ pub fn encodeGreedy(
         a.add(layout.ptr(hs_buf, layout.off_b_proxy));
         a.add(layout.ptr(hs_buf, layout.off_b_seed));
         a.add(layout.ptr(hs_buf, layout.off_b_ub));
-        try launch(if (rows <= 4) f.scan_mr else f.scan_r8, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 } }, stream, &a);
+        try launch(if (rows <= 4) f.scan_mr else f.scan_r8, .{ .grid = .{ .x = scan_grid }, .block = .{ .x = 128 }, .pdl = f.pdl }, stream, &a);
     }
 
     // 3. Fused top-1 seed selection + exact LBF11/BF16 seed evaluation.
@@ -540,5 +548,7 @@ fn launchFallback(
 }
 
 test {
+    _ = hs_sample;
+    _ = @import("cublas.zig");
     _ = @import("head_screen_test.zig");
 }
