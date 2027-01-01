@@ -1,0 +1,439 @@
+{
+ "tool": "bench_concurrent.py --tokens 256 --temperatures 0, --myelin servers, tf-myelin v0.3.0",
+ "runs": [
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    311.77245929044875,
+    309.8292670184016,
+    385.5845438138596
+   ]
+  },
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    264.5852025469968,
+    284.06403048751287,
+    355.4681599529997
+   ]
+  },
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    354.5042534967063,
+    293.4386911060961,
+    289.315830549565
+   ]
+  },
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    325.33520390764016,
+    266.62078056912884,
+    268.990796977671
+   ]
+  },
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    357.00262954387836,
+    293.3895628325627,
+    289.08777780522325
+   ]
+  },
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    325.60707726954547,
+    260.9738741089449,
+    325.477680875487
+   ]
+  },
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    385.194771434588,
+    310.9450326723216,
+    309.59101974819157
+   ]
+  },
+  {
+   "server": "mlong1",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    283.006899298961,
+    355.59262550552995,
+    283.3548604279923
+   ]
+  },
+  {
+   "server": "mlong2",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    296.0132635899794,
+    353.05480703627603,
+    296.20228018702494
+   ]
+  },
+  {
+   "server": "mlong2",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    271.17206496970175,
+    269.0963783219081,
+    269.72944301032857
+   ]
+  },
+  {
+   "server": "mlong2",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    390.6435071648966,
+    309.02128177299136,
+    304.6977542016113
+   ]
+  },
+  {
+   "server": "mlong2",
+   "build": "main",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    356.4817194151791,
+    276.606607998645,
+    282.69866662266907
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    481.32663530264637
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    431.3918833837046
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    462.0057022258073
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    413.9439627681057
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    461.8059546945867
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    413.9885479454488
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    480.33006213610304
+   ]
+  },
+  {
+   "server": "pilot",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    430.9645683012342
+   ]
+  },
+  {
+   "server": "plong1",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    473.49986812651565,
+    473.75011656823847,
+    472.9961009967213
+   ]
+  },
+  {
+   "server": "plong1",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    377.80676632994755,
+    377.8340068297637,
+    423.70434371121155
+   ]
+  },
+  {
+   "server": "plong1",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    461.3586195666059,
+    461.6078028663032,
+    461.790983902126
+   ]
+  },
+  {
+   "server": "plong1",
+   "build": "pairs",
+   "first_prompt": "long",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    414.19225708489296,
+    412.7659330754424,
+    370.09599283795734
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    472.1212407346589
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    377.5175121076951
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    463.2254966236906
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    415.24683933955396
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    462.65062864213724
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    371.5725787419177
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    472.10849357984455
+   ]
+  },
+  {
+   "server": "short1",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    377.4626838161321
+   ]
+  },
+  {
+   "server": "short2",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "off",
+   "prompt": "code",
+   "tok_s": [
+    462.8056493677263,
+    462.95496925423186,
+    462.33086127218866
+   ]
+  },
+  {
+   "server": "short2",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "off",
+   "prompt": "chat",
+   "tok_s": [
+    370.6692903190057,
+    371.8853152102704,
+    370.4100307384624
+   ]
+  },
+  {
+   "server": "short2",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "on",
+   "prompt": "code",
+   "tok_s": [
+    471.98652940985227,
+    471.48945807294785,
+    472.06888638493064
+   ]
+  },
+  {
+   "server": "short2",
+   "build": "pairs",
+   "first_prompt": "short",
+   "tuned_kernels": "on",
+   "prompt": "chat",
+   "tok_s": [
+    422.16092748576796,
+    377.7515625252986,
+    379.1622789365324
+   ]
+  },
+  {
+   "server": "short16",
+   "build": "pairs",
+   "first_prompt": "short",
+   "requests": 16,
+   "prompt": "chat",
+   "tok_s_on": [
+    359.5995145504247,
+    359.7354965314096,
+    359.93022380909434
+   ],
+   "tok_s_off": [
+    350.9521289572641,
+    357.86973044233736,
+    356.64775366570774
+   ]
+  },
+  {
+   "server": "short16",
+   "build": "pairs",
+   "first_prompt": "short",
+   "requests": 16,
+   "prompt": "code",
+   "tok_s_on": [
+    360.47269500876126,
+    355.4207099272362,
+    356.4758353421215
+   ],
+   "tok_s_off": [
+    354.37425144599763,
+    357.10689325549214,
+    347.6402885763631
+   ]
+  }
+ ]
+}
