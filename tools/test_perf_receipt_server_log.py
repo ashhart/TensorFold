@@ -269,6 +269,69 @@ class PerfReceiptVerboseChildTests(unittest.TestCase):
             self.assertIsNone(proc._tf_log_file)
             self.assertIsNotNone(proc.returncode)
 
+    def test_start_server_refuses_lossy_serve_args_before_spawning(self):
+        bad_cases = (
+            ["--kv-cache", "fp8"],
+            ["--kv-cache=int8"],
+            ["--kv-cache", "q4"],
+            ["--kv-cache"],
+            ["--allow-lossy"],
+            ["--fast-math"],
+            ["--use-fast-math"],
+            ["--layer-skip"],
+            ["--kv-evict"],
+            ["--approx-mode"],
+        )
+        for extra in bad_cases:
+            with self.subTest(extra=extra), mock.patch.object(
+                prs.subprocess, "Popen", side_effect=AssertionError("must not spawn")
+            ):
+                with self.assertRaises(ValueError):
+                    prs.start_server("unused-server", "unused-model", 1, extra)
+
+        for good in (
+            ["--kv-cache", "bf16", "--context", "32768"],
+            ["--kv-cache=fp16", "--parallel", "4"],
+            [],
+        ):
+            with self.subTest(good=good):
+                prs.reject_non_exact_args(good)
+
+        for bad_env in (
+            {"TF_ANE_COLUMNS": "4"},
+            {"TF_NEMOCHONK_MOE_COMPACT": "1"},
+            {"TF_NEMOCHONK_ADAPTIVE_TOPK": "1"},
+            {"TF_CLEF_FAST_EXPERTS": "1"},
+            {"TF_FOO_LOSSY": "1"},
+            {"TF_FOO_KV_FP8": "1"},
+            {"TF_FOO_FAST_MATH": "1"},
+        ):
+            with self.subTest(bad_env=bad_env), self.assertRaises(ValueError):
+                prs.reject_non_exact_env(bad_env)
+
+        prs.reject_non_exact_env({
+            "TF_NEMOCHONK_GRAPHS": "1",
+            "TF_QWEN27_SLOT_RESUME": "0",
+            "TF_DSV41_KV_SPLIT_COMPACT": "1",
+        })
+
+    def test_perf_receipt_cli_refuses_lossy_serve_arg_with_exit_2(self):
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            with self.assertRaises(SystemExit) as ctx:
+                pr.main([
+                    "run",
+                    "--base-url", "http://127.0.0.1:8080",
+                    "--head-url", "http://127.0.0.1:8081",
+                    "--checkpoint-id", "org/model@rev",
+                    "--chip", "gb10",
+                    "--claim", "test",
+                    "--serve-arg=--kv-cache=fp8",
+                    "--out", "/tmp/unused-receipt.json",
+                ])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("refused --kv-cache", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

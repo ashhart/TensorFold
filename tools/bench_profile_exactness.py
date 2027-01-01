@@ -10,6 +10,7 @@ import re
 
 from bench_profile_guards import (BACKENDS, REQUIRED_LEVELS, Verdict, compare_keys, compare_rows, count, described,
                                   private_problem, redacted, words)
+import perf_receipt_server as exact_guard
 
 EXACTNESS_GATES = ("drafted == plain", "repeat == first", "concurrent == solo", "resumed == fresh")
 BINDING_KEYS = ("name", "family", "checkpoint", "prompts", "conversation", "sampled", "tokens", "seed", "levels",
@@ -74,6 +75,10 @@ def metadata_check(meta, verdict: Verdict) -> None:
     if "fast-exact" in switch.lower() or "profile" in switch.lower():
         verdict.fail("metadata", "--switch names a profile; name the opt-in switch it would enable (a TF_* switch "
                                  "or an option), never a profile the project refuses")
+    try:
+        exact_guard.reject_non_exact_switch(switch)
+    except ValueError as err:
+        verdict.fail("metadata", f"--switch {err}")
 
 
 def arm_binding(meta, profile, arm: str, verdict: Verdict) -> None:
@@ -97,6 +102,11 @@ def arm_binding(meta, profile, arm: str, verdict: Verdict) -> None:
     lost = [level for level in REQUIRED_LEVELS if not has_level(levels, level)]
     if lost:
         verdict.fail("conformance", f"{arm}: profile levels {described(levels)} miss {lost}")
+    try:
+        exact_guard.reject_non_exact_args(profile.get("serve", []))
+        exact_guard.reject_non_exact_env(profile.get("fresh_env", {}))
+    except ValueError as err:
+        verdict.fail("conformance", f"{arm}: profile {err}")
 
 
 def conformance_shape(doc, arm: str, verdict: Verdict) -> bool:

@@ -198,6 +198,28 @@ class BenchProfileQualifyGuardsTests(unittest.TestCase):
         bad_verdict = json.loads((out_bad / "qualification.json").read_text(encoding="utf-8"))
         self.assertTrue(any("receipt profile differs from captured --profile-json" in f for f in bad_verdict["failures"]))
 
+    def test_metadata_and_profile_reject_lossy_switches_and_serve_flags(self):
+        import bench_profile_exactness as exactness
+        from bench_profile_guards import Verdict
+
+        for bad_switch in ("--kv-cache fp8", "--allow-lossy", "TF_NEMOCHONK_MOE_COMPACT=1", "TF_TEST_LOSSY=1"):
+            with self.subTest(switch=bad_switch):
+                v = Verdict()
+                exactness.metadata_check(
+                    {"family": "qwen3_5", "backend": "cuda", "checkpoint": "Org/Model@rev", "switch": bad_switch}, v
+                )
+                self.assertTrue(v.failures, f"expected refusal for {bad_switch}")
+
+        v = Verdict()
+        exactness.arm_binding(
+            {"family": "qwen3_5", "backend": "cuda", "checkpoint": "Org/Model@rev", "switch": "TF_X=1"},
+            {"family": "qwen3_5 on CUDA", "checkpoint": "Org/Model@rev", "levels": [1, 2, 4],
+             "serve": ["--kv-cache", "fp8"]},
+            "candidate",
+            v,
+        )
+        self.assertTrue(any("refused --kv-cache" in f for f in v.failures), v.failures)
+
 
 if __name__ == "__main__":
     unittest.main()
