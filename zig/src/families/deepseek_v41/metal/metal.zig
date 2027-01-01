@@ -87,6 +87,7 @@ test {
     _ = @import("xnax_unpack_test.zig");
     _ = @import("moe_order_test.zig");
     _ = @import("exl3_lane_test.zig");
+    _ = @import("draft_oqh.zig");
     if (@import("builtin").os.tag == .macos) _ = @import("oqh_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());

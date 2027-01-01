@@ -54,6 +54,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Fix silent tool-call drops on malformed or split streaming envelopes while preserving exact prose and tool output (#12981)
 
+- dsv41 Metal: gate packed oQh DSpark on explicit opt-in (#13035).
+
 - Wire five previously unreferenced CPU unit test suites into CI (#12972)
 
 - Dispatch mixed Qwen4 UTQ expert rates in one grid and reuse dense weight tiles across decode rows on SM120 CUDA (#12882).

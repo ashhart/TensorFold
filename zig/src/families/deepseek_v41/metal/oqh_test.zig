@@ -236,3 +236,140 @@ test "grouped wo_a transposes rows and MXFP8 uses a scale per row per 32 inputs"
         try std.testing.expectEqual(@as(u16, 0), z.ptr(u16)[1]);
     }
 }
+test "oQh local DSpark checkpoint and sampled main projection" {
+    const sys = @import("sys");
+    const dir = sys.environment.Process.get(.{}, "TF_DSV41_TEST_DRAFT_DIR") orelse return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const path = try std.fs.path.join(a, &.{ dir, "config.json" });
+    defer a.free(path);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(64 << 20));
+    defer a.free(bytes);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
+    defer parsed.deinit();
+    var pack = try @import("dsv41").pack.Pack.open(a, std.testing.io, dir);
+    defer pack.deinit();
+    const draft = @import("draft_oqh.zig");
+    const report = try draft.validate(&pack, parsed.value.object);
+    const cfg = try @import("dsv41").config.Config.parseMetadata(a, bytes);
+    var plan = @import("weights.zig").Loader{ .a = a, .pack = &pack };
+    defer plan.items.deinit(a);
+    var offsets: [24]@import("weights.zig").Place = undefined;
+    for (0..3) |i| {
+        _ = try draft.planStage(&plan, &cfg, @intCast(i), &offsets);
+    }
+    try std.testing.expect(plan.size < report.bytes and plan.size > 7 * 1024 * 1024 * 1024);
+    try std.testing.expect(report.mx8 == 22 and report.mx4 == 9 and report.plain == 50);
+    const key = "language_model.mtp.0.main_proj";
+    const winfo = try pack.need(key ++ ".weight");
+    const sinfo = try pack.need(key ++ ".scales");
+    const k = 15360;
+    const n = 8;
+    const d = try mtl.Device.init();
+    defer d.deinit();
+    const q = try d.queue();
+    defer q.deinit();
+    var pipes = try oqh.Pipelines.load(d);
+    defer pipes.deinit();
+    try checkDraftDown(d, &pack);
+    const buf = try d.buffer(180000, 0);
+    defer buf.deinit();
+    const x: Ref = .{ .buf = buf, .off = 0 };
+    const w: Ref = .{ .buf = buf, .off = 32768 };
+    const sc: Ref = .{ .buf = buf, .off = 156672 };
+    const y: Ref = .{ .buf = buf, .off = 163840 };
+    const ids = [_]usize{ 0, 1, 31, 32, 127, 511, 3072, 5119 };
+    for (ids, 0..) |id, j| {
+        try pack.read(std.testing.io, winfo, .{ .offset = id * k, .len = k }, w.ptr(u8)[j * k ..][0..k]);
+        try pack.read(std.testing.io, sinfo, .{ .offset = id * (k / 32), .len = k / 32 }, sc.ptr(u8)[j * (k / 32) ..][0 .. k / 32]);
+    }
+    const quant = @import("core").contract.quant;
+    for ([_]usize{ 0, 31, 32, 511, 4096, 15359, k }) |col| {
+        @memset(x.ptr(u16)[0..k], 0);
+        if (col < k) x.ptr(u16)[col] = 0x3f80 else {
+            for (0..k) |i| x.ptr(u16)[i] = if (i % 7 < 3) 0xbf00 else 0x3e80;
+        }
+        const cb = q.commandBuffer();
+        const enc = cb.compute(.concurrent);
+        try oqh.aux(pipes, enc, x, w, sc, y, 1, 0, k, n);
+        enc.end();
+        cb.commit();
+        try cb.waitWithin(15000);
+        try std.testing.expect(cb.status() == .completed);
+        for (0..n) |row| {
+            const start = row * k;
+            if (col < k) {
+                const at = start + col;
+                const want = quant.mxfp8(w.ptr(u8)[at], sc.ptr(u8)[at / 32]).round(quant.bf16);
+                try std.testing.expect(quant.bf16.same(want, y.ptr(u16)[row]));
+            } else {
+                var acc: f64 = 0;
+                for (0..k) |i| {
+                    const at = start + i;
+                    acc += ref.bf(x.ptr(u16)[i]) * quant.mxfp8(w.ptr(u8)[at], sc.ptr(u8)[at / 32]).toF64();
+                }
+                try std.testing.expect(ref.close(ref.bf(y.ptr(u16)[row]), acc, true));
+            }
+        }
+    }
+}
+test "oQh stacked draft experts expose exact disjoint spans" {
+    const d = @import("draft_oqh.zig");
+    const p = try d.expertRange(128 * 64, 127);
+    try std.testing.expect(p.offset == 127 * 64 and p.len == 64);
+    try std.testing.expectError(error.BadDraftShape, d.expertRange(128 * 64, 128));
+    try std.testing.expectError(error.BadDraftShape, d.expertRange(127, 0));
+    try std.testing.expectError(error.BadDraftShape, d.expertRange(0, 0));
+}
+fn checkDraftDown(d: mtl.Device, pack: *const @import("dsv41").pack.Pack) !void {
+    const ex = @import("experts.zig");
+    const draft = @import("draft_oqh.zig");
+    const quant = @import("core").contract.quant;
+    const q = try d.queue();
+    defer q.deinit();
+    var pipes = try ex.Pipelines.load(std.testing.allocator, d);
+    defer pipes.deinit();
+    const buf = try d.buffer(98304, 0);
+    defer buf.deinit();
+    const code = buf.slice(u8, 36864);
+    const scale = buf.slice(u8, 40960)[36864..39168];
+
+    const ptrs: [*]ex.ExpertPtrs = @ptrCast(@alignCast(buf.contents() + 40960));
+    const route: ex.Route = .{ .ids = .{ .buf = buf, .off = 49152 }, .weights = .{ .buf = buf, .off = 49408 }, .slots = .{ .buf = buf, .off = 49664 }, .nslots = .{ .buf = buf, .off = 49920 }, .pairs = .{ .buf = buf, .off = 50176 }, .where = .{ .buf = buf, .off = 50432 } };
+    const input: Ref = .{ .buf = buf, .off = 53248 };
+    const output: Ref = .{ .buf = buf, .off = 61440 };
+    const c: ex.Call = .{ .rows = 1, .k = 32, .n = 2304, .experts = 128, .topk = 1 };
+    try ex.check(c);
+    for (0..3) |stage| for ([_]u32{ 0, 63, 127 }) |id| {
+        const start: u32 = if (id == 0) 0 else 5120 - 32;
+        try draft.expertRows(pack, std.testing.io, @intCast(stage), 2, id, start, code, scale);
+        const idptr: *u32 = @ptrCast(@alignCast(buf.contents() + route.ids.off));
+        idptr.* = id;
+        ptrs[id] = .{ .w1p = 0, .w1s = 0, .w3p = 0, .w3s = 0, .w2p = buf.gpuAddress(), .w2s = buf.gpuAddress() + 36864 };
+        for ([_]usize{ 0, 1, 31, 32, 2303, 2304 }) |col| {
+            @memset(input.ptr(u16)[0..2304], 0);
+            if (col < 2304) input.ptr(u16)[col] = 0x3f80 else {
+                for (0..2304) |i| input.ptr(u16)[i] = if (i % 3 == 0) 0xbf00 else 0x3e80;
+            }
+            const cb = q.commandBuffer();
+            const e = cb.compute(.concurrent);
+            ex.use(e, &.{buf});
+            ex.plan(&pipes, e, route, c);
+            e.barrier();
+            ex.down(&pipes, e, .{ .buf = buf, .off = input.off }, .{ .buf = buf, .off = 40960 }, route, .{ .buf = buf, .off = output.off }, c);
+            e.end();
+            cb.commit();
+            try cb.waitWithin(15000);
+            try std.testing.expect(cb.status() == .completed);
+            for (0..32) |row| {
+                var total: f64 = 0;
+                for (0..2304) |j| {
+                    if (col < 2304 and j != col) continue;
+                    const at = row * 2304 + j;
+                    const nibble = (code[at / 2] >> @intCast(4 * (at % 2))) & 15;
+                    total += ref.bf(input.ptr(u16)[j]) * quant.mxfp4(nibble, scale[at / 32]).toF64();
+                }
+                try std.testing.expect(ref.close(ref.bf(output.ptr(u16)[row]), total, true));
+            }
+        }
+    };
+}

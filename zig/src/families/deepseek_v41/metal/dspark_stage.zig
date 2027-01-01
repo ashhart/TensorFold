@@ -217,6 +217,7 @@ pub fn ingest(x: *const Ctx, e: mtl.ComputeEncoder, d: *const dw.Weights, taps: 
 
 /// Dense FP8 projection for ingest: decode kernels up to 16 rows, bit-equal prompt MMA above 16 rows.
 fn projIngest(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref) !void {
+    if (w.mxfp8) return x.proj(e, in, w, out, false);
     if (x.rows > pipelines.max_rows) {
         const m = pipelines.fp8_mma;
         return m.encode(&x.p.mma, e, ctx_.cv(m.Ref, in), ctx_.cv(m.Ref, w.w), ctx_.cv(m.Ref, w.s), ctx_.cv(m.Ref, out), .{ .k = w.k, .n = w.n, .rows = x.rows, .out = .bf16 });
@@ -245,6 +246,7 @@ fn encodeNax32(nax32: *const [2][2]mtl.Pipeline, e: mtl.ComputeEncoder, in: Ref,
 
 /// Wide-K main_proj (K=15360): NAX32 when fp8_dec is active, else bit-equal fp8_tile at 1..16 rows.
 fn projMain(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref) !void {
+    if (w.mxfp8) return x.proj(e, in, w, out, false);
     if (x.p.fp8_dec != null and x.rows <= pipelines.max_rows) return x.proj(e, in, w, out, false);
     if (x.rows <= pipelines.max_rows and pipelines.fp8.splitOf(w.k) == 1) {
         const t = pipelines.fp8_tile;
@@ -339,7 +341,7 @@ fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring
     const D = c.head_dim;
     const table = x.table(w.layer);
     // wq_a and the key's wkv both read hq; fuse via projDual when fp8_dec is active
-    if (x.p.fp8_dec != null and w.x3 == null) {
+    if (x.p.fp8_dec != null and w.x3 == null and !w.wq_b.mxfp8) {
         try x.projDual(e, s.hq, ctx_.fp8Of(w, .wq_a) orelse return error.MissingProjection, s.qa, ctx_.fp8Of(w, .wkv) orelse return error.MissingProjection, s.kv);
     } else {
         try x.lin(e, s.hq, w, .wq_a, s.qa);
@@ -370,13 +372,13 @@ fn attention(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ring
     }
     e.barrier();
     if (fin) |m| pipelines.fused.mixFinish(&x.p.fused, e, m, R);
-    if (x.p.decode_fused != null and w.x3 == null and R <= pipelines.max_rows and c.q_lora % 32 == 0 and (c.heads * D) % 32 == 0 and D >= 64) {
+    if (x.p.decode_fused != null and w.x3 == null and !w.wq_b.mxfp8 and R <= pipelines.max_rows and c.q_lora % 32 == 0 and (c.heads * D) % 32 == 0 and D >= 64) {
         const wb = ctx_.fp8Of(w, .wq_b) orelse return error.MissingProjection;
         pipelines.decode_fused.wqbRope(&x.p.decode_fused.?, e, s.qrq, wb.w, wb.s, s.q, s.qrope, rows.pos, table, wb.k, wb.n, R, D, @intCast(x.tables.positions));
         e.barrier();
     } else {
         if (x.p.fp8_dec) |*dp| {
-            if (w.x3 == null) {
+            if (w.x3 == null and !w.wq_b.mxfp8) {
                 const wb = ctx_.fp8Of(w, .wq_b) orelse return error.MissingProjection;
                 if (dp.nax32 != null and fitsNax32(wb, R)) encodeNax32(&dp.nax32.?, e, s.qrq, wb, s.q, R, false) else try x.lin(e, s.qrq, w, .wq_b, s.q);
             } else try x.lin(e, s.qrq, w, .wq_b, s.q);

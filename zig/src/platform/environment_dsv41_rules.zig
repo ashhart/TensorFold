@@ -105,6 +105,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_CHUNK_SOLO", .scope = .metal, .kind = .u32, .only = &.{ 0, 4096, 8192 }, .forms = "0, 4096 or 8192 (only widens above the hardware-selected base chunk; default 0)" },
     .{ .name = "TF_DSV41_MARKOV_GPU", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0 draws DSpark drafts on the host from each row's 64 best logits; default 1)" },
     .{ .name = "TF_DSV41_MARKOV_TOPK", .scope = .metal, .kind = .u32, .max = 256, .forms = "0 (full-vocab GPU chain only) or 1 to 256 top-K candidates for filtered GPU Markov sampling (default 64)" },
+    .{ .name = "TF_LOCAL_OQH_MTP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; packed oQh drafts require TF_DSV41_DSPARK_BLOCK=5)" },
     .{ .name = "TF_DSV41_DSPARK_BLOCK", .scope = .metal, .kind = .u32, .forms = "a whole DSpark block of 1 to 15 drafts, 0 for the checkpoint's (default 7)" },
     .{ .name = "TF_DSV41_FRONT_STAGE", .scope = .dsv41, .kind = .flag, .trim = " \t\r\n", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_FRONT_ONCE", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },

@@ -433,7 +433,7 @@ pub fn loadStored(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *c
         .release_fp8 => try loadFp8(&w, &l, a, io, device, block, c, layer, use_tfq6),
         .oqh => {
             if (use_tfq6) return error.UnsupportedProjection;
-            try oqh_weights.load(&w, &l, io, device, c, layer, &off);
+            if (layer >= c.layers) try @import("draft_oqh.zig").loadStage(&w, &l, io, device, c, layer, &off) else try oqh_weights.load(&w, &l, io, device, c, layer, &off);
         },
         .exl3 => try x3w.load(&w, &l, a, io, device, block, c, layer),
     }

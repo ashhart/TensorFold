@@ -133,8 +133,8 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     var first: [32]u8 = undefined;
     var last: [32]u8 = undefined;
     var mb: [96]u8 = undefined;
-    const b0 = try blockOf(0, &first);
-    const bl = try blockOf(c.mtp_layers - 1, &last);
+    const b0 = if (stored == .oqh) "language_model.mtp.0" else try blockOf(0, &first);
+    const bl = if (stored == .oqh) "language_model.mtp.2" else try blockOf(c.mtp_layers - 1, &last);
     const main_k = @as(u32, @intCast(c.dspark_targets.len)) * c.hidden;
     // main_proj as the drafter is stored: a trellis group, or the release's FP8 projection
     var proj: weights.Fp8Place = undefined;
@@ -142,7 +142,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     if (stored == .exl3) {
         proj3 = try x3w.group(&l, try std.fmt.bufPrint(&mb, "{s}.{s}", .{ b0, host.names.dspark_main_proj }), main_k, c.hidden);
     } else {
-        proj = try l.fp8(b0, host.names.dspark_main_proj, main_k, c.hidden);
+        proj = if (stored == .oqh) try @import("draft_oqh.zig").mainPlace(&l) else try l.fp8(b0, host.names.dspark_main_proj, main_k, c.hidden);
     }
     const mn = try l.native(b0, try spec(c, "main_norm.weight"));
     const nn = try l.native(bl, try spec(c, "norm.weight"));
@@ -156,6 +156,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
         w.main_proj = .{ .w = .{ .buf = arena }, .s = .{ .buf = arena }, .k = 0, .n = 0 };
     } else {
         w.main_proj = weights.fix(arena, proj);
+        w.main_proj.mxfp8 = stored == .oqh;
     }
     w.main_norm = mn.ref(arena);
     w.norm = nn.ref(arena);
@@ -167,7 +168,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const P
     errdefer a.free(w.markov_head);
     w.conf = try readConf(a, io, pack, try std.fmt.bufPrint(&nb, "{s}.{s}", .{ bl, host.names.dspark_confidence }), c.hidden + c.dspark_markov_rank);
     errdefer if (w.conf) |v| a.free(v);
-    w.head = try dspark_head.load(a, io, device, pack, c);
+    w.head = if (stored == .oqh) null else try dspark_head.load(a, io, device, pack, c);
     return w;
 }
 

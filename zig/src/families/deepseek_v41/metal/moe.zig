@@ -152,7 +152,7 @@ pub fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, i
     const s = x.s;
     const w1 = w.shared[0];
     const w3 = w.shared[2];
-    if (w1.oqh != null or w1.w.buf.id != w3.w.buf.id or w1.s.buf.id != w3.s.buf.id) {
+    if (w1.mxfp8 or w3.mxfp8 or w1.oqh != null or w1.w.buf.id != w3.w.buf.id or w1.s.buf.id != w3.s.buf.id) {
         try x.proj(e, in, w1, s.sg, false);
         return x.proj(e, in, w3, s.su, false);
     }
