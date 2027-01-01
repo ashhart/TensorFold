@@ -107,6 +107,7 @@ __device__ __forceinline__ float block_sum_serial(float v, float* scratch) {
     return total;
 }
 
+#ifdef __CUDACC__
 __device__ __forceinline__ double block_sum_d_ru(double v, double* smem4) {
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
@@ -121,6 +122,7 @@ __device__ __forceinline__ double block_sum_d_ru(double v, double* smem4) {
     __syncthreads();
     return out;
 }
+#endif
 
 __device__ __forceinline__ float rms_scale(float ss, int width, float eps) {
     return __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(ss, static_cast<float>(width)), eps)));
