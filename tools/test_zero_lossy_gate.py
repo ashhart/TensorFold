@@ -59,6 +59,25 @@ FAST_LINES = {
     'const float y = fast::exp(x);': 'Metal fast-math function',
     'out[i] = metal::fast::exp(v - m);': 'Metal fast-math function',
 }
+KV_LBL = 'KV cache quantization switch or scheme'
+SKIP_LBL = 'layer skipping, early exiting, token pruning, expert dropping or step caching switch'
+ACT_LBL = 'online activation quantization switch (8-bit activation matmul)'
+RUNTIME_LOSSY_LINES = {
+    'options.kv_quant = true;': KV_LBL, 'pub var fp8_kv: bool = false;': KV_LBL,
+    'const m = .int8_kv;': KV_LBL, 'const m = .q8_kv;': KV_LBL, 'const m = .q4_kv;': KV_LBL,
+    'const k = cache_type_k;': KV_LBL, 'const v = cache_type_v;': KV_LBL,
+    'const cfg = .{ .manifold_kv = true };': KV_LBL, 'const use_turboquant = true;': KV_LBL,
+    'const use_polarquant = true;': KV_LBL, 'const use_kivi = true;': KV_LBL, 'const use_qjl = true;': KV_LBL,
+    'const flag = "--kv-cache fp8";': KV_LBL, 'const kv_dtype = "fp8";': KV_LBL,
+    'const e = "TF_Q_FP8_KV";': KV_LBL, 'const e = "TF_Q_KV_QUANT";': KV_LBL,
+    'options.layer_skip = true;': SKIP_LBL, 'pub var early_exit: bool = false;': SKIP_LBL,
+    'fn drop_expert(i: u32) void {}': SKIP_LBL, 'fn token_prune(n: usize) void {}': SKIP_LBL,
+    'const use_snapkv = true;': SKIP_LBL, 'const use_h2o_evict = true;': SKIP_LBL,
+    'const use_teacache = true;': SKIP_LBL, 'const f = "--moe-top-k";': SKIP_LBL,
+    'const m = .w8a8;': ACT_LBL, 'const m = .w4a8;': ACT_LBL,
+    'const flag = "--prompt-precision int8";': ACT_LBL, 'const e = "TF_Q_W8A8";': ACT_LBL,
+    'const e = "TF_Q_INT8_PREFILL";': ACT_LBL, 'pub var prefill_int8 = true;': ACT_LBL,
+}
 # Prose: passes in Markdown and as a comment in code.
 EXACT_LINES = [
     '// strict zero-lossy policy: every served path stays bit-exact with main',
@@ -95,6 +114,17 @@ EXACT_CODE = [
     '    assert "-ffp-contract=fast" not in flags',
     'if (std.mem.indexOf(u8, src, "metal::fast::exp(") != null) return error.Fast;',
     'try std.testing.expect(!std.mem.containsAtLeast(u8, src, 1, "__expf("));',
+    'const l = loadExl3(path); const r = loadExlr8(path); const f = loadFitq2(path);',
+    'const u = loadUtq(path); const m = loadMlx4(path); const w = loadFp8Weights(path);',
+    'const p = loadMxfp4(path); const n = loadNvfp4(path); const t = w4a16_gate_up(x);',
+    'const c = kv_compress_lossless_lbf11(src, dst);',
+    'if (std.mem.eql(u8, flag, "--cache-type-k")) return error.Unsupported;',
+    'if (mode == .fp8_kv) return error.Refused;',
+    'if (std.mem.eql(u8, flag, "--teacache")) return error.Refused;',
+    'if (o.get("kv_cache_quant_algo")) |v| if (v != .null) return error.Unsupported;',
+    'const msg = "fp8_kv is refused; TensorFold keeps BF16 KV";',
+    'const err = "--cache-type-k is unsupported in bit-exact mode";',
+    'const x = onEarlyExit; const y = REACH_EARLY_EXIT_THRESH_F32;',
 ]
 PY_EXACT_CODE = [
     'out = kv_compress_lossless(src, dst)', 'assert "--use_fast_math" not in flags',
@@ -103,6 +133,9 @@ PY_EXACT_CODE = [
     'if "-ffast-math" in flags: raise SystemExit("refusing -ffast-math")',
     'fast_math_allowlist = ("tfq3",)', '"""Every unit here is built without -ffast-math."""',
     'options.fast_math = False',
+    'if "--cache-type-k" in flags: raise SystemExit("refused")',
+    'assert "turboquant" not in opts and "w8a8" not in opts',
+    '"""Never enable kv_quant, layer_skip, teacache or w4a8 in served paths."""',
 ]
 # Every PR-added line still flagged in today's tree is an existing feature on main, not a gate false positive.
 KNOWN_MAIN = Counter({
@@ -212,9 +245,67 @@ for _path in ('common/attn_tc.cuh', 'deepseek_v41/attn_cuda.cu', 'deepseek_v41/e
     _sites = COUNTED_MAIN['PTX approximate or flush-to-zero instruction']
     _sites['zig/kernels/cuda/' + _path] = _sites.get('zig/kernels/cuda/' + _path, 0) + 1
 KNOWN_MAIN.update({(path, label): n for label, sites in COUNTED_MAIN.items() for path, n in sites.items()})
+# Legacy runtime lossy sites already on main before stripping; the gate blocks every new addition and ratchets down.
+_LEGACY_KV = {
+    'engines/vulkan_tf/src/nemochonk_config.zig': 4, 'tools/kv_budget.py': 1, 'zig/build/cuda_server_host.zig': 2,
+    'zig/build/glm_family_host.zig': 1, 'zig/build/kv_fp8_host.zig': 5, 'zig/build/kv_fp8_prefix.cpp': 2,
+    'zig/build/kv_fp8_tail.cpp': 7, 'zig/build/qwen_contract.zig': 1, 'zig/kernels/cuda/glm_glue_latent.cuh': 3,
+    'zig/kernels/cuda/kv_fp8.cuh': 1, 'zig/kernels/cuda/qwen35_kv8.cu': 3, 'zig/src/core/fit_request.zig': 2,
+    'zig/src/core/fluid/boot_card.zig': 1, 'zig/src/core/pipeline_registry.zig': 1,
+    'zig/src/families/flashnext/kv8_contract.zig': 4, 'zig/src/families/glm/cuda_native.zig': 1,
+    'zig/src/families/glm/cuda_ranks_explain.zig': 1, 'zig/src/families/ideogram46/cuda_model.zig': 3,
+    'zig/src/families/inkling2/cuda_kv8.zig': 1, 'zig/src/families/inkling2/metal/kv8_global.zig': 1,
+    'zig/src/families/nemochonk/config.zig': 4, 'zig/src/families/nemochonk/cuda/tfsnap_lane.zig': 3,
+    'zig/src/families/qwen3_5/cuda_decide.zig': 2, 'zig/src/server/cli.zig': 1,
+    'zig/src/xpu/b70_flash_attn_ref.zig': 3, 'zig/src/xpu/qwen27.zig': 2,
+} | {f'zig/src/native/{n}.zig': 1 for n in (
+    'cpu', 'cuda_produce', 'cuda_refusal', 'hip', 'metal', 'mistral_contrastive_metal', 'qwen3_metal', 'vulkan')}
+_LEGACY_SKIP = {
+    'zig/build/cuda_family_host.zig': 2, 'zig/build/cuda_server_host.zig': 1, 'zig/src/core/profile.zig': 2,
+    'zig/src/families/deepseek_v41/aot_needs.zig': 1, 'zig/src/families/deepseek_v41/block.zig': 1,
+    'zig/src/families/deepseek_v41/block_admission.zig': 1, 'zig/src/families/deepseek_v41/block_moe.zig': 2,
+    'zig/src/families/deepseek_v41/cuda_format.zig': 1, 'zig/src/families/deepseek_v41/cuda_model.zig': 2,
+    'zig/src/families/deepseek_v41/gate_decode_tp.zig': 1, 'zig/src/families/deepseek_v41/gate_kv.zig': 1,
+    'zig/src/families/deepseek_v41/release_moe.zig': 1, 'zig/src/families/nemochonk/cuda/backend.zig': 8,
+    'zig/src/families/nemochonk/cuda/backend_tp.zig': 2, 'zig/src/families/nemochonk/cuda/forward.zig': 1,
+    'zig/src/families/nemochonk/cuda/forward_graphs.zig': 3, 'zig/src/families/nemochonk/cuda/head_screen_backend.zig': 1,
+    'zig/src/families/nemochonk/cuda/layer.zig': 2, 'zig/src/families/nemochonk/cuda/serve_engine.zig': 5,
+    'zig/src/families/nemochonk/cuda/target_round.zig': 1, 'zig/src/families/nemochonk/cuda/tp_identity.zig': 3,
+    'zig/src/native/cuda_options.zig': 2, 'zig/src/native/cuda_refusal.zig': 1, 'zig/src/native/minimax_m3.zig': 1,
+    'zig/src/platform/environment_dsv41_rules.zig': 1, 'zig/src/platform/environment_nemochonk.zig': 3,
+    'zig/src/platform/environment_safe_rules.zig': 1, 'zig/src/server/cli.zig': 3,
+}
+_LEGACY_ACT = {
+    'tools/unwired_island_check.py': 2, 'tools/xpu/a8_study.py': 1, 'tools/zig/cuda_common_allowlist.json': 1,
+    'tools/zig/forced_path_qwen35.json': 1, 'zig/build/core_checks.zig': 10, 'zig/build/cuda_family_host.zig': 6,
+    'zig/build/cuda_kernels.zig': 1, 'zig/build/kernel_contract.zig': 3, 'zig/build/metal_targets.zig': 1,
+    'zig/build/qwen4.zig': 3, 'zig/build/xpu.zig': 1, 'zig/kernels/cuda/w4a8_normalize.h': 6,
+    'zig/kernels/cuda/w4a8_prefill.cu': 12, 'zig/kernels/cuda/w4a8_quantize.cuh': 5, 'zig/kernels/cuda/w4a8_store.cuh': 6,
+    'zig/kernels/metal/core/w4a8_nax.metal': 14, 'zig/kernels/metal/sources.zig': 1,
+    'zig/src/core/contract/cuda_lane_pending.zig': 2, 'zig/src/core/contract/measurements/pending_133.zig': 2,
+    'zig/src/core/contract/qwen_int8_tiles_records.zig': 4, 'zig/src/core/contract/registry_joins.zig': 1,
+    'zig/src/core/contract/w4a8_metal_records.zig': 4, 'zig/src/core/pipeline_registry.zig': 1,
+    'zig/src/core/profile.zig': 1, 'zig/src/core/w4a8_contract.zig': 2, 'zig/src/core/w4a8_nax.zig': 7,
+    'zig/src/cuda/kernels.zig': 1, 'zig/src/cuda/root.zig': 1, 'zig/src/cuda/w4a8.zig': 5,
+    'zig/src/families/muse_glimmer/hip/native.zig': 1, 'zig/src/families/qwen3_5/cuda_decide.zig': 3,
+    'zig/src/families/qwen3_5/cuda_engine.zig': 1, 'zig/src/families/qwen3_5/cuda_host_embed.zig': 1,
+    'zig/src/families/qwen3_5/cuda_prompt_int8.zig': 3, 'zig/src/families/qwen3_5/cuda_sm70_init.zig': 1,
+    'zig/src/families/qwen4/limits_sources.zig': 1, 'zig/src/families/qwen4/metal_exl3.zig': 1,
+    'zig/src/families/qwen4/metal_exl3_nax.zig': 11, 'zig/src/families/qwen4/metal_gpu.zig': 4,
+    'zig/src/families/qwen4/metal_gpu_fast.zig': 12, 'zig/src/families/qwen4/metal_source_inventory.zig': 1,
+    'zig/src/families/qwen4/qwen4.zig': 1, 'zig/src/native/cpu.zig': 1, 'zig/src/native/cuda_refusal.zig': 1,
+    'zig/src/native/fit_qwen4.zig': 6, 'zig/src/native/metal.zig': 1, 'zig/src/native/qwen4_metal.zig': 1,
+    'zig/src/native/vulkan.zig': 1, 'zig/src/platform/environment.zig': 1,
+    'zig/src/platform/environment_qwen4_int8_prefill.zig': 10, 'zig/src/platform/environment_safe_rules.zig': 1,
+    'zig/src/platform/environment_valid_cases.zig': 3, 'zig/src/platform/forced_path_switches_qwen35.zig': 1,
+    'zig/src/xpu/forward.zig': 5, 'zig/src/xpu/load.zig': 1, 'zig/src/xpu/qwen27.zig': 17,
+    'zig/src/xpu/qwen27_main.zig': 1, 'zig/tools/xpu/w4_ngen.cpp': 2, 'zig/tools/xpu/w4a8_prompt.hpp': 3,
+}
+for _lbl, _sites in ((KV_LBL, _LEGACY_KV), (SKIP_LBL, _LEGACY_SKIP), (ACT_LBL, _LEGACY_ACT)):
+    KNOWN_MAIN.update({(path, _lbl): n for path, n in _sites.items()})
 RESTORATIONS = ('bdc89e443c96fff2fe8f95420a62b8b77dff9eca',)
 # The commit that added main's opt-in approximate Qwen4 INT8 prefill switches: the gate would have refused it.
-CAUGHT = ('b8faffbe066a070da39278d1014b82f5a4b04302', 3)
+CAUGHT = ('b8faffbe066a070da39278d1014b82f5a4b04302', 47)
 
 
 def scan(path, *lines, text=None, removed=frozenset()):
@@ -298,6 +389,14 @@ class Catches(unittest.TestCase):
         found = scan('zig/src/b.zig', '// opt-in lossy: TF_B_LOSSY=1')
         self.assertEqual(len(found), 2)
 
+    def test_every_runtime_lossy_pattern_is_an_error_in_code_sources(self):
+        for suffix in ('.zig', '.metal', '.cu', '.py', '.json'):
+            for line, label in RUNTIME_LOSSY_LINES.items():
+                with self.subTest(suffix=suffix, line=line):
+                    found = scan('zig/src/k' + suffix, line)
+                    self.assertEqual([level for level, _ in found], ['ERROR'])
+                    self.assertIn(label, found[0][1])
+
 
 class NoFalsePositives(unittest.TestCase):
     def test_exact_code_and_prohibitions_pass_everywhere(self):
@@ -377,7 +476,8 @@ class Replays(unittest.TestCase):
             self.skipTest('commit not in this clone')
         found = patch_findings('\n' + text, commit)
         self.assertEqual(len(found), count)
-        self.assertTrue(all(level == 'ERROR' and 'lossy policy' in message for level, message in found))
+        self.assertTrue(all(level == 'ERROR' and ('lossy policy' in message or ACT_LBL in message)
+                            for level, message in found))
 
     @unittest.skipUnless(os.environ.get('ZERO_LOSSY_REPLAY_PATCH'), 'set ZERO_LOSSY_REPLAY_PATCH to a patch file')
     def test_external_patch_replays_clean(self):
@@ -397,6 +497,12 @@ class PlantedControl(unittest.TestCase):
         'const src = "y = metal::fast::exp(x);";': 'Metal fast-math function',
         'const k = "__expf(x)";': 'CUDA approximate math intrinsic',
         'const p = "#pragma clang fp contract(fast)";': 'clang fast floating-point pragma',
+        'pub var fp8_kv: bool = false;': KV_LBL,
+        'const cache_type_k = "q8_0";': KV_LBL,
+        'const use_turboquant = true;': KV_LBL,
+        'options.layer_skip = true;': SKIP_LBL,
+        'const cfg = .{ .teacache = true };': SKIP_LBL,
+        'const m = .w8a8;': ACT_LBL,
     }
 
     def test_planted_lines_fail_pr_check_with_the_exact_error_line(self):

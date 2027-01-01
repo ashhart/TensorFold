@@ -67,6 +67,38 @@ FAST_MATH = (
         r'|\b(?i:relaxed_?precision|denorm_?flush_?to_?zero|fp_?fast_?math_?mode)\b'
         r'|\bspirv_execution_mode(?:_id)?\s*\([^;]*?\b4460\b|\bcapabilities\s*=\s*\[[^\]]*\b4465\b')),
 )
+# Identifier boundaries for runtime lossy switches: non-alnum or camelCase hump (never matches inside unrelated words).
+_B = r'(?:(?<![A-Za-z0-9])|(?<=[a-z])(?=[A-Z]))'
+_E = r'(?:(?![A-Za-z0-9])|(?=[A-Z][a-z]))'
+# Runtime lossy techniques (code only): KV quantization, skipping/pruning/eviction/step-cache, online W8/W4 activations.
+LOSSY_RUNTIME = (
+    ('KV cache quantization switch or scheme', re.compile(
+        _B + r'(?i:kv[_-]?(?:cache[_-]?)?quan[t](?!_algo\b)\w*'
+        r'|(?:fp8|int8|int4|q8|q4)[_-]?k[v]|k[v][_-]?(?:fp8|int8|int4|q8|q4)'
+        r'|cache[_-]?type[_-]?[kv]'
+        r'|kv[_-]?dtyp[e]["\']?\s*(?<![=!<>])[:=](?!=)\s*\.?\s*["\']?(?:fp8|e4m3|e5m2|int8|int4|q8|q4)'
+        r'|manifold[_-]?k[v]|turbo[_-]?quan[t]|polar[_-]?quan[t]|kiv[i]|qj[l])' + _E
+        + r'|(?<![\w-])--kv-(?i:cache[= ](?:fp8|int8|int4|q8|q4)|dtyp[e])\b'
+        + r'|\b(?:TF|XPU)_[A-Z0-9_]*(?:KV_?QUAN[T]|FP8_?K[V]|INT8_?K[V]|INT4_?K[V]|Q8_?K[V]|Q4_?K[V]'
+        + r'|KV_?FP[8]|KV_?INT[84]|KV_?Q[84]|KV[84])\b')),
+    ('layer skipping, early exiting, token pruning, expert dropping or step caching switch', re.compile(
+        _B + r'(?:(?i:layer[_-]?ski[p]\w*)'
+        r'|(?<!\bon)(?<!reach_)(?<!REACH_)(?<!Reach)(?i:early[_-]?exi[t]\w*)'
+        r'|(?i:drop[_-]?expert[s]?|expert[_-]?dro[p]\w*'
+        r'|expert[_-]?top[_-]?[p]|adaptive[_-]?top[_-]?[k]'
+        r'|token[_-]?prun\w*|prune[_-]?token[s]?'
+        r'|kv[_-]?evic[t]\w*|evict[_-]?k[v]'
+        r'|snap[_-]?k[v]|h2o[_-]?(?:evic[t]\w*|k[v]|cach[e])|streaming[_-]?ll[m]'
+        r'|tea[_-]?cach[e]|first[_-]?block[_-]?cach[e]|deep[_-]?cach[e]|taylor[_-]?see[r]))' + _E
+        + r'|(?<![\w-])--moe-top-[k]\b'
+        + r'|\bTF_[A-Z0-9_]*(?:LAYER_?SKI[P]|EARLY_?EXI[T]|DROP_?EXPER[T]|EXPERT_?DRO[P]'
+        + r'|ADAPTIVE_?TOP[K]|EXPERT_?TOP[P]|TOKEN_?PRU[N]|KV_?EVIC[T]|SNAP_?K[V]|H2O_?EVIC[T]|TEA_?CACH[E])\b')),
+    ('online activation quantization switch (8-bit activation matmul)', re.compile(
+        _B + r'(?i:w[48]a[8]|(?:int8|int4)[_-]?prefil[l]|prefil[l][_-]?(?:int8|int4))' + _E
+        + r'|(?<![\w-])--prompt-precision[= ]int[84]\b'
+        + r'|\b(?:TF|XPU)_[A-Z0-9_]*(?:W8A[8]|W4A[8]|INT8_?PREFIL[L]|PREFILL_?INT[84]'
+        + r'|INT8_?DENS[E]|INT8_?MO[E]|HC_?INT[8]|A8(?:_BITS|_ROT|_SITES)?)\b')),
+)
 # Approximate math main already uses at known sites: a file may keep, move or edit its own, never add one more.
 COUNTED = (
     ('clang fast floating-point pragma', re.compile(
@@ -98,10 +130,11 @@ GIVES = re.compile(r"\b(?:with|by|to|into|for|using|via|favou?r)\b", re.I)
 # ... or a passive prohibition right after it that governs it ("X is rejected", "X must not land", not "X is never
 # the default"): a negation after the match counts only with a verb that keeps X out.
 _KEPT_OUT = (r"(?:be\s+)?(?:added|allowed|accepted|permitted|landed|land|shipped|ship|merged|merge|served|used|offered"
-             r"|supported|introduced|enabled|exist|appear|return|an\s+option|acceptable)\b")
+             r"|supported|qualified|introduced|enabled|exist|appear|return|an\s+option|acceptable)\b")
 NEGATION_AFTER = re.compile(
     r"^[\s\"'`)\]]*(?:[\w-]+\s+){0,3}?(?:(?:is|are|stays?|remains?|must\s+be|gets?|will\s+be)\s+(?:rejected|refused"
-    r"|forbidden|prohibited|banned|disallowed|removed)\b|(?:must|may|can|will|shall|should|does|do|is|are)\s+(?:not|never)\s+"
+    r"|forbidden|prohibited|banned|disallowed|removed|unsupported|unqualified)\b"
+    r"|(?:must|may|can|will|shall|should|does|do|is|are)\s+(?:not|never)\s+"
     + _KEPT_OUT + r"|(?:can't|cannot|won't|mustn't|isn't|aren't|doesn't|don't)\s+" + _KEPT_OUT + ")", re.I)
 # A negation reaches the match only inside its own phrase: a contrast word, or a comma before a new noun phrase.
 CONTRAST = re.compile(r"\b(?:but|just|only|except|yet|whereas|although|though|plus|merely|simply|rather|while)\b"
@@ -112,7 +145,13 @@ PROSE_WORD = re.compile(r"[\"'`(*_]*([A-Za-z]+(?:'[A-Za-z]+)?)(?:-|[\"'`)*_,.;:!
 # Cheap prefilter: a line or statement without one of these words cannot match any pattern above.
 _HINT = (r'loss|approx|exact|fast|math|ftz|prec|reassoc|floatmode|optimized|__\w+f\s*\(|native_|half_|amdgcn|denorm'
          r'|mediump|lowp|fp-model|fp:|signed-zero|honor-|recip|mad-|unsafe|446[05]|transcendental|fmad|fp-contract'
-         r'|fp_contract|contract\s*\(|div\.|optimize|float_control|optionnv')
+         r'|fp_contract|contract\s*\(|div\.|optimize|float_control|optionnv'
+         r'|kv[_-]?q|kv[_-]?cache[_-]?q|fp8[_-]?k|int[48][_-]?k|q[48][_-]?k|kv[_-]?(?:fp8|int[48]|q[48]|[48])'
+         r'|cache[_-]?type|kv[_-]?dtyp|kv-cach|manifold|turbo|polar|kiv[i]|qj[l]'
+         r'|layer[_-]?sk|early[_-]?ex|drop[_-]?exp|expert[_-]?dr|expert[_-]?top|adaptive[_-]?top|moe-top'
+         r'|token[_-]?pr|prune[_-]?tok|kv[_-]?ev|evict[_-]?k|snap[_-]?k|h2o|streaming[_-]?l'
+         r'|tea[_-]?ca|first[_-]?block|deep[_-]?ca|taylor[_-]?se'
+         r'|w[48]a8|int[48][_-]?pref|prefill[_-]?int|prompt-prec|int8[_-]?den|int8[_-]?mo|hc[_-]?int|(?:tf|xpu)_[a-z0-9_]*a8')
 HINT = re.compile(_HINT, re.I)
 LOWER_HINT = re.compile(_HINT)
 # Lower-cased text: every POLICY match holds one of these, and every setting or counted site one of the others.
@@ -132,7 +171,8 @@ CONTRACTION = 'FMA contraction compiler flag'
 # A contraction-on line and its contraction-off twin: these turn one into the other (flag values, `_on` names).
 SWAPS = ((r'(?<![\w-])(--?fmad[= ])tru[e](?![\w-])', r'\1false'), (r'(?<![\w-])(-ffp-contract[= ])o[n](?![\w-])', r'\1off'),
          (r'(?<=[a-z0-9])_on\b', '_off'), (r'(?<=[a-z0-9])On\b', 'Off'))
-ORDER = [label for label, _ in POLICY + FAST_MATH + COUNTED] + [HIDDEN]
+ORDER = [label for label, _ in POLICY + FAST_MATH + LOSSY_RUNTIME + COUNTED] + [HIDDEN]
+SH_UNSET = re.compile(r'(?:^|[;&|])\s*unset\s+(?:-\w+\s+)*[\w\s]*$')
 HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? \+')
 
 
@@ -346,7 +386,7 @@ def code_findings(kind, live, text, base, found, moves=None, counted_too=True):
             spans[-1][1] = hi
         else:
             spans.append([lo, hi])
-    rules = [(rule, False) for rule in FAST_MATH] + [(rule, True) for rule in COUNTED if counted_too]
+    rules = [(rule, False) for rule in FAST_MATH + LOSSY_RUNTIME] + [(rule, True) for rule in COUNTED if counted_too]
     counts = {}
     for lo, hi in spans:
         joined, where = concatenated(lexed, lo, hi)
@@ -410,7 +450,10 @@ def negated_at(lexed, kind, start, end, context=''):
     if i >= 0 and lexed.spans[i][1] >= end:
         lo, hi, what = lexed.spans[i]
         return negated((context if what == 'comment' else '') + lexed.text[lo:start], lexed.text[end:hi])
+    line_start = lexed.text.rfind('\n', 0, start) + 1
+    if kind == 'sh' and SH_UNSET.search(lexed.text[line_start:start]):
+        return True
     if kind != 'hash':
         return False
-    line_start, line_end = lexed.text.rfind('\n', 0, start) + 1, lexed.text.find('\n', end)
+    line_end = lexed.text.find('\n', end)
     return negated(lexed.text[line_start:start], lexed.text[end:line_end if line_end >= 0 else len(lexed.text)])
