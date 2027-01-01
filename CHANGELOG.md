@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Spark CUDA: enable TP=4 across 4x DGX Sparks with deterministic rank-order fold and multi-shard argmax (#13139, refs #5935).
+
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
 ## 1.5.3
