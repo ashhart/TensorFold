@@ -96,6 +96,7 @@ pub fn Cache(comptime Key: type) type {
         meter: ?*const fn () ?f64 = null, // MemAvailable now in GiB, to log a capture's cost; null: not measured
         name: []const u8 = "graphs", // the cache's name in its log lines and snapshot
         entries: std.AutoArrayHashMapUnmanaged(Key, Entry) = .empty,
+        last_idx: ?usize = null, // cached array index for O(1) consecutive replay without hashing
         cap: u32,
         tick: u64 = 0,
         fingerprint: ?u64 = null,
@@ -131,6 +132,7 @@ pub fn Cache(comptime Key: type) type {
 
         /// Every graph freed (a fingerprint change, a shutdown).
         pub fn dropAll(c: *Self) void {
+            c.last_idx = null;
             for (c.entries.values()) |e| c.engine.free(c.engine.ctx, e.exec);
             c.stats.dropped += c.entries.count();
             c.entries.clearRetainingCapacity();
@@ -149,6 +151,7 @@ pub fn Cache(comptime Key: type) type {
             const i = at orelse return;
             if (c.engine.wait) |wait| try wait(c.engine.ctx, stream);
             c.engine.free(c.engine.ctx, c.entries.values()[i].exec);
+            c.last_idx = null;
             c.entries.swapRemoveAt(i);
             c.stats.evicted += 1;
         }
@@ -206,7 +209,13 @@ pub fn Cache(comptime Key: type) type {
             if (c.fingerprint != null and c.fingerprint.? != fingerprint) c.dropAll();
             c.fingerprint = fingerprint;
             c.tick += 1;
-            if (c.entries.getPtr(key)) |e| {
+            const hit_idx: ?usize = if (c.last_idx) |idx|
+                if (idx < c.entries.count() and std.meta.eql(c.entries.keys()[idx], key)) idx else c.entries.getIndex(key)
+            else
+                c.entries.getIndex(key);
+            if (hit_idx) |idx| {
+                c.last_idx = idx;
+                const e = &c.entries.values()[idx];
                 e.used = c.tick;
                 // refresh mode: every rank records this step and votes, so a failed record sends all to eager together
                 if (c.engine.refresh) |refresh| {
@@ -265,6 +274,7 @@ pub fn Cache(comptime Key: type) type {
             }
             c.failures = 0;
             c.entries.putAssumeCapacityNoClobber(key, .{ .exec = exec.?, .used = c.tick });
+            c.last_idx = c.entries.count() - 1;
             owned = null;
             try c.engine.launch(c.engine.ctx, exec.?, stream);
             c.stats.captured += 1;

@@ -154,3 +154,43 @@ test "graph cache shapes: under the memory floor, shed or held, eager and replay
         try expect(st.eager > 100 and st.replayed > 100 and st.floor_hits > 100);
     }
 }
+
+test "graph cache shapes: last_idx tracks consecutive hits and resets on eviction and fingerprint change" {
+    var dev: Device = .{};
+    var step: Step = .{ .dev = &dev };
+    var c = cache.Cache(Shape).init(std.testing.allocator, dev.engine(), .{ .max = 2, .min_keep = 1 });
+    defer c.deinit();
+    const s0 = shapes[0];
+    const s1 = shapes[1];
+    const s2 = shapes[2];
+
+    step = .{ .dev = &dev, .shape = s0, .fp = 1 };
+    try equal(cache.Outcome.captured, try c.run(s0, no_stream, 1, step.body()));
+    try equal(@as(?usize, 0), c.last_idx);
+    for (0..4) |_| {
+        dev.out = @splat(0xdead);
+        try equal(cache.Outcome.replayed, try c.run(s0, no_stream, 1, step.body()));
+        try equal(@as(?usize, 0), c.last_idx);
+        for (0..s0.rows) |r| try equal(word(s0, r, 1), dev.out[r]);
+    }
+
+    // Second shape captures at index 1; replaying s0 keeps s0 newer than s1 so capturing s2 evicts s1.
+    step = .{ .dev = &dev, .shape = s1, .fp = 1 };
+    try equal(cache.Outcome.captured, try c.run(s1, no_stream, 1, step.body()));
+    try equal(@as(?usize, 1), c.last_idx);
+    step = .{ .dev = &dev, .shape = s0, .fp = 1 };
+    try equal(cache.Outcome.replayed, try c.run(s0, no_stream, 1, step.body()));
+    try equal(@as(?usize, 0), c.last_idx);
+
+    step = .{ .dev = &dev, .shape = s2, .fp = 1 };
+    try equal(cache.Outcome.captured, try c.run(s2, no_stream, 1, step.body()));
+    try expect(c.has(s0) and c.has(s2) and !c.has(s1));
+    try equal(@as(?usize, 1), c.last_idx);
+    for (0..s2.rows) |r| try equal(word(s2, r, 1), dev.out[r]);
+
+    // Fingerprint change drops all graphs and resets last_idx before recapturing cleanly.
+    step = .{ .dev = &dev, .shape = s2, .fp = 2 };
+    try equal(cache.Outcome.captured, try c.run(s2, no_stream, 2, step.body()));
+    try equal(@as(?usize, 0), c.last_idx);
+    for (0..s2.rows) |r| try equal(word(s2, r, 2), dev.out[r]);
+}
