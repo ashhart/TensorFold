@@ -1,5 +1,7 @@
 //! Dense Qwen4 checkpoint admission and the shared Flash Next layer graph.
 pub const config = @import("config.zig");
+/// JSON fixture consumed by the native CUDA admission tests.
+pub const native_dense_test_fixture = @embedFile("fixtures/native-dense.json");
 pub const tfq_release = @import("tfq_release.zig");
 pub const quant = @import("quant.zig");
 pub const arena = @import("arena.zig");

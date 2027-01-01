@@ -390,7 +390,7 @@ test "Qwen4 PLE populate: CUDA host admission refuses in Native.open before CUDA
 
     var dir = t.tmpDir(.{});
     defer dir.cleanup();
-    try dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = @embedFile("../families/qwen4/fixtures/native-dense.json") });
+    try dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = F.native_dense_test_fixture });
     const a = t.allocator;
     const path = try dir.dir.realPathFileAlloc(io, ".", a);
     defer a.free(path);
@@ -425,7 +425,7 @@ test "Qwen4 PLE populate: default admission uses portable host counters when the
     _ = sys.env.setenv("TF_QWEN4_PLE_STAGING_BYTES", "4096", 1);
 
     var problem: F.Problem = .{};
-    var config = try F.config.parse(t.allocator, @embedFile("../families/qwen4/fixtures/native-dense.json"), &problem);
+    var config = try F.config.parse(t.allocator, F.native_dense_test_fixture, &problem);
     defer config.deinit();
     try t.expect(config.ple_count > 0);
     try P.pleAdmission(t.allocator, t.io, .{ .dir = "/unused-qwen4-ple-config", .model_type = "qwen4" }, &config, &problem);
