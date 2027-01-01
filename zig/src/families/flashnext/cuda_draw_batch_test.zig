@@ -162,5 +162,76 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(u32, 17), first[0]);
             try t.expectEqual(@as(u32, 17), second[0]);
         }
+
+        test "Flash Next batch draws: owned WFE waiter routes batch, verify, draft, and greedy-best waits" {
+            const draft_draw = @import("cuda_draft_draw.zig").NS(S);
+            const greedy_best = @import("cuda_greedy_best.zig").NS(S);
+            const Mem = struct {
+                var next_ptr: u64 = 0x10_0000;
+                var allocs: usize = 0;
+                var frees: usize = 0;
+                fn alloc(p: *cuda.abi.DevicePtr, n: usize) callconv(.c) cuda.abi.Result {
+                    allocs += 1;
+                    p.* = next_ptr;
+                    next_ptr += n;
+                    return cuda.abi.success;
+                }
+                fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+                    frees += 1;
+                    return cuda.abi.success;
+                }
+                fn failSync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    return cuda.abi.error_not_ready;
+                }
+            };
+            Mem.allocs = 0;
+            Mem.frees = 0;
+            var driver = D.driver();
+            defer cuda.download_stage.closeDriver(&driver);
+            driver.api.cuMemAlloc_v2 = Mem.alloc;
+            driver.api.cuMemFree_v2 = Mem.free;
+            // Batch.init owns and cleans up its WFE waiter with zero leaks.
+            var owned = try batch.Batch.init(a, &driver, true, 16);
+            try t.expect(owned.waiter != null);
+            const st: cuda.Stream = .{ .d = &driver, .handle = null };
+            try owned.sync(st);
+            try t.expectEqual(@as(usize, 1), D.waits);
+            try t.expect(!owned.waiter.?.refused);
+            owned.deinit(a);
+            try t.expectEqual(@as(usize, 2), Mem.allocs);
+            try t.expectEqual(@as(usize, 2), Mem.frees);
+            // A failing stream sync proves all four draw wait paths route through host_wait.Waiter (setting refused).
+            var h = try f.head(&driver);
+            defer h.artifact.deinit();
+            var waiter: cuda.host_wait.Waiter = .{};
+            defer waiter.deinit();
+            h.draw_batch.waiter = &waiter;
+            driver.api.cuStreamSynchronize = Mem.failSync;
+            var host: [4]u16 = @splat(0);
+            var x = f.draft(&driver, &host);
+            var y = f.draft(&driver, &host);
+            var out0 = [_]u32{0};
+            var out1 = [_]u32{0};
+            try t.expectError(error.NotReady, batch.drawsMany(&h, st, a, 0x4000, &.{ &x, &y }, &.{ null, null }, &.{ &.{}, &.{} }, &.{ &out0, &out1 }));
+            try t.expect(waiter.refused);
+            waiter.refused = false;
+            try t.expectError(error.NotReady, draw.draws(&h, st, a, &x, null, &.{}, &out0));
+            try t.expect(waiter.refused);
+            waiter.refused = false;
+            try t.expectError(error.NotReady, draft_draw.single(&h, st, a, &x, 1, null, true));
+            try t.expect(waiter.refused);
+            waiter.refused = false;
+            try t.expectError(error.NotReady, draft_draw.single(&h, st, a, &x, 1, null, false));
+            try t.expect(waiter.refused);
+            var gb: greedy_best.Best = .{
+                .mod = undefined,
+                .split_fns = undefined,
+                .split = .{ .d = &driver, .ptr = 0x1000, .len = 16, .borrowed = true },
+                .out = .{ .d = &driver, .ptr = 0x1000, .len = 16, .borrowed = true },
+            };
+            defer gb.waiter.deinit();
+            try t.expectError(error.NotReady, gb.read(st));
+            try t.expect(gb.waiter.refused);
+        }
     };
 }

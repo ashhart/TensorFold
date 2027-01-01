@@ -22,6 +22,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             split_fns: [2]cuda.Function,
             split: cuda.DeviceBuffer,
             out: cuda.DeviceBuffer,
+            waiter: cuda.host_wait.Waiter = .{},
 
             pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver) !Best {
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -38,6 +39,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn deinit(b: *Best) void {
+                b.waiter.deinit();
                 b.out.free();
                 b.split.free();
                 b.mod.unload();
@@ -67,8 +69,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try cuda.launch.launch(b.split_fns[1], .{ .grid = grid, .block = .{ .x = 32 } }, s, &c);
             }
 
-            pub fn read(b: *const Best, s: cuda.Stream) !u32 {
-                try s.synchronize();
+            pub fn read(b: *Best, s: cuda.Stream) !u32 {
+                try b.waiter.synchronize(s);
                 var host: [4]f32 = undefined;
                 try cuda.memory.download(s.d, b.out.ptr, std.mem.sliceAsBytes(&host));
                 return full.pickBest(host);
