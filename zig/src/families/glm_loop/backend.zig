@@ -39,8 +39,7 @@ pub const Metal = struct {
     last: mtl.Buffer,
     last_h: mtl.Buffer,
     values: []f32,
-    answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
-    next: u64 = 0,
+    answers: lanes.gpu_full.AnswerRing = .{},
     healthy: std.atomic.Value(bool) = .init(true),
     external_drafter: bool = false,
     taps: ?df2_taps.TapStore = null,
@@ -303,11 +302,6 @@ pub const Metal = struct {
         @memcpy(m.logits(slot), src);
         m.slots[slot].last_argmax = m.scratch.tokens.slice(u32, logit_row + 1)[logit_row];
     }
-    fn answer(m: *Metal, token: u32) u64 {
-        m.next += 1;
-        m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
-        return m.next;
-    }
     fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
         return lanes.gpu_full.sampleGreedyHost(f32, m.a, logits_f32, m.values, s.sampling, gpu_argmax, pos, mask);
     }
@@ -388,7 +382,7 @@ pub const Metal = struct {
         const m = fromPtr(ptr);
         const slot = try m.find(s);
         if (pos != m.state.streams[slot].pos) return error.GlmLoopPosition;
-        return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, mask));
+        return m.answers.push(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, mask));
     }
     fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64 {
         const m = fromPtr(ptr);
@@ -408,13 +402,10 @@ pub const Metal = struct {
         if (m.taps) |*ts| ts.recordOne(slot, cur);
         m.storeLast(slot, 0);
         m.state.streams[slot].pos = cur + 1;
-        return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
+        return m.answers.push(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
     }
     fn read(ptr: *anyopaque, handle: u64) !u32 {
-        const m = fromPtr(ptr);
-        const value = m.answers[handle % m.answers.len];
-        if (handle == 0 or value.handle != handle) return error.GlmLoopStaleDraw;
-        return value.token;
+        return fromPtr(ptr).answers.read(handle) orelse error.GlmLoopStaleDraw;
     }
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
         const m = fromPtr(ptr);
