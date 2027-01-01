@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Spark CUDA: enable TP=4 across 4x DGX Sparks with deterministic rank-order fold and multi-shard argmax (#13139, refs #5935).
+
 - CUDA: wire coherent sm_90+ PDL across MLA, MoE, GigaChat4, and Hy4-flash kernels (#13134).
 
 - NemoChonk CUDA: add coherent PDL loads, direct GPU lane fork, and pinned boot loaders (#13130).
