@@ -172,6 +172,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `HF_HUB_CACHE` | release, tool, test | writes, loads |
 | `HF_TOKEN` | release, tool, test | other |
 | `HF_TOKEN_PATH` | release, tool, test | loads |
+| `HIP_PATH` | release, tool, test | loads |
 | `HIP_VISIBLE_DEVICES` | release, tool, test | other |
 | `HOME` | release, tool, test | writes-content, loads |
 | `HTTPS_PROXY` | release, tool, test | other |
@@ -221,6 +222,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `PATH` | release, tool, test | loads |
 | `PLE_LAYERS` | tool, test | logs |
 | `PROCESSOR_IDENTIFIER` | tool, test | other |
+| `ROCM_PATH` | release, tool, test | loads |
 | `SPARK_LOAD_LIMIT_GB` | release, tool, test | other |
 | `STEP5_LOAD_LIMIT_GB` | release, tool, test | other |
 | `TEMP` | release, tool, test | writes |

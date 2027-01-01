@@ -82,8 +82,10 @@ zig build native-hip -Dhip=true -Dhip-arch=gfx1151 ^
 TheRock's Windows `gfx1151` dist and a HIP SDK's `hipcc.exe` both build the kernels. The server tries `amdhip64_7.dll`,
 `amdhip64_6.dll`, then `amdhip64.dll` through the Windows loader. It skips DLLs that cannot load or lack required
 exports, including `hipGetDevicePropertiesR0600`. `TENSORFOLD_HIP` selects a single library on every platform and
-startup fails if that library cannot be used. Admission takes its budget from the driver, and the
-optional libraries are found by their Windows names (`rocblas.dll`, `MIOpen.dll`, `cublas64_13.dll`).
+startup fails if that library cannot be used. Admission takes its budget from the driver.
+For `rocblas.dll` and `hipblaslt.dll`, both the HIP backend and optional-library diagnostics try `HIP_PATH\bin`, then
+`ROCM_PATH\bin`, then the Windows loader's bare DLL names. Set either variable to the absolute SDK root. The explicit
+SDK paths resolve sibling DLL dependencies from `bin`. Candidates without the required BLAS exports are skipped.
 
 The Windows HIP SDK does not implement cooperative launches (ROCm/HIP#3640), so a grid that asks for one runs plain; the
 engine's own launches do not use them. Without a GPU, `zig build hip-host-test -Dhip=true` runs the admission tests and

@@ -4,23 +4,10 @@ const platform = @import("sys");
 const Stream = @import("stream.zig").Stream;
 const Shape = @import("blas.zig").Shape;
 const P = ?*anyopaque;
-const C = ?*const anyopaque;
-const Algo = extern struct { data: [16]u8, max_workspace: usize };
-const Result = extern struct { algo: Algo, workspace: usize, state: c_int, waves: f32, reserved: [4]c_int };
-const Api = struct {
-    hipblasLtCreate: *const fn (*P) callconv(.c) c_int,
-    hipblasLtDestroy: *const fn (P) callconv(.c) c_int,
-    hipblasLtMatmulDescCreate: *const fn (*P, c_int, c_int) callconv(.c) c_int,
-    hipblasLtMatmulDescDestroy: *const fn (P) callconv(.c) c_int,
-    hipblasLtMatmulDescSetAttribute: *const fn (P, c_int, C, usize) callconv(.c) c_int,
-    hipblasLtMatrixLayoutCreate: *const fn (*P, c_int, u64, u64, i64) callconv(.c) c_int,
-    hipblasLtMatrixLayoutDestroy: *const fn (P) callconv(.c) c_int,
-    hipblasLtMatrixLayoutSetAttribute: *const fn (P, c_int, C, usize) callconv(.c) c_int,
-    hipblasLtMatmulPreferenceCreate: *const fn (*P) callconv(.c) c_int,
-    hipblasLtMatmulPreferenceDestroy: *const fn (P) callconv(.c) c_int,
-    hipblasLtMatmulAlgoGetHeuristic: *const fn (P, P, P, P, P, P, P, c_int, *Result, *c_int) callconv(.c) c_int,
-    hipblasLtMatmul: *const fn (P, P, C, C, P, C, P, C, C, P, P, P, *const Algo, P, usize, @import("abi.zig").Stream) callconv(.c) c_int,
-};
+const library = platform.optional_libraries.hip_blas;
+const Algo = library.Algo;
+const Result = library.Result;
+const Api = library.Hipblaslt(@import("abi.zig").Stream);
 const Plan = struct { a: P = null, b: P = null, out: P = null, n: usize, k: usize, algo: Algo = undefined };
 pub const Dimensions = struct { n: usize, k: usize };
 
@@ -39,43 +26,41 @@ pub const Fixed = struct {
             _ = try Shape.of(1, d.n, d.k);
             for (dimensions[0..i]) |previous| if (previous.n == d.n and previous.k == d.k) return error.Invalid;
         }
-        for (platform.optional_libraries.spec(.hipblaslt).names) |name| {
-            var lib = platform.DynLib.open(name) catch continue;
-            errdefer lib.close();
-            var api: Api = undefined;
-            const info = @typeInfo(Api).@"struct";
-            inline for (info.field_names, info.field_types) |field, T|
-                @field(api, field) = lib.lookup(T, field) orelse return platform.optional_libraries.unavailable(.hipblaslt);
-            var handle: P = null;
-            try check(api.hipblasLtCreate(&handle));
-            errdefer _ = api.hipblasLtDestroy(handle);
-            var desc: P = null;
-            try check(api.hipblasLtMatmulDescCreate(&desc, 2, 0)); // FP32 compute and scalar.
-            errdefer _ = api.hipblasLtMatmulDescDestroy(desc);
-            const trans: c_int = 112;
-            try check(api.hipblasLtMatmulDescSetAttribute(desc, 0, &trans, @sizeOf(c_int)));
-            var pref: P = null;
-            try check(api.hipblasLtMatmulPreferenceCreate(&pref)); // Default: zero workspace.
-            defer _ = api.hipblasLtMatmulPreferenceDestroy(pref);
-            var fixed: Fixed = .{ .lib = lib, .api = api, .handle = handle, .desc = desc, .stream = stream };
-            errdefer fixed.destroyPlans();
-            for (dimensions) |d| {
-                var plan: Plan = .{ .n = d.n, .k = d.k };
-                errdefer fixed.destroyPlan(plan);
-                try check(api.hipblasLtMatrixLayoutCreate(&plan.a, 14, d.k, d.n, @intCast(d.k)));
-                try check(api.hipblasLtMatrixLayoutCreate(&plan.b, 14, d.k, 1, @intCast(d.k)));
-                try check(api.hipblasLtMatrixLayoutCreate(&plan.out, 14, d.n, 1, @intCast(d.n)));
-                var result: Result = undefined;
-                var count: c_int = 0;
-                try check(api.hipblasLtMatmulAlgoGetHeuristic(handle, desc, plan.a, plan.b, plan.out, plan.out, pref, 1, &result, &count));
-                if (count != 1 or result.state != 0 or result.workspace != 0) return error.NoFixedHipblasltAlgorithm;
-                plan.algo = result.algo;
-                fixed.plans[fixed.count] = plan;
-                fixed.count += 1;
-            }
-            return fixed;
+        const spec = platform.optional_libraries.spec(.hipblaslt);
+        var loaded = library.open(platform, Api, spec.names) catch |err| {
+            if (platform.windows and err == error.MissingSymbol) return error.MissingSymbol;
+            return platform.optional_libraries.unavailable(.hipblaslt);
+        };
+        errdefer loaded.lib.close();
+        const api = loaded.api;
+        var handle: P = null;
+        try check(api.hipblasLtCreate(&handle));
+        errdefer _ = api.hipblasLtDestroy(handle);
+        var desc: P = null;
+        try check(api.hipblasLtMatmulDescCreate(&desc, 2, 0)); // FP32 compute and scalar.
+        errdefer _ = api.hipblasLtMatmulDescDestroy(desc);
+        const trans: c_int = 112;
+        try check(api.hipblasLtMatmulDescSetAttribute(desc, 0, &trans, @sizeOf(c_int)));
+        var pref: P = null;
+        try check(api.hipblasLtMatmulPreferenceCreate(&pref)); // Default: zero workspace.
+        defer _ = api.hipblasLtMatmulPreferenceDestroy(pref);
+        var fixed: Fixed = .{ .lib = loaded.lib, .api = api, .handle = handle, .desc = desc, .stream = stream };
+        errdefer fixed.destroyPlans();
+        for (dimensions) |d| {
+            var plan: Plan = .{ .n = d.n, .k = d.k };
+            errdefer fixed.destroyPlan(plan);
+            try check(api.hipblasLtMatrixLayoutCreate(&plan.a, 14, d.k, d.n, @intCast(d.k)));
+            try check(api.hipblasLtMatrixLayoutCreate(&plan.b, 14, d.k, 1, @intCast(d.k)));
+            try check(api.hipblasLtMatrixLayoutCreate(&plan.out, 14, d.n, 1, @intCast(d.n)));
+            var result: Result = undefined;
+            var count: c_int = 0;
+            try check(api.hipblasLtMatmulAlgoGetHeuristic(handle, desc, plan.a, plan.b, plan.out, plan.out, pref, 1, &result, &count));
+            if (count != 1 or result.state != 0 or result.workspace != 0) return error.NoFixedHipblasltAlgorithm;
+            plan.algo = result.algo;
+            fixed.plans[fixed.count] = plan;
+            fixed.count += 1;
         }
-        return platform.optional_libraries.unavailable(.hipblaslt);
+        return fixed;
     }
     fn destroyPlan(f: *const Fixed, p: Plan) void {
         if (p.out != null) _ = f.api.hipblasLtMatrixLayoutDestroy(p.out);
