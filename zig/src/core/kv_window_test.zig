@@ -264,3 +264,58 @@ test "a full pool: a kept page the window retires is the store's alone, reclaime
     w.finish(&pool);
     try expect(pool.idle());
 }
+
+test "a failed resumeAt rolls back skipped entries, taken pages and low so retry or fallback from row 0 works" {
+    const g = try win.geometry(300, 1, 128, 2, 8, 128 * 8); // two bands
+    var pool = try kv.Pool.init(testing.allocator, 32, 128 * 8);
+    defer pool.deinit();
+    var dev: Device = .{};
+
+    // Short reservation: taking 5 of 6 pages must unwind every skipped entry, page and low.
+    var r: win.Window = .{ .g = g };
+    try pool.promise(&r.lease, 5);
+    try testing.expectError(error.PastReservation, r.resumeAt(&pool, 700, 3, dev.tables()));
+    try expectEqual(@as(usize, 0), r.lease.ids.items.len);
+    try expectEqual(@as(u32, 0), r.low);
+    try expectEqual(@as(usize, 5), r.lease.promised);
+    try expectEqual(@as(usize, 27), pool.available());
+    try exactPool(&pool);
+
+    // Table upload failure: must unwind all 6 taken pages and skipped entries cleanly.
+    try pool.promise(&r.lease, 1);
+    dev.fail = true;
+    try testing.expectError(error.UploadFailed, r.resumeAt(&pool, 700, 3, dev.tables()));
+    try expectEqual(@as(usize, 0), r.lease.ids.items.len);
+    try expectEqual(@as(u32, 0), r.low);
+    try expectEqual(@as(usize, 6), r.lease.promised);
+    try expectEqual(@as(usize, 26), pool.available());
+    try exactPool(&pool);
+
+    // Retry succeeds after clearing the fault.
+    dev.fail = false;
+    try r.resumeAt(&pool, 700, 3, dev.tables());
+    try expectEqual(@as(u32, 3), r.low);
+    try expectEqual(@as(usize, 12), r.lease.ids.items.len);
+    try expectEqual(r.lease.ids.items[6], dev.rows[0][3]);
+    try expectEqual(r.lease.ids.items[7], dev.rows[1][3]);
+    try r.step(&pool, 700, 701, 1, dev.tables());
+    try kv.retirement.settle(&pool, 1);
+    r.finish(&pool);
+
+    // Fallback to prefill from row 0 after a failed resumeAt maps every band from logical page 0.
+    var f: win.Window = .{ .g = g };
+    const bound = win.promise(g, 256, 0);
+    try pool.promise(&f.lease, bound);
+    dev.fail = true;
+    try testing.expectError(error.UploadFailed, f.resumeAt(&pool, 700, 3, dev.tables()));
+    try expectEqual(@as(usize, 0), f.lease.ids.items.len);
+    try expectEqual(@as(u32, 0), f.low);
+    try expectEqual(bound, f.lease.promised);
+    dev.fail = false;
+    try f.step(&pool, 0, 256, 2, dev.tables());
+    try live(&f, &dev, 0, 256);
+    try kv.retirement.settle(&pool, 2);
+    f.finish(&pool);
+    try exactPool(&pool);
+    try expect(pool.idle());
+}

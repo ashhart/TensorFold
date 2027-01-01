@@ -118,12 +118,16 @@ pub const Window = struct {
     pub fn resumeAt(w: *Window, pool: *kv.Pool, from: u32, per_band_pages: u32, t: Tables) !void {
         std.debug.assert(w.lease.ids.items.len == 0);
         const base = first(w.g, from) / w.g.rows;
+        errdefer {
+            pool.trim(&w.lease, 0);
+            w.low = 0;
+        }
         try kv.retirement.skip(pool, &w.lease, base * w.g.bands);
-        w.low = base;
         for (0..per_band_pages) |_| for (0..w.g.bands) |_| {
             _ = try pool.take(&w.lease);
         };
         try w.reach(t, base, base + per_band_pages);
+        w.low = base;
     }
 
     /// The stream ended: its window pages and promise go back.
