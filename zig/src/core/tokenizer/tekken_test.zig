@@ -192,3 +192,48 @@ test "security: Unicode normalization preserves exact combining-mark stability o
     for (0..600) |_| try expected.appendSlice(a, "\u{0300}\u{0301}");
     try std.testing.expectEqualStrings(expected.items, got);
 }
+
+test "tekken_specials: build uses zero scratch allocations and SIMD findNext matches scalar offsets" {
+    const specials_mod = @import("tekken_specials.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var fail = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    const named = [_]tekken.Special{
+        .{ .rank = 1, .str = "<s>", .is_control = true },
+        .{ .rank = 2, .str = "</s>", .is_control = true },
+        .{ .rank = 3, .str = "[INST]", .is_control = true },
+        .{ .rank = 4, .str = "[/INST]", .is_control = true },
+    };
+    const idx = try specials_mod.Index.build(arena.allocator(), fail.allocator(), &named);
+    try std.testing.expectEqual(@as(usize, 0), fail.alloc_index);
+    try std.testing.expect(!idx.isEmpty());
+
+    // Empty index fails safe with null.
+    const empty_idx: specials_mod.Index = .{};
+    try std.testing.expect(empty_idx.findNext("<s>[INST]", 0) == null);
+
+    // SIMD boundary offsets 0..40 for both '<' and '[' specials, plus decoy '<x' and '[y'.
+    var buf: [64]u8 = undefined;
+    for (0..40) |off| {
+        @memset(&buf, 'a');
+        if (off >= 2) {
+            buf[off - 2] = '<';
+            buf[off - 1] = 'x';
+        }
+        @memcpy(buf[off..][0..6], "[INST]");
+        const m1 = idx.findNext(buf[0 .. off + 10], 0).?;
+        try std.testing.expectEqual(off, m1.at);
+        try std.testing.expectEqual(@as(u32, 3), m1.special.rank);
+
+        @memset(&buf, 'z');
+        if (off >= 2) {
+            buf[off - 2] = '[';
+            buf[off - 1] = 'y';
+        }
+        @memcpy(buf[off..][0..4], "</s>");
+        const m2 = idx.findNext(buf[0 .. off + 8], 0).?;
+        try std.testing.expectEqual(off, m2.at);
+        try std.testing.expectEqual(@as(u32, 2), m2.special.rank);
+    }
+    try std.testing.expect(idx.findNext("plain text without any brackets across multiple simd lanes!", 0) == null);
+}
