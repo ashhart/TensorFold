@@ -90,7 +90,7 @@ tf_draft_rms(const uint16_t* X, const float* W, uint16_t* OUT, int D, float eps)
     __builtin_trap();
     return;
 #endif
-    __shared__ alignas(16) uint16_t row_h[8192];
+    alignas(16) __shared__ uint16_t row_h[8192];
     __shared__ float inv_s;
     const long long row = static_cast<long long>(blockIdx.x) * D;
     const uint16_t* xr = X + row;
@@ -136,7 +136,7 @@ tf_draft_dyn_conv_rms(const uint16_t* X, const uint16_t* DYN, const float* BASE,
     __builtin_trap();
     return;
 #endif
-    __shared__ alignas(16) uint16_t row_h[8192];
+    alignas(16) __shared__ uint16_t row_h[8192];
     __shared__ float inv_s;
     const int t = blockIdx.x;
     const bool pow2 = (group & (group - 1)) == 0;
@@ -189,7 +189,7 @@ tf_draft_dyn_conv_mask_rms(const uint16_t* X, const uint16_t* DYN, const float* 
     __builtin_trap();
     return;
 #endif
-    __shared__ alignas(16) uint16_t row_h[8192];
+    alignas(16) __shared__ uint16_t row_h[8192];
     __shared__ float inv_s;
     const int out_r = blockIdx.x;
     const int t = (out_r / (block_rows - 1)) * block_rows + 1 + (out_r % (block_rows - 1));
