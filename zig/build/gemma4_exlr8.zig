@@ -40,7 +40,7 @@ pub fn hostTests(b: *std.Build, parent: *std.Build.Step) void {
 
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     const family = @import("cuda.zig").family(b, b.graph.host, .debug, cu, ids);
-    const cr = b.createModule(.{ .root_source_file = b.path("zig/gemma4_exlr8_cuda_bindings.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "gemma4", .module = @import("gemma4_cuda.zig").module(b, b.graph.host, .debug, cu, family.core, family.lanes) }, .{ .name = "cuda", .module = cu } } });
+    const cr = b.createModule(.{ .root_source_file = b.path("zig/gemma4_exlr8_cuda_bindings.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "gemma4", .module = @import("gemma4_cuda.zig").module(b, b.graph.host, .debug, cu, family.core, family.lanes, family.api) }, .{ .name = "cuda", .module = cu } } });
     const co = b.addObject(.{ .name = "gemma4-exlr8-cuda-bindings", .root_module = cr });
     co.step.dependOn(&mo.step);
     b.step("check-gemma4-exlr8-bindings", "Compile actual Gemma EXLR8 weight, forward and prompt paths without a GPU").dependOn(&co.step);

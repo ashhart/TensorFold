@@ -62,7 +62,6 @@ const fn_groups_k = @import("contract_flashnext_groups.zig");
 const q35_contiguous = @import("contract_q35_contiguous.zig");
 const g = core.contract.gates;
 const kk = cuda.kernels;
-/// Gates 1-4 on every registered CUDA kernel and each control at its own gate, then gate 5; `args`: contract_shard.zig.
 pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const opt = try @import("contract_shard.zig").parse(gpu.gpa, args);
     defer opt.deinit(gpu.gpa);
@@ -116,6 +115,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     try prefill_v2.append(a, &kernels);
     const exact_tiles = try @import("contract_qmmf_exact.zig").Registrations.create(a, gpu, s, lane, cap, &kernels);
     defer exact_tiles.destroy(a);
+    const part16 = try @import("contract_part16.zig").Set.create(a, gpu, s, mods[4], mods[5], &kernels);
+    defer part16.destroy(a);
     var vit = try cuda.vit.Kernels.load(gpu.d);
     defer vit.unload();
     var glue: [12]vit_k.Glue = undefined;
@@ -589,7 +590,6 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     const tfq3_prompt = try @import("contract_tfq3_prompt.zig").Group.create(a, gpu, s, &kernels);
     defer tfq3_prompt.destroy();
     if (opt.words.len == 0) try families.repetition.group.verifyExtraCases();
-    // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one
     const int4 = try @import("contract_int4_run.zig").Set.init(gpu, s, a, &kernels);
     defer int4.deinit();
     const gemma_exlr8 = try @import("contract_gemma_exlr8.zig").Suite.create(a, gpu, s, &kernels);

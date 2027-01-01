@@ -63,8 +63,18 @@ pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, prob
 /// The family's weight plan and the pool it allocates into; a `cold` open's pool settles first (#7189).
 pub fn weigh(comptime F: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, cold: bool, problem: *[]const u8) !?Weighed {
     const pool = try (if (cold) family_memory.poolSettled(a, io, ctx, problem) else family_memory.pool(a, io, ctx, problem)) orelse return null;
-    const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
-    return .{ .weights = weights, .pool = pool, .held = cuda.usage(false).device, .host = budget.hostMemory(a, io) };
+    const host_plan = try family_memory.hostEmbeddingPlan(F, a, io, o, problem) orelse return null;
+    const weights = try family_memory.weights(F, a, io, o, problem, host_plan) orelse return null;
+    const load_stage = try family_memory.loadStageBytes(F, a, io, o, problem) orelse return null;
+    const device_need = std.math.add(u64, weights, load_stage) catch {
+        problem.* = "checkpoint weights plus CUDA packing staging overflow byte accounting; refusing CUDA admission";
+        return null;
+    };
+    const host_need = host_plan.peak() catch {
+        problem.* = "mapped host placement size overflows the host allocation budget";
+        return null;
+    };
+    return .{ .weights = weights, .load_stage = load_stage, .device_need = device_need, .host_plan = host_plan, .host_need = host_need, .pool = pool, .held = cuda.usage(false).device, .host = budget.hostMemory(a, io) };
 }
 
 /// The plan for `asked` on this build, read from a short-lived primary-context retain; null with `problem` set.
@@ -204,7 +214,7 @@ test "plan: full GLM's o_proj shards are priced at each held share's cut in plac
         if (shards) for (0..3) |i| try tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "o_proj_L{d:0>2}.tffp6", .{i}), .data = "" });
         for (cases, &without) |x, *plain| {
             _ = if (x.thin) |v| env.setenv("TF_GLM_LAYERS", v, 1) else env.unsetenv("TF_GLM_LAYERS");
-            const need = (try family_memory.weights(F, a, t.io, .{ .dir = dir, .model_type = F.model_type, .tp = x.tp, .rank = x.rank }, &problem)).?;
+            const need = (try family_memory.weights(F, a, t.io, .{ .dir = dir, .model_type = F.model_type, .tp = x.tp, .rank = x.rank }, &problem, .{})).?;
             const read: u64 = if (x.thin == null) file.len else 12000 + 9000 * (x.layers + 1); // the MTP layer too: drafts are on
             if (!shards) {
                 plain.* = need;
