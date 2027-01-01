@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm(cuda): serve GLM-5.4 FITQ 2.0 checkpoints with mul1 projections and scoped local MTP (#12724, @ajensenwaud)
+
 - Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
 
 - Remove four unwired prototype islands (25 dead files) and ratchet unwired-island baseline to 95 (#12978)
