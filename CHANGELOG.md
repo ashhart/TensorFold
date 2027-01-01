@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Migrate Flash Next, Inkling 2, Kimi K3, Qwen3, and Qwen3.5 config parsers to shared `config_fields` helpers (#12964)
+
 - Fix silent tool-call drops on malformed or split streaming envelopes while preserving exact prose and tool output (#12981)
 
 - Wire five previously unreferenced CPU unit test suites into CI (#12972)
