@@ -1,6 +1,8 @@
 //! The supported K3.1 release geometry; unknown DSA semantics or shapes must never fall back to dense K3.
 const std = @import("std");
-const cf = @import("config_fields").Family(error.BadK31Config);
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadK31Config);
+const shape = config_fields.Family(error.UnsupportedK31Shape);
 const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 
@@ -22,11 +24,13 @@ fn number(o: Object, key: []const u8, want: f64) !void {
 }
 
 fn string(o: Object, key: []const u8, want: []const u8) !void {
-    if (!std.mem.eql(u8, try cf.string(o, key), want)) return error.UnsupportedK31Shape;
+    if (!o.contains(key)) return error.BadK31Config;
+    if (!std.mem.eql(u8, try shape.string(o, key), want)) return error.UnsupportedK31Shape;
 }
 
 fn boolean(o: Object, key: []const u8, want: bool) !void {
-    if ((try cf.flag(o, key)) != want) return error.UnsupportedK31Shape;
+    if (!o.contains(key)) return error.BadK31Config;
+    if ((try shape.flag(o, key)) != want) return error.UnsupportedK31Shape;
 }
 
 fn layerSet(o: Object, key: []const u8) !std.StaticBitSet(128) {
@@ -101,4 +105,24 @@ pub fn parse(root: Object, text: Object) !?Indexer {
 /// Stop one token below our GLM all-visible boundary, including the offset's possible one-position shift.
 pub fn checkEnd(pos: u32, rows: u32) !void {
     if (@as(u64, pos) + rows > prefix_limit) return error.K31ContextLimit;
+}
+
+test "string and boolean distinguish missing keys from wrong JSON types" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const raw =
+        \\{"index_k_norm_type":123,"bad_str":"other","ok_str":"layernorm","use_full_rank_gate":null,"bad_bool":false,"ok_bool":true}
+    ;
+    const parsed = try std.json.parseFromSlice(Value, arena.allocator(), raw, .{});
+    const o = parsed.value.object;
+
+    try std.testing.expectError(error.BadK31Config, string(o, "missing", "layernorm"));
+    try std.testing.expectError(error.UnsupportedK31Shape, string(o, "index_k_norm_type", "layernorm"));
+    try std.testing.expectError(error.UnsupportedK31Shape, string(o, "bad_str", "layernorm"));
+    try string(o, "ok_str", "layernorm");
+
+    try std.testing.expectError(error.BadK31Config, boolean(o, "missing", true));
+    try std.testing.expectError(error.UnsupportedK31Shape, boolean(o, "use_full_rank_gate", true));
+    try std.testing.expectError(error.UnsupportedK31Shape, boolean(o, "bad_bool", true));
+    try boolean(o, "ok_bool", true);
 }
