@@ -19,7 +19,7 @@ nGEN, and is embedded in the executables. Inkling 2 Mini is served too, with its
 | [`zig/src/xpu/qwen27.zig`](../../zig/src/xpu/qwen27.zig) | The model's shape and `Runner`, the object the host drives (prompt, step, verify, commit, slots). |
 | [`zig/src/xpu/dev.zig`](../../zig/src/xpu/dev.zig) | Safetensors reader (mmap), the Level Zero device wrapper (`Dev`), kernel profiling. |
 | [`zig/src/xpu/load.zig`](../../zig/src/xpu/load.zig) | Weights onto the device: int4 projections (MLX and GPTQ) and the layer table. |
-| [`zig/src/xpu/forward.zig`](../../zig/src/xpu/forward.zig) | Activations, prompt GEMM dispatch (fp16, W4A8, W4A4) and `forward`, one pass over the layers. |
+| [`zig/src/xpu/forward.zig`](../../zig/src/xpu/forward.zig) | Activations, exact fp16-activation prompt GEMM dispatch and `forward`, one pass over the layers. |
 | [`zig/src/xpu/runner_multi.zig`](../../zig/src/xpu/runner_multi.zig) | Shared verify rounds across slots (`verifyMulti`, `keepPaths`, `stepMulti`). |
 | [`zig/src/xpu/slot_states.zig`](../../zig/src/xpu/slot_states.zig) | Slot state allocation and the prompt cache's snapshots (`saveSlot`, `restoreSlot`). |
 | [`zig/src/xpu/drafter.zig`](../../zig/src/xpu/drafter.zig) | The DFlash2 drafter: per-slot contexts, batched lattice. |
@@ -51,7 +51,6 @@ nGEN, and is embedded in the executables. Inkling 2 Mini is served too, with its
 | [`zig/tools/xpu/w4_ngen.cpp`](../../zig/tools/xpu/w4_ngen.cpp), `w4_prompt.hpp`, `w4a8_prompt.hpp` | nGEN generator of the prompt GEMMs (section 8). |
 | [`zig/tools/xpu/rotate_w4.py`](../../zig/tools/xpu/rotate_w4.py) | Converter to Hadamard-rotated int4 weights (see the [recipe](RECIPE-qwen38-27b-b70.md)). |
 | [`zig/build/xpu.zig`](../../zig/build/xpu.zig) | Build steps `xpu-qwen27` and `xpu-native`. |
-| [`tools/xpu/`](../../tools/xpu) | Quality studies: `a8_study.py` (W4A8), `head_study.py` (the requantized output head). |
 | [`tools/bench_openai.py`](../../tools/bench_openai.py), [`tools/bench_concurrent.py`](../../tools/bench_concurrent.py) | Server benches; `bench_concurrent.py --alone --serial` also checks the bit-for-bit contracts end to end. |
 
 The serving path modifies no core file: it plugs into the core's lane host and its lone driver (`Lone.resumes`) as they
@@ -130,10 +129,9 @@ then the final norm, the head GEMM, and `argmax_part` / `argmax`. What changes w
 | `T` | GEMM | GDN | Attention |
 |---|---|---|---|
 | 16 or fewer (decode, verification) | decode kernels (`w4k*` family) | serial `gdn_step`, as decode does | `attn_decode` + `attn_merge` |
-| more than 16 (prompt) | nGEN prompt GEMMs (`w4g_*`, `w4a8` or `w4a4`) | chunked GDN, 64 rows a chunk | `attn_prompt` |
+| more than 16 (prompt) | nGEN prompt GEMMs (`w4g_*`, fp16 activations) | chunked GDN, 64 rows a chunk | `attn_prompt` (bf16 KV) |
 
-Prompt rows use `w4a8` or `w4a4` only with the W4A8 options. Their GDN runs `gdn_prep`, `gdn_state` and `gdn_out` on
-64-row chunks padded with neutral rows, and their attention is `attn_prompt8` with the int8 cache.
+Prompt GDN runs `gdn_prep`, `gdn_state` and `gdn_out` on 64-row chunks padded with neutral rows, and prompt attention runs `attn_prompt` on the exact bf16 cache. Legacy W4A8/W4A4 and int8 KV kernel paths are retired under TensorFold's Zero-Lossy Pledge and scheduled for removal in the XPU kernel wave.
 
 Below 17 rows the GDN runs serially so that a verified row equals the serial one bit for bit; that is the foundation
 of the speculative-decoding contracts (section 10).
@@ -305,17 +303,16 @@ of the user-facing options; this table says where each is read.
 |---|---|---|
 | `XPU_CHUNK` | `Runner.init` | Prompt rows per forward (1 024; a multiple of 64). |
 | `XPU_TREE`, `XPU_BLOCK` | `native/xpu.zig`, `qwen27_main.zig` | Tree nodes per round (server: the most a lone stream may draft, 15; the test runner 0, i.e. chains) and drafter block rows (8). |
-| `XPU_PREFILL_INT8`, `XPU_PREFILL_INT4`, `XPU_PREFILL_INT4_SITES` | `Runner.init` | W4A8 and W4A4 prompt GEMMs (local options; W4A4 needs W4A8 and rotated weights, else `Int4NeedsRotatedWeightsAndInt8`). |
-| `XPU_KV_INT8` | `Runner.init` | int8 K/V cache. |
 | `XPU_PROFILE` | `Runner.init` | GPU time per kernel (timestamp events), printed by `profReport` after the prompt and the decode (test runner). |
-| `XPU_DUMP_H=FILE` | `Runner.init` | Append every row's final normed hidden state (fp16) to FILE, for the quality studies. |
+| `XPU_DUMP_H=FILE` | `Runner.init` | Append every row's final normed hidden state (fp16) to FILE, for diagnostics. |
 | `XPU_DUMP=DIR` | `Runner.init` | The first forward writes the residual stream after the embedding and after layers 0-3 (comparison with the Python port's layer reference). |
-| `XPU_A8`, `XPU_A8_SITES`, `XPU_A8_ROT`, `XPU_A8_BITS`, `XPU_A8_SITES4`, `XPU_KV8` | `Runner.init` | Quantization studies (simulated quantization of GEMM inputs, rotated activations, K/V cache variants). Not for serving. |
 | `XPU_CTX` | `qwen27_main.zig` | Context of the test runner (4 096). |
+
+Legacy lossy switches (`XPU_PREFILL_INT8`, `XPU_PREFILL_INT4`, `XPU_PREFILL_INT4_SITES`, `XPU_KV_INT8`, `XPU_A8*`, `XPU_KV8`, `XPU_ATTN_PREF`, `XPU_BIASCORR_FILE`) are retired under TensorFold's Zero-Lossy Pledge and scheduled for removal in the XPU kernel wave.
 
 Test-runner-only variables (`qwen27_main.zig`): `XPU_DRAFTER=DIR` (drafted decode compared with the serial reply),
 `XPU_VERIFY_TEST`, `XPU_MULTI_TEST=N`, `XPU_ROWS_PROBE`, `XPU_OVERLAP_PROBE`, `XPU_EXL3_PROBE`,
-`XPU_GEMM_ZEBIN`, `XPU_A8_ZEBIN` with `XPU_A8_PROJ` (`gu`, `in`, `out`, `down`). Section 10 describes the tests.
+`XPU_GEMM_ZEBIN`. Section 10 describes the tests.
 
 ## 10. The test runner and the correctness contracts
 

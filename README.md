@@ -15,6 +15,27 @@ Serving needs no Python or MLX installation.
 
 Building with a coding agent? Have it load the [contributor skill](docs/recipes/SKILL.md) and follow [CONTRIBUTING.md](CONTRIBUTING.md#contributing-with-agents).
 
+## 100% Bit-Exact / Zero-Lossy Pledge
+
+TensorFold serves 100% bit-exact inference with zero lossy runtime techniques, not even behind opt-in or default-off switches.
+
+**Preserved and supported:**
+
+- Pre-quantized checkpoint weight formats served bit-exact to their stored weights on disk: `EXL3`, `EXLR8`, `FITQ`/`FITQ2`, `UTQ`, `GGUF`, `MLX4` (MLX affine 4-bit), `MXFP4`, `NVFP4`, `FP8` weights, and `TFQ`.
+- Verbatim `BF16` and `FP16` KV caches.
+- 100% lossless bit-exact compression and storage formats.
+- Mathematically lossless speculative decoding (every drafted token is verified against the exact target distribution).
+
+**Strictly banned everywhere (including opt-in or default-off flags, environment variables, and UI toggles):**
+
+- No quantized or low-bit KV caches (no FP8, INT8, 4.5-bit, Q4, Q8, ManifoldKV, KIVI, TurboQuant, PolarQuant, or QJL KV caches).
+- No lossy KV or token eviction and no attention-sink dropping.
+- No LayerSkip or early-exit layer skipping.
+- No expert dropping or cache-biased routing.
+- No online runtime weight or activation requantization (no W4A8, W8A8, INT8 prefill, or runtime NF4 requantization).
+- No fast-math or approximate-math compiler flags and no approximate GPU intrinsics.
+- No `allow_lossy` flags and no logit-altering shortcuts.
+
 ## Quick start
 
 Go from zero to a running local model wired into your coding agent in two steps.

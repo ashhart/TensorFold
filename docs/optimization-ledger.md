@@ -81,7 +81,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 6. KV ledger | done [#2127] | done [#2127] | done [#2127] | done [#2127] | done [#2127] |
 | 7. Host KV tier | yes | yes (core tier done [#1501]) | done [#1795] | yes | yes |
 | 8. Disk cache | done C[#1358] | done C[#1359] M[#519] | done C[#1411] M¹ | done C[#3135] | done C[#1413] M¹ |
-| 9. FP8 KV | done [#886] | yes | done¹ | yes | yes |
+| 9. FP8 KV | banned (zero-lossy) | banned | banned | banned | banned |
 | 10. FP4/FP8 decode | yes | yes | yes | no (affine) | yes |
 | 11. Fused proj. | done [#1783] | done¹ | done¹ | done [#1783] | done [#1783] |
 | 12. Add + norm | done H[#2099] | no (bound <1 %) | yes | done¹ | done [#796] |
@@ -107,7 +107,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 32. Filled-item prompt grid | ? | failed H[#1603] | ? | ? | ? |
 | 33. Dependent launches | ? | ? | done¹ [#3652] | ? | ? |
 | 34. Rows together | ? | ? (oQ4e dense is 5–8 bits) | no (no HIP) | no (no HIP) | failed H[#3305] |
-| 35. FP8 KV prefill waits | failed C[#3741] | ? | ? | ? | ? |
+| 35. FP8 KV prefill waits | banned (zero-lossy) | banned | banned | banned | banned |
 | 36. Qwen normalization and head | failed C[#3741] | ? | ? | ? | ? |
 | 37. Text metadata uploads | failed C[#3741] | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? | ? |
@@ -143,7 +143,7 @@ are in the [guide](recipes/horizon-kv-metal.md).
 | 6. KV ledger | done [#2127] | done [#2127] | done [#2127] | yes | yes |
 | 7. Host KV tier | yes | yes | yes | yes | yes |
 | 8. Disk cache | yes | done [#3135] | done [#3135] | yes | done¹ |
-| 9. FP8 KV | yes | yes | yes | yes | no (FP8 by design) |
+| 9. FP8 KV | banned | banned | banned | banned | no (architecture-native) |
 | 10. FP4/FP8 decode | failed [#1448] | no (bf16) | yes | no (EXL3) | yes |
 | 11. Fused proj. | done¹ | done [#1783] | done [#3131] | done¹ | done¹ |
 | 12. Add + norm | done¹ | done¹ | done [#1256] | done¹ | done M[#1714] ? C |
@@ -169,7 +169,7 @@ are in the [guide](recipes/horizon-kv-metal.md).
 | 32. Filled-item prompt grid | ? | ? | ? | ? | ? |
 | 33. Dependent launches | ? | ? | ? | ? | ? |
 | 34. Rows together | no (no HIP) | no (no HIP) | no (no HIP) | no (no HIP) | no (no HIP) |
-| 35. FP8 KV prefill waits | ? | ? | ? | ? | ? |
+| 35. FP8 KV prefill waits | banned | banned | banned | banned | banned |
 | 36. Qwen normalization and head | ? | ? | ? | ? | ? |
 | 37. Text metadata uploads | ? | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? | ? |
@@ -190,7 +190,7 @@ are in the [guide](recipes/horizon-kv-metal.md).
 | 6. KV ledger | yes | yes | yes | yes |
 | 7. Host KV tier | yes | yes | yes | yes |
 | 8. Disk cache | yes | yes | yes | yes |
-| 9. FP8 KV | yes | yes | yes | yes |
+| 9. FP8 KV | banned | banned | banned | banned |
 | 10. FP4/FP8 decode | no (affine) | yes | yes | no (EXL3) |
 | 11. Fused proj. | yes | done¹ | done¹ | yes |
 | 12. Add + norm | done M[#822] | done X[#1696] | yes | yes |
@@ -216,7 +216,7 @@ are in the [guide](recipes/horizon-kv-metal.md).
 | 32. Filled-item prompt grid | ? | ? | ? | ? |
 | 33. Dependent launches | ? | ? | ? | ? |
 | 34. Rows together | no (no HIP) | no (no HIP) | no (no HIP) | no (no HIP) |
-| 35. FP8 KV prefill waits | ? | ? | ? | ? |
+| 35. FP8 KV prefill waits | banned | banned | banned | banned |
 | 36. Qwen normalization and head | ? | ? | ? | ? |
 | 37. Text metadata uploads | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? |
@@ -239,11 +239,8 @@ order; its archived [receipt](receipts/README.md) `clef2-gb10` has a section for
 generation continues to use its existing packed layout. Its attention chunks launch only the positions with keys
 left, the mixer RMS runs a warp per item, and the host tables are prefaulted after binding, all bit for bit. The
 residual inject now runs inside the next mix's normalization, and a decision's slot lease skips zeroing the state it
-never reads, both bit for bit. An opt-in fast tier, outside the exact receipts, runs the routed experts as MXFP8 or
-MXFP4 and full attention as one flash kernel. `TF_CLEF_FAST_DELTA=1` runs the gated delta-net in one launch a layer
-and `TF_CLEF_FAST_MIX=1` each hyper-connection mix in two fused passes. At `--tp 2|4` one record runs on two or four
-GB10s, bit for bit, the fast tier included. With the opt-in `TF_CLEF_FAST_TOKEN_SPLIT=1` the fast tier splits by
-tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens. The delta-net launch spreads each value
+never reads, both bit for bit. At `--tp 2|4` one record runs on two or four
+GB10s, bit for bit. (Legacy Clef-2 fast-tier switches such as `TF_CLEF_FAST_TOKEN_SPLIT` are banned under the Zero-Lossy Pledge.) The delta-net launch spreads each value
 head over up to four CTAs and fills all 48 SMs of a GB10, with the bytes of the one-CTA launch
 ([receipt](receipts/clef2-delta-all-sm/README.md)).
 
@@ -257,7 +254,7 @@ head over up to four CTAs and fills all 48 SMs of a GB10, with the bytes of the 
 | 6. KV ledger | yes | no (scores) | yes | yes |
 | 7. Host KV tier | yes | no (scores) | yes | yes |
 | 8. Disk cache | done¹ | no (scores) | yes | yes |
-| 9. FP8 KV | yes | no (scores) | yes | yes |
+| 9. FP8 KV | banned | no (scores) | banned | banned |
 | 10. FP4/FP8 decode | no (Metal) | no (bf16) | no (Metal) | no (Metal) |
 | 11. Fused proj. | done¹; mixed KV, norm-RoPE and fused cache/QA prepared #2940 | yes | yes | done¹ |
 | 12. Add + norm | done M¹ | done¹ | done¹ | yes |
@@ -283,7 +280,7 @@ head over up to four CTAs and fills all 48 SMs of a GB10, with the bytes of the 
 | 32. Filled-item prompt grid | ? | ? | ? | ? |
 | 33. Dependent launches | ? | ? | ? | ? |
 | 34. Rows together | no (no HIP) | no (no HIP) | no (no HIP) | no (no HIP) |
-| 35. FP8 KV prefill waits | ? | ? | ? | ? |
+| 35. FP8 KV prefill waits | banned | banned | banned | banned |
 | 36. Qwen normalization and head | ? | ? | ? | ? |
 | 37. Text metadata uploads | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? |
@@ -304,7 +301,7 @@ head over up to four CTAs and fills all 48 SMs of a GB10, with the bytes of the 
 | 6. KV ledger | yes | yes | no (prompt) | yes |
 | 7. Host KV tier | yes | yes | no (prompt) | yes |
 | 8. Disk cache | yes | yes | no (prompt) | done¹ |
-| 9. FP8 KV | yes | yes | no (prompt) | yes |
+| 9. FP8 KV | banned | banned | no (prompt) | banned |
 | 10. FP4/FP8 decode | no (Metal) | no (Metal) | no (bf16) | no (Metal) |
 | 11. Fused proj. | yes | yes | yes | done M[#3868] |
 | 12. Add + norm | done¹ | done M¹ | yes | done M[#3868] |
@@ -330,7 +327,7 @@ head over up to four CTAs and fills all 48 SMs of a GB10, with the bytes of the 
 | 32. Filled-item prompt grid | ? | ? | ? | ? |
 | 33. Dependent launches | ? | ? | ? | ? |
 | 34. Rows together | no (Metal) | no (Metal) | no (prompt) | ? |
-| 35. FP8 KV prefill waits | ? | ? | ? | ? |
+| 35. FP8 KV prefill waits | banned | banned | banned | banned |
 | 36. Qwen normalization and head | ? | ? | ? | ? |
 | 37. Text metadata uploads | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? |
@@ -370,7 +367,7 @@ below; these are estimates for planning a port, not results.
 | 6. KV ledger | none | none | medium | more streams admitted in the same memory |
 | 7. Host KV tier | medium | low (a cost) | big | resumes past the card's memory |
 | 8. Disk cache | big | none | big | resumes across restarts and long sessions |
-| 9. FP8 KV | low | medium | big | half the KV; decode gains at long context |
+| 9. FP8 KV | banned | banned | banned | banned under Zero-Lossy Pledge (verbatim BF16/FP16 KV only) |
 | 10. FP4/FP8 decode | low | low | none | 4–5 % of the FP4 prompt kernels |
 | 11. Fused proj. | medium | medium | none | +3..+13 % measured |
 | 12. Add + norm | low | low | none | one launch and one read fewer per layer |
@@ -396,7 +393,7 @@ below; these are estimates for planning a port, not results.
 | 32. Filled-item prompt grid | low | none | none | HIP Flash Next: prompt tok/s at most 1.2 % better |
 | 33. Dependent launches | none | medium | none | the next kernel starts as one ends; GLM decode +4..+7 % |
 | 34. Rows together | none | low | none | Lightning on HIP: dense launches faster, two greedy streams slower |
-| 35. FP8 KV prefill waits | none | none | none | CUDA qwen3_5: +0.240 % median paired gain (separate absolute medians 0.8675 → 0.8642 s TTFT) |
+| 35. FP8 KV prefill waits | banned | banned | banned | banned under Zero-Lossy Pledge (retired alongside FP8 KV) |
 | 36. Qwen normalization and head | none | none | none | CUDA qwen3_5: −0.519 % median paired gain (separate absolute medians 0.8619 → 0.8659 s TTFT) |
 | 37. Text metadata uploads | none | none | none | CUDA qwen3_5: −0.037 % median paired gain (separate absolute medians 15.2475 → 15.2418 tok/s) |
 | 38. Greedy readback | none | none | none | CUDA dots.mocr: +1.200 % median paired gain (separate absolute medians 64.6319 → 65.4191 tok/s) |
@@ -482,13 +479,10 @@ below; these are estimates for planning a port, not results.
    identity, so a conversation resumes after a restart or after its RAM slot was evicted. `--checkpoint-slots` bounds
    what stays in RAM beside it.
 
-9. **FP8 KV cache.** `--kv-cache fp8` stores keys and values as e4m3 with a scale a row, which halves KV memory for
-   longer windows or more streams ([#886] on Qwen). GLM has an opt-in FP8 latent cache; it changes tokens against
-   the BF16 cache, so it is not qualified. A diagnostic receipt on FP4-Local at TP=2 measures 6,960 cache bytes a
-   token on each rank against 13,056 (−47%, beside 231 MiB fixed a stream either way), the mean NLL within 0.06%
-   teacher-forced and cold prompts 3 to 5% slower
-   (archived [receipt](receipts/README.md) `glm-kv-fp8-3a56d4eb`). DeepSeek-V4.1's compressed attention is FP8 by
-   design.
+9. **FP8 KV cache (banned under Zero-Lossy Pledge).** Runtime quantized KV caches (including `--kv-cache fp8`) are
+   banned everywhere under TensorFold's 100% Bit-Exact / Zero-Lossy Pledge because they alter output tokens relative to
+   verbatim BF16 KV caches. All served paths keep exact BF16/FP16 KV caches (DeepSeek-V4.1's compressed latent attention
+   uses its trained architecture representation, not runtime KV quantization).
 
 10. **Native FP4/FP8 pair decode.** nvcc 13.2 (PTX ISA 9.2) decodes an FP4 or FP8 pair to a bf16 pair in one
     instruction on `sm_120a`/`sm_121a`, where TF decodes in software today (`fp4pair`, `fp8pair` in `fp_pairs.cuh`,
@@ -661,7 +655,7 @@ below; these are estimates for planning a port, not results.
     grid-only change. `attn_decode` runs on a (rows, heads, slices) grid, so a key slice's tree rows run back to back;
     each work group's arithmetic and the bits are unchanged ([#2543] keeps wider slices for later, as an opt-in). On
     an Arc Pro B70 at one stream, drafted, with a bf16 cache: +6 % at 8K prompt tokens, +23 % at 32K, +33 % at 131K;
-    `"draft": false` is unchanged. With `XPU_KV_INT8=1` it is 2–4 % slower below about 12K tokens and faster past it.
+    `"draft": false` is unchanged. (Legacy `XPU_KV_INT8` is banned under the Zero-Lossy Pledge.)
     Not run: sampled decoding, resumed prompts, `QPARTS != 1` builds and any GPU but BMG-G31.
 
 25. **Tensor parallel ranks.** A model splits over two or more GPUs or hosts, so a model that doesn't fit one box
@@ -738,8 +732,8 @@ below; these are estimates for planning a port, not results.
     | nemotron (H), Lightning 4-bit | dense launches 3..16 % faster; one stream's decode +3.4..+5.9 %, two greedy streams −3.2 % and −2.3 % (2.98 against 3.08 tokens a chunk), same tokens; not proposed | measured on a Strix Halo, [#3305] |
     | flashnext (H), Flash Next oQ4e | picks nothing: its dense weights are 5, 6 and 8 bits | measured on a Strix Halo, no PR |
 
-35. **FP8 KV prefill waits.** Experiment: FP8 KV prefill waits; Nsight showed the FP8 path executed. On one GB10
-    (SM121) it fell under the 3 % bar, so the row is `failed` ([#3741]).
+35. **FP8 KV prefill waits (banned under Zero-Lossy Pledge).** Retired alongside runtime FP8 KV caches; the historical
+    CUDA experiment ([#3741]) also fell under the 3 % bar and failed.
 
     | Family | Gain (measured) | Where |
     | --- | --- | --- |
