@@ -22,6 +22,11 @@ pub const fq5_code: u32 = 12;
 pub const fq6_code: u32 = 14;
 pub const nax_bk: u32 = 128;
 
+/// Byte-size multiplication that reports InvalidShape instead of panicking on overflow.
+fn checkedMul(a: usize, b: usize) Error!usize {
+    return std.math.mul(usize, a, b) catch Error.InvalidShape;
+}
+
 /// Exact ABI matching `struct TfFq2ExactArgs` in `fitq2_exact_nax.metal`.
 pub const ExactArgs = extern struct {
     m: u32,
@@ -232,14 +237,18 @@ pub fn encodeRows(
 ) Error!void {
     if (a.m == 0 or a.k == 0 or (a.k & 15) != 0) return Error.InvalidShape;
     if (a.slices != 3 and a.slices != 4) return Error.InvalidSlices;
-    const mk = std.math.mul(usize, a.m, a.k) catch return Error.InvalidShape;
+    const mk = try checkedMul(a.m, a.k);
+    const mk4 = try checkedMul(mk, 4);
+    const mk_slices = try checkedMul(mk, a.slices);
+    const mk2 = try checkedMul(mk, 2);
+    const meta_bytes = try checkedMul(a.m, @sizeOf(RowMeta));
     try validateNoAlias(&.{
-        BufRange.init(x_buf, mk * 4),
-        BufRange.init(xs_buf, mk * a.slices),
-        BufRange.init(xi_buf, mk * 4),
-        BufRange.init(xlo_buf, mk * 2),
-        BufRange.init(xhi_buf, mk * 2),
-        BufRange.init(meta_buf, @as(usize, a.m) * @sizeOf(RowMeta)),
+        BufRange.init(x_buf, mk4),
+        BufRange.init(xs_buf, mk_slices),
+        BufRange.init(xi_buf, mk4),
+        BufRange.init(xlo_buf, mk2),
+        BufRange.init(xhi_buf, mk2),
+        BufRange.init(meta_buf, meta_bytes),
     });
     enc.setPipeline(pso);
     enc.setBuffer(x_buf, 0, 0);
@@ -270,17 +279,22 @@ pub fn encodeDenseDecode(
     try validateDenseArgs(a, false);
     if (a.m > max_decode_rows) return Error.InvalidShape;
     const wb = try weightBytes(a.n, a.k, a.code);
-    const mk = @as(usize, a.m) * a.k;
-    const mn = @as(usize, a.m) * a.n;
-    const p_bytes: usize = if (a.split_k > 1) mn * a.split_k * 8 else 0;
+    const mk = try checkedMul(a.m, a.k);
+    const mn = try checkedMul(a.m, a.n);
+    const mk4 = try checkedMul(mk, 4);
+    const mk2 = try checkedMul(mk, 2);
+    const n4 = try checkedMul(a.n, 4);
+    const meta_bytes = try checkedMul(a.m, @sizeOf(RowMeta));
+    const mn4 = try checkedMul(mn, 4);
+    const p_bytes = if (a.split_k > 1) try checkedMul(try checkedMul(mn, a.split_k), 8) else 0;
     try validateNoAlias(&.{
         BufRange.init(w_buf, wb),
-        BufRange.init(s_buf, @as(usize, a.n) * 4),
-        BufRange.init(xi_buf, mk * 4),
-        BufRange.init(xlo_buf, mk * 2),
-        BufRange.init(xhi_buf, mk * 2),
-        BufRange.init(meta_buf, @as(usize, a.m) * @sizeOf(RowMeta)),
-        BufRange.init(y_buf, mn * 4),
+        BufRange.init(s_buf, n4),
+        BufRange.init(xi_buf, mk4),
+        BufRange.init(xlo_buf, mk2),
+        BufRange.init(xhi_buf, mk2),
+        BufRange.init(meta_buf, meta_bytes),
+        BufRange.init(y_buf, mn4),
         BufRange.init(p_buf, p_bytes),
     });
     enc.setPipeline(dec_pso);
@@ -319,14 +333,18 @@ pub fn encodeDenseNax(
 ) Error!void {
     try validateDenseArgs(a, true);
     const wb = try weightBytes(a.n, a.k, a.code);
-    const mk = @as(usize, a.m) * a.k;
-    const mn = @as(usize, a.m) * a.n;
+    const mk = try checkedMul(a.m, a.k);
+    const mn = try checkedMul(a.m, a.n);
+    const mk_slices = try checkedMul(mk, a.slices);
+    const n4 = try checkedMul(a.n, 4);
+    const meta_bytes = try checkedMul(a.m, @sizeOf(RowMeta));
+    const mn4 = try checkedMul(mn, 4);
     try validateNoAlias(&.{
-        BufRange.init(xs_buf, mk * a.slices),
+        BufRange.init(xs_buf, mk_slices),
         BufRange.init(w_buf, wb),
-        BufRange.init(s_buf, @as(usize, a.n) * 4),
-        BufRange.init(meta_buf, @as(usize, a.m) * @sizeOf(RowMeta)),
-        BufRange.init(y_buf, mn * 4),
+        BufRange.init(s_buf, n4),
+        BufRange.init(meta_buf, meta_bytes),
+        BufRange.init(y_buf, mn4),
     });
     const bm: usize = if (a.code == fq5_code or a.code == fq6_code) 128 else 64;
     const nsg: usize = if (bm == 128) 8 else 4;
@@ -355,14 +373,18 @@ pub fn encodeDenseKulisch(
 ) Error!void {
     try validateDenseArgs(a, false);
     const wb = try weightBytes(a.n, a.k, a.code);
-    const mk = @as(usize, a.m) * a.k;
-    const mn = @as(usize, a.m) * a.n;
+    const mk = try checkedMul(a.m, a.k);
+    const mn = try checkedMul(a.m, a.n);
+    const mk4 = try checkedMul(mk, 4);
+    const n4 = try checkedMul(a.n, 4);
+    const meta_bytes = try checkedMul(a.m, @sizeOf(RowMeta));
+    const mn4 = try checkedMul(mn, 4);
     try validateNoAlias(&.{
-        BufRange.init(x_buf, mk * 4),
+        BufRange.init(x_buf, mk4),
         BufRange.init(w_buf, wb),
-        BufRange.init(s_buf, @as(usize, a.n) * 4),
-        BufRange.init(meta_buf, @as(usize, a.m) * @sizeOf(RowMeta)),
-        BufRange.init(y_buf, mn * 4),
+        BufRange.init(s_buf, n4),
+        BufRange.init(meta_buf, meta_bytes),
+        BufRange.init(y_buf, mn4),
     });
     enc.setPipeline(fb_pso);
     enc.setBuffer(x_buf, 0, 0);
@@ -391,20 +413,26 @@ pub fn encodeMoeDecode(
 ) Error!void {
     try validateMoeArgs(a, false);
     const eb = try moeExpertBytes(a.n, a.k);
-    const wb = std.math.mul(usize, eb, a.num_experts) catch return Error.InvalidShape;
+    const wb = try checkedMul(eb, a.num_experts);
     const tk: usize = a.top_k;
-    const tn = tk * a.n;
-    const tkk = tk * a.k;
-    const p_bytes: usize = if (a.split_k > 1) tn * a.split_k * 8 else 0;
+    const tn = try checkedMul(tk, a.n);
+    const tkk = try checkedMul(tk, a.k);
+    const s_bytes = try checkedMul(try checkedMul(a.num_experts, a.n), 4);
+    const tk4 = try checkedMul(tk, 4);
+    const tkk4 = try checkedMul(tkk, 4);
+    const tkk2 = try checkedMul(tkk, 2);
+    const meta_bytes = try checkedMul(tk, @sizeOf(RowMeta));
+    const tn4 = try checkedMul(tn, 4);
+    const p_bytes = if (a.split_k > 1) try checkedMul(try checkedMul(tn, a.split_k), 8) else 0;
     try validateNoAlias(&.{
         BufRange.init(w_buf, wb),
-        BufRange.init(s_buf, @as(usize, a.num_experts) * a.n * 4),
-        BufRange.init(tids_buf, tk * 4),
-        BufRange.init(xi_buf, tkk * 4),
-        BufRange.init(xlo_buf, tkk * 2),
-        BufRange.init(xhi_buf, tkk * 2),
-        BufRange.init(meta_buf, tk * @sizeOf(RowMeta)),
-        BufRange.init(y_buf, tn * 4),
+        BufRange.init(s_buf, s_bytes),
+        BufRange.init(tids_buf, tk4),
+        BufRange.init(xi_buf, tkk4),
+        BufRange.init(xlo_buf, tkk2),
+        BufRange.init(xhi_buf, tkk2),
+        BufRange.init(meta_buf, meta_bytes),
+        BufRange.init(y_buf, tn4),
         BufRange.init(p_buf, p_bytes),
     });
     enc.setPipeline(dec_pso);
@@ -455,19 +483,25 @@ pub fn encodeMoeNax(
     if (bm != 32 and bm != 64) return Error.InvalidShape;
     if (num_buckets == 0 or max_bucket_rows == 0) return Error.InvalidShape;
     const eb = try moeExpertBytes(a.n, a.k);
-    const wb = std.math.mul(usize, eb, a.num_experts) catch return Error.InvalidShape;
-    const mk = @as(usize, a.m) * a.k;
-    const mn = @as(usize, a.m) * a.n;
+    const wb = try checkedMul(eb, a.num_experts);
+    const mk = try checkedMul(a.m, a.k);
+    const mn = try checkedMul(a.m, a.n);
+    const mk_slices = try checkedMul(mk, a.slices);
+    const s_bytes = try checkedMul(try checkedMul(a.num_experts, a.n), 4);
+    const nb4 = try checkedMul(num_buckets, 4);
+    const m4 = try checkedMul(a.m, 4);
+    const meta_bytes = try checkedMul(a.m, @sizeOf(RowMeta));
+    const mn4 = try checkedMul(mn, 4);
     try validateNoAlias(&.{
-        BufRange.init(xs_buf, mk * a.slices),
+        BufRange.init(xs_buf, mk_slices),
         BufRange.init(w_buf, wb),
-        BufRange.init(s_buf, @as(usize, a.num_experts) * a.n * 4),
-        BufRange.init(boff_buf, num_buckets * 4),
-        BufRange.init(bcnt_buf, num_buckets * 4),
-        BufRange.init(beid_buf, num_buckets * 4),
-        BufRange.init(rids_buf, @as(usize, a.m) * 4),
-        BufRange.init(meta_buf, @as(usize, a.m) * @sizeOf(RowMeta)),
-        BufRange.init(y_buf, mn * 4),
+        BufRange.init(s_buf, s_bytes),
+        BufRange.init(boff_buf, nb4),
+        BufRange.init(bcnt_buf, nb4),
+        BufRange.init(beid_buf, nb4),
+        BufRange.init(rids_buf, m4),
+        BufRange.init(meta_buf, meta_bytes),
+        BufRange.init(y_buf, mn4),
     });
     enc.setPipeline(nax_pso);
     enc.setBuffer(xs_buf, 0, 0);
@@ -499,15 +533,22 @@ pub fn encodeMoeKulisch(
 ) Error!void {
     try validateMoeArgs(a, false);
     const eb = try moeExpertBytes(a.n, a.k);
-    const wb = std.math.mul(usize, eb, a.num_experts) catch return Error.InvalidShape;
+    const wb = try checkedMul(eb, a.num_experts);
     const tk: usize = a.top_k;
+    const tkk = try checkedMul(tk, a.k);
+    const tn = try checkedMul(tk, a.n);
+    const s_bytes = try checkedMul(try checkedMul(a.num_experts, a.n), 4);
+    const tkk4 = try checkedMul(tkk, 4);
+    const tk4 = try checkedMul(tk, 4);
+    const meta_bytes = try checkedMul(tk, @sizeOf(RowMeta));
+    const tn4 = try checkedMul(tn, 4);
     try validateNoAlias(&.{
-        BufRange.init(x_buf, tk * a.k * 4),
+        BufRange.init(x_buf, tkk4),
         BufRange.init(w_buf, wb),
-        BufRange.init(s_buf, @as(usize, a.num_experts) * a.n * 4),
-        BufRange.init(tids_buf, tk * 4),
-        BufRange.init(meta_buf, tk * @sizeOf(RowMeta)),
-        BufRange.init(y_buf, tk * a.n * 4),
+        BufRange.init(s_buf, s_bytes),
+        BufRange.init(tids_buf, tk4),
+        BufRange.init(meta_buf, meta_bytes),
+        BufRange.init(y_buf, tn4),
     });
     enc.setPipeline(fb_pso);
     enc.setBuffer(x_buf, 0, 0);
