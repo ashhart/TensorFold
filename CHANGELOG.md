@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemotron cuda: a DFlash2 drafter loads in NVFP4 unless --drafter-bits 0 (#12998). Thanks to @Bizuayeu.
+
 - Fail closed on unquantized flat BF16 MiniCPM-o 5.5 MoE checkpoints on CUDA while keeping quantized and Metal/HIP paths intact (#13000)
 
 - core: adopt config_fields across 5 more family config parsers (#6895) (#13006). Thanks to @lxman.
