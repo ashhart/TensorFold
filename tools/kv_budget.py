@@ -5,7 +5,7 @@ import math
 import sys
 from pathlib import Path
 
-DTYPE_BYTES = {"bf16": 2.0, "fp16": 2.0, "int8": 1.0, "fp8": 1.0, "nvfp4": 0.5}
+DTYPE_BYTES = {"bf16": 2.0, "fp16": 2.0}
 
 _LAYERS_KEYS = ("num_hidden_layers", "n_layers", "num_layers")
 _KV_HEADS_KEYS = ("num_key_value_heads", "kv_heads", "n_kv_heads")

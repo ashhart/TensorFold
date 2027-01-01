@@ -256,52 +256,16 @@ counterpart.
 
 ### Prompt precision
 
-The FP8 prompt and NVFP4 measurements below describe Python 0.6.6; the native binary refuses `--prefill-fp8`
-and `--no-prefill-fp8`. Native `--precision full` and `--precision checkpoint` are family-specific: Super VL's
-checkpoint math needs Blackwell, while dense Qwen's ModelOpt path accepts full precision only.
+Under TensorFold's 100% Bit-Exact / Zero-Lossy Pledge, native CUDA prompts always run at exact BF16 (or the checkpoint's trained activation precision) with FP32 accumulation. No online runtime activation requantization is permitted: the native binary refuses `--prefill-fp8` and `--no-prefill-fp8`, and runtime INT8 activation prompt modes (such as `--prompt-precision int8`) are banned even behind opt-in flags. Native `--precision full` and `--precision checkpoint` are family-specific: Super VL's checkpoint math needs Blackwell, while dense Qwen's ModelOpt path accepts full precision only.
 
-The native Qwen3.5 engine has its own switch, `--prompt-precision int8` (bf16 by default). Prompt passes past 16 rows
-quantize each MLX affine 4-bit projection's inputs to int8, one scale (amax / 127) a 64-input group, and run the int8
-mma (`cuda.w4a8`, `w4a8_prefill.cu`). The per-64 integer dot is exact int32. Group sums and the scaled epilogue add in
-fp32 and can round; weights of other widths keep the bf16 prompt GEMM. The quantized inputs take 76.5 MiB of device memory, only with the switch on.
-Qualification requires kernel-contract receipts and same-build bf16 controls. Record revision, binary, model,
-fixture, compiler, flags and fatbin hashes with the quality and timing results. The input commit's performance and
-quality measurements are contributor observations until those receipts and the chunk, cache, draft and concurrency
-comparisons are complete.
-
-In Python 0.6.6, prompt matmuls take bf16 activations by default. `--prefill-fp8` switches the ones that have an FP8 kernel (the
-27B's and Qwen3.6's MLX 4-bit projections, and the FP8, NVFP4 and MXFP8 layers of NVFP4 checkpoints) to e4m3
-activations with one scale a row, the arithmetic of TensorFold 0.5.0's prompts; `--no-prefill-fp8` asks for bf16 by
-name. e4m3 keeps 3 mantissa bits to bf16's 7, and one scale a row loses a row's small values when one of its channels
-is large. Either way a drafted reply equals the same server's serial one and a resumed prompt equals a fresh one;
-only the prompt's own arithmetic changes.
-
-Quality over 8 sequences of 4,096 tokens (wikitext-2, CPython source, chats), every position scored. The reference
-is an fp32 forward from the checkpoint (every activation in fp32, the 4-bit weights dequantized exactly); Flash Next
-has no fp32 forward, so its reference is the engine's own decode path. KL is KL(reference || prompt path) over the
-vocabulary, top-1 the share of positions whose likeliest token matches the reference's.
-
-| Model | Prompt rows: KL mean, top-1 | The reply after a 3,072-token prompt: KL mean, top-1 | PPL on wikitext / code |
-| --- | --- | --- | --- |
-| Qwen3.8-27B MLX 4-bit, bf16 | 0.0031, 99.2% | 0.0037, 99.4% | +0.20% / +0.03% |
-| Qwen3.8-27B MLX 4-bit, FP8 | 0.0624, 93.7% | 0.0156, 98.0% | +1.30% / +4.10% |
-| Qwen3.6-35B-A3B MLX 4-bit, bf16 | 0.0043, 98.2% | 0.0035, 98.1% | +0.04% / -0.31% |
-| Qwen3.6-35B-A3B MLX 4-bit, FP8 | 0.0289, 94.8% | 0.0071, 97.4% | +0.68% / +1.82% |
-| Flash Next NVFP4 (against decode), bf16 | 0.0081, 97.9% | | +0.17% overall |
-| Flash Next NVFP4 (against decode), FP8 | 0.0167, 96.9% | | +0.39% overall |
-
-The engine's decode path lands at 0.0023 (27B) and 0.0045 (Qwen3.6) on the same reference, so bf16 prompts sit at
-decode's level. Rounding each 4-bit weight to bf16 in the prompt matmul, as MLX does, measures the same as exact
-weights.
+Historical note (Python 0.6.6 quality evidence explaining why exact BF16 prompts are mandatory): over 8 sequences of 4,096 tokens (wikitext-2, CPython source, chats) scored against an FP32 forward from the checkpoint, exact BF16 prompts matched decode-level fidelity (KL 0.0031, 99.2% top-1 on Qwen3.8-27B MLX 4-bit; KL 0.0043, 98.2% top-1 on Qwen3.6-35B-A3B MLX 4-bit), whereas runtime FP8 activation quantization degraded KL by 6x to 20x and degraded code perplexity by up to +4.10%. Rounding each pre-quantized 4-bit weight to BF16 in the prompt matmul matches exact dequantization.
 
 Cold prefill on one DGX Spark (GB10), served, prompts of Python standard-library code with a unique first line,
-median of two, tok/s. vLLM's numbers come from one DGX Spark too, on NVIDIA's NVFP4 checkpoints of these models,
-whose matmuls take FP4 activations (FP8 on their FP8 layers):
+median of two, tok/s (exact BF16 activations):
 
 | Model | Prompt | 2k | 8k | 16k | 32k | 64k | 128k |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Qwen3.8-27B MLX 4-bit | bf16 | 1,350 | 1,418 | 1,379 | 1,298 | 1,164 | 965 |
-| | FP8 | 1,842 | 1,950 | 1,878 | 1,728 | 1,498 | 1,181 |
 | | vLLM, NVFP4 checkpoint | 2,253 | 1,969 | 1,683 | 1,300-1,428 | 897-1,244 | 999 |
 | Qwen3.6-35B-A3B MLX 4-bit | bf16 | 7,260 | 7,658 | 6,910 | 6,311 | 5,102 | 3,675 |
 | | FP8 | 7,766 | 8,208 | 7,715 | 6,735 | 5,376 | 3,819 |

@@ -187,7 +187,7 @@ def main(argv=None):
     port = unused_port(0)
     command = [str(args.binary.resolve()), "serve", str(args.model.resolve()), "--name", "blackfury-beta",
                "--host", "127.0.0.1", "--port", str(port), "--backend", "cuda", "--context", "131088",
-               "--parallel", "1", "--kv-cache", "fp8", "--prompt-cache-gib", "0", "--temperature", "0",
+               "--parallel", "1", "--prompt-cache-gib", "0", "--temperature", "0",
                "--thinking", "--reasoning-effort", "low", "--thinking-budget", "2048",
                "--drafter", str(args.drafter.resolve()), "--drafter-bits", "4", "--embedding-residency", "device"]
     env = {k: v for k, v in os.environ.items()

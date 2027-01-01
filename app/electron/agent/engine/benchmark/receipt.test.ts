@@ -10,8 +10,6 @@ assert.equal(assertBundledBenchmarkVersion(BENCHMARK_ENGINE_VERSION), BENCHMARK_
 for (const version of ['1.0.12', '9.9.9', null]) assert.throws(() => assertBundledBenchmarkVersion(version), /bundled TensorFold/, 'live benchmark admission requires the approved pinned engine')
 const parsed = parseBenchmarkReceipt(JSON.stringify(receipt), { model: receipt.model.repo_id, serial: false })
 assert.deepEqual(parsed, receipt, 'the current receipt preserves cache, thinking, finish reason and route')
-const fp8Variant = structuredClone(receipt); fp8Variant.settings.kv_cache = 'fp8'; fp8Variant.samples[0].finish_reason = 'stop'
-assert.deepEqual(parseBenchmarkReceipt(JSON.stringify(fp8Variant)), fp8Variant)
 assert.equal(benchmarkProtocolComplete(parsed), true)
 assert.equal(benchmarkCells(parsed)[0].successful, 5)
 assert.equal(benchmarkCells(parsed)[0].deliveryTokensPerSecond?.median, 100)
@@ -64,6 +62,7 @@ for (const mutate of [
   (value: any) => { value.settings.managed = false },
   (value: any) => { value.settings.kv_cache = null },
   (value: any) => { delete value.settings.kv_cache },
+  (value: any) => { value.settings.kv_cache = 'fp8' },
   (value: any) => { value.settings.kv_cache = 'int8' },
   (value: any) => { value.settings.thinking_mode = 'disabled' },
   (value: any) => { value.settings.extra = true },

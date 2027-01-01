@@ -187,7 +187,6 @@ See [environment validation](environment.md) for accepted forms.
 | `TENSORFOLD_DORY_KV_PAGES` | CUDA, Dory | arithmetic | Every present value except exact `0`, including empty text |
 | `TF_GLM_VISION_FUSED` | CUDA, GLM | arithmetic | Exact `1`, which runs the vision tower's attention as the towers' shared full-attention kernel |
 | `GEMMA_DRAFT_BF16` | Metal, Gemma 4 | debug | `all`, `fc`, `self_attn.q_proj`, `self_attn.k_proj`, `self_attn.o_proj`, `mlp.gate_proj`, `mlp.down_proj` |
-| `TF_ANE_COLUMNS` | Metal, Qwen3.5 dense adapter | experimental | Nonzero columns; admission still decides whether the share is supported |
 | `TF_PROMPT_ROWS` | Metal, Qwen3.5 dense/MoE adapter | arithmetic | Every explicit native prompt width |
 | `slide_learn_mode` | CUDA Nemotron/Qwen3.5 and Metal Nemotron, as its `scopes` list states | experimental | The real member names described below |
 
@@ -199,7 +198,7 @@ The startup line prints each real member name, never a `slide_learn_mode` enviro
 Lookup of a member resolves its own raw bytes; there is no synthetic group value and no group default.
 The CUDA Qwen learner uses the pocket key but has no routed sites or edit/probe modes.
 Those three members therefore carry a Nemotron-only `families` restriction and are omitted from Qwen startup output.
-The CUDA Qwen MoE adapter does not expose a learner, so it is outside the group; the ANE share is dense-only.
+The CUDA Qwen MoE adapter does not expose a learner, so it is outside the group.
 
 `present` reports any explicit value; `not_zero` reports every value except exact `0`.
 Gemma's listed values identify the first member of each drafter stack; `1` is not a BF16 selector.
@@ -328,17 +327,16 @@ The `default` or `env` label distinguishes an absent variable from an explicit p
 same one passed to engine construction. This is a configuration report; the later load and memory-admission checks
 can still refuse startup. The line is printed again when an idle engine reloads.
 
-| `TF_KV_PAGES` | BF16, one rank | BF16, two or more ranks | `--kv-cache fp8`, any rank count |
-| --- | --- | --- | --- |
-| Unset or exactly `auto` | Window per stream | Pool pages | Window per stream |
-| Exactly `off` or `0` | Window per stream | Window per stream | Window per stream |
-| Every other value | Pool pages | Pool pages | Refused with `Fp8OnPages` |
+| `TF_KV_PAGES` | BF16, one rank | BF16, two or more ranks |
+| --- | --- | --- |
+| Unset or exactly `auto` | Window per stream | Pool pages |
+| Exactly `off` or `0` | Window per stream | Window per stream |
+| Every other value | Pool pages | Pool pages |
 
 These are the existing parser rules, including empty text, `all`, `false`, uppercase spellings and whitespace counting
 as `on`. Prefer `auto`, `off` or `on` explicitly. The family line normalizes these choices and never echoes arbitrary
-input; the registry line shows bounded, escaped raw overrides. FP8 refusals keep their existing error and peer
-notification behavior, and do not print a resolved selection. No paging or FP8 qualification is added by this report;
-the existing BF16 paging evidence is [#1322](https://github.com/ashhart/TensorFold/pull/1322).
+input; the registry line shows bounded, escaped raw overrides. Only exact BF16 KV caches are permitted under TensorFold's
+Zero-Lossy Pledge; no quantized KV cache modes are accepted. The existing BF16 paging evidence is [#1322](https://github.com/ashhart/TensorFold/pull/1322).
 
 ## Further profile work
 

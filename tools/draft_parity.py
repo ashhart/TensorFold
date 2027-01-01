@@ -119,9 +119,8 @@ def server_command(options, name, port, drafted):
     command = [str(options.binary), "serve", str(options.checkpoint), "--host", "127.0.0.1", "--port", str(port),
                "--name", name, "--parallel", "1", "--context", str(options.context),
                "--max-tokens", str(options.tokens), "--prompt-cache-gib", "0", "--no-update-check"]
-    for flag, value in [("--kv-cache", options.kv_cache), ("--drafter", options.drafter)]:
-        if value is not None:
-            command.extend([flag, str(value)])
+    if options.drafter is not None:
+        command.extend(["--drafter", str(options.drafter)])
     if not drafted:
         command.append("--no-drafts")
     return command
@@ -251,7 +250,6 @@ def parse_args(argv=None):
     parser.add_argument("--tokens", type=int, default=128)
     parser.add_argument("--context", type=int, default=16384)
     parser.add_argument("--port", type=int, default=0, help="free loopback port; 0 chooses one")
-    parser.add_argument("--kv-cache")
     parser.add_argument("--drafter", type=Path)
     parser.add_argument("--require-mtp", action="store_true", help="also require the startup MTP source label")
     parser.add_argument("--startup-timeout", type=float, default=600)

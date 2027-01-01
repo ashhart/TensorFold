@@ -110,12 +110,11 @@ class Budget(unittest.TestCase):
         self.assertEqual(rep["classes"]["global"]["bytes"], 2 * (2 * 304 * 2 * 64 * 2))
         self.assertEqual(rep["classes"]["swa"]["bytes"], 2 * (2 * 128 * 2 * 64 * 2))
 
-    def test_dtype_scales_bytes(self):
-        fp8 = self.report(gpt_oss_style(), dtype="fp8")
+    def test_exact_dtypes_match_two_bytes_per_element(self):
+        fp16 = self.report(gpt_oss_style(), dtype="fp16")
         bf16 = self.report(gpt_oss_style(), dtype="bf16")
-        self.assertEqual(fp8["bytes_per_stream"], bf16["bytes_per_stream"] // 2)
-        nvfp4 = self.report(gpt_oss_style(), dtype="nvfp4")
-        self.assertEqual(nvfp4["bytes_per_stream"], bf16["bytes_per_stream"] // 4)
+        self.assertEqual(fp16["bytes_per_stream"], bf16["bytes_per_stream"])
+        self.assertEqual(bf16["bytes_per_element"], 2.0)
 
     def test_streams_scale_total(self):
         rep = self.report(gpt_oss_style(), streams=3)
@@ -194,6 +193,19 @@ class Refusals(unittest.TestCase):
         cfg["layer_types"] = ["sliding_attention"] * 5
         with self.assertRaises(SystemExit):
             kv_budget._head_shape(cfg, argparse.ArgumentParser())
+
+    def test_lossy_kv_dtypes_refused(self):
+        root = Path(__file__).resolve().parents[1]
+        config = root / "zig/src/families/gemma4/fixtures/config.json"
+        for bad in ("fp8", "int8", "nvfp4"):
+            self.assertNotIn(bad, kv_budget.DTYPE_BYTES)
+            with self.assertRaises(KeyError):
+                kv_budget.budget(gpt_oss_style(), 4096, bad, 1, 0, argparse.ArgumentParser())
+            result = subprocess.run(
+                [sys.executable, str(root / "tools/kv_budget.py"), str(config),
+                 "--context", "512", "--kv-dtype", bad],
+                capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
 
     def test_nonfinite_config_numbers_ignored(self):
         # _int must skip inf/nan rather than raising OverflowError/ValueError.
