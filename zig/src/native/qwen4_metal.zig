@@ -76,12 +76,11 @@ const P = struct {
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             const env = @import("sys").environment;
-            const want_q8 = try env.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
+            try refuseQ8Backbone(env);
             const int8 = try F.metal_gpu_fast.readInt8Flags(env);
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
-            if (want_q8) g.enableQ8(a);
             applyInt8(a, &g, int8);
             const proj = try env.read(?u32, "TF_QWEN4_METAL_PROJECTION", null);
             g.projection_body = @import("tensorfold").weight_only_wide.resolveBody(proj, std.mem.span(b.device.name()));
@@ -222,4 +221,22 @@ test "Qwen4 Metal INT8 prefill startup: env switches default off and wire enable
     try std.testing.expect(spy.hc and !spy.hc_cache and spy.dense and spy.moe);
     try std.testing.expectError(error.InvalidEnvironment, F.metal_gpu_fast.readInt8Flags(Env{ .hc = "2" }));
     try std.testing.expectError(error.InvalidEnvironment, F.metal_gpu_fast.readInt8Flags(Env{ .dense = "" }));
+}
+
+fn refuseQ8Backbone(env: anytype) !void {
+    if (try env.read(bool, "TF_QWEN4_Q8_BACKBONE", false)) return error.InvalidEnvironment;
+}
+
+test "Qwen4 Metal Q8 backbone startup refuses TF_QWEN4_Q8_BACKBONE=1 fail-closed" {
+    const env = @import("sys").environment;
+    const Env = struct {
+        raw: ?[]const u8 = null,
+        pub fn read(s: @This(), comptime T: type, name: [:0]const u8, default: T) env.Error!T {
+            return env.value(T, name, s.raw, default);
+        }
+    };
+    try refuseQ8Backbone(Env{});
+    try refuseQ8Backbone(Env{ .raw = "0" });
+    try std.testing.expectError(error.InvalidEnvironment, refuseQ8Backbone(Env{ .raw = "1" }));
+    try std.testing.expectError(error.InvalidEnvironment, refuseQ8Backbone(Env{ .raw = "2" }));
 }

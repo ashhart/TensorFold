@@ -336,8 +336,6 @@ pub const valid = @import("environment_wo_fast_valid.zig").cases(Case) ++ [_]Cas
     .{ .name = "TF_QWEN35_CHUNK", .raw = "512", .n = 512 },
     .{ .name = "TF_UOCR_GROUPED_PROMPT", .raw = "0", .n = 0 },
     .{ .name = "TF_UOCR_GROUPED_PROMPT", .raw = "1", .n = 1 },
-    .{ .name = "XPU_A8_BITS", .raw = "4", .n = 4 },
-    .{ .name = "XPU_A8_BITS", .raw = "8", .n = 8 },
     .{ .name = "XPU_TP", .raw = "1", .n = 1 },
     .{ .name = "XPU_TP", .raw = "2", .n = 2 },
     .{ .name = "XPU_TP", .raw = "4", .n = 4 },

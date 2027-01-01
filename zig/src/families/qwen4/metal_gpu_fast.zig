@@ -429,7 +429,7 @@ pub fn routedFused(
         const Bf16 = Bf16Mod.Kernels(G.Metal);
         const fast_opt = if (g.bf16) |*f| f else null;
         // CB #1 (open): fused router+topk when eligible (matches resident bits), else projectPair + route.
-        const use_fused_router = fast_opt != null and fast_opt.?.q8 == null and
+        const use_fused_router = fast_opt != null and
             router_w.exl3_halves == 0 and shared_router_w.exl3_halves == 0 and
             ex.canFusedRouter(g, x.rows, x.offset, 0, 0);
         var did_bucket = false;
@@ -511,7 +511,7 @@ pub fn routedFused(
     dp.rows = @intCast(x.rows);
     if (!Bf16.canHandle(rp, x.offset) or !Bf16.canHandle(srp, x.offset) or !Bf16.canHandle(gp, x.offset) or !Bf16.canHandle(up, x.offset) or !Bf16.canHandle(dp, shared_act.offset) or gp.n != up.n or gp.k != up.k) return false;
     const enc = try g.encoder();
-    if (fast.q8 == null and ex.canFusedRouter(g, x.rows, x.offset, 0, 0)) {
+    if (ex.canFusedRouter(g, x.rows, x.offset, 0, 0)) {
         ex.encodeFusedRouterTopk(enc, g, x, router_w, shared_router_w, picks, weights, shared_gate, false);
         fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
         if (x.rows == 1 and ex.canFusedR1(g, layer, 1)) {
@@ -568,11 +568,8 @@ pub fn routedFused(
 }
 
 pub fn enableQ8(comptime Bf16: type, comptime Q8: type, g: anytype, a: std.mem.Allocator) void {
-    if (comptime Bf16 != void) if (g.bf16) |*b| {
-        b.enableQ8(a, g.backend.device);
-        return;
-    };
-    if (comptime Q8 != void) if (g.q8 == null) {
-        g.q8 = Q8.load(a, g.backend.device);
-    };
+    _ = Bf16;
+    _ = Q8;
+    _ = g;
+    _ = a;
 }

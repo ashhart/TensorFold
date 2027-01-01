@@ -69,11 +69,9 @@ test "xpu default: XPU_ATTN_PREF unset or 0 launches main's attn_decode and attn
     if (builtin.os.tag == .windows) return error.SkipZigTest; // the open reads with std.c (XPU runs on Linux)
     if (std.c.getenv("XPU_ATTN_PREF") != null) return error.SkipZigTest; // the test owns the variable
     const tp = q.TP;
-    const kv_i8 = q.kv_i8;
     const ctx = q.MAX_CTX;
     defer {
         q.TP = tp;
-        q.kv_i8 = kv_i8;
         q.MAX_CTX = ctx;
     }
     var d = device();
@@ -82,10 +80,9 @@ test "xpu default: XPU_ATTN_PREF unset or 0 launches main's attn_decode and attn
     for ([_]?[:0]const u8{ null, "0" }) |v| {
         try openOptions(v);
         try std.testing.expectEqual(@as(u32, 0), q.attn_pref);
-        for ([_]u32{ 1, 2, 4 }) |t| for ([_]bool{ false, true }) |int8| for ([_]u32{ 0, 100, 1024, 1025, 1040, 5000, 32000 }) |p0| {
+        for ([_]u32{ 1, 2, 4 }) |t| for ([_]u32{ 0, 100, 1024, 1025, 1040, 5000, 32000 }) |p0| {
             for ([_]u32{ 1, 4, 16 }) |T| for ([_][2]bool{ .{ false, false }, .{ false, true }, .{ true, false }, .{ true, true } }) |m| {
                 q.TP = t;
-                q.kv_i8 = int8;
                 const r = round(&a, T, p0, m[0], m[1]);
                 fake.reset();
                 try attn_round.decode(&d, &a, ptr(40), ptr(41), r);
@@ -99,12 +96,10 @@ test "xpu default: XPU_ATTN_PREF=128 keeps its prefix chunks, tail and merge2 pa
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     if (std.c.getenv("XPU_ATTN_PREF") != null) return error.SkipZigTest;
     const pref = q.attn_pref;
-    const kv_i8 = q.kv_i8;
     const tp = q.TP;
     const ctx = q.MAX_CTX;
     defer {
         q.attn_pref = pref;
-        q.kv_i8 = kv_i8;
         q.TP = tp;
         q.MAX_CTX = ctx;
     }
@@ -116,28 +111,22 @@ test "xpu default: XPU_ATTN_PREF=128 keeps its prefix chunks, tail and merge2 pa
     const sh = q.tpShape();
     const kc = ptr(40);
     const vc = ptr(41);
-    for ([_]bool{ false, true }) |int8| {
-        q.kv_i8 = int8;
-        // one stream, 4 chain rows at p0 5000: (5015 - 16) / 128 = 39 chunks, 33 tail slices
-        const r = round(&a, 4, 5000, false, false);
+    // one stream, 4 chain rows at p0 5000: (5015 - 16) / 128 = 39 chunks, 33 tail slices
+    const r = round(&a, 4, 5000, false, false);
+    fake.reset();
+    try attn_round.decode(&d, &a, kc, vc, r);
+    try std.testing.expectEqual(@as(usize, 3), fake.count);
+    const npc: i32 = @intCast(q.MAX_CTX / 128 + 1);
+    const scale: f32 = 1.0 / 16.0;
+    const pg: ze.GroupCount = .{ .x = 3, .y = sh.akv, .z = 39 };
+    try fake.expectLaunch(0, d.k.attn_pref, pg, .{ a.q, kc, vc, a.pmp, a.plp, a.pop, @as(i32, 4), npc, @as(i32, 128), scale, r.mt, r.mpos });
+    try fake.expectLaunch(1, d.k.attn_tail, .{ .x = 4, .y = sh.akv, .z = 33 }, .{ a.q, kc, vc, a.pm, a.pl, a.po, @as(i32, 5000), @as(i32, 33), scale, @as(?*anyopaque, r.table), r.mt, r.mpos, fwd.kvCap(), @as(i32, 128) });
+    try fake.expectLaunch(2, d.k.attn_merge2, .{ .x = sh.aq, .y = 4 }, .{ a.pmp, a.plp, a.pop, a.pm, a.pl, a.po, a.y, @as(i32, 5000), npc, @as(i32, 128), @as(i32, 33), r.table, r.mpos });
+    // below PREMIN + 16 keys, and multi-stream tree rounds, stay on main's pair
+    for ([_]attn_round.Round{ round(&a, 16, 1024, false, true), round(&a, 4, 5000, true, true) }) |old| {
         fake.reset();
-        try attn_round.decode(&d, &a, kc, vc, r);
-        try std.testing.expectEqual(@as(usize, 3), fake.count);
-        const npc: i32 = @intCast(q.MAX_CTX / 128 + 1);
-        const scale: f32 = 1.0 / 16.0;
-        const pg: ze.GroupCount = .{ .x = 3, .y = sh.akv, .z = 39 };
-        if (int8)
-            try fake.expectLaunch(0, d.k.attn_pref8, pg, .{ a.q, kc, vc, a.pmp, a.plp, a.pop, @as(i32, 4), npc, @as(i32, 128), scale, r.mt, r.mpos, fwd.kvCap() })
-        else
-            try fake.expectLaunch(0, d.k.attn_pref, pg, .{ a.q, kc, vc, a.pmp, a.plp, a.pop, @as(i32, 4), npc, @as(i32, 128), scale, r.mt, r.mpos });
-        try fake.expectLaunch(1, d.k.attn_tail, .{ .x = 4, .y = sh.akv, .z = 33 }, .{ a.q, kc, vc, a.pm, a.pl, a.po, @as(i32, 5000), @as(i32, 33), scale, @as(?*anyopaque, r.table), r.mt, r.mpos, fwd.kvCap(), @as(i32, 128) });
-        try fake.expectLaunch(2, d.k.attn_merge2, .{ .x = sh.aq, .y = 4 }, .{ a.pmp, a.plp, a.pop, a.pm, a.pl, a.po, a.y, @as(i32, 5000), npc, @as(i32, 128), @as(i32, 33), r.table, r.mpos });
-        // below PREMIN + 16 keys, and multi-stream tree rounds, stay on main's pair
-        for ([_]attn_round.Round{ round(&a, 16, 1024, false, true), round(&a, 4, 5000, true, true) }) |old| {
-            fake.reset();
-            try attn_round.decode(&d, &a, kc, vc, old);
-            try expectMain(&d, &a, old);
-        }
+        try attn_round.decode(&d, &a, kc, vc, old);
+        try expectMain(&d, &a, old);
     }
 }
 
