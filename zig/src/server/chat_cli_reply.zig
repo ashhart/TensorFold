@@ -40,11 +40,21 @@ pub const Reply = struct {
 
     fn redacted(r: *Reply, kind: Kind, text: []const u8) !?[]const u8 {
         const state = streamFor(r, kind);
-        const whole = if (state.pending.len > 0) try std.mem.concat(r.a, u8, &.{ state.pending, text }) else text;
+        const whole = if (state.pending.len == 0) text else if (text.len == 0) state.pending else try std.mem.concat(r.a, u8, &.{ state.pending, text });
         const cleaned = try sse.sanitizeStream(r.a, whole);
         const got = try sse.redactPiece(r.a, cleaned.text, r.secrets);
-        state.pending = if (got.rest.len == 0 and cleaned.rest.len == 0) "" else try std.mem.concat(r.a, u8, &.{ got.rest, cleaned.rest });
-        const candidate = if (state.transformed.len > 0) try std.mem.concat(r.a, u8, &.{ state.transformed, got.text }) else got.text;
+        state.pending = if (got.rest.len == 0)
+            cleaned.rest
+        else if (cleaned.rest.len == 0)
+            got.rest
+        else
+            try std.mem.concat(r.a, u8, &.{ got.rest, cleaned.rest });
+        const candidate = if (state.transformed.len == 0)
+            got.text
+        else if (got.text.len == 0)
+            state.transformed
+        else
+            try std.mem.concat(r.a, u8, &.{ state.transformed, got.text });
         const checked = try sse.containedPiece(r.a, candidate, r.secrets);
         state.transformed = checked.rest;
         return checked.emit;
@@ -114,10 +124,10 @@ pub const Reply = struct {
                 if (try r.redacted(.reasoning, t)) |safe| if (safe.len > 0) try r.sink.piece(r.sink.ctx, .reasoning, safe);
             };
             if (delta.strField("content")) |c| if (c.len > 0) {
-                if (try r.redacted(.content, c)) |safe| {
+                if (try r.redacted(.content, c)) |safe| if (safe.len > 0) {
                     try r.content.appendSlice(r.a, safe);
-                    if (safe.len > 0) try r.sink.piece(r.sink.ctx, .content, safe);
-                }
+                    try r.sink.piece(r.sink.ctx, .content, safe);
+                };
             };
         }
         if (choice.field("finish_reason")) |f| if (f == .string) {
@@ -309,4 +319,24 @@ test "chat CLI: bytewise JSON reads cannot release a prefix and safe replies com
     try std.testing.expectEqualStrings("<c>whole response", safe_seen.text.items);
     try std.testing.expectEqualStrings("whole response", safe.content.items);
     try std.testing.expect(safe.complete());
+}
+
+test "chat CLI: zero-copy pending/transformed branches preserve redaction parity under OOM" {
+    const Run = struct {
+        fn go(alloc: Allocator) !void {
+            var arena: std.heap.ArenaAllocator = .init(alloc);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var seen: Seen = .{ .a = a };
+            var r: Reply = .{ .a = a, .sink = seen.sink(), .secrets = &.{"abcde"} };
+            try r.feed(try contentDelta(a, "abcd"));
+            try r.feed(try contentDelta(a, "X"));
+            try r.feed(finishing_events);
+            try r.end();
+            try std.testing.expectEqualStrings("<c>X", seen.text.items);
+            try std.testing.expectEqualStrings("X", r.content.items);
+            try std.testing.expect(r.complete());
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Run.go, .{});
 }
