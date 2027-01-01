@@ -18,9 +18,11 @@ pub fn loaderTests(b: *std.Build, test_step: *std.Build.Step) void {
 
 /// HIP tests that run without an SDK or GPU, including when -Dhip is off.
 pub fn alwaysHostTests(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/hip_headers.zig"), .target = b.graph.host, .link_libc = true }) }));
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/hip_headers.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true }) }));
+    run.setCwd(b.path("."));
+    run.has_side_effects = true; // The tests read the current HIP source tree.
     test_step.dependOn(&run.step);
-    b.step("test-hip-headers", "The HIP dependency scan: every .hpp and each .hip a source includes").dependOn(&run.step);
+    b.step("test-hip-headers", "HIP source dependency scanning and alignment declaration order").dependOn(&run.step);
     const sdk = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/build/hip_sdk.zig"),
         .target = b.graph.host,
