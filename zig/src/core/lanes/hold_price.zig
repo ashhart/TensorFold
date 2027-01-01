@@ -114,7 +114,8 @@ pub fn payHolds(r: anytype, whos: anytype, sampled: bool, out: []i64, total_stre
     const streams = if (paired != null) total_streams else whos.len;
     const fixed = if (paired) |p| p.fixed else r.fixedMsAt(streams, bucket, sampled);
     const width: f64 = @floatFromInt(streams);
-    const wait: f64 = if (r.k.lone_chances and !r.batched_heads) @max(1, width / 2) else 1; // block_pay's charge
+    // the streams a draft is counted over: block_pay's half of them in turn, every other one in one pass
+    const wait: f64 = if (!r.k.lone_chances) 1 else @max(1, if (r.batched_heads) width - 1 else width / 2);
     var rows = width;
     var tokens = rows;
     var least = std.math.inf(f64);

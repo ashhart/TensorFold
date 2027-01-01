@@ -60,7 +60,7 @@ test "hold pass: a lazy drafter's absorb pass joins the cheap pass's price, and 
     try t.expectEqualSlices(i64, &.{ 0, 0, 0, 0 }, &try roundAbsorbing(&cheap, 35));
 }
 
-test "hold pass: serial blocks value shared progress above the same gain concentrated in a few streams" {
+test "hold pass: a charged round values shared progress above the same gain concentrated in a few streams" {
     const depth = @import("depth.zig");
     const Table = @import("table.zig").Table;
     var costs: Table = .{};
@@ -106,12 +106,11 @@ test "hold pass: serial blocks value shared progress above the same gain concent
     try t.expectEqual(@as(i64, 1), out[0]);
     who[0].gain = 0.9;
     r.k.hold_costs = &.{.{ .streams = 1, .depth = 1, .ms = 0.1 }};
-    try r.payHolds(&who, false, &out);
-    try t.expectEqualSlices(i64, &.{ 1, 0, 0, 0 }, &out);
-    r.k.hold_costs = &.{.{ .streams = 1, .depth = 1, .ms = 2 }};
-    for ([_]bool{ true, false }) |batched| { // one batch for every block, or no lone_chances: no charge
-        r.k.lone_chances, r.batched_heads = .{ batched, batched };
+    // one cheap block: pays in turn, not in one pass; no charge without lone_chances
+    for ([_][2]bool{ .{ true, false }, .{ true, true }, .{ false, true } }, [_]i64{ 1, 0, 1 }) |on, kept| {
+        r.k.lone_chances, r.batched_heads = on;
+        out = .{ 1, 0, 0, 0 };
         try r.payHolds(&who, false, &out);
-        try t.expectEqualSlices(i64, &.{ 1, 0, 0, 0 }, &out);
+        try t.expectEqualSlices(i64, &.{ kept, 0, 0, 0 }, &out);
     }
 }
