@@ -437,6 +437,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         vis_tokens,
     );
     const m = h.be_impl.?;
+    _ = m.state.pinGdpL2(h.stream.?);
     m.graphs.allow_tp_graphs = rt.use_tp_graphs;
     if (drafter_dir) |ddir| {
         h.dflash2 = try family.dflash2.Drafter.init(gpa, io, d, h.ctx.?, h.stream.?, &h.k.?, &h.model.?, ddir, .{
