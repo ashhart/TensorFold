@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Wire five previously unreferenced CPU unit test suites into CI (#12972)
+
 - Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)
 
 - Place alignas before __shared__ in HIP DFlash2 kernels and add a source-tree order check (#12960)
