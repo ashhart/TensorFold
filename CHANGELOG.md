@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Share Qwen4 Metal UTQ sibling input rotations and stage exact BF16 prefill rows (#12945)
+
 - Dispatch mixed Qwen4 UTQ expert rates in one grid and reuse dense weight tiles across decode rows on SM120 CUDA (#12882).
 
 - qwen4(cuda): fuse prompt attention residual writeback with next MLP HC norm on GB10 (`tf_q4wide_hc_norm`) (#8509, @jschmied)
@@ -130,7 +132,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
-- Qwen4 on Metal shares UTQ input rotations across sibling projections and stages BF16 rows for dense, routed and auxiliary products while preserving the exact accumulation order (#12945).
 
 ## 1.5.2
 
