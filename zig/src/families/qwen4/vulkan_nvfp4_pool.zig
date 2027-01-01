@@ -88,7 +88,7 @@ pub fn resolveLimitForDevice(c: *const cfg.Config, base: u64, o: admission.Optio
     if (o.expert_cache_bytes != std.math.maxInt(u64)) return o.expert_cache_bytes;
     const rows = try admission.maxBatchRows(o);
     const shape = try shapeOf(c, rows);
-    const slack = try @import("metal_exl3_lru_layout.zig").budgetSlack(c, .vulkan, base, o, embedding, p);
+    const slack = try @import("budget_slack.zig").budgetSlack(c, .vulkan, base, o, embedding, p);
     const capped = if (max_buffer_bytes) |limit| @min(slack, try maxDeviceExpertBytes(shape, limit)) else slack;
     return @max(capped, try host.Plan.least(shape));
 }
