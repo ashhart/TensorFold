@@ -56,6 +56,7 @@ pub const Embedder = struct {
     vit: vit.Kernels,
     gemms: vit.Gemms,
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
+    stage: ?cuda.copy_source.Buffer = null,
     gpa: std.mem.Allocator,
     // x: [T, merged] patches and patch_ln1's; y: [T, width] rows of each step; acc: f32 rows for an unfused bias
     x: [2]u64 = undefined,
@@ -95,10 +96,33 @@ pub const Embedder = struct {
     }
 
     pub fn deinit(e: *Embedder) void {
+        if (e.stage) |*st| st.free();
         for (e.buffers.items) |*b| b.free();
         e.buffers.deinit(e.gpa);
         e.gemms.deinit();
         e.vit.unload();
+    }
+
+    fn uploadInputs(e: *Embedder, d: *const cuda.Driver, s: cuda.Stream, pixels: []const f32, t: usize, cols: usize) !void {
+        const mw = wts.merged_width;
+        const pix_bytes = t * mw * 2;
+        const ids_bytes = 2 * t * 4;
+        const ids_off = std.mem.alignForward(usize, pix_bytes, 4);
+        const stage_bytes = std.mem.alignForward(usize, image.max_budget * mw * 2, 4) + 2 * image.max_budget * 4;
+        if (e.stage == null) e.stage = try cuda.copy_source.Buffer.alloc(d, stage_bytes);
+        const st = &e.stage.?;
+        try st.wait();
+        const pix_dst = std.mem.bytesAsSlice(u16, st.bytes[0..pix_bytes]);
+        for (pixels, pix_dst) |p, *h| h.* = toBf16(p);
+        // each row's x and y position rows of the [1120, 2, width] table, as rows of a [2240, width] one
+        const ids_raw: []align(4) u8 = @alignCast(st.bytes[ids_off..][0..ids_bytes]);
+        const ids = std.mem.bytesAsSlice(i32, ids_raw);
+        for (0..t) |r| {
+            ids[r] = @intCast(2 * (r % cols));
+            ids[t + r] = @intCast(2 * (r / cols) + 1);
+        }
+        try st.copyTo(.{ .d = d, .ptr = e.x[0], .len = pix_bytes, .borrowed = true }, 0, st.bytes[0..pix_bytes], s);
+        try st.copyTo(.{ .d = d, .ptr = e.ids, .len = ids_bytes, .borrowed = true }, 0, st.bytes[ids_off..][0..ids_bytes], s);
     }
 
     /// Merged patches (image.prepare's) to `out` [gh gw / 9, hidden] bf16, queued on `s` (the pixels copied first).
@@ -110,17 +134,7 @@ pub const Embedder = struct {
         if (cols > wts.table_rows or gh / image.pool > wts.table_rows) return error.GemmaImageGrid;
         const mw = wts.merged_width;
         const vw = wts.vision_width;
-        const host = try e.gpa.alloc(u16, t * mw + 2 * t * 2);
-        defer e.gpa.free(host);
-        for (pixels, host[0 .. t * mw]) |p, *h| h.* = toBf16(p);
-        // each row's x and y position rows of the [1120, 2, width] table, as rows of a [2240, width] one
-        const ids = std.mem.bytesAsSlice(i32, std.mem.sliceAsBytes(host[t * mw ..]));
-        for (0..t) |r| {
-            ids[r] = @intCast(2 * (r % cols));
-            ids[t + r] = @intCast(2 * (r / cols) + 1);
-        }
-        try (cuda.DeviceBuffer{ .d = d, .ptr = e.x[0], .len = t * mw * 2, .borrowed = true }).upload(0, std.mem.sliceAsBytes(host[0 .. t * mw]));
-        try (cuda.DeviceBuffer{ .d = d, .ptr = e.ids, .len = 2 * t * 4, .borrowed = true }).upload(0, std.mem.sliceAsBytes(ids));
+        try e.uploadInputs(d, s, pixels, t, cols);
         const w = e.w;
         try e.vit.layerNormWide(s, e.x[0], w.ln1_w, w.ln1_b, e.x[1], t, mw, ln_eps);
         try vit.linear(&e.gemms, &e.vit, s, e.acc, e.x[1], w.dense_w, w.dense_b, e.y[0], t, vw, mw); // bf16(x w^T + b)
@@ -146,4 +160,133 @@ pub const Embedder = struct {
 test "the embedder's sizes: 3 x 3 merged 16-px patches, the 12B's width" {
     try std.testing.expectEqual(@as(usize, wts.merged_width), image.merged_width);
     try std.testing.expectEqual(@as(u32, 280), image.max_budget);
+}
+
+test "gemma4 embedder uploadInputs reuses one pinned stage asynchronously with zero heap allocs" {
+    const abi = cuda.abi;
+    const x_base: abi.DevicePtr = 0x1000_0000;
+    const ids_base: abi.DevicePtr = 0x2000_0000;
+    const Fake = struct {
+        var host_buf: ?[]align(16) u8 = null;
+        var host_allocs: usize = 0;
+        var host_frees: usize = 0;
+        var sync_copies: usize = 0;
+        var async_copies: usize = 0;
+        var stream_syncs: usize = 0;
+        var event_syncs: usize = 0;
+        var x_dst: []u8 = &.{};
+        var ids_dst: []u8 = &.{};
+
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) abi.Result {
+            const b = std.testing.allocator.alignedAlloc(u8, .@"16", len) catch return abi.error_not_ready;
+            host_buf = b;
+            host_allocs += 1;
+            out.* = b.ptr;
+            return abi.success;
+        }
+        fn hostFree(ptr: ?*anyopaque) callconv(.c) abi.Result {
+            const b = host_buf orelse return abi.error_not_ready;
+            if (@intFromPtr(b.ptr) != @intFromPtr(ptr)) return abi.error_not_ready;
+            std.testing.allocator.free(b);
+            host_buf = null;
+            host_frees += 1;
+            return abi.success;
+        }
+        fn h2dSync(_: abi.DevicePtr, _: ?*const anyopaque, _: usize) callconv(.c) abi.Result {
+            sync_copies += 1;
+            return abi.error_not_ready;
+        }
+        fn h2dAsync(dst: abi.DevicePtr, src: ?*const anyopaque, len: usize, _: abi.Stream) callconv(.c) abi.Result {
+            const b = host_buf orelse return abi.error_not_ready;
+            const p = @intFromPtr(src.?);
+            const lo = @intFromPtr(b.ptr);
+            if (p < lo or p - lo > b.len or len > b.len - (p - lo)) return abi.error_not_ready;
+            const bytes = @as([*]const u8, @ptrCast(src.?))[0..len];
+            if (dst == x_base) {
+                @memcpy(x_dst[0..len], bytes);
+            } else if (dst == ids_base) {
+                @memcpy(ids_dst[0..len], bytes);
+            } else return abi.error_not_ready;
+            async_copies += 1;
+            return abi.success;
+        }
+        fn streamSync(_: abi.Stream) callconv(.c) abi.Result {
+            stream_syncs += 1;
+            return abi.success;
+        }
+        fn eventCreate(out: *abi.Event, _: c_uint) callconv(.c) abi.Result {
+            out.* = @ptrFromInt(0x3000);
+            return abi.success;
+        }
+        fn eventRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn eventSync(_: abi.Event) callconv(.c) abi.Result {
+            event_syncs += 1;
+            return abi.success;
+        }
+        fn eventDone(_: abi.Event) callconv(.c) abi.Result {
+            return abi.success;
+        }
+    };
+
+    const before_retained = cuda.copy_source.retained();
+    Fake.host_buf = null;
+    Fake.host_allocs = 0;
+    Fake.host_frees = 0;
+    Fake.sync_copies = 0;
+    Fake.async_copies = 0;
+    Fake.stream_syncs = 0;
+    Fake.event_syncs = 0;
+
+    const rows: usize = 4;
+    const cols: usize = 2;
+    const pixels = try std.testing.allocator.alloc(f32, rows * wts.merged_width);
+    defer std.testing.allocator.free(pixels);
+    const x_mem = try std.testing.allocator.alloc(u16, rows * wts.merged_width);
+    defer std.testing.allocator.free(x_mem);
+    var ids_mem: [2 * rows * 4]u8 align(4) = undefined;
+    Fake.x_dst = std.mem.sliceAsBytes(x_mem);
+    Fake.ids_dst = &ids_mem;
+
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuMemcpyHtoD_v2 = Fake.h2dSync;
+    d.api.cuMemcpyHtoDAsync_v2 = Fake.h2dAsync;
+    d.api.cuStreamSynchronize = Fake.streamSync;
+    d.api.cuEventCreate = Fake.eventCreate;
+    d.api.cuEventRecord = Fake.eventRecord;
+    d.api.cuEventQuery = Fake.eventDone;
+    d.api.cuEventSynchronize = Fake.eventSync;
+    d.api.cuEventDestroy_v2 = Fake.eventDone;
+
+    var e: Embedder = .{
+        .w = undefined,
+        .k = undefined,
+        .vit = undefined,
+        .gemms = undefined,
+        .gpa = std.testing.failing_allocator,
+        .x = .{ x_base, 0 },
+        .ids = ids_base,
+    };
+    const s = cuda.Stream.borrowed(&d, @ptrFromInt(0x1111));
+    for (0..3) |iter| {
+        const base_v: f32 = @floatFromInt(iter + 1);
+        for (pixels, 0..) |*p, i| p.* = base_v + @as(f32, @floatFromInt(i % 7)) * 0.25;
+        try e.uploadInputs(&d, s, pixels, rows, cols);
+    }
+    try std.testing.expectEqual(@as(usize, 1), Fake.host_allocs);
+    try std.testing.expectEqual(@as(usize, 0), Fake.sync_copies);
+    try std.testing.expectEqual(@as(usize, 0), Fake.stream_syncs);
+    try std.testing.expectEqual(@as(usize, 6), Fake.async_copies);
+    try std.testing.expectEqual(@as(usize, 2), Fake.event_syncs);
+    try std.testing.expectEqual(toBf16(pixels[0]), x_mem[0]);
+    try std.testing.expectEqual(toBf16(pixels[pixels.len - 1]), x_mem[pixels.len - 1]);
+    const got_ids = std.mem.bytesAsSlice(i32, &ids_mem);
+    try std.testing.expectEqualSlices(i32, &.{ 0, 2, 0, 2, 1, 1, 3, 3 }, got_ids);
+    if (e.stage) |*st| st.free();
+    try std.testing.expectEqual(@as(usize, 3), Fake.event_syncs);
+    try std.testing.expectEqual(@as(usize, 1), Fake.host_frees);
+    try std.testing.expectEqual(before_retained, cuda.copy_source.retained());
 }
