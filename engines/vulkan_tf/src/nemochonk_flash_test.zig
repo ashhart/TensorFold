@@ -465,6 +465,38 @@ test "nemochonk flash: inactive block extreme dims do not overflow or allocate u
     try std.testing.expectEqual(@as(usize, 0), sc_nodense.dense_act.len);
 }
 
+test "nemochonk nano: converted MXFP4 quantization and router bias guards" {
+    const a = std.testing.allocator;
+    const base =
+        \\{"n_layers":2,"hybrid_layer_pattern":"ME","gdp":{},
+    ;
+    const fp8 =
+        \\"quantization":{"qformat_weight":"fp8_e4m3"}
+    ;
+    const packed_prefix = base ++ "\"converted\":{\"PackMxfp4RoutedExperts\":true},";
+    const unsupported = [_][]const u8{
+        base ++ fp8 ++ "}",
+        base ++ fp8 ++ ",\"converted\":true}",
+        base ++ fp8 ++ ",\"converted\":{}}",
+        base ++ fp8 ++ ",\"converted\":{\"PackMxfp4RoutedExperts\":false}}",
+        base ++ fp8 ++ ",\"converted\":{\"PackMxfp4RoutedExperts\":\"true\"}}",
+        packed_prefix ++ "\"quantization\":{\"quant_method\":\"fp8_e4m3\"}}",
+        packed_prefix ++ "\"quantization\":{\"qformat_weight\":\"int4\"}}",
+        packed_prefix ++ "\"quantization_config\":{\"qformat_weight\":\"fp8_e4m3\"}}",
+        packed_prefix ++ "\"quantization\":{\"quant_method\":\"awq\",\"qformat_weight\":\"fp8_e4m3\"}}",
+    };
+    for (unsupported) |json| {
+        try std.testing.expectError(error.UnsupportedNemochonkQuant, nc_cfg.parse(a, json));
+    }
+
+    const with_bias = packed_prefix ++ fp8 ++ ",\"moe\":{\"router_bias_space\":\"";
+    inline for (.{ "score", "sigmoid", "prob", "logit" }) |space| {
+        const c = try nc_cfg.parse(a, with_bias ++ space ++ "\"}}");
+        try std.testing.expectEqual(std.mem.eql(u8, space, "logit"), c.router_bias_on_logits);
+    }
+    try std.testing.expectError(error.BadNemochonkConfig, nc_cfg.parse(a, with_bias ++ "unknown\"}}"));
+}
+
 test "nemochonk flash: rejects WMMA K % 64 != 0, mismatched mtp.dsa, and opaque quantization_config" {
     const a = std.testing.allocator;
     const base_m = "{\"dim\":3072,\"n_layers\":2,\"head_dim\":256,\"hidden_dim\":12288,\"n_heads\":16,\"n_kv_heads\":1,\"vocab_size\":32768,\"hybrid_layer_pattern\":\"M-\",\"gdp\":{\"n_qk_heads\":24,\"n_v_heads\":24},";
