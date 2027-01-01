@@ -66,6 +66,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .link_libc = true,
     });
     hip_test_module.addOptions("hip_fixtures", hip_fixtures);
+    hip_test_module.addImport("cuda_memory", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_memory.zig"), .target = b.graph.host }));
     hip_test_module.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch_stub.c"), .flags = &.{} });
     hip_test_module.addImport("hip_kernels", b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) }));
     hip_test_module.addImport("core", coreModule(b, b.graph.host));
@@ -344,6 +345,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     }
     const native = server(b, target, gpu, build_options);
     b.step("native-hip", "tensorfold-native with the HIP engines into zig-out/native-hip/bin (-Dhip-arch)").dependOn(&b.addInstallArtifact(native, .{ .dest_dir = .{ .override = .{ .custom = "native-hip/bin" } } }).step);
+    @import("nemochonk_hip.zig").tests(b, host.hip, host.api, test_step);
     @import("muse_glimmer_hip.zig").tests(b, host.muse_glimmer, gpu.muse_glimmer, gpu.hip, test_step);
     @import("muse_glimmer_vision_hip.zig").steps(b, target, optimize, host.hip, gpu.hip, test_step);
     @import("forced_paths.zig").hipDevices(b, target, optimize, gpu, native);

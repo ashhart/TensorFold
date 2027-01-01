@@ -49,3 +49,34 @@ test "real dynamic loading refuses missing symbols and failed initialization" {
     try std.testing.expectError(error.MissingSymbol, driver.Driver.openPath(fixtures.missing));
     try std.testing.expectError(error.HipFailed, driver.Driver.openPath(fixtures.failed));
 }
+
+test "NemoChonk params-only window respects the default and exact native boundary" {
+    const admission = @import("admission.zig");
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "params.json", .data =
+        \\{"hybrid_layer_pattern":"M-*E","gdp":{},"max_position_embeddings":1048576}
+    });
+    const native = admission.modelContext(a, io, dir);
+    try std.testing.expectEqual(1048576, native);
+    try std.testing.expectEqual(32768, try admission.contextWindow(null, native, 32768));
+    try std.testing.expectEqual(native, try admission.contextWindow(0, native, 32768));
+    try std.testing.expectEqual(native, try admission.contextWindow(1048576, native, 32768));
+    try std.testing.expectError(error.PastNative, admission.contextWindow(1048577, native, 32768));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data =
+        \\{"max_position_embeddings":4096,"text_config":{"max_position_embeddings":2048}}
+    });
+    try std.testing.expectEqual(2048, admission.modelContext(a, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "bad" });
+    try std.testing.expectEqual(0, admission.modelContext(a, io, dir));
+    try tmp.dir.deleteFile(io, "config.json");
+    try tmp.dir.writeFile(io, .{ .sub_path = "params.json", .data =
+        \\{"max_position_embeddings":8192,"hybrid_layer_pattern":"M-*E"}
+    });
+    try std.testing.expectEqual(0, admission.modelContext(a, io, dir));
+}
