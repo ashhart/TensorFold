@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Nemotron CUDA DFlash2 drafter** (#12801, closes #11130): enables `--drafter` with `DFlash2DraftModel` folders on Nemotron CUDA targets without an MTP head, with per-stream tap rings, MoE residual-norm tap folding, multi-launch wide-GQA draft attention, load-priced lone-stream gating, and bit-exact verified output.
+
 - NemoChonk Metal: bound partial MQA head tiles in DSA/DSA-NAX prefill when `n_heads % 16 != 0` (fixes #12850).
 
 - Docs (CUDA): document `TF_GLM_PREFILL_REDUCE=bi` for 4x GB10 switchless-ring recipes (#12936).
