@@ -140,7 +140,7 @@ __device__ __forceinline__ void stage(const Tfq3Tables* __restrict__ T, uint32_t
 // tg[member][out]: one matrix's 128 reduced sums; PLANT reverses each 4-column group (the contract's control).
 template <int PLANT, int RT, uint32_t BITS>
 __device__ __forceinline__ void mv(const uint32_t* __restrict__ w_strip, const __half* __restrict__ sc_p, uint32_t n_bc,
-                                   const __half* __restrict__ X, const uint32_t* x_row, uint32_t cnt, uint32_t ld,
+                                   const __half* X, const uint32_t* x_row, uint32_t cnt, uint32_t ld,
                                    float* Ws, float* Xs, const uint32_t* lut, const uint2* c64, float* tg) {
     const uint32_t w = threadIdx.x >> 5, lane = threadIdx.x & 31u;
     const int2 home = tfq3_frag_home(lane);
@@ -158,7 +158,7 @@ __device__ __forceinline__ void mv(const uint32_t* __restrict__ w_strip, const _
     const uint32_t ns = n_bc * 2u;
     uint32_t wv[5];
     load<BITS>(w_strip, 0u, lane, wv);
-    uint4 xv = xr_ok ? __ldg(reinterpret_cast<const uint4*>(xrow)) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 xv = xr_ok ? *reinterpret_cast<const uint4*>(xrow) : make_uint4(0u, 0u, 0u, 0u);
     for (uint32_t s = 0; s < ns; ++s) {
         const uint32_t o0 = w * 16u + static_cast<uint32_t>(home.y);
         #pragma unroll
@@ -179,7 +179,7 @@ __device__ __forceinline__ void mv(const uint32_t* __restrict__ w_strip, const _
         __syncthreads();
         if (s + 1u < ns) {
             load<BITS>(w_strip, s + 1u, lane, wv);
-            xv = xr_ok ? __ldg(reinterpret_cast<const uint4*>(xrow + (s + 1u) * 64u)) : make_uint4(0u, 0u, 0u, 0u);
+            xv = xr_ok ? *reinterpret_cast<const uint4*>(xrow + (s + 1u) * 64u) : make_uint4(0u, 0u, 0u, 0u);
         }
         if ((s & 1u) == 0u) {
             #pragma unroll
@@ -282,13 +282,13 @@ struct Item {
 __device__ __forceinline__ bool item(const int32_t* items, const int32_t* counts, const int32_t* members,
                                      uint32_t experts, uint32_t pick_stride, uint32_t top_k, uint32_t* row,
                                      uint32_t* slot_row, Item& it) {
-    if (blockIdx.y >= static_cast<uint32_t>(__ldg(counts))) return false;
+    if (blockIdx.y >= static_cast<uint32_t>(counts[0])) return false;
     const int32_t* x = items + 3u * blockIdx.y;
-    it.expert = static_cast<uint32_t>(__ldg(x));
-    it.cnt = min(kRows, static_cast<uint32_t>(__ldg(x + 2)));
+    it.expert = static_cast<uint32_t>(x[0]);
+    it.cnt = min(kRows, static_cast<uint32_t>(x[2]));
     if (it.expert >= experts || it.cnt == 0u) return false;
     if (threadIdx.x < kRows) {
-        const uint32_t pair = threadIdx.x < it.cnt ? static_cast<uint32_t>(__ldg(members + __ldg(x + 1) + threadIdx.x))
+        const uint32_t pair = threadIdx.x < it.cnt ? static_cast<uint32_t>(members[x[1] + threadIdx.x])
                                                    : 0u;
         const uint32_t r = pair / pick_stride;
         row[threadIdx.x] = r;
@@ -300,8 +300,8 @@ __device__ __forceinline__ bool item(const int32_t* items, const int32_t* counts
 template <int PLANT>
 __device__ __forceinline__ void gu(const uint32_t* __restrict__ W, const __half* __restrict__ scales,
                                    const Tfq3ExpertMeta* __restrict__ metas, const Tfq3Tables* __restrict__ T,
-                                   const __half* __restrict__ xrot, const int32_t* __restrict__ items,
-                                   const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+                                   const __half* xrot, const int32_t* items,
+                                   const int32_t* counts, const int32_t* members,
                                    __half* __restrict__ act_rot, uint32_t dims, uint32_t inter, uint32_t experts,
                                    uint32_t top_k, uint32_t pick_stride, float limit, uint32_t act_mode) {
     extern __shared__ float4 smem4[];
@@ -353,8 +353,8 @@ __device__ __forceinline__ void gu(const uint32_t* __restrict__ W, const __half*
 template <int PLANT>
 __device__ __forceinline__ void down(const uint32_t* __restrict__ W, const __half* __restrict__ scales,
                                      const Tfq3ExpertMeta* __restrict__ metas, const Tfq3Tables* __restrict__ T,
-                                     const __half* __restrict__ act_rot, const int32_t* __restrict__ items,
-                                     const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+                                     const __half* act_rot, const int32_t* items,
+                                     const int32_t* counts, const int32_t* members,
                                      void* __restrict__ out, uint32_t dims, uint32_t inter, uint32_t experts,
                                      uint32_t top_k, uint32_t pick_stride, uint32_t out_slot_stride, uint32_t out_f32) {
     extern __shared__ float4 smem4[];
@@ -391,8 +391,8 @@ __device__ __forceinline__ void down(const uint32_t* __restrict__ W, const __hal
 // Grid (out / 128, items); 256 threads; tfq3p::kGuShared / kDownShared dynamic shared bytes (opt-in above 48 KiB).
 extern "C" __global__ void __launch_bounds__(256, 1) tf_tfq3_moe_prompt_gu(
     const uint32_t* __restrict__ weights, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ tables, const __half* __restrict__ xrot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ tables, const __half* xrot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, __half* __restrict__ act_rot,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k, uint32_t pick_stride, float limit,
     uint32_t act_mode) {
     tfq3p::gu<0>(weights, scales, metas, tables, xrot, items, counts, members, act_rot, dims, inter, experts, top_k,
@@ -401,8 +401,8 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_tfq3_moe_prompt_gu(
 
 extern "C" __global__ void __launch_bounds__(256, 1) tf_tfq3_moe_prompt_down(
     const uint32_t* __restrict__ weights, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ tables, const __half* __restrict__ act_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, void* __restrict__ out, uint32_t dims,
+    const Tfq3Tables* __restrict__ tables, const __half* act_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, void* __restrict__ out, uint32_t dims,
     uint32_t inter, uint32_t experts, uint32_t top_k, uint32_t pick_stride, uint32_t out_slot_stride,
     uint32_t out_f32) {
     tfq3p::down<0>(weights, scales, metas, tables, act_rot, items, counts, members, out, dims, inter, experts, top_k,
@@ -412,8 +412,8 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_tfq3_moe_prompt_down(
 // The contract's planted controls: each 4-column group's chain reversed, so every gate-3 shape must go red.
 extern "C" __global__ void __launch_bounds__(256, 1) tf_tfq3_moe_prompt_gu_reversed(
     const uint32_t* __restrict__ weights, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ tables, const __half* __restrict__ xrot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ tables, const __half* xrot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, __half* __restrict__ act_rot,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k, uint32_t pick_stride, float limit,
     uint32_t act_mode) {
     tfq3p::gu<1>(weights, scales, metas, tables, xrot, items, counts, members, act_rot, dims, inter, experts, top_k,
@@ -422,8 +422,8 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_tfq3_moe_prompt_gu_rever
 
 extern "C" __global__ void __launch_bounds__(256, 1) tf_tfq3_moe_prompt_down_reversed(
     const uint32_t* __restrict__ weights, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ tables, const __half* __restrict__ act_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, void* __restrict__ out, uint32_t dims,
+    const Tfq3Tables* __restrict__ tables, const __half* act_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, void* __restrict__ out, uint32_t dims,
     uint32_t inter, uint32_t experts, uint32_t top_k, uint32_t pick_stride, uint32_t out_slot_stride,
     uint32_t out_f32) {
     tfq3p::down<1>(weights, scales, metas, tables, act_rot, items, counts, members, out, dims, inter, experts, top_k,

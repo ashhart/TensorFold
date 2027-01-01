@@ -133,7 +133,7 @@ __device__ __forceinline__ void tfq3_moe_store_acc_smem(
 template <uint32_t BITS, uint32_t BM>
 __device__ __noinline__ void tfq3_moe_gu_mma_1pass_bits(
     const uint32_t* __restrict__ wg, const uint32_t* __restrict__ wu, const __half* __restrict__ sg_p, const __half* __restrict__ su_p,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot, __half* __restrict__ act_rot,
     const int32_t* __restrict__ sm_pairs, const uint32_t* __restrict__ sm_rows, uint32_t nb, uint32_t dims, uint32_t inter,
     uint32_t r0, float lim, uint32_t act_mode, __half* __restrict__ sm_a, __half* __restrict__ sm_b_warp,
     float* __restrict__ sm_fg, float* __restrict__ sm_fu
@@ -189,7 +189,7 @@ __device__ __noinline__ void tfq3_moe_gu_mma_1pass_bits(
 template <uint32_t BITS>
 __device__ __noinline__ void tfq3_moe_gu_mma64_bits(
     const uint32_t* __restrict__ wg, const uint32_t* __restrict__ wu, const __half* __restrict__ sg_p, const __half* __restrict__ su_p,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot, __half* __restrict__ act_rot,
     const int32_t* __restrict__ sm_pairs, const uint32_t* __restrict__ sm_rows, uint32_t nb, uint32_t dims, uint32_t inter,
     uint32_t r0, float lim, uint32_t act_mode, __nv_bfloat16* __restrict__ sm_g_bf16,
     __half* __restrict__ sm_a, __half* __restrict__ sm_b_warp, float* __restrict__ sm_f32
@@ -285,7 +285,7 @@ __device__ __noinline__ void tfq3_moe_gu_mma64_bits(
 template <uint32_t BITS, uint32_t BM>
 __device__ __noinline__ void tfq3_moe_down_mma_bits(
     const uint32_t* __restrict__ wd, const __half* __restrict__ sd_p, const Tfq3Tables* __restrict__ T,
-    const __half* __restrict__ act_rot, void* __restrict__ ey, const int32_t* __restrict__ sm_pairs,
+    const __half* act_rot, void* __restrict__ ey, const int32_t* __restrict__ sm_pairs,
     uint32_t nb, uint32_t dims, uint32_t inter, uint32_t pick_stride, uint32_t out_slot_stride, uint32_t out_f32,
     uint32_t r0, __half* __restrict__ sm_a, __half* __restrict__ sm_b_warp, float* __restrict__ sm_f
 ) {
@@ -332,16 +332,16 @@ __device__ __noinline__ void tfq3_moe_down_mma_bits(
 template <uint32_t BM>
 __device__ __forceinline__ void tfq3_moe_gu_mma_1pass_entry(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, __half* __restrict__ act_rot,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, int32_t skip, float lim, uint32_t act_mode
 ) {
     uint32_t it = blockIdx.y;
-    if (static_cast<int32_t>(it) >= __ldg(counts)) return;
-    int32_t eid = __ldg(items + 3u * it);
+    if (static_cast<int32_t>(it) >= counts[0]) return;
+    int32_t eid = items[3u * it];
     if (eid == skip || eid < 0 || static_cast<uint32_t>(eid) >= experts) return;
-    uint32_t first = static_cast<uint32_t>(__ldg(items + 3u * it + 1u));
-    uint32_t nb = static_cast<uint32_t>(__ldg(items + 3u * it + 2u));
+    uint32_t first = static_cast<uint32_t>(items[3u * it + 1u]);
+    uint32_t nb = static_cast<uint32_t>(items[3u * it + 2u]);
     if (nb == 0u) return;
 
     __shared__ union {
@@ -353,7 +353,7 @@ __device__ __forceinline__ void tfq3_moe_gu_mma_1pass_entry(
 
     uint32_t tid = threadIdx.x, sg = tid >> 5;
     if (tid < nb) {
-        int32_t pair = __ldg(members + first + tid);
+        int32_t pair = members[first + tid];
         sm_pairs[tid] = pair;
         sm_rows[tid] = static_cast<uint32_t>(pair) / pick_stride;
     }
@@ -375,16 +375,16 @@ __device__ __forceinline__ void tfq3_moe_gu_mma_1pass_entry(
 template <uint32_t BM>
 __device__ __forceinline__ void tfq3_moe_down_mma_entry(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ act_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, void* __restrict__ ey,
+    const Tfq3Tables* __restrict__ T, const __half* act_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, void* __restrict__ ey,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, uint32_t out_slot_stride, int32_t skip, uint32_t out_f32
 ) {
     uint32_t it = blockIdx.y;
-    if (static_cast<int32_t>(it) >= __ldg(counts)) return;
-    int32_t eid = __ldg(items + 3u * it);
+    if (static_cast<int32_t>(it) >= counts[0]) return;
+    int32_t eid = items[3u * it];
     if (eid == skip || eid < 0 || static_cast<uint32_t>(eid) >= experts) return;
-    uint32_t first = static_cast<uint32_t>(__ldg(items + 3u * it + 1u));
-    uint32_t nb = static_cast<uint32_t>(__ldg(items + 3u * it + 2u));
+    uint32_t first = static_cast<uint32_t>(items[3u * it + 1u]);
+    uint32_t nb = static_cast<uint32_t>(items[3u * it + 2u]);
     if (nb == 0u) return;
 
     __shared__ union {
@@ -394,7 +394,7 @@ __device__ __forceinline__ void tfq3_moe_down_mma_entry(
     __shared__ int32_t sm_pairs[BM];
 
     uint32_t tid = threadIdx.x, sg = tid >> 5;
-    if (tid < nb) sm_pairs[tid] = __ldg(members + first + tid);
+    if (tid < nb) sm_pairs[tid] = members[first + tid];
     __syncthreads();
 
     Tfq3ExpertMeta em = metas[eid];
@@ -413,8 +413,8 @@ extern "C" {
 // Grouped FP16 MMA MoE gate+up (BM=16, 1-pass): grid=(inter/128, max_items), block=256.
 __global__ void tf_tfq3_moe_gu_swiglu_mma16(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, __half* __restrict__ act_rot,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, int32_t skip, float lim, uint32_t act_mode
 ) {
     tfq3_moe_gu_mma_1pass_entry<16u>(W, scales, metas, T, X_rot, items, counts, members, act_rot, dims, inter, experts, pick_stride, skip, lim, act_mode);
@@ -423,8 +423,8 @@ __global__ void tf_tfq3_moe_gu_swiglu_mma16(
 // Grouped FP16 MMA MoE gate+up (BM=32, 1-pass): grid=(inter/128, max_items), block=256.
 __global__ void tf_tfq3_moe_gu_swiglu_mma32(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, __half* __restrict__ act_rot,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, int32_t skip, float lim, uint32_t act_mode
 ) {
     tfq3_moe_gu_mma_1pass_entry<32u>(W, scales, metas, T, X_rot, items, counts, members, act_rot, dims, inter, experts, pick_stride, skip, lim, act_mode);
@@ -433,16 +433,16 @@ __global__ void tf_tfq3_moe_gu_swiglu_mma32(
 // Grouped FP16 MMA MoE gate+up (BM=64, 2-pass BF16-stash): grid=(inter/128, max_items), block=256.
 __global__ void __launch_bounds__(256, 2) tf_tfq3_moe_gu_swiglu_mma64(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, __half* __restrict__ act_rot,
+    const Tfq3Tables* __restrict__ T, const __half* X_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, __half* __restrict__ act_rot,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, int32_t skip, float lim, uint32_t act_mode
 ) {
     uint32_t it = blockIdx.y;
-    if (static_cast<int32_t>(it) >= __ldg(counts)) return;
-    int32_t eid = __ldg(items + 3u * it);
+    if (static_cast<int32_t>(it) >= counts[0]) return;
+    int32_t eid = items[3u * it];
     if (eid == skip || eid < 0 || static_cast<uint32_t>(eid) >= experts) return;
-    uint32_t first = static_cast<uint32_t>(__ldg(items + 3u * it + 1u));
-    uint32_t nb = static_cast<uint32_t>(__ldg(items + 3u * it + 2u));
+    uint32_t first = static_cast<uint32_t>(items[3u * it + 1u]);
+    uint32_t nb = static_cast<uint32_t>(items[3u * it + 2u]);
     if (nb == 0u) return;
 
     __shared__ struct {
@@ -457,7 +457,7 @@ __global__ void __launch_bounds__(256, 2) tf_tfq3_moe_gu_swiglu_mma64(
 
     uint32_t tid = threadIdx.x, sg = tid >> 5;
     if (tid < nb) {
-        int32_t pair = __ldg(members + first + tid);
+        int32_t pair = members[first + tid];
         sm.pairs[tid] = pair;
         sm.rows[tid] = static_cast<uint32_t>(pair) / pick_stride;
     }
@@ -479,8 +479,8 @@ __global__ void __launch_bounds__(256, 2) tf_tfq3_moe_gu_swiglu_mma64(
 // Grouped FP16 MMA MoE down (BM=16): grid=(dims/128, max_items), block=256.
 __global__ void tf_tfq3_moe_down_mma16(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ act_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, void* __restrict__ ey,
+    const Tfq3Tables* __restrict__ T, const __half* act_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, void* __restrict__ ey,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, uint32_t out_slot_stride, int32_t skip, uint32_t out_f32
 ) {
     tfq3_moe_down_mma_entry<16u>(W, scales, metas, T, act_rot, items, counts, members, ey, dims, inter, experts, pick_stride, out_slot_stride, skip, out_f32);
@@ -489,8 +489,8 @@ __global__ void tf_tfq3_moe_down_mma16(
 // Grouped FP16 MMA MoE down (BM=32): grid=(dims/128, max_items), block=256.
 __global__ void tf_tfq3_moe_down_mma32(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ act_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, void* __restrict__ ey,
+    const Tfq3Tables* __restrict__ T, const __half* act_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, void* __restrict__ ey,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, uint32_t out_slot_stride, int32_t skip, uint32_t out_f32
 ) {
     tfq3_moe_down_mma_entry<32u>(W, scales, metas, T, act_rot, items, counts, members, ey, dims, inter, experts, pick_stride, out_slot_stride, skip, out_f32);
@@ -499,8 +499,8 @@ __global__ void tf_tfq3_moe_down_mma32(
 // Grouped FP16 MMA MoE down (BM=64): grid=(dims/128, max_items), block=256.
 __global__ void tf_tfq3_moe_down_mma64(
     const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas,
-    const Tfq3Tables* __restrict__ T, const __half* __restrict__ act_rot, const int32_t* __restrict__ items,
-    const int32_t* __restrict__ counts, const int32_t* __restrict__ members, void* __restrict__ ey,
+    const Tfq3Tables* __restrict__ T, const __half* act_rot, const int32_t* items,
+    const int32_t* counts, const int32_t* members, void* __restrict__ ey,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t pick_stride, uint32_t out_slot_stride, int32_t skip, uint32_t out_f32
 ) {
     tfq3_moe_down_mma_entry<64u>(W, scales, metas, T, act_rot, items, counts, members, ey, dims, inter, experts, pick_stride, out_slot_stride, skip, out_f32);

@@ -5,23 +5,23 @@
 // An item's pairs (up to BM, slots past top_k dropped) into s_row / s_slot / s_out; nb = 0: nothing to do.
 template <uint32_t BM>
 __device__ __forceinline__ uint32_t tfq5m_item(
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+    const int32_t* items, const int32_t* counts, const int32_t* members,
     uint32_t experts, uint32_t pick_stride, uint32_t top_k, uint32_t out_slot_stride,
     uint32_t* s_row, uint32_t* s_slot, uint32_t* s_out, uint32_t* s_nb, int32_t& eid
 ) {
     uint32_t it = blockIdx.y;
     eid = -1;
-    if (static_cast<int32_t>(it) >= __ldg(counts)) return 0u;
-    eid = __ldg(items + 3u * it);
-    uint32_t first = static_cast<uint32_t>(__ldg(items + 3u * it + 1u));
-    uint32_t raw = min(static_cast<uint32_t>(__ldg(items + 3u * it + 2u)), BM);
+    if (static_cast<int32_t>(it) >= counts[0]) return 0u;
+    eid = items[3u * it];
+    uint32_t first = static_cast<uint32_t>(items[3u * it + 1u]);
+    uint32_t raw = min(static_cast<uint32_t>(items[3u * it + 2u]), BM);
     if (eid < 0 || static_cast<uint32_t>(eid) >= experts || raw == 0u) return 0u;
     uint32_t tid = threadIdx.x;
     if (tid < 32u) {
         uint32_t at = 0u;
         for (uint32_t h = 0u; h < (BM + 31u) / 32u; ++h) {
             uint32_t i = h * 32u + tid;
-            uint32_t pair = i < raw ? static_cast<uint32_t>(__ldg(members + first + i)) : 0u;
+            uint32_t pair = i < raw ? static_cast<uint32_t>(members[first + i]) : 0u;
             uint32_t row = pair / pick_stride, s = pair - row * pick_stride;
             bool ok = i < raw && s < top_k;
             uint32_t mask = __ballot_sync(0xFFFFFFFFu, ok), pos = at + __popc(mask & ((1u << tid) - 1u));
@@ -41,7 +41,7 @@ __device__ __forceinline__ uint32_t tfq5m_item(
 // su * x -> FWHT-128 for an input block of the item's rows, rounded to fp16 into s_a[r][136]; rows past nb zero.
 template <uint32_t BM>
 __device__ __forceinline__ void tfq5m_rotate(
-    const void* __restrict__ x, uint64_t ldx, const uint32_t* s_row, uint32_t nb, uint32_t col0,
+    const void* x, uint64_t ldx, const uint32_t* s_row, uint32_t nb, uint32_t col0,
     const uint16_t* __restrict__ su_sv, uint32_t su_off, bool has_su, uint32_t in_f32, __half* s_a,
     uint32_t warp, uint32_t lane
 ) {
@@ -136,7 +136,7 @@ struct Tfq5mSmem {
 // The item's sums over every input block, the next block rotated into the other A buffer meanwhile, into sm.u.out.
 template <uint32_t BM>
 __device__ __forceinline__ void tfq5m_span(
-    Tfq5mSmem<BM>& sm, const void* __restrict__ x, uint64_t ldx, uint32_t nb, uint32_t nbc,
+    Tfq5mSmem<BM>& sm, const void* x, uint64_t ldx, uint32_t nb, uint32_t nbc,
     const uint16_t* __restrict__ su_sv, uint32_t su_off, bool has_su, uint32_t in_f32, uint32_t rate_x2,
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc, uint32_t warp, uint32_t lane
 ) {
@@ -175,8 +175,8 @@ template <uint32_t BM>
 __device__ __forceinline__ void tfq5m_gu(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ x,
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+    const uint16_t* __restrict__ lut_f16, const void* x,
+    const int32_t* items, const int32_t* counts, const int32_t* members,
     float* __restrict__ sums, uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t x_stride, uint32_t flags
 ) {
@@ -207,8 +207,8 @@ template <uint32_t BM>
 __device__ __forceinline__ void tfq5m_down(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const float* __restrict__ act,
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+    const uint16_t* __restrict__ lut_f16, const float* act,
+    const int32_t* items, const int32_t* counts, const int32_t* members,
     void* __restrict__ ey, uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t out_slot_stride, uint32_t flags
 ) {
@@ -241,19 +241,23 @@ __device__ __forceinline__ void tfq5m_down(
 #define TFQ5M_ENTRIES(BM, GU_NAME, DOWN_NAME) \
 extern "C" __global__ __launch_bounds__(256) void GU_NAME( \
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv, \
-    const Tfq5ExpertMeta* __restrict__ metas, const uint16_t* __restrict__ lut_f16, const void* __restrict__ x, \
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members, \
+    const Tfq5ExpertMeta* __restrict__ metas, const uint16_t* __restrict__ lut_f16, const void* x, \
+    const int32_t* items, const int32_t* counts, const int32_t* members, \
     float* __restrict__ sums, uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k, uint32_t pick_stride, \
     uint32_t x_stride, uint32_t flags) { \
+    qmm_frag::grid_launch(); \
+    qmm_frag::grid_wait(); \
     tfq5m_gu<BM>(words, scales, su_sv, metas, lut_f16, x, items, counts, members, sums, dims, inter, experts, top_k, \
                  pick_stride, x_stride, flags); \
 } \
 extern "C" __global__ __launch_bounds__(256) void DOWN_NAME( \
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv, \
-    const Tfq5ExpertMeta* __restrict__ metas, const uint16_t* __restrict__ lut_f16, const float* __restrict__ act, \
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members, \
+    const Tfq5ExpertMeta* __restrict__ metas, const uint16_t* __restrict__ lut_f16, const float* act, \
+    const int32_t* items, const int32_t* counts, const int32_t* members, \
     void* __restrict__ ey, uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k, uint32_t pick_stride, \
     uint32_t out_slot_stride, uint32_t flags) { \
+    qmm_frag::grid_launch(); \
+    qmm_frag::grid_wait(); \
     tfq5m_down<BM>(words, scales, su_sv, metas, lut_f16, act, items, counts, members, ey, dims, inter, experts, top_k, \
                    pick_stride, out_slot_stride, flags); \
 }

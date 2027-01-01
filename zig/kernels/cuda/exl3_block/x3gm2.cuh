@@ -222,6 +222,8 @@ struct Smem2 {
 template <int MATS, int XM, int MTL, int NG, int KS, int NSA, int NGR>
 __global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREADS,
                                   Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::MINB) gm2_kernel(const Args a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int BM = NG * 8, THREADS = Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREADS;
     extern __shared__ __align__(16) unsigned char smem[];
     __shared__ int rows_sh[BM];
