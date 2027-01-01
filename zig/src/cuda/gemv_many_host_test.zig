@@ -94,3 +94,127 @@ test "GB10 grouping: every row count keeps PDL, independent splits and local per
     try std.testing.expectError(error.NotReady, a.verifyMany(stream, 10, 20, &outs, 17));
     Mock.failure = false;
 }
+
+test "Affine4Kernels.resolve enables weight-first pdl_split on sm_90+ non-GB10 and fails closed below sm_90" {
+    const t = std.testing;
+    const ak = @import("affine4_kernels.zig");
+    try t.expect(!ak.supportsPdlSplit(false, 70));
+    try t.expect(!ak.supportsPdlSplit(false, 80));
+    try t.expect(!ak.supportsPdlSplit(false, 89));
+    try t.expect(ak.supportsPdlSplit(false, 90));
+    try t.expect(ak.supportsPdlSplit(false, 120));
+    try t.expect(!ak.supportsPdlSplit(true, 121));
+
+    const Fake = struct {
+        var major: c_int = 12;
+        var minor: c_int = 0;
+        var fail_dev: bool = false;
+        var dev_queries: usize = 0;
+        var next_ptr: u64 = 0x10000;
+        var plain_launches: usize = 0;
+        var ex_pdl_launches: usize = 0;
+
+        fn getFunc(out: *abi.Function, _: abi.Module, _: [*:0]const u8) callconv(.c) abi.Result {
+            out.* = @ptrFromInt(1);
+            return abi.success;
+        }
+        fn setAttr(_: abi.Function, _: abi.FunctionAttribute, _: c_int) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn occ(out: *c_int, _: abi.Function, _: c_int, _: usize) callconv(.c) abi.Result {
+            out.* = 2;
+            return abi.success;
+        }
+        fn getDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev_queries += 1;
+            if (fail_dev) return abi.error_not_ready;
+            dev.* = 0;
+            return abi.success;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = switch (attr) {
+                .compute_capability_major => major,
+                .compute_capability_minor => minor,
+                else => 0,
+            };
+            return abi.success;
+        }
+        fn alloc(p: *abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            p.* = next_ptr;
+            next_ptr += @max(n, 4096);
+            return abi.success;
+        }
+        fn free(_: abi.DevicePtr) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn zero32(_: abi.DevicePtr, _: c_uint, _: usize) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn runPlain(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain_launches += 1;
+            return abi.success;
+        }
+        fn runEx(c: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) ex_pdl_launches += 1;
+            };
+            return abi.success;
+        }
+    };
+
+    var d: Driver = .{ .lib = undefined, .api = undefined, .func_name = null };
+    d.api.cuModuleGetFunction = Fake.getFunc;
+    d.api.cuFuncSetAttribute = Fake.setAttr;
+    d.api.cuOccupancyMaxActiveBlocksPerMultiprocessor = Fake.occ;
+    d.api.cuCtxGetDevice = Fake.getDev;
+    d.api.cuDeviceGetAttribute = Fake.devAttr;
+    d.api.cuMemAlloc_v2 = Fake.alloc;
+    d.api.cuMemFree_v2 = Fake.free;
+    d.api.cuMemsetD32_v2 = Fake.zero32;
+    d.api.cuLaunchKernel = Fake.runPlain;
+    d.api.cuLaunchKernelEx = Fake.runEx;
+    const mod: @import("module.zig").Module = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const stream: @import("stream.zig").Stream = .{ .d = &d, .handle = null };
+    const w_sk: ql.Affine4 = .{ .w = 0x100, .s = 0x200, .b = 0x300, .n = 4096, .k = 4096, .npad = 4096 };
+    const w_one: ql.Affine4 = .{ .w = 0x400, .s = 0x500, .b = 0x600, .n = 16384, .k = 4096, .npad = 16384 };
+
+    // GB10 keeps a.pdl = true, a.pdl_split = false, and does not query cuCtxGetDevice.
+    Fake.dev_queries = 0;
+    var a_gb10 = try A.resolve(&d, mod, mod, mod, mod, 48, true);
+    defer a_gb10.deinit();
+    try t.expect(a_gb10.pdl and !a_gb10.pdl_split);
+    try t.expectEqual(@as(usize, 0), Fake.dev_queries);
+
+    // sm_120 and sm_90 non-GB10 enable pdl_split and launch gemvSplit, gemvSeg, and cluster with PDL.
+    for ([_][2]c_int{ .{ 9, 0 }, .{ 12, 0 } }) |cc| {
+        Fake.major = cc[0];
+        Fake.minor = cc[1];
+        Fake.fail_dev = false;
+        Fake.plain_launches = 0;
+        Fake.ex_pdl_launches = 0;
+        var a_sm = try A.resolve(&d, mod, mod, mod, mod, 170, false);
+        defer a_sm.deinit();
+        try t.expect(!a_sm.pdl and a_sm.pdl_split);
+        try a_sm.decode(stream, 0x1000, 0x2000, w_sk, 0x3000, 1);
+        try a_sm.decodeMany(stream, 0x1000, 0x2000, &.{ .{ .q = w_sk, .out = 0x3000 }, .{ .q = w_one, .out = 0x4000 } }, 1);
+        try a_sm.decode(stream, 0x1000, 0x2000, w_one, 0x4000, 1);
+        try t.expectEqual(@as(usize, 0), Fake.plain_launches);
+        try t.expectEqual(@as(usize, 3), Fake.ex_pdl_launches);
+    }
+
+    // sm_89 and capability query failure fail closed to pdl_split = false (plain cuLaunchKernel).
+    for ([_]bool{ false, true }) |fail_dev| {
+        Fake.major = 8;
+        Fake.minor = 9;
+        Fake.fail_dev = fail_dev;
+        Fake.plain_launches = 0;
+        Fake.ex_pdl_launches = 0;
+        var a_old = try A.resolve(&d, mod, mod, mod, mod, 128, false);
+        defer a_old.deinit();
+        try t.expect(!a_old.pdl and !a_old.pdl_split);
+        try a_old.decode(stream, 0x1000, 0x2000, w_sk, 0x3000, 1);
+        try a_old.decode(stream, 0x1000, 0x2000, w_one, 0x4000, 1);
+        try t.expectEqual(@as(usize, 2), Fake.plain_launches);
+        try t.expectEqual(@as(usize, 0), Fake.ex_pdl_launches);
+    }
+}
