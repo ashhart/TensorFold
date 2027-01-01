@@ -134,7 +134,9 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
         };
     }
     if (ck.unused() != 0) return error.DotsTensorCount;
-    try s.synchronize();
+    var waiter: cuda.host_wait.Waiter = .{};
+    defer waiter.deinit();
+    try waiter.synchronize(s);
     return w;
 }
 
@@ -213,4 +215,52 @@ test "a failed pack wait proves completion by the context before the stage or an
     try std.testing.expectEqual(@as(usize, 0), Fake.freed_pending);
     try std.testing.expectEqual(@as(usize, 0), Fake.live);
     try std.testing.expectEqual(@as(usize, 1), Fake.proofs);
+}
+
+test "dots.mocr loader waiter drains pending WFE marker strictly before stream destroy" {
+    const t = std.testing;
+    const Order = struct {
+        var mem: [64]u8 align(16) = @splat(0);
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var syncs: usize = 0;
+        var freed: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &mem;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            freed += 1;
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return 0;
+        }
+        fn destroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            destroyed = true;
+            return 0;
+        }
+    };
+    Order.destroyed = false;
+    Order.sync_after_destroy = 0;
+    Order.syncs = 0;
+    Order.freed = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Order.hostAlloc;
+    d.api.cuMemFreeHost = Order.hostFree;
+    d.api.cuStreamSynchronize = Order.sync;
+    d.api.cuStreamDestroy_v2 = Order.destroy;
+    {
+        var s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x91) };
+        defer s.deinit();
+        var waiter: cuda.host_wait.Waiter = .{};
+        defer waiter.deinit();
+        waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+        waiter.pending = s;
+    }
+    try t.expectEqual(@as(usize, 0), Order.sync_after_destroy);
+    try t.expectEqual(@as(usize, 2), Order.syncs);
+    try t.expectEqual(@as(usize, 1), Order.freed);
 }

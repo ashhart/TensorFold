@@ -149,7 +149,7 @@ fn quantize(gpa: std.mem.Allocator, w: []align(1) const u16, n: usize, k: usize)
 }
 
 /// 16c-2: a checkpoint-native nvfp4 projection as a lane weight directly (no requant round-trip, ~14% measured).
-fn linearNvfp4Direct(e: *Engine, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !QLinear {
+fn linearNvfp4Direct(e: *Engine, waiter: *cuda.host_wait.Waiter, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !QLinear {
     var buf: [160]u8 = undefined;
     const cw = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{name}));
     if (cw.dtype != .u8 or cw.rank != 2 or cw.dim(0) != n or cw.dim(1) != k / 2) return error.UnexpectedTensor;
@@ -165,7 +165,7 @@ fn linearNvfp4Direct(e: *Engine, stage: *DeviceBuffer, w: *Weights, ck: *core.Ch
     const tiles = try w.alloc(cuda.modelopt.padded(n) * k / 16);
     const m = e.k.modelopt orelse return error.ModeloptNotLoaded;
     try m.pack.fp4Lane(e.stream, stage.ptr, stage.ptr + codes, words, tiles, n, k);
-    try e.stream.synchronize();
+    try waiter.synchronize(e.stream);
     return .{ .nvfp4 = cuda.nvfp4.weight(words, tiles, scale_2, n, k) };
 }
 
@@ -188,31 +188,31 @@ fn nvfp4Rows(gpa: std.mem.Allocator, ck: *core.Checkpoint, name: []const u8, n: 
 }
 
 /// A bf16 (n, k) checkpoint tensor quantized and packed into `w`'s arena through `stage`.
-fn linear(gpa: std.mem.Allocator, e: *Engine, a: *const Affine4Kernels, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !Affine4 {
+fn linear(gpa: std.mem.Allocator, e: *Engine, waiter: *cuda.host_wait.Waiter, a: *const Affine4Kernels, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !Affine4 {
     const t = try ck.expect(name, .bf16, &.{ n, k });
-    return packRows(gpa, e, a, stage, w, std.mem.bytesAsSlice(u16, t.bytes), n, k);
+    return packRows(gpa, e, waiter, a, stage, w, std.mem.bytesAsSlice(u16, t.bytes), n, k);
 }
 
 /// 16c: a checkpoint-bf16 projection as a TRUE-bf16 lane weight, NO affine-4 requant (priced ~9%/projection).
-fn linearBf16(e: *Engine, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !QLinear {
+fn linearBf16(e: *Engine, waiter: *cuda.host_wait.Waiter, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !QLinear {
     const t = try ck.expect(name, .bf16, &.{ n, k });
     if (t.bytes.len > stage.len) return error.StageTooSmall;
     try stage.upload(0, t.bytes);
     const out = try w.alloc(bf16Bytes(n, k));
     const m = e.k.modelopt orelse return error.ModeloptNotLoaded;
     try m.pack.bf16Lane(e.stream, stage.ptr, out, n, k);
-    try e.stream.synchronize();
+    try waiter.synchronize(e.stream);
     return .{ .bf16 = cuda.modelopt.bf16Weight(out, n, k) };
 }
 
 /// The nvfp4 projection's requant: dequantize, then the same affine-4 packing.
-fn linearNvfp4(gpa: std.mem.Allocator, e: *Engine, a: *const Affine4Kernels, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !Affine4 {
+fn linearNvfp4(gpa: std.mem.Allocator, e: *Engine, waiter: *cuda.host_wait.Waiter, a: *const Affine4Kernels, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !Affine4 {
     const rows = try nvfp4Rows(gpa, ck, name, n, k);
     defer gpa.free(rows);
-    return packRows(gpa, e, a, stage, w, rows, n, k);
+    return packRows(gpa, e, waiter, a, stage, w, rows, n, k);
 }
 
-fn packRows(gpa: std.mem.Allocator, e: *Engine, a: *const Affine4Kernels, stage: *DeviceBuffer, w: *Weights, rows: []align(1) const u16, n: usize, k: usize) !Affine4 {
+fn packRows(gpa: std.mem.Allocator, e: *Engine, waiter: *cuda.host_wait.Waiter, a: *const Affine4Kernels, stage: *DeviceBuffer, w: *Weights, rows: []align(1) const u16, n: usize, k: usize) !Affine4 {
     if (rows.len != n * k) return error.UnexpectedTensor;
     const q = try quantize(gpa, rows, n, k);
     defer {
@@ -232,7 +232,7 @@ fn packRows(gpa: std.mem.Allocator, e: *Engine, a: *const Affine4Kernels, stage:
     const l = Affine4.layout(n, k);
     const out: Affine4 = .{ .w = try w.alloc(l.words), .s = try w.alloc(l.scales), .b = try w.alloc(l.scales), .n = n, .k = k, .npad = l.npad };
     try a.pack(e.stream, raw[0], raw[1], raw[2], out);
-    try e.stream.synchronize();
+    try waiter.synchronize(e.stream);
     return out;
 }
 
@@ -252,9 +252,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, a: *const Affine4Ker
     try w.arena.fill8(0, null);
     var stage = try DeviceBuffer.alloc(e.ctx.d, stageBytes(s));
     defer stage.free();
+    var waiter: cuda.host_wait.Waiter = .{};
+    defer waiter.deinit();
     w.layers = try gpa.alloc(Layer, s.layers);
     errdefer gpa.free(w.layers);
-    w.fc = try linearNvfp4(gpa, e, a, &stage, &w, &ck, "fc", s.hidden, s.taps * s.hidden);
+    w.fc = try linearNvfp4(gpa, e, &waiter, a, &stage, &w, &ck, "fc", s.hidden, s.taps * s.hidden);
     w.hidden_norm = try vector(&w, &ck, "hidden_norm.weight", &.{s.hidden});
     w.final_norm = try vector(&w, &ck, "norm.weight", &.{s.hidden});
     for (w.layers, 0..) |*l, i| {
@@ -270,19 +272,19 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, a: *const Affine4Ker
         l.* = .{
             .input_norm = try vector(&w, &ck, try nm.of("input_layernorm.weight"), &.{s.hidden}),
             .post_norm = try vector(&w, &ck, try nm.of("post_attention_layernorm.weight"), &.{s.hidden}),
-            .q = try linearBf16(e, &stage, &w, &ck, try nm.of("self_attn.q_proj.weight"), s.q_width, s.hidden),
-            .k = try linearBf16(e, &stage, &w, &ck, try nm.of("self_attn.k_proj.weight"), s.kv_width, s.hidden),
-            .v = try linearBf16(e, &stage, &w, &ck, try nm.of("self_attn.v_proj.weight"), s.kv_width, s.hidden),
-            .o = try linearBf16(e, &stage, &w, &ck, try nm.of("self_attn.o_proj.weight"), s.hidden, s.q_width),
+            .q = try linearBf16(e, &waiter, &stage, &w, &ck, try nm.of("self_attn.q_proj.weight"), s.q_width, s.hidden),
+            .k = try linearBf16(e, &waiter, &stage, &w, &ck, try nm.of("self_attn.k_proj.weight"), s.kv_width, s.hidden),
+            .v = try linearBf16(e, &waiter, &stage, &w, &ck, try nm.of("self_attn.v_proj.weight"), s.kv_width, s.hidden),
+            .o = try linearBf16(e, &waiter, &stage, &w, &ck, try nm.of("self_attn.o_proj.weight"), s.hidden, s.q_width),
             .q_norm = try vector(&w, &ck, try nm.of("self_attn.q_norm.weight"), &.{s.head_dim}),
             .k_norm = try vector(&w, &ck, try nm.of("self_attn.k_norm.weight"), &.{s.head_dim}),
             .sink = try vector(&w, &ck, try nm.of("self_attn.attention_sink_bias"), &.{s.q_width / s.head_dim}),
-            .gate = try linearNvfp4Direct(e, &stage, &w, &ck, try nm.of("mlp.gate_proj"), s.intermediate, s.hidden),
-            .up = try linearNvfp4Direct(e, &stage, &w, &ck, try nm.of("mlp.up_proj"), s.intermediate, s.hidden),
-            .down = try linearNvfp4Direct(e, &stage, &w, &ck, try nm.of("mlp.down_proj"), s.hidden, s.intermediate),
-            .attn_conv = try linearBf16(e, &stage, &w, &ck, try nm.of("attention_conv.kernel_projection.weight"), s.dynamic, s.hidden),
+            .gate = try linearNvfp4Direct(e, &waiter, &stage, &w, &ck, try nm.of("mlp.gate_proj"), s.intermediate, s.hidden),
+            .up = try linearNvfp4Direct(e, &waiter, &stage, &w, &ck, try nm.of("mlp.up_proj"), s.intermediate, s.hidden),
+            .down = try linearNvfp4Direct(e, &waiter, &stage, &w, &ck, try nm.of("mlp.down_proj"), s.hidden, s.intermediate),
+            .attn_conv = try linearBf16(e, &waiter, &stage, &w, &ck, try nm.of("attention_conv.kernel_projection.weight"), s.dynamic, s.hidden),
             .attn_base = try vector(&w, &ck, try nm.of("attention_conv.base_kernel"), &.{ 2, 2, s.hidden }),
-            .mlp_conv = try linearBf16(e, &stage, &w, &ck, try nm.of("mlp_conv.kernel_projection.weight"), s.dynamic, s.hidden),
+            .mlp_conv = try linearBf16(e, &waiter, &stage, &w, &ck, try nm.of("mlp_conv.kernel_projection.weight"), s.dynamic, s.hidden),
             .mlp_base = try vector(&w, &ck, try nm.of("mlp_conv.base_kernel"), &.{ 2, 2, s.hidden }),
         };
     }
@@ -308,4 +310,52 @@ test "quantize maps a flat group to scale 0, bias the value, zero nibbles" {
     try std.testing.expectEqual(@as(u16, 0), q.scales[0]);
     try std.testing.expectEqual(@as(u16, 0x3f80), q.biases[0]);
     try std.testing.expectEqual(@as(u32, 0), q.words[0]);
+}
+
+test "nemotron lilicorr weights waiter drains pending WFE marker strictly before stream destroy" {
+    const t = std.testing;
+    const Fake = struct {
+        var mem: [64]u8 align(16) = @splat(0);
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var syncs: usize = 0;
+        var freed: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &mem;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            freed += 1;
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return 0;
+        }
+        fn destroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            destroyed = true;
+            return 0;
+        }
+    };
+    Fake.destroyed = false;
+    Fake.sync_after_destroy = 0;
+    Fake.syncs = 0;
+    Fake.freed = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuStreamDestroy_v2 = Fake.destroy;
+    {
+        var s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0xc1) };
+        defer s.deinit();
+        var waiter: cuda.host_wait.Waiter = .{};
+        defer waiter.deinit();
+        waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+        waiter.pending = s;
+    }
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+    try t.expectEqual(@as(usize, 2), Fake.syncs);
+    try t.expectEqual(@as(usize, 1), Fake.freed);
 }
