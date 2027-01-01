@@ -2,6 +2,12 @@
 #pragma once
 #include <cuda_fp16.h>
 #include <stdint.h>
+#include "common/l2_policy.cuh"
+
+__device__ __forceinline__ void tf_exl3q_pdl_enter() {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
+}
 
 struct TfExl3qFwhtArgs {
   uint32_t k;

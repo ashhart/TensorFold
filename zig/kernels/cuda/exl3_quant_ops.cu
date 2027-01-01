@@ -37,6 +37,7 @@ __device__ __forceinline__ float tf_exl3q_post_scale(float v, const float* scale
 
 // Builds the 65,536-entry FP32 codebook LUT (0 = inst3, 1 = mcg, 2 = mul1). Grid: (256, 1, 1), Block: (256, 1, 1).
 extern "C" __global__ void tf_exl3q_build_lut(float* __restrict__ lut, uint32_t codebook) {
+  tf_exl3q_pdl_enter();
   const uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
   if (tid < 65536u) {
     lut[tid] = __half2float(tf_exl3q_value(static_cast<uint16_t>(tid), codebook));
@@ -45,10 +46,11 @@ extern "C" __global__ void tf_exl3q_build_lut(float* __restrict__ lut, uint32_t 
 
 // Batched 128-pt FWHT along columns (stride 1). Grid: (N / 128, (K + 7) / 8, 1), Block: (256, 1, 1). Safe in-place.
 extern "C" __global__ void __launch_bounds__(256) tf_exl3q_fwht_rows(
-    const float* __restrict__ src,
-    float* __restrict__ dst,
+    const float* src,
+    float* dst,
     const float* __restrict__ scale,
     TfExl3qFwhtArgs a) {
+  tf_exl3q_pdl_enter();
   const uint32_t lane = threadIdx.x & 31u;
   const uint32_t warp = threadIdx.x >> 5;
   const uint32_t row = blockIdx.y * 8u + warp;
@@ -71,10 +73,11 @@ extern "C" __global__ void __launch_bounds__(256) tf_exl3q_fwht_rows(
 
 // Batched 128-pt FWHT along rows (stride N), 128x32 tile. Grid: ((N + 31) / 32, K / 128, 1), Block: (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) tf_exl3q_fwht_cols(
-    const float* __restrict__ src,
-    float* __restrict__ dst,
+    const float* src,
+    float* dst,
     const float* __restrict__ scale,
     TfExl3qFwhtArgs a) {
+  tf_exl3q_pdl_enter();
   const uint32_t lane = threadIdx.x & 31u;
   const uint32_t warp = threadIdx.x >> 5;
   const uint32_t col_base = blockIdx.x * 32u;
@@ -120,11 +123,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_exl3q_fwht_cols(
 
 // Tiled 32x32 LDLQ rank-16 update: T[row_start..block_k] += U[:, bk..bk+16] @ (W_orig - W_hat).
 extern "C" __global__ void __launch_bounds__(256) tf_exl3q_ldlq_update(
-    float* __restrict__ t_mat,
+    float* t_mat,
     const float* __restrict__ u_mat,
-    const float* __restrict__ w_orig,
-    const float* __restrict__ w_hat,
+    const float* w_orig,
+    const float* w_hat,
     TfExl3qLdlqArgs a) {
+  tf_exl3q_pdl_enter();
   const uint32_t lane = threadIdx.x & 31u;
   const uint32_t warp = threadIdx.x >> 5;
   const uint32_t c_base = blockIdx.x * 32u;
@@ -176,11 +180,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_exl3q_ldlq_update(
 
 // Blocked 64x64 register-tiled FP32 rank-128 LDLQ update: T[0..block_k] += U[:, bk..bk+128] @ (W_orig - W_hat).
 extern "C" __global__ void __launch_bounds__(256) tf_exl3q_ldlq_update_128(
-    float* __restrict__ t_mat,
+    float* t_mat,
     const float* __restrict__ u_mat,
-    const float* __restrict__ w_orig,
-    const float* __restrict__ w_hat,
+    const float* w_orig,
+    const float* w_hat,
     TfExl3qLdlqArgs a) {
+  tf_exl3q_pdl_enter();
   const uint32_t tid = threadIdx.x;
   const uint32_t c_base = blockIdx.x * 64u;
   const uint32_t r_base = blockIdx.y * 64u;
@@ -263,12 +268,13 @@ extern "C" __global__ void __launch_bounds__(256) tf_exl3q_ldlq_update_128(
 
 // Fused dual 64x64 register-tiled FP32 GEMM: C0 = A @ B0 and C1 = A @ B1 (reads A once per tile).
 extern "C" __global__ void __launch_bounds__(256) tf_exl3q_sgemm_nn_pair(
-    const float* __restrict__ a_mat,
-    const float* __restrict__ b0_mat,
-    const float* __restrict__ b1_mat,
+    const float* a_mat,
+    const float* b0_mat,
+    const float* b1_mat,
     float* __restrict__ c0_mat,
     float* __restrict__ c1_mat,
     TfExl3qLdlqArgs a) {
+  tf_exl3q_pdl_enter();
   const uint32_t tid = threadIdx.x;
   const uint32_t c_base = blockIdx.x * 64u;
   const uint32_t r_base = blockIdx.y * 64u;
