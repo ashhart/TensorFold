@@ -72,9 +72,10 @@ document in the system message, 6.1 → 1.2 s each, same answers as with an empt
 message is reused only by the same request or by the following turns of the conversation.
 
 Structured outputs (`response_format` JSON / `json_schema`, `guided_*` fields) with `--parallel N`: each row is
-drawn among the tokens the grammar allows (argmax, or the keyed sampler over the allowed tokens). `libtfgrammar.so`
-must be next to the server (`zig build grammar -Dxgrammar=DIR`, xgrammar v0.2.8, copied into `zig-out/xpu/lib/`). A
-structured request does not go through the lone stream's DFlash2 tree: ~86 tok/s against ~145 on a long JSON answer.
+drawn among the tokens the grammar allows (argmax, or the keyed sampler over the allowed tokens).
+`zig build grammar -Dxgrammar=DIR` builds `libtfgrammar.so` from xgrammar v0.2.8 and installs it in `zig-out/xpu/lib/`.
+Use the server's `--prefix` if set. A structured request does not go through the lone stream's DFlash2 tree:
+~86 tok/s against ~145 on a long JSON answer.
 
 Options through environment variables:
 

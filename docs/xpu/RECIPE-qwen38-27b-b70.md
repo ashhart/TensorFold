@@ -181,13 +181,11 @@ git clone --branch v0.2.8 --recurse-submodules https://github.com/mlc-ai/xgramma
 cd <repo> && zig build grammar -Dxgrammar=<xgrammar>
 ```
 
-The build checks that the checkout is at tag `v0.2.8` and produces `libtfgrammar.so`. The server looks for it in
-`<server directory>/../lib/`, then next to the server, then on the loader's path, and loads it at the first structured
-request: put it in `zig-out/xpu/lib/` (`zig build grammar` installs under `<prefix>/native/lib`, so a copy of
-`zig-out/native/lib/libtfgrammar.so` into `zig-out/xpu/lib/` is what we
-run). Without the library, structured requests are
-refused and everything else works. If you redistribute the library, ship xgrammar's licence and notice with it
-(Apache-2.0).
+The build checks the pinned xgrammar checkout and installs `libtfgrammar.so` in `zig-out/xpu/lib/`.
+Use the server's `--prefix` if set. At the first structured request, the server looks in
+`<server directory>/../lib/`, then next to the server, then on the loader's path. Without the library,
+structured requests are refused and everything else works. If you redistribute the library, ship
+xgrammar's licence and notice with it (Apache-2.0).
 
 ## 7. Validate
 
