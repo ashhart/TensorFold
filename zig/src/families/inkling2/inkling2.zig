@@ -52,4 +52,5 @@ test {
     _ = @import("cuda_vision_test.zig");
     _ = @import("loop_scratch.zig");
     _ = @import("loop_scratch_test.zig");
+    _ = @import("loop_l2_test.zig");
 }
