@@ -93,7 +93,9 @@ tf_moe_select_route(const float* __restrict__ logits, int* __restrict__ pick, fl
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
             const int id = lane + j * 32;
-            lv[j] = (id < experts) ? row_l[id] : -INFINITY;
+            // Match tf_moe_select (act.hip): sanitize NaN logits to -inf so finite experts still win.
+            const float v = (id < experts) ? row_l[id] : -INFINITY;
+            lv[j] = (v != v) ? -INFINITY : v;
         }
         float my_top = 0.f;
         int my_idx = 0;

@@ -175,3 +175,96 @@ test "a 33 to 63 row prompt plan: every expert whole where the GEMM tile starts 
         o.window = false;
     }
 }
+
+test "tf_moe_select_route matches baseline tf_moe_select + tf_moe_route bit-for-bit on mixed-NaN logits" {
+    const t = try Rig.open(1 << 24);
+    defer t.close();
+    const st = t.stream.handle;
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    const top_k: usize = 8;
+    const slots: usize = top_k + 1;
+    var rng: rig.Rng = .{ .state = 0x5E1EC7 };
+    for ([_][2]usize{ .{ 32, 64 }, .{ 64, 256 } }) |cfg| {
+        const rows = cfg[0];
+        const experts = cfg[1];
+        const e_tot = experts + 1;
+        const pairs = rows * slots;
+        const cap = @import("../moe_exl3.zig").groupedCapacity(rows, top_k, experts);
+        const logits = try gpa.alloc(f32, rows * e_tot);
+        defer gpa.free(logits);
+        for (logits) |*v| v.* = rng.unit() * 4.0;
+        // Row 0: NaN at expert 0, finite elsewhere (reproduces mixed-NaN divergence on lane 0).
+        logits[0] = nan;
+        // Row 1: NaNs at expert 0, wave boundaries 31/32, and last expert; finite elsewhere.
+        for ([_]usize{ 0, 31, 32, experts - 1 }) |e| logits[e_tot + e] = nan;
+        // Row 2: -NaN at expert 0, -inf at expert 1, ties and signed zeros among finite experts.
+        logits[2 * e_tot + 0] = -nan;
+        logits[2 * e_tot + 1] = -inf;
+        logits[2 * e_tot + 2] = -0.0;
+        logits[2 * e_tot + 3] = 0.0;
+        logits[2 * e_tot + 4] = 2.5;
+        logits[2 * e_tot + 5] = 2.5;
+        // Row 3: fewer than top_k finite experts (4 finite, rest NaN including expert 0).
+        for (0..experts) |e| logits[3 * e_tot + e] = nan;
+        for ([_]usize{ 5, 19, 37, 51 }, [_]f32{ 1.0, 3.0, 2.0, 0.5 }) |e, v| logits[3 * e_tot + e] = v;
+        // Row 4: all-NaN routed experts (picks stay in range, weights stay NaN).
+        for (0..experts) |e| logits[4 * e_tot + e] = nan;
+        // Row 5: +inf at expert 7 alongside NaN at expert 0.
+        logits[5 * e_tot + 0] = nan;
+        logits[5 * e_tot + 7] = inf;
+        var d_logits = try t.upload(logits);
+        defer d_logits.free();
+        var d_pick_a = try t.alloc(pairs * 4);
+        defer d_pick_a.free();
+        var d_wts_a = try t.alloc(pairs * 4);
+        defer d_wts_a.free();
+        var d_mem_a = try t.alloc(pairs * 4);
+        defer d_mem_a.free();
+        var d_itm_a = try t.alloc(cap * 12);
+        defer d_itm_a.free();
+        var d_pick_b = try t.alloc(pairs * 4);
+        defer d_pick_b.free();
+        var d_wts_b = try t.alloc(pairs * 4);
+        defer d_wts_b.free();
+        var d_mem_b = try t.alloc(pairs * 4);
+        defer d_mem_b.free();
+        var d_itm_b = try t.alloc(cap * 12);
+        defer d_itm_b.free();
+        try t.on.tf_moe_select_route(@ptrFromInt(at(d_logits)), @ptrFromInt(at(d_pick_a)), @ptrFromInt(at(d_wts_a)), @ptrFromInt(at(d_mem_a)), @ptrFromInt(at(d_itm_a)), @intCast(cap), @intCast(rows), @intCast(experts), top_k, 16, @intCast(experts), @intCast(rows), st);
+        try t.off.tf_moe_select(@ptrFromInt(at(d_logits)), @ptrFromInt(at(d_pick_b)), @ptrFromInt(at(d_wts_b)), null, null, 0, @intCast(rows), @intCast(experts), top_k, st);
+        try t.off.tf_moe_route(@ptrFromInt(at(d_pick_b)), @intCast(pairs), @intCast(e_tot), 16, @intCast(experts), @intCast(rows), @ptrFromInt(at(d_mem_b)), @ptrFromInt(at(d_itm_b)), @intCast(cap), st);
+        try t.stream.synchronize();
+        const pa = try rig.download(i32, d_pick_a);
+        defer gpa.free(pa);
+        const pb = try rig.download(i32, d_pick_b);
+        defer gpa.free(pb);
+        try std.testing.expectEqualSlices(i32, pb, pa);
+        const wa = try rig.download(f32, d_wts_a);
+        defer gpa.free(wa);
+        const wb = try rig.download(f32, d_wts_b);
+        defer gpa.free(wb);
+        for (wb, wa) |want, got| {
+            if (std.math.isNan(want)) {
+                try std.testing.expect(std.math.isNan(got));
+            } else {
+                try std.testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+            }
+        }
+        for (0..3) |r| for (0..top_k) |k| {
+            try std.testing.expect(pa[r * slots + k] != 0);
+            try std.testing.expect(std.math.isFinite(wa[r * slots + k]));
+        };
+        for (0..top_k) |k| try std.testing.expect(std.math.isFinite(wa[3 * slots + k]));
+        const ma = try rig.download(i32, d_mem_a);
+        defer gpa.free(ma);
+        const mb = try rig.download(i32, d_mem_b);
+        defer gpa.free(mb);
+        try std.testing.expectEqualSlices(i32, mb, ma);
+        const ia = try rig.download(i32, d_itm_a);
+        defer gpa.free(ia);
+        const ib = try rig.download(i32, d_itm_b);
+        defer gpa.free(ib);
+        try std.testing.expectEqualSlices(i32, ib, ia);
+    }
+}
