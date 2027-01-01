@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core & Server: harden load-budget, resize, tap allocation, and header arithmetic bounds and wire `test-load-budget-host` into Linux CI (#13067).
+
 - Cleanup: remove five zero-caller prototype islands (`cold_start`, `cta_raster`, `derive`, `refined`, `scope`) and ratchet unwired-island baseline to 90 (#13037).
 
 - nemotron cuda: a DFlash2 drafter loads in NVFP4 unless --drafter-bits 0 (#12998). Thanks to @Bizuayeu.
