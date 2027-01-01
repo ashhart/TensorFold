@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA UTQ: share fused dense descriptor planner and enforce shared-memory launch guards before `cuLaunchKernel` (Refs #6939, #13033).
+
 - Web: detect OEM RTX Spark sm_121 unified memory and add RTX PRO 6000 and 4x DGX Spark hardware presets (#13061).
 
 - CUDA CI: add Qwen4 kernel-contract coverage audit tool and unit tests (#13053).
