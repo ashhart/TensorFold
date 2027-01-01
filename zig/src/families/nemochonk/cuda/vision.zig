@@ -114,6 +114,7 @@ pub const VisionRuntime = struct {
     emb: []DeviceBuffer,
     spans: []std.ArrayList(VisSpan),
     encoded: []bool,
+    scratch: ?VisScratch = null,
 
     pub fn init(a: std.mem.Allocator, d: *const Driver, streams: u32, hidden: u32, image_tokens: u32) !VisionRuntime {
         if (streams == 0 or streams > 8 or hidden == 0 or (hidden % 8) != 0 or hidden > geom.vis_max_decoder_hidden or image_tokens == 0) {
@@ -139,11 +140,29 @@ pub const VisionRuntime = struct {
     }
 
     pub fn deinit(vr: *VisionRuntime) void {
+        if (vr.scratch) |*vs| {
+            vs.deinit();
+            vr.scratch = null;
+        }
         for (vr.spans) |*sp| sp.deinit(vr.a);
         vr.a.free(vr.spans);
         for (vr.emb) |*b| b.free();
         vr.a.free(vr.emb);
         vr.a.free(vr.encoded);
+    }
+
+    pub fn scratchCovers(cur_cap: u32, need_patches: u32) bool {
+        return cur_cap >= need_patches;
+    }
+
+    fn ensureScratch(vr: *VisionRuntime, vc: *const VisionConfig, hidden: u32, need_patches: u32) !*VisScratch {
+        if (vr.scratch) |*cur| {
+            if (scratchCovers(cur.cap_patches, need_patches)) return cur;
+            cur.deinit();
+            vr.scratch = null;
+        }
+        vr.scratch = try VisScratch.init(vr.d, vc, hidden, need_patches);
+        return &vr.scratch.?;
     }
 
     pub fn resetSlot(vr: *VisionRuntime, slot: u32) void {
@@ -170,9 +189,8 @@ pub const VisionRuntime = struct {
             const grid = try geom.checkImageGrid(im.gh, im.gw, max_vis_patches, im.pixels.len);
             max_p = @max(max_p, grid.patches);
         };
-        var vs = try VisScratch.init(vr.d, vc, c.hidden, @min(max_p, max_vis_patches));
-        defer vs.deinit();
-        _ = try encodeSlotImages(vr.a, stream, k, c, vw, &vs, vr.emb[slot], &vr.spans[slot], vr.image_tokens, imgs, prompt_len, skip_before);
+        const vs = try vr.ensureScratch(vc, c.hidden, @min(max_p, max_vis_patches));
+        _ = try encodeSlotImages(vr.a, stream, k, c, vw, vs, vr.emb[slot], &vr.spans[slot], vr.image_tokens, imgs, prompt_len, skip_before);
         vr.encoded[slot] = true;
     }
 
@@ -194,7 +212,7 @@ fn loadBf16Tensor(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, shar
     var done: usize = 0;
     while (done < loc.bytes) {
         const ch = @min(h_stage.bytes.len, loc.bytes - done);
-        try stream.synchronize();
+        if (done > 0) try stream.synchronize();
         @memcpy(h_stage.bytes[0..ch], tmp[done..][0..ch]);
         try d.check(d.api.cuMemcpyHtoDAsync_v2(sl.ptr + done, h_stage.bytes.ptr, ch, stream.handle), "cuMemcpyHtoDAsync");
         done += ch;
@@ -218,7 +236,7 @@ fn loadFusedBf16(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, shard
     var done: usize = 0;
     while (done < total_bytes) {
         const ch = @min(h_stage.bytes.len, total_bytes - done);
-        try stream.synchronize();
+        if (done > 0) try stream.synchronize();
         @memcpy(h_stage.bytes[0..ch], tmp[done..][0..ch]);
         try d.check(d.api.cuMemcpyHtoDAsync_v2(sl.ptr + done, h_stage.bytes.ptr, ch, stream.handle), "cuMemcpyHtoDAsync");
         done += ch;
@@ -486,11 +504,14 @@ pub fn f32ToBf16(x: f32) u16 {
     return @intCast(r >> 16);
 }
 
-test "VisScratch byte budget and bf16 conversion" {
+test "VisScratch byte budget, scratch reuse predicate, and bf16 conversion" {
     const t = std.testing;
     const vc = VisionConfig{};
     const sz = try VisScratch.bytesNeeded(&vc, 3072, 1024);
     try t.expect(sz > 0 and sz % 256 == 0);
+    try t.expect(VisionRuntime.scratchCovers(256, 64));
+    try t.expect(VisionRuntime.scratchCovers(256, 256));
+    try t.expect(!VisionRuntime.scratchCovers(256, 257));
     try t.expectEqual(@as(u16, 0x3F80), f32ToBf16(1.0));
     try t.expectEqual(@as(u16, 0xBF80), f32ToBf16(-1.0));
     try t.expectEqual(@as(u16, 0x0000), f32ToBf16(0.0));
