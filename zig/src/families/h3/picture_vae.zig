@@ -79,17 +79,21 @@ pub fn config(a: std.mem.Allocator, json: []const u8) !Config {
     if (try number(try get(k, "rope_dim_ratio")) != 0.5) return error.H3UnsupportedVae;
     const theta = try number(try get(k, "rope_theta"));
     if (!(theta > 0) or !std.math.isFinite(theta)) return error.H3BadVaeConfig;
-    var c: Config = .{ .mean = undefined, .std = undefined, .tile = 0, .overlap = 0, .rope_theta = @floatCast(theta) };
+    const rope_theta: f32 = @floatCast(theta);
+    if (!std.math.isFinite(rope_theta) or rope_theta <= 0) return error.H3BadVaeConfig;
+    var c: Config = .{ .mean = undefined, .std = undefined, .tile = 0, .overlap = 0, .rope_theta = rope_theta };
     inline for (.{ .{ "latents_mean", &c.mean }, .{ "latents_std", &c.std } }) |kv| {
         const list = try get(o, kv[0]);
         if (list != .array or list.array.items.len != latent_channels) return error.H3BadVaeConfig;
         for (kv[1], list.array.items) |*d, v| {
             const f = try number(v);
             if (!std.math.isFinite(f)) return error.H3BadVaeConfig;
-            d.* = @floatCast(f);
+            const narrowed: f32 = @floatCast(f);
+            if (!std.math.isFinite(narrowed)) return error.H3BadVaeConfig;
+            d.* = narrowed;
         }
     }
-    for (c.std) |s| if (!(s > 0)) return error.H3BadVaeConfig;
+    for (c.std) |s| if (!std.math.isFinite(s) or !(s > 0)) return error.H3BadVaeConfig;
     const tile = try get(o, "vae_tile_size");
     const overlap = try get(o, "vae_tile_overlap_min");
     if (tile != .integer or overlap != .integer) return error.H3BadVaeConfig;
@@ -112,10 +116,18 @@ pub fn split(a: std.mem.Allocator, length: usize, tile: usize, least: usize) ![]
         one[0] = .{ .start = 0, .len = length, .overlap = 0 };
         return one;
     }
-    var count = (length + tile - 1) / tile;
-    while (count * tile < (count - 1) * least + length) count += 1;
-    if (count > geometry.tile_max) return error.H3BadTiles;
-    const spare = (count * tile - (count - 1) * least - length) / cell_pixels;
+    var count = std.math.divCeil(usize, length, tile) catch return error.H3BadTiles;
+    var covered: usize = 0;
+    var overlap_total: usize = 0;
+    while (true) {
+        if (count > geometry.tile_max) return error.H3BadTiles;
+        covered = std.math.mul(usize, count, tile) catch return error.H3BadTiles;
+        overlap_total = std.math.mul(usize, count - 1, least) catch return error.H3BadTiles;
+        const need = std.math.add(usize, overlap_total, length) catch return error.H3BadTiles;
+        if (covered >= need) break;
+        count += 1;
+    }
+    const spare = (covered - overlap_total - length) / cell_pixels;
     const spans = try a.alloc(Span, count);
     var start: usize = 0;
     for (spans, 0..) |*s, i| {
@@ -140,15 +152,25 @@ pub const Assembler = struct {
     scratch: []f32,
 
     pub fn init(a: std.mem.Allocator, rows: []const Span, cols: []const Span, channels: usize, out: []f32) !Assembler {
-        const height = rows[rows.len - 1].start + rows[rows.len - 1].len;
-        const w = cols[cols.len - 1].start + cols[cols.len - 1].len;
+        if (rows.len == 0 or cols.len == 0) return error.H3BadTiles;
+        const height = std.math.add(usize, rows[rows.len - 1].start, rows[rows.len - 1].len) catch return error.H3BadTiles;
+        const w = std.math.add(usize, cols[cols.len - 1].start, cols[cols.len - 1].len) catch return error.H3BadTiles;
         if (out.len != try geometry.product(&.{ channels, height, w })) return error.H3BadLatentLength;
         const most = try geometry.product(&.{ channels, rows[0].len, cols[0].len });
         const above = try a.alloc([]f32, cols.len);
+        errdefer a.free(above);
         const current = try a.alloc([]f32, cols.len);
+        errdefer a.free(current);
+        var built: usize = 0;
+        errdefer for (0..built) |i| {
+            a.free(above[i]);
+            a.free(current[i]);
+        };
         for (above, current) |*x, *y| {
             x.* = try a.alloc(f32, most);
+            errdefer a.free(x.*);
             y.* = try a.alloc(f32, most);
+            built += 1;
         }
         return .{ .rows = rows, .cols = cols, .channels = channels, .out = out, .height = height, .width = w, .above = above, .current = current, .scratch = try a.alloc(f32, most) };
     }
@@ -219,12 +241,19 @@ pub fn normalize(c: *const Config, latent: []f32) !void {
 
 /// A [0, 1] value as a byte: x * 255 clamped, then truncated, not rounded.
 pub fn quantise(x: f32) u8 {
-    return @intFromFloat(std.math.clamp(x * 255.0, 0.0, 255.0));
+    const scaled = x * 255.0;
+    if (std.math.isNan(scaled) or scaled <= 0.0) return 0;
+    if (!std.math.isFinite(scaled) or scaled >= 255.0) return 255;
+    return @intFromFloat(scaled);
 }
 
 /// One decoded value of channel `ch` mapped to [0, 1] with ImageNet's statistics, clamped, then quantised.
 pub fn byte(decoded: f32, ch: usize) u8 {
-    return quantise(std.math.clamp(decoded * pixel_std[ch] + pixel_mean[ch], 0.0, 1.0));
+    if (ch >= pixel_std.len) return 0;
+    const v = decoded * pixel_std[ch] + pixel_mean[ch];
+    if (std.math.isNan(v) or v <= 0.0) return 0;
+    if (!std.math.isFinite(v) or v >= 1.0) return 255;
+    return quantise(v);
 }
 
 /// Decoded [3, height, width] float32 to RGB bytes [height, width, 3].
@@ -243,4 +272,15 @@ pub fn posterior(mean: []const f32, logvar: []const f32, noise: []const f32, out
         const s = @exp(0.5 * std.math.clamp(lv, -30.0, 20.0));
         o.* = @floatCast(@as(f16, @floatCast(m + s * n)));
     }
+}
+
+test "picture_vae guards NaN quantise, overflowing split lengths, and empty assembler spans" {
+    try std.testing.expectEqual(@as(u8, 0), quantise(std.math.nan(f32)));
+    try std.testing.expectEqual(@as(u8, 255), quantise(std.math.inf(f32)));
+    try std.testing.expectEqual(@as(u8, 0), quantise(-std.math.inf(f32)));
+    try std.testing.expectEqual(@as(u8, 0), byte(std.math.nan(f32), 0));
+    try std.testing.expectEqual(@as(u8, 0), byte(0.5, 9));
+    try std.testing.expectError(error.H3BadTiles, split(std.testing.allocator, std.math.maxInt(usize) - 15, 32, 16));
+    var out: [4]f32 = @splat(0);
+    try std.testing.expectError(error.H3BadTiles, Assembler.init(std.testing.allocator, &.{}, &.{}, 1, &out));
 }
