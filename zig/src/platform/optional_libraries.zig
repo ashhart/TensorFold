@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const mac = builtin.os.tag == .macos;
 const win = builtin.os.tag == .windows;
 pub const video_library = @import("video_library.zig");
+pub const hip_blas = @import("hip_blas_library.zig");
 const grammar_library = @import("grammar_library.zig");
 
 pub const Id = enum { cublaslt, cublas, rocblas, hipblaslt, miopen, aotriton, nccl, verbs, video, jpeg, webp, pdfium, grammar, rccl, mcdma_rpc, mcdma_fabric, mp3lame, opus, fdkaac, textnorm };
@@ -25,12 +26,13 @@ fn item(comptime id: Id, comptime name: []const u8, comptime names: []const []co
 }
 
 const loader_path = if (win) "add its directory to PATH" else "on Linux, add its directory to LD_LIBRARY_PATH";
+const blas_loader_path = if (win) "set HIP_PATH or ROCM_PATH to the SDK root, or " ++ loader_path else loader_path;
 
 pub const all = [_]Spec{
     item(.cublaslt, "cuBLASLt", if (win) &.{"cublasLt64_13.dll"} else &.{ "libcublasLt.so.13", "libcublasLt.so" }, "CUDA vision towers (--vision) and CUDA cuBLASLt projections", "install the NVIDIA CUDA 13 cuBLAS runtime; " ++ loader_path ++ "; a driver-only host does not include it", error.CublasLtUnavailable, null, false),
     item(.cublas, "cuBLAS", if (win) &.{"cublas64_13.dll"} else &.{ "libcublas.so.13", "libcublas.so" }, "Drama CUDA prompt and codec GEMMs", "install the NVIDIA CUDA 13 cuBLAS runtime; " ++ loader_path ++ "", error.CublasUnavailable, null, false),
-    item(.rocblas, "rocBLAS", if (win) &.{"rocblas.dll"} else &.{ "librocblas.so.5", "librocblas.so", "/opt/rocm/lib/librocblas.so" }, "HIP BF16 dense projections and image towers", "install the rocBLAS runtime matching the ROCm installation; " ++ loader_path, error.RocblasUnavailable, null, false),
-    item(.hipblaslt, "hipBLASLt", if (win) &.{"hipblaslt.dll"} else &.{ "libhipblaslt.so.1", "libhipblaslt.so" }, "HIP BF16 projections with a fixed decode algorithm", "install the hipBLASLt runtime matching the ROCm installation; " ++ loader_path, error.HipblasltUnavailable, null, false),
+    item(.rocblas, "rocBLAS", if (win) &.{"rocblas.dll"} else &.{ "librocblas.so.5", "librocblas.so", "/opt/rocm/lib/librocblas.so" }, "HIP BF16 dense projections and image towers", "install the rocBLAS runtime matching the ROCm installation; " ++ blas_loader_path, error.RocblasUnavailable, null, false),
+    item(.hipblaslt, "hipBLASLt", if (win) &.{"hipblaslt.dll"} else &.{ "libhipblaslt.so.1", "libhipblaslt.so" }, "HIP BF16 projections with a fixed decode algorithm", "install the hipBLASLt runtime matching the ROCm installation; " ++ blas_loader_path, error.HipblasltUnavailable, null, false),
     item(.miopen, "MIOpen", if (win) &.{"MIOpen.dll"} else &.{ "libMIOpen.so.1", "libMIOpen.so", "/opt/rocm/lib/libMIOpen.so.1" }, "HIP BF16 image convolutions", "install the MIOpen runtime matching the ROCm installation; " ++ loader_path, error.MiopenUnavailable, null, false),
     item(.aotriton, "AOTriton", &.{"libaotriton_v2.so.0.11.1"}, "HIP BF16 flash attention", "install AOTriton 0.11.1 with its matching aotriton.images directory and set TENSORFOLD_AOTRITON to its library", error.AotritonUnavailable, "TENSORFOLD_AOTRITON", false),
     item(.nccl, "NCCL", if (win) &.{"nccl.dll"} else &.{"libnccl.so.2"}, "CUDA ranks (including the GLM pair)", "install the NVIDIA NCCL 2 runtime compatible with CUDA 13; " ++ loader_path ++ "", error.NcclUnavailable, null, false),
@@ -107,7 +109,7 @@ pub const Status = struct {
     problem: ?[]const u8 = null,
 };
 
-/// Loader discovery only: symbols, pinned codec versions, device support and feature configuration remain unchecked.
+/// Loader discovery, including Windows HIP BLAS exports; device support and feature configuration remain unchecked.
 pub fn probe(a: std.mem.Allocator, io: std.Io, comptime Sys: type) ![]Status {
     const out = try a.alloc(Status, all.len);
     errdefer a.free(out);
@@ -125,6 +127,11 @@ fn openOne(s: Spec, comptime Sys: type, path: []const u8) ?@typeInfo(@typeInfo(@
 
 pub fn open(s: Spec, a: std.mem.Allocator, comptime Sys: type, exe: ?[]const u8) ?@typeInfo(@typeInfo(@TypeOf(Sys.DynLib.open)).@"fn".return_type.?).error_union.payload {
     if (builtin.os.tag == .linux and s.id == .video) return video_library.open(a, Sys, exe);
+    if (win and @hasDecl(Sys, "hipSdkRoots")) switch (s.id) {
+        .rocblas => return (hip_blas.open(Sys, hip_blas.Rocblas(?*anyopaque), s.names) catch return null).lib,
+        .hipblaslt => return (hip_blas.open(Sys, hip_blas.Hipblaslt(?*anyopaque), s.names) catch return null).lib,
+        else => {},
+    };
     if (s.env) |name| if (Sys.getenv(name)) |value| {
         if (value.len == 0 and s.id != .mcdma_rpc) return null;
         if (value.len > 0) return openOne(s, Sys, value);

@@ -65,7 +65,48 @@ fn runtimeLoaderTests(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Bu
     const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
     const step = b.step("test-hip-runtime-host", "HIP runtime selection with CPU-only shared libraries");
     step.dependOn(&run.step);
+    step.dependOn(blasLoaderTests(b, optimize));
     return step;
+}
+
+fn blasLoaderTests(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step {
+    const module = b.createModule(.{
+        .root_source_file = b.path("zig/src/hip/blas_loader_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+    if (b.graph.host.result.os.tag != .windows) return &run.step;
+
+    const helper = blasFixture(b, optimize, "tf_hip_blas_fixture_helper", "zig/tests/hip/blas_loader_helper.zig");
+    const files = b.addWriteFiles();
+    for (0..2) |i| {
+        const dll = blasFixture(b, optimize, b.fmt("tf_hip_blas_fixture_{d}", .{i}), "zig/tests/hip/blas_loader_mock.zig");
+        const variant = b.addOptions();
+        variant.addOption(bool, "complete", i == 0);
+        dll.root_module.addOptions("variant", variant);
+        dll.root_module.linkLibrary(helper);
+        const roots: []const []const u8 = if (i == 0) &.{ "complete SDK", "alternate SDK" } else &.{"incomplete SDK"};
+        for (roots) |root| {
+            _ = files.addCopyFile(dll.getEmittedBin(), b.fmt("{s}/bin/rocblas.dll", .{root}));
+            _ = files.addCopyFile(dll.getEmittedBin(), b.fmt("{s}/bin/hipblaslt.dll", .{root}));
+            _ = files.addCopyFile(helper.getEmittedBin(), b.fmt("{s}/bin/tf_hip_blas_fixture_helper.dll", .{root}));
+        }
+    }
+    run.setCwd(files.getDirectory());
+    run.setEnvironmentVariable("PATH", "");
+    run.setEnvironmentVariable("HIP_PATH", "");
+    run.setEnvironmentVariable("ROCM_PATH", "");
+    return &run.step;
+}
+
+fn blasFixture(b: *std.Build, optimize: std.builtin.OptimizeMode, name: []const u8, source: []const u8) *std.Build.Step.Compile {
+    return b.addLibrary(.{
+        .name = name,
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{ .root_source_file = b.path(source), .target = b.graph.host, .optimize = optimize }),
+    });
 }
 
 /// `tf-qwen35-test`: the model checks on a real checkpoint and GPU.

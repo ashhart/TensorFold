@@ -4,17 +4,10 @@ const platform = @import("sys");
 const abi = @import("abi.zig");
 const Stream = @import("stream.zig").Stream;
 const Handle = ?*anyopaque;
-const Const = ?*const anyopaque;
 const Ptr = ?*anyopaque;
 pub const Error = platform.optional_libraries.Failure || error{ MissingSymbol, RocblasFailed, Invalid };
 
-const Api = struct {
-    rocblas_create_handle: *const fn (*Handle) callconv(.c) c_int,
-    rocblas_destroy_handle: *const fn (Handle) callconv(.c) c_int,
-    rocblas_set_stream: *const fn (Handle, abi.Stream) callconv(.c) c_int,
-    rocblas_gemm_ex: *const fn (Handle, c_int, c_int, c_int, c_int, c_int, Const, Const, c_int, c_int, Const, c_int, c_int, Const, Const, c_int, c_int, Ptr, c_int, c_int, c_int, c_int, i32, u32) callconv(.c) c_int,
-    rocblas_gemm_strided_batched_ex: *const fn (Handle, c_int, c_int, c_int, c_int, c_int, Const, Const, c_int, c_int, i64, Const, c_int, c_int, i64, Const, Const, c_int, c_int, i64, Ptr, c_int, c_int, i64, c_int, c_int, c_int, i32, u32) callconv(.c) c_int,
-};
+const Api = platform.optional_libraries.hip_blas.Rocblas(abi.Stream);
 
 /// The workspace calls, which only the BF16 path makes: looked up when it first sets a workspace, never at `open`.
 pub const WorkspaceApi = struct {
@@ -44,21 +37,18 @@ pub const Blas = struct {
     /// The handle and all its calls belong to this device context and one nonblocking stream.
     pub fn open(stream: Stream) Error!Blas {
         const spec = platform.optional_libraries.spec(.rocblas);
-        for (spec.names) |name| {
-            var lib = platform.DynLib.open(name) catch continue;
-            errdefer lib.close();
-            var api: Api = undefined;
-            const info = @typeInfo(Api).@"struct";
-            inline for (info.field_names, info.field_types) |field, T|
-                @field(api, field) = lib.lookup(T, field) orelse return platform.optional_libraries.unavailable(.rocblas);
-            var handle: Handle = null;
-            try check(api.rocblas_create_handle(&handle));
-            if (handle == null) return error.RocblasFailed;
-            errdefer _ = api.rocblas_destroy_handle(handle);
-            try check(api.rocblas_set_stream(handle, stream.handle));
-            return .{ .lib = lib, .api = api, .handle = handle, .stream = stream };
-        }
-        return platform.optional_libraries.unavailable(.rocblas);
+        var loaded = platform.optional_libraries.hip_blas.open(platform, Api, spec.names) catch |err| {
+            if (platform.windows and err == error.MissingSymbol) return error.MissingSymbol;
+            return platform.optional_libraries.unavailable(.rocblas);
+        };
+        errdefer loaded.lib.close();
+        const api = loaded.api;
+        var handle: Handle = null;
+        try check(api.rocblas_create_handle(&handle));
+        if (handle == null) return error.RocblasFailed;
+        errdefer _ = api.rocblas_destroy_handle(handle);
+        try check(api.rocblas_set_stream(handle, stream.handle));
+        return .{ .lib = loaded.lib, .api = api, .handle = handle, .stream = stream };
     }
 
     /// The workspace calls, looked up on first use; a rocBLAS without one is refused by the call's name.
