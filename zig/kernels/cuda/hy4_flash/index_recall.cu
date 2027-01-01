@@ -1,6 +1,7 @@
 // Score only earlier completed groups. When they all fit, selection reads no scores.
 #include <cuda_bf16.h>
 #include <stdint.h>
+#include "../common/qmm_frag.cuh"
 #include "../common/reduce.cuh"
 #include "../glm_index_pools.cuh"
 
@@ -10,6 +11,8 @@ struct Hy4RecallRow { uint32_t group_base, token; };
 extern "C" __global__ void __launch_bounds__(128) tf_hy4_group_scores(
     const __nv_bfloat16 *query, const __nv_bfloat16 *keys, const __nv_bfloat16 *head_weights,
     const Hy4RecallRow *rows, float *scores, Hy4RecallShape a, float head_scale) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t r = blockIdx.y, lane = threadIdx.x % 32;
     const uint32_t group = blockIdx.x * 4 + threadIdx.x / 32;
     const Hy4RecallRow row = rows[r];
@@ -34,6 +37,8 @@ extern "C" __global__ void __launch_bounds__(256) tf_hy4_recall_groups(
     const float *scores, const Hy4RecallRow *rows, int32_t *tokens, int32_t *counts, Hy4RecallShape a) {
     __shared__ glm_index::Smem scratch;
     __shared__ int64_t selected[511];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t r = blockIdx.x, position = rows[r].token, closed = position / 4;
     if (closed > a.score_groups) {
         if (threadIdx.x == 0) counts[r] = 0;

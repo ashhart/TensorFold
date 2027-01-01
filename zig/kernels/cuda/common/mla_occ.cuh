@@ -42,6 +42,8 @@ __device__ void chunks(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const i
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5, g = lane >> 2, q = lane & 3;
   const int dq = warp & 3, kg = warp >> 2;
   const int64_t r = blockIdx.x, h0 = (int64_t)blockIdx.y * 16, c = blockIdx.z;
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t limit = (int64_t)pos[0] + r;
   const int64_t ch = (int64_t)CH << shift(limit + 1, lg), start = c * ch;
   if (start > limit) return;
@@ -154,6 +156,8 @@ __device__ void chunks(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const i
 template <int PF>
 __device__ __forceinline__ void merge(const float* po, const float* pm, const float* pl, __nv_bfloat16* out,
                                       int64_t rows, int64_t heads, const int* pos, int lg) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t r = blockIdx.x, h = blockIdx.y, keys = (int64_t)pos[0] + r + 1, ch = (int64_t)CH << shift(keys, lg);
   const int nch = (int)((keys + ch - 1) / ch);
   const int k0 = blockIdx.z * 128 + threadIdx.x * 4;
@@ -165,7 +169,7 @@ __device__ __forceinline__ void merge(const float* po, const float* pm, const fl
     for (int i = 0; i < PF; ++i) {
       const int64_t base = ((int64_t)min(c0 + i, nch - 1) * rows + r) * heads + h;
       cm[i] = pm[base], cl[i] = pl[base];
-      v[i] = __ldg(reinterpret_cast<const float4*>(po + base * LW + k0));
+      v[i] = *reinterpret_cast<const float4*>(po + base * LW + k0);
     }
 #pragma unroll
     for (int i = 0; i < PF; ++i) {

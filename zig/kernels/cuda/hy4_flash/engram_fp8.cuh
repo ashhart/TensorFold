@@ -1,6 +1,7 @@
 // Hy4-flash FP8 Engram templates: 100-byte row decode + per-head RMSNorm, rank-0 bias, and 4-stream gate.
 #pragma once
 #include "../common/glue_math.cuh"
+#include "../common/qmm_frag.cuh"
 #include "../common/reduce.cuh"
 #include "parts.cuh"
 #include <cuda_bf16.h>
@@ -61,10 +62,12 @@ __device__ __forceinline__ void reduce_channels(float (&v)[N], float (*shared)[k
 
 // One warp per (row, head) pair: decodes `dim` e4m3 codes * fp32 scale and applies per-head RMSNorm into bf16.
 template <int CONTROL>
-__device__ __forceinline__ void engram_embed(const unsigned char* __restrict__ raw,
+__device__ __forceinline__ void engram_embed(const unsigned char* raw,
                                              const unsigned short* __restrict__ head_norms, float eps,
                                              unsigned short* __restrict__ out, int pairs, int heads, int dim,
                                              int repeat) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int pair = (int)blockIdx.x * kWarps + (threadIdx.x >> 5);
     if (pair >= pairs) return;
     const int lane = threadIdx.x & 31;
@@ -87,7 +90,7 @@ __device__ __forceinline__ void engram_embed(const unsigned char* __restrict__ r
     for (int d = lane; d < dim; d += 32) {
         if (CONTROL == 3 && pair == pairs - 1 && d == dim - 1) continue;
         const float v = __fmul_rn(e4m3(rec[d]), scale);
-        unsigned short bits = round_bf(__fmul_rn(__fmul_rn(v, inv), bf(nw[d])));
+        unsigned short bits = round_bf(__fmul_rn(__fmul_rn(v, inv), bf(__ldg(nw + d))));
         if (CONTROL == 1 && isnan(bf(bits))) bits = 0;
         if (CONTROL == 2) bits = round_bf(__fadd_rn(bf(bits), (float)repeat));
         dst[d] = bits;
@@ -96,12 +99,15 @@ __device__ __forceinline__ void engram_embed(const unsigned char* __restrict__ r
 
 // Rank-0 projection biases added once into fp32 partial sums [rows, cols] before the all-reduce seam.
 template <int CONTROL>
-__device__ __forceinline__ void engram_bias(const float* __restrict__ x, const unsigned short* __restrict__ bias,
+__device__ __forceinline__ void engram_bias(const float* x, const unsigned short* __restrict__ bias,
                                             float* __restrict__ out, int rows, int cols, int repeat) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned long long count = (unsigned long long)rows * cols;
     if (i >= count || (CONTROL == 3 && i == count - 1)) return;
-    float v = __fadd_rn(x[i], bf(bias[i % cols]));
+    const float bv = bf(__ldg(bias + i % cols));
+    float v = __fadd_rn(x[i], bv);
     if (CONTROL == 1 && isnan(v)) v = 0.0f;
     if (CONTROL == 2) v = __fadd_rn(v, (float)repeat);
     out[i] = v;
@@ -109,18 +115,20 @@ __device__ __forceinline__ void engram_bias(const float* __restrict__ x, const u
 
 // Post-allreduce unified RMSNorm, 4-stream signed-sqrt sigmoid gate, scales, mask and residual add.
 template <int CONTROL>
-__device__ __forceinline__ void engram_gate(const unsigned short* __restrict__ streams_in, const float* __restrict__ proj,
+__device__ __forceinline__ void engram_gate(const unsigned short* streams_in, const float* proj,
                                             const unsigned short* __restrict__ norm_keys,
                                             const unsigned short* __restrict__ norm_queries,
                                             const unsigned short* __restrict__ pre_gamma,
                                             const unsigned short* __restrict__ stream_scales,
-                                            const unsigned char* __restrict__ mask, float eps,
+                                            const unsigned char* mask, float eps,
                                             unsigned short* engram_out, unsigned short* streams_out, int hidden,
                                             int repeat) {
     constexpr bool kBadSums = CONTROL == 4;
     __shared__ float shared[9][kWarps];
     __shared__ float inv_s[9];
     __shared__ float gate_s[kStreams];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const unsigned long long r = blockIdx.x;
     const bool active = (mask == nullptr) || (mask[r] != 0);
     const float* pv = proj + r * (1 + kStreams) * hidden;
@@ -151,8 +159,8 @@ __device__ __forceinline__ void engram_gate(const unsigned short* __restrict__ s
     for (int s = 0; s < kStreams; s++) dot[s] = 0.0f;
     for (int h = threadIdx.x; h < hidden; h += kThreads) {
         for (int s = 0; s < kStreams; s++) {
-            const float kh = __fmul_rn(__fmul_rn(pv[(1 + s) * hidden + h], inv_s[1 + s]), bf(norm_keys[s * hidden + h]));
-            const float qh = __fmul_rn(__fmul_rn(bf(sin[s * hidden + h]), inv_s[5 + s]), bf(norm_queries[s * hidden + h]));
+            const float kh = __fmul_rn(__fmul_rn(pv[(1 + s) * hidden + h], inv_s[1 + s]), bf(__ldg(norm_keys + s * hidden + h)));
+            const float qh = __fmul_rn(__fmul_rn(bf(sin[s * hidden + h]), inv_s[5 + s]), bf(__ldg(norm_queries + s * hidden + h)));
             const float d = __fadd_rn(dot[s], __fmul_rn(kh, qh));
             dot[s] = kBadSums ? round_bf_f(d) : d;
         }
@@ -169,7 +177,7 @@ __device__ __forceinline__ void engram_gate(const unsigned short* __restrict__ s
 
     const float inv_v = inv_s[0];
     for (int h = threadIdx.x; h < hidden; h += kThreads) {
-        const float main_h = __fmul_rn(bf(pre_gamma[h]), __fmul_rn(pv[h], inv_v));
+        const float main_h = __fmul_rn(bf(__ldg(pre_gamma + h)), __fmul_rn(pv[h], inv_v));
         for (int s = 0; s < kStreams; s++) {
             if (CONTROL == 3 && s == kStreams - 1 && h == hidden - 1) continue;
             const unsigned long long idx = (r * kStreams + s) * hidden + h;
@@ -178,7 +186,7 @@ __device__ __forceinline__ void engram_gate(const unsigned short* __restrict__ s
             unsigned short st_bits = st_in_bits;
             if (active) {
                 const float eo_f = __fadd_rn(__fmul_rn(gate_s[s], main_h),
-                                             __fmul_rn(bf(stream_scales[s * hidden + h]), main_h));
+                                             __fmul_rn(bf(__ldg(stream_scales + s * hidden + h)), main_h));
                 eo_bits = round_bf(eo_f);
                 st_bits = round_bf(__fadd_rn(bf(st_in_bits), bf(eo_bits)));
             }

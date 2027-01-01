@@ -5,11 +5,19 @@ const module = @import("module.zig");
 const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 
+const abi = @import("abi.zig");
 const Driver = @import("driver.zig").Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
 const Args = launch_.Args;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 /// The widths the kernels are built for: the latent, the nope and value heads, the roped columns.
 pub const latent_width = 512;
@@ -87,6 +95,7 @@ pub const Mla = struct {
     merge_sink_fn: Function,
     chunks_k16w_fn: Function,
     merge_k16w_fn: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !Mla {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -107,6 +116,7 @@ pub const Mla = struct {
             .merge_sink_fn = try mod.function("tf_mla_merge_sink"),
             .chunks_k16w_fn = try mod.function("tf_mla_chunks_k16w"),
             .merge_k16w_fn = try mod.function("tf_mla_merge_k16w"),
+            .pdl = dependentLaunches(d),
         };
         try m.chunks_k16w_fn.allowDynamicShared(occSmem());
         try m.chunks_k16w_fn.setAttribute(.preferred_shared_memory_carveout, 100); // room for two blocks an SM
@@ -121,11 +131,11 @@ pub const Mla = struct {
     }
 
     /// The absorb and expand launches: rows in one block in decode windows, prompt_rb a block in prompt chunks.
-    fn rowBlocks(f: Function, s: Stream, in: u64, w: u64, out: u64, rows: usize, heads: usize, cols: usize, extra: anytype) !void {
+    fn rowBlocks(f: Function, pdl: bool, s: Stream, in: u64, w: u64, out: u64, rows: usize, heads: usize, cols: usize, extra: anytype) !void {
         const rb = if (rows >= prompt_rows) prompt_rb else rows;
         var a: Args = .{};
         inline for (.{ in, w, out, i64of(rows), i64of(heads), i64of(rb) } ++ extra) |v| a.add(v);
-        try launch_.launch(f, .{ .grid = .{ .x = @intCast(heads), .y = @intCast(cols), .z = cdiv(rows, rb) }, .block = .{ .x = 128 } }, s, &a);
+        try launch_.launch(f, .{ .grid = .{ .x = @intCast(heads), .y = @intCast(cols), .z = cdiv(rows, rb) }, .block = .{ .x = 128 }, .pdl = pdl }, s, &a);
     }
 
     /// The absorb: q_nope the first d (128, or GLM's 192) of each head's `q_stride` columns, out `out_stride` apart.
@@ -137,7 +147,7 @@ pub const Mla = struct {
         };
         if (lw != latent_width or q_stride < d or out_stride < lw) return error.LatentShape;
         if (rows == 0) return;
-        try rowBlocks(f, s, q, wk, out, rows, heads, lw / 32, .{ i64of(q_stride), i64of(out_stride) });
+        try rowBlocks(f, m.pdl, s, q, wk, out, rows, heads, lw / 32, .{ i64of(q_stride), i64of(out_stride) });
     }
 
     /// out [rows][heads][dv] bf16 = o_lat [rows][heads][lw] . wv [heads][dv][lw], 128- or 256-wide v heads.
@@ -149,7 +159,7 @@ pub const Mla = struct {
         };
         if (lw != latent_width) return error.LatentShape;
         if (rows == 0) return;
-        try rowBlocks(f, s, ol, wv, out, rows, heads, dv / 16, .{});
+        try rowBlocks(f, m.pdl, s, ol, wv, out, rows, heads, dv / 16, .{});
     }
 
     /// The GPT-J rope at device i32 pos + r, fp32 inv_freq [32], cos and sin times `scale` (YaRN's; 1: plain).
@@ -157,7 +167,7 @@ pub const Mla = struct {
         if (rows == 0 or heads == 0) return;
         var a: Args = .{};
         inline for (.{ v.x, i64of(v.x_row), i64of(v.x_head), v.out, i64of(v.o_row), i64of(v.o_head), pos, inv_freq, scale }) |x| a.add(x);
-        try launch_.launch(m.rope_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = rope_width / 2 } }, s, &a);
+        try launch_.launch(m.rope_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = rope_width / 2 }, .pdl = m.pdl }, s, &a);
     }
 
     /// The chunk tiles with roped keys: qa and cache rows lw + 64 wide, 16-head blocks, nch chunks' partials into `p`.
@@ -170,7 +180,7 @@ pub const Mla = struct {
         if (rows == 0 or nch == 0) return;
         var a: Args = .{};
         inline for (.{ qa, cache, pos, on.tokens, on.counts, p.po, p.pm, p.pl, i64of(rows), i64of(heads), i64of(on.w), scale, @as(c_int, @intFromBool(on.sparse)), on.pt, i64of(on.ps) }) |v| a.add(v);
-        try launch_.launch(if (on.fp32_weights) m.chunks_wp_fn else m.chunks_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile) }, s, &a);
+        try launch_.launch(if (on.fp32_weights) m.chunks_wp_fn else m.chunks_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile), .pdl = m.pdl }, s, &a);
     }
 
     /// The chunk tiles' partials in 16-key stages over a linear cache; `nch` 512-key chunks bound the grid.
@@ -192,7 +202,7 @@ pub const Mla = struct {
         const lgc: c_int = lg;
         inline for (.{ qa, cache, pos, p.po, p.pm, p.pl, i64of(rows), i64of(heads), scale, lgc }) |v| a.add(v);
         const grid: launch_.Dim3 = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) };
-        try launch_.launch(m.chunks_k16w_fn, .{ .grid = grid, .block = .{ .x = 256 }, .shared = occSmem() }, s, &a);
+        try launch_.launch(m.chunks_k16w_fn, .{ .grid = grid, .block = .{ .x = 256 }, .shared = occSmem(), .pdl = m.pdl }, s, &a);
     }
 
     /// chunksK16w's partials into bf16 rows over each row's own chunks, the positions read on the device.
@@ -210,7 +220,7 @@ pub const Mla = struct {
         var a: Args = .{};
         inline for (.{ p.po, p.pm, p.pl, out, i64of(rows), i64of(heads), pos, @as(c_int, lg) }) |v| a.add(v);
         const grid: launch_.Dim3 = .{ .x = @intCast(rows), .y = @intCast(heads), .z = latent_width / 128 };
-        try launch_.launch(m.merge_k16w_fn, .{ .grid = grid, .block = .{ .x = 32 } }, s, &a);
+        try launch_.launch(m.merge_k16w_fn, .{ .grid = grid, .block = .{ .x = 32 }, .pdl = m.pdl }, s, &a);
     }
 
     /// The chunk tiles over a split cache: this rank's `nch` chunks (chunk z * world + rank of the positions) into `p`.
@@ -219,7 +229,7 @@ pub const Mla = struct {
         if (world == 0 or rank >= world) return error.SplitRank;
         var a: Args = .{};
         inline for (.{ qa, cache, pos, p.po, p.pm, p.pl, i64of(rows), i64of(heads), scale, cint(world), cint(rank) }) |v| a.add(v);
-        try launch_.launch(m.chunks_split_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile) }, s, &a);
+        try launch_.launch(m.chunks_split_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile), .pdl = m.pdl }, s, &a);
     }
 
     /// `nch` chunks' partials merged into one chunk's (o, m, l in fp32) at `out`: nch 0 writes the empty one.
@@ -227,7 +237,7 @@ pub const Mla = struct {
         if (rows == 0) return;
         var a: Args = .{};
         inline for (.{ p.po, p.pm, p.pl, out.po, out.pm, out.pl, i64of(rows), i64of(heads), cint(nch) }) |v| a.add(v);
-        try launch_.launch(m.merge_part_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = 128 } }, s, &a);
+        try launch_.launch(m.merge_part_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = 128 }, .pdl = m.pdl }, s, &a);
     }
 
     /// nch chunks' partials merged with fp32 sinks [heads] (zero-value keys, counted once) into bf16 [rows][heads][lw].
@@ -235,7 +245,7 @@ pub const Mla = struct {
         if (rows == 0 or heads == 0) return;
         var a: Args = .{};
         inline for (.{ p.po, p.pm, p.pl, sinks, out, i64of(rows), i64of(heads), cint(nch) }) |v| a.add(v);
-        try launch_.launch(m.merge_sink_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = 128 } }, s, &a);
+        try launch_.launch(m.merge_sink_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = 128 }, .pdl = m.pdl }, s, &a);
     }
 
     /// o [rows][heads][dv] bf16 *= bf16(sigmoid(g [rows][gs] at column h)): the head-wise output gate, in place.
@@ -244,7 +254,7 @@ pub const Mla = struct {
         if (rows == 0 or heads == 0) return;
         var a: Args = .{};
         inline for (.{ o, i64of(heads), g, i64of(gs) }) |v| a.add(v);
-        try launch_.launch(m.gate_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = @intCast(dv) } }, s, &a);
+        try launch_.launch(m.gate_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(heads) }, .block = .{ .x = @intCast(dv) }, .pdl = m.pdl }, s, &a);
     }
 };
 
