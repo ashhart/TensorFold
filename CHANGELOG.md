@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: skip unused final-layer post-attention MLP during prefill chunks while preserving bit-exact decision and readout consumers (#13059).
+
 - glm: GLM-5.4's CUDA server opens one stream over a cache its ranks divide (#13011). Thanks to @Bizuayeu.
 
 - core: reject corrupt media job records and fix result-byte accounting
