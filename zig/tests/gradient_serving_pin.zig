@@ -51,21 +51,31 @@ test "Serving identities or explicit learning-extension identities" {
 }
 
 fn approved(pin: Pin, bytes: []const u8) bool {
-    var lines = std.mem.tokenizeScalar(u8, @embedFile("approved.tsv"), '\n');
+    return approvedIn(pin, bytes, @embedFile("approved.tsv"));
+}
+
+fn approvedIn(pin: Pin, bytes: []const u8, manifest_bytes: []const u8) bool {
+    var lines = std.mem.tokenizeScalar(u8, manifest_bytes, '\n');
     while (lines.next()) |line| {
         var cols = std.mem.splitScalar(u8, line, '\t');
         if (!std.mem.eql(u8, cols.next().?, pin.path)) continue;
         const wanted = cols.next().?;
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), wanted)) return false;
-        const prefix = std.fmt.parseInt(usize, cols.next().?, 10) catch return false;
+        if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), wanted)) continue;
+        const prefix = std.fmt.parseInt(usize, cols.next().?, 10) catch continue;
         if (prefix > 0) {
-            if (prefix > bytes.len) return false;
+            if (prefix > bytes.len) continue;
             std.crypto.hash.sha2.Sha256.hash(bytes[0..prefix], &digest, .{});
-            if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), pin.hash)) return false;
+            if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), pin.hash)) continue;
         }
         return true;
     }
     return false;
+}
+
+test "approved identities check later rows for duplicate paths" {
+    const bytes = @embedFile("zig/kernels/cuda/flashnext_batch.cu");
+    const pin: Pin = .{ .path = "zig/kernels/cuda/flashnext_batch.cu", .hash = "", .mode = "raw" };
+    try std.testing.expect(approved(pin, bytes));
 }

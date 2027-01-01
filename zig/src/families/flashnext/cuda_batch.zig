@@ -406,8 +406,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const pos = at.pos + (r0 / att_rows) * 16;
                             const iq = at.iq + r0 * index_heads * index_dim * 2;
                             const sel = r0 - g0; // this block's rows in the selection buffers
-                            // rows past `top` complete blocks score theirs; _scores leaves the rest
-                            if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
+                            // Reuse owns sparse draft scores; ordinary passes retain the original scorer.
+                            try @import("cuda_qsa_select.zig").NS(S).scoreFresh(self, iq, pooled, pos, self.seq.scores, nb, m, ends, pg);
                             try @import("cuda_qsa_select.zig").NS(S).run(self, m, ends, pos, s.qids + sel * idw * 4, s.qnk + sel * 4, s.qspr + sel * 4, nb);
                             if (!fused) {
                                 const chunks = cdiv(@min(ends, wt.dense_keys), 512);

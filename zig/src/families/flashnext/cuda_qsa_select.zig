@@ -24,15 +24,36 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return policy.useCluster(m, ends, wt.index_ratio, capturing);
         }
 
+        /// Score blocks through the regular path unless the draft reuse hook owns those scores.
+        pub fn scoreFresh(
+            self: anytype,
+            iq: u64,
+            pooled: u64,
+            pos: u64,
+            scores: u64,
+            nb: usize,
+            m: usize,
+            ends: usize,
+            pg: anytype,
+        ) !void {
+            if (ends / wt.index_ratio <= wt.index_top) return;
+            if (comptime @hasField(@TypeOf(self.*), "reuse")) {
+                if (self.reuse != null) return;
+            }
+            try self.tri.qsaScores(iq, pooled, pos, scores, nb, m, @min(nb, (ends + wt.index_ratio - 1) / wt.index_ratio), pg);
+        }
+
         /// Rows select into pass IDs/counts/flags; guarded reuse is draft-only and other callers stay fresh.
         pub fn run(self: anytype, m: usize, ends: usize, pos: u64, ids: u64, nkr: u64, spr: u64, nb: usize) !void {
             const reuse = @import("cuda_qsa_reuse.zig").NS(S);
-            if (comptime reuse.supported) if (self.reuse) |call| {
-                @import("std").debug.assert(m == 1 and self.lanes.len == 0 and self.seq.pooled.len == 1 and
-                    ids == self.s.qids and nkr == self.s.qnk and spr == self.s.qspr);
-                try reuse.run(self, call, self.s.iq, self.seq.pooled[0].ptr, pos, nb, ends, runFresh);
-                return;
-            };
+            if (comptime reuse.supported and @hasField(@TypeOf(self.*), "reuse")) {
+                if (self.reuse) |call| {
+                    @import("std").debug.assert(m == 1 and self.lanes.len == 0 and self.seq.pooled.len == 1 and
+                        ids == self.s.qids and nkr == self.s.qnk and spr == self.s.qspr);
+                    try reuse.run(self, call, self.s.iq, self.seq.pooled[0].ptr, pos, nb, ends, runFresh);
+                    return;
+                }
+            }
             return runFresh(self, m, ends, pos, ids, nkr, spr, nb);
         }
 
@@ -71,4 +92,33 @@ test "the cluster form takes few rows over long contexts only" {
     try @import("std").testing.expect(sel.clustered(3, 4 * 32768));
     try @import("std").testing.expect(!sel.clustered(3, 4 * 32768 - 1));
     try @import("std").testing.expect(!sel.clustered(4, 1_000_000));
+}
+
+test "one-row MTP reuse does not queue the ordinary sparse score launch" {
+    const t = @import("std").testing;
+    const shape = flashnext_geom.qwen4_moe;
+    const select = NS(shape);
+    const Tri = struct {
+        launches: *usize,
+        pub fn qsaScores(self: @This(), _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !void {
+            self.launches.* += 1;
+        }
+    };
+    const Pass = struct {
+        tri: Tri,
+        reuse: ?@import("cuda_qsa_reuse.zig").Call = null,
+    };
+
+    var launches: usize = 0;
+    const fresh = Pass{ .tri = .{ .launches = &launches } };
+    try select.scoreFresh(&fresh, 0, 0, 0, 0, 1024, 1, 2052, 0);
+    try t.expectEqual(@as(usize, 1), launches);
+
+    const draft_miss = Pass{ .tri = .{ .launches = &launches }, .reuse = .{ .anchor = 1, .allow = false } };
+    try select.scoreFresh(&draft_miss, 0, 0, 0, 0, 1024, 1, 2052, 0);
+    try t.expectEqual(@as(usize, 1), launches);
+
+    const draft_hit = Pass{ .tri = .{ .launches = &launches }, .reuse = .{ .anchor = 1, .allow = true } };
+    try select.scoreFresh(&draft_hit, 0, 0, 0, 0, 1024, 1, 2052, 0);
+    try t.expectEqual(@as(usize, 1), launches);
 }
