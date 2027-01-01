@@ -47,6 +47,12 @@ pub const Layout = struct {
     y_stride: ?usize = null,
     /// Reg layouts: the kernel adds its rows' group sums with the sums pass's loop (no sums dispatch, same words).
     inline_sums: bool = false,
+    /// Reg layouts: 16-row blocks a threadgroup multiplies by one read of the codes, 1 or 2.
+    blocks: u8 = 1,
+    /// Of two, the last threadgroup skips the second when its rows end in the first: faster there, slower elsewhere.
+    lone_block: bool = false,
+    /// The grid's y counts tiles, so a tile's row blocks run side by side and find its codes in the cache.
+    tile_y: bool = false,
 
     pub fn validate(l: Layout) !void {
         try l.format.validate();
@@ -54,6 +60,7 @@ pub const Layout = struct {
         const b = l.format.bits;
         const reg_bits = b == 4 or b == 5 or b == 6 or b == 8;
         if (l.reg and (l.cooperative or !reg_bits or l.format.group != 64 or !l.precompute_sums)) return error.UnsupportedRegFormat;
+        if (l.blocks == 0 or l.blocks > 2 or (l.lone_block and l.blocks == 1) or ((l.blocks > 1 or l.tile_y) and (!l.reg or l.inline_sums))) return error.InvalidSchedule;
         if ((l.cooperative or l.reg) and l.n % 32 != 0) return error.InvalidShape;
         if (l.y_stride) |s| if (s < l.n or s > std.math.maxInt(i32) / 16) return error.InvalidOutputStride;
         if (l.n == 0 or l.n % 16 != 0 or l.k == 0 or l.k % l.format.group != 0 or
@@ -92,7 +99,8 @@ pub const Layout = struct {
     }
 
     pub fn threadgroupBytes(l: Layout) usize {
-        return l.sk * 32 * l.format.group + @max(l.sk -| 1, 1) * 16 * 32 * @sizeOf(f32);
+        const codes = if (l.blocks > 1) 0 else l.sk * 32 * l.format.group; // reg layouts stage none
+        return codes + @max(l.sk -| 1, 1) * 16 * @as(usize, l.blocks) * 32 * @sizeOf(f32);
     }
 
     pub fn inlineSumsFit(l: Layout) bool {
@@ -135,6 +143,9 @@ pub fn source(a: std.mem.Allocator, l: Layout) ![]u8 {
     try text.print(a, "#define TF_PRECOMPUTE_SUMS {d}\n", .{@intFromBool(l.precompute_sums)});
     try text.print(a, "#define TF_ROW_BLOCKS {d}\n", .{@intFromBool(l.row_blocks and !l.reg and !l.cooperative and l.rows > 16)});
     if (l.reg) try text.appendSlice(a, "#define TF_REG 1\n");
+    if (l.blocks > 1) try text.print(a, "#define TF_BLOCKS {d}\n", .{l.blocks});
+    if (l.lone_block) try text.appendSlice(a, "#define TF_LONE_BLOCK 1\n");
+    if (l.tile_y) try text.appendSlice(a, "#define TF_TILE_Y 1\n");
     if (l.inline_sums) try text.appendSlice(a, "#define TF_INLINE_SUMS 1\n");
     if (l.y_stride) |s| try text.print(a, "#define TF_YS {d}\n", .{s});
     try text.appendSlice(a, ks.core_lane_projection);
@@ -359,9 +370,10 @@ pub const Projection = struct {
     inline_sums: bool = false,
     /// Capacity is the reg or opted-in row count on tensor units, otherwise 16.
     max_rows: u32 = reg_rows,
-    row_mult: u8 = 1, // a Myelin schedule's 16-row blocks a threadgroup (1, 2 or 4)
+    row_mult: u8 = 1, // 16-row blocks a threadgroup: the layout's `blocks`, or a Myelin schedule's (1, 2 or 4)
     tile_mult: u8 = 1, // its 32-column tiles a threadgroup (1 or 2)
     sg_m: u8 = 1, // its simdgroups along M a threadgroup (1, 2 or 4)
+    tile_y: bool = false,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, l: Layout) !Projection {
         try l.validate();
@@ -372,7 +384,7 @@ pub const Projection = struct {
         if (!units and !l.cooperative and !l.reg) kernel_layout.rows = capacity;
         const text = try source(a, kernel_layout);
         defer a.free(text);
-        return @import("lane_compile.zig").projection(a, device, l, text, capacity, .{}, null);
+        return @import("lane_compile.zig").projection(a, device, l, text, capacity, .{ .row_mult = l.blocks }, null);
     }
 
     pub fn deinit(p: Projection) void {
@@ -418,7 +430,7 @@ pub const Projection = struct {
         if (given) |g| e.setBuffer(g.ref.buf, g.ref.off, 5) else if (p.sums_buffer) |buffer| e.setBuffer(buffer, 0, 5);
         const gx = (p.tile_count + p.tile_mult - 1) / p.tile_mult;
         const gy = if (p.cooperative) @as(usize, 1) else (blocks + p.row_mult - 1) / p.row_mult;
-        e.dispatchGroups(mtl.Size.of(gx, gy, 1), mtl.Size.of(p.threads_per_slice * p.sk * @as(usize, p.sg_m), 1, 1));
+        e.dispatchGroups(if (p.tile_y) mtl.Size.of(gy, gx, 1) else mtl.Size.of(gx, gy, 1), mtl.Size.of(p.threads_per_slice * p.sk * @as(usize, p.sg_m), 1, 1));
         if (given == null and p.sums_buffer != null and !p.inline_sums) e.barrier();
     }
 };

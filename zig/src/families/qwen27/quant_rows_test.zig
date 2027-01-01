@@ -9,7 +9,7 @@ const quant_stack = @import("quant_stack.zig");
 
 const opts = mtl.ResourceOptions.shared;
 const group = 64;
-const k = 256;
+const k = 1024;
 const rows = 300; // two full 128-row dispatches and a partial one
 
 fn toBf(v: f32) u16 {
@@ -154,6 +154,91 @@ test "decoded and prompt rows of a 4/5-bit stack take one product a lane member 
         for ([_]bool{ false, true }) |prompt| try expectCallEqual(r.device, &r.kern, stack, stack, count, prompt);
         const staged = if (count > 2) quant_runs.staged_rows * widest * 2 else 0;
         try std.testing.expectEqual(staged, r.kern.stage_bytes); // 0 where a chip keeps every member raw
+    }
+}
+
+test "paired row blocks keep each row's bits at every width and K split, prompt rows and decoded rows" {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    var r = try Rig.init();
+    defer r.deinit();
+    if (!r.device.tensorUnits()) return error.SkipZigTest;
+    const lane = @import("core").lane_projection;
+    for ([_]bool{ false, true }) |ultra| {
+        r.kern.long_prompt = ultra;
+        for ([_]u8{ 5, 6, 8 }) |bits| {
+            var p = try r.matrix(64, bits, bits);
+            if (bits != 8) try lane.regOrder(r.device, &.{.{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = bits }});
+            for ([_]u32{ 1, 2, 4, 8 }) |sk| for ([_]u32{ 16, 17, 32, 33, 48, 49, 113, 128, 145, 241, 300 }) |count| for ([_]bool{ false, true }) |prompt| {
+                p.slices = sk;
+                try expectCallEqual(r.device, &r.kern, p, p, count, prompt);
+            };
+        }
+    }
+    var pairs: [2][2]usize = @splat(@splat(0));
+    var it = r.kern.lanes.keyIterator();
+    while (it.next()) |key| if (key.blocks == 2) {
+        pairs[@intFromBool(key.tile_y)][@intFromBool(key.lone_block)] += 1;
+    };
+    // 12 matrices: whole prompt dispatches; an Ultra's pairs, again past 128 prompt rows; rows ending in half a pair
+    try std.testing.expectEqual([2][2]usize{ .{ 12, 0 }, .{ 24, 12 } }, pairs);
+}
+
+/// `lin` without the first tile of each half, or over groups 1 and 2 alone into fp32 sums, as the ANE share asks.
+fn partial(r: *Rig, lin: projection.Linear, count: u32, prompt: bool, cut: bool) ![]u8 {
+    const queue = try r.device.queue();
+    defer queue.deinit();
+    const x = try r.device.buffer(count * k * 2, opts);
+    defer x.deinit();
+    var prng = std.Random.DefaultPrng.init(0x3c);
+    for (x.slice(u16, count * k)) |*v| v.* = toBf(prng.random().float(f32) * 2 - 1);
+    const sums = try r.device.buffer(count * (k / group) * 4, opts);
+    defer sums.deinit();
+    for (sums.slice(f32, count * (k / group)), 0..) |*sum, i| {
+        sum.* = 0;
+        for (x.slice(u16, count * k)[(i % count) * k + i / count * group ..][0..group]) |v| sum.* += @bitCast(@as(u32, v) << 16);
+    }
+    const bytes = count * lin.n * 4;
+    const out = try r.device.buffer(bytes, opts);
+    defer out.deinit();
+    @memset(out.slice(u8, bytes), 0xff);
+    const cb = queue.commandBuffer();
+    const e = cb.compute(.serial);
+    r.kern.prompt = prompt;
+    defer r.kern.prompt = false;
+    {
+        defer e.end();
+        const xs: quant.Sums = .{ .ref = .{ .buffer = sums }, .stride = count };
+        if (cut) try r.kern.quantCut(e, lin, .{ .buffer = x }, xs, .{ .buffer = x }, .{ .buffer = out }, count, .{ 1, 2 }) else try r.kern.quantSkip(e, lin, .{ .buffer = x }, xs, .{ .buffer = x }, .{ .buffer = out }, count, 1);
+    }
+    cb.commit();
+    cb.wait();
+    if (cb.failure() != null) return error.GpuFailed;
+    return std.testing.allocator.dupe(u8, out.slice(u8, bytes));
+}
+
+test "paired row blocks keep the bits of tile ranges and of group cuts in fp32" {
+    const a = std.testing.allocator;
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    var r = try Rig.init();
+    defer r.deinit();
+    if (!r.device.tensorUnits()) return error.SkipZigTest;
+    for ([_]u8{ 5, 6 }) |bits| {
+        var p = try r.matrix(128, bits, bits);
+        try @import("core").lane_projection.regOrder(r.device, &.{.{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = bits }});
+        for ([_]u32{ 1, 2 }) |sk| for ([_]u32{ 17, 48, 128, 300 }) |count| for ([_]bool{ false, true }) |cut| {
+            p.slices = sk;
+            r.kern.long_prompt = false;
+            const want = try partial(&r, p, count, false, cut); // a smaller M5's decoded rows: a block at a time
+            defer a.free(want);
+            for ([_]bool{ false, true }) |ultra| {
+                r.kern.long_prompt = ultra;
+                const got = try partial(&r, p, count, true, cut);
+                defer a.free(got);
+                try std.testing.expectEqualSlices(u8, want, got);
+            }
+        };
     }
 }
 

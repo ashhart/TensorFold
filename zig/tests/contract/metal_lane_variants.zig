@@ -12,7 +12,7 @@ pub const m5 = [_]Reg{
     .{ .v = .{ .kind = .lane_reg, .bits = 6, .group = 64 }, .name = "metal lane projection q6 g64 reg" },
     .{ .v = .{ .kind = .lane_reg, .bits = 6, .group = 64, .control = true }, .name = "control: metal lane projection q6 g64 reg, unreordered tiles" },
     .{ .v = .{ .kind = .lane, .bits = 8, .group = 128, .sk = 4 }, .name = "metal lane projection q8 g128 sk4" },
-} ++ q8 ++ q8_reg ++ hy4 ++ q27;
+} ++ q8 ++ q8_reg ++ hy4 ++ q27 ++ q27_pairs;
 
 const q27 = [_]Reg{
     q27Inline(1, &.{ .{ .rows = 16, .n = 98592, .k = 5120 }, .{ .rows = 16, .n = 17408, .k = 5120 } }),
@@ -24,6 +24,28 @@ const q27 = [_]Reg{
 fn q27Inline(comptime sk: usize, served: []const Shape) Reg {
     return .{ .v = .{ .kind = .lane_reg, .sk = sk, .inline_sums = true, .served = served }, .name = std.fmt.comptimePrint("qwen27 inline sums sk{d}", .{sk}) };
 }
+
+/// Two row blocks a read as the 27B launches them: prompt rows, an Ultra's rows, its decoded rows ending in one block.
+const q27_pairs = blk: {
+    var list: [39]Reg = undefined;
+    var at = 0;
+    for ([_]u8{ 5, 6, 8 }) |bits| for ([_]usize{ 1, 2, 4, 8 }) |sk| for (0..3) |way| {
+        list[at] = pair(bits, sk, way, false);
+        at += 1;
+    };
+    for ([_]u8{ 5, 6, 8 }, 0..) |bits, way| { // a fault in each kind of launch
+        list[at] = pair(bits, 4, way, true);
+        at += 1;
+    }
+    break :blk list;
+};
+
+fn pair(comptime bits: u8, comptime sk: usize, comptime way: usize, comptime bad: bool) Reg {
+    const what = .{ "", " turned", " turned, lone block" }[way];
+    return .{ .v = .{ .kind = .lane_reg, .bits = bits, .group = 64, .sk = sk, .blocks = 2, .tile_y = way > 0, .lone_block = way == 2, .served = if (way == 2) &lone_rows else &pair_rows, .control = bad }, .name = std.fmt.comptimePrint("{s}qwen27 pairs q{d} g64 sk{d}{s}{s}", .{ if (bad) "control: " else "", bits, sk, what, if (bad) ", a row short" else "" }) };
+}
+const pair_rows = [_]Shape{ .{ .rows = 32, .n = 2048, .k = 2048 }, .{ .rows = 17, .n = 5120, .k = 6144 }, .{ .rows = 128, .n = 64, .k = 5120 } };
+const lone_rows = [_]Shape{ .{ .rows = 48, .n = 2048, .k = 2048 }, .{ .rows = 33, .n = 5120, .k = 6144 }, .{ .rows = 112, .n = 64, .k = 5120 } };
 
 const head = [_]Shape{ .{ .rows = 1, .n = 248320, .k = 5120 }, .{ .rows = 16, .n = 64, .k = 5120 } };
 const mlp = [_]Shape{.{ .rows = 16, .n = 34816, .k = 5120 }};
