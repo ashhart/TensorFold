@@ -13,7 +13,13 @@ pub fn steps(b: *std.Build, family: *std.Build.Module, all: *std.Build.Step) voi
     all.dependOn(host);
     @import("flashnext_logprobs_host.zig").steps(b, family, all);
     const source = b.step("test-flashnext-pdl-source-host", "PDL entry coverage, untouched math and SASS gate refusal fixtures");
-    source.dependOn(&b.addSystemCommand(&.{ "python3", "tools/test_flashnext_pdl.py" }).step);
-    source.dependOn(&b.addSystemCommand(&.{ "python3", "tools/test_pdl_early_loads.py" }).step);
+    const python = @import("python.zig").find(b);
+    for ([_][]const u8{ "tools/test_flashnext_pdl.py", "tools/test_pdl_early_loads.py" }) |script| {
+        const run = std.Build.Step.Run.create(b, script);
+        run.addFileArg(python);
+        run.addArgs(&.{ "-B", "-S" });
+        run.addFileArg(b.path(script));
+        source.dependOn(&run.step);
+    }
     all.dependOn(source);
 }
