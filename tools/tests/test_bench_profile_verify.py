@@ -401,6 +401,28 @@ class BundleTests(unittest.TestCase):
                 change(receipts)
                 self.refuses(receipts, needle)
 
+    def test_resumed_cache_hits_must_fit_each_reported_prompt_length(self):
+        for arm in ("stable", "candidate"):
+            for source in ("usage", "tokenizer"):
+                for length in (4095, 4096.0, True, None):
+                    with self.subTest(arm=arm, source=source, length=length):
+                        receipts = full_bundle()
+                        doc = receipts[arm + "_resumed"]
+                        doc["continuation"]["prompt_tokens"] = length if source == "usage" else 4097
+                        doc["continuation_prompt_tokens_tokenizer"] = length if source == "tokenizer" else 4097
+                        self.refuses(receipts, arm, "cached_tokens", source)
+
+    def test_resumed_full_and_partial_cache_hits_pass(self):
+        for length in (4096, 4097):
+            with self.subTest(length=length):
+                receipts = full_bundle()
+                for arm in ("stable", "candidate"):
+                    doc = receipts[arm + "_resumed"]
+                    doc["continuation"]["prompt_tokens"] = length
+                    doc["continuation_prompt_tokens_tokenizer"] = length
+                verdict = verify_bundle(META, receipts)
+                self.assertTrue(verdict["passed"], verdict["failures"])
+
     def test_a_resumed_phase_or_binding_that_differs_fails(self):
         cases = {"phases differ": (lambda r: r["candidate_resumed"].update(phase="yield"),
                                    "receipt 'phase' differs between the arms"),

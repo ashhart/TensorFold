@@ -410,10 +410,20 @@ def resumed_check(stable, candidate, verdict: Verdict) -> list:
         if count(parts["first_turn"].get("cached_tokens")) != 0:
             verdict.fail("resumed", f"{arm}: the first turn reports cached "
                                     f"{described(parts['first_turn'].get('cached_tokens'))}, so it did not run cold")
-        cached = count(parts["continuation"].get("cached_tokens"))
+        continuation = parts["continuation"]
+        cached = count(continuation.get("cached_tokens"))
         if cached is None or cached < 1:
             verdict.fail("resumed", f"{arm}: the continuation reports cached "
-                                    f"{described(parts['continuation'].get('cached_tokens'))}, so it reused no prompt")
+                                    f"{described(continuation.get('cached_tokens'))}, so it reused no prompt")
+        else:
+            for source, record, key in (("usage", continuation, "prompt_tokens"),
+                                        ("tokenizer", doc, "continuation_prompt_tokens_tokenizer")):
+                if key not in record:
+                    continue
+                length = count(record[key])
+                if length is None or cached > length:
+                    verdict.fail("resumed", f"{arm}: continuation cached_tokens {described(cached)} cannot fit "
+                                            f"the {source} prompt length {described(record[key])}")
         turns[arm] = parts
     for key in RESUMED_BINDING:
         if not bound_equal(stable.get(key), candidate.get(key)):
