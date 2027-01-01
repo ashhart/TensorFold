@@ -1,5 +1,7 @@
 //! Muse Glimmer 1.5 admission: strict config.json validation, BF16/NVFP4 schemes, 52-layer schedule.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadMuseGlimmerConfig);
 
 pub const vocab: usize = 202048;
 pub const hidden: usize = 6656;
@@ -79,7 +81,7 @@ pub fn slidingLayers() usize {
 }
 
 fn asObject(v: std.json.Value) Error!std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadMuseGlimmerConfig;
+    return cf.object(v);
 }
 
 fn reqField(o: std.json.ObjectMap, key: []const u8) Error!std.json.Value {
@@ -91,11 +93,7 @@ fn asInt(v: std.json.Value) Error!i64 {
 }
 
 fn asNum(v: std.json.Value) Error!f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadMuseGlimmerConfig,
-    };
+    return cf.float(v);
 }
 
 fn isStr(v: ?std.json.Value, expected: []const u8) bool {
@@ -215,11 +213,11 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
         if (@abs(rt - rope_theta) > 1e-3) return error.UnsupportedMuseGlimmerRotary;
     }
 
-    const rms_eps: f32 = if (text.get("rms_norm_eps")) |v| @floatCast(try asNum(v)) else default_rms_eps;
-    const post_eps: f32 = if (text.get("post_norm_eps")) |v| @floatCast(try asNum(v)) else default_post_eps;
-    const qk_scale: f32 = if (text.get("qk_scale_factor")) |v| @floatCast(try asNum(v)) else default_qk_scale;
-    const out_mult: f32 = if (text.get("output_multiplier")) |v| @floatCast(try asNum(v)) else default_output_multiplier;
-    const softcap: f32 = if (text.get("final_logit_softcapping")) |v| @floatCast(try asNum(v)) else default_softcap;
+    const rms_eps: f32 = @floatCast(try cf.optFloat(text, "rms_norm_eps", .refused, default_rms_eps));
+    const post_eps: f32 = @floatCast(try cf.optFloat(text, "post_norm_eps", .refused, default_post_eps));
+    const qk_scale: f32 = @floatCast(try cf.optFloat(text, "qk_scale_factor", .refused, default_qk_scale));
+    const out_mult: f32 = @floatCast(try cf.optFloat(text, "output_multiplier", .refused, default_output_multiplier));
+    const softcap: f32 = @floatCast(try cf.optFloat(text, "final_logit_softcapping", .refused, default_softcap));
     if (!(rms_eps > 0 and post_eps > 0 and qk_scale > 0 and out_mult > 0 and softcap > 0)) return error.BadMuseGlimmerConfig;
 
     var cfg: Config = .{
