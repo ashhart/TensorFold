@@ -86,14 +86,11 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_compress_lossless_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/agent_hibernate_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/suffix_drafter_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/derive_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/arch_desc_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mega_dispatch_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tfdelta_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tier_hud_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/cta_raster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tp_reduce_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/stream_load_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/shm_prefix_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefix_tree_cow_host.zig").steps(b, selected_optimize orelse .debug);
@@ -103,7 +100,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/prop_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/decode_os_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/chunked_batch_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/scope_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/env_seam_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/fluid_tune_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
@@ -146,7 +142,6 @@ pub fn build(b: *std.Build) void {
     const optimize = selected_optimize orelse .fast;
     @import("zig/build/csa2_prune_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/gumbel_verify_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/refined_host.zig").steps(b, selected_optimize orelse .debug);
     // Nemotron's draft vocabulary (zig/src/families/nemotron/draft_ids.txt), for every backend
     const ids_files = b.addWriteFiles();
     _ = ids_files.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
