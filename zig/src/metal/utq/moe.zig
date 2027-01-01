@@ -270,8 +270,7 @@ pub fn MoeFor(comptime M: type) type {
             enc.setPipeline(s.rot);
             inline for (.{ x, signs, out }, 0..) |r, i| enc.setBuffer(r.buf, r.off, i);
             enc.setValue(try proj.makeRotArgs(width, k_pad, rows), 3);
-            enc.dispatchGroups(.{ .width = k_pad / utq.format.hadamard_block, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
+            dense.dispatchRotation(enc, k_pad, rows);
         }
 
         fn shift(r: Ref, by: usize) Ref {

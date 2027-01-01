@@ -11,12 +11,12 @@ const Ref = Dense.Ref;
 const Code = um.dense.Code;
 const round = utq.oracle.bf16Round;
 
-const Gpu = struct {
+pub const Gpu = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     lut: mtl.Buffer,
 
-    fn open() !Gpu {
+    pub fn open() !Gpu {
         const device = mtl.Device.init() catch |err| switch (err) {
             error.NoDevice => return error.SkipZigTest,
             else => return err,
@@ -29,24 +29,24 @@ const Gpu = struct {
         return .{ .device = device, .queue = queue, .lut = lut };
     }
 
-    fn close(g: Gpu) void {
+    pub fn close(g: Gpu) void {
         g.lut.deinit();
         g.queue.deinit();
         g.device.deinit();
     }
 
-    fn buffer(g: Gpu, bytes: usize) !mtl.Buffer {
+    pub fn buffer(g: Gpu, bytes: usize) !mtl.Buffer {
         const b = try g.device.buffer(bytes, mtl.ResourceOptions.shared);
         @memset(b.contents()[0..bytes], 0xA5);
         return b;
     }
 
-    fn start(g: Gpu) struct { mtl.CommandBuffer, mtl.ComputeEncoder } {
+    pub fn start(g: Gpu) struct { mtl.CommandBuffer, mtl.ComputeEncoder } {
         const cb = g.queue.commandBuffer();
         return .{ cb, cb.compute(.serial) };
     }
 
-    fn finish(cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder) !void {
+    pub fn finish(cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder) !void {
         enc.end();
         cb.commit();
         cb.wait();
@@ -54,15 +54,15 @@ const Gpu = struct {
     }
 };
 
-fn bits(v: f32) u16 {
+pub fn bits(v: f32) u16 {
     return @truncate(@as(u32, @bitCast(round(v))) >> 16);
 }
 
-fn value(b: u16) f32 {
+pub fn value(b: u16) f32 {
     return @bitCast(@as(u32, b) << 16);
 }
 
-fn fillRows(r: std.Random, out: []u16) void {
+pub fn fillRows(r: std.Random, out: []u16) void {
     for (out) |*v| v.* = bits(r.floatNorm(f32) * 1.7);
 }
 
@@ -79,7 +79,7 @@ fn chunked(w: []const f32, x: []const f32) f32 {
 }
 
 /// A random packed trellis matrix, or a `stack` of them sharing one sign vector.
-const Packed = struct {
+pub const Packed = struct {
     words: mtl.Buffer,
     scales: mtl.Buffer,
     signs: mtl.Buffer,
@@ -89,7 +89,7 @@ const Packed = struct {
     eff_k: usize,
     code: Code,
 
-    fn init(g: Gpu, r: std.Random, stack: usize, eff_n: usize, eff_k: usize, code: Code) !Packed {
+    pub fn init(g: Gpu, r: std.Random, stack: usize, eff_n: usize, eff_k: usize, code: Code) !Packed {
         const n_rt = (eff_n + 31) / 32;
         const n_cb = (eff_k + 127) / 128 * 16;
         const words = stack * n_rt * n_cb * utq.format.tileWords(code.bpw_x2);
@@ -109,17 +109,17 @@ const Packed = struct {
         return p;
     }
 
-    fn deinit(p: Packed) void {
+    pub fn deinit(p: Packed) void {
         p.words.deinit();
         p.scales.deinit();
         p.signs.deinit();
     }
 
-    fn matrix(p: Packed) Dense.Matrix {
+    pub fn matrix(p: Packed) Dense.Matrix {
         return .{ .words = .{ .buf = p.words }, .scales = .{ .buf = p.scales }, .signs = .{ .buf = p.signs }, .code = p.code, .n_rt = p.n_rt, .n_cb = p.n_cb, .eff_n = p.eff_n, .eff_k = p.eff_k };
     }
 
-    fn experts(p: Packed) Moe.Experts {
+    pub fn experts(p: Packed) Moe.Experts {
         return .{ .words = .{ .buf = p.words }, .scales = .{ .buf = p.scales }, .signs = .{ .buf = p.signs }, .code = p.code };
     }
 
@@ -160,6 +160,10 @@ fn expectBits(got: []const u16, want: []const u16, what: []const u8) !void {
         };
         return error.UtqKernelMismatch;
     }
+}
+
+test "utq metal kernels gpu: dense, auxiliary and expert edges preserve every BF16 bit" {
+    try @import("metal_utq_edges_gpu.zig").run(@This());
 }
 
 test "utq metal kernels gpu: every rate and codebook projects narrow and wide rows to the oracle's bits" {
