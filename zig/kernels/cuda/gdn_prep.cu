@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdint.h>
 #include "common/act.cuh"
+#include "common/l2_policy.cuh"
 #include "common/reduce.cuh"
 
 namespace tf_gdn_prep {
@@ -96,13 +97,19 @@ __device__ __forceinline__ void prep(const Io& io, int c, int kh, int vh, int ke
 using namespace tf_gdn_prep;
 
 extern "C" __global__ void __launch_bounds__(128) tf_gdn_prep_64(const Io io, int c, int kh, int vh, int keep, float eps) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     prep<2>(io, c, kh, vh, keep, eps);
 }
 
 extern "C" __global__ void __launch_bounds__(128) tf_gdn_prep_128(const Io io, int c, int kh, int vh, int keep, float eps) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     prep<4>(io, c, kh, vh, keep, eps);
 }
 
 extern "C" __global__ void __launch_bounds__(128) tf_gdn_prep_256(const Io io, int c, int kh, int vh, int keep, float eps) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     prep<8>(io, c, kh, vh, keep, eps);
 }

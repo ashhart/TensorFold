@@ -35,6 +35,7 @@ pub fn load(d: *const Driver) !Kernels {
     var optin: c_int = 0;
     try d.check(d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, dev), "cuDeviceGetAttribute");
     k.smem_optin = @intCast(@max(optin, 0));
+    k.pdl = fitq.dependentLaunches(d);
     k.fused = try fuse.Fused.load(d, k.smem_optin);
     errdefer k.fused.unload();
     k.repack_fn = try k.load_mod.function("tf_fitq_repack");

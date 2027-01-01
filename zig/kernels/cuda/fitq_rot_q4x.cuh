@@ -6,9 +6,9 @@ namespace tf_fitq {
 // 4-warp Q4X rot_2048 for K_DIM in {2048, 4096} (tmp >= 2048 floats; r_mx[4], r_sum[4] scratch).
 template <int K_DIM>
 __device__ __noinline__ void rot_2048_4w_one(
-    const uint16_t* __restrict__ row_in, const uint32_t* __restrict__ isign,
-    int8_t* __restrict__ dst_xq, float* __restrict__ dst_amax, int* __restrict__ dst_sum,
-    float* __restrict__ tmp, float* __restrict__ r_mx, int* __restrict__ r_sum)
+    const uint16_t* row_in, const uint32_t* isign,
+    int8_t* dst_xq, float* dst_amax, int* dst_sum,
+    float* tmp, float* r_mx, int* r_sum)
 {
     static_assert(K_DIM == 2048 || K_DIM == 4096, "rot_2048_4w_one requires K_DIM=2048 or 4096");
     const int tid = int(threadIdx.x), lane = tid & 31, w = tid >> 5;
@@ -104,9 +104,9 @@ __device__ __noinline__ void rot_2048_4w_one(
 
 // 8-warp parallel 2xQ4X rot_2048 for K=4096 (tmp >= 4096 floats; r_mx[8], r_sum[8] scratch).
 __device__ __noinline__ void rot_4096_8w_one(
-    const uint16_t* __restrict__ row_in, const uint32_t* __restrict__ isign,
-    int8_t* __restrict__ dst_xq, float* __restrict__ dst_amax, int* __restrict__ dst_sum,
-    float* __restrict__ tmp, float* __restrict__ r_mx, int* __restrict__ r_sum)
+    const uint16_t* row_in, const uint32_t* isign,
+    int8_t* dst_xq, float* dst_amax, int* dst_sum,
+    float* tmp, float* r_mx, int* r_sum)
 {
     const int tid = int(threadIdx.x), lane = tid & 31, w = tid >> 5;
     const int blk = tid >> 7, lw = w & 3;
