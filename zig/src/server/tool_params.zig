@@ -7,6 +7,37 @@ const tool_kinds = @import("tool_kinds.zig");
 const normalize = @import("tool_schema_normalize.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
+fn findAny(text: []const u8, start: usize, comptime needles: []const u8) ?usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        var bits: u16 = 0;
+        inline for (needles) |needle| {
+            bits |= @as(u16, @bitCast(blk == @as(SimdVec, @splat(needle))));
+        }
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < text.len) : (i += 1) {
+        const ch = text[i];
+        inline for (needles) |needle| {
+            if (ch == needle) return i;
+        }
+    }
+    return null;
+}
+
+fn lookupTool(s: *const Schemas, a: Allocator, name: []const u8) Allocator.Error!?Tool {
+    var lower_buf: [128]u8 = undefined;
+    const lower = if (name.len <= lower_buf.len)
+        std.ascii.lowerString(lower_buf[0..name.len], name)
+    else
+        try std.ascii.allocLowerString(a, name);
+    defer if (name.len > lower_buf.len) a.free(lower);
+    return s.get(lower);
+}
 
 /// Valid JSON object arguments, before any legacy markup conversion can rewrite their string contents.
 pub fn parseObject(a: Allocator, text: []const u8) Allocator.Error!?Value {
@@ -63,8 +94,7 @@ pub const Schema = struct {
 
 /// The schema of ``key`` in tool ``name``, or an empty one.
 pub fn schemaOf(s: *const Schemas, name: []const u8, key: []const u8, a: Allocator) Allocator.Error!Schema {
-    const lower = try std.ascii.allocLowerString(a, name);
-    const tool = s.get(lower) orelse return try emptySchema(a);
+    const tool = (try lookupTool(s, a, name)) orelse return try emptySchema(a);
     return .{ .value = tool.properties.get(key) orelse .{ .object = try json.newObject(a) }, .root = tool.root, .normalize_arguments = tool.normalize_arguments };
 }
 
@@ -103,12 +133,14 @@ pub fn finiteJson(text: []const u8) bool {
         if (string) {
             if (escaped) {
                 escaped = false;
-            } else if (text[i] == '\\') {
-                escaped = true;
-            } else if (text[i] == '"') {
-                string = false;
+                continue;
             }
-        } else if (text[i] == '"') {
+            i = findAny(text, i, "\"\\") orelse return true;
+            if (text[i] == '\\') escaped = true else string = false;
+            continue;
+        }
+        i = findAny(text, i, "\"NI") orelse return true;
+        if (text[i] == '"') {
             string = true;
         } else if (std.mem.startsWith(u8, text[i..], "NaN") or std.mem.startsWith(u8, text[i..], "Infinity")) {
             return false;
@@ -139,28 +171,54 @@ pub fn finiteDecoded(v: Value) bool {
 
 /// ``closed_json``: the arrays and objects ``text`` left open, closed; null unless it only stops short of them.
 pub fn closedJson(a: Allocator, text: []const u8) Allocator.Error!?[]const u8 {
-    var closers: std.ArrayList(u8) = .empty;
+    var stack_buf: [64]u8 = undefined;
+    var stack_len: usize = 0;
+    var heap_closers: std.ArrayList(u8) = .empty;
+    defer heap_closers.deinit(a);
+    var spilled = false;
     var in_string = false;
     var escaped = false;
-    for (text) |ch| {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
         if (in_string) {
             if (escaped) {
                 escaped = false;
-            } else {
-                escaped = ch == '\\';
-                in_string = ch != '"';
+                continue;
             }
-        } else if (ch == '"') {
+            i = findAny(text, i, "\"\\") orelse return null;
+            if (text[i] == '\\') escaped = true else in_string = false;
+            continue;
+        }
+        i = findAny(text, i, "\"[{}]") orelse break;
+        const ch = text[i];
+        if (ch == '"') {
             in_string = true;
         } else if (ch == '[' or ch == '{') {
-            try closers.append(a, if (ch == '[') ']' else '}');
-        } else if (ch == ']' or ch == '}') {
-            if (closers.items.len == 0 or closers.pop().? != ch) return null;
+            const closer: u8 = if (ch == '[') ']' else '}';
+            if (!spilled and stack_len < stack_buf.len) {
+                stack_buf[stack_len] = closer;
+                stack_len += 1;
+            } else {
+                if (!spilled) {
+                    try heap_closers.ensureTotalCapacity(a, stack_buf.len * 2);
+                    heap_closers.appendSliceAssumeCapacity(stack_buf[0..stack_len]);
+                    spilled = true;
+                }
+                try heap_closers.append(a, closer);
+            }
+        } else {
+            if (spilled) {
+                if (heap_closers.items.len == 0 or heap_closers.pop().? != ch) return null;
+            } else {
+                if (stack_len == 0 or stack_buf[stack_len - 1] != ch) return null;
+                stack_len -= 1;
+            }
         }
     }
-    if (closers.items.len == 0 or in_string) return null;
-    std.mem.reverse(u8, closers.items);
-    return try std.mem.concat(a, u8, &.{ reply_text.pyRstrip(text), closers.items });
+    const closers = if (spilled) heap_closers.items else stack_buf[0..stack_len];
+    if (closers.len == 0 or in_string) return null;
+    std.mem.reverse(u8, closers);
+    return try std.mem.concat(a, u8, &.{ reply_text.pyRstrip(text), closers });
 }
 
 /// ``decode_parameter``: the schema's type if the text spells one, else the text; ``python`` reads Python's spellings.
@@ -488,7 +546,7 @@ test "decode parameters" {
 
 pub fn normalizeArguments(a: Allocator, s: *const Schemas, name: []const u8, args: Value) Allocator.Error!Value {
     if (args != .object) return args;
-    const tool = s.get(try std.ascii.allocLowerString(a, name)) orelse return args;
+    const tool = (try lookupTool(s, a, name)) orelse return args;
     return if (tool.normalize_arguments) normalize.normalize(a, args, tool.root) else args;
 }
 
@@ -503,4 +561,28 @@ test "invalid Python hex escapes keep the original array text" {
     }
     const valid = try decode(a, "['\\x41\\u00e9\\U0001F600']", schema, true);
     try std.testing.expectEqualStrings("Aé😀", valid.array[0].string);
+}
+
+test "tool_params SIMD finiteJson, stack closedJson, and zero-alloc schema lookup" {
+    var fail = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    const balanced = "{\"msg\":\"0123456789abcdefNaNInfinity\\\"quoted\\\"\\\\[{\" ,\"nested\":[1,2,3]}";
+    try std.testing.expect(finiteJson(balanced));
+    try std.testing.expect(!finiteJson("{\"pad\":\"0123456789abcdef\",\"bad\":NaN}"));
+    try std.testing.expect(!finiteJson("{\"pad\":\"0123456789abcdef\",\"bad\":-Infinity}"));
+    try std.testing.expectEqual(@as(?[]const u8, null), try closedJson(fail.allocator(), balanced));
+    try std.testing.expectEqual(@as(usize, 0), fail.alloc_index);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("{\"k\":\"0123456789abcdef\",\"a\":[1]}", (try closedJson(a, "{\"k\":\"0123456789abcdef\",\"a\":[1  ")).?);
+    const deep_open: [65]u8 = @splat('[');
+    const deep_closed = (try closedJson(a, &deep_open)).?;
+    try std.testing.expectEqual(@as(usize, 130), deep_closed.len);
+    try std.testing.expectEqual(@as(u8, ']'), deep_closed[129]);
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"Write_File\",\"parameters\":{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}}}}}]")).ok.array;
+    const sc = try schemas(a, tools);
+    const got = try schemaOf(&sc, "WRITE_FILE", "n", fail.allocator());
+    try std.testing.expectEqualStrings("integer", got.value.strField("type").?);
+    try std.testing.expectEqual(@as(usize, 0), fail.alloc_index);
 }
