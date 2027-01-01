@@ -231,9 +231,14 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {
         c.shared_experts = try getInt(m, "num_shared_experts", c.shared_experts);
         c.latent = try getInt(m, "expert_latent_dim", c.latent);
         c.shortcut_moe = try getBool(m, "shortcut_moe_pos1", c.shortcut_moe);
-        if (m.get("router_bias_space")) |rbv| if (rbv == .string) {
-            c.router_bias_on_logits = std.mem.eql(u8, rbv.string, "logit");
-        };
+        if (m.get("router_bias_space")) |rbv| {
+            if (rbv != .string) return error.BadNemochonkConfig;
+            if (std.mem.eql(u8, rbv.string, "logit")) {
+                c.router_bias_on_logits = true;
+            } else if (std.mem.eql(u8, rbv.string, "score")) {
+                c.router_bias_on_logits = false;
+            } else return error.BadNemochonkConfig;
+        }
     }
 
     // Parse DSA section
@@ -367,7 +372,50 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {
     c.num_dsa = n_dsa;
     c.num_moe = n_moe;
     c.num_dense_ffn = n_dense;
+    try validateShapes(&c);
     return c;
+}
+
+fn validateShapes(c: *const Config) !void {
+    if (c.hidden == 0 or c.sublayers == 0 or c.num_blocks == 0 or c.vocab == 0 or c.max_pos == 0) return error.BadNemochonkConfig;
+    if (c.head_dim == 0 or c.dense_inter == 0 or c.attn_heads == 0 or c.kv_heads == 0) return error.BadNemochonkConfig;
+    if (c.attn_heads % c.kv_heads != 0 or c.num_residuals != 3) return error.BadNemochonkConfig;
+    if (!std.math.isFinite(c.norm_eps) or c.norm_eps <= 0) return error.BadNemochonkConfig;
+    if (!std.math.isFinite(c.clamp_scale) or c.clamp_scale <= 0) return error.BadNemochonkConfig;
+    if (!std.math.isFinite(c.ix_norm_eps) or c.ix_norm_eps <= 0) return error.BadNemochonkConfig;
+    if (!std.math.isFinite(c.routed_scale) or c.routed_scale <= 0) return error.BadNemochonkConfig;
+    if (!std.math.isFinite(c.max_forget) or c.max_forget < 0 or c.max_forget > 1) return error.BadNemochonkConfig;
+    if (!std.math.isFinite(c.gdp_decay_lower_bound)) return error.BadNemochonkConfig;
+    if (c.gdp_heads == 0 or c.gdp_qk_dim == 0 or c.gdp_v_dim == 0 or c.gdp_conv == 0 or c.gdp_householder == 0) return error.BadNemochonkConfig;
+    if (c.experts == 0 or c.topk == 0 or c.topk > c.experts or c.moe_inter == 0 or c.latent == 0) return error.BadNemochonkConfig;
+    if (c.dsa_topk == 0 or c.ix_heads == 0 or c.ix_dim == 0) return error.BadNemochonkConfig;
+    const gdp_q = std.math.mul(u32, c.gdp_heads, c.gdp_qk_dim) catch return error.BadNemochonkConfig;
+    const gdp_hh = std.math.mul(u32, c.gdp_heads, c.gdp_householder) catch return error.BadNemochonkConfig;
+    const gdp_k = std.math.mul(u32, gdp_hh, c.gdp_qk_dim) catch return error.BadNemochonkConfig;
+    const gdp_v = std.math.mul(u32, gdp_hh, c.gdp_v_dim) catch return error.BadNemochonkConfig;
+    const gdp_out = std.math.mul(u32, c.gdp_heads, c.gdp_v_dim) catch return error.BadNemochonkConfig;
+    const qk = std.math.add(u32, gdp_q, gdp_k) catch return error.BadNemochonkConfig;
+    const qkv = std.math.add(u32, qk, gdp_v) catch return error.BadNemochonkConfig;
+    const qkvg = std.math.add(u32, qkv, gdp_out) catch return error.BadNemochonkConfig;
+    const hh1 = std.math.add(u32, 1, c.gdp_householder) catch return error.BadNemochonkConfig;
+    const db = std.math.mul(u32, c.gdp_heads, hh1) catch return error.BadNemochonkConfig;
+    _ = std.math.add(u32, qkvg, db) catch return error.BadNemochonkConfig;
+    const dsa_q = std.math.mul(u32, c.attn_heads, c.head_dim) catch return error.BadNemochonkConfig;
+    const dsa_kv = std.math.mul(u32, c.kv_heads, c.head_dim) catch return error.BadNemochonkConfig;
+    const dsa_2kv = std.math.mul(u32, 2, dsa_kv) catch return error.BadNemochonkConfig;
+    const dsa_qkv = std.math.add(u32, dsa_q, dsa_2kv) catch return error.BadNemochonkConfig;
+    _ = std.math.add(u32, dsa_qkv, c.ix_dim) catch return error.BadNemochonkConfig;
+    _ = std.math.mul(u32, c.ix_dim, c.ix_heads) catch return error.BadNemochonkConfig;
+    if (c.vision) |vc| {
+        if (vc.hidden == 0 or vc.intermediate == 0 or vc.layers == 0 or vc.heads == 0) return error.BadNemochonkConfig;
+        if (vc.hidden % vc.heads != 0 or vc.patch == 0 or vc.merge == 0 or vc.max_size == 0) return error.BadNemochonkConfig;
+        if (!std.math.isFinite(vc.rope_theta) or vc.rope_theta <= 0) return error.BadNemochonkConfig;
+    }
+    if (c.mtp) |mc| {
+        if (mc.n_layers == 0 or mc.depth == 0 or mc.dsa_topk == 0 or mc.dsa_n_heads == 0 or mc.dsa_head_dim == 0) return error.BadNemochonkConfig;
+        if (!std.math.isFinite(mc.dsa_norm_eps) or mc.dsa_norm_eps <= 0) return error.BadNemochonkConfig;
+        _ = std.math.mul(u32, mc.dsa_n_heads, mc.dsa_head_dim) catch return error.BadNemochonkConfig;
+    }
 }
 
 test "parse NemoChonk-Nano-95B pattern" {
@@ -459,4 +507,46 @@ test "parse Pixtral vision_encoder section in params.json" {
     try std.testing.expectEqual(@as(u32, 10), vc.img_token);
     try std.testing.expectEqual(@as(u32, 12), vc.img_break_token);
     try std.testing.expectEqual(@as(u32, 13), vc.img_end_token);
+}
+
+test "nemochonk config: rejects hostile zero, indivisible, overflowing, non-finite, and unknown router_bias_space params" {
+    const gpa = std.testing.allocator;
+    const valid =
+        \\{"dim":3072,"n_layers":8,"head_dim":256,"hidden_dim":12288,"n_heads":16,"n_kv_heads":2,"norm_eps":1e-5,
+        \\"vocab_size":262144,"hybrid_layer_pattern":"M-M-M*EM",
+        \\"residual":{"wide_residual":{"num_residuals":3,"retention":{"max_forget":0.1}}},
+        \\"gdp":{"n_qk_heads":24,"n_v_heads":24,"qk_head_dim":128,"v_head_dim":64,"conv_kernel_size":4,"num_householder":3},
+        \\"moe":{"num_experts":512,"num_experts_per_tok":10,"routed_scale":3.16,"expert_hidden_dim":4096,"expert_latent_dim":768,"router_bias_space":"score"},
+        \\"dsa":{"topk":2048,"n_heads":4,"head_dim":128,"norm_eps":1e-6},
+        \\"vision_encoder":{"hidden_size":2048,"intermediate_size":6144,"num_hidden_layers":30,"num_attention_heads":16,"patch_size":14,"spatial_merge_size":2,"max_image_size":1540,"rope_theta":10000.0}}
+    ;
+    _ = try parse(gpa, valid);
+    const mutations = [_][2][]const u8{
+        .{ "\"dim\":3072", "\"dim\":0" },
+        .{ "\"n_kv_heads\":2", "\"n_kv_heads\":0" },
+        .{ "\"n_kv_heads\":2", "\"n_kv_heads\":3" },
+        .{ "\"norm_eps\":1e-5", "\"norm_eps\":0.0" },
+        .{ "\"norm_eps\":1e-5", "\"norm_eps\":-1e-5" },
+        .{ "\"num_experts_per_tok\":10", "\"num_experts_per_tok\":513" },
+        .{ "\"num_experts_per_tok\":10", "\"num_experts_per_tok\":0" },
+        .{ "\"router_bias_space\":\"score\"", "\"router_bias_space\":\"unknown\"" },
+        .{ "\"router_bias_space\":\"score\"", "\"router_bias_space\":123" },
+        .{ "\"dsa\":{\"topk\":2048,\"n_heads\":4", "\"dsa\":{\"topk\":2048,\"n_heads\":0" },
+        .{ "\"qk_head_dim\":128", "\"qk_head_dim\":400000000" },
+        .{ "\"head_dim\":256", "\"head_dim\":300000000" },
+        .{ "\"num_attention_heads\":16", "\"num_attention_heads\":0" },
+        .{ "\"num_attention_heads\":16", "\"num_attention_heads\":15" },
+        .{ "\"patch_size\":14", "\"patch_size\":0" },
+        .{ "\"spatial_merge_size\":2", "\"spatial_merge_size\":0" },
+        .{ "\"num_residuals\":3", "\"num_residuals\":2" },
+        .{ "\"num_residuals\":3", "\"num_residuals\":0" },
+        .{ "\"num_residuals\":3", "\"num_residuals\":4" },
+        .{ "\"norm_eps\":1e-5", "\"norm_eps\":1e40" },
+        .{ "\"routed_scale\":3.16", "\"routed_scale\":1e40" },
+    };
+    for (mutations) |m| {
+        const bad = try std.mem.replaceOwned(u8, gpa, valid, m[0], m[1]);
+        defer gpa.free(bad);
+        try std.testing.expectError(error.BadNemochonkConfig, parse(gpa, bad));
+    }
 }
