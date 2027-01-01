@@ -48,6 +48,15 @@ pub const Kernels = struct {
     route: Function,
 
     pub fn load(ctx: *const cuda.Context) !Kernels {
+        return loadImpl(ctx, false);
+    }
+
+    /// Loads the extra raw head functions used only when the tied embedding table is host-mapped.
+    pub fn loadWithRawHead(ctx: *const cuda.Context) !Kernels {
+        return loadImpl(ctx, true);
+    }
+
+    fn loadImpl(ctx: *const cuda.Context, with_raw_head: bool) !Kernels {
         const d = ctx.d;
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var k: Kernels = undefined;
@@ -62,7 +71,10 @@ pub const Kernels = struct {
         const gb10 = try ctx.capability() == 121;
         k.affine = try cuda.qlinear.Affine4Kernels.resolve(d, m[0], m[1], m[2], m[3], sms, gb10);
         errdefer k.affine.deinit();
-        k.wide = try cuda.qlinear.AffineNKernels.resolve(d, m[6], m[7], m[3], sms, gb10);
+        k.wide = if (with_raw_head)
+            try cuda.qlinear.AffineNKernels.resolveWithRawHead(d, m[6], m[7], m[3], sms, gb10)
+        else
+            try cuda.qlinear.AffineNKernels.resolve(d, m[6], m[7], m[3], sms, gb10);
         errdefer k.wide.deinit();
         k.draws = try cuda.sample.Draws.resolve(m[4]);
         k.round = try cuda.tree_round.Kernels.resolve(m[5]);

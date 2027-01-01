@@ -1,7 +1,7 @@
 //! Windows platform checks on the host, including DLL fixtures on Windows.
 const std = @import("std");
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, api: *std.Build.Module, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) *std.Build.Step {
-    const step = b.step("test-windows-port-host", "Windows pool decisions and shared library loading without a GPU");
+    const step = b.step("test-windows-port-host", "Windows pool and unified mapped-memory cap decisions, and shared library loading without a GPU");
     const dll = dllTests(b, optimize);
     step.dependOn(dll);
     all.dependOn(dll);
@@ -14,7 +14,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, api: *std.Build.Module, all
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = long })).step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = set })).step);
     const pool = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_family_memory.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "engine_api", .module = api } } });
-    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pool, .filters = &.{"Windows pool:"} })).step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pool, .filters = &.{ "Windows pool:", "unified mapped bytes stay charged to the CUDA cap after loading" } })).step);
     const limits = b.createModule(.{
         .root_source_file = b.path("zig/http_limits_windows_compile.zig"),
         .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu }),

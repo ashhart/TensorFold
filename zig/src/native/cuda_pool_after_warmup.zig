@@ -17,6 +17,11 @@ pub fn size(current: usize, useful: usize, page_bytes: u64, measured: budget.Poo
     return current + @as(usize, @intCast(@min(useful - current, measured.room(allocated) / page_bytes)));
 }
 
+/// Process-wide live allocations held at the warm-up sample, including pinned bytes on unified memory.
+pub fn liveHeld(usage: anytype, unified: bool) ?u64 {
+    return memory.effectiveHeld(usage.device, usage.host, unified);
+}
+
 /// Calibration publishes through the same validated cost-table path used by normal synchronous startup.
 pub fn prepare(served: anytype, gpa: Allocator, rows: u32, engine: anytype) !void {
     var cfg = try lanes.Config.init(gpa, served.facts, rows, rows - 1);
@@ -42,7 +47,7 @@ pub fn replace(comptime F: type, l: anytype, count: u32, pages: usize) !void {
 }
 
 /// Other modes retain their current startup order and capacity even when the switch is enabled.
-pub fn apply(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, ctx: *const cuda.Context, loaded: anytype, o: api.Open, served: anytype, weights: u64, held0: u64, estimated: budget.Pool, counted: *streams.Count, report: *?api.CudaPoolSizing, problem: *[]const u8) !bool {
+pub fn apply(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, ctx: *const cuda.Context, loaded: anytype, o: api.Open, served: anytype, weights: u64, estimated: budget.Pool, counted: *streams.Count, report: *?api.CudaPoolSizing, problem: *[]const u8) !bool {
     if (!try @import("sys").environment.read(bool, "TF_CUDA_POOL_AFTER_WARMUP", false)) return true;
     if (comptime F == qwen) {
         if (!loaded.engine_paged or served.prepare == null or loaded.own_prompt_cache or counted.extra_device != 0 or
@@ -51,7 +56,10 @@ pub fn apply(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, ctx: *c
         try idle(l);
         try prepare(served, gpa, loaded.rows, l.e);
         const measured = try memory.poolCached(a, io, ctx, weights, problem) orelse return false;
-        const allocated = cuda.usage(false).device - held0;
+        const allocated = liveHeld(cuda.usage(false), measured.unified) orelse {
+            problem.* = "TF_CUDA_POOL_AFTER_WARMUP live CUDA and pinned-host allocations overflow memory admission";
+            return false;
+        };
         var p = counted.paged.?;
         const layout = counted.layout.?;
         // The existing planner's useful-page cap: one window a lane, plus the other lanes' state runs.
@@ -64,7 +72,11 @@ pub fn apply(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, ctx: *c
         if (pages > p.pages) {
             try replace(F, l, p.lanes, pages);
             const final = try memory.poolCached(a, io, ctx, weights, problem) orelse return false;
-            _ = size(pages, pages, layout.pageBytes(), final, cuda.usage(false).device - held0) catch {
+            const final_held = liveHeld(cuda.usage(false), final.unified) orelse {
+                problem.* = "TF_CUDA_POOL_AFTER_WARMUP final CUDA and pinned-host allocations overflow memory admission";
+                return false;
+            };
+            _ = size(pages, pages, layout.pageBytes(), final, final_held) catch {
                 problem.* = "TF_CUDA_POOL_AFTER_WARMUP: memory changed during pool allocation; the reserve no longer fits";
                 return false;
             };

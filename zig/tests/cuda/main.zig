@@ -466,6 +466,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "nanbeige43-dflash2")) return @import("nanbeige43_dflash2.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "gqa6-prompt-serial")) return @import("contract_paged_attn.zig").comparePromptSerial(gpu);
     if (std.mem.eql(u8, cmd, "gqa6-prompt-pair")) return @import("contract_paged_pair.zig").compare(gpu);
+    if (std.mem.eql(u8, cmd, "lfm2-moe-host-offload")) return @import("contract_affine_raw.zig").qualifyProduction(gpu);
     if (std.mem.eql(u8, cmd, "kernel-contract")) return contract_tests.run(gpu, rest);
     if (std.mem.eql(u8, cmd, "glm-loop-mla")) return @import("glm_loop_mla_device.zig").runAll(gpu);
     if (std.mem.eql(u8, cmd, "nemochonk-vision-contract")) return @import("contract_nemochonk_vision.zig").run(gpu);
