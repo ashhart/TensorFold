@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Place alignas before __shared__ in HIP DFlash2 kernels and add a source-tree order check (#12960)
+
 - **Priced-windows grammar row exclusion:** Excludes grammar-generated and hint rows from `TF_GLM_PRICED_WINDOWS=1` calibration bins and preserves selected-table prefix costs across cut windows (fixes #12923).
 
 - Specialize full affine stream rounds on HIP gfx1151 (#7891)
