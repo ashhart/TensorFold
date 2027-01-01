@@ -34,7 +34,8 @@ pub const Table = struct {
         const lo = std.mem.alignBackward(u64, offset, std.heap.pageSize());
         const skip: usize = @intCast(offset - lo);
         const all = try std.posix.mmap(null, skip + len, .{ .READ = true }, .{ .TYPE = .SHARED }, file, lo);
-        _ = std.c.madvise(all.ptr, all.len, std.c.MADV.RANDOM); // rows, not runs: no read past the pages asked for
+        touch(@intFromPtr(all.ptr), all.len); // all of it once: a token new to a chat would wait for an SSD gone idle
+        _ = std.c.madvise(all.ptr, all.len, std.c.MADV.RANDOM); // then rows, of what the OS has dropped since
         return .{ .map = all, .rows = all[skip..], .row = row };
     }
 
@@ -65,9 +66,14 @@ pub const Table = struct {
         }
         for (ids) |id| {
             const lo, const len = t.pages(@intCast(id));
-            var at = lo;
-            while (at < lo + len) : (at += std.heap.pageSize()) _ = @as(*const volatile u8, @ptrFromInt(at)).*;
+            touch(lo, len);
         }
+    }
+
+    /// A byte of each page from `lo` on, read by this core.
+    fn touch(lo: usize, len: usize) void {
+        var at = lo;
+        while (at < lo + len) : (at += std.heap.pageSize()) _ = @as(*const volatile u8, @ptrFromInt(at)).*;
     }
 };
 
