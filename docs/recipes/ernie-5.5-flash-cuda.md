@@ -47,9 +47,25 @@ folder's name, `ernie55` here; `--name` sets another.
 
 Rank 1 polls for rank 0's next model call for up to 100 ms before it sleeps, so it holds one CPU core while a request
 decodes. `TF_TP_PLAN_LINK=tcp` makes it sleep at once; `TF_TP_PLAN_LINK=rdma` polls for `TF_TP_PLAN_SPIN_US`.
+On two GB10s over ConnectX-7, enabling both PCIe RDMA functions (`NCCL_IB_HCA==rocep1s0f0:1,roceP2p1s0f0:1`) uses the full
+200 Gb/s cable bandwidth; see [RoCE all-gather](../roce-gather.md#dgx-spark-gb10-dual-hca-connectx-7-setup).
 
 With these settings on `main` at `5db64b793e`, the server loaded in 205.3 s and rank 0 reported `weights 80.31 GiB`,
 its DSA rows on 512-position pages (6,912 bytes a token and 183.9 MiB fixed a stream).
+
+## Runtime tuning variables
+
+All ERNIE 5.5 CUDA tuning variables preserve bit-identical tokens and verbatim BF16 KV caches (see
+[environment reference](../environment.md)):
+
+| Variable | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `TF_ERNIE55_BATCH_FFN` | `0` or `1` | `1` | Run dense layer-0 FFN and shared experts in one batched launch across rows; `0` uses per-row launches. |
+| `TF_ERNIE55_HEAD_HALVES` | `0` or `1` | `1` at TP=2 | Split verify LM-head rows across both ranks at TP=2; `0` runs the full verify head on both ranks. |
+| `TF_ERNIE55_DRAFT_HALVES` | `0` or `1` | `1` at TP=2 | Split DSpark draft-head rows across both ranks at TP=2. |
+| `TF_ERNIE55_CONFIDENCE` | `0` or `1` | `1` | Use the checkpoint's confidence head to price greedy verify rows when present. |
+| `TF_ERNIE55_L2PF` | `0` or `1` | `1` on GB10 (`sm_121`), `0` elsewhere | Prefetch up to 12 MiB of next-layer weights into L2 during selected TP=2 gathers on a side stream (up to 8 rows). |
+| `TF_ERNIE55_PDL` | `0` or `1` | `1` (`sm_90+`) | Use programmatic dependent launches on decode `qmmf` linears; `0` uses plain launches. |
 
 ## Requests
 
@@ -85,3 +101,14 @@ and then the release with the shards with the commands above. On both, `tools/be
 256 --reps 1 --alone --serial` gave every concurrent reply equal to its request alone and every alone reply equal to
 `"draft": false`, greedy and sampled, with 163 to 388 drafted tokens accepted a cell and none drafted with
 `"draft": false`.
+
+### Verified two-GB10 receipts on `main`
+
+Interleaved ABBA `tools/perf_receipt.py` receipts on two GB10s at TP=2 over RoCE (prompt cache off, verbatim BF16 KV,
+identical token hashes across arms):
+
+| Receipt | Weights | Workload | Measured throughput |
+| --- | --- | --- | --- |
+| [L2 prefetch default](../receipts/ernie5_5-l2-prefetch-default/README.md) | Release FP8 + MXFP4 | 1 stream, plain decode | `17.761 -> 18.388 tok/s` (+3.53%) |
+| [HCA one-launch](../receipts/ernie5_5-hca-one-launch/README.md) | Release + TFQ6-Uniform4-A8 experts | 1 stream, standard pack / 2K cold prompts | `19.118 -> 19.354 tok/s` (+1.24%) / `11.840 -> 12.204 tok/s` (+3.07%) |
+| [Copy-first draft](../receipts/ernie5_5-copy-first/README.md) & [zero-grant probe](../receipts/ernie5_5-zero-grant-probe/README.md) | Release FP8 + MXFP4 | 4 streams, bundled DSpark draft on | `38.033` to `38.238 tok/s` aggregate across 4 streams (identical tokens) |
