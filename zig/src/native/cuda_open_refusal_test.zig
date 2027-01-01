@@ -53,12 +53,12 @@ test "a family's own --tp reaches it, and an open without --tp reaches its model
     }
 }
 
-test "the CUDA registry lists GLM-5.4 once, for FITQ packs, with DFlash2 as its separate drafter" {
+test "the CUDA registry lists GLM-5.4 once, for FITQ and TFQ v6 packs, with DFlash2 as its separate drafter" {
     var found: usize = 0;
     inline for (cuda.registry) |F| if (comptime std.mem.eql(u8, F.model_type, "glm_loop")) {
         found += 1;
-        try std.testing.expect(F.takes_drafter and F.formats.len == 1);
-        try std.testing.expectEqualStrings("fitq", F.formats[0]);
+        try std.testing.expect(F.takes_drafter and F.formats.len == 2);
+        for (F.formats, [_][]const u8{ "fitq", "tfq6" }) |got, want| try std.testing.expectEqualStrings(want, got);
     };
     try std.testing.expectEqual(@as(usize, 1), found);
 }
