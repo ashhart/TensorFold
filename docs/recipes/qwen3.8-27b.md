@@ -9,7 +9,7 @@ The model's MTP head drafts with `--mtp-drafts` on M1 to M4 (below); without a d
 plain.
 On CUDA the native engine serves the MLX affine checkpoints (2, 3,
 4, 5, 6 and 8 bits in groups of 64) from `zig/src/families/qwen3_5/cuda_*.zig`, with DFlash2 drafts and
-`--kv-cache fp8`. It also reads ModelOpt NVFP4 and FP8 exports, and turboderp's EXL3 packs (`mul1` codebook) with
+exact BF16 KV caches. It also reads ModelOpt NVFP4 and FP8 exports, and turboderp's EXL3 packs (`mul1` codebook) with
 DFlash2 drafts through the shared EXL3 module, on one GPU.
 
 For EXL3 and ModelOpt or compressed-tensors NVFP4 checkpoints (including Unsloth exports),
@@ -291,7 +291,7 @@ The SM110 Qwen loader refuses `--slide`, DSpine `--drafter`, `TF_DSPINE_WINDOW`,
 ### Native engine on sm_70
 
 Build the Volta product server with CUDA 12.x (`zig build -Dgpu=sm_70 -Dnvcc=/usr/local/cuda-12.9/bin/nvcc`; CUDA 13.x dropped `sm_70`). It serves two qualified paths with BF16 KV:
-1. **Dense Qwen3.5 MLX affine 4-bit/group-64** (one GPU; qualified on `mlx-community/Qwen3.5-2B-MLX-4bit` and `TensorFold/Qwen3.8-27B-MLX-4bit`), with optional DFlash2 (`z-lab/Qwen3.8-27B-DFlash2`), using `mma.sync.aligned.m8n8k4` kernels with per-row power-of-two scaling and FP32 accumulation (`qmm_volta.cu`, `qwen35_attn_volta.cuh`, `prefill_attention_volta.cuh`). Those kernels round activations and attention probabilities to FP16, where every other GPU keeps BF16, so a Volta run's tokens can differ from another GPU's. Set `TF_CUDA_VOLTA_FP16=1` to serve dense Qwen3.5 on `sm_70`; without it the server refuses at startup and names the setting.
+1. **Dense Qwen3.5 MLX affine 4-bit/group-64** on `sm_70`: Volta lacks native BF16 tensor cores, so the legacy FP16-rounding path is disallowed under TensorFold's Zero-Lossy Pledge (no FP16 activation or probability rounding opt-ins). Use a BF16-capable GPU or an exact FP32-accumulated BF16 path instead.
 2. **Qwen4-35B-A3B (`--tp 1`, `--tp 2`, or `--tp 4`) and Qwen3.8-Flash-Next 125B (`--tp 4`) ModelOpt NVFP4** (embedded MTP or `--no-drafts`) through Flash Next (`qmmf.cu`, `nvfp4_experts.cu`, `nvfp4_experts_sm70.cuh`), keeping full BF16 activations and IEEE FP32 accumulation (`mma_bf16_sm70` per-`k16` tree). No `TF_CUDA_VOLTA_FP16` opt-in is needed because nothing rounds to FP16; internal exactness (`cold == warm`, `concurrent == solo`, `M=1 == M>1`, `TP=1 == TP=2 == TP=4`, `plain == MTP`) is bit-exact on Volta.
 
 Remaining limitations are refused explicitly at build or startup: CUDA 13.x or mixed `sm_70,110` builds, other model families, multi-GPU on dense Qwen3.5 or unsupported `--tp` values, `--vision`, `--precision full`, `--kv-cache fp8`, `--prompt-precision int8`, external `--drafter` and `--mtp-drafts` on Qwen4/Flash Next, `--slide`, DSpine drafters, `--rope-yarn`, non-NVFP4 Qwen4 checkpoints, Qwen3.5 NVFP4/FP8/EXL3/TFQ/MoE checkpoints, and non-default KV-paging or tree-override switches (`TF_QWEN_KV_*`, `TF_NO_TREES`, `TF_DRAFT_NODES`). Release archives do not add `sm_70`.
@@ -299,15 +299,13 @@ Remaining limitations are refused explicitly at build or startup: CUDA 13.x or m
 On CUDA the 27B serves NVFP4 and EXL3 checkpoints, and the MLX 4-bit checkpoint as the portable option: the same
 files a Mac serves, and the only format two ranks read. `tensorfold serve` loads the checkpoint you name; it picks
 none by itself. Use the [CUDA container setup](https://github.com/ashhart/TensorFold/blob/v0.6.6/RUNBOOK.md#nvidia-gpus)
-for any of them. Prompts take bf16
-activations by default; what that costs against the FP8 prompt path (`--prefill-fp8`) depends on the format
-([prompt precision](cuda.md#prompt-precision)):
+for any of them. Prompts always run with exact bf16 activations ([prompt precision](cuda.md#prompt-precision)):
 
-| Checkpoint | Weights | Ranks | bf16 prompts against `--prefill-fp8` |
+| Checkpoint | Weights | Ranks | Prompt precision |
 | --- | --- | --- | --- |
-| `nvidia/Qwen3.8-27B-NVFP4` | NVFP4 MLP and head, FP8 attention and DeltaNet | one | not measured yet |
-| `turboderp/Qwen3.8-27B-exl3` (3.00bpw) | EXL3 | one | unchanged: EXL3 prompts never took FP8 activations |
-| `TensorFold/Qwen3.8-27B-MLX-4bit` | MLX affine 4-bit, groups of 64 | one or two | 0.73-0.82x from 2k to 128k |
+| `nvidia/Qwen3.8-27B-NVFP4` | NVFP4 MLP and head, FP8 attention and DeltaNet | one | Exact bf16 activations |
+| `turboderp/Qwen3.8-27B-exl3` (3.00bpw) | EXL3 | one | Exact bf16 activations |
+| `TensorFold/Qwen3.8-27B-MLX-4bit` | MLX affine 4-bit, groups of 64 | one or two | Exact bf16 activations |
 
 Mia-AiLab publishes EXL3 packs of the model (`Mia-AiLab/Qwen3.8-27B-EXL3`, `Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw`,
 `Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw`) and an EXL3 DFlash2 drafter (`Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw`); none
@@ -340,10 +338,9 @@ opt in to sampled tree mode. In that mode, rank 0 is the exact full-vocabulary
 target-coupled sample. Runner-up branches are selected from the `lp_top` log-probability candidates, so their Gumbel
 ordering is a proposal heuristic rather than an exhaustive full-vocabulary ranking.
 
-Prompts take bf16 rows on a prompt GEMM that reads the stored bytes: each FP8 byte and each NVFP4 code times its
-block scale is exact in bf16, summed in fp32 over the inputs, the tensor scale last. `--prefill-fp8` restores the FP8
-prompt matmul (FP8 projections as stored, NVFP4 ones staged to e4m3 once a chunk, a step that rounds by 2^-4 at most,
-and e4m3 activations). Decode, measured on one DGX Spark (GB10) through `tensorfold serve` against the MLX 4-bit
+Prompts take exact bf16 rows on a prompt GEMM that reads the stored bytes: each FP8 byte and each NVFP4 code times its
+block scale is exact in bf16, summed in fp32 over the inputs, the tensor scale last (no runtime FP8 activation
+quantization). Decode, measured on one DGX Spark (GB10) through `tensorfold serve` against the MLX 4-bit
 checkpoint on the same engine and box, alternating (MLX, NVFP4, NVFP4, MLX), 64 tokens, five seeds, medians:
 
 | Cell | NVFP4 | MLX 4-bit | vLLM MTP=3 (NVFP4) |
@@ -355,9 +352,7 @@ checkpoint on the same engine and box, alternating (MLX, NVFP4, NVFP4, MLX), 64 
 
 The table predates a fix to the FP8 lane matmul (its pipeline stages now start on 128-byte lines), which took a
 12-row verify from 103 ms to 85 against the MLX checkpoint's 84, although the attention and DeltaNet weights are 8-bit
-(16.3 GB read a token against 14.4). Tokens a round match (4.0-5.2). Cold prefill ran 1,834 / 1,872 / 1,779 / 1,563 /
-1,240 tok/s at 2k / 8k / 16k / 32k / 64k on the FP8 prompt path (today's `--prefill-fp8`), level with the MLX
-checkpoint's. The startup estimate is 62.5 GiB at the 262,144-token window.
+(16.3 GB read a token against 14.4). Tokens a round match (4.0-5.2). The startup estimate is 62.5 GiB at the 262,144-token window.
 
 ### EXL3 checkpoints (experimental)
 
@@ -390,7 +385,7 @@ the same engine and box, the [public benchmark command](README.md#measurements),
 A 12-row round costs 75 ms on the pack against 84 on the MLX checkpoint (10.1 GB of weights a token against
 14.4). The chat cells keep fewer drafted tokens a round (3.0-3.3 against 4.2), since DFlash2 was trained on the
 unquantized model. Cold prefill runs 880-970 tok/s from 2k to 16k and 720-890 at 32k-64k, about two thirds of the
-MLX checkpoint's bf16 prompts and half its `--prefill-fp8` ones. The engine and drafter take 13.2 GiB after loading;
+MLX checkpoint's exact bf16 prompts. The engine and drafter take 13.2 GiB after loading;
 a 64k prompt peaks at 28 GiB allocated. Other branches of the pack load through the same path; only 3.00bpw is
 measured here.
 

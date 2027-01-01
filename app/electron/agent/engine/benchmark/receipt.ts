@@ -76,7 +76,7 @@ function checkDetails(value: any, expected?: { model: string; serial: boolean; e
   const hasThinkingMode = settings != null && Object.hasOwn(settings, 'thinking_mode')
   object(settings, ['tokens', 'repetitions', 'temperatures', 'serial', 'context_tokens', 'managed', 'rank_count', ...(hasKvCache ? ['kv_cache'] : []), ...(hasThinkingMode ? ['thinking_mode'] : [])])
   if (settings.tokens !== 256 || settings.repetitions !== 5 || settings.context_tokens !== 4096 || settings.managed !== true || settings.rank_count !== 1 || typeof settings.serial !== 'boolean' || !Array.isArray(settings.temperatures) || settings.temperatures.length !== 2 || settings.temperatures[0] !== 1 || settings.temperatures[1] !== 0) invalid()
-  if (hasKvCache && !['bf16', 'fp8'].includes(settings.kv_cache) || hasThinkingMode && settings.thinking_mode !== 'server_default') invalid()
+  if (hasKvCache && settings.kv_cache !== 'bf16' || hasThinkingMode && settings.thinking_mode !== 'server_default') invalid()
   if (expected && (model.repo_id !== expected.model || settings.serial !== expected.serial)) invalid()
 }
 export function parseBenchmarkReceipt(raw: string, expected?: { model: string; serial: boolean; engineVersion?: string }, now = Date.now()): ParsedBenchmarkReceipt {

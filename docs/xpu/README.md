@@ -14,10 +14,7 @@ Battlemage G31, 32 GB) directly through **Level Zero**, with no PyTorch, no SYCL
 | Drafts | DFlash2 (`--drafter`), best-first tree of at most 15 nodes (a lone stream's width from the lane rule's lone pricing), greedy and sampled |
 | Serving | several streams (`--parallel N`, 8 by default, the engine's "lanes" host): shared rounds, a lone stream runs as a DFlash2 tree (also with `--parallel 1`) |
 
-In the GPTQ format, the layers are int4 g128 as stored. The GDN `in_proj_a/b` gates stay in dense fp16, as in the
-checkpoint, and the embedding is fp16. The output head is requantized at load time to affine 4/64 with MLX's
-algorithm: its accuracy is that of the checkpoint's MLX 4-bit head (same token as the fp16 head in 97.4 % of cases,
-KL 3.9e-3; `tools/xpu/head_study.py`).
+In the GPTQ format, the pre-quantized layers are int4 g128 as stored on disk, and the GDN `in_proj_a/b` gates and embedding stay in dense fp16 as stored. Under TensorFold's Zero-Lossy Pledge, no online load-time requantization of target weights or `lm_head`, no quantized KV caches, and no runtime W4A8/W4A4 activation quantization are permitted; legacy XPU load-time head requantization and runtime INT8/INT4 options are retired pending kernel-wave removal.
 
 ## Building
 
@@ -83,25 +80,22 @@ Options through environment variables:
 
 | Variable | Effect |
 |---|---|
-| `XPU_PREFILL_INT4=1` | **Local option**, with `XPU_PREFILL_INT8=1` and a rotated checkpoint (`zig/tools/xpu/rotate_w4.py`, marker `hadamard128`): `down` input in int4 (DPAS u4 × s4), +8 % prefill at equal quality to GPTQ W4A8; `XPU_PREFILL_INT4_SITES=10` adds the mixer outputs (+12 %, perplexity +1 %). |
-| `XPU_KV_INT8=1` | **Option** (the default stays bf16): K/V cache in int8 (scale per position and K/V head): half the memory, 12 streams instead of 7 at 16 k tokens, 7 instead of 3 at 32 k; perplexity unchanged (±0.04 %), DFlash2 acceptance unchanged. Answers are not bit-identical to those of the bf16 cache (15 of 24 greedy answers identical over 256 tokens, the others diverge on near-ties); the drafted == serial and multi-stream == serial contracts hold in this mode. Prompt attention `attn_prompt8`: Q·Kᵀ in int8 DPAS, P·V in fp16. |
-| `XPU_PREFILL_INT8=1` | **Local option**: prompt GEMMs in W4A8, int8 activations per (row, group of 128), GPTQ only. Decoding stays in fp16. |
 | `XPU_TREE=N` | DFlash2 tree nodes per round, at most (15 by default; 0: a chain). A stream served alone picks its width up to N from its own measured rounds, a context band each; the test runners use N as is |
-| `XPU_ATTN_PREF=N` | **Option** (unset or 0, the default, launches `attn_decode` and `attn_merge` as before): decode attention reads keys past 1040 in chunks of N (a multiple of 32 from 64 to 4096) through `attn_pref` (`attn_pref8` with `XPU_KV_INT8=1`), `attn_tail` and `attn_merge2`; multi-stream tree rounds keep the default pair. A different summation order: answers are not promised bit-identical to the default's. |
-| `XPU_BIASCORR_FILE=FILE` | **Option** (unset or empty, the default, loads nothing and passes a null bias): a safetensors sidecar of F32 `<projection>.bias_corr` vectors for `qwen3_5` checkpoints, added to the int4 GEMM outputs of the projections it names (once across ranks for split inputs). Changes answers by design; every vector must be used and, unless `XPU_BIASCORR_ALLOW_PARTIAL=1`, every expected projection covered. With `XPU_FP64_REF=1`, the FP64 references add the same vectors. |
 | `XPU_BLOCK=N` | Rows of the drafter block (8) |
-| `XPU_FP64_REF=1` | `xpu-qwen27` runner only: on the prompt's real activations, each int4 GEMM of layers 0, 1, 31, 63 and the head (decode on 1 and 8 rows, prompt) against FP64 references of the same int4 weights (`core/quant` MLX affine; GPTQ as affine with bias −8·scale), worst column and error over the outputs' rms (`zig/src/xpu/fp64_ref.zig`) |
+| `XPU_FP64_REF=1` | `xpu-qwen27` runner only: on the prompt's real activations, each int4 GEMM of layers 0, 1, 31, 63 and the head (decode on 1 and 8 rows, prompt) against FP64 references of the same int4 weights (`core/quant` MLX affine; GPTQ as affine with bias -8*scale), worst column and error over the outputs' rms (`zig/src/xpu/fp64_ref.zig`) |
 | `XPU_FIDELITY=1` | `xpu-qwen27` runner only: teacher-forced top tokens of the prompt and decode paths at every position of the IDS file against the same forward with every GEMM in FP64, all differences and margins (`XPU_FIDELITY_CACHE=FILE` keeps the FP64 forward's tokens) |
+
+Runtime quantized KV caches (`XPU_KV_INT8`), online INT8/INT4 prompt activation quantization (`XPU_PREFILL_INT8`, `XPU_PREFILL_INT4`, `XPU_PREFILL_INT4_SITES`), non-bit-identical decode summation overrides (`XPU_ATTN_PREF`), and output-altering bias overrides (`XPU_BIASCORR_FILE`) are banned under TensorFold's Zero-Lossy Pledge and retired pending removal in the XPU kernel wave.
 
 ## Numbers (B70 at 230 W, server `--parallel 8 --context 16384`, validation of 2026-10-13)
 
-| | MLX g64 | GPTQ g128 | GPTQ g128 + W4A8 | Rotated RTN + W4A4 |
-|---|---|---|---|---|
-| Prefill 1 k / 4 k / 8 k tokens (tok/s) | 1,783 / 1,772 / 1,742 | 1,975 / 1,965 / 1,930 | 2,617 / 2,585 / 2,540 | 2,830 / 2,811 / 2,754 |
-| Single stream, DFlash2 tree, code / chat, greedy | 129 / 98 | 133 / 90 | 133 / 97 | 126 / 99 |
-| 2 / 4 / 8 simultaneous streams, code, greedy (aggregate) | 211 / 294 / 326 | 235 / 310 / 270 | 235 / 310 / 270 | 222 / 288 / 260 |
-| 2 / 4 / 8 simultaneous streams, chat, greedy (aggregate) | 151 / 239 / 300 | 148 / 215 / 208 | 162 / 230 / 224 | 162 / 249 / 227 |
-| `bench_openai` decode, 1 / 2 / 4 / 8 requests (aggregate) | 173 / 243 / 343 / 350 | 165 / 300 / 337 / 439 | 165 / 336 / 367 / 456 | 179 / 325 / 364 / 463 |
+| | MLX g64 | GPTQ g128 |
+|---|---|---|
+| Prefill 1 k / 4 k / 8 k tokens (tok/s) | 1,783 / 1,772 / 1,742 | 1,975 / 1,965 / 1,930 |
+| Single stream, DFlash2 tree, code / chat, greedy | 129 / 98 | 133 / 90 |
+| 2 / 4 / 8 simultaneous streams, code, greedy (aggregate) | 211 / 294 / 326 | 235 / 310 / 270 |
+| 2 / 4 / 8 simultaneous streams, chat, greedy (aggregate) | 151 / 239 / 300 | 148 / 215 / 208 |
+| `bench_openai` decode, 1 / 2 / 4 / 8 requests (aggregate) | 173 / 243 / 343 / 350 | 165 / 300 / 337 / 439 |
 
 The prefill row predates 1.1.0, which feeds the prompt DeltaNet's fp32 intermediates to the matrix units at close to fp32
 precision (`489baa2673`, `17facba3f8`). On a B70 with GPTQ g128 that costs about 5% of a 32,768-token prompt in the
@@ -118,20 +112,17 @@ Benches: `bench_openai.py` (prefill, decode) and `bench_concurrent.py --alone --
 same text.
 
 Prefill is **power-bound**: at 230 W, the card runs at ~2,180 MHz during a prompt (PL2), not at the 2,600 of pure
-DPAS. The gate|up GEMM alone sustains 146 TFLOPS fp16 and ~209 TOPS in int8.
+DPAS. The gate|up GEMM alone sustains 146 TFLOPS fp16.
 
 ## Correctness: what is verified
 
 - **Oracle**: the greedy tokens equal those of the Python port's fp32 torch reference (same prompt, 32 tokens), in
-  MLX and in GPTQ, with and without W4A8.
+  MLX and in GPTQ.
 - **Drafted == serial**: bit for bit, with perfect, wrong and real drafts, as chain and as tree, greedy and sampled
   (`xpu-qwen27` with `XPU_VERIFY_TEST`, and `bench_concurrent --alone --serial` on the server).
 - **Several streams == one**: bit for bit, up to 16 slots, with windows of 1 and 4 rows and partial keeps
   (`XPU_MULTI_TEST`), and each concurrent answer equal to the same request run alone
   (`bench_concurrent --alone`).
-- **W4A8**: perplexity on three raw texts (English, code, French) +0.04 to +0.13 %, KL ≈ 3e-3 against fp16;
-  for comparison, MLX and GPTQ differ from each other by 0.06 to 0.11 in KL
-  (`tools/xpu/a8_study.py`).
 - **Measure on raw text**: in a chat user turn, the model (the fp32 reference included) predicts the next token
   poorly, because it is trained only on the answers. Perplexities there are meaningless.
 
@@ -145,9 +136,9 @@ DPAS. The gate|up GEMM alone sustains 146 TFLOPS fp16 and ~209 TOPS in int8.
 | `zig/src/native/xpu.zig` | The hook into the server: the "lanes" host for every `--parallel` |
 | `zig/src/native/xpu_lanes.zig` | The `lanes` backend: slots, shared rounds (`verifyMulti`, `keepMulti`), lone stream as a tree (`lone`) |
 | `zig/src/xpu/qwen27_main.zig` | Test executable: oracle, contracts, profiles, probes |
-| `zig/kernels/xpu/qwen27/*.cl` | OpenCL C kernels: decode int4 GEMM, chunked and serial GDN, decode attention, norms, SwiGLU, int8 quantization, drafter |
-| `zig/kernels/xpu/qwen27/decode.cl` (`attn_prompt`, `attn_prompt8`) | Prompt attention: FlashAttention-2 on DPAS in oneDNN's orientation (S = K·Qᵀ, one query per lane, softmax within the lane); bf16 or int8 cache |
-| `zig/tools/xpu/w4_ngen.cpp`, `w4_prompt.hpp`, `w4a8_prompt.hpp` | nGEN generator of the prompt GEMMs: int4 fp16 (`w4g_dpb`, `w4g_s4dpb`, SwiGLU epilogue), W4A8 (`w4a8`) and W4A4 (`w4a4`) |
+| `zig/kernels/xpu/qwen27/*.cl` | OpenCL C kernels: decode int4 GEMM, chunked and serial GDN, decode attention, norms, SwiGLU, drafter |
+| `zig/kernels/xpu/qwen27/decode.cl` (`attn_prompt`) | Prompt attention: FlashAttention-2 on DPAS in oneDNN's orientation (S = K*Q^T, one query per lane, softmax within the lane); verbatim bf16 cache |
+| `zig/tools/xpu/w4_ngen.cpp`, `w4_prompt.hpp` | nGEN generator of the exact fp16-activation prompt GEMMs (`w4g_dpb`, `w4g_s4dpb`, SwiGLU epilogue) |
 | `zig/build/xpu.zig` | Build steps |
 
 No core file is modified: the backend uses the core's lane host and its lone driver (`Lone.resumes`) as they are;
@@ -168,9 +159,8 @@ xpu-qwen27 MODEL --bench=4096 2      # synthetic prompt of 4,096 tokens (caution
 | `XPU_ROWS_PROBE=1` | cost of a forward of 1 to 16 rows |
 | `XPU_PROFILE=1` | GPU time per kernel |
 | `XPU_DUMP_H=FILE` | final hidden states of each row (accuracy studies) |
-| `XPU_A8=128` or `token`, `XPU_A8_SITES` | W4A8 study: simulated quantization of the prompt GEMM inputs |
 | `XPU_CHUNK`, `XPU_CTX` | rows per prompt chunk (1,024), context (4,096) |
-| `XPU_OVERLAP_PROBE`, `XPU_GEMM_ZEBIN`, `XPU_A8_ZEBIN` (+ `XPU_A8_PROJ`) | probes: GEMM/GDN overlap, fp16 or W4A8 GEMM in a loop |
+| `XPU_OVERLAP_PROBE`, `XPU_GEMM_ZEBIN` | probes: GEMM/GDN overlap, exact fp16 GEMM in a loop |
 
 ## Limitations
 
@@ -178,4 +168,4 @@ xpu-qwen27 MODEL --bench=4096 2      # synthetic prompt of 4,096 tokens (caution
   of 128, attention of 256, head ratio 6).
 - On very repetitive text, where copies are enough, the drafter pass of the shared rounds costs a few percent at 4-8
   streams. No response resume yet (`decode_chunk`).
-- 4-bit formats only (MLX g64, symmetric GPTQ g128). W4A8 requires GPTQ g128.
+- Pre-quantized 4-bit checkpoint formats only (MLX g64, symmetric GPTQ g128), served with exact fp16 activations and bf16 KV caches.

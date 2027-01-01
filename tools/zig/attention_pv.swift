@@ -46,7 +46,7 @@ let queue = device.makeCommandQueue()!
 let options = MTLCompileOptions()
 options.languageVersion = .version4_1
 options.mathMode = .safe
-options.mathFloatingPointFunctions = .fast
+options.mathFloatingPointFunctions = .precise
 func library(_ source: String) throws -> MTLLibrary { try device.makeLibrary(source: source, options: options) }
 func pipeline(_ library: MTLLibrary, _ name: String) throws -> MTLComputePipelineState {
     try device.makeComputePipelineState(function: library.makeFunction(name: name)!)
