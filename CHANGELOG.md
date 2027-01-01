@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Shared `config_fields` adoption across 6 family config parsers** (#12920, refs #6895): adopts `core.config_fields` across GLM Loop, Hy4-flash vision, Ling DSpark, Mistral Contrastive, Muse Glimmer, and Qwen4 HC-Cascade config parsers with direct integer-to-`f32` rounding and preserved error mappings.
+
 - NemoChonk Metal: bound partial MQA head tiles in DSA/DSA-NAX prefill when `n_heads % 16 != 0` (fixes #12850).
 
 - Docs (CUDA): document `TF_GLM_PREFILL_REDUCE=bi` for 4x GB10 switchless-ring recipes (#12936).
