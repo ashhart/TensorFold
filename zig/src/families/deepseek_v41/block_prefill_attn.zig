@@ -29,6 +29,13 @@ fn rope(e: *E, x: Arg, heads: i64, dim: i64) !void {
 fn ropeAt(e: *E, x: Arg, heads: i64, dim: i64, positions: []const u8, pdl: bool) !void {
     const n = e.n;
     const xv = try e.view(x.t.role, .bf16, &.{ n, heads, dim }, &.{ heads * dim, dim, 1 }, 0);
+    if (e.o.cuda_native_ops) {
+        return e.ext("tf_dsv41_glue_v1.rope", &.{
+            xv,                .{ .i = heads * dim }, .{ .i = dim },                               xv,              .{ .i = heads * dim }, .{ .i = dim },
+            try e.ropeTable(), .{ .i = 64 },          try e.t(.{ .buf = positions }, .i64, &.{n}), .{ .i = heads }, .{ .i = dim - 64 },    .{ .i = 32 },
+            .{ .b = false },
+        });
+    }
     try e.triton("_rope", .{ n, @divExact(heads, 4), 1 }, &.{
         .{ .name = "X", .arg = xv },                                            .{ .name = "x_rs", .arg = .{ .i = heads * dim } },
         .{ .name = "x_hs", .arg = .{ .i = dim } },                              .{ .name = "OUT", .arg = xv },
@@ -213,13 +220,18 @@ pub fn attention(s: *Seg, L: u32) !void {
         try ropeAt(e, qi, IH, ID, positions, pdl);
         // the head weights: `_plain`'s fp64 sums, cast to bf16 then fp32 by torch
         const w64 = try e.buf("L.ix_w64", .{}, .f64, &.{ n, IH });
-        try e.triton("_plain", .{ n, IH, 1 }, &.{
-            .{ .name = "X", .arg = x },                                                        .{ .name = "x_rs", .arg = .{ .i = D } },
-            .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
-            .{ .name = "OUT", .arg = w64 },                                                    .{ .name = "K", .arg = .{ .i = D } },
-            .{ .name = "N", .arg = .{ .i = IH } },                                             .{ .name = "BK", .arg = .{ .i = 256 } },
-            .{ .name = "PDL", .arg = .{ .b = pdl } },                                          .{ .name = "BF16", .arg = .{ .b = false } },
-        });
+        const iwp = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D });
+        if (e.o.cuda_native_ops) {
+            try e.ext("tf_dsv41_glue_v1.plain", &.{ x, .{ .i = D }, iwp, .{ .i = D }, w64, .{ .i = D }, .{ .i = IH }, .{ .b = false } });
+        } else {
+            try e.triton("_plain", .{ n, IH, 1 }, &.{
+                .{ .name = "X", .arg = x },               .{ .name = "x_rs", .arg = .{ .i = D } },
+                .{ .name = "W", .arg = iwp },             .{ .name = "w_rs", .arg = .{ .i = D } },
+                .{ .name = "OUT", .arg = w64 },           .{ .name = "K", .arg = .{ .i = D } },
+                .{ .name = "N", .arg = .{ .i = IH } },    .{ .name = "BK", .arg = .{ .i = 256 } },
+                .{ .name = "PDL", .arg = .{ .b = pdl } }, .{ .name = "BF16", .arg = .{ .b = false } },
+            });
+        }
         try e.glue("ix_w", &.{ w64, try e.buf("L.ix_w", .{}, .f32, &.{ n, IH }) });
     }
     // the CSA2 steps a segment at a time, into the group-major core output

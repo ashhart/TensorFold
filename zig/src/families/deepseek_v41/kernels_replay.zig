@@ -210,6 +210,9 @@ pub fn call(k: *const Kernels, s: cuda.Stream, ext: []const u8, func: []const u8
     if (is(ext, "tf_dsv41_l2pace_v1") and is(func, "paced")) return paced(k.others(s), args, kwargs);
     if (is(ext, "tf_dsv41_l2pf_v1") and is(func, "segments")) return segments(k.others(s), args, kwargs);
     if (is(ext, "tf_dsv41_glue_v1") and is(func, "engram_fuse_dec")) return engramFuseDec(k.others(s), args, kwargs);
+    if (is(ext, "tf_dsv41_glue_v1") and is(func, "rope")) return @import("kernels_native_ops.zig").replayRope(k.others(s), args, kwargs);
+    if (is(ext, "tf_dsv41_glue_v1") and is(func, "rms")) return @import("kernels_native_ops.zig").replayRms(k.others(s), args, kwargs);
+    if (is(ext, "tf_dsv41_glue_v1") and is(func, "plain")) return @import("kernels_native_ops.zig").replayPlain(k.others(s), args, kwargs);
     return false; // engram_gate.gate_copy reads host-mapped words a capture cannot relocate: not replayed
 }
 
@@ -239,4 +242,8 @@ test "arguments by position and keyword" {
     try std.testing.expectEqual(@as(u64, 0), try c.ptrOrNull(2));
     try std.testing.expect(try c.boolean(3, false));
     try std.testing.expectError(error.WrongArgument, c.tensor(1));
+}
+
+test {
+    _ = @import("kernels_native_ops.zig");
 }

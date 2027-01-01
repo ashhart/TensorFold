@@ -16,6 +16,7 @@ pub const mhc = shapes.mhc;
 pub const mhc_pf = shapes.mhc_pf;
 pub const rg = shapes.rg;
 pub const pfd = shapes.pfd;
+pub const native_ops = @import("kernels_native_ops.zig");
 pub const Functions = struct {
     non_bos_guard: ?@import("kernels_non_bos_guard.zig").Set = null,
     attn: [8]cuda.Function,
@@ -64,6 +65,7 @@ pub const Functions = struct {
     vs_choose: ?cuda.Function = null,
     engram_fuse_dec: ?cuda.Function = null,
     ds_markov_full: ?cuda.Function = null,
+    native_ops: @import("kernels_native_ops.zig").Set = .{},
     pfglue: [pfglue.syms.len]cuda.Function, // pfglue.syms order
     /// `pf`: the four pfdense modules (K2 8, 10, 12, 16).
     pub fn resolve(m_attn: cuda.Module, m_topk: cuda.Module, m_mhc: cuda.Module, m_mhc_pf: cuda.Module, m_rg: cuda.Module, pf: [4]cuda.Module, m_gate: cuda.Module, m_pace: cuda.Module, m_l2pf: cuda.Module, m_keys: cuda.Module, m_pw: cuda.Module, m_kv: cuda.Module, m_glue: cuda.Module, m_pfglue: cuda.Module, m_topk_b: cuda.Module, optin: u32) !Functions {
@@ -97,12 +99,8 @@ pub const Functions = struct {
         }
         inline for (pfd.k2s, 0..) |k2, ki| inline for (.{ false, true }, 0..) |lanes, li| {
             inline for (0..pfd.cfgs.len) |c| {
-                if (lanes and k2 == 16) {
-                    f.pfd[ki][li][c] = null;
-                } else {
-                    const fun = try pf[ki].function(pfd.symbol(k2, lanes, c));
-                    f.pfd[ki][li][c] = if (try fitShared(fun, pfd.symbol(k2, lanes, c), pfd.smem(c, k2), optin)) fun else null;
-                }
+                const fun: ?cuda.Function = if (lanes and k2 == 16) null else try pf[ki].function(pfd.symbol(k2, lanes, c));
+                f.pfd[ki][li][c] = if (fun) |fn_| (if (try fitShared(fn_, pfd.symbol(k2, lanes, c), pfd.smem(c, k2), optin)) fn_ else null) else null;
             }
             f.pfd_dequant[ki][li] = if (lanes and k2 == 16) null else try pf[ki].function(pfd.dequantSymbol(k2, lanes));
         };
@@ -130,6 +128,7 @@ pub const Functions = struct {
         f.vs_choose = m_glue.function(glue.vs_choose_sym) catch null;
         f.engram_fuse_dec = m_glue.function("dsv41_engram_fuse_dec") catch null;
         f.ds_markov_full = m_glue.function("dsv41_ds_markov_top1_part") catch null;
+        f.native_ops = @import("kernels_native_ops.zig").Set.load(m_glue);
         inline for (pfglue.syms, 0..) |name, i| f.pfglue[i] = try m_pfglue.function(name);
         return f;
     }

@@ -51,6 +51,9 @@ pub fn operators(f: dk.ops.Functions) void {
     if (f.ds_accept_rows) |fun| note(fun, 32, 0, 1);
     if (f.engram_fuse_dec) |fun| note(fun, 128, 0, 1);
     if (f.ds_markov_full) |fun| note(fun, 256, 0, 1);
+    if (f.native_ops.rope) |fun| note(fun, 128, 0, 1);
+    if (f.native_ops.rms) |fun| note(fun, 256, 0, 1);
+    if (f.native_ops.plain) |fun| note(fun, 256, 0, 1);
 }
 fn gm(f: dk.exl3.Gm) void {
     note(f.f, f.threads, f.smem, 1);
