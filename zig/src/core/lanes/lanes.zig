@@ -118,6 +118,7 @@ test {
     _ = @import("recorder_test.zig");
     _ = @import("drafted_features_test.zig");
     _ = @import("gpu_full_test.zig");
+    _ = @import("gpu_bounded_test.zig");
     _ = @import("gpu_launch_test.zig");
     _ = @import("gpu_top_test.zig");
     _ = @import("gpu_draw_test.zig");
