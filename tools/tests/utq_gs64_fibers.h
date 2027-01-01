@@ -3,6 +3,7 @@
 
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
+#include <fenv.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -53,6 +54,15 @@ template <class T> static T __ldg(const T* p) {
 static float __uint_as_float(unsigned v) { return bits_as<float>(v); }
 static unsigned __float_as_uint(float v) { return bits_as<unsigned>(v); }
 static float __fadd_rn(float a, float b) { return a + b; }
+static double __dadd_ru(double a, double b) {
+    const int prev = fegetround();
+    fesetround(FE_UPWARD);
+    volatile double va = a;
+    volatile double vb = b;
+    volatile double out = va + vb;
+    fesetround(prev);
+    return out;
+}
 static float __fmul_rn(float a, float b) { return a * b; }
 static float __fdiv_rn(float a, float b) { return a / b; }
 static float __fsqrt_rn(float v) { return sqrtf(v); }
@@ -172,5 +182,15 @@ static float __shfl_xor_sync(unsigned mask, float v, int offset, int width = 32)
     const unsigned slot = fiber::share(&raw, 1);
     threadIdx = {unsigned(fiber::now), 0, 0};
     return bits_as<float>(fiber::cells[fiber::now ^ offset][slot][0]);
+}
+static double __shfl_xor_sync(unsigned mask, double v, int offset, int width = 32) {
+    if (mask != 0xffffffffu || offset >= width) abort();
+    uint32_t raw[2];
+    memcpy(raw, &v, sizeof(raw));
+    const unsigned slot = fiber::share(raw, 2);
+    threadIdx = {unsigned(fiber::now), 0, 0};
+    double out;
+    memcpy(&out, fiber::cells[fiber::now ^ offset][slot], sizeof(out));
+    return out;
 }
 namespace tf_common { static void unpack8(const uint4&, float*) { abort(); } }
