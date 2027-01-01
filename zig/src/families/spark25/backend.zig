@@ -54,6 +54,7 @@ pub const Spark = struct {
     m: *fwd.Model,
     k: *const kern.Kernels,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     lanes: std.AutoHashMapUnmanaged(*const Stream, Lane) = .empty,
     free: []bool, // slot i is free
     tok: cuda.DeviceBuffer, // drawn tokens (u32): the handle ring, then a round's rows
@@ -123,6 +124,7 @@ pub const Spark = struct {
         x.tok.free();
         x.picks.free();
         x.meta.free();
+        x.waiter.deinit();
     }
 
     pub fn backend(x: *Spark) be.Backend {
@@ -158,7 +160,7 @@ pub const Spark = struct {
 
     /// Entries [at, at + out.len) as tokens, after the stream's work; a pick over non-finite logits is an error.
     fn tokens(x: *Spark, at: usize, out: []u32) !void {
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         var picks: [round_rows]Pick = undefined;
         try x.tok.download(at * 4, std.mem.sliceAsBytes(out));
         try x.picks.download(at * @sizeOf(Pick), std.mem.sliceAsBytes(picks[0..out.len]));
@@ -507,4 +509,24 @@ test "a request holds its prompt, its reply and one verify window in whole pages
     try std.testing.expectEqual(@as(usize, 1), pagesFor(200, 40));
     try std.testing.expectEqual(@as(usize, 2), pagesFor(200, 41));
     try std.testing.expectEqual(@as(usize, 129), pagesFor(32768, 0));
+}
+
+test "Spark tokens waits through host_wait.Waiter and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var x: Spark = undefined;
+    x.s = .{ .d = &d, .handle = null };
+    x.waiter = .{};
+    defer x.waiter.deinit();
+    var out = [_]u32{0};
+    try std.testing.expectError(error.NotReady, x.tokens(0, &out));
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
 }

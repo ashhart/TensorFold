@@ -11,6 +11,7 @@ const Norms = @import("norms.zig").Norms;
 const QkRows = @import("qk_rows.zig").QkRows;
 const ActRows = @import("act_rows.zig").ActRows;
 const EmbedRows = @import("embed_rows.zig").EmbedRows;
+const host_wait = @import("host_wait.zig");
 const wa = @import("window_attention.zig");
 
 /// Rows one pass takes: an absorb goes in parts of this many, a hold's step takes one row a stream.
@@ -101,6 +102,7 @@ pub const Eagle3 = struct {
     gpa: std.mem.Allocator,
     d: *const Driver,
     s: Stream,
+    waiter: host_wait.Waiter = .{},
     dims: Dims,
     w: Weights,
     ops: Ops,
@@ -129,6 +131,7 @@ pub const Eagle3 = struct {
         x.buffers.deinit(x.gpa);
         for (x.caches.items) |*b| b.free();
         x.caches.deinit(x.gpa);
+        x.waiter.deinit();
         x.gpa.free(x.host);
     }
 
@@ -145,7 +148,7 @@ pub const Eagle3 = struct {
     /// Caches for `slots` streams (made once; a second call with no more slots keeps them).
     pub fn reserve(x: *Eagle3, slots: usize) !void {
         if (slots <= x.slots) return;
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         for (x.caches.items) |*b| b.free();
         x.caches.clearRetainingCapacity();
         x.slots = 0;
@@ -326,7 +329,7 @@ pub const Eagle3 = struct {
             for ([_]usize{ n, dm.vocab, dm.vocab }) |v| a.add(@as(i64, @intCast(v)));
             a.add(@as(i32, 1)); // fp32 rows
             try launch_.launch(x.ops.argmax, .{ .grid = .{ .x = @intCast(n) }, .block = .{ .x = 1024 } }, x.s, &a);
-            try x.s.synchronize();
+            try x.waiter.synchronize(x.s);
             try @import("memory.zig").download(x.d, x.x.picks, std.mem.sliceAsBytes(picks[0..n]));
             for (out[0..n], picks[0..n]) |o, p| {
                 if (p < 0 or p >= dm.vocab) return error.DraftPickOutOfRange;
@@ -352,4 +355,24 @@ test "an absorb computes only the rows its last output and later rows read: a wi
     var two = d;
     two.layers = 2; // a second layer's keys read the first layer's outputs a window further back
     try std.testing.expectEqual(@as(u64, 7899 - 1 - 2 * 2047), two.firstNeeded(7899));
+}
+
+test "Eagle3 reserve waits through host_wait.Waiter and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            syncs += 1;
+            return abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var x: Eagle3 = undefined;
+    x.s = .{ .d = &d, .handle = null };
+    x.waiter = .{};
+    defer x.waiter.deinit();
+    x.slots = 0;
+    try std.testing.expectError(error.NotReady, x.reserve(1));
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
 }

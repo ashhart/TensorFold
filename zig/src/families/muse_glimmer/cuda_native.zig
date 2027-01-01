@@ -346,8 +346,8 @@ fn teardown(own: *Owned) void {
     own.cvec.deinit();
     own.lin.deinit();
     own.weights.deinit();
-    own.stream.deinit();
     if (own.link) |*l| l.deinit();
+    own.stream.deinit();
     if (own.group) |*g| g.close();
     if (own.nv_ops) |*n| n.unload();
     if (own.q4_ops) |*q| q.unload();

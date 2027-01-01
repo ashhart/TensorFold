@@ -91,6 +91,7 @@ pub const Model = struct {
     io: std.Io,
     d: *const cuda.Driver,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: parked draw and TP step waits
     c: config.Config,
     o: Options,
     w: weights.Weights,
@@ -194,7 +195,6 @@ pub const Model = struct {
     pub fn up(m: *const Model, p: u64, bytes: []const u8) !void {
         return (cuda.DeviceBuffer{ .d = m.d, .ptr = p, .len = bytes.len }).upload(0, bytes);
     }
-
     fn down(m: *const Model, p: u64, out: []u8) !void {
         return (cuda.DeviceBuffer{ .d = m.d, .ptr = p, .len = out.len }).download(0, out);
     }
@@ -284,10 +284,10 @@ pub const Model = struct {
         m.dense.unload();
         m.w.deinit();
         m.group.close();
+        m.waiter.deinit();
         m.stream.deinit();
         m.gpa.destroy(m);
     }
-
     pub fn rank(m: *const Model) usize {
         return m.o.place.rank;
     }
@@ -375,11 +375,11 @@ pub const Model = struct {
     /// Every rank's header (at hdr + rank * its size) to every rank; `send`: this rank uploads `h` there first.
     fn gather(m: *Model, h: *const Header, send: bool) !void {
         const g = &m.group;
-        try m.stream.synchronize();
+        try m.waiter.synchronize(m.stream);
         if (send) try m.up(m.b.hdr + m.rank() * @sizeOf(Header), std.mem.asBytes(h));
         // by NCCL, which waits as long as rank 0 idles (RoCE writes give up after their spin limit)
         try g.lib.check(g.lib.api.ncclAllGather(m.b.hdr + m.rank() * @sizeOf(Header), m.b.hdr, @sizeOf(Header), .u8, g.comm, m.stream.handle), "ncclAllGather");
-        try m.stream.synchronize();
+        try m.waiter.synchronize(m.stream);
         try g.check();
     }
 
@@ -404,7 +404,7 @@ pub const Model = struct {
     pub fn stop(m: *Model) !void {
         var h: Header = .{};
         try m.plan(&h);
-        try m.stream.synchronize();
+        try m.waiter.synchronize(m.stream);
     }
 
     /// Rank 1: rank 0's calls, until its stop.
@@ -467,7 +467,7 @@ pub const Model = struct {
                 };
             }
         }
-        try m.stream.synchronize();
+        try m.waiter.synchronize(m.stream);
         try m.up(m.b.st, std.mem.sliceAsBytes(&host));
         try m.up(m.b.st + stage_i32 * 4, std.mem.sliceAsBytes(offs[0..ns]));
         const pr: usize = @min(n, tree_rows);
@@ -520,7 +520,7 @@ pub const Model = struct {
         }
         if (hr == 0) return;
         const o = out orelse return;
-        try s.synchronize();
+        try m.waiter.synchronize(s);
         try m.group.check();
         const all = try m.gpa.alloc(f32, world * hr * m.vr);
         defer m.gpa.free(all);
@@ -586,7 +586,7 @@ pub const Model = struct {
             try m.k.normAdd(s, b.a, l.post_ffn, b.x, n, h, c.eps);
             for (m.taps[0..m.n_taps], 0..) |t, ti| if (t == li) try m.k.taps(s, b.x, pos, slots, m.tap_ring, tap_rows, m.n_taps, ti, h, n);
             if (capture) |cap| {
-                try s.synchronize();
+                try m.waiter.synchronize(s);
                 try m.down(b.x, std.mem.sliceAsBytes(cap[(li * total + at) * h ..][0 .. n * h]));
             }
         }

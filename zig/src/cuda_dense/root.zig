@@ -29,6 +29,7 @@ test {
     _ = pass;
     _ = images;
     _ = draws;
+    _ = @import("snapshot.zig");
     _ = backend;
     _ = native;
     _ = dflash2;

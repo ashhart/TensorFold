@@ -346,7 +346,7 @@ pub const Ripple = struct {
         const x = self(ptr);
         if (h >= x.next or x.next - h > ring) return error.NoSuchToken;
         var out: [1]u32 = undefined;
-        try x.m.stream.synchronize();
+        try x.m.waiter.synchronize(x.m.stream);
         try x.m.group.check(); // a failed RoCE gather shows only here, after the synchronize
         try x.tok.download(@intCast((h % ring) * 4), std.mem.sliceAsBytes(&out));
         return out[0];
@@ -381,7 +381,7 @@ pub const Ripple = struct {
             at += l.rows.items.len;
         }
         var got: [round_rows]u32 = undefined;
-        try x.m.stream.synchronize();
+        try x.m.waiter.synchronize(x.m.stream);
         try x.m.group.check();
         try x.tok.download(ring * 4, std.mem.sliceAsBytes(got[0..total]));
         at = 0;
@@ -448,4 +448,26 @@ test "a slot's recorded rows: a write past a gap records nothing, a rewrite cuts
     w.shrinkRetainingCapacity(@min(w.items.len, 2));
     try w.appendSlice(std.testing.allocator, &.{9});
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 9 }, w.items);
+}
+
+test "ricursive tp2 lanes read waits through the model waiter and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var m: fwd.Model = undefined;
+    m.stream = .{ .d = &d, .handle = null };
+    m.waiter = .{};
+    defer m.waiter.deinit();
+    var x: Ripple = undefined;
+    x.m = &m;
+    x.next = 1;
+    try std.testing.expectError(error.NotReady, Ripple.read(&x, 0));
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
 }

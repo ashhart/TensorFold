@@ -246,7 +246,7 @@ pub const Draft = struct {
         try d.holdRun(&h, ctxs);
         const c = d.c;
         const rows = items.len * (c.block - 1);
-        try d.m.stream.synchronize();
+        try d.m.waiter.synchronize(d.m.stream);
         const tw = d.tkWords(rows);
         try (cuda.DeviceBuffer{ .d = d.m.d, .ptr = d.b.tk, .len = d.world * tw * 4 }).download(0, std.mem.sliceAsBytes(d.tkh[0 .. d.world * tw]));
         try (cuda.DeviceBuffer{ .d = d.m.d, .ptr = d.b.hp, .len = rows * c.rank * 4 }).download(0, std.mem.sliceAsBytes(d.hp[0 .. rows * c.rank]));
@@ -272,7 +272,7 @@ pub const Draft = struct {
             @memset(ids[i * c.block + 1 ..][0 .. c.block - 1], @intCast(c.mask));
             segs[i] = .{ .ring = ctxs[i].ring.ptr, .begin = e[3], .position = e[2] };
         }
-        try s.synchronize();
+        try m.waiter.synchronize(s);
         try m.up(b.ids, std.mem.sliceAsBytes(ids[0..B]));
         try m.up(b.segs, std.mem.sliceAsBytes(segs[0..ns]));
         const h = c.hidden;
@@ -371,7 +371,7 @@ pub const Draft = struct {
             for (0..3) |_| {
                 const t0 = std.Io.Clock.awake.now(d.io);
                 try d.m.decode(&.{.{ .slot = 0, .p0 = 0, .tokens = toks[0..w] }});
-                try d.m.stream.synchronize();
+                try d.m.waiter.synchronize(d.m.stream);
                 best = @min(best, ms(d.io, t0));
             }
             d.costs[w - 1] = .{ .width = @intCast(w), .ms = best };
