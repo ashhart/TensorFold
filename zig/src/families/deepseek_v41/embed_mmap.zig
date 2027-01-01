@@ -48,6 +48,9 @@ pub fn mapFromPack(w: *load.Weights, pack: *const Pack, p: *const plan.Plan) !bo
     const span = std.math.cast(usize, std.mem.alignForward(u64, abs_off + slice_len_u64, page) - lo) orelse return false;
     const fd = pack.handles.items[v.info.file].handle;
     const mem = std.posix.mmap(null, span, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, @intCast(lo)) catch return false;
+    // A byte of each page, read now: else the GPU can wait for the disk at a token's first use.
+    var at: usize = 0;
+    while (at < mem.len) : (at += std.heap.pageSize()) _ = @as(*const volatile u8, &mem[at]).*;
     const ptr: u64 = @intFromPtr(mem.ptr) + delta;
     const shape = [_]usize{ part.len, cols };
     w.addMapped("embed", .bf16, &shape, ptr, slice_len, mem) catch |err| {
