@@ -141,7 +141,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer table.free();
             errdefer cuda.completion.drain(d, stream, "diagnostic page construction did not drain");
             try arena.fill8(0, stream.handle);
-            try d.check(d.api.cuMemcpyHtoDAsync_v2(table.ptr, ids.ptr, layout.table, stream.handle), "cuMemcpyHtoDAsync");
+            try table.uploadAsync(0, std.mem.sliceAsBytes(ids), stream.handle);
             try stream.synchronize();
             return .{ .base = arena.ptr, .table = table, .ids = ids, .tokens = tokens, .arena = arena, .stream = stream };
         }

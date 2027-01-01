@@ -121,7 +121,7 @@ pub const Tower = struct {
 
     fn up(t: *Tower, bytes: []const u8) !u64 {
         const p = try t.alloc(bytes.len);
-        try t.d.check(t.d.api.cuMemcpyHtoD_v2(p, bytes.ptr, bytes.len), "cuMemcpyHtoD");
+        if (bytes.len > 0) try cuda.copy_source.synchronousCopy(t.d, p, bytes, t.gpa);
         return p;
     }
 
@@ -225,7 +225,8 @@ pub const Tower = struct {
     }
 
     fn upload(t: *Tower, dst: u64, bytes: []const u8) !void {
-        try t.d.check(t.d.api.cuMemcpyHtoD_v2(dst, bytes.ptr, bytes.len), "cuMemcpyHtoD");
+        if (bytes.len == 0) return;
+        try cuda.copy_source.synchronousCopy(t.d, dst, bytes, t.gpa);
     }
 
     /// The host tables of one picture (patch rows, position taps, rotary; rotary off only for a planted control).

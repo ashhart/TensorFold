@@ -162,7 +162,7 @@ const SlabWriter = struct {
         const at = alignUp(w.off, 256);
         if (at + bytes.len > w.cap) return error.OutOfMemory;
         const ptr = w.base + @as(u64, at);
-        try w.d.check(w.d.api.cuMemcpyHtoDAsync_v2(ptr, bytes.ptr, bytes.len, w.s.handle), "cuMemcpyHtoDAsync");
+        if (bytes.len > 0) try cuda.copy_source.enqueue(w.d, ptr, bytes, w.s);
         w.off = at + bytes.len;
         return ptr;
     }
@@ -503,7 +503,7 @@ pub const Vision = struct {
 
 fn uploadAsync(d: *const cuda.Driver, s: cuda.Stream, dst: u64, bytes: []const u8) !void {
     if (bytes.len == 0) return;
-    try d.check(d.api.cuMemcpyHtoDAsync_v2(dst, bytes.ptr, bytes.len, s.handle), "cuMemcpyHtoDAsync");
+    try cuda.copy_source.enqueue(d, dst, bytes, s);
 }
 
 fn buildWindowAndRope(

@@ -139,6 +139,28 @@ const HoldFake = struct {
     fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         return cuda.abi.success;
     }
+    fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+        const buf = std.heap.page_allocator.alignedAlloc(u8, .@"16", len + 16) catch return 2;
+        std.mem.writeInt(usize, buf[0..@sizeOf(usize)], len, .little);
+        out.* = @ptrCast(buf.ptr + 16);
+        return cuda.abi.success;
+    }
+    fn hostFree(ptr: ?*anyopaque) callconv(.c) cuda.abi.Result {
+        const p: [*]align(16) u8 = @ptrFromInt(@intFromPtr(ptr.?) - 16);
+        const len = std.mem.readInt(usize, p[0..@sizeOf(usize)], .little);
+        std.heap.page_allocator.free(p[0 .. len + 16]);
+        return cuda.abi.success;
+    }
+    fn eventCreate(out: *cuda.abi.Event, _: c_uint) callconv(.c) cuda.abi.Result {
+        out.* = @ptrFromInt(0x71);
+        return cuda.abi.success;
+    }
+    fn eventRecord(_: cuda.abi.Event, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        return cuda.abi.success;
+    }
+    fn eventDone(_: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+        return cuda.abi.success;
+    }
 };
 
 const staged_bytes = lc.scores_at + lc.scores_bytes + 4096;
@@ -168,6 +190,13 @@ const HoldRig = struct {
         drv.api.cuMemcpyHtoDAsync_v2 = HoldFake.memcpyHtoD;
         drv.api.cuMemsetD8Async = HoldFake.memsetAsync;
         drv.api.cuStreamSynchronize = HoldFake.sync;
+        drv.api.cuMemHostAlloc = HoldFake.hostAlloc;
+        drv.api.cuMemFreeHost = HoldFake.hostFree;
+        drv.api.cuEventCreate = HoldFake.eventCreate;
+        drv.api.cuEventRecord = HoldFake.eventRecord;
+        drv.api.cuEventQuery = HoldFake.eventDone;
+        drv.api.cuEventSynchronize = HoldFake.eventDone;
+        drv.api.cuEventDestroy_v2 = HoldFake.eventDone;
         self.ctx_dev = .{ .d = drv, .device = 0, .handle = null };
         const e = &self.e;
         const d = &self.d;
@@ -391,6 +420,10 @@ test "a latched-off hold writes its ten accumulators nothing and reads no clock 
     defer arena.deinit();
     const h = try armHold(a, &arena);
     defer a.destroy(h.rig);
+    defer {
+        h.rig.e.stream.synchronize() catch {};
+        cuda.copy_source.dropSpares(&h.rig.driver, cuda.copy_source.current());
+    }
     defer a.destroy(h.items[0].stream);
     defer h.rig.d.streams.deinit(a);
 
@@ -441,6 +474,10 @@ test "a latched-on hold reads its clocks and accumulates through the real hold p
     defer arena.deinit();
     const h = try armHold(a, &arena);
     defer a.destroy(h.rig);
+    defer {
+        h.rig.e.stream.synchronize() catch {};
+        cuda.copy_source.dropSpares(&h.rig.driver, cuda.copy_source.current());
+    }
     defer a.destroy(h.items[0].stream);
     defer h.rig.d.streams.deinit(a);
 
