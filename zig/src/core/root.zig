@@ -19,7 +19,6 @@ pub const tier_hud = @import("tier_hud/root.zig");
 pub const espa_expert_stream = @import("espa_expert_stream/root.zig");
 pub const kv_compress_lossless = @import("kv_compress_lossless");
 pub const prop = @import("prop/root.zig");
-pub const refined = @import("refined/root.zig");
 pub const stream_load = @import("stream_load/root.zig");
 pub const stream_load_files = @import("stream_load_files.zig");
 pub const boot_card = @import("fluid/boot_card.zig");
@@ -78,7 +77,6 @@ pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders
 pub const proposal_vocab = @import("proposal_vocab.zig");
 pub const ids_json = @import("ids_json.zig");
 pub const json_typed = @import("json_typed.zig");
-pub const derive = @import("derive/root.zig");
 pub const affine4_host = @import("affine4_host.zig");
 pub const affine4_fold = @import("affine4_fold.zig");
 pub const shard_edit = @import("shard_edit.zig");
@@ -163,7 +161,6 @@ pub const resource_limits = @import("resource_limits");
 /// Serving startup's OOM score selection, shared by the checkpoint CLI and the server flags.
 pub const oom_score = @import("oom_score.zig");
 pub const scale_pairs = @import("scale_pairs.zig");
-pub const scope = @import("scope/root.zig");
 pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
 pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
 
