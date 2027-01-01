@@ -2,6 +2,7 @@
 test {
     _ = @import("hub.zig");
     _ = @import("models.zig");
+    _ = @import("models_filter_test.zig");
     _ = @import("resident.zig");
     _ = @import("artifact_transaction.zig");
     _ = @import("catalog.zig");
