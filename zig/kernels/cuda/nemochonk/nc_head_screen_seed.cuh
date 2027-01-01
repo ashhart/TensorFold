@@ -55,12 +55,11 @@ extern "C" __global__ void __launch_bounds__(256) nc_hs_seed_lbf11(
 
   if (sg == 0u) {
     const uint32_t pick = s_pick;
-    const uint32_t lane_mask = (1u << lane) - 1u;
     const float exact = hs_exact_lbf11_row(
         X + static_cast<uint64_t>(r) * x_stride,
         sm_lo, bp_lo, eo_lo, es_lo, eb_lo, lo_N,
         sm_hi, bp_hi, eo_hi, es_hi, eb_hi,
-        pick, K >> 8, lane, lane_mask);
+        pick, K >> 8, lane);
     if (lane == 0u) {
       if (!isfinite(exact) || row_fallback[r] != 0u) {
         seed_val[r] = -INFINITY;
