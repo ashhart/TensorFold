@@ -279,7 +279,7 @@ zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc              # zig-out/nativ
 - `sm_89` builds, but the release set (sm_80, 86, 120, 121) holds no image qualified on it.
 - The server refuses a GPU of another architecture at startup and names the `-Dgpu` that fits it (HIP already refuses one at device open).
 - CUDA needs `-Dnvcc`, or `-Dfatbins` with prebuilt images; each prebuilt image must hold exactly the one SASS profile its kernel needs on that GPU. `-Dstrip=false` keeps debug info.
-- The build offers no other step: tests, tools and `grammar` need the development build (no `-Dgpu`). Structured output needs `libtfgrammar` in the server's `../lib` (release archive `lib/`, or `zig build grammar -Dxgrammar=DIR`, which installs `native/lib`; copy it to `native-hip/lib` for HIP).
+- The build offers no other step: tests, tools and `grammar` need the development build (no `-Dgpu`). For structured output, use the release archive's `lib/` or run `zig build grammar -Dxgrammar=DIR` with the same install prefix as the server to install `libtfgrammar` in its `../lib`.
 
 Measured on 2026-11-02 (aarch64 for CUDA, x86_64 for HIP), every model family in every server:
 
@@ -397,13 +397,11 @@ unless `-Dhip-include=/opt/rocm/include` is also passed.
 zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc
 ```
 
-Optional: build `libtfgrammar.so` for structured output (`response_format` JSON schema) and required tool calls, and
-place it beside the HIP binary in `zig-out/native-hip/lib/`:
+Optional: build `libtfgrammar.so` for structured output (`response_format` JSON schema) and required tool calls. The build installs it to `zig-out/native-hip/lib/` (use the server's `--prefix` if set):
 
 ```sh
 git clone --branch v0.2.8 --recurse-submodules https://github.com/mlc-ai/xgrammar .deps/xgrammar
 zig build grammar -Dxgrammar=.deps/xgrammar
-install -D zig-out/native/lib/libtfgrammar.so zig-out/native-hip/lib/libtfgrammar.so
 ```
 
 Start the server:
