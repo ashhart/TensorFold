@@ -1,5 +1,6 @@
 //! sparse_rows.cu for every CUDA family: an indexer over its streams' caches, each row by its position and stream.
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -10,6 +11,13 @@ const Driver = @import("driver.zig").Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 pub const dim = sparse_index.dim;
 pub const max_heads = sparse_index.max_heads;
@@ -47,12 +55,13 @@ pub const SparseRows = struct {
     mod: Module,
     scores: Function,
     lists: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !SparseRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.sparse_rows);
         errdefer mod.unload();
-        return .{ .mod = mod, .scores = try mod.function("tf_index_scores_rows"), .lists = try mod.function("tf_index_lists") };
+        return .{ .mod = mod, .scores = try mod.function("tf_index_scores_rows"), .lists = try mod.function("tf_index_lists"), .pdl = dependentLaunches(d) };
     }
 
     pub fn unload(x: *SparseRows) void {
@@ -82,7 +91,7 @@ pub const SparseRows = struct {
         a.add(@backingInt(sh.reduce));
         a.add(@as(i32, @intFromBool(sh.round_q)));
         const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + keys_a_block - 1) / keys_a_block), .y = @intCast(sh.rows), .z = 1 };
-        try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = @intCast(sh.h * dim * 2) }, s, &a);
+        try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = @intCast(sh.h * dim * 2), .pdl = x.pdl }, s, &a);
     }
 
     /// top i32 [rows, k] and picked i32 [rows] (topk_rows' out); list i32 [rows, hk, cap], counts i32 [rows, hk].
@@ -99,7 +108,7 @@ pub const SparseRows = struct {
         for ([_]u64{ list, counts }) |v| a.add(v);
         a.add(@as(i32, @intCast(l.hk)));
         a.add(@as(i32, @intCast(l.cap)));
-        try launch_.launch(x.lists, .{ .grid = .{ .x = @intCast(l.rows), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        try launch_.launch(x.lists, .{ .grid = .{ .x = @intCast(l.rows), .y = 1, .z = 1 }, .block = .{ .x = 256 }, .pdl = x.pdl }, s, &a);
     }
 };
 

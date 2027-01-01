@@ -1,5 +1,6 @@
 //! sparse_index.cu for every CUDA family: indexer scores of query rows over keys, and keys' block summaries.
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -9,6 +10,13 @@ const Driver = @import("driver.zig").Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 /// Key width; keys a scores block; query heads a row at most (their bf16 rows fill 16 KiB of shared memory).
 pub const dim = 128;
@@ -91,6 +99,7 @@ pub const SparseIndex = struct {
     scores_r8: Function,
     blocks: Function,
     open_blocks: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !SparseIndex {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -98,7 +107,7 @@ pub const SparseIndex = struct {
         errdefer mod.unload();
         var mod_r1 = try Module.load(d, kernels.sparse_index_r1);
         errdefer mod_r1.unload();
-        return .{ .mod = mod, .mod_r1 = mod_r1, .scores = try mod.function("tf_index_scores"), .scores_r1 = try mod_r1.function("tf_index_scores_r1"), .scores_r8 = try mod.function("tf_index_scores_r8"), .blocks = try mod.function("tf_index_blocks"), .open_blocks = try mod.function("tf_index_open_blocks") };
+        return .{ .mod = mod, .mod_r1 = mod_r1, .scores = try mod.function("tf_index_scores"), .scores_r1 = try mod_r1.function("tf_index_scores_r1"), .scores_r8 = try mod.function("tf_index_scores_r8"), .blocks = try mod.function("tf_index_blocks"), .open_blocks = try mod.function("tf_index_open_blocks"), .pdl = dependentLaunches(d) };
     }
 
     pub fn unload(x: *SparseIndex) void {
@@ -121,20 +130,20 @@ pub const SparseIndex = struct {
         a.add(@backingInt(sh.reduce));
         const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + keys_a_block - 1) / keys_a_block), .y = @intCast(sh.rows), .z = 1 };
         const smem: u32 = @intCast(sh.h * dim * 2 + sh.h * 4);
-        try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = smem }, s, &a);
+        try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = smem, .pdl = x.pdl }, s, &a);
     }
 
     /// runScores' scores, bit for bit, a row a block (tf_index_scores_r1): a key head read once for its query heads.
     pub fn runScoresR1(x: *const SparseIndex, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
-        return tiled(x.scores_r1, 1, s, q, k, w, counts, out, sh);
+        return tiled(x.scores_r1, 1, x.pdl, s, q, k, w, counts, out, sh);
     }
 
     /// runScores' scores, bit for bit, 8 rows a block (tf_index_scores_r8): a key head read once for the block's rows.
     pub fn runScoresR8(x: *const SparseIndex, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
-        return tiled(x.scores_r8, r8_rows, s, q, k, w, counts, out, sh);
+        return tiled(x.scores_r8, r8_rows, x.pdl, s, q, k, w, counts, out, sh);
     }
 
-    fn tiled(f: Function, comptime rows: usize, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
+    fn tiled(f: Function, comptime rows: usize, pdl: bool, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
         try checkScores(sh);
         if (sh.rows == 0 or sh.ld == 0) return;
         var a: launch_.Args = .{};
@@ -149,7 +158,7 @@ pub const SparseIndex = struct {
         a.add(@as(i32, @intCast(sh.rows)));
         const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + tile_keys - 1) / tile_keys), .y = @intCast((sh.rows + rows - 1) / rows), .z = 1 };
         const smem: u32 = @intCast(rows * (dim + sh.h) * 4);
-        try launch_.launch(f, .{ .grid = grid, .block = .{ .x = tile_keys }, .shared = smem }, s, &a);
+        try launch_.launch(f, .{ .grid = grid, .block = .{ .x = tile_keys }, .shared = smem, .pdl = pdl }, s, &a);
     }
 
     /// k bf16 key rows; out bf16 [summaries(b), os] (an open last block summarises the keys it has).
@@ -166,7 +175,7 @@ pub const SparseIndex = struct {
         a.add(@backingInt(b.summary));
         a.add(@as(i32, @intFromBool(b.unit)));
         const grid: launch_.Dim3 = .{ .x = @intCast(summaries(b)), .y = 1, .z = 1 };
-        try launch_.launch(x.blocks, .{ .grid = grid, .block = .{ .x = dim } }, s, &a);
+        try launch_.launch(x.blocks, .{ .grid = grid, .block = .{ .x = dim }, .pdl = x.pdl }, s, &a);
     }
 
     /// Each row's open block (ends i32 [rows] = t + 1, clamped to [0, b.n]) into out bf16 [rows, os], 0 if none.
@@ -184,7 +193,7 @@ pub const SparseIndex = struct {
         a.add(@as(i32, @intCast(b.block)));
         a.add(@backingInt(b.summary));
         a.add(@as(i32, @intFromBool(b.unit)));
-        try launch_.launch(x.open_blocks, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = dim } }, s, &a);
+        try launch_.launch(x.open_blocks, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = dim }, .pdl = x.pdl }, s, &a);
     }
 };
 

@@ -1,6 +1,7 @@
 // CUDA grouped FFN rows over the checkpoint's 4- or 8-bit MLX affine experts (group size 64).
 #include <cuda_bf16.h>
 #include <stdint.h>
+#include "common/qmm_frag.cuh"
 #include "common/reduce.cuh"
 
 struct AffineExpertShape {
@@ -14,11 +15,12 @@ __device__ float dot(const __nv_bfloat16 *input, const uint32_t *words, const __
     constexpr uint32_t mask = (1 << Bits) - 1;
     float acc = 0.0f;
     for (uint32_t group = 0; group < width / 64; ++group) {
-        const float s = __bfloat162float(scale[group]), b = __bfloat162float(bias[group]);
+        const float s = __bfloat162float(__ushort_as_bfloat16(__ldg(reinterpret_cast<const uint16_t *>(&scale[group])))),
+                    b = __bfloat162float(__ushort_as_bfloat16(__ldg(reinterpret_cast<const uint16_t *>(&bias[group]))));
         for (uint32_t i = lane; i < 64; i += 32) {
             const uint32_t index = group * 64 + i;
             const uint32_t bit = index * Bits;
-            const float code = float((words[bit / 32] >> (bit % 32)) & mask);
+            const float code = float((tf_common::ld_nc_evict_first32(words + bit / 32) >> (bit % 32)) & mask);
             const float w = __bfloat162float(__float2bfloat16_rn(__fmaf_rn(code, s, b)));
             acc = __fmaf_rn(__bfloat162float(input[index]), w, acc);
         }
@@ -30,6 +32,8 @@ template<int Bits, bool Up>
 __device__ void expert_rows(const __nv_bfloat16 *x, const int32_t *ids, const int32_t *source,
                             const uint32_t *words, const __nv_bfloat16 *scale, const __nv_bfloat16 *bias,
                             void *output, AffineExpertShape a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t pair = blockIdx.y, lane = threadIdx.x % 32;
     const uint32_t n = 4 * blockIdx.x + threadIdx.x / 32;
     const uint32_t width = Up ? a.width : a.inner, size = Up ? a.inner : a.width;

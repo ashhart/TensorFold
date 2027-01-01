@@ -8,8 +8,8 @@ namespace tf_wrows {
 
 // part_staged<D, NONE> bits per head; keys from values (vk_tile) built once per tile for key head kh's groups.
 template <int D>
-__device__ __forceinline__ void part_vo(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ vc,
-                                        const int* __restrict__ pos, const int* __restrict__ slot,
+__device__ __forceinline__ void part_vo(const __nv_bfloat16* q, const __nv_bfloat16* vc,
+                                        const int* pos, const int* slot,
                                         float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h,
                                         int hk, float scale, Vk vk, Pg g) {
     constexpr int DPL = D / 32, HW = 4, C = D / 8;
@@ -193,11 +193,11 @@ __device__ __noinline__ void merge_pg_odd_vo(const __nv_bfloat16* q, const __nv_
 
 // merge<D, NONE, true> over V-only pages (no window): its sums in its order, merge_pg_odd_vo as its replay.
 template <int D>
-__device__ __forceinline__ void merge_vo(const float* __restrict__ po, const float* __restrict__ pm,
-                                         const float* __restrict__ pl, __nv_bfloat16* __restrict__ out, int h, int hk,
-                                         int chunks, const __nv_bfloat16* __restrict__ q,
-                                         const __nv_bfloat16* __restrict__ vc, const int* __restrict__ pos,
-                                         const int* __restrict__ slot, float scale, Pg pg, Vk vk) {
+__device__ __forceinline__ void merge_vo(const float* po, const float* pm,
+                                         const float* pl, __nv_bfloat16* __restrict__ out, int h, int hk,
+                                         int chunks, const __nv_bfloat16* q,
+                                         const __nv_bfloat16* vc, const int* pos,
+                                         const int* slot, float scale, Pg pg, Vk vk) {
     const int64_t r = blockIdx.x;
     const int kh = blockIdx.y, G = h / hk;
     const int o = blockIdx.z * NT + threadIdx.x;

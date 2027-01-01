@@ -1,11 +1,19 @@
 //! Routed BF16 rows over rank-local 4- or 8-bit MLX affine tensors in their checkpoint layout.
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const Driver = @import("driver.zig").Driver;
 const launch = @import("launch.zig");
 const Module = @import("module.zig").Module;
 const Function = @import("module.zig").Function;
 const Stream = @import("stream.zig").Stream;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 pub const Shape = extern struct {
     width: u32,
@@ -41,6 +49,7 @@ pub const Arguments = struct {
 pub const Kernels = struct {
     image: Module,
     ops: [2][2]Function,
+    pdl: bool = false,
 
     pub fn load(driver: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -53,7 +62,7 @@ pub const Kernels = struct {
                 ops[i][j] = try image.function(name);
             }
         }
-        return .{ .image = image, .ops = ops };
+        return .{ .image = image, .ops = ops, .pdl = dependentLaunches(driver) };
     }
 
     pub fn deinit(self: *Kernels) void {
@@ -71,6 +80,7 @@ pub const Kernels = struct {
         try launch.launch(self.ops[@backingInt(precision)][@backingInt(direction)], .{
             .grid = .{ .x = (size + 3) / 4, .y = a.pairs },
             .block = .{ .x = 128 },
+            .pdl = self.pdl,
         }, s, &args);
     }
 };
