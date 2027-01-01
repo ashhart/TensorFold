@@ -389,39 +389,39 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     errdefer layout.deinit();
     try layout.requireDistilled();
     try api.tfvideo.requireAudioEncoder();
-    var driver = try cuda.Driver.open();
-    errdefer driver.close();
-    try @import("cuda_schedule.zig").apply(&driver, 0);
-    var ctx = try cuda.Context.init(&driver, 0);
-    errdefer ctx.deinit();
-    var stream = try cuda.Stream.init(&driver, true);
-    errdefer stream.deinit();
-    var kernels = try ltx2.kernels.Kernels.load(gpa, &driver);
-    errdefer kernels.unload();
+    // Allocate Host before CUDA init so ctx/stream/kernels keep stable pointers to `&h.driver`.
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
-    var name_buf: [256]u8 = undefined;
-    const device = ctx.name(&name_buf) catch "a CUDA GPU";
-    const startup = try std.fmt.allocPrint(gpa, "{s}: LTX-2.5 native CUDA audio-video engine ({s}, auto residency); 1 clip at a time, {d} held", .{ device, @tagName(layout.variant), Queue.depth });
-    errdefer gpa.free(startup);
     h.* = .{
         .gpa = gpa,
         .io = io,
         .layout = layout,
-        .driver = driver,
-        .ctx = ctx,
-        .stream = stream,
-        .kernels = kernels,
-        .startup = startup,
+        .driver = undefined,
+        .ctx = undefined,
+        .stream = undefined,
+        .kernels = undefined,
         .info_ = .{
             .name = "LTX-2.5",
             .text_generation = false,
             .lanes = 1,
             .plain_only = true,
             .video = limits(),
-            .startup = startup,
         },
     };
+    h.driver = try cuda.Driver.open();
+    errdefer h.driver.close();
+    try @import("cuda_schedule.zig").apply(&h.driver, 0);
+    h.ctx = try cuda.Context.init(&h.driver, 0);
+    errdefer h.ctx.deinit();
+    h.stream = try cuda.Stream.init(&h.driver, true);
+    errdefer h.stream.deinit();
+    h.kernels = try ltx2.kernels.Kernels.load(gpa, &h.driver);
+    errdefer h.kernels.unload();
+    var name_buf: [256]u8 = undefined;
+    const device = h.ctx.name(&name_buf) catch "a CUDA GPU";
+    h.startup = try std.fmt.allocPrint(gpa, "{s}: LTX-2.5 native CUDA audio-video engine ({s}, auto residency); 1 clip at a time, {d} held", .{ device, @tagName(h.layout.variant), Queue.depth });
+    errdefer gpa.free(h.startup);
+    h.info_.startup = h.startup;
     h.worker = try std.Thread.spawn(.{}, Host.run, .{h});
     return .{ .engine = .{ .ctx = h, .vtable = &Host.vtable }, .ctx = h, .close = Host.close };
 }
