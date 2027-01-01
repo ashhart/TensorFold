@@ -281,3 +281,116 @@ test "the factor_rows tail-warp fix outputs the closed form for every row (host 
         }
     }
 }
+
+test "lilicorr featuresBits uses zero heap allocations and bodygate stages through pinned GB10 paths" {
+    const cuda = @import("cuda");
+    const round = @import("cuda_lilicorr_round.zig");
+    const bodygate = @import("cuda_lilicorr_bodygate.zig");
+    var norm_w = [_]f32{ 1.0, 1.0, 1.0, 1.0, 1.0 };
+    var norm_b = [_]f32{ 0.0, 0.0, 0.0, 0.0, 0.0 };
+    var w: head.Weights = undefined;
+    w.feature_norm_w = &norm_w;
+    w.feature_norm_b = &norm_b;
+    var log_probs: [head.lattice]f32 = undefined;
+    for (&log_probs, 0..) |*lp, i| lp.* = -0.25 * @as(f32, @floatFromInt(i % head.topk));
+    var dst: [head.lattice * 5]u16 = @splat(0);
+    // failing_allocator proves stack-only feature calculation with zero per-round heap churn.
+    try round.featuresBits(std.testing.failing_allocator, &w, &log_probs, &dst);
+    var any_nonzero = false;
+    for (dst) |bits| if (bits != 0) {
+        any_nonzero = true;
+        break;
+    };
+    try std.testing.expect(any_nonzero);
+
+    const abi = cuda.abi;
+    const Fake = struct {
+        var bounce: [64 << 10]u8 align(16) = undefined;
+        var stage: [4096]u8 align(16) = undefined;
+        var dev_mem: [8]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
+        var dtoh_dst: usize = 0;
+        var htod_src: usize = 0;
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) abi.Result {
+            allocs += 1;
+            if (len == bounce.len) {
+                out.* = &bounce[0];
+                return abi.success;
+            }
+            if (len <= stage.len) {
+                out.* = &stage[0];
+                return abi.success;
+            }
+            return abi.error_not_ready;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) abi.Result {
+            frees += 1;
+            return abi.success;
+        }
+        fn ctxDev(out: *abi.Device) callconv(.c) abi.Result {
+            out.* = 0;
+            return abi.success;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .integrated) 1 else 0;
+            return abi.success;
+        }
+        fn dtoh(out_p: ?*anyopaque, _: abi.DevicePtr, len: usize) callconv(.c) abi.Result {
+            dtoh_dst = @intFromPtr(out_p.?);
+            @memcpy(@as([*]u8, @ptrCast(out_p.?))[0..len], dev_mem[0..len]);
+            return abi.success;
+        }
+        fn htod(_: abi.DevicePtr, src: ?*const anyopaque, len: usize, _: abi.Stream) callconv(.c) abi.Result {
+            htod_src = @intFromPtr(src.?);
+            @memcpy(dev_mem[0..len], @as([*]const u8, @ptrCast(src.?))[0..len]);
+            return abi.success;
+        }
+        fn evCreate(out: *abi.Event, _: c_uint) callconv(.c) abi.Result {
+            out.* = @ptrFromInt(0x71);
+            return abi.success;
+        }
+        fn evRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn evDone(_: abi.Event) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            return abi.success;
+        }
+    };
+    Fake.allocs = 0;
+    Fake.frees = 0;
+    Fake.dtoh_dst = 0;
+    Fake.htod_src = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuCtxGetDevice = Fake.ctxDev;
+    d.api.cuDeviceGetAttribute = Fake.devAttr;
+    d.api.cuMemcpyDtoH_v2 = Fake.dtoh;
+    d.api.cuMemcpyHtoDAsync_v2 = Fake.htod;
+    d.api.cuEventCreate = Fake.evCreate;
+    d.api.cuEventRecord = Fake.evRecord;
+    d.api.cuEventQuery = Fake.evDone;
+    d.api.cuEventSynchronize = Fake.evDone;
+    d.api.cuEventDestroy_v2 = Fake.evDone;
+    d.api.cuStreamSynchronize = Fake.sync;
+    cuda.download_stage.closeDriver(&d);
+    defer cuda.download_stage.closeDriver(&d);
+    defer cuda.copy_source.dropSpares(&d, cuda.copy_source.current());
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x7600) };
+    var out: [8]u8 = @splat(0);
+    try bodygate.downloadSync(&d, stream, &out, 0x2000);
+    try std.testing.expectEqual(@intFromPtr(&Fake.bounce[0]), Fake.dtoh_dst);
+    try std.testing.expectEqualSlices(u8, &Fake.dev_mem, &out);
+    const payload = [_]u8{ 9, 8, 7, 6, 5, 4, 3, 2 };
+    try bodygate.stageHostBytes(&d, stream, 0x2000, &payload);
+    try stream.synchronize();
+    try std.testing.expectEqual(@intFromPtr(&Fake.stage[0]), Fake.htod_src);
+    try std.testing.expect(Fake.htod_src != @intFromPtr(&payload[0]));
+    try std.testing.expectEqualSlices(u8, &payload, &Fake.dev_mem);
+    cuda.download_stage.closeDriver(&d);
+    try std.testing.expectEqual(Fake.allocs, Fake.frees);
+}

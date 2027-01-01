@@ -26,11 +26,23 @@ pub fn bf16BitsOf(x: f32) u16 {
     return @truncate(@as(u32, @bitCast(nvfp4.bf16(x))) >> 16);
 }
 
+/// Stages a host byte slice through cuda.copy_source pinned custody before async H2D.
+pub fn stageHostBytes(d: *const cuda.Driver, stream: cuda.Stream, dst: u64, bytes: []const u8) !void {
+    if (bytes.len == 0) return;
+    try cuda.copy_source.enqueue(d, dst, bytes, stream);
+}
+
+/// Synchronizes `stream` then downloads into pageable host memory via GB10 pinned bounce.
+pub fn downloadSync(d: *const cuda.Driver, stream: cuda.Stream, dst: []u8, src: u64) !void {
+    try stream.synchronize();
+    try cuda.memory.download(d, src, dst);
+}
+
 pub fn uploadFixtureBf16(d: *Draft, dst: u64, f: []const f32) !void {
     const bits = try d.gpa.alloc(u16, f.len);
     defer d.gpa.free(bits);
     for (f, 0..) |x, i| bits[i] = bf16BitsOf(x);
-    try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyHtoDAsync_v2(dst, bits.ptr, bits.len * 2, d.e.stream.handle), "cuMemcpyHtoDAsync fixture-upload");
+    try stageHostBytes(d.e.ctx.d, d.e.stream, dst, std.mem.sliceAsBytes(bits));
     try d.e.stream.synchronize();
 }
 
@@ -48,8 +60,7 @@ pub fn bodyGateStage(d: *Draft, io: std.Io, fix_dir: []const u8, dev: u64, rows:
     }
     const bytes = try d.gpa.alloc(u8, rows * dim * 2);
     defer d.gpa.free(bytes);
-    try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(bytes.ptr, dev, bytes.len, d.e.stream.handle), "cuMemcpyDtoHAsync body-gate");
-    try d.e.stream.synchronize();
+    try downloadSync(d.e.ctx.d, d.e.stream, bytes, dev);
     var worst_cos: f32 = 2.0;
     var worst_rel: f32 = 0.0;
     var bad: usize = 0;
@@ -150,39 +161,33 @@ pub fn deviceBodyFixtureAB(gpa: std.mem.Allocator, io: std.Io, d: *Draft, fix_di
             // one-shot L0 attention diagnostic: the partial stats + the merge output
             const stats = try gpa.alloc(u8, B * c.heads * c.chunks() * 4);
             defer gpa.free(stats);
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(stats.ptr, d.pm, stats.len, e.stream.handle), "DtoH pm");
-            try e.stream.synchronize();
+            try downloadSync(e.ctx.d, e.stream, stats, d.pm);
             const pm32 = std.mem.bytesAsSlice(f32, stats);
             std.debug.print("[body-gate] L0 PM row0 head0 chunks:", .{});
             for (0..c.chunks()) |ch| std.debug.print(" {e:.3}", .{pm32[(0 * c.heads + 0) * c.chunks() + ch]});
             std.debug.print("\n", .{});
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(stats.ptr, d.pl, stats.len, e.stream.handle), "DtoH pl");
-            try e.stream.synchronize();
+            try downloadSync(e.ctx.d, e.stream, stats, d.pl);
             const pl32 = std.mem.bytesAsSlice(f32, stats);
             std.debug.print("[body-gate] L0 PL row0 head0 chunks:", .{});
             for (0..c.chunks()) |ch| std.debug.print(" {e:.3}", .{pl32[(0 * c.heads + 0) * c.chunks() + ch]});
             std.debug.print("\n", .{});
             const sk = try gpa.alloc(u8, c.heads * 2);
             defer gpa.free(sk);
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(sk.ptr, l.sink, sk.len, e.stream.handle), "DtoH sink");
-            try e.stream.synchronize();
+            try downloadSync(e.ctx.d, e.stream, sk, l.sink);
             std.debug.print("[body-gate] L0 sinks:", .{});
             for (0..@min(c.heads, 8)) |h| std.debug.print(" {d:.3}", .{head.widenBits(std.mem.bytesToValue(u16, sk[h * 2 ..][0..2]))});
             std.debug.print("\n", .{});
             // the ring readback: the golden upload as the kernel sees it (rows 0..35, layer 0)
             const rb = try gpa.alloc(u8, n_ctx * width * 2);
             defer gpa.free(rb);
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(rb.ptr, ring.ptr, rb.len, e.stream.handle), "DtoH ringK");
-            try e.stream.synchronize();
+            try downloadSync(e.ctx.d, e.stream, rb, ring.ptr);
             try std.Io.Dir.cwd().writeFile(d.e.io, .{ .sub_path = "/tmp/our_ringk0.u16", .data = rb });
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(rb.ptr, ring.ptr + W * width * 2, rb.len, e.stream.handle), "DtoH ringV");
-            try e.stream.synchronize();
+            try downloadSync(e.ctx.d, e.stream, rb, ring.ptr + W * width * 2);
             try std.Io.Dir.cwd().writeFile(d.e.io, .{ .sub_path = "/tmp/our_ringv0.u16", .data = rb });
             // the merge output
             const att = try gpa.alloc(u8, B * H * 2);
             defer gpa.free(att);
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(att.ptr, d.att, att.len, e.stream.handle), "DtoH att");
-            try e.stream.synchronize();
+            try downloadSync(e.ctx.d, e.stream, att, d.att);
             try std.Io.Dir.cwd().writeFile(d.e.io, .{ .sub_path = "/tmp/our_att0.u16", .data = att });
             std.debug.print("[body-gate] L0 diagnostics dumped: ring k/v + att\n", .{});
         }
@@ -191,8 +196,7 @@ pub fn deviceBodyFixtureAB(gpa: std.mem.Allocator, io: std.Io, d: *Draft, fix_di
             // post-merge diagnostic: d.att as the kernel produced it
             const att = try gpa.alloc(u8, B * H * 2);
             defer gpa.free(att);
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(att.ptr, d.att, att.len, e.stream.handle), "DtoH att");
-            try e.stream.synchronize();
+            try downloadSync(e.ctx.d, e.stream, att, d.att);
             try std.Io.Dir.cwd().writeFile(d.e.io, .{ .sub_path = "/tmp/our_att0.u16", .data = att });
             // the ISOLATED o_proj gate: the fixture's pre-o_proj attention through OUR dense
             const gatt = try readFixtureF32(io, gpa, fix_dir, "L0_att.f32", B * H);
@@ -229,8 +233,7 @@ pub fn deviceBodyFixtureAB(gpa: std.mem.Allocator, io: std.Io, d: *Draft, fix_di
     try e.stream.synchronize();
     const words = try gpa.alloc(u8, B * (3 + 2 * 20) * 4);
     defer gpa.free(words);
-    try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoHAsync_v2(words.ptr, d.words, words.len, e.stream.handle), "cuMemcpyDtoHAsync body-gate words");
-    try e.stream.synchronize();
+    try downloadSync(e.ctx.d, e.stream, words, d.words);
     const w32 = std.mem.bytesAsSlice(u32, words);
     const gold_ids = try readFixtureF32(io, gpa, fix_dir, "cand_ids.f32", B * 64);
     defer gpa.free(gold_ids);

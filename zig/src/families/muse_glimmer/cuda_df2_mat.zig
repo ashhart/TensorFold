@@ -93,7 +93,7 @@ pub const BlockEmbed = struct {
         if (target_w.nvfp4 == null and target_w.config.dtype != .bf16) return error.UnsupportedDtype;
         var host: [16]u32 = @splat(mask_tok);
         if (block > host.len) return error.UnsupportedDrafterBlock;
-        try d.check(d.api.cuMemcpyHtoD_v2(ids, &host, block * @sizeOf(u32)), "cuMemcpyHtoD");
+        try cuda.copy_source.synchronousCopy(d, ids, std.mem.sliceAsBytes(host[0..block]), std.heap.page_allocator);
         const rows: ?cuda.embed_rows.EmbedRows = if (target_w.nvfp4 == null) try cuda.embed_rows.EmbedRows.load(d) else null;
         return .{ .d = d, .ids = ids, .rows = rows };
     }

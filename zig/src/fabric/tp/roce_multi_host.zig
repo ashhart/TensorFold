@@ -12,4 +12,5 @@ test {
     _ = @import("roce_multi_wait_test.zig");
     _ = @import("roce_multi_session.zig");
     _ = @import("roce_multi.zig");
+    _ = @import("nccl.zig");
 }

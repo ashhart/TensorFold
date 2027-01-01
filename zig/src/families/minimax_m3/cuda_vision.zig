@@ -86,7 +86,7 @@ pub const Tower = struct {
 
     fn up(t: *Tower, bytes: []const u8) !u64 {
         const p = try t.alloc(bytes.len);
-        try t.d.check(t.d.api.cuMemcpyHtoD_v2(p, bytes.ptr, bytes.len), "cuMemcpyHtoD");
+        if (bytes.len > 0) try cuda.copy_source.synchronousCopy(t.d, p, bytes, t.gpa);
         return p;
     }
 
@@ -226,8 +226,8 @@ pub const Tower = struct {
                 sn[i * 39 + j] = @sin(a);
             }
         }
-        try t.d.check(t.d.api.cuMemcpyHtoD_v2(t.cs, cs.ptr, cs.len * 4), "cuMemcpyHtoD");
-        try t.d.check(t.d.api.cuMemcpyHtoD_v2(t.sn, sn.ptr, sn.len * 4), "cuMemcpyHtoD");
+        try cuda.copy_source.synchronousCopy(t.d, t.cs, std.mem.sliceAsBytes(cs), t.gpa);
+        try cuda.copy_source.synchronousCopy(t.d, t.sn, std.mem.sliceAsBytes(sn), t.gpa);
     }
 };
 

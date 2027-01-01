@@ -134,6 +134,13 @@ pub fn attach(f: *fwd.Forward, ssd_state: *?*State) !void {
     ssd_state.* = null;
 }
 
+/// Stages a host pointer table through cuda.copy_source pinned custody before async H2D.
+pub fn uploadPointerTable(d: *const cuda.Driver, stream: cuda.Stream, dst: u64, words: []const u64) !void {
+    const bytes = std.mem.sliceAsBytes(words);
+    if (bytes.len == 0) return;
+    try cuda.copy_source.enqueue(d, dst, bytes, stream);
+}
+
 const CudaTableWriter = struct {
     r: *run.Runner,
     mxfp4: bool = false,
@@ -141,31 +148,20 @@ const CudaTableWriter = struct {
     pub fn uploadLayer(self: CudaTableWriter, checkpoint_layer: u32, tables: [3][]const u64) !void {
         var nb: [64]u8 = undefined;
         if (self.mxfp4) {
-            const bytes = std.mem.sliceAsBytes(tables[0]);
             const role = try std.fmt.bufPrint(&nb, "s.L{d}.rel.row_ptrs", .{checkpoint_layer});
             const dst = self.r.addressOf(role) orelse return error.PointerTableMissing;
-            try self.r.d.check(
-                self.r.d.api.cuMemcpyHtoDAsync_v2(dst, bytes.ptr, bytes.len, self.r.stream.handle),
-                "cuMemcpyHtoDAsync",
-            );
+            try uploadPointerTable(self.r.d, self.r.stream, dst, tables[0]);
             return;
         }
         const ex_roles = [_][]const u8{ "tp_g", "tp_u", "tp_d" };
         const gm_roles = [_][]const u8{ "tg", "tu", "td" };
         for (0..3) |p| {
-            const bytes = std.mem.sliceAsBytes(tables[p]);
             const ex_name = try std.fmt.bufPrint(&nb, "s.L{d}.ex.{s}", .{ checkpoint_layer, ex_roles[p] });
             const ex_dst = self.r.addressOf(ex_name) orelse return error.PointerTableMissing;
-            try self.r.d.check(
-                self.r.d.api.cuMemcpyHtoDAsync_v2(ex_dst, bytes.ptr, bytes.len, self.r.stream.handle),
-                "cuMemcpyHtoDAsync",
-            );
+            try uploadPointerTable(self.r.d, self.r.stream, ex_dst, tables[p]);
             const gm_name = try std.fmt.bufPrint(&nb, "s.L{d}.gm.{s}", .{ checkpoint_layer, gm_roles[p] });
             if (self.r.addressOf(gm_name)) |gm_dst| {
-                try self.r.d.check(
-                    self.r.d.api.cuMemcpyHtoDAsync_v2(gm_dst, bytes.ptr, bytes.len, self.r.stream.handle),
-                    "cuMemcpyHtoDAsync",
-                );
+                try uploadPointerTable(self.r.d, self.r.stream, gm_dst, tables[p]);
             }
         }
     }
@@ -243,4 +239,67 @@ pub fn gluePrefill(f: *fwd.Forward, r: *run.Runner, c: *const calls.Call) !void 
         }
     }
     _ = try st.runtime.ensureLayer(L, st.ids_host.items[0..out_n], CudaTableWriter{ .r = r });
+}
+
+test "ssd_expert_cuda uploadPointerTable stages pointer tables through copy_source pinned custody" {
+    const abi = cuda.abi;
+    const Fake = struct {
+        var pinned: [4096]u8 align(16) = undefined;
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        var htod_src: usize = 0;
+        var landed: [24]u8 = @splat(0);
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) abi.Result {
+            if (len > pinned.len) return abi.error_not_ready;
+            allocs += 1;
+            out.* = &pinned[0];
+            return abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) abi.Result {
+            frees += 1;
+            return abi.success;
+        }
+        fn htod(_: abi.DevicePtr, src: ?*const anyopaque, len: usize, _: abi.Stream) callconv(.c) abi.Result {
+            htod_src = @intFromPtr(src.?);
+            @memcpy(landed[0..@min(len, landed.len)], @as([*]const u8, @ptrCast(src.?))[0..@min(len, landed.len)]);
+            return abi.success;
+        }
+        fn evCreate(out: *abi.Event, _: c_uint) callconv(.c) abi.Result {
+            out.* = @ptrFromInt(0x70);
+            return abi.success;
+        }
+        fn evRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn evDone(_: abi.Event) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            return abi.success;
+        }
+    };
+    Fake.allocs = 0;
+    Fake.frees = 0;
+    Fake.htod_src = 0;
+    Fake.landed = @splat(0);
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuMemcpyHtoDAsync_v2 = Fake.htod;
+    d.api.cuEventCreate = Fake.evCreate;
+    d.api.cuEventRecord = Fake.evRecord;
+    d.api.cuEventQuery = Fake.evDone;
+    d.api.cuEventSynchronize = Fake.evDone;
+    d.api.cuEventDestroy_v2 = Fake.evDone;
+    d.api.cuStreamSynchronize = Fake.sync;
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x7500) };
+    defer cuda.copy_source.dropSpares(&d, cuda.copy_source.current());
+    const table = [_]u64{ 0x1000, 0x2000, 0x3000 };
+    try uploadPointerTable(&d, stream, 0x9000, &table);
+    try stream.synchronize();
+    try std.testing.expectEqual(@intFromPtr(&Fake.pinned[0]), Fake.htod_src);
+    try std.testing.expect(Fake.htod_src != @intFromPtr(&table[0]));
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&table), &Fake.landed);
+    try std.testing.expectEqual(@as(usize, 1), Fake.allocs);
+    try std.testing.expectEqual(@as(usize, 1), Fake.frees);
 }
