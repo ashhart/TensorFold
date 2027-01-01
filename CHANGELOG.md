@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Stream NemoChonk CUDA MXFP4 MoE expert weights with `evict_first`, SMEM `w2` `cp.async`, `uint4` combine, and `sm_90+` PDL hooks.
+
 - NemoChonk CUDA: enable graph-captured MoE overlap with exact NCCL/RoCE guards and remove redundant decode sync (#13070).
 
 - NemoChonk: fail closed on invalid `num_residuals`, non-finite float parameters, and unknown `router_bias_space` values during config loading (#13047).
