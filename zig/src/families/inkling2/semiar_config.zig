@@ -1,5 +1,7 @@
 //! Semi-AR block-causal DFlash2: the public five-layer geometry and the config.json read before any weight upload.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.UnsupportedSemiARConfig);
 
 pub const architecture = "SemiARBlockCausalDFlash2";
 pub const hidden: usize = 2304;
@@ -134,25 +136,18 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) Error!Config {
 
 /// A JSON integer at `key`, or null when the file omits it; a present value that is not a non-negative one is refused.
 fn int(o: std.json.ObjectMap, key: []const u8) Error!?i64 {
-    const v = o.get(key) orelse return null;
-    if (v != .integer or v.integer < 0) return error.UnsupportedSemiARConfig;
-    return v.integer;
+    return cf.maybeInt(i64, o, key, .refused, .{});
 }
 
 /// A JSON number at `key`, or null when the file omits it.
 fn num(o: std.json.ObjectMap, key: []const u8) Error!?f64 {
-    const v = o.get(key) orelse return null;
-    return try number(v);
+    const out = (try cf.maybeFloat(o, key, .refused)) orelse return null;
+    return if (std.math.isFinite(out)) out else error.UnsupportedSemiARConfig;
 }
 
 fn number(v: std.json.Value) Error!f64 {
-    const out: f64 = switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => return error.UnsupportedSemiARConfig,
-    };
-    if (!std.math.isFinite(out)) return error.UnsupportedSemiARConfig;
-    return out;
+    const out = try cf.float(v);
+    return if (std.math.isFinite(out)) out else error.UnsupportedSemiARConfig;
 }
 
 /// A field the file may give at the root and under `dflash_config`; `parse` has already matched the two copies.
