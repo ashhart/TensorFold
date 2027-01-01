@@ -27,7 +27,6 @@ const Allocator = std.mem.Allocator;
 
 const D = fz.D;
 const WIDE = fz.WIDE;
-const LAYERS = fz.LAYERS;
 const VOCAB = fz.VOCAB;
 const PLE_TAIL = fz.PLE_TAIL;
 const GROUPS = fz.GROUPS;

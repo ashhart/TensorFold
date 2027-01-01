@@ -2,6 +2,7 @@
 const std = @import("std");
 const affine = @import("spec.zig");
 const rope_config = @import("rope_config");
+const agnes_config = @import("agnes.zig");
 const checkpoint_config = @import("checkpoint_config");
 
 pub const Kind = enum { linear_attention, sparse_attention };
@@ -26,6 +27,7 @@ pub const Config = struct {
     head_dim: usize,
     rotary_dim: usize,
     rope_theta: f64,
+    yarn: usize = 0, // the YaRN factor the config asks for at every length; 0 is plain RoPE
     key_heads: usize,
     value_heads: usize,
     key_dim: usize,
@@ -140,7 +142,7 @@ fn object(v: std.json.Value) !std.json.ObjectMap {
     return if (v == .object) v.object else error.InvalidFlashConfig;
 }
 
-fn integer(v: std.json.Value) !usize {
+pub fn integer(v: std.json.Value) !usize {
     if (v != .integer or v.integer < 0) return error.InvalidFlashInteger;
     return std.math.cast(usize, v.integer) orelse error.InvalidFlashInteger;
 }
@@ -155,7 +157,7 @@ fn optional(o: std.json.ObjectMap, name: []const u8, default: usize) !usize {
     return if (o.get(name)) |v| try integer(v) else default;
 }
 
-fn number(v: std.json.Value) !f64 {
+pub fn number(v: std.json.Value) !f64 {
     const value: f64 = switch (v) {
         .integer => |x| @floatFromInt(x),
         .float => |x| x,
@@ -310,10 +312,16 @@ fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_hip: bool) !Config
     }
     const rope = (rope_config.params(text) catch return error.InvalidFlashConfig) orelse std.json.ObjectMap.empty;
     // `--context` sets Metal's YaRN factor, never the config
-    if (rope_config.scaled(text, rope)) |key| {
-        std.log.warn("Flash Next config.json: {s} asks for scaled RoPE (YaRN); this reader runs plain RoPE", .{key});
-        return error.UnsupportedFlashRope;
+    const agnes = agnes_config.is(tag.string);
+    if (agnes and allow_hip) {
+        std.log.warn("Flash Next HIP does not serve Agnes 3.1 Pro; it runs on Metal", .{});
+        return error.NotFlashNext;
     }
+    const yarn: usize = if (agnes and agnes_config.yarn(text, rope)) 4 else 0;
+    if (yarn == 0) if (rope_config.scaled(text, rope)) |key| {
+        std.log.warn("Flash Next config.json: {s} asks for scaled RoPE (YaRN); this reader runs {s}", .{ key, if (agnes) "Agnes 3.1 Pro's own YaRN x4 only" else "plain RoPE" });
+        return error.UnsupportedFlashRope;
+    };
     const hidden = try required(text, "hidden_size");
     const heads = try required(text, "num_attention_heads");
     const head_dim = if (text.get("head_dim")) |v| if (v == .null or (v == .integer and v.integer == 0)) hidden / heads else try integer(v) else hidden / heads;
@@ -335,6 +343,7 @@ fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_hip: bool) !Config
         .head_dim = head_dim,
         .rotary_dim = @intFromFloat(@as(f64, @floatFromInt(head_dim)) * partial),
         .rope_theta = try number(rope_config.pick(rope, text, "rope_theta", .params) orelse .{ .float = 10_000_000 }),
+        .yarn = yarn,
         .key_heads = try required(text, "linear_num_key_heads"),
         .value_heads = try required(text, "linear_num_value_heads"),
         .key_dim = try required(text, "linear_key_head_dim"),
@@ -360,7 +369,7 @@ fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_hip: bool) !Config
         .ngram_divisor = try optional(text, "make_ngram_vocab_size_divisible_by", 128),
         .ngram_shards = try optional(text, "split_ngram_parts", 128),
         .seed = try optional(text, "seed", 1234),
-        .mtp = try mtpConfig(text),
+        .mtp = if (agnes) .{} else try mtpConfig(text), // Agnes declares a head its checkpoint does not ship
         .mrope_interleaved = try boolean(rope, "mrope_interleaved", true),
         .mrope_section = .{ 11, 11, 10 },
         .global_affine = if (modelopt) .{ .bits = 4, .group = 16 } else if (exl3) try affine.Spec.init(4, 32) else try spec(quant, null),
@@ -386,7 +395,7 @@ fn parseWith(gpa: std.mem.Allocator, bytes: []const u8, allow_hip: bool) !Config
     if (kinds != .array or kinds.array.items.len != c.layers) return error.InvalidFlashLayers;
     for (kinds.array.items, 0..) |v, i| {
         if (v != .string) return error.InvalidFlashLayers;
-        c.kinds[i] = if (std.mem.eql(u8, v.string, "linear_attention")) .linear_attention else if (std.mem.eql(u8, v.string, "sparse_attention") or std.mem.eql(u8, v.string, "full_attention")) .sparse_attention else return error.InvalidFlashLayers;
+        c.kinds[i] = agnes_config.layerKind(v.string, agnes) orelse return error.InvalidFlashLayers;
     }
     if (text.get("ple_layer_ids")) |v| if (v != .null) {
         if (v != .array) return error.InvalidFlashNgram;

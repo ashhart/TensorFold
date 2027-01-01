@@ -4,6 +4,7 @@ const std = @import("std");
 pub const Id = enum {
     flashnext_125b,
     qwen4_35b,
+    agnes_198b,
 };
 
 pub const Shape = struct {
@@ -43,6 +44,8 @@ pub const Shape = struct {
     trained: usize,
     default_capacity: usize,
     yarn_factor: usize,
+    yarn_always: bool = false, // trained with YaRN on, so short windows use it too
+    max_pos: usize, // config.json's max_position_embeddings
     eps: f32,
 
     pub fn wide(s: Shape) usize {
@@ -146,7 +149,22 @@ pub const Shape = struct {
     }
 
     pub fn maxContext(s: Shape) usize {
-        return s.trained * s.yarn_factor + 64;
+        return s.maxWindow() + 64;
+    }
+
+    /// The longest `--context`: YaRN's reach, or the config's own limit where the model always runs YaRN.
+    pub fn maxWindow(s: Shape) usize {
+        return if (s.yarn_always) s.max_pos else s.trained * s.yarn_factor;
+    }
+
+    /// The rotary factor of a `window`-token load; 0 is plain RoPE.
+    pub fn rotaryFactor(s: Shape, window: usize) f64 {
+        return if (s.yarn_always or window > s.trained) @floatFromInt(s.yarn_factor) else 0;
+    }
+
+    /// Whether a layer is Flash Next 125B's, so its recorded kernels apply unedited; only the layer count may differ.
+    pub fn recorded(s: Shape) bool {
+        return s.id != .qwen4_35b;
     }
 
     pub fn allowsYarn(s: Shape) bool {
@@ -189,6 +207,7 @@ pub const flashnext_125b: Shape = .{
     .ngram_heads = 8,
     .ngram_shards = 128,
     .trained = 262_144,
+    .max_pos = 262_144,
     .default_capacity = 262_144,
     .yarn_factor = 4,
     .eps = 1e-6,
@@ -229,17 +248,37 @@ pub const qwen4_35b: Shape = .{
     .ngram_heads = 8,
     .ngram_shards = 128,
     .trained = 1_048_576,
+    .max_pos = 1_048_576,
     .default_capacity = 262_144,
     .yarn_factor = 1,
     .eps = 1e-6,
 };
 
-pub const all = [_]Shape{ flashnext_125b, qwen4_35b };
+/// Agnes 3.1 Pro: Flash Next 125B's layers, 56 of them, with YaRN x4 at every length.
+pub const agnes_198b: Shape = agnes: {
+    var s = flashnext_125b;
+    s.id = .agnes_198b;
+    s.name = "agnes-3.1-pro";
+    s.layers = 56;
+    s.yarn_always = true;
+    s.max_pos = 1_000_000;
+    break :agnes s;
+};
+
+pub const all = [_]Shape{ flashnext_125b, qwen4_35b, agnes_198b };
+
+/// The most layers any shape has: the size of per-layer arrays.
+pub const max_layers = most: {
+    var n: usize = 0;
+    for (all) |s| n = @max(n, s.layers);
+    break :most n;
+};
 
 pub fn of(id: Id) Shape {
     return switch (id) {
         .flashnext_125b => flashnext_125b,
         .qwen4_35b => qwen4_35b,
+        .agnes_198b => agnes_198b,
     };
 }
 
@@ -279,7 +318,8 @@ pub fn firstMismatch(c: anytype, s: Shape) ?[]const u8 {
     if (c.ngram != s.ngram) return "ngram_size";
     if (c.ngram_heads != s.ngram_heads) return "heads_per_ngram";
     if (c.ngram_shards != s.ngram_shards) return "split_ngram_parts";
-    if (c.max_pos != s.trained) return "max_position_embeddings";
+    if (c.max_pos != s.max_pos) return "max_position_embeddings";
+    if (c.yarn != (if (s.yarn_always) s.yarn_factor else 0)) return "rope_parameters";
     for (0..s.layers) |i| {
         const want = @as(@TypeOf(c.kinds[i]), if (s.isLinearLayer(i)) .linear_attention else .sparse_attention);
         if (c.kinds[i] != want) return "layer_types";
@@ -294,7 +334,7 @@ pub fn firstMismatch(c: anytype, s: Shape) ?[]const u8 {
     return null;
 }
 
-/// Select one of the two supported Flash Next shapes, refusing any mixed or unsupported geometry.
+/// Select one of the supported Flash Next shapes, refusing any mixed or unsupported geometry.
 pub fn matchConfig(c: anytype) error{UnsupportedFlashShape}!Shape {
     for (all) |s| if (firstMismatch(c, s) == null) return s;
     return error.UnsupportedFlashShape;
@@ -303,6 +343,7 @@ pub fn matchConfig(c: anytype) error{UnsupportedFlashShape}!Shape {
 /// Closest explicit shape by hidden_size/layers for diagnostic mismatch reporting.
 pub fn nearest(c: anytype) Shape {
     if (c.hidden == qwen4_35b.hidden or c.layers == qwen4_35b.layers) return qwen4_35b;
+    if (c.layers == agnes_198b.layers) return agnes_198b;
     return flashnext_125b;
 }
 
@@ -394,6 +435,7 @@ const FakeConfig = struct {
     head_dim: usize,
     rotary_dim: usize,
     rope_theta: f64,
+    yarn: usize = 0,
     key_heads: usize,
     value_heads: usize,
     key_dim: usize,
@@ -433,7 +475,8 @@ fn fakeFor(s: Shape) FakeConfig {
         .hc_count = s.hc_count,
         .hc_lowrank = s.hc_lowrank,
         .vocab = s.vocab,
-        .max_pos = s.trained,
+        .max_pos = s.max_pos,
+        .yarn = if (s.yarn_always) s.yarn_factor else 0,
         .layers = s.layers,
         .eps = s.eps,
         .heads = s.heads,

@@ -27,7 +27,8 @@ pub const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
 pub const D = @import("flashnext_memory").prompt.D;
 pub const WIDE = @import("flashnext_memory").prompt.WIDE;
-pub const LAYERS = 48;
+pub const LAYERS = 48; // the 125B's, which the two-Mac pair and SSD experts are built for
+pub const MAX_LAYERS = @import("flashnext_memory").shape.max_layers;
 pub const VOCAB = 248320;
 pub const window_config = @import("window_config.zig");
 pub const WindowSettings = window_config.Settings;
