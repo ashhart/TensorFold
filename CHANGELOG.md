@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
+
 - Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
 
 - Remove four unwired prototype islands (25 dead files) and ratchet unwired-island baseline to 95 (#12978)
