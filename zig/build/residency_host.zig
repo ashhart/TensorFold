@@ -41,6 +41,8 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
     const epoch_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/queue_epoch_test.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
     const epoch_run = b.addRunArtifact(b.addTest(.{ .root_module = epoch_mod, .filters = &.{"queue epoch:"} }));
     b.step("test-metal-queue-epoch-host", "Metal faulted command-queue epoch recovery and circuit breaker without devices").dependOn(&epoch_run.step);
+    const load_budget_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/load_budget.zig"), .target = b.graph.host, .optimize = optimize });
+    b.step("test-load-budget-host", "Core load budget limits, cache math and ledger bounds without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = load_budget_mod, .filters = &.{"load budget:"} })).step);
     const residency = b.step("test-metal-residency-host", "Unique residency allocations, limits, flags and lifetimes without devices");
     residency.dependOn(&run.step);
     residency.dependOn(&first_touch_run.step);
