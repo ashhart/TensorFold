@@ -146,11 +146,11 @@ test "a drafter copies a bf16 head where its family asks for it, and drafts on t
     try t.expectEqual(null, on.copied());
 }
 
-test "every matrix of a drafter rounds in its upload buffer, down to one tap" {
+test "every matrix of a drafter rounds in its upload buffer, down to one tap and up to a wide selector" {
     var c = wide;
-    for ([_][3]u32{ .{ 2688, 7168, 1 }, .{ 2688, 7168, 5 }, .{ 2560, 64, 1 } }) |s| {
-        c.hidden, c.intermediate, c.tap_count = s;
-        for ([_]u32{ 2 * c.intermediate, c.tapWidth(), c.qWidth(), c.kvWidth(), c.dynamicWidth(), c.rank }) |other| {
+    for ([_][4]u32{ .{ 2688, 7168, 1, 256 }, .{ 2688, 7168, 5, 256 }, .{ 2688, 1344, 1, 4096 }, .{ 512, 64, 1, 256 } }) |s| {
+        c.hidden, c.intermediate, c.tap_count, c.rank = s;
+        for ([_]u32{ 2 * c.intermediate, c.tapWidth(), c.qWidth(), c.kvWidth(), c.dynamicWidth(), c.rank, 1024 }) |other| {
             try t.expect(@import("nvfp4_draft.zig").stageBytes(c.hidden, other) <= dense.stageBytes(c));
         }
     }

@@ -27,7 +27,7 @@ pub fn kind(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) []const u8 {
     return if (dflash2_config.declared(gpa, io, dir)) "DFlash2" else "LiLiCorr";
 }
 
-/// The bytes a DFlash2 drafter adds to the load's estimate: its tensor file, as stored. LiLiCorr's stay uncounted.
+/// The bytes a DFlash2 drafter adds to the load's estimate: its file's, the most at either width. LiLiCorr's: none.
 pub fn weightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     if (!dflash2_config.declared(gpa, io, dir)) return 0;
     const path = try std.fs.path.join(gpa, &.{ dir, "model.safetensors" });

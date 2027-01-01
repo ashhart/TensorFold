@@ -24,55 +24,68 @@ pub const Rounder = struct {
     /// The BF16 rows [n, k] at the start of `l`'s stage as one lane weight; its codes and scales pass through the rest.
     pub fn lane(r: *const Rounder, l: bf16.Loader, n: usize, k: usize) !cuda.qmmf.Weight {
         const at = try Stage.of(n, k, l.stage.len);
-        const p = l.stage.ptr;
+        const w = try r.open(l, at, l.stage.ptr, n * k, n, k);
+        try r.put(l, at, w, 0, n);
+        return w;
+    }
+
+    /// An NVFP4 copy of the bf16 lane weight `w`, `copy_rows` at a time out of its tiles through the host.
+    pub fn copy(r: *const Rounder, l: bf16.Loader, w: cuda.qmmf.Weight) !cuda.qmmf.Weight {
+        if (w.mode != .bf16) return error.DraftOperatorShape;
+        const k: usize = w.k;
+        const at = try Stage.of(copy_rows, k, l.stage.len);
+        const out = try r.open(l, at, w.codes, w.npad * k, w.n, k); // the padding rows are zero
+        const host = try l.a.alloc(u16, 2 * copy_rows * k);
+        defer l.a.free(host);
+        const from: cuda.DeviceBuffer = .{ .d = l.s.d, .ptr = w.codes, .len = w.npad * k * 2, .borrowed = true };
+        var row: usize = 0;
+        while (row < w.n) : (row += copy_rows) {
+            const tiles = host[0 .. @min(copy_rows, w.npad - row) * k];
+            const rows = host[copy_rows * k ..][0..tiles.len];
+            try from.download(row * k * 2, std.mem.sliceAsBytes(tiles));
+            untile(tiles, rows, k);
+            try l.stage.upload(0, std.mem.sliceAsBytes(rows));
+            try r.put(l, at, out, row, @min(copy_rows, w.n - row));
+        }
+        return out;
+    }
+
+    /// An unfilled lane weight [n, k] under the one scale of its `count` BF16 values at `values`, in any order.
+    fn open(r: *const Rounder, l: bf16.Loader, at: Stage, values: u64, count: usize, n: usize, k: usize) !cuda.qmmf.Weight {
         var a: cuda.Args = .{};
-        a.add(p);
-        a.add(@as(c_longlong, @intCast(n * k)));
-        a.add(p + at.scale);
+        a.add(values);
+        a.add(@as(c_longlong, @intCast(count)));
+        a.add(l.stage.ptr + at.scale);
         try cuda.launch.launch(r.amax, .{ .grid = .{ .x = 1 }, .block = .{ .x = 1024 } }, l.s, &a);
-        const groups = n * k / group;
-        var b: cuda.Args = .{};
-        b.add(p);
-        b.add(p + at.scale);
-        b.add(@as(c_longlong, @intCast(groups))); // the groups under one scale: all
-        b.add(@as(c_longlong, @intCast(groups)));
-        b.add(p + at.codes);
-        b.add(p + at.scales);
-        try cuda.launch.launch(r.codes, .{ .grid = .{ .x = @intCast((groups + 255) / 256) }, .block = .{ .x = 256 } }, l.s, &b);
+        try l.s.synchronize();
+        var scale: f32 = undefined;
+        try l.stage.download(at.scale, std.mem.asBytes(&scale));
         const npad = cuda.modelopt.padded(n);
         const words = try l.buffers.alloc(l.a, l.s.d, npad * k / 2);
         const tiles = try l.buffers.alloc(l.a, l.s.d, npad * k / group);
-        try l.pack.fp4Lane(l.s, p + at.codes, p + at.scales, words.ptr, tiles.ptr, n, k);
-        try l.s.synchronize(); // the next projection reuses the stage
-        var scale: f32 = undefined;
-        try l.stage.download(at.scale, std.mem.asBytes(&scale));
         return cuda.nvfp4.weight(words.ptr, tiles.ptr, scale, n, k);
     }
 
-    /// An NVFP4 copy of the bf16 lane weight `w`: its rows come back through the host, `step` at a time.
-    pub fn copy(r: *const Rounder, l: bf16.Loader, w: cuda.qmmf.Weight) !cuda.qmmf.Weight {
-        if (w.mode != .bf16) return error.DraftOperatorShape;
-        const step = 1024;
-        const n: usize = w.n;
+    /// The stage's first `n` BF16 rows, rounded under that scale, as `w`'s from `row`, a whole number of tiles, on.
+    fn put(r: *const Rounder, l: bf16.Loader, at: Stage, w: cuda.qmmf.Weight, row: usize, n: usize) !void {
+        const p = l.stage.ptr;
         const k: usize = w.k;
-        const host = try l.a.alloc(u16, 2 * step * k);
-        defer l.a.free(host);
-        var own = l;
-        own.stage = try cuda.DeviceBuffer.alloc(l.s.d, Stage.bytes(n, k));
-        defer own.stage.free();
-        defer own.settle();
-        const from: cuda.DeviceBuffer = .{ .d = l.s.d, .ptr = w.codes, .len = @as(usize, w.npad) * k * 2, .borrowed = true };
-        var at: usize = 0;
-        while (at < n) : (at += step) {
-            const tiles = host[0 .. @min(step, w.npad - at) * k];
-            const rows = host[step * k ..][0..tiles.len];
-            try from.download(at * k * 2, std.mem.sliceAsBytes(tiles));
-            untile(tiles, rows, k);
-            try own.stage.upload(at * k * 2, std.mem.sliceAsBytes(rows[0 .. @min(step, n - at) * k]));
-        }
-        return r.lane(own, n, k);
+        const groups = n * k / group;
+        var a: cuda.Args = .{};
+        a.add(p);
+        a.add(p + at.scale);
+        a.add(@as(c_longlong, @intCast(groups))); // the groups under one scale: all
+        a.add(@as(c_longlong, @intCast(groups)));
+        a.add(p + at.codes);
+        a.add(p + at.scales);
+        try cuda.launch.launch(r.codes, .{ .grid = .{ .x = @intCast((groups + 255) / 256) }, .block = .{ .x = 256 } }, l.s, &a);
+        try l.pack.fp4Lane(l.s, p + at.codes, p + at.scales, w.codes + row * k / 2, w.scales + row * k / group, n, k);
+        try l.s.synchronize(); // the next rows reuse the stage
     }
 };
+
+/// The rows `Rounder.copy` takes at a time: whole tiles, and no more than the stage a drafter's matrices round in.
+pub const copy_rows = 1024;
 
 /// A bf16 lane weight's tiles [rows / 64][k / 64][8][4][32][4] (modelopt.Packer.bf16Lane) back into rows [rows, k].
 fn untile(tiles: []const u16, rows: []u16, k: usize) void {
