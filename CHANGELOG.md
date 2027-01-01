@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: add opt-in 4-bucket MoE prefill tile planner and bit-exact BF16 parity oracle
+
 - CUDA CI: add MoE grouped-launch audit tool across model families (#13056).
 
 - CUDA CI: add Blackwell sm_120 and DGX Spark GB10 sm_121 SM geometry audit tool (#13054).
