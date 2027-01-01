@@ -1,0 +1,7030 @@
+{
+ "units": {
+  "decode_s": "seconds from the first to the last token of a reply alone",
+  "tok_s": "tokens a second: the mean of the replies' own rates at one stream, all streams together at more",
+  "cold_first_token_s": "seconds"
+ },
+ "arms": {
+  "N": "--no-drafts, on the build of B",
+  "B": "--drafter with --drafter-bits 0 on 9798011de3, the commit before the last source commit: main's BF16 drafter and main's rule for shared rounds",
+  "Q": "--drafter, in NVFP4 as by default, on 2bfcccc7c0: the last source commit before an amend that changed comments and tests alone",
+  "c": "as Q, with --drafter-bits 0",
+  "M": "cold_first_token_s only: main with --drafter",
+  "H": "cold_first_token_s only: the source commit with --drafter"
+ },
+ "decode_s": {
+  "natural: quicksort-raw": {
+   "B, launch 1": [
+    3.9032
+   ],
+   "Q, launch 2": [
+    3.513
+   ],
+   "Q, launch 3": [
+    3.5142
+   ],
+   "B, launch 4": [
+    3.9379
+   ],
+   "B, launch 5": [
+    3.9372
+   ],
+   "Q, launch 6": [
+    3.5101
+   ],
+   "N, launch 9": [
+    6.6154
+   ],
+   "N, launch 10": [
+    6.6504
+   ]
+  },
+  "natural: rust-reverse-words": {
+   "B, launch 1": [
+    1.8823
+   ],
+   "Q, launch 2": [
+    1.6451
+   ],
+   "Q, launch 3": [
+    1.6468
+   ],
+   "B, launch 4": [
+    1.8917
+   ],
+   "B, launch 5": [
+    1.8959
+   ],
+   "Q, launch 6": [
+    1.6508
+   ],
+   "N, launch 9": [
+    2.3879
+   ],
+   "N, launch 10": [
+    2.4012
+   ]
+  },
+  "natural: c-primes-raw": {
+   "B, launch 1": [
+    4.0816
+   ],
+   "Q, launch 2": [
+    3.7074
+   ],
+   "Q, launch 3": [
+    3.7142
+   ],
+   "B, launch 4": [
+    4.1545
+   ],
+   "B, launch 5": [
+    4.1222
+   ],
+   "Q, launch 6": [
+    3.7333
+   ],
+   "N, launch 9": [
+    6.4008
+   ],
+   "N, launch 10": [
+    6.44
+   ]
+  },
+  "natural: prime-221": {
+   "B, launch 1": [
+    1.5922
+   ],
+   "Q, launch 2": [
+    1.4142
+   ],
+   "Q, launch 3": [
+    1.4153
+   ],
+   "B, launch 4": [
+    1.6058
+   ],
+   "B, launch 5": [
+    1.5938
+   ],
+   "Q, launch 6": [
+    1.414
+   ],
+   "N, launch 9": [
+    2.6382
+   ],
+   "N, launch 10": [
+    2.6542
+   ]
+  },
+  "natural: heist-story": {
+   "B, launch 1": [
+    1.9115
+   ],
+   "Q, launch 2": [
+    1.5772
+   ],
+   "Q, launch 3": [
+    1.5748
+   ],
+   "B, launch 4": [
+    1.9297
+   ],
+   "B, launch 5": [
+    1.9206
+   ],
+   "Q, launch 6": [
+    1.5679
+   ],
+   "N, launch 9": [
+    1.8872
+   ],
+   "N, launch 10": [
+    1.8993
+   ]
+  },
+  "natural: bash-line-count": {
+   "B, launch 1": [
+    0.3749
+   ],
+   "Q, launch 2": [
+    0.3696
+   ],
+   "Q, launch 3": [
+    0.3708
+   ],
+   "B, launch 4": [
+    0.378
+   ],
+   "B, launch 5": [
+    0.3778
+   ],
+   "Q, launch 6": [
+    0.3679
+   ],
+   "N, launch 9": [
+    0.3515
+   ],
+   "N, launch 10": [
+    0.3544
+   ]
+  },
+  "natural: sum-1-250": {
+   "B, launch 1": [
+    0.0797
+   ],
+   "Q, launch 2": [
+    0.0711
+   ],
+   "Q, launch 3": [
+    0.0703
+   ],
+   "B, launch 4": [
+    0.0799
+   ],
+   "B, launch 5": [
+    0.0789
+   ],
+   "Q, launch 6": [
+    0.0722
+   ],
+   "N, launch 9": [
+    0.068
+   ],
+   "N, launch 10": [
+    0.067
+   ]
+  },
+  "natural: blue-sky": {
+   "B, launch 1": [
+    1.1722
+   ],
+   "Q, launch 2": [
+    0.9593
+   ],
+   "Q, launch 3": [
+    0.9577
+   ],
+   "B, launch 4": [
+    1.1879
+   ],
+   "B, launch 5": [
+    1.1806
+   ],
+   "Q, launch 6": [
+    0.9579
+   ],
+   "N, launch 9": [
+    1.2492
+   ],
+   "N, launch 10": [
+    1.2574
+   ]
+  },
+  "natural: multiply-17-23": {
+   "B, launch 1": [
+    1.0228
+   ],
+   "Q, launch 2": [
+    0.5406
+   ],
+   "Q, launch 3": [
+    0.5429
+   ],
+   "B, launch 4": [
+    1.0322
+   ],
+   "B, launch 5": [
+    1.0272
+   ],
+   "Q, launch 6": [
+    0.5426
+   ],
+   "N, launch 9": [
+    0.9856
+   ],
+   "N, launch 10": [
+    0.9895
+   ]
+  },
+  "natural: sleep-tips": {
+   "B, launch 1": [
+    1.8256
+   ],
+   "Q, launch 2": [
+    1.6588
+   ],
+   "Q, launch 3": [
+    1.664
+   ],
+   "B, launch 4": [
+    1.842
+   ],
+   "B, launch 5": [
+    1.8433
+   ],
+   "Q, launch 6": [
+    1.659
+   ],
+   "N, launch 9": [
+    2.5504
+   ],
+   "N, launch 10": [
+    2.5674
+   ]
+  },
+  "natural: js-debounce-raw": {
+   "B, launch 1": [
+    15.6261
+   ],
+   "Q, launch 2": [
+    13.5401
+   ],
+   "Q, launch 3": [
+    13.5128
+   ],
+   "B, launch 4": [
+    15.7306
+   ],
+   "B, launch 5": [
+    15.7456
+   ],
+   "Q, launch 6": [
+    13.507
+   ],
+   "N, launch 9": [
+    17.2333
+   ],
+   "N, launch 10": [
+    17.3385
+   ]
+  },
+  "natural: linear-equation": {
+   "B, launch 1": [
+    0.7369
+   ],
+   "Q, launch 2": [
+    0.7019
+   ],
+   "Q, launch 3": [
+    0.7058
+   ],
+   "B, launch 4": [
+    0.7406
+   ],
+   "B, launch 5": [
+    0.74
+   ],
+   "Q, launch 6": [
+    0.7053
+   ],
+   "N, launch 9": [
+    1.1699
+   ],
+   "N, launch 10": [
+    1.1755
+   ]
+  },
+  "natural: fishing-village": {
+   "B, launch 1": [
+    1.9515
+   ],
+   "Q, launch 2": [
+    1.638
+   ],
+   "Q, launch 3": [
+    1.6376
+   ],
+   "B, launch 4": [
+    1.942
+   ],
+   "B, launch 5": [
+    1.965
+   ],
+   "Q, launch 6": [
+    1.635
+   ],
+   "N, launch 9": [
+    2.4187
+   ],
+   "N, launch 10": [
+    2.4322
+   ]
+  },
+  "natural: sql-left-join": {
+   "B, launch 1": [
+    1.1689
+   ],
+   "Q, launch 2": [
+    1.0536
+   ],
+   "Q, launch 3": [
+    1.0502
+   ],
+   "B, launch 4": [
+    1.2099
+   ],
+   "B, launch 5": [
+    1.1834
+   ],
+   "Q, launch 6": [
+    1.0509
+   ],
+   "N, launch 9": [
+    1.3007
+   ],
+   "N, launch 10": [
+    1.3075
+   ]
+  },
+  "natural: rectangle": {
+   "B, launch 1": [
+    1.1169
+   ],
+   "Q, launch 2": [
+    0.9992
+   ],
+   "Q, launch 3": [
+    0.998
+   ],
+   "B, launch 4": [
+    1.1263
+   ],
+   "B, launch 5": [
+    1.127
+   ],
+   "Q, launch 6": [
+    0.9976
+   ],
+   "N, launch 9": [
+    2.2903
+   ],
+   "N, launch 10": [
+    2.3044
+   ]
+  },
+  "natural: dinner-idea": {
+   "B, launch 1": [
+    2.5199
+   ],
+   "Q, launch 2": [
+    2.1346
+   ],
+   "Q, launch 3": [
+    2.1272
+   ],
+   "B, launch 4": [
+    2.5452
+   ],
+   "B, launch 5": [
+    2.5355
+   ],
+   "Q, launch 6": [
+    2.1319
+   ],
+   "N, launch 9": [
+    2.4849
+   ],
+   "N, launch 10": [
+    2.4994
+   ]
+  },
+  "thinking off: code 7cc5d5a3": {
+   "B, launch 1": [
+    1.0138
+   ],
+   "Q, launch 2": [
+    0.9245
+   ],
+   "Q, launch 3": [
+    0.9217
+   ],
+   "B, launch 4": [
+    0.9978
+   ],
+   "B, launch 5": [
+    0.9952
+   ],
+   "Q, launch 6": [
+    0.9226
+   ],
+   "N, launch 9": [
+    1.6264
+   ],
+   "N, launch 10": [
+    1.6366
+   ]
+  },
+  "thinking off: code bd84ba33": {
+   "B, launch 1": [
+    6.09
+   ],
+   "Q, launch 2": [
+    5.4187
+   ],
+   "Q, launch 3": [
+    5.4022
+   ],
+   "B, launch 4": [
+    6.1198
+   ],
+   "B, launch 5": [
+    6.1217
+   ],
+   "Q, launch 6": [
+    5.4431
+   ],
+   "N, launch 9": [
+    8.6202
+   ],
+   "N, launch 10": [
+    8.6675
+   ]
+  },
+  "thinking off: code ee8ec696": {
+   "B, launch 1": [
+    5.8122
+   ],
+   "Q, launch 2": [
+    5.2854
+   ],
+   "Q, launch 3": [
+    5.2858
+   ],
+   "B, launch 4": [
+    5.8587
+   ],
+   "B, launch 5": [
+    5.857
+   ],
+   "Q, launch 6": [
+    5.2824
+   ],
+   "N, launch 9": [
+    8.6487
+   ],
+   "N, launch 10": [
+    8.7006
+   ]
+  },
+  "thinking off: code a185bf21": {
+   "B, launch 1": [
+    4.139
+   ],
+   "Q, launch 2": [
+    3.5832
+   ],
+   "Q, launch 3": [
+    3.5771
+   ],
+   "B, launch 4": [
+    4.1737
+   ],
+   "B, launch 5": [
+    4.1597
+   ],
+   "Q, launch 6": [
+    3.583
+   ],
+   "N, launch 9": [
+    8.6504
+   ],
+   "N, launch 10": [
+    8.702
+   ]
+  },
+  "thinking off: ja 8a596fd3": {
+   "B, launch 1": [
+    1.8591
+   ],
+   "Q, launch 2": [
+    1.7093
+   ],
+   "Q, launch 3": [
+    1.7094
+   ],
+   "B, launch 4": [
+    1.8775
+   ],
+   "B, launch 5": [
+    1.8712
+   ],
+   "Q, launch 6": [
+    1.7055
+   ],
+   "N, launch 9": [
+    3.674
+   ],
+   "N, launch 10": [
+    3.6981
+   ]
+  },
+  "thinking off: ja 38dd28a3": {
+   "B, launch 1": [
+    3.616
+   ],
+   "Q, launch 2": [
+    3.1518
+   ],
+   "Q, launch 3": [
+    3.1291
+   ],
+   "B, launch 4": [
+    3.6495
+   ],
+   "B, launch 5": [
+    3.633
+   ],
+   "Q, launch 6": [
+    3.147
+   ],
+   "N, launch 9": [
+    6.1932
+   ],
+   "N, launch 10": [
+    6.2285
+   ]
+  },
+  "thinking off: ja 52757320": {
+   "B, launch 1": [
+    1.2529
+   ],
+   "Q, launch 2": [
+    1.1744
+   ],
+   "Q, launch 3": [
+    1.1532
+   ],
+   "B, launch 4": [
+    1.243
+   ],
+   "B, launch 5": [
+    1.2466
+   ],
+   "Q, launch 6": [
+    1.1504
+   ],
+   "N, launch 9": [
+    3.4762
+   ],
+   "N, launch 10": [
+    3.4966
+   ]
+  },
+  "thinking off: ja d80cb5d3": {
+   "B, launch 1": [
+    4.6135
+   ],
+   "Q, launch 2": [
+    4.1043
+   ],
+   "Q, launch 3": [
+    4.1031
+   ],
+   "B, launch 4": [
+    4.6615
+   ],
+   "B, launch 5": [
+    4.6474
+   ],
+   "Q, launch 6": [
+    4.1022
+   ],
+   "N, launch 9": [
+    8.5814
+   ],
+   "N, launch 10": [
+    8.6318
+   ]
+  },
+  "thinking off: chat d5e893af": {
+   "B, launch 1": [
+    7.3944
+   ],
+   "Q, launch 2": [
+    6.5012
+   ],
+   "Q, launch 3": [
+    6.501
+   ],
+   "B, launch 4": [
+    7.444
+   ],
+   "B, launch 5": [
+    7.4342
+   ],
+   "Q, launch 6": [
+    6.508
+   ],
+   "N, launch 9": [
+    8.6006
+   ],
+   "N, launch 10": [
+    8.6499
+   ]
+  },
+  "thinking off: chat a25c6a4e": {
+   "B, launch 1": [
+    2.197
+   ],
+   "Q, launch 2": [
+    1.9505
+   ],
+   "Q, launch 3": [
+    1.9283
+   ],
+   "B, launch 4": [
+    2.2099
+   ],
+   "B, launch 5": [
+    2.2068
+   ],
+   "Q, launch 6": [
+    1.9493
+   ],
+   "N, launch 9": [
+    2.5874
+   ],
+   "N, launch 10": [
+    2.6051
+   ]
+  },
+  "thinking off: chat 7f5ab5ef": {
+   "B, launch 1": [
+    3.5555
+   ],
+   "Q, launch 2": [
+    3.2018
+   ],
+   "Q, launch 3": [
+    3.202
+   ],
+   "B, launch 4": [
+    3.5759
+   ],
+   "B, launch 5": [
+    3.5743
+   ],
+   "Q, launch 6": [
+    3.2202
+   ],
+   "N, launch 9": [
+    4.3827
+   ],
+   "N, launch 10": [
+    4.4076
+   ]
+  },
+  "thinking off: chat c3faec20": {
+   "B, launch 1": [
+    2.7868
+   ],
+   "Q, launch 2": [
+    2.3192
+   ],
+   "Q, launch 3": [
+    2.3198
+   ],
+   "B, launch 4": [
+    2.7931
+   ],
+   "B, launch 5": [
+    2.802
+   ],
+   "Q, launch 6": [
+    2.3154
+   ],
+   "N, launch 9": [
+    3.5577
+   ],
+   "N, launch 10": [
+    3.5794
+   ]
+  },
+  "thinking off: stem 730946a2": {
+   "B, launch 1": [
+    0.8987
+   ],
+   "Q, launch 2": [
+    0.8149
+   ],
+   "Q, launch 3": [
+    0.814
+   ],
+   "B, launch 4": [
+    0.9026
+   ],
+   "B, launch 5": [
+    0.9007
+   ],
+   "Q, launch 6": [
+    0.8349
+   ],
+   "N, launch 9": [
+    1.2591
+   ],
+   "N, launch 10": [
+    1.2635
+   ]
+  },
+  "thinking off: stem 81152b8d": {
+   "B, launch 1": [
+    5.0279
+   ],
+   "Q, launch 2": [
+    4.494
+   ],
+   "Q, launch 3": [
+    4.4993
+   ],
+   "B, launch 4": [
+    5.0534
+   ],
+   "B, launch 5": [
+    5.0529
+   ],
+   "Q, launch 6": [
+    4.4875
+   ],
+   "N, launch 9": [
+    7.8981
+   ],
+   "N, launch 10": [
+    7.9455
+   ]
+  },
+  "thinking off: stem ca79d31f": {
+   "B, launch 1": [
+    6.2268
+   ],
+   "Q, launch 2": [
+    5.5568
+   ],
+   "Q, launch 3": [
+    5.5662
+   ],
+   "B, launch 4": [
+    6.2764
+   ],
+   "B, launch 5": [
+    6.2473
+   ],
+   "Q, launch 6": [
+    5.559
+   ],
+   "N, launch 9": [
+    8.6535
+   ],
+   "N, launch 10": [
+    8.7015
+   ]
+  },
+  "thinking off: stem 258e9760": {
+   "B, launch 1": [
+    2.515
+   ],
+   "Q, launch 2": [
+    2.2139
+   ],
+   "Q, launch 3": [
+    2.2154
+   ],
+   "B, launch 4": [
+    2.5406
+   ],
+   "B, launch 5": [
+    2.5312
+   ],
+   "Q, launch 6": [
+    2.2114
+   ],
+   "N, launch 9": [
+    3.4567
+   ],
+   "N, launch 10": [
+    3.4797
+   ]
+  },
+  "thinking off: math d19c81fe": {
+   "B, launch 1": [
+    0.2247
+   ],
+   "Q, launch 2": [
+    0.2298
+   ],
+   "Q, launch 3": [
+    0.2303
+   ],
+   "B, launch 4": [
+    0.2241
+   ],
+   "B, launch 5": [
+    0.2237
+   ],
+   "Q, launch 6": [
+    0.2257
+   ],
+   "N, launch 9": [
+    0.2006
+   ],
+   "N, launch 10": [
+    0.2031
+   ]
+  },
+  "thinking off: math 6d9215f0": {
+   "B, launch 1": [
+    0.2062
+   ],
+   "Q, launch 2": [
+    0.1816
+   ],
+   "Q, launch 3": [
+    0.1803
+   ],
+   "B, launch 4": [
+    0.2023
+   ],
+   "B, launch 5": [
+    0.2094
+   ],
+   "Q, launch 6": [
+    0.1819
+   ],
+   "N, launch 9": [
+    0.4525
+   ],
+   "N, launch 10": [
+    0.4557
+   ]
+  },
+  "thinking off: math a4400b5a": {
+   "B, launch 1": [
+    0.0655
+   ],
+   "Q, launch 2": [
+    0.0562
+   ],
+   "Q, launch 3": [
+    0.0565
+   ],
+   "B, launch 4": [
+    0.0663
+   ],
+   "B, launch 5": [
+    0.0649
+   ],
+   "Q, launch 6": [
+    0.0558
+   ],
+   "N, launch 9": [
+    0.103
+   ],
+   "N, launch 10": [
+    0.1033
+   ]
+  },
+  "thinking off: math fde39d1f": {
+   "B, launch 1": [
+    4.592
+   ],
+   "Q, launch 2": [
+    4.0525
+   ],
+   "Q, launch 3": [
+    4.0516
+   ],
+   "B, launch 4": [
+    4.6015
+   ],
+   "B, launch 5": [
+    4.6214
+   ],
+   "Q, launch 6": [
+    4.0442
+   ],
+   "N, launch 9": [
+    8.3416
+   ],
+   "N, launch 10": [
+    8.3876
+   ]
+  },
+  "thinking on: code 7cc5d5a3": {
+   "B, launch 1": [
+    4.6559
+   ],
+   "Q, launch 2": [
+    4.1808
+   ],
+   "Q, launch 3": [
+    4.1808
+   ],
+   "B, launch 4": [
+    4.6747
+   ],
+   "B, launch 5": [
+    4.6625
+   ],
+   "Q, launch 6": [
+    4.1984
+   ],
+   "N, launch 9": [
+    8.6129
+   ],
+   "N, launch 10": [
+    8.6646
+   ]
+  },
+  "thinking on: code bd84ba33": {
+   "B, launch 1": [
+    6.5398
+   ],
+   "Q, launch 2": [
+    5.7693
+   ],
+   "Q, launch 3": [
+    5.7692
+   ],
+   "B, launch 4": [
+    6.6173
+   ],
+   "B, launch 5": [
+    6.6031
+   ],
+   "Q, launch 6": [
+    5.8299
+   ],
+   "N, launch 9": [
+    8.6197
+   ],
+   "N, launch 10": [
+    8.6671
+   ]
+  },
+  "thinking on: code ee8ec696": {
+   "B, launch 1": [
+    5.7468
+   ],
+   "Q, launch 2": [
+    5.1741
+   ],
+   "Q, launch 3": [
+    5.1819
+   ],
+   "B, launch 4": [
+    5.7752
+   ],
+   "B, launch 5": [
+    5.766
+   ],
+   "Q, launch 6": [
+    5.1463
+   ],
+   "N, launch 9": [
+    8.648
+   ],
+   "N, launch 10": [
+    8.7014
+   ]
+  },
+  "thinking on: code a185bf21": {
+   "B, launch 1": [
+    5.3544
+   ],
+   "Q, launch 2": [
+    4.7007
+   ],
+   "Q, launch 3": [
+    4.6778
+   ],
+   "B, launch 4": [
+    5.3906
+   ],
+   "B, launch 5": [
+    5.3832
+   ],
+   "Q, launch 6": [
+    4.6769
+   ],
+   "N, launch 9": [
+    8.6556
+   ],
+   "N, launch 10": [
+    8.7061
+   ]
+  },
+  "thinking on: ja 8a596fd3": {
+   "B, launch 1": [
+    5.574
+   ],
+   "Q, launch 2": [
+    4.963
+   ],
+   "Q, launch 3": [
+    4.959
+   ],
+   "B, launch 4": [
+    5.612
+   ],
+   "B, launch 5": [
+    5.6038
+   ],
+   "Q, launch 6": [
+    4.9753
+   ],
+   "N, launch 9": [
+    8.6045
+   ],
+   "N, launch 10": [
+    8.6546
+   ]
+  },
+  "thinking on: ja 38dd28a3": {
+   "B, launch 1": [
+    4.2564
+   ],
+   "Q, launch 2": [
+    3.9248
+   ],
+   "Q, launch 3": [
+    3.8501
+   ],
+   "B, launch 4": [
+    4.2847
+   ],
+   "B, launch 5": [
+    4.2837
+   ],
+   "Q, launch 6": [
+    3.9093
+   ],
+   "N, launch 9": [
+    8.6128
+   ],
+   "N, launch 10": [
+    8.6602
+   ]
+  },
+  "thinking on: ja 52757320": {
+   "B, launch 1": [
+    5.6221
+   ],
+   "Q, launch 2": [
+    5.0717
+   ],
+   "Q, launch 3": [
+    5.067
+   ],
+   "B, launch 4": [
+    5.6589
+   ],
+   "B, launch 5": [
+    5.6569
+   ],
+   "Q, launch 6": [
+    5.0639
+   ],
+   "N, launch 9": [
+    8.6294
+   ],
+   "N, launch 10": [
+    8.6834
+   ]
+  },
+  "thinking on: ja d80cb5d3": {
+   "B, launch 1": [
+    4.0029
+   ],
+   "Q, launch 2": [
+    3.64
+   ],
+   "Q, launch 3": [
+    3.6477
+   ],
+   "B, launch 4": [
+    4.0203
+   ],
+   "B, launch 5": [
+    4.0103
+   ],
+   "Q, launch 6": [
+    3.6345
+   ],
+   "N, launch 9": [
+    8.6259
+   ],
+   "N, launch 10": [
+    8.6816
+   ]
+  },
+  "thinking on: chat d5e893af": {
+   "B, launch 1": [
+    6.9896
+   ],
+   "Q, launch 2": [
+    6.0414
+   ],
+   "Q, launch 3": [
+    6.036
+   ],
+   "B, launch 4": [
+    7.0319
+   ],
+   "B, launch 5": [
+    7.012
+   ],
+   "Q, launch 6": [
+    6.0323
+   ],
+   "N, launch 9": [
+    8.5918
+   ],
+   "N, launch 10": [
+    8.6484
+   ]
+  },
+  "thinking on: chat a25c6a4e": {
+   "B, launch 1": [
+    6.1917
+   ],
+   "Q, launch 2": [
+    5.4912
+   ],
+   "Q, launch 3": [
+    5.4982
+   ],
+   "B, launch 4": [
+    6.2083
+   ],
+   "B, launch 5": [
+    6.2012
+   ],
+   "Q, launch 6": [
+    5.4952
+   ],
+   "N, launch 9": [
+    8.5722
+   ],
+   "N, launch 10": [
+    8.6282
+   ]
+  },
+  "thinking on: chat 7f5ab5ef": {
+   "B, launch 1": [
+    6.9935
+   ],
+   "Q, launch 2": [
+    6.1596
+   ],
+   "Q, launch 3": [
+    6.1598
+   ],
+   "B, launch 4": [
+    7.0127
+   ],
+   "B, launch 5": [
+    7.0129
+   ],
+   "Q, launch 6": [
+    6.1722
+   ],
+   "N, launch 9": [
+    8.4532
+   ],
+   "N, launch 10": [
+    8.5034
+   ]
+  },
+  "thinking on: chat c3faec20": {
+   "B, launch 1": [
+    6.3836
+   ],
+   "Q, launch 2": [
+    5.5821
+   ],
+   "Q, launch 3": [
+    5.58
+   ],
+   "B, launch 4": [
+    6.3833
+   ],
+   "B, launch 5": [
+    6.3643
+   ],
+   "Q, launch 6": [
+    5.5783
+   ],
+   "N, launch 9": [
+    8.5724
+   ],
+   "N, launch 10": [
+    8.6246
+   ]
+  },
+  "thinking on: stem 730946a2": {
+   "B, launch 1": [
+    1.146
+   ],
+   "Q, launch 2": [
+    1.0173
+   ],
+   "Q, launch 3": [
+    1.0165
+   ],
+   "B, launch 4": [
+    1.1548
+   ],
+   "B, launch 5": [
+    1.1491
+   ],
+   "Q, launch 6": [
+    1.0174
+   ],
+   "N, launch 9": [
+    2.1952
+   ],
+   "N, launch 10": [
+    2.2079
+   ]
+  },
+  "thinking on: stem 81152b8d": {
+   "B, launch 1": [
+    2.9846
+   ],
+   "Q, launch 2": [
+    2.6081
+   ],
+   "Q, launch 3": [
+    2.6106
+   ],
+   "B, launch 4": [
+    3.0226
+   ],
+   "B, launch 5": [
+    2.9915
+   ],
+   "Q, launch 6": [
+    2.6108
+   ],
+   "N, launch 9": [
+    4.1034
+   ],
+   "N, launch 10": [
+    4.1297
+   ]
+  },
+  "thinking on: stem ca79d31f": {
+   "B, launch 1": [
+    5.5215
+   ],
+   "Q, launch 2": [
+    4.959
+   ],
+   "Q, launch 3": [
+    4.9664
+   ],
+   "B, launch 4": [
+    5.5401
+   ],
+   "B, launch 5": [
+    5.5156
+   ],
+   "Q, launch 6": [
+    4.9616
+   ],
+   "N, launch 9": [
+    7.1725
+   ],
+   "N, launch 10": [
+    7.215
+   ]
+  },
+  "thinking on: stem 258e9760": {
+   "B, launch 1": [
+    1.8197
+   ],
+   "Q, launch 2": [
+    1.6503
+   ],
+   "Q, launch 3": [
+    1.6494
+   ],
+   "B, launch 4": [
+    1.8331
+   ],
+   "B, launch 5": [
+    1.8391
+   ],
+   "Q, launch 6": [
+    1.6444
+   ],
+   "N, launch 9": [
+    2.5677
+   ],
+   "N, launch 10": [
+    2.5823
+   ]
+  },
+  "thinking on: math d19c81fe": {
+   "B, launch 1": [
+    4.8946
+   ],
+   "Q, launch 2": [
+    4.299
+   ],
+   "Q, launch 3": [
+    4.3045
+   ],
+   "B, launch 4": [
+    4.9033
+   ],
+   "B, launch 5": [
+    4.8939
+   ],
+   "Q, launch 6": [
+    4.3134
+   ],
+   "N, launch 9": [
+    8.5975
+   ],
+   "N, launch 10": [
+    8.6471
+   ]
+  },
+  "thinking on: math 6d9215f0": {
+   "B, launch 1": [
+    4.6294
+   ],
+   "Q, launch 2": [
+    4.1297
+   ],
+   "Q, launch 3": [
+    4.126
+   ],
+   "B, launch 4": [
+    4.631
+   ],
+   "B, launch 5": [
+    4.6267
+   ],
+   "Q, launch 6": [
+    4.1004
+   ],
+   "N, launch 9": [
+    8.5918
+   ],
+   "N, launch 10": [
+    8.6403
+   ]
+  },
+  "thinking on: math a4400b5a": {
+   "B, launch 1": [
+    5.4103
+   ],
+   "Q, launch 2": [
+    4.7335
+   ],
+   "Q, launch 3": [
+    4.7429
+   ],
+   "B, launch 4": [
+    5.4551
+   ],
+   "B, launch 5": [
+    5.4352
+   ],
+   "Q, launch 6": [
+    4.7319
+   ],
+   "N, launch 9": [
+    8.604
+   ],
+   "N, launch 10": [
+    8.6578
+   ]
+  },
+  "thinking on: math fde39d1f": {
+   "B, launch 1": [
+    3.7768
+   ],
+   "Q, launch 2": [
+    3.3754
+   ],
+   "Q, launch 3": [
+    3.3734
+   ],
+   "B, launch 4": [
+    3.7906
+   ],
+   "B, launch 5": [
+    3.7854
+   ],
+   "Q, launch 6": [
+    3.374
+   ],
+   "N, launch 9": [
+    8.6094
+   ],
+   "N, launch 10": [
+    8.6597
+   ]
+  },
+  "thinking off: code b32ef690": {
+   "B, launch 1": [
+    0.5304
+   ],
+   "Q, launch 2": [
+    0.4192
+   ],
+   "Q, launch 3": [
+    0.4214
+   ],
+   "B, launch 4": [
+    0.5335
+   ],
+   "B, launch 5": [
+    0.5288
+   ],
+   "Q, launch 6": [
+    0.4182
+   ],
+   "N, launch 9": [
+    1.0571
+   ],
+   "N, launch 10": [
+    1.0611
+   ]
+  },
+  "thinking off: code b32a5c4a": {
+   "B, launch 1": [
+    4.6288
+   ],
+   "Q, launch 2": [
+    4.0301
+   ],
+   "Q, launch 3": [
+    4.035
+   ],
+   "B, launch 4": [
+    4.606
+   ],
+   "B, launch 5": [
+    4.6309
+   ],
+   "Q, launch 6": [
+    4.0386
+   ],
+   "N, launch 9": [
+    8.6424
+   ],
+   "N, launch 10": [
+    8.6963
+   ]
+  },
+  "thinking off: code c7e94d32": {
+   "B, launch 1": [
+    5.0886
+   ],
+   "Q, launch 2": [
+    4.5277
+   ],
+   "Q, launch 3": [
+    4.5254
+   ],
+   "B, launch 4": [
+    5.1109
+   ],
+   "B, launch 5": [
+    5.1031
+   ],
+   "Q, launch 6": [
+    4.5234
+   ],
+   "N, launch 9": [
+    8.6439
+   ],
+   "N, launch 10": [
+    8.6995
+   ]
+  },
+  "thinking off: code 2c66cef0": {
+   "B, launch 1": [
+    4.9581
+   ],
+   "Q, launch 2": [
+    4.4204
+   ],
+   "Q, launch 3": [
+    4.4109
+   ],
+   "B, launch 4": [
+    4.9737
+   ],
+   "B, launch 5": [
+    4.9712
+   ],
+   "Q, launch 6": [
+    4.4103
+   ],
+   "N, launch 9": [
+    8.6396
+   ],
+   "N, launch 10": [
+    8.693
+   ]
+  },
+  "thinking off: ja a47f8391": {
+   "B, launch 1": [
+    5.1297
+   ],
+   "Q, launch 2": [
+    4.5054
+   ],
+   "Q, launch 3": [
+    4.5314
+   ],
+   "B, launch 4": [
+    5.1522
+   ],
+   "B, launch 5": [
+    5.1372
+   ],
+   "Q, launch 6": [
+    4.4958
+   ],
+   "N, launch 9": [
+    7.192
+   ],
+   "N, launch 10": [
+    7.2412
+   ]
+  },
+  "thinking off: ja b2d70968": {
+   "B, launch 1": [
+    3.8248
+   ],
+   "Q, launch 2": [
+    3.4954
+   ],
+   "Q, launch 3": [
+    3.4905
+   ],
+   "B, launch 4": [
+    3.8236
+   ],
+   "B, launch 5": [
+    3.8484
+   ],
+   "Q, launch 6": [
+    3.4831
+   ],
+   "N, launch 9": [
+    8.5961
+   ],
+   "N, launch 10": [
+    8.6475
+   ]
+  },
+  "thinking off: ja d8e159c5": {
+   "B, launch 1": [
+    0.0282
+   ],
+   "Q, launch 2": [
+    0.0243
+   ],
+   "Q, launch 3": [
+    0.0247
+   ],
+   "B, launch 4": [
+    0.0288
+   ],
+   "B, launch 5": [
+    0.0278
+   ],
+   "Q, launch 6": [
+    0.0234
+   ],
+   "N, launch 9": [
+    0.0167
+   ],
+   "N, launch 10": [
+    0.0169
+   ]
+  },
+  "thinking off: ja 5d77f832": {
+   "B, launch 1": [
+    5.8042
+   ],
+   "Q, launch 2": [
+    5.2144
+   ],
+   "Q, launch 3": [
+    5.2115
+   ],
+   "B, launch 4": [
+    5.8245
+   ],
+   "B, launch 5": [
+    5.8138
+   ],
+   "Q, launch 6": [
+    5.2177
+   ],
+   "N, launch 9": [
+    8.6432
+   ],
+   "N, launch 10": [
+    8.6982
+   ]
+  },
+  "thinking off: chat e49c07fc": {
+   "B, launch 1": [
+    3.6977
+   ],
+   "Q, launch 2": [
+    3.19
+   ],
+   "Q, launch 3": [
+    3.1677
+   ],
+   "B, launch 4": [
+    3.7074
+   ],
+   "B, launch 5": [
+    3.7013
+   ],
+   "Q, launch 6": [
+    3.1652
+   ],
+   "N, launch 9": [
+    4.4951
+   ],
+   "N, launch 10": [
+    4.5197
+   ]
+  },
+  "thinking off: chat 324bf123": {
+   "B, launch 1": [
+    5.5838
+   ],
+   "Q, launch 2": [
+    4.9863
+   ],
+   "Q, launch 3": [
+    4.9842
+   ],
+   "B, launch 4": [
+    5.5717
+   ],
+   "B, launch 5": [
+    5.6027
+   ],
+   "Q, launch 6": [
+    4.9858
+   ],
+   "N, launch 9": [
+    8.4885
+   ],
+   "N, launch 10": [
+    8.5387
+   ]
+  },
+  "thinking off: chat 82eabcde": {
+   "B, launch 1": [
+    5.7875
+   ],
+   "Q, launch 2": [
+    5.0139
+   ],
+   "Q, launch 3": [
+    5.0153
+   ],
+   "B, launch 4": [
+    5.8084
+   ],
+   "B, launch 5": [
+    5.7971
+   ],
+   "Q, launch 6": [
+    5.0304
+   ],
+   "N, launch 9": [
+    6.5696
+   ],
+   "N, launch 10": [
+    6.609
+   ]
+  },
+  "thinking off: chat 51793339": {
+   "B, launch 1": [
+    5.5605
+   ],
+   "Q, launch 2": [
+    4.9359
+   ],
+   "Q, launch 3": [
+    4.9103
+   ],
+   "B, launch 4": [
+    5.5797
+   ],
+   "B, launch 5": [
+    5.5684
+   ],
+   "Q, launch 6": [
+    4.9339
+   ],
+   "N, launch 9": [
+    8.383
+   ],
+   "N, launch 10": [
+    8.4325
+   ]
+  },
+  "thinking off: stem a451923e": {
+   "B, launch 1": [
+    0.0662
+   ],
+   "Q, launch 2": [
+    0.0613
+   ],
+   "Q, launch 3": [
+    0.0614
+   ],
+   "B, launch 4": [
+    0.0645
+   ],
+   "B, launch 5": [
+    0.0648
+   ],
+   "Q, launch 6": [
+    0.06
+   ],
+   "N, launch 9": [
+    0.0525
+   ],
+   "N, launch 10": [
+    0.0513
+   ]
+  },
+  "thinking off: stem 0e477680": {
+   "B, launch 1": [
+    1.3294
+   ],
+   "Q, launch 2": [
+    1.454
+   ],
+   "Q, launch 3": [
+    1.4509
+   ],
+   "B, launch 4": [
+    1.3302
+   ],
+   "B, launch 5": [
+    1.3296
+   ],
+   "Q, launch 6": [
+    1.4496
+   ],
+   "N, launch 9": [
+    1.6924
+   ],
+   "N, launch 10": [
+    1.7051
+   ]
+  },
+  "thinking off: stem 8b77574e": {
+   "B, launch 1": [
+    6.0502
+   ],
+   "Q, launch 2": [
+    5.4549
+   ],
+   "Q, launch 3": [
+    5.4399
+   ],
+   "B, launch 4": [
+    6.0665
+   ],
+   "B, launch 5": [
+    6.075
+   ],
+   "Q, launch 6": [
+    5.4554
+   ],
+   "N, launch 9": [
+    8.6305
+   ],
+   "N, launch 10": [
+    8.6776
+   ]
+  },
+  "thinking off: stem f8443b31": {
+   "B, launch 1": [
+    1.6023
+   ],
+   "Q, launch 2": [
+    1.3308
+   ],
+   "Q, launch 3": [
+    1.3355
+   ],
+   "B, launch 4": [
+    1.5944
+   ],
+   "B, launch 5": [
+    1.5886
+   ],
+   "Q, launch 6": [
+    1.3327
+   ],
+   "N, launch 9": [
+    2.0841
+   ],
+   "N, launch 10": [
+    2.097
+   ]
+  },
+  "thinking off: math 5b088f3e": {
+   "B, launch 1": [
+    0.1838
+   ],
+   "Q, launch 2": [
+    0.1767
+   ],
+   "Q, launch 3": [
+    0.176
+   ],
+   "B, launch 4": [
+    0.1831
+   ],
+   "B, launch 5": [
+    0.1852
+   ],
+   "Q, launch 6": [
+    0.1749
+   ],
+   "N, launch 9": [
+    0.2512
+   ],
+   "N, launch 10": [
+    0.2529
+   ]
+  },
+  "thinking off: math ebd1c130": {
+   "B, launch 1": [
+    0.1819
+   ],
+   "Q, launch 2": [
+    0.1739
+   ],
+   "Q, launch 3": [
+    0.1722
+   ],
+   "B, launch 4": [
+    0.1831
+   ],
+   "B, launch 5": [
+    0.1802
+   ],
+   "Q, launch 6": [
+    0.1739
+   ],
+   "N, launch 9": [
+    0.2022
+   ],
+   "N, launch 10": [
+    0.203
+   ]
+  },
+  "thinking off: math 47eb6d7d": {
+   "B, launch 1": [
+    0.1879
+   ],
+   "Q, launch 2": [
+    0.1827
+   ],
+   "Q, launch 3": [
+    0.1833
+   ],
+   "B, launch 4": [
+    0.1888
+   ],
+   "B, launch 5": [
+    0.1892
+   ],
+   "Q, launch 6": [
+    0.183
+   ],
+   "N, launch 9": [
+    0.1526
+   ],
+   "N, launch 10": [
+    0.1531
+   ]
+  },
+  "thinking off: math 048bca02": {
+   "B, launch 1": [
+    5.9417
+   ],
+   "Q, launch 2": [
+    5.1887
+   ],
+   "Q, launch 3": [
+    5.1993
+   ],
+   "B, launch 4": [
+    5.9439
+   ],
+   "B, launch 5": [
+    5.9602
+   ],
+   "Q, launch 6": [
+    5.183
+   ],
+   "N, launch 9": [
+    8.5844
+   ],
+   "N, launch 10": [
+    8.6367
+   ]
+  },
+  "thinking on: code b32ef690": {
+   "B, launch 1": [
+    1.6497
+   ],
+   "Q, launch 2": [
+    1.4066
+   ],
+   "Q, launch 3": [
+    1.4009
+   ],
+   "B, launch 4": [
+    1.6516
+   ],
+   "B, launch 5": [
+    1.6482
+   ],
+   "Q, launch 6": [
+    1.3817
+   ],
+   "N, launch 9": [
+    3.5333
+   ],
+   "N, launch 10": [
+    3.5544
+   ]
+  },
+  "thinking on: code b32a5c4a": {
+   "B, launch 1": [
+    6.0256
+   ],
+   "Q, launch 2": [
+    5.2877
+   ],
+   "Q, launch 3": [
+    5.2886
+   ],
+   "B, launch 4": [
+    6.0512
+   ],
+   "B, launch 5": [
+    6.0277
+   ],
+   "Q, launch 6": [
+    5.2844
+   ],
+   "N, launch 9": [
+    8.6445
+   ],
+   "N, launch 10": [
+    8.6933
+   ]
+  },
+  "thinking on: code c7e94d32": {
+   "B, launch 1": [
+    5.7604
+   ],
+   "Q, launch 2": [
+    5.1095
+   ],
+   "Q, launch 3": [
+    5.0821
+   ],
+   "B, launch 4": [
+    5.7854
+   ],
+   "B, launch 5": [
+    5.775
+   ],
+   "Q, launch 6": [
+    5.1097
+   ],
+   "N, launch 9": [
+    8.6458
+   ],
+   "N, launch 10": [
+    8.6986
+   ]
+  },
+  "thinking on: code 2c66cef0": {
+   "B, launch 1": [
+    6.0391
+   ],
+   "Q, launch 2": [
+    5.2786
+   ],
+   "Q, launch 3": [
+    5.2753
+   ],
+   "B, launch 4": [
+    6.0694
+   ],
+   "B, launch 5": [
+    6.0592
+   ],
+   "Q, launch 6": [
+    5.2806
+   ],
+   "N, launch 9": [
+    8.6414
+   ],
+   "N, launch 10": [
+    8.69
+   ]
+  },
+  "thinking on: ja a47f8391": {
+   "B, launch 1": [
+    6.4648
+   ],
+   "Q, launch 2": [
+    5.6403
+   ],
+   "Q, launch 3": [
+    5.6475
+   ],
+   "B, launch 4": [
+    6.4869
+   ],
+   "B, launch 5": [
+    6.4723
+   ],
+   "Q, launch 6": [
+    5.6454
+   ],
+   "N, launch 9": [
+    8.5817
+   ],
+   "N, launch 10": [
+    8.6286
+   ]
+  },
+  "thinking on: ja b2d70968": {
+   "B, launch 1": [
+    3.9867
+   ],
+   "Q, launch 2": [
+    3.5853
+   ],
+   "Q, launch 3": [
+    3.6014
+   ],
+   "B, launch 4": [
+    3.9553
+   ],
+   "B, launch 5": [
+    3.9932
+   ],
+   "Q, launch 6": [
+    3.6132
+   ],
+   "N, launch 9": [
+    8.5949
+   ],
+   "N, launch 10": [
+    8.6456
+   ]
+  },
+  "thinking on: ja d8e159c5": {
+   "B, launch 1": [
+    6.4734
+   ],
+   "Q, launch 2": [
+    5.7388
+   ],
+   "Q, launch 3": [
+    5.8159
+   ],
+   "B, launch 4": [
+    6.4801
+   ],
+   "B, launch 5": [
+    6.4858
+   ],
+   "Q, launch 6": [
+    5.7829
+   ],
+   "N, launch 9": [
+    8.624
+   ],
+   "N, launch 10": [
+    8.6711
+   ]
+  },
+  "thinking on: ja 5d77f832": {
+   "B, launch 1": [
+    5.925
+   ],
+   "Q, launch 2": [
+    5.2139
+   ],
+   "Q, launch 3": [
+    5.2166
+   ],
+   "B, launch 4": [
+    5.9365
+   ],
+   "B, launch 5": [
+    5.9206
+   ],
+   "Q, launch 6": [
+    5.2319
+   ],
+   "N, launch 9": [
+    8.6451
+   ],
+   "N, launch 10": [
+    8.6953
+   ]
+  },
+  "thinking on: chat e49c07fc": {
+   "B, launch 1": [
+    6.9431
+   ],
+   "Q, launch 2": [
+    6.0774
+   ],
+   "Q, launch 3": [
+    6.1058
+   ],
+   "B, launch 4": [
+    6.9615
+   ],
+   "B, launch 5": [
+    6.953
+   ],
+   "Q, launch 6": [
+    6.1168
+   ],
+   "N, launch 9": [
+    8.5679
+   ],
+   "N, launch 10": [
+    8.6141
+   ]
+  },
+  "thinking on: chat 324bf123": {
+   "B, launch 1": [
+    3.7864
+   ],
+   "Q, launch 2": [
+    3.3931
+   ],
+   "Q, launch 3": [
+    3.3951
+   ],
+   "B, launch 4": [
+    3.7753
+   ],
+   "B, launch 5": [
+    3.7662
+   ],
+   "Q, launch 6": [
+    3.396
+   ],
+   "N, launch 9": [
+    6.4129
+   ],
+   "N, launch 10": [
+    6.4464
+   ]
+  },
+  "thinking on: chat 82eabcde": {
+   "B, launch 1": [
+    6.4432
+   ],
+   "Q, launch 2": [
+    5.7169
+   ],
+   "Q, launch 3": [
+    5.6958
+   ],
+   "B, launch 4": [
+    6.4675
+   ],
+   "B, launch 5": [
+    6.4447
+   ],
+   "Q, launch 6": [
+    5.6837
+   ],
+   "N, launch 9": [
+    8.5824
+   ],
+   "N, launch 10": [
+    8.6358
+   ]
+  },
+  "thinking on: chat 51793339": {
+   "B, launch 1": [
+    4.031
+   ],
+   "Q, launch 2": [
+    3.5659
+   ],
+   "Q, launch 3": [
+    3.5603
+   ],
+   "B, launch 4": [
+    4.0513
+   ],
+   "B, launch 5": [
+    4.0382
+   ],
+   "Q, launch 6": [
+    3.5652
+   ],
+   "N, launch 9": [
+    8.6481
+   ],
+   "N, launch 10": [
+    8.6933
+   ]
+  },
+  "thinking on: stem a451923e": {
+   "B, launch 1": [
+    3.0024
+   ],
+   "Q, launch 2": [
+    2.6209
+   ],
+   "Q, launch 3": [
+    2.627
+   ],
+   "B, launch 4": [
+    2.9739
+   ],
+   "B, launch 5": [
+    2.9748
+   ],
+   "Q, launch 6": [
+    2.6214
+   ],
+   "N, launch 9": [
+    4.2976
+   ],
+   "N, launch 10": [
+    4.3207
+   ]
+  },
+  "thinking on: stem 0e477680": {
+   "B, launch 1": [
+    1.4956
+   ],
+   "Q, launch 2": [
+    1.3424
+   ],
+   "Q, launch 3": [
+    1.3365
+   ],
+   "B, launch 4": [
+    1.5021
+   ],
+   "B, launch 5": [
+    1.5044
+   ],
+   "Q, launch 6": [
+    1.3364
+   ],
+   "N, launch 9": [
+    2.9531
+   ],
+   "N, launch 10": [
+    2.9666
+   ]
+  },
+  "thinking on: stem 8b77574e": {
+   "B, launch 1": [
+    6.5136
+   ],
+   "Q, launch 2": [
+    5.7432
+   ],
+   "Q, launch 3": [
+    5.7471
+   ],
+   "B, launch 4": [
+    6.5345
+   ],
+   "B, launch 5": [
+    6.522
+   ],
+   "Q, launch 6": [
+    5.7585
+   ],
+   "N, launch 9": [
+    8.6284
+   ],
+   "N, launch 10": [
+    8.6771
+   ]
+  },
+  "thinking on: stem f8443b31": {
+   "B, launch 1": [
+    5.9209
+   ],
+   "Q, launch 2": [
+    5.3798
+   ],
+   "Q, launch 3": [
+    5.3348
+   ],
+   "B, launch 4": [
+    5.9383
+   ],
+   "B, launch 5": [
+    5.9275
+   ],
+   "Q, launch 6": [
+    5.3703
+   ],
+   "N, launch 9": [
+    7.6612
+   ],
+   "N, launch 10": [
+    7.6971
+   ]
+  },
+  "thinking on: math 5b088f3e": {
+   "B, launch 1": [
+    5.9903
+   ],
+   "Q, launch 2": [
+    5.3356
+   ],
+   "Q, launch 3": [
+    5.3432
+   ],
+   "B, launch 4": [
+    5.9911
+   ],
+   "B, launch 5": [
+    5.9856
+   ],
+   "Q, launch 6": [
+    5.3343
+   ],
+   "N, launch 9": [
+    8.5928
+   ],
+   "N, launch 10": [
+    8.6399
+   ]
+  },
+  "thinking on: math ebd1c130": {
+   "B, launch 1": [
+    4.9507
+   ],
+   "Q, launch 2": [
+    4.3127
+   ],
+   "Q, launch 3": [
+    4.3145
+   ],
+   "B, launch 4": [
+    4.9524
+   ],
+   "B, launch 5": [
+    4.9184
+   ],
+   "Q, launch 6": [
+    4.3187
+   ],
+   "N, launch 9": [
+    8.5984
+   ],
+   "N, launch 10": [
+    8.643
+   ]
+  },
+  "thinking on: math 47eb6d7d": {
+   "B, launch 1": [
+    5.5783
+   ],
+   "Q, launch 2": [
+    4.9257
+   ],
+   "Q, launch 3": [
+    4.9236
+   ],
+   "B, launch 4": [
+    5.58
+   ],
+   "B, launch 5": [
+    5.5774
+   ],
+   "Q, launch 6": [
+    4.948
+   ],
+   "N, launch 9": [
+    8.6114
+   ],
+   "N, launch 10": [
+    8.6544
+   ]
+  },
+  "thinking on: math 048bca02": {
+   "B, launch 1": [
+    5.5923
+   ],
+   "Q, launch 2": [
+    4.9625
+   ],
+   "Q, launch 3": [
+    4.9545
+   ],
+   "B, launch 4": [
+    5.6485
+   ],
+   "B, launch 5": [
+    5.6079
+   ],
+   "Q, launch 6": [
+    4.9447
+   ],
+   "N, launch 9": [
+    8.5837
+   ],
+   "N, launch 10": [
+    8.6323
+   ]
+  },
+  "thinking off: code 502530e6": {
+   "B, launch 1": [
+    0.609
+   ],
+   "Q, launch 2": [
+    0.5525
+   ],
+   "Q, launch 3": [
+    0.5496
+   ],
+   "B, launch 4": [
+    0.6084
+   ],
+   "B, launch 5": [
+    0.6096
+   ],
+   "Q, launch 6": [
+    0.5477
+   ],
+   "N, launch 9": [
+    1.2447
+   ],
+   "N, launch 10": [
+    1.2507
+   ]
+  },
+  "thinking off: code 0499c90d": {
+   "B, launch 1": [
+    5.3232
+   ],
+   "Q, launch 2": [
+    4.509
+   ],
+   "Q, launch 3": [
+    4.4917
+   ],
+   "B, launch 4": [
+    5.3256
+   ],
+   "B, launch 5": [
+    5.3155
+   ],
+   "Q, launch 6": [
+    4.5001
+   ],
+   "N, launch 9": [
+    8.1874
+   ],
+   "N, launch 10": [
+    8.2349
+   ]
+  },
+  "thinking off: code 9f2b7c42": {
+   "B, launch 1": [
+    1.2372
+   ],
+   "Q, launch 2": [
+    1.0981
+   ],
+   "Q, launch 3": [
+    1.1169
+   ],
+   "B, launch 4": [
+    1.2282
+   ],
+   "B, launch 5": [
+    1.2349
+   ],
+   "Q, launch 6": [
+    1.1181
+   ],
+   "N, launch 9": [
+    1.9827
+   ],
+   "N, launch 10": [
+    1.9925
+   ]
+  },
+  "thinking off: code dfae9ef4": {
+   "B, launch 1": [
+    5.5965
+   ],
+   "Q, launch 2": [
+    4.9418
+   ],
+   "Q, launch 3": [
+    4.9443
+   ],
+   "B, launch 4": [
+    5.6123
+   ],
+   "B, launch 5": [
+    5.611
+   ],
+   "Q, launch 6": [
+    4.9295
+   ],
+   "N, launch 9": [
+    8.6409
+   ],
+   "N, launch 10": [
+    8.6871
+   ]
+  },
+  "thinking off: ja 56de3989": {
+   "B, launch 1": [
+    5.3475
+   ],
+   "Q, launch 2": [
+    4.6406
+   ],
+   "Q, launch 3": [
+    4.6644
+   ],
+   "B, launch 4": [
+    5.3598
+   ],
+   "B, launch 5": [
+    5.3621
+   ],
+   "Q, launch 6": [
+    4.637
+   ],
+   "N, launch 9": [
+    8.6085
+   ],
+   "N, launch 10": [
+    8.6545
+   ]
+  },
+  "thinking off: ja 4551e584": {
+   "B, launch 1": [
+    6.263
+   ],
+   "Q, launch 2": [
+    5.4146
+   ],
+   "Q, launch 3": [
+    5.4198
+   ],
+   "B, launch 4": [
+    6.317
+   ],
+   "B, launch 5": [
+    6.2722
+   ],
+   "Q, launch 6": [
+    5.4199
+   ],
+   "N, launch 9": [
+    8.6444
+   ],
+   "N, launch 10": [
+    8.6922
+   ]
+  },
+  "thinking off: ja 7b009ceb": {
+   "B, launch 1": [
+    6.2309
+   ],
+   "Q, launch 2": [
+    5.619
+   ],
+   "Q, launch 3": [
+    5.6128
+   ],
+   "B, launch 4": [
+    6.2507
+   ],
+   "B, launch 5": [
+    6.2314
+   ],
+   "Q, launch 6": [
+    5.6148
+   ],
+   "N, launch 9": [
+    8.6443
+   ],
+   "N, launch 10": [
+    8.6935
+   ]
+  },
+  "thinking off: ja 04b10d09": {
+   "B, launch 1": [
+    3.8814
+   ],
+   "Q, launch 2": [
+    3.6111
+   ],
+   "Q, launch 3": [
+    3.6061
+   ],
+   "B, launch 4": [
+    3.9026
+   ],
+   "B, launch 5": [
+    3.8733
+   ],
+   "Q, launch 6": [
+    3.6082
+   ],
+   "N, launch 9": [
+    8.6039
+   ],
+   "N, launch 10": [
+    8.6406
+   ]
+  },
+  "thinking off: chat 6cdbcbc2": {
+   "B, launch 1": [
+    4.0142
+   ],
+   "Q, launch 2": [
+    3.4713
+   ],
+   "Q, launch 3": [
+    3.4724
+   ],
+   "B, launch 4": [
+    4.026
+   ],
+   "B, launch 5": [
+    4.0108
+   ],
+   "Q, launch 6": [
+    3.4696
+   ],
+   "N, launch 9": [
+    4.4203
+   ],
+   "N, launch 10": [
+    4.443
+   ]
+  },
+  "thinking off: chat 0133de8a": {
+   "B, launch 1": [
+    1.0511
+   ],
+   "Q, launch 2": [
+    1.0296
+   ],
+   "Q, launch 3": [
+    1.0259
+   ],
+   "B, launch 4": [
+    1.0533
+   ],
+   "B, launch 5": [
+    1.0504
+   ],
+   "Q, launch 6": [
+    1.0262
+   ],
+   "N, launch 9": [
+    1.0324
+   ],
+   "N, launch 10": [
+    1.0382
+   ]
+  },
+  "thinking off: chat ac9f05fb": {
+   "B, launch 1": [
+    3.9669
+   ],
+   "Q, launch 2": [
+    3.5227
+   ],
+   "Q, launch 3": [
+    3.5167
+   ],
+   "B, launch 4": [
+    3.978
+   ],
+   "B, launch 5": [
+    3.9613
+   ],
+   "Q, launch 6": [
+    3.5226
+   ],
+   "N, launch 9": [
+    5.1154
+   ],
+   "N, launch 10": [
+    5.1397
+   ]
+  },
+  "thinking off: chat 6d2eef32": {
+   "B, launch 1": [
+    7.7814
+   ],
+   "Q, launch 2": [
+    6.6906
+   ],
+   "Q, launch 3": [
+    6.6906
+   ],
+   "B, launch 4": [
+    7.7925
+   ],
+   "B, launch 5": [
+    7.78
+   ],
+   "Q, launch 6": [
+    6.6828
+   ],
+   "N, launch 9": [
+    8.5992
+   ],
+   "N, launch 10": [
+    8.6434
+   ]
+  },
+  "thinking off: stem 81065154": {
+   "B, launch 1": [
+    2.7603
+   ],
+   "Q, launch 2": [
+    2.3875
+   ],
+   "Q, launch 3": [
+    2.3878
+   ],
+   "B, launch 4": [
+    2.7771
+   ],
+   "B, launch 5": [
+    2.7716
+   ],
+   "Q, launch 6": [
+    2.3848
+   ],
+   "N, launch 9": [
+    3.7289
+   ],
+   "N, launch 10": [
+    3.7503
+   ]
+  },
+  "thinking off: stem cc6e4456": {
+   "B, launch 1": [
+    0.9469
+   ],
+   "Q, launch 2": [
+    0.8488
+   ],
+   "Q, launch 3": [
+    0.8494
+   ],
+   "B, launch 4": [
+    0.9478
+   ],
+   "B, launch 5": [
+    0.9502
+   ],
+   "Q, launch 6": [
+    0.8469
+   ],
+   "N, launch 9": [
+    1.0196
+   ],
+   "N, launch 10": [
+    1.0258
+   ]
+  },
+  "thinking off: stem c0fbd2ea": {
+   "B, launch 1": [
+    0.0332
+   ],
+   "Q, launch 2": [
+    0.03
+   ],
+   "Q, launch 3": [
+    0.0292
+   ],
+   "B, launch 4": [
+    0.0337
+   ],
+   "B, launch 5": [
+    0.0338
+   ],
+   "Q, launch 6": [
+    0.03
+   ],
+   "N, launch 9": [
+    0.0351
+   ],
+   "N, launch 10": [
+    0.0345
+   ]
+  },
+  "thinking off: stem 3d77ce8c": {
+   "B, launch 1": [
+    4.0384
+   ],
+   "Q, launch 2": [
+    3.5385
+   ],
+   "Q, launch 3": [
+    3.5657
+   ],
+   "B, launch 4": [
+    4.038
+   ],
+   "B, launch 5": [
+    4.0389
+   ],
+   "Q, launch 6": [
+    3.5326
+   ],
+   "N, launch 9": [
+    6.8546
+   ],
+   "N, launch 10": [
+    6.8882
+   ]
+  },
+  "thinking off: math bfc72dd9": {
+   "B, launch 1": [
+    4.6931
+   ],
+   "Q, launch 2": [
+    4.2202
+   ],
+   "Q, launch 3": [
+    4.2222
+   ],
+   "B, launch 4": [
+    4.7094
+   ],
+   "B, launch 5": [
+    4.7019
+   ],
+   "Q, launch 6": [
+    4.2194
+   ],
+   "N, launch 9": [
+    8.5935
+   ],
+   "N, launch 10": [
+    8.6383
+   ]
+  },
+  "thinking off: math 94a49791": {
+   "B, launch 1": [
+    0.122
+   ],
+   "Q, launch 2": [
+    0.1177
+   ],
+   "Q, launch 3": [
+    0.1172
+   ],
+   "B, launch 4": [
+    0.1211
+   ],
+   "B, launch 5": [
+    0.1213
+   ],
+   "Q, launch 6": [
+    0.1182
+   ],
+   "N, launch 9": [
+    0.1031
+   ],
+   "N, launch 10": [
+    0.1031
+   ]
+  },
+  "thinking off: math 89fad396": {
+   "B, launch 1": [
+    0.4723
+   ],
+   "Q, launch 2": [
+    0.4624
+   ],
+   "Q, launch 3": [
+    0.4609
+   ],
+   "B, launch 4": [
+    0.4733
+   ],
+   "B, launch 5": [
+    0.4716
+   ],
+   "Q, launch 6": [
+    0.4614
+   ],
+   "N, launch 9": [
+    0.4857
+   ],
+   "N, launch 10": [
+    0.4887
+   ]
+  },
+  "thinking off: math 4e22c9a6": {
+   "B, launch 1": [
+    3.6008
+   ],
+   "Q, launch 2": [
+    3.2762
+   ],
+   "Q, launch 3": [
+    3.3067
+   ],
+   "B, launch 4": [
+    3.6743
+   ],
+   "B, launch 5": [
+    3.6034
+   ],
+   "Q, launch 6": [
+    3.2651
+   ],
+   "N, launch 9": [
+    8.5931
+   ],
+   "N, launch 10": [
+    8.6366
+   ]
+  },
+  "thinking on: code 502530e6": {
+   "B, launch 1": [
+    5.8476
+   ],
+   "Q, launch 2": [
+    5.0946
+   ],
+   "Q, launch 3": [
+    5.0681
+   ],
+   "B, launch 4": [
+    5.8636
+   ],
+   "B, launch 5": [
+    5.8487
+   ],
+   "Q, launch 6": [
+    5.0653
+   ],
+   "N, launch 9": [
+    8.6178
+   ],
+   "N, launch 10": [
+    8.6627
+   ]
+  },
+  "thinking on: code 0499c90d": {
+   "B, launch 1": [
+    5.5256
+   ],
+   "Q, launch 2": [
+    4.8939
+   ],
+   "Q, launch 3": [
+    4.8836
+   ],
+   "B, launch 4": [
+    5.5303
+   ],
+   "B, launch 5": [
+    5.5091
+   ],
+   "Q, launch 6": [
+    4.8873
+   ],
+   "N, launch 9": [
+    8.6473
+   ],
+   "N, launch 10": [
+    8.6897
+   ]
+  },
+  "thinking on: code 9f2b7c42": {
+   "B, launch 1": [
+    6.3788
+   ],
+   "Q, launch 2": [
+    5.8232
+   ],
+   "Q, launch 3": [
+    5.8253
+   ],
+   "B, launch 4": [
+    6.3785
+   ],
+   "B, launch 5": [
+    6.4044
+   ],
+   "Q, launch 6": [
+    5.8221
+   ],
+   "N, launch 9": [
+    8.6443
+   ],
+   "N, launch 10": [
+    8.6887
+   ]
+  },
+  "thinking on: code dfae9ef4": {
+   "B, launch 1": [
+    5.7217
+   ],
+   "Q, launch 2": [
+    5.048
+   ],
+   "Q, launch 3": [
+    5.1013
+   ],
+   "B, launch 4": [
+    5.728
+   ],
+   "B, launch 5": [
+    5.7163
+   ],
+   "Q, launch 6": [
+    5.0762
+   ],
+   "N, launch 9": [
+    8.6405
+   ],
+   "N, launch 10": [
+    8.6841
+   ]
+  },
+  "thinking on: ja 56de3989": {
+   "B, launch 1": [
+    6.1971
+   ],
+   "Q, launch 2": [
+    5.4463
+   ],
+   "Q, launch 3": [
+    5.4285
+   ],
+   "B, launch 4": [
+    6.2094
+   ],
+   "B, launch 5": [
+    6.2291
+   ],
+   "Q, launch 6": [
+    5.4451
+   ],
+   "N, launch 9": [
+    8.6101
+   ],
+   "N, launch 10": [
+    8.653
+   ]
+  },
+  "thinking on: ja 4551e584": {
+   "B, launch 1": [
+    4.342
+   ],
+   "Q, launch 2": [
+    3.8017
+   ],
+   "Q, launch 3": [
+    3.8234
+   ],
+   "B, launch 4": [
+    4.3603
+   ],
+   "B, launch 5": [
+    4.3454
+   ],
+   "Q, launch 6": [
+    3.799
+   ],
+   "N, launch 9": [
+    6.415
+   ],
+   "N, launch 10": [
+    6.4476
+   ]
+  },
+  "thinking on: ja 7b009ceb": {
+   "B, launch 1": [
+    6.304
+   ],
+   "Q, launch 2": [
+    5.5673
+   ],
+   "Q, launch 3": [
+    5.5729
+   ],
+   "B, launch 4": [
+    6.3537
+   ],
+   "B, launch 5": [
+    6.3164
+   ],
+   "Q, launch 6": [
+    5.5609
+   ],
+   "N, launch 9": [
+    8.6469
+   ],
+   "N, launch 10": [
+    8.6916
+   ]
+  },
+  "thinking on: ja 04b10d09": {
+   "B, launch 1": [
+    4.1928
+   ],
+   "Q, launch 2": [
+    3.6703
+   ],
+   "Q, launch 3": [
+    3.6748
+   ],
+   "B, launch 4": [
+    4.1966
+   ],
+   "B, launch 5": [
+    4.1944
+   ],
+   "Q, launch 6": [
+    3.6708
+   ],
+   "N, launch 9": [
+    8.5976
+   ],
+   "N, launch 10": [
+    8.6378
+   ]
+  },
+  "thinking on: chat 6cdbcbc2": {
+   "B, launch 1": [
+    2.1254
+   ],
+   "Q, launch 2": [
+    1.9393
+   ],
+   "Q, launch 3": [
+    1.9392
+   ],
+   "B, launch 4": [
+    2.134
+   ],
+   "B, launch 5": [
+    2.128
+   ],
+   "Q, launch 6": [
+    1.9337
+   ],
+   "N, launch 9": [
+    2.7085
+   ],
+   "N, launch 10": [
+    2.7224
+   ]
+  },
+  "thinking on: chat 0133de8a": {
+   "B, launch 1": [
+    1.2374
+   ],
+   "Q, launch 2": [
+    1.0776
+   ],
+   "Q, launch 3": [
+    1.0794
+   ],
+   "B, launch 4": [
+    1.2377
+   ],
+   "B, launch 5": [
+    1.2368
+   ],
+   "Q, launch 6": [
+    1.0784
+   ],
+   "N, launch 9": [
+    1.3684
+   ],
+   "N, launch 10": [
+    1.3736
+   ]
+  },
+  "thinking on: chat ac9f05fb": {
+   "B, launch 1": [
+    5.6744
+   ],
+   "Q, launch 2": [
+    5.0161
+   ],
+   "Q, launch 3": [
+    5.0405
+   ],
+   "B, launch 4": [
+    5.6869
+   ],
+   "B, launch 5": [
+    5.6846
+   ],
+   "Q, launch 6": [
+    5.0249
+   ],
+   "N, launch 9": [
+    8.6145
+   ],
+   "N, launch 10": [
+    8.6545
+   ]
+  },
+  "thinking on: chat 6d2eef32": {
+   "B, launch 1": [
+    6.5468
+   ],
+   "Q, launch 2": [
+    5.7192
+   ],
+   "Q, launch 3": [
+    5.683
+   ],
+   "B, launch 4": [
+    6.5615
+   ],
+   "B, launch 5": [
+    6.5528
+   ],
+   "Q, launch 6": [
+    5.7107
+   ],
+   "N, launch 9": [
+    8.5981
+   ],
+   "N, launch 10": [
+    8.6416
+   ]
+  },
+  "thinking on: stem 81065154": {
+   "B, launch 1": [
+    1.8004
+   ],
+   "Q, launch 2": [
+    1.5573
+   ],
+   "Q, launch 3": [
+    1.5588
+   ],
+   "B, launch 4": [
+    1.8054
+   ],
+   "B, launch 5": [
+    1.7984
+   ],
+   "Q, launch 6": [
+    1.5579
+   ],
+   "N, launch 9": [
+    2.6132
+   ],
+   "N, launch 10": [
+    2.6272
+   ]
+  },
+  "thinking on: stem cc6e4456": {
+   "B, launch 1": [
+    1.3047
+   ],
+   "Q, launch 2": [
+    1.2531
+   ],
+   "Q, launch 3": [
+    1.2537
+   ],
+   "B, launch 4": [
+    1.3392
+   ],
+   "B, launch 5": [
+    1.3105
+   ],
+   "Q, launch 6": [
+    1.2545
+   ],
+   "N, launch 9": [
+    2.2571
+   ],
+   "N, launch 10": [
+    2.2688
+   ]
+  },
+  "thinking on: stem c0fbd2ea": {
+   "B, launch 1": [
+    0.6431
+   ],
+   "Q, launch 2": [
+    0.5708
+   ],
+   "Q, launch 3": [
+    0.5709
+   ],
+   "B, launch 4": [
+    0.6465
+   ],
+   "B, launch 5": [
+    0.6427
+   ],
+   "Q, launch 6": [
+    0.571
+   ],
+   "N, launch 9": [
+    1.1233
+   ],
+   "N, launch 10": [
+    1.1292
+   ]
+  },
+  "thinking on: stem 3d77ce8c": {
+   "B, launch 1": [
+    3.1013
+   ],
+   "Q, launch 2": [
+    2.8054
+   ],
+   "Q, launch 3": [
+    2.8017
+   ],
+   "B, launch 4": [
+    3.0896
+   ],
+   "B, launch 5": [
+    3.0917
+   ],
+   "Q, launch 6": [
+    2.8028
+   ],
+   "N, launch 9": [
+    6.5452
+   ],
+   "N, launch 10": [
+    6.5816
+   ]
+  },
+  "thinking on: math bfc72dd9": {
+   "B, launch 1": [
+    4.6914
+   ],
+   "Q, launch 2": [
+    4.2445
+   ],
+   "Q, launch 3": [
+    4.2447
+   ],
+   "B, launch 4": [
+    4.7583
+   ],
+   "B, launch 5": [
+    4.6911
+   ],
+   "Q, launch 6": [
+    4.2689
+   ],
+   "N, launch 9": [
+    8.5988
+   ],
+   "N, launch 10": [
+    8.6386
+   ]
+  },
+  "thinking on: math 94a49791": {
+   "B, launch 1": [
+    4.1608
+   ],
+   "Q, launch 2": [
+    3.7262
+   ],
+   "Q, launch 3": [
+    3.7292
+   ],
+   "B, launch 4": [
+    4.1156
+   ],
+   "B, launch 5": [
+    4.1127
+   ],
+   "Q, launch 6": [
+    3.7265
+   ],
+   "N, launch 9": [
+    8.5972
+   ],
+   "N, launch 10": [
+    8.641
+   ]
+  },
+  "thinking on: math 89fad396": {
+   "B, launch 1": [
+    4.0825
+   ],
+   "Q, launch 2": [
+    3.6992
+   ],
+   "Q, launch 3": [
+    3.6523
+   ],
+   "B, launch 4": [
+    4.09
+   ],
+   "B, launch 5": [
+    4.0911
+   ],
+   "Q, launch 6": [
+    3.6761
+   ],
+   "N, launch 9": [
+    8.6083
+   ],
+   "N, launch 10": [
+    8.6497
+   ]
+  },
+  "thinking on: math 4e22c9a6": {
+   "B, launch 1": [
+    4.0304
+   ],
+   "Q, launch 2": [
+    3.5357
+   ],
+   "Q, launch 3": [
+    3.5564
+   ],
+   "B, launch 4": [
+    4.0552
+   ],
+   "B, launch 5": [
+    4.0269
+   ],
+   "Q, launch 6": [
+    3.5788
+   ],
+   "N, launch 9": [
+    8.5983
+   ],
+   "N, launch 10": [
+    8.638
+   ]
+  },
+  "creative greedy: ja-morning": {
+   "B, launch 1": [
+    1.0874
+   ],
+   "Q, launch 2": [
+    1.0756
+   ],
+   "Q, launch 3": [
+    1.0795
+   ],
+   "B, launch 4": [
+    1.0891
+   ],
+   "B, launch 5": [
+    1.0875
+   ],
+   "Q, launch 6": [
+    1.0751
+   ],
+   "N, launch 9": [
+    1.0475
+   ],
+   "N, launch 10": [
+    1.0549
+   ]
+  },
+  "creative greedy: ja-letter": {
+   "B, launch 1": [
+    1.0929
+   ],
+   "Q, launch 2": [
+    1.0871
+   ],
+   "Q, launch 3": [
+    1.0872
+   ],
+   "B, launch 4": [
+    1.0993
+   ],
+   "B, launch 5": [
+    1.0934
+   ],
+   "Q, launch 6": [
+    1.0862
+   ],
+   "N, launch 9": [
+    1.0482
+   ],
+   "N, launch 10": [
+    1.0542
+   ]
+  },
+  "creative greedy: poem-winter": {
+   "B, launch 1": [
+    0.8911
+   ],
+   "Q, launch 2": [
+    0.7869
+   ],
+   "Q, launch 3": [
+    0.7893
+   ],
+   "B, launch 4": [
+    0.8925
+   ],
+   "B, launch 5": [
+    0.8866
+   ],
+   "Q, launch 6": [
+    0.7867
+   ],
+   "N, launch 9": [
+    1.0494
+   ],
+   "N, launch 10": [
+    1.0569
+   ]
+  },
+  "creative greedy: surreal": {
+   "B, launch 1": [
+    0.7658
+   ],
+   "Q, launch 2": [
+    0.7161
+   ],
+   "Q, launch 3": [
+    0.7145
+   ],
+   "B, launch 4": [
+    0.7667
+   ],
+   "B, launch 5": [
+    0.7639
+   ],
+   "Q, launch 6": [
+    0.7128
+   ],
+   "N, launch 9": [
+    1.0512
+   ],
+   "N, launch 10": [
+    1.0556
+   ]
+  },
+  "creative greedy: ja-kanji": {
+   "B, launch 1": [
+    1.0027
+   ],
+   "Q, launch 2": [
+    0.8638
+   ],
+   "Q, launch 3": [
+    0.8612
+   ],
+   "B, launch 4": [
+    1.0063
+   ],
+   "B, launch 5": [
+    1.0032
+   ],
+   "Q, launch 6": [
+    0.8655
+   ],
+   "N, launch 9": [
+    1.0481
+   ],
+   "N, launch 10": [
+    1.056
+   ]
+  },
+  "creative greedy: names": {
+   "B, launch 1": [
+    1.0154
+   ],
+   "Q, launch 2": [
+    1.0716
+   ],
+   "Q, launch 3": [
+    1.0705
+   ],
+   "B, launch 4": [
+    1.0191
+   ],
+   "B, launch 5": [
+    1.0223
+   ],
+   "Q, launch 6": [
+    1.0695
+   ],
+   "N, launch 9": [
+    1.0502
+   ],
+   "N, launch 10": [
+    1.0551
+   ]
+  },
+  "creative greedy: dialogue": {
+   "B, launch 1": [
+    0.9092
+   ],
+   "Q, launch 2": [
+    0.7215
+   ],
+   "Q, launch 3": [
+    0.7229
+   ],
+   "B, launch 4": [
+    0.909
+   ],
+   "B, launch 5": [
+    0.9031
+   ],
+   "Q, launch 6": [
+    0.7225
+   ],
+   "N, launch 9": [
+    1.0502
+   ],
+   "N, launch 10": [
+    1.0549
+   ]
+  },
+  "creative greedy: ja-news": {
+   "B, launch 1": [
+    1.0819
+   ],
+   "Q, launch 2": [
+    1.0259
+   ],
+   "Q, launch 3": [
+    1.0261
+   ],
+   "B, launch 4": [
+    1.0908
+   ],
+   "B, launch 5": [
+    1.0865
+   ],
+   "Q, launch 6": [
+    1.0236
+   ],
+   "N, launch 9": [
+    1.0494
+   ],
+   "N, launch 10": [
+    1.0537
+   ]
+  },
+  "creative greedy: ja-haiku": {
+   "B, launch 1": [
+    1.0889
+   ],
+   "Q, launch 2": [
+    1.0746
+   ],
+   "Q, launch 3": [
+    1.073
+   ],
+   "B, launch 4": [
+    1.0921
+   ],
+   "B, launch 5": [
+    1.0877
+   ],
+   "Q, launch 6": [
+    1.0742
+   ],
+   "N, launch 9": [
+    1.0505
+   ],
+   "N, launch 10": [
+    1.056
+   ]
+  },
+  "creative greedy: ja-dream": {
+   "B, launch 1": [
+    1.0919
+   ],
+   "Q, launch 2": [
+    1.0784
+   ],
+   "Q, launch 3": [
+    1.0781
+   ],
+   "B, launch 4": [
+    1.0957
+   ],
+   "B, launch 5": [
+    1.0908
+   ],
+   "Q, launch 6": [
+    1.0763
+   ],
+   "N, launch 9": [
+    1.0481
+   ],
+   "N, launch 10": [
+    1.0542
+   ]
+  },
+  "creative greedy: ja-smell": {
+   "B, launch 1": [
+    1.0967
+   ],
+   "Q, launch 2": [
+    1.087
+   ],
+   "Q, launch 3": [
+    1.0872
+   ],
+   "B, launch 4": [
+    1.0959
+   ],
+   "B, launch 5": [
+    1.0924
+   ],
+   "Q, launch 6": [
+    1.0851
+   ],
+   "N, launch 9": [
+    1.0496
+   ],
+   "N, launch 10": [
+    1.0549
+   ]
+  },
+  "creative greedy: ja-monologue": {
+   "B, launch 1": [
+    1.0908
+   ],
+   "Q, launch 2": [
+    1.0751
+   ],
+   "Q, launch 3": [
+    1.0708
+   ],
+   "B, launch 4": [
+    1.0929
+   ],
+   "B, launch 5": [
+    1.0899
+   ],
+   "Q, launch 6": [
+    1.0718
+   ],
+   "N, launch 9": [
+    1.0487
+   ],
+   "N, launch 10": [
+    1.0558
+   ]
+  },
+  "creative greedy: ja-names": {
+   "B, launch 1": [
+    1.0617
+   ],
+   "Q, launch 2": [
+    1.0839
+   ],
+   "Q, launch 3": [
+    1.0633
+   ],
+   "B, launch 4": [
+    1.069
+   ],
+   "B, launch 5": [
+    1.0657
+   ],
+   "Q, launch 6": [
+    1.0843
+   ],
+   "N, launch 9": [
+    1.0499
+   ],
+   "N, launch 10": [
+    1.0553
+   ]
+  },
+  "creative greedy: ja-diary": {
+   "B, launch 1": [
+    1.0958
+   ],
+   "Q, launch 2": [
+    1.0699
+   ],
+   "Q, launch 3": [
+    1.0648
+   ],
+   "B, launch 4": [
+    1.0964
+   ],
+   "B, launch 5": [
+    1.0856
+   ],
+   "Q, launch 6": [
+    1.0708
+   ],
+   "N, launch 9": [
+    1.0497
+   ],
+   "N, launch 10": [
+    1.0546
+   ]
+  },
+  "creative greedy: ja-quarrel": {
+   "B, launch 1": [
+    1.0923
+   ],
+   "Q, launch 2": [
+    1.0588
+   ],
+   "Q, launch 3": [
+    1.0577
+   ],
+   "B, launch 4": [
+    1.0935
+   ],
+   "B, launch 5": [
+    1.0923
+   ],
+   "Q, launch 6": [
+    1.0564
+   ],
+   "N, launch 9": [
+    1.0519
+   ],
+   "N, launch 10": [
+    1.0557
+   ]
+  },
+  "creative greedy: ja-myth": {
+   "B, launch 1": [
+    1.0018
+   ],
+   "Q, launch 2": [
+    0.8866
+   ],
+   "Q, launch 3": [
+    0.887
+   ],
+   "B, launch 4": [
+    1.0066
+   ],
+   "B, launch 5": [
+    1.0042
+   ],
+   "Q, launch 6": [
+    0.8867
+   ],
+   "N, launch 9": [
+    1.0488
+   ],
+   "N, launch 10": [
+    1.0548
+   ]
+  },
+  "creative greedy: ja-rain": {
+   "B, launch 1": [
+    1.1019
+   ],
+   "Q, launch 2": [
+    1.0558
+   ],
+   "Q, launch 3": [
+    1.0553
+   ],
+   "B, launch 4": [
+    1.1035
+   ],
+   "B, launch 5": [
+    1.1026
+   ],
+   "Q, launch 6": [
+    1.0551
+   ],
+   "N, launch 9": [
+    1.0506
+   ],
+   "N, launch 10": [
+    1.055
+   ]
+  },
+  "creative greedy: ja-menu": {
+   "B, launch 1": [
+    1.0869
+   ],
+   "Q, launch 2": [
+    1.0227
+   ],
+   "Q, launch 3": [
+    1.0227
+   ],
+   "B, launch 4": [
+    1.0902
+   ],
+   "B, launch 5": [
+    1.0876
+   ],
+   "Q, launch 6": [
+    1.0237
+   ],
+   "N, launch 9": [
+    1.049
+   ],
+   "N, launch 10": [
+    1.0547
+   ]
+  },
+  "creative greedy: ja-elegy": {
+   "B, launch 1": [
+    1.0902
+   ],
+   "Q, launch 2": [
+    1.0874
+   ],
+   "Q, launch 3": [
+    1.0855
+   ],
+   "B, launch 4": [
+    1.0936
+   ],
+   "B, launch 5": [
+    1.0905
+   ],
+   "Q, launch 6": [
+    1.0858
+   ],
+   "N, launch 9": [
+    1.0493
+   ],
+   "N, launch 10": [
+    1.0556
+   ]
+  },
+  "creative greedy: ja-train": {
+   "B, launch 1": [
+    1.09
+   ],
+   "Q, launch 2": [
+    1.0768
+   ],
+   "Q, launch 3": [
+    1.0744
+   ],
+   "B, launch 4": [
+    1.0928
+   ],
+   "B, launch 5": [
+    1.0896
+   ],
+   "Q, launch 6": [
+    1.0728
+   ],
+   "N, launch 9": [
+    1.0491
+   ],
+   "N, launch 10": [
+    1.0547
+   ]
+  },
+  "creative greedy: en-elegy": {
+   "B, launch 1": [
+    1.054
+   ],
+   "Q, launch 2": [
+    0.9096
+   ],
+   "Q, launch 3": [
+    0.9112
+   ],
+   "B, launch 4": [
+    1.0567
+   ],
+   "B, launch 5": [
+    1.0524
+   ],
+   "Q, launch 6": [
+    0.9101
+   ],
+   "N, launch 9": [
+    1.0491
+   ],
+   "N, launch 10": [
+    1.0572
+   ]
+  },
+  "creative greedy: en-market": {
+   "B, launch 1": [
+    1.0477
+   ],
+   "Q, launch 2": [
+    0.9775
+   ],
+   "Q, launch 3": [
+    0.9766
+   ],
+   "B, launch 4": [
+    1.051
+   ],
+   "B, launch 5": [
+    1.0474
+   ],
+   "Q, launch 6": [
+    0.9956
+   ],
+   "N, launch 9": [
+    1.0503
+   ],
+   "N, launch 10": [
+    1.0561
+   ]
+  },
+  "creative greedy: en-letters": {
+   "B, launch 1": [
+    1.0399
+   ],
+   "Q, launch 2": [
+    0.82
+   ],
+   "Q, launch 3": [
+    0.818
+   ],
+   "B, launch 4": [
+    1.042
+   ],
+   "B, launch 5": [
+    1.0384
+   ],
+   "Q, launch 6": [
+    0.8189
+   ],
+   "N, launch 9": [
+    1.0509
+   ],
+   "N, launch 10": [
+    1.0568
+   ]
+  },
+  "creative greedy: en-insults": {
+   "B, launch 1": [
+    0.7919
+   ],
+   "Q, launch 2": [
+    0.6671
+   ],
+   "Q, launch 3": [
+    0.6659
+   ],
+   "B, launch 4": [
+    0.7944
+   ],
+   "B, launch 5": [
+    0.7919
+   ],
+   "Q, launch 6": [
+    0.6696
+   ],
+   "N, launch 9": [
+    1.0495
+   ],
+   "N, launch 10": [
+    1.0553
+   ]
+  },
+  "creative greedy: en-villain": {
+   "B, launch 1": [
+    0.9772
+   ],
+   "Q, launch 2": [
+    0.8671
+   ],
+   "Q, launch 3": [
+    0.8672
+   ],
+   "B, launch 4": [
+    0.983
+   ],
+   "B, launch 5": [
+    0.975
+   ],
+   "Q, launch 6": [
+    0.8697
+   ],
+   "N, launch 9": [
+    1.0497
+   ],
+   "N, launch 10": [
+    1.0564
+   ]
+  },
+  "creative greedy: en-recipe": {
+   "B, launch 1": [
+    0.8431
+   ],
+   "Q, launch 2": [
+    0.7051
+   ],
+   "Q, launch 3": [
+    0.703
+   ],
+   "B, launch 4": [
+    0.8463
+   ],
+   "B, launch 5": [
+    0.8417
+   ],
+   "Q, launch 6": [
+    0.7044
+   ],
+   "N, launch 9": [
+    1.0508
+   ],
+   "N, launch 10": [
+    1.056
+   ]
+  },
+  "creative greedy: en-words": {
+   "B, launch 1": [
+    0.9417
+   ],
+   "Q, launch 2": [
+    0.83
+   ],
+   "Q, launch 3": [
+    0.8311
+   ],
+   "B, launch 4": [
+    0.9462
+   ],
+   "B, launch 5": [
+    0.9431
+   ],
+   "Q, launch 6": [
+    0.8314
+   ],
+   "N, launch 9": [
+    1.0486
+   ],
+   "N, launch 10": [
+    1.0554
+   ]
+  },
+  "creative greedy: en-stream": {
+   "B, launch 1": [
+    1.0941
+   ],
+   "Q, launch 2": [
+    1.0798
+   ],
+   "Q, launch 3": [
+    1.0795
+   ],
+   "B, launch 4": [
+    1.098
+   ],
+   "B, launch 5": [
+    1.096
+   ],
+   "Q, launch 6": [
+    1.0768
+   ],
+   "N, launch 9": [
+    1.0516
+   ],
+   "N, launch 10": [
+    1.0559
+   ]
+  },
+  "creative greedy: en-prose-poem": {
+   "B, launch 1": [
+    1.1005
+   ],
+   "Q, launch 2": [
+    1.0066
+   ],
+   "Q, launch 3": [
+    1.0063
+   ],
+   "B, launch 4": [
+    1.1029
+   ],
+   "B, launch 5": [
+    1.0999
+   ],
+   "Q, launch 6": [
+    1.0028
+   ],
+   "N, launch 9": [
+    1.0494
+   ],
+   "N, launch 10": [
+    1.055
+   ]
+  },
+  "creative greedy: en-fable": {
+   "B, launch 1": [
+    1.0482
+   ],
+   "Q, launch 2": [
+    0.8097
+   ],
+   "Q, launch 3": [
+    0.8088
+   ],
+   "B, launch 4": [
+    1.051
+   ],
+   "B, launch 5": [
+    1.0465
+   ],
+   "Q, launch 6": [
+    0.8072
+   ],
+   "N, launch 9": [
+    1.0517
+   ],
+   "N, launch 10": [
+    1.0564
+   ]
+  },
+  "creative greedy: en-overheard": {
+   "B, launch 1": [
+    0.7966
+   ],
+   "Q, launch 2": [
+    0.6827
+   ],
+   "Q, launch 3": [
+    0.6838
+   ],
+   "B, launch 4": [
+    0.7953
+   ],
+   "B, launch 5": [
+    0.7976
+   ],
+   "Q, launch 6": [
+    0.6825
+   ],
+   "N, launch 9": [
+    1.0516
+   ],
+   "N, launch 10": [
+    1.0563
+   ]
+  },
+  "creative greedy: en-weather": {
+   "B, launch 1": [
+    0.7612
+   ],
+   "Q, launch 2": [
+    0.6783
+   ],
+   "Q, launch 3": [
+    0.6788
+   ],
+   "B, launch 4": [
+    0.7619
+   ],
+   "B, launch 5": [
+    0.7607
+   ],
+   "Q, launch 6": [
+    0.6761
+   ],
+   "N, launch 9": [
+    0.7666
+   ],
+   "N, launch 10": [
+    0.7706
+   ]
+  },
+  "creative sampled at 1: ja-morning": {
+   "B, launch 1": [
+    1.0976
+   ],
+   "Q, launch 2": [
+    1.0622
+   ],
+   "Q, launch 3": [
+    1.0612
+   ],
+   "B, launch 4": [
+    1.102
+   ],
+   "B, launch 5": [
+    1.0973
+   ],
+   "Q, launch 6": [
+    1.063
+   ],
+   "N, launch 9": [
+    1.0507
+   ],
+   "N, launch 10": [
+    1.0563
+   ]
+  },
+  "creative sampled at 1: ja-letter": {
+   "B, launch 1": [
+    1.0812
+   ],
+   "Q, launch 2": [
+    1.0946
+   ],
+   "Q, launch 3": [
+    1.0918
+   ],
+   "B, launch 4": [
+    1.0839
+   ],
+   "B, launch 5": [
+    1.0818
+   ],
+   "Q, launch 6": [
+    1.0921
+   ],
+   "N, launch 9": [
+    1.0509
+   ],
+   "N, launch 10": [
+    1.0561
+   ]
+  },
+  "creative sampled at 1: poem-winter": {
+   "B, launch 1": [
+    1.1072
+   ],
+   "Q, launch 2": [
+    1.0094
+   ],
+   "Q, launch 3": [
+    1.0079
+   ],
+   "B, launch 4": [
+    1.1104
+   ],
+   "B, launch 5": [
+    1.1063
+   ],
+   "Q, launch 6": [
+    1.0069
+   ],
+   "N, launch 9": [
+    1.0526
+   ],
+   "N, launch 10": [
+    1.0565
+   ]
+  },
+  "creative sampled at 1: surreal": {
+   "B, launch 1": [
+    0.8336
+   ],
+   "Q, launch 2": [
+    0.7762
+   ],
+   "Q, launch 3": [
+    0.7778
+   ],
+   "B, launch 4": [
+    0.8364
+   ],
+   "B, launch 5": [
+    0.8332
+   ],
+   "Q, launch 6": [
+    0.7767
+   ],
+   "N, launch 9": [
+    1.0498
+   ],
+   "N, launch 10": [
+    1.0586
+   ]
+  },
+  "creative sampled at 1: ja-kanji": {
+   "B, launch 1": [
+    0.931
+   ],
+   "Q, launch 2": [
+    0.8593
+   ],
+   "Q, launch 3": [
+    0.8544
+   ],
+   "B, launch 4": [
+    0.9356
+   ],
+   "B, launch 5": [
+    0.9321
+   ],
+   "Q, launch 6": [
+    0.8558
+   ],
+   "N, launch 9": [
+    1.0505
+   ],
+   "N, launch 10": [
+    1.0555
+   ]
+  },
+  "creative sampled at 1: names": {
+   "B, launch 1": [
+    1.0715
+   ],
+   "Q, launch 2": [
+    0.9069
+   ],
+   "Q, launch 3": [
+    0.9059
+   ],
+   "B, launch 4": [
+    1.0743
+   ],
+   "B, launch 5": [
+    1.0708
+   ],
+   "Q, launch 6": [
+    0.9045
+   ],
+   "N, launch 9": [
+    1.0506
+   ],
+   "N, launch 10": [
+    1.0563
+   ]
+  },
+  "creative sampled at 1: dialogue": {
+   "B, launch 1": [
+    1.0212
+   ],
+   "Q, launch 2": [
+    0.9581
+   ],
+   "Q, launch 3": [
+    0.9351
+   ],
+   "B, launch 4": [
+    1.024
+   ],
+   "B, launch 5": [
+    1.0162
+   ],
+   "Q, launch 6": [
+    0.9584
+   ],
+   "N, launch 9": [
+    1.0509
+   ],
+   "N, launch 10": [
+    1.0562
+   ]
+  },
+  "creative sampled at 1: ja-news": {
+   "B, launch 1": [
+    1.0954
+   ],
+   "Q, launch 2": [
+    1.0344
+   ],
+   "Q, launch 3": [
+    1.0298
+   ],
+   "B, launch 4": [
+    1.0974
+   ],
+   "B, launch 5": [
+    1.0957
+   ],
+   "Q, launch 6": [
+    1.0305
+   ],
+   "N, launch 9": [
+    1.052
+   ],
+   "N, launch 10": [
+    1.0565
+   ]
+  },
+  "creative sampled at 1: ja-haiku": {
+   "B, launch 1": [
+    1.106
+   ],
+   "Q, launch 2": [
+    1.1016
+   ],
+   "Q, launch 3": [
+    1.0843
+   ],
+   "B, launch 4": [
+    1.1072
+   ],
+   "B, launch 5": [
+    1.1032
+   ],
+   "Q, launch 6": [
+    1.0999
+   ],
+   "N, launch 9": [
+    1.0514
+   ],
+   "N, launch 10": [
+    1.058
+   ]
+  },
+  "creative sampled at 1: ja-dream": {
+   "B, launch 1": [
+    1.0927
+   ],
+   "Q, launch 2": [
+    1.0767
+   ],
+   "Q, launch 3": [
+    1.0757
+   ],
+   "B, launch 4": [
+    1.0958
+   ],
+   "B, launch 5": [
+    1.0932
+   ],
+   "Q, launch 6": [
+    1.0749
+   ],
+   "N, launch 9": [
+    1.0505
+   ],
+   "N, launch 10": [
+    1.0557
+   ]
+  },
+  "creative sampled at 1: ja-smell": {
+   "B, launch 1": [
+    1.0937
+   ],
+   "Q, launch 2": [
+    1.0789
+   ],
+   "Q, launch 3": [
+    1.0773
+   ],
+   "B, launch 4": [
+    1.0961
+   ],
+   "B, launch 5": [
+    1.0921
+   ],
+   "Q, launch 6": [
+    1.0766
+   ],
+   "N, launch 9": [
+    1.0505
+   ],
+   "N, launch 10": [
+    1.0574
+   ]
+  },
+  "creative sampled at 1: ja-monologue": {
+   "B, launch 1": [
+    1.0707
+   ],
+   "Q, launch 2": [
+    1.0473
+   ],
+   "Q, launch 3": [
+    1.0436
+   ],
+   "B, launch 4": [
+    1.0726
+   ],
+   "B, launch 5": [
+    1.0699
+   ],
+   "Q, launch 6": [
+    1.0461
+   ],
+   "N, launch 9": [
+    1.0526
+   ],
+   "N, launch 10": [
+    1.0563
+   ]
+  },
+  "creative sampled at 1: ja-names": {
+   "B, launch 1": [
+    1.1212
+   ],
+   "Q, launch 2": [
+    1.1002
+   ],
+   "Q, launch 3": [
+    1.1
+   ],
+   "B, launch 4": [
+    1.1225
+   ],
+   "B, launch 5": [
+    1.1187
+   ],
+   "Q, launch 6": [
+    1.1006
+   ],
+   "N, launch 9": [
+    1.0498
+   ],
+   "N, launch 10": [
+    1.0572
+   ]
+  },
+  "creative sampled at 1: ja-diary": {
+   "B, launch 1": [
+    1.0932
+   ],
+   "Q, launch 2": [
+    1.0772
+   ],
+   "Q, launch 3": [
+    1.0759
+   ],
+   "B, launch 4": [
+    1.097
+   ],
+   "B, launch 5": [
+    1.0925
+   ],
+   "Q, launch 6": [
+    1.0747
+   ],
+   "N, launch 9": [
+    1.0503
+   ],
+   "N, launch 10": [
+    1.0549
+   ]
+  },
+  "creative sampled at 1: ja-quarrel": {
+   "B, launch 1": [
+    1.1109
+   ],
+   "Q, launch 2": [
+    1.0613
+   ],
+   "Q, launch 3": [
+    1.0865
+   ],
+   "B, launch 4": [
+    1.1145
+   ],
+   "B, launch 5": [
+    1.1128
+   ],
+   "Q, launch 6": [
+    1.0832
+   ],
+   "N, launch 9": [
+    1.0511
+   ],
+   "N, launch 10": [
+    1.0574
+   ]
+  },
+  "creative sampled at 1: ja-myth": {
+   "B, launch 1": [
+    0.7856
+   ],
+   "Q, launch 2": [
+    0.6695
+   ],
+   "Q, launch 3": [
+    0.6681
+   ],
+   "B, launch 4": [
+    0.7874
+   ],
+   "B, launch 5": [
+    0.7872
+   ],
+   "Q, launch 6": [
+    0.668
+   ],
+   "N, launch 9": [
+    1.051
+   ],
+   "N, launch 10": [
+    1.0552
+   ]
+  },
+  "creative sampled at 1: ja-rain": {
+   "B, launch 1": [
+    1.0943
+   ],
+   "Q, launch 2": [
+    1.0805
+   ],
+   "Q, launch 3": [
+    1.0782
+   ],
+   "B, launch 4": [
+    1.0959
+   ],
+   "B, launch 5": [
+    1.0934
+   ],
+   "Q, launch 6": [
+    1.0792
+   ],
+   "N, launch 9": [
+    1.0523
+   ],
+   "N, launch 10": [
+    1.0577
+   ]
+  },
+  "creative sampled at 1: ja-menu": {
+   "B, launch 1": [
+    1.0921
+   ],
+   "Q, launch 2": [
+    1.053
+   ],
+   "Q, launch 3": [
+    1.0478
+   ],
+   "B, launch 4": [
+    1.0953
+   ],
+   "B, launch 5": [
+    1.0898
+   ],
+   "Q, launch 6": [
+    1.0491
+   ],
+   "N, launch 9": [
+    1.0514
+   ],
+   "N, launch 10": [
+    1.0577
+   ]
+  },
+  "creative sampled at 1: ja-elegy": {
+   "B, launch 1": [
+    1.1013
+   ],
+   "Q, launch 2": [
+    1.0851
+   ],
+   "Q, launch 3": [
+    1.0839
+   ],
+   "B, launch 4": [
+    1.1033
+   ],
+   "B, launch 5": [
+    1.1026
+   ],
+   "Q, launch 6": [
+    1.0822
+   ],
+   "N, launch 9": [
+    1.0503
+   ],
+   "N, launch 10": [
+    1.0563
+   ]
+  },
+  "creative sampled at 1: ja-train": {
+   "B, launch 1": [
+    1.1091
+   ],
+   "Q, launch 2": [
+    1.096
+   ],
+   "Q, launch 3": [
+    1.0934
+   ],
+   "B, launch 4": [
+    1.109
+   ],
+   "B, launch 5": [
+    1.1064
+   ],
+   "Q, launch 6": [
+    1.0918
+   ],
+   "N, launch 9": [
+    1.0509
+   ],
+   "N, launch 10": [
+    1.0563
+   ]
+  },
+  "creative sampled at 1: en-elegy": {
+   "B, launch 1": [
+    1.1045
+   ],
+   "Q, launch 2": [
+    1.0195
+   ],
+   "Q, launch 3": [
+    1.0185
+   ],
+   "B, launch 4": [
+    1.1095
+   ],
+   "B, launch 5": [
+    1.104
+   ],
+   "Q, launch 6": [
+    1.0158
+   ],
+   "N, launch 9": [
+    1.0524
+   ],
+   "N, launch 10": [
+    1.058
+   ]
+  },
+  "creative sampled at 1: en-market": {
+   "B, launch 1": [
+    1.0532
+   ],
+   "Q, launch 2": [
+    1.0332
+   ],
+   "Q, launch 3": [
+    1.0306
+   ],
+   "B, launch 4": [
+    1.0558
+   ],
+   "B, launch 5": [
+    1.0539
+   ],
+   "Q, launch 6": [
+    1.0305
+   ],
+   "N, launch 9": [
+    1.0507
+   ],
+   "N, launch 10": [
+    1.0579
+   ]
+  },
+  "creative sampled at 1: en-letters": {
+   "B, launch 1": [
+    1.092
+   ],
+   "Q, launch 2": [
+    0.8588
+   ],
+   "Q, launch 3": [
+    0.8591
+   ],
+   "B, launch 4": [
+    1.093
+   ],
+   "B, launch 5": [
+    1.09
+   ],
+   "Q, launch 6": [
+    0.8586
+   ],
+   "N, launch 9": [
+    1.0506
+   ],
+   "N, launch 10": [
+    1.0571
+   ]
+  },
+  "creative sampled at 1: en-insults": {
+   "B, launch 1": [
+    0.9043
+   ],
+   "Q, launch 2": [
+    0.7568
+   ],
+   "Q, launch 3": [
+    0.7575
+   ],
+   "B, launch 4": [
+    0.9013
+   ],
+   "B, launch 5": [
+    0.9023
+   ],
+   "Q, launch 6": [
+    0.7561
+   ],
+   "N, launch 9": [
+    1.0506
+   ],
+   "N, launch 10": [
+    1.0582
+   ]
+  },
+  "creative sampled at 1: en-villain": {
+   "B, launch 1": [
+    0.7979
+   ],
+   "Q, launch 2": [
+    0.7814
+   ],
+   "Q, launch 3": [
+    0.782
+   ],
+   "B, launch 4": [
+    0.7997
+   ],
+   "B, launch 5": [
+    0.7965
+   ],
+   "Q, launch 6": [
+    0.7803
+   ],
+   "N, launch 9": [
+    0.7531
+   ],
+   "N, launch 10": [
+    0.7545
+   ]
+  },
+  "creative sampled at 1: en-recipe": {
+   "B, launch 1": [
+    0.8939
+   ],
+   "Q, launch 2": [
+    0.7855
+   ],
+   "Q, launch 3": [
+    0.7851
+   ],
+   "B, launch 4": [
+    0.895
+   ],
+   "B, launch 5": [
+    0.8948
+   ],
+   "Q, launch 6": [
+    0.7821
+   ],
+   "N, launch 9": [
+    1.0537
+   ],
+   "N, launch 10": [
+    1.0574
+   ]
+  },
+  "creative sampled at 1: en-words": {
+   "B, launch 1": [
+    1.0768
+   ],
+   "Q, launch 2": [
+    0.9348
+   ],
+   "Q, launch 3": [
+    0.9406
+   ],
+   "B, launch 4": [
+    1.0642
+   ],
+   "B, launch 5": [
+    1.0738
+   ],
+   "Q, launch 6": [
+    0.9384
+   ],
+   "N, launch 9": [
+    1.0517
+   ],
+   "N, launch 10": [
+    1.057
+   ]
+  },
+  "creative sampled at 1: en-stream": {
+   "B, launch 1": [
+    1.052
+   ],
+   "Q, launch 2": [
+    0.9173
+   ],
+   "Q, launch 3": [
+    0.9163
+   ],
+   "B, launch 4": [
+    1.0513
+   ],
+   "B, launch 5": [
+    1.055
+   ],
+   "Q, launch 6": [
+    0.9167
+   ],
+   "N, launch 9": [
+    1.0526
+   ],
+   "N, launch 10": [
+    1.0574
+   ]
+  },
+  "creative sampled at 1: en-prose-poem": {
+   "B, launch 1": [
+    1.0763
+   ],
+   "Q, launch 2": [
+    0.9521
+   ],
+   "Q, launch 3": [
+    0.954
+   ],
+   "B, launch 4": [
+    1.0796
+   ],
+   "B, launch 5": [
+    1.0757
+   ],
+   "Q, launch 6": [
+    0.9515
+   ],
+   "N, launch 9": [
+    1.0529
+   ],
+   "N, launch 10": [
+    1.0565
+   ]
+  },
+  "creative sampled at 1: en-fable": {
+   "B, launch 1": [
+    1.0928
+   ],
+   "Q, launch 2": [
+    1.0166
+   ],
+   "Q, launch 3": [
+    1.0171
+   ],
+   "B, launch 4": [
+    1.0976
+   ],
+   "B, launch 5": [
+    1.0949
+   ],
+   "Q, launch 6": [
+    1.0163
+   ],
+   "N, launch 9": [
+    1.0509
+   ],
+   "N, launch 10": [
+    1.0573
+   ]
+  },
+  "creative sampled at 1: en-overheard": {
+   "B, launch 1": [
+    1.0169
+   ],
+   "Q, launch 2": [
+    0.9626
+   ],
+   "Q, launch 3": [
+    0.9641
+   ],
+   "B, launch 4": [
+    1.0215
+   ],
+   "B, launch 5": [
+    1.0212
+   ],
+   "Q, launch 6": [
+    0.9607
+   ],
+   "N, launch 9": [
+    1.0527
+   ],
+   "N, launch 10": [
+    1.0581
+   ]
+  },
+  "creative sampled at 1: en-weather": {
+   "B, launch 1": [
+    1.1049
+   ],
+   "Q, launch 2": [
+    1.0044
+   ],
+   "Q, launch 3": [
+    1.0029
+   ],
+   "B, launch 4": [
+    1.1118
+   ],
+   "B, launch 5": [
+    1.1095
+   ],
+   "Q, launch 6": [
+    1.0044
+   ],
+   "N, launch 9": [
+    1.0506
+   ],
+   "N, launch 10": [
+    1.0563
+   ]
+  }
+ },
+ "tokens": {
+  "natural: quicksort-raw": 397,
+  "natural: rust-reverse-words": 145,
+  "natural: c-primes-raw": 384,
+  "natural: prime-221": 160,
+  "natural: heist-story": 115,
+  "natural: bash-line-count": 23,
+  "natural: sum-1-250": 6,
+  "natural: blue-sky": 77,
+  "natural: multiply-17-23": 61,
+  "natural: sleep-tips": 155,
+  "natural: js-debounce-raw": 1024,
+  "natural: linear-equation": 72,
+  "natural: fishing-village": 147,
+  "natural: sql-left-join": 80,
+  "natural: rectangle": 139,
+  "natural: dinner-idea": 151,
+  "thinking off: code 7cc5d5a3": 98,
+  "thinking off: code bd84ba33": 512,
+  "thinking off: code ee8ec696": 512,
+  "thinking off: code a185bf21": 512,
+  "thinking off: ja 8a596fd3": 220,
+  "thinking off: ja 38dd28a3": 369,
+  "thinking off: ja 52757320": 207,
+  "thinking off: ja d80cb5d3": 509,
+  "thinking off: chat d5e893af": 512,
+  "thinking off: chat a25c6a4e": 156,
+  "thinking off: chat 7f5ab5ef": 263,
+  "thinking off: chat c3faec20": 214,
+  "thinking off: stem 730946a2": 76,
+  "thinking off: stem 81152b8d": 469,
+  "thinking off: stem ca79d31f": 512,
+  "thinking off: stem 258e9760": 207,
+  "thinking off: math d19c81fe": 13,
+  "thinking off: math 6d9215f0": 28,
+  "thinking off: math a4400b5a": 7,
+  "thinking off: math fde39d1f": 496,
+  "thinking on: code 7cc5d5a3": 512,
+  "thinking on: code bd84ba33": 512,
+  "thinking on: code ee8ec696": 512,
+  "thinking on: code a185bf21": 512,
+  "thinking on: ja 8a596fd3": 512,
+  "thinking on: ja 38dd28a3": 512,
+  "thinking on: ja 52757320": 512,
+  "thinking on: ja d80cb5d3": 512,
+  "thinking on: chat d5e893af": 512,
+  "thinking on: chat a25c6a4e": 512,
+  "thinking on: chat 7f5ab5ef": 505,
+  "thinking on: chat c3faec20": 512,
+  "thinking on: stem 730946a2": 132,
+  "thinking on: stem 81152b8d": 245,
+  "thinking on: stem ca79d31f": 425,
+  "thinking on: stem 258e9760": 154,
+  "thinking on: math d19c81fe": 512,
+  "thinking on: math 6d9215f0": 512,
+  "thinking on: math a4400b5a": 512,
+  "thinking on: math fde39d1f": 512,
+  "thinking off: code b32ef690": 64,
+  "thinking off: code b32a5c4a": 512,
+  "thinking off: code c7e94d32": 512,
+  "thinking off: code 2c66cef0": 512,
+  "thinking off: ja a47f8391": 430,
+  "thinking off: ja b2d70968": 512,
+  "thinking off: ja d8e159c5": 2,
+  "thinking off: ja 5d77f832": 512,
+  "thinking off: chat e49c07fc": 270,
+  "thinking off: chat 324bf123": 503,
+  "thinking off: chat 82eabcde": 393,
+  "thinking off: chat 51793339": 497,
+  "thinking off: stem a451923e": 4,
+  "thinking off: stem 0e477680": 102,
+  "thinking off: stem 8b77574e": 512,
+  "thinking off: stem f8443b31": 125,
+  "thinking off: math 5b088f3e": 16,
+  "thinking off: math ebd1c130": 13,
+  "thinking off: math 47eb6d7d": 10,
+  "thinking off: math 048bca02": 512,
+  "thinking on: code b32ef690": 212,
+  "thinking on: code b32a5c4a": 512,
+  "thinking on: code c7e94d32": 512,
+  "thinking on: code 2c66cef0": 512,
+  "thinking on: ja a47f8391": 512,
+  "thinking on: ja b2d70968": 512,
+  "thinking on: ja d8e159c5": 512,
+  "thinking on: ja 5d77f832": 512,
+  "thinking on: chat e49c07fc": 512,
+  "thinking on: chat 324bf123": 380,
+  "thinking on: chat 82eabcde": 512,
+  "thinking on: chat 51793339": 512,
+  "thinking on: stem a451923e": 257,
+  "thinking on: stem 0e477680": 177,
+  "thinking on: stem 8b77574e": 512,
+  "thinking on: stem f8443b31": 455,
+  "thinking on: math 5b088f3e": 512,
+  "thinking on: math ebd1c130": 512,
+  "thinking on: math 47eb6d7d": 512,
+  "thinking on: math 048bca02": 512,
+  "thinking off: code 502530e6": 75,
+  "thinking off: code 0499c90d": 485,
+  "thinking off: code 9f2b7c42": 118,
+  "thinking off: code dfae9ef4": 512,
+  "thinking off: ja 56de3989": 512,
+  "thinking off: ja 4551e584": 512,
+  "thinking off: ja 7b009ceb": 512,
+  "thinking off: ja 04b10d09": 512,
+  "thinking off: chat 6cdbcbc2": 265,
+  "thinking off: chat 0133de8a": 63,
+  "thinking off: chat ac9f05fb": 305,
+  "thinking off: chat 6d2eef32": 512,
+  "thinking off: stem 81065154": 222,
+  "thinking off: stem cc6e4456": 62,
+  "thinking off: stem c0fbd2ea": 3,
+  "thinking off: stem 3d77ce8c": 408,
+  "thinking off: math bfc72dd9": 512,
+  "thinking off: math 94a49791": 7,
+  "thinking off: math 89fad396": 30,
+  "thinking off: math 4e22c9a6": 512,
+  "thinking on: code 502530e6": 512,
+  "thinking on: code 0499c90d": 512,
+  "thinking on: code 9f2b7c42": 512,
+  "thinking on: code dfae9ef4": 512,
+  "thinking on: ja 56de3989": 512,
+  "thinking on: ja 4551e584": 380,
+  "thinking on: ja 7b009ceb": 512,
+  "thinking on: ja 04b10d09": 512,
+  "thinking on: chat 6cdbcbc2": 163,
+  "thinking on: chat 0133de8a": 83,
+  "thinking on: chat ac9f05fb": 512,
+  "thinking on: chat 6d2eef32": 512,
+  "thinking on: stem 81065154": 156,
+  "thinking on: stem cc6e4456": 136,
+  "thinking on: stem c0fbd2ea": 68,
+  "thinking on: stem 3d77ce8c": 390,
+  "thinking on: math bfc72dd9": 512,
+  "thinking on: math 94a49791": 512,
+  "thinking on: math 89fad396": 512,
+  "thinking on: math 4e22c9a6": 512,
+  "creative greedy: ja-morning": 64,
+  "creative greedy: ja-letter": 64,
+  "creative greedy: poem-winter": 64,
+  "creative greedy: surreal": 64,
+  "creative greedy: ja-kanji": 64,
+  "creative greedy: names": 64,
+  "creative greedy: dialogue": 64,
+  "creative greedy: ja-news": 64,
+  "creative greedy: ja-haiku": 64,
+  "creative greedy: ja-dream": 64,
+  "creative greedy: ja-smell": 64,
+  "creative greedy: ja-monologue": 64,
+  "creative greedy: ja-names": 64,
+  "creative greedy: ja-diary": 64,
+  "creative greedy: ja-quarrel": 64,
+  "creative greedy: ja-myth": 64,
+  "creative greedy: ja-rain": 64,
+  "creative greedy: ja-menu": 64,
+  "creative greedy: ja-elegy": 64,
+  "creative greedy: ja-train": 64,
+  "creative greedy: en-elegy": 64,
+  "creative greedy: en-market": 64,
+  "creative greedy: en-letters": 64,
+  "creative greedy: en-insults": 64,
+  "creative greedy: en-villain": 64,
+  "creative greedy: en-recipe": 64,
+  "creative greedy: en-words": 64,
+  "creative greedy: en-stream": 64,
+  "creative greedy: en-prose-poem": 64,
+  "creative greedy: en-fable": 64,
+  "creative greedy: en-overheard": 64,
+  "creative greedy: en-weather": 47,
+  "creative sampled at 1: ja-morning": 64,
+  "creative sampled at 1: ja-letter": 64,
+  "creative sampled at 1: poem-winter": 64,
+  "creative sampled at 1: surreal": 64,
+  "creative sampled at 1: ja-kanji": 64,
+  "creative sampled at 1: names": 64,
+  "creative sampled at 1: dialogue": 64,
+  "creative sampled at 1: ja-news": 64,
+  "creative sampled at 1: ja-haiku": 64,
+  "creative sampled at 1: ja-dream": 64,
+  "creative sampled at 1: ja-smell": 64,
+  "creative sampled at 1: ja-monologue": 64,
+  "creative sampled at 1: ja-names": 64,
+  "creative sampled at 1: ja-diary": 64,
+  "creative sampled at 1: ja-quarrel": 64,
+  "creative sampled at 1: ja-myth": 64,
+  "creative sampled at 1: ja-rain": 64,
+  "creative sampled at 1: ja-menu": 64,
+  "creative sampled at 1: ja-elegy": 64,
+  "creative sampled at 1: ja-train": 64,
+  "creative sampled at 1: en-elegy": 64,
+  "creative sampled at 1: en-market": 64,
+  "creative sampled at 1: en-letters": 64,
+  "creative sampled at 1: en-insults": 64,
+  "creative sampled at 1: en-villain": 46,
+  "creative sampled at 1: en-recipe": 64,
+  "creative sampled at 1: en-words": 64,
+  "creative sampled at 1: en-stream": 64,
+  "creative sampled at 1: en-prose-poem": 64,
+  "creative sampled at 1: en-fable": 64,
+  "creative sampled at 1: en-overheard": 64,
+  "creative sampled at 1: en-weather": 64
+ },
+ "tok_s": {
+  "a text asked back, 320 tokens; 1 stream; temperature 0": {
+   "B, launch 1": [
+    336.6132,
+    336.1026,
+    336.691
+   ],
+   "Q, launch 2": [
+    341.4531,
+    341.7488,
+    341.9205
+   ],
+   "Q, launch 3": [
+    341.7901,
+    341.5265,
+    341.1305
+   ],
+   "B, launch 4": [
+    336.4918,
+    335.9565,
+    336.7732
+   ],
+   "B, launch 5": [
+    336.863,
+    336.1349,
+    335.9644
+   ],
+   "Q, launch 6": [
+    341.9197,
+    342.2156,
+    341.6394
+   ],
+   "N, launch 9": [
+    59.1603
+   ],
+   "N, launch 10": [
+    58.7784
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0": {
+   "B, launch 1": [
+    217.0,
+    219.1,
+    217.0
+   ],
+   "Q, launch 2": [
+    231.1,
+    235.6,
+    237.0
+   ],
+   "Q, launch 3": [
+    230.6,
+    230.9,
+    236.3
+   ],
+   "B, launch 4": [
+    216.6,
+    217.4,
+    218.4
+   ],
+   "B, launch 5": [
+    216.5,
+    210.8,
+    218.7
+   ],
+   "Q, launch 6": [
+    231.0,
+    236.2,
+    236.1
+   ],
+   "N, launch 9": [
+    144.0
+   ],
+   "N, launch 10": [
+    143.2
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0": {
+   "B, launch 1": [
+    244.4,
+    241.1,
+    244.1
+   ],
+   "Q, launch 2": [
+    246.9,
+    248.6,
+    268.4
+   ],
+   "Q, launch 3": [
+    247.0,
+    248.9,
+    249.1
+   ],
+   "B, launch 4": [
+    247.9,
+    248.9,
+    247.9
+   ],
+   "B, launch 5": [
+    249.4,
+    249.4,
+    247.9
+   ],
+   "Q, launch 6": [
+    247.5,
+    248.0,
+    249.0
+   ],
+   "N, launch 9": [
+    211.1
+   ],
+   "N, launch 10": [
+    210.3
+   ]
+  },
+  "a text asked back, 320 tokens; 1 stream; temperature 0.8": {
+   "B, launch 1": [
+    344.472,
+    343.6872,
+    344.7806
+   ],
+   "Q, launch 2": [
+    348.9028,
+    348.6214,
+    348.4256
+   ],
+   "Q, launch 3": [
+    347.4481,
+    348.4379,
+    348.174
+   ],
+   "B, launch 4": [
+    344.4548,
+    344.2786,
+    344.7209
+   ],
+   "B, launch 5": [
+    344.779,
+    344.0972,
+    344.1356
+   ],
+   "Q, launch 6": [
+    348.821,
+    348.4624,
+    348.9555
+   ],
+   "N, launch 9": [
+    58.9057
+   ],
+   "N, launch 10": [
+    58.5494
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0.8": {
+   "B, launch 1": [
+    326.6,
+    332.2,
+    340.5
+   ],
+   "Q, launch 2": [
+    324.6,
+    344.1,
+    332.0
+   ],
+   "Q, launch 3": [
+    324.5,
+    329.9,
+    330.0
+   ],
+   "B, launch 4": [
+    326.4,
+    326.6,
+    326.5
+   ],
+   "B, launch 5": [
+    326.4,
+    326.8,
+    326.9
+   ],
+   "Q, launch 6": [
+    331.5,
+    351.4,
+    348.3
+   ],
+   "N, launch 9": [
+    144.1
+   ],
+   "N, launch 10": [
+    143.4
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0.8": {
+   "B, launch 1": [
+    275.4,
+    276.7,
+    275.3
+   ],
+   "Q, launch 2": [
+    273.5,
+    273.5,
+    284.3
+   ],
+   "Q, launch 3": [
+    274.7,
+    283.8,
+    282.8
+   ],
+   "B, launch 4": [
+    277.6,
+    275.4,
+    274.8
+   ],
+   "B, launch 5": [
+    276.4,
+    276.0,
+    276.3
+   ],
+   "Q, launch 6": [
+    284.0,
+    282.7,
+    283.8
+   ],
+   "N, launch 9": [
+    211.6
+   ],
+   "N, launch 10": [
+    210.9
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0": {
+   "B, launch 1": [
+    58.3651
+   ],
+   "Q, launch 2": [
+    58.9904
+   ],
+   "Q, launch 3": [
+    58.798
+   ],
+   "B, launch 4": [
+    58.0758
+   ],
+   "B, launch 5": [
+    58.3804
+   ],
+   "Q, launch 6": [
+    59.0147
+   ],
+   "N, launch 9": [
+    60.0965
+   ],
+   "N, launch 10": [
+    59.7006
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0": {
+   "B, launch 1": [
+    88.5
+   ],
+   "Q, launch 2": [
+    87.6
+   ],
+   "Q, launch 3": [
+    87.8
+   ],
+   "B, launch 4": [
+    88.4
+   ],
+   "B, launch 5": [
+    88.5
+   ],
+   "Q, launch 6": [
+    87.9
+   ],
+   "N, launch 9": [
+    91.5
+   ],
+   "N, launch 10": [
+    91.2
+   ]
+  },
+  "creative writing, 64 tokens; 3 streams; temperature 0": {
+   "B, launch 1": [
+    113.8
+   ],
+   "Q, launch 2": [
+    111.9
+   ],
+   "Q, launch 3": [
+    112.4
+   ],
+   "B, launch 4": [
+    112.1
+   ],
+   "B, launch 5": [
+    113.1
+   ],
+   "Q, launch 6": [
+    112.5
+   ],
+   "N, launch 9": [
+    114.7
+   ],
+   "N, launch 10": [
+    114.6
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0": {
+   "B, launch 1": [
+    132.1
+   ],
+   "Q, launch 2": [
+    132.7
+   ],
+   "Q, launch 3": [
+    132.8
+   ],
+   "B, launch 4": [
+    132.5
+   ],
+   "B, launch 5": [
+    132.0
+   ],
+   "Q, launch 6": [
+    133.4
+   ],
+   "N, launch 9": [
+    134.1
+   ],
+   "N, launch 10": [
+    133.3
+   ]
+  },
+  "creative writing, 64 tokens; 5 streams; temperature 0": {
+   "B, launch 1": [
+    143.6
+   ],
+   "Q, launch 2": [
+    147.6
+   ],
+   "Q, launch 3": [
+    147.2
+   ],
+   "B, launch 4": [
+    144.3
+   ],
+   "B, launch 5": [
+    144.4
+   ],
+   "Q, launch 6": [
+    147.6
+   ],
+   "N, launch 9": [
+    148.4
+   ],
+   "N, launch 10": [
+    147.4
+   ]
+  },
+  "creative writing, 64 tokens; 6 streams; temperature 0": {
+   "B, launch 1": [
+    157.8
+   ],
+   "Q, launch 2": [
+    159.9
+   ],
+   "Q, launch 3": [
+    160.2
+   ],
+   "B, launch 4": [
+    157.8
+   ],
+   "B, launch 5": [
+    158.7
+   ],
+   "Q, launch 6": [
+    160.2
+   ],
+   "N, launch 9": [
+    162.3
+   ],
+   "N, launch 10": [
+    161.5
+   ]
+  },
+  "creative writing, 64 tokens; 7 streams; temperature 0": {
+   "B, launch 1": [
+    169.1
+   ],
+   "Q, launch 2": [
+    170.6
+   ],
+   "Q, launch 3": [
+    170.4
+   ],
+   "B, launch 4": [
+    168.9
+   ],
+   "B, launch 5": [
+    169.3
+   ],
+   "Q, launch 6": [
+    170.6
+   ],
+   "N, launch 9": [
+    172.5
+   ],
+   "N, launch 10": [
+    171.5
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0": {
+   "B, launch 1": [
+    177.2
+   ],
+   "Q, launch 2": [
+    179.0
+   ],
+   "Q, launch 3": [
+    179.4
+   ],
+   "B, launch 4": [
+    177.0
+   ],
+   "B, launch 5": [
+    177.3
+   ],
+   "Q, launch 6": [
+    179.1
+   ],
+   "N, launch 9": [
+    181.3
+   ],
+   "N, launch 10": [
+    180.5
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0.8": {
+   "B, launch 1": [
+    57.4879
+   ],
+   "Q, launch 2": [
+    58.1121
+   ],
+   "Q, launch 3": [
+    58.6098
+   ],
+   "B, launch 4": [
+    57.2105
+   ],
+   "B, launch 5": [
+    57.3467
+   ],
+   "Q, launch 6": [
+    58.1174
+   ],
+   "N, launch 9": [
+    59.9667
+   ],
+   "N, launch 10": [
+    59.5635
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0.8": {
+   "B, launch 1": [
+    86.0
+   ],
+   "Q, launch 2": [
+    86.0
+   ],
+   "Q, launch 3": [
+    86.6
+   ],
+   "B, launch 4": [
+    85.5
+   ],
+   "B, launch 5": [
+    86.0
+   ],
+   "Q, launch 6": [
+    86.6
+   ],
+   "N, launch 9": [
+    91.2
+   ],
+   "N, launch 10": [
+    90.8
+   ]
+  },
+  "creative writing, 64 tokens; 3 streams; temperature 0.8": {
+   "B, launch 1": [
+    111.0
+   ],
+   "Q, launch 2": [
+    110.5
+   ],
+   "Q, launch 3": [
+    111.2
+   ],
+   "B, launch 4": [
+    110.8
+   ],
+   "B, launch 5": [
+    111.5
+   ],
+   "Q, launch 6": [
+    111.4
+   ],
+   "N, launch 9": [
+    114.0
+   ],
+   "N, launch 10": [
+    113.5
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0.8": {
+   "B, launch 1": [
+    133.0
+   ],
+   "Q, launch 2": [
+    132.2
+   ],
+   "Q, launch 3": [
+    131.8
+   ],
+   "B, launch 4": [
+    133.4
+   ],
+   "B, launch 5": [
+    133.4
+   ],
+   "Q, launch 6": [
+    131.4
+   ],
+   "N, launch 9": [
+    133.4
+   ],
+   "N, launch 10": [
+    132.7
+   ]
+  },
+  "creative writing, 64 tokens; 5 streams; temperature 0.8": {
+   "B, launch 1": [
+    145.7
+   ],
+   "Q, launch 2": [
+    147.2
+   ],
+   "Q, launch 3": [
+    147.1
+   ],
+   "B, launch 4": [
+    145.0
+   ],
+   "B, launch 5": [
+    144.7
+   ],
+   "Q, launch 6": [
+    147.1
+   ],
+   "N, launch 9": [
+    147.7
+   ],
+   "N, launch 10": [
+    147.3
+   ]
+  },
+  "creative writing, 64 tokens; 6 streams; temperature 0.8": {
+   "B, launch 1": [
+    159.0
+   ],
+   "Q, launch 2": [
+    161.1
+   ],
+   "Q, launch 3": [
+    160.7
+   ],
+   "B, launch 4": [
+    158.8
+   ],
+   "B, launch 5": [
+    159.6
+   ],
+   "Q, launch 6": [
+    161.7
+   ],
+   "N, launch 9": [
+    161.8
+   ],
+   "N, launch 10": [
+    161.4
+   ]
+  },
+  "creative writing, 64 tokens; 7 streams; temperature 0.8": {
+   "B, launch 1": [
+    169.1
+   ],
+   "Q, launch 2": [
+    170.9
+   ],
+   "Q, launch 3": [
+    170.6
+   ],
+   "B, launch 4": [
+    169.5
+   ],
+   "B, launch 5": [
+    169.7
+   ],
+   "Q, launch 6": [
+    171.1
+   ],
+   "N, launch 9": [
+    172.6
+   ],
+   "N, launch 10": [
+    171.7
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0.8": {
+   "B, launch 1": [
+    178.1
+   ],
+   "Q, launch 2": [
+    180.0
+   ],
+   "Q, launch 3": [
+    179.7
+   ],
+   "B, launch 4": [
+    178.0
+   ],
+   "B, launch 5": [
+    177.8
+   ],
+   "Q, launch 6": [
+    180.2
+   ],
+   "N, launch 9": [
+    181.6
+   ],
+   "N, launch 10": [
+    180.7
+   ]
+  },
+  "256-token replies; 1 stream; temperature 1": {
+   "B, launch 1": [
+    93.8817,
+    58.9533,
+    61.9086,
+    118.8182
+   ],
+   "Q, launch 2": [
+    107.5422,
+    63.9671,
+    70.3431,
+    131.8946
+   ],
+   "Q, launch 3": [
+    107.7677,
+    64.0335,
+    70.256,
+    131.7894
+   ],
+   "B, launch 4": [
+    93.1708,
+    58.7449,
+    61.8055,
+    118.621
+   ],
+   "B, launch 5": [
+    93.858,
+    58.9071,
+    61.8636,
+    117.7508
+   ],
+   "Q, launch 6": [
+    106.8613,
+    64.0531,
+    70.4813,
+    132.196
+   ],
+   "N, launch 9": [
+    59.6877,
+    59.6263,
+    59.6933,
+    59.5582
+   ],
+   "N, launch 10": [
+    59.3601,
+    59.2653,
+    59.3035,
+    59.1971
+   ]
+  },
+  "256-token replies; 8 streams; temperature 1": {
+   "B, launch 1": [
+    194.2,
+    191.4,
+    189.4,
+    189.5
+   ],
+   "Q, launch 2": [
+    194.7,
+    191.5,
+    189.7,
+    190.1
+   ],
+   "Q, launch 3": [
+    194.2,
+    191.4,
+    190.2,
+    190.0
+   ],
+   "B, launch 4": [
+    192.8,
+    190.7,
+    189.2,
+    189.3
+   ],
+   "B, launch 5": [
+    194.3,
+    191.2,
+    189.9,
+    189.8
+   ],
+   "Q, launch 6": [
+    194.4,
+    192.1,
+    190.1,
+    190.3
+   ],
+   "N, launch 9": [
+    191.8,
+    190.2,
+    191.3,
+    190.3
+   ],
+   "N, launch 10": [
+    191.0,
+    189.7,
+    190.3,
+    189.1
+   ]
+  },
+  "256-token replies; 2 streams; temperature 0": {
+   "B, launch 1": [
+    113.4,
+    120.4,
+    96.0,
+    92.2,
+    93.9,
+    91.5,
+    91.6,
+    87.5
+   ],
+   "Q, launch 2": [
+    139.2,
+    142.0,
+    95.9,
+    93.2,
+    98.4,
+    96.2,
+    92.9,
+    99.2
+   ],
+   "Q, launch 3": [
+    136.2,
+    141.8,
+    95.2,
+    92.6,
+    99.0,
+    96.8,
+    91.8,
+    99.7
+   ],
+   "B, launch 4": [
+    112.1,
+    100.4,
+    95.0,
+    91.3,
+    93.9,
+    92.0,
+    91.5,
+    90.0
+   ],
+   "B, launch 5": [
+    113.6,
+    120.5,
+    96.1,
+    92.4,
+    94.1,
+    92.3,
+    91.8,
+    90.9
+   ],
+   "Q, launch 6": [
+    135.7,
+    142.1,
+    96.2,
+    93.4,
+    99.6,
+    96.9,
+    91.7,
+    99.4
+   ],
+   "N, launch 9": [
+    93.7,
+    93.8,
+    92.9,
+    93.1,
+    93.7,
+    93.3,
+    93.0,
+    93.1
+   ],
+   "N, launch 10": [
+    93.1,
+    93.4,
+    92.5,
+    92.7,
+    93.3,
+    92.5,
+    92.6,
+    92.8
+   ]
+  },
+  "256-token replies; 4 streams; temperature 0": {
+   "B, launch 1": [
+    136.3,
+    137.7,
+    136.7,
+    140.3,
+    136.7,
+    135.6,
+    135.8,
+    136.0
+   ],
+   "Q, launch 2": [
+    144.3,
+    142.0,
+    137.0,
+    139.9,
+    137.4,
+    137.0,
+    136.6,
+    138.7
+   ],
+   "Q, launch 3": [
+    143.8,
+    141.5,
+    137.4,
+    139.8,
+    137.5,
+    136.9,
+    136.9,
+    137.9
+   ],
+   "B, launch 4": [
+    136.9,
+    137.1,
+    135.6,
+    139.2,
+    136.4,
+    135.9,
+    136.0,
+    136.0
+   ],
+   "B, launch 5": [
+    139.3,
+    138.0,
+    136.8,
+    140.5,
+    136.8,
+    136.0,
+    136.1,
+    137.4
+   ],
+   "Q, launch 6": [
+    145.6,
+    140.1,
+    137.2,
+    140.4,
+    138.2,
+    137.1,
+    136.7,
+    138.7
+   ],
+   "N, launch 9": [
+    138.2,
+    137.6,
+    136.7,
+    137.6,
+    138.5,
+    137.1,
+    137.1,
+    137.9
+   ],
+   "N, launch 10": [
+    137.7,
+    136.7,
+    136.1,
+    137.0,
+    138.2,
+    136.7,
+    136.7,
+    137.4
+   ]
+  },
+  "256-token replies; 8 streams; temperature 0": {
+   "B, launch 1": [
+    190.5,
+    193.1,
+    192.3,
+    191.5,
+    188.8,
+    189.1,
+    189.7,
+    189.2
+   ],
+   "Q, launch 2": [
+    192.2,
+    193.4,
+    193.0,
+    192.1,
+    190.3,
+    190.6,
+    191.3,
+    190.7
+   ],
+   "Q, launch 3": [
+    192.5,
+    193.3,
+    192.7,
+    192.0,
+    190.4,
+    190.9,
+    191.2,
+    190.7
+   ],
+   "B, launch 4": [
+    190.5,
+    191.8,
+    191.3,
+    190.4,
+    188.7,
+    188.9,
+    189.6,
+    189.0
+   ],
+   "B, launch 5": [
+    190.7,
+    193.0,
+    192.4,
+    191.9,
+    189.0,
+    189.3,
+    189.6,
+    189.3
+   ],
+   "Q, launch 6": [
+    191.3,
+    193.5,
+    192.9,
+    192.4,
+    190.4,
+    190.9,
+    191.3,
+    190.9
+   ],
+   "N, launch 9": [
+    192.1,
+    191.2,
+    190.7,
+    192.1,
+    191.7,
+    191.5,
+    190.8,
+    190.3
+   ],
+   "N, launch 10": [
+    191.2,
+    190.2,
+    189.8,
+    191.4,
+    190.8,
+    190.4,
+    190.2,
+    189.9
+   ]
+  }
+ },
+ "cold_first_token_s": {
+  "2,048 tokens": {
+   "M, launch 1": [
+    0.318911,
+    0.3202,
+    0.320195
+   ],
+   "H, launch 2": [
+    0.319308,
+    0.322745,
+    0.3201
+   ],
+   "H, launch 3": [
+    0.322113,
+    0.320935,
+    0.315012
+   ],
+   "M, launch 4": [
+    0.324134,
+    0.320114,
+    0.319459
+   ]
+  },
+  "32,768 tokens": {
+   "M, launch 1": [
+    5.298254,
+    5.295483,
+    5.293446
+   ],
+   "H, launch 2": [
+    5.297627,
+    5.301046,
+    5.311284
+   ],
+   "H, launch 3": [
+    5.304345,
+    5.303588,
+    5.302531
+   ],
+   "M, launch 4": [
+    5.294982,
+    5.300313,
+    5.296733
+   ]
+  },
+  "8,192 tokens": {
+   "M, launch 1": [
+    1.156477,
+    1.155866,
+    1.209273
+   ],
+   "H, launch 2": [
+    1.163424,
+    1.158006,
+    1.212994
+   ],
+   "H, launch 3": [
+    1.15906,
+    1.164628,
+    1.203876
+   ],
+   "M, launch 4": [
+    1.159519,
+    1.162525,
+    1.213876
+   ]
+  }
+ },
+ "tok_s_bf16_drafter": {
+  "256-token replies; 1 stream; temperature 1": {
+   "B": [
+    94.8,
+    92.4,
+    93.5,
+    93.1
+   ],
+   "c": [
+    94.2,
+    93.3,
+    93.7,
+    93.1
+   ]
+  },
+  "256-token replies; 2 streams; temperature 0": {
+   "B": [
+    112.9,
+    113.3,
+    112.6,
+    112.7,
+    95.0,
+    95.2,
+    96.2,
+    95.4,
+    91.2,
+    91.3,
+    91.4,
+    91.4,
+    86.9,
+    87.0,
+    88.1,
+    89.1
+   ],
+   "c": [
+    111.2,
+    113.0,
+    113.1,
+    111.6,
+    95.3,
+    95.3,
+    95.0,
+    95.3,
+    91.5,
+    91.4,
+    91.1,
+    91.2,
+    86.8,
+    88.5,
+    87.2,
+    88.7
+   ]
+  },
+  "256-token replies; 4 streams; temperature 0": {
+   "B": [
+    138.7,
+    139.0,
+    139.1,
+    139.0,
+    137.1,
+    135.8,
+    137.0,
+    135.5,
+    136.0,
+    135.7,
+    135.6,
+    135.6,
+    136.9,
+    137.4,
+    138.3,
+    137.2
+   ],
+   "c": [
+    139.3,
+    139.4,
+    139.5,
+    139.5,
+    135.5,
+    135.7,
+    135.7,
+    135.7,
+    135.6,
+    136.1,
+    135.9,
+    135.8,
+    137.0,
+    137.2,
+    137.2,
+    137.4
+   ]
+  },
+  "256-token replies; 8 streams; temperature 0": {
+   "B": [
+    190.5,
+    190.4,
+    190.3,
+    189.9,
+    192.4,
+    191.0,
+    192.0,
+    190.9,
+    189.2,
+    188.8,
+    189.0,
+    188.9,
+    189.1,
+    188.9,
+    190.2,
+    189.0
+   ],
+   "c": [
+    190.6,
+    190.8,
+    191.1,
+    190.8,
+    191.0,
+    191.1,
+    191.8,
+    191.0,
+    188.7,
+    189.2,
+    189.3,
+    189.4,
+    189.2,
+    189.3,
+    189.4,
+    189.1
+   ]
+  },
+  "256-token replies; 8 streams; temperature 1": {
+   "B": [
+    194.4,
+    192.8,
+    194.4,
+    192.5
+   ],
+   "c": [
+    193.6,
+    193.7,
+    193.8,
+    193.7
+   ]
+  },
+  "a text asked back, 320 tokens; 1 stream; temperature 0": {
+   "B": [
+    336.3,
+    335.1,
+    336.7,
+    335.1,
+    336.3,
+    336.8,
+    336.4,
+    336.0,
+    336.5,
+    336.3,
+    335.8,
+    335.8
+   ],
+   "c": [
+    336.1,
+    337.1,
+    337.1,
+    336.6,
+    336.1,
+    336.6,
+    336.3,
+    337.2,
+    336.6,
+    336.2,
+    337.5,
+    337.3
+   ]
+  },
+  "a text asked back, 320 tokens; 1 stream; temperature 0.8": {
+   "B": [
+    344.6,
+    344.3,
+    344.1,
+    343.9,
+    345.1,
+    344.6,
+    345.0,
+    344.4,
+    344.4,
+    344.7,
+    345.1,
+    344.2
+   ],
+   "c": [
+    344.4,
+    344.7,
+    345.6,
+    345.3,
+    343.7,
+    344.7,
+    345.0,
+    345.3,
+    344.6,
+    344.2,
+    344.9,
+    345.2
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0": {
+   "B": [
+    216.9,
+    215.1,
+    216.9,
+    211.8,
+    219.2,
+    218.8,
+    217.2,
+    212.6,
+    217.0,
+    216.9,
+    218.0,
+    213.3
+   ],
+   "c": [
+    216.5,
+    216.3,
+    217.2,
+    216.7,
+    217.2,
+    212.0,
+    217.8,
+    217.7,
+    219.1,
+    218.6,
+    214.2,
+    219.6
+   ]
+  },
+  "a text asked back, 320 tokens; 4 streams; temperature 0.8": {
+   "B": [
+    326.3,
+    326.5,
+    326.6,
+    326.4,
+    326.7,
+    326.5,
+    326.8,
+    326.3,
+    326.8,
+    326.9,
+    326.8,
+    326.7
+   ],
+   "c": [
+    326.7,
+    326.9,
+    327.2,
+    327.0,
+    326.3,
+    326.9,
+    329.8,
+    327.2,
+    326.5,
+    326.7,
+    327.6,
+    327.2
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0": {
+   "B": [
+    244.9,
+    244.2,
+    245.2,
+    237.9,
+    249.0,
+    248.0,
+    248.2,
+    235.3,
+    243.1,
+    244.6,
+    239.8,
+    244.2
+   ],
+   "c": [
+    249.4,
+    249.3,
+    249.7,
+    249.6,
+    252.1,
+    249.3,
+    248.4,
+    249.2,
+    249.1,
+    247.9,
+    251.5,
+    247.4
+   ]
+  },
+  "a text asked back, 320 tokens; 8 streams; temperature 0.8": {
+   "B": [
+    276.6,
+    276.0,
+    275.2,
+    278.0,
+    276.6,
+    276.0,
+    274.6,
+    275.9,
+    278.5,
+    275.5,
+    275.0,
+    276.5
+   ],
+   "c": [
+    275.1,
+    276.1,
+    276.5,
+    276.0,
+    276.1,
+    276.1,
+    276.6,
+    276.3,
+    275.4,
+    276.0,
+    276.6,
+    276.0
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0": {
+   "B": [
+    58.2,
+    57.9,
+    58.4,
+    58.0
+   ],
+   "c": [
+    58.3,
+    58.1,
+    57.8,
+    57.8
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0.8": {
+   "B": [
+    57.3,
+    56.9,
+    57.4,
+    57.2
+   ],
+   "c": [
+    57.3,
+    57.1,
+    57.0,
+    57.3
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0": {
+   "B": [
+    88.6,
+    87.9,
+    88.6,
+    87.9
+   ],
+   "c": [
+    88.6,
+    87.9,
+    87.7,
+    87.9
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0.8": {
+   "B": [
+    87.2,
+    86.3,
+    86.9,
+    85.7
+   ],
+   "c": [
+    86.9,
+    86.5,
+    85.4,
+    86.4
+   ]
+  },
+  "creative writing, 64 tokens; 3 streams; temperature 0": {
+   "B": [
+    113.5,
+    112.6,
+    113.7,
+    113.1
+   ],
+   "c": [
+    113.6,
+    112.7,
+    112.8,
+    112.5
+   ]
+  },
+  "creative writing, 64 tokens; 3 streams; temperature 0.8": {
+   "B": [
+    110.9,
+    110.4,
+    110.7,
+    109.5
+   ],
+   "c": [
+    113.8,
+    113.3,
+    112.8,
+    113.9
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0": {
+   "B": [
+    132.1,
+    131.0,
+    132.4,
+    131.3
+   ],
+   "c": [
+    132.0,
+    131.1,
+    130.9,
+    132.1
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0.8": {
+   "B": [
+    133.3,
+    132.0,
+    133.2,
+    132.2
+   ],
+   "c": [
+    133.3,
+    132.0,
+    132.3,
+    133.6
+   ]
+  },
+  "creative writing, 64 tokens; 5 streams; temperature 0": {
+   "B": [
+    144.5,
+    143.6,
+    143.8,
+    142.9
+   ],
+   "c": [
+    146.3,
+    145.4,
+    145.9,
+    145.8
+   ]
+  },
+  "creative writing, 64 tokens; 5 streams; temperature 0.8": {
+   "B": [
+    145.7,
+    144.2,
+    145.5,
+    143.8
+   ],
+   "c": [
+    147.0,
+    146.1,
+    146.4,
+    147.6
+   ]
+  },
+  "creative writing, 64 tokens; 6 streams; temperature 0": {
+   "B": [
+    158.0,
+    157.5,
+    157.5,
+    156.4
+   ],
+   "c": [
+    159.5,
+    158.9,
+    158.7,
+    159.0
+   ]
+  },
+  "creative writing, 64 tokens; 6 streams; temperature 0.8": {
+   "B": [
+    159.1,
+    157.7,
+    159.4,
+    157.7
+   ],
+   "c": [
+    160.2,
+    159.3,
+    159.7,
+    160.6
+   ]
+  },
+  "creative writing, 64 tokens; 7 streams; temperature 0": {
+   "B": [
+    168.9,
+    167.4,
+    169.0,
+    168.0
+   ],
+   "c": [
+    168.6,
+    167.9,
+    168.4,
+    169.1
+   ]
+  },
+  "creative writing, 64 tokens; 7 streams; temperature 0.8": {
+   "B": [
+    169.6,
+    168.2,
+    169.2,
+    167.8
+   ],
+   "c": [
+    169.0,
+    168.7,
+    168.1,
+    169.1
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0": {
+   "B": [
+    177.6,
+    175.7,
+    177.2,
+    176.1
+   ],
+   "c": [
+    177.0,
+    176.2,
+    176.6,
+    177.5
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0.8": {
+   "B": [
+    178.0,
+    176.8,
+    177.9,
+    176.8
+   ],
+   "c": [
+    177.8,
+    178.1,
+    176.9,
+    178.0
+   ]
+  }
+ },
+ "replies": 4456,
+ "requests": 280,
+ "requests_with_two_token_lists": 0
+}
