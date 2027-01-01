@@ -37,12 +37,11 @@ pub const Rounder = struct {
         const out = try r.open(l, at, w.codes, w.npad * k, w.n, k); // the padding rows are zero
         const host = try l.a.alloc(u16, 2 * copy_rows * k);
         defer l.a.free(host);
-        const from: cuda.DeviceBuffer = .{ .d = l.s.d, .ptr = w.codes, .len = w.npad * k * 2, .borrowed = true };
         var row: usize = 0;
         while (row < w.n) : (row += copy_rows) {
             const tiles = host[0 .. @min(copy_rows, w.npad - row) * k];
             const rows = host[copy_rows * k ..][0..tiles.len];
-            try from.download(row * k * 2, std.mem.sliceAsBytes(tiles));
+            try cuda.memory.download(l.s.d, w.codes + row * k * 2, std.mem.sliceAsBytes(tiles));
             untile(tiles, rows, k);
             try l.stage.upload(0, std.mem.sliceAsBytes(rows));
             try r.put(l, at, out, row, @min(copy_rows, w.n - row));
