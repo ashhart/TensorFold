@@ -22,9 +22,9 @@ fn victimScan(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u
 }
 
 fn before(s: *const pc.Store, e: *const pc.Entry, o: *const pc.Entry, prompt: []const u32) bool {
-    const e_rewind = rewound(s, e, prompt);
-    const o_rewind = rewound(s, o, prompt);
-    return if (e_rewind != o_rewind) o_rewind else e.used < o.used;
+    const et = policy.fallbackTier(e, rewound(s, e, prompt));
+    const ot = policy.fallbackTier(o, rewound(s, o, prompt));
+    return if (et != ot) et < ot else e.used < o.used;
 }
 
 fn rewound(s: *const pc.Store, e: *const pc.Entry, prompt: []const u32) bool {
