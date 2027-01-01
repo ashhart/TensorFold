@@ -1,5 +1,9 @@
 # Third-party notices
 
+## FITQ format constants
+
+The oQh v2 Metal decoder adapts format constants from [FITQ by Morrowmake](https://github.com/Morrowmake/fitq), licensed under [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/). TensorFold expresses the constants for its packed oQh v2 code layout.
+
 ## Optional Qwen4 DSpark-16 CUDA backend
 
 Copyright 2026 Aldridge Research in Intelligent Systems Engineering (ALDRISE).

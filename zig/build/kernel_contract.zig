@@ -451,8 +451,9 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     limits_run.addArg("--no-gates");
     limits_run.has_side_effects = true;
     b.step("metal-kernel-contract-limits", "Run all Metal launch limits on this GPU, without numerical gates").dependOn(&limits_run.step);
-    const run = b.addRunArtifact(exe);
-    b.step("kernel-contract", "Every registered kernel through the contract's gates on this GPU, each control red").dependOn(&run.step);
+    const gates = b.step("kernel-contract", "Every registered kernel through the contract's gates on this GPU, each control red");
+    gates.dependOn(&b.addRunArtifact(exe).step);
+    if (b.top_level_steps.get("test-dsv41-oqh-contract")) |oqh| gates.dependOn(&oqh.step);
     const ling_gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_route_gpu.zig"),
         .target = target,

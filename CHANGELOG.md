@@ -38,6 +38,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
 
+- dsv41 Metal: register oQh projections, activation and reduction with the GPU contract (#12682).
+
 - Remove four unwired prototype islands (25 dead files) and ratchet unwired-island baseline to 95 (#12978)
 
 - Stop advertising unsupported TFQ v6 Metal capability for Mistral Large 5 and NemoChonk (#12982)
