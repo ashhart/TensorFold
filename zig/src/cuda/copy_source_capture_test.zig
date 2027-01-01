@@ -123,3 +123,30 @@ test "a registered capture guards temporary uploads on another submitting thread
     g.deinit();
     try t.expectEqual(@as(?anyerror, error.UnownedCaptureSource), OtherThread.result);
 }
+
+test "active capture fast-path count tracks begin, nested contexts, duplicate refusal and end" {
+    const capture = @import("copy_source_capture.zig");
+    var d = Fake.init();
+    const s1: Stream = .{ .d = &d, .handle = @ptrFromInt(0x11) };
+    const s2: Stream = .{ .d = &d, .handle = @ptrFromInt(0x12) };
+    const c1: @import("abi.zig").Context = @ptrFromInt(0x61);
+    const c2: @import("abi.zig").Context = @ptrFromInt(0x62);
+    try t.expectEqual(@as(usize, 0), capture.activeCount());
+    try t.expect(!capture.active(&d, c1));
+
+    try capture.begin(s1, c1, .thread_local);
+    defer capture.end(s1, c1);
+    try t.expectEqual(@as(usize, 1), capture.activeCount());
+    try t.expect(capture.active(&d, c1));
+    try t.expect(!capture.active(&d, c2));
+    try t.expectError(error.UnownedCaptureSource, capture.begin(s1, c1, .thread_local));
+    try t.expectEqual(@as(usize, 1), capture.activeCount());
+
+    try capture.begin(s2, c2, .global);
+    try t.expectEqual(@as(usize, 2), capture.activeCount());
+    try t.expect(capture.active(&d, c2));
+    capture.end(s2, c2);
+    try t.expectEqual(@as(usize, 1), capture.activeCount());
+    capture.end(s2, c2); // duplicate end is a no-op and must not underflow activeCount
+    try t.expectEqual(@as(usize, 1), capture.activeCount());
+}
