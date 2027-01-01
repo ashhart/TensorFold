@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Unwired module cleanup batch 3** (#12952): removes four zero-caller modules (`multi_stream_spec`, `warm_pool`, `hetero_tp_plan`, `weight_readout`) and lowers the unwired-island baseline ratchet to 99.
+
 - **Shared `config_fields` adoption across 6 family config parsers** (#12920, refs #6895): adopts `core.config_fields` across GLM Loop, Hy4-flash vision, Ling DSpark, Mistral Contrastive, Muse Glimmer, and Qwen4 HC-Cascade config parsers with direct integer-to-`f32` rounding and preserved error mappings.
 
 - **Nemotron CUDA DFlash2 drafter** (#12801, closes #11130): enables `--drafter` with `DFlash2DraftModel` folders on Nemotron CUDA targets without an MTP head, with per-stream tap rings, MoE residual-norm tap folding, multi-launch wide-GQA draft attention, load-priced lone-stream gating, and bit-exact verified output.
