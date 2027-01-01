@@ -1,5 +1,6 @@
 //! Model-agnostic FITQ 2.0 Metal 3.2 lossless FP32 decode GEMV planner, ABI, and dispatch encoders.
 const std = @import("std");
+pub const batched = @import("fitq2_batched.zig");
 
 pub const alignment: u64 = 256;
 pub const plain8_code_id: u32 = 15;

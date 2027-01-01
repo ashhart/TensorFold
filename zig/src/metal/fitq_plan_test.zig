@@ -385,6 +385,7 @@ test "Metal FITQ: plan refuses FITQ 2.0 plain8 and packed records explicitly" {
 
 test {
     _ = @import("fitq2_metal_test.zig");
+    _ = @import("fitq2_batched_test.zig");
 }
 
 fn isIdent(c: u8) bool {
