@@ -94,6 +94,8 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
+- Qwen4 UTQ enables BF16 MTP drafts by default on Metal and CUDA, plus vision, Loop4HC and HC-Cascade on Metal (#12987).
+
 ## 1.5.3
 
 - CUDA (UTQ): enable bit-exact UTQ decode accelerators on DGX Spark GB10 (`sm_121`) (#13095).

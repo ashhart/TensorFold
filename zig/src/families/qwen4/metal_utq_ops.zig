@@ -10,7 +10,7 @@ fn at(comptime Ref: type, t: anytype) Ref {
 
 /// Whether the UTQ kernels run `w`: trellis and `int8_gs64` tensors, and BF16 ones over whole column blocks.
 pub fn takes(g: anytype, w: anytype) bool {
-    if (g.utq == null) return false;
+    if (g.utq == null or (@hasField(@TypeOf(w), "mtp_bf16") and w.mtp_bf16)) return false;
     return w.isUtq() or (w.exl3_halves == 0 and w.params.format == .bf16 and @mod(w.params.k, 8) == 0);
 }
 
@@ -74,7 +74,6 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
 /// Routes `x`, runs every routed pair, and mixes them with the gated shared expert.
 pub fn forward(g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
     const u = if (g.utq) |*v| v else return error.Qwen4UtqMissing;
-    const Ref = @TypeOf(u.*).Ref;
     const c = g.c;
     const rows = x.rows;
     if (layer >= u.layers.len or rows == 0 or rows > u.max_rows) return error.Qwen4RouterShape;
@@ -106,6 +105,33 @@ pub fn forward(g: anytype, layer: usize, x: anytype, logits: anytype, shared_gat
     const rt = d.routeThreads();
     enc.dispatchThreads(.{ .width = rg.width, .height = rg.height, .depth = rg.depth }, .{ .width = rt.width, .height = rt.height, .depth = rt.depth });
     if (!(g.backend.commands orelse return error.Qwen4CommandSessionMissing).endOverlap()) enc.barrier();
+    try encodeExperts(u, enc, layer, x, picks, acts, expert_out);
+    const last = try g.encoder();
+    last.setPipeline(u.mix);
+    inline for (.{ expert_out, weights, shared, shared_gate, y }, 0..) |t, i| last.setBuffer(t.buffer, t.offset, i);
+    last.setBytes(std.mem.asBytes(&mix), 5);
+    last.dispatchThreads(.{ .width = c.hidden, .height = rows, .depth = 1 }, .{ .width = d.mixThreads().width, .height = 1, .depth = 1 });
+    last.barrier();
+}
+
+/// HC-Cascade has already selected its second-hop experts and supplies no shared branch.
+pub fn routedOnly(g: anytype, layer: usize, x: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+    const u = &g.utq.?;
+    const c = g.c;
+    const rows = x.rows;
+    if (layer >= u.layers.len or rows == 0 or rows > u.max_rows) return error.Qwen4RouterShape;
+    _ = try checked(x, rows, c.hidden, .bf16);
+    _ = try checked(picks, rows, c.top_k, .i32);
+    _ = try checked(weights, rows, c.top_k, .bf16);
+    _ = try checked(acts, rows, c.top_k * c.intermediate, .bf16);
+    _ = try checked(expert_out, rows, c.top_k * c.hidden, .bf16);
+    _ = try checked(y, rows, c.hidden, .bf16);
+    try encodeExperts(u, try g.encoder(), layer, x, picks, acts, expert_out);
+    try @import("metal_gpu_hc_cascade.zig").encodeRoutedMix(g, rows, c.hidden, c.top_k, expert_out, weights, y, false);
+}
+
+fn encodeExperts(u: anytype, enc: anytype, layer: usize, x: anytype, picks: anytype, acts: anytype, expert_out: anytype) !void {
+    const Ref = @TypeOf(u.*).Ref;
     try u.moe.encode(enc, u.layers[layer], u.shape, .{
         .x = at(Ref, x),
         .picks = at(Ref, picks),
@@ -113,11 +139,5 @@ pub fn forward(g: anytype, layer: usize, x: anytype, logits: anytype, shared_gat
         .out = at(Ref, expert_out),
         .lut = u.lut(),
         .scratch = u.overwriteScratch(),
-    }, rows);
-    const last = try g.encoder();
-    last.setPipeline(u.mix);
-    inline for (.{ expert_out, weights, shared, shared_gate, y }, 0..) |t, i| last.setBuffer(t.buffer, t.offset, i);
-    last.setBytes(std.mem.asBytes(&mix), 5);
-    last.dispatchThreads(.{ .width = c.hidden, .height = rows, .depth = 1 }, .{ .width = d.mixThreads().width, .height = 1, .depth = 1 });
-    last.barrier();
+    }, x.rows);
 }

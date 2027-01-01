@@ -118,8 +118,11 @@ pub fn walkMtpFp8(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
 const mtp_experts = "mtp.layers.0.mlp.experts";
 fn walkMtpMode(c: *const cfg.Config, layout: enum { fused, split, skip_experts }, sink: anytype, p: *cfg.Problem) !void {
     if (c.experts == 0) return p.reject("mtp");
+    // The UTQ store excludes mtp.*. Admit and place the separate head with the BF16 schema.
+    var head = c.*;
+    if (head.quant.mode == .utq) head.quant = .{};
     // Pinned V2b packs keep the MTP head's routers and hyper-connection mixers in BF16 beside Q8 projections.
-    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = .scaled_fp8, .tfp6 = c.tfq_v2b };
+    var w = Walker(@TypeOf(sink)){ .c = &head, .sink = sink, .p = p, .packed_ple = .scaled_fp8, .tfp6 = c.tfq_v2b };
     try w.proj("mtp", "fc_embedding", c.hidden, c.hidden);
     try w.proj("mtp", "fc_hidden", c.hidden, c.hidden);
     try w.raw("mtp", "pre_fc_norm_embedding.weight", .norm, &.{c.hidden});
@@ -153,7 +156,7 @@ pub fn admitMtp(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *
     defer sink.projections.deinit(a);
     const split = mtpSplit(c, map);
     try walkMtpLayout(c, split, &sink, p);
-    if (split) {
+    if (split or c.quant.mode == .utq) {
         // Any extra expert tensor under mtp.layers.0.mlp.experts. makes the split layout ambiguous.
         for (map.keys()) |name| {
             if (std.mem.startsWith(u8, name, mtp_experts ++ ".") and !sink.used.contains(name)) return p.reject(name);

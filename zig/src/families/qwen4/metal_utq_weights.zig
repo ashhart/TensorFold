@@ -7,6 +7,7 @@ const metal_experts = @import("metal_experts.zig");
 /// Validates that Metal plans use per-expert rates only on routed MoE tensors before GPU allocation.
 pub fn validatePlan(comptime utq: type, cp: *const utq.plan.CheckpointPlan, p: *cfg.Problem) !void {
     for (cp.trellis.values()) |e| {
+        if (utq.plan.isExcludedNonText(e.prefix)) continue;
         if (e.rate == .per_expert and e.kind != .moe) return p.reject("UTQ per-expert rates require routed MoE tensors");
     }
 }

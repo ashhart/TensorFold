@@ -1,4 +1,4 @@
-//! Qwen4 Metal vision (--vision): shared Qwen-VL tower, image and Clef frame-pair rows, 3D M-RoPE.
+//! Qwen4 Metal vision (--vision): shared Qwen-VL tower, image and frame-pair rows, 3D M-RoPE.
 const std = @import("std");
 const M = @import("metal");
 const Api = @import("engine_api");
@@ -52,20 +52,29 @@ pub const Vision = struct {
         const largest: u32 = @intCast(@min(@as(u64, o.image_tokens), c.max_pixels / (@as(u64, c.factor()) * c.factor())));
         if (largest == 0) return p.reject("--vision: image token budget too small");
         var layout = Layout{ .c = c, .largest = largest, .capacity = o.image_tokens };
-        // Ordinary Qwen4 image checkpoints keep their existing capabilities and allocation.
+        // A verified UTQ pack can carry the same video processor without a Clef decision head.
         const joint = try std.fs.path.join(a, &.{ dir, "joint_head_config.json" });
-        std.Io.Dir.cwd().access(io, joint, .{}) catch |err| return if (err == error.FileNotFound) layout else err;
+        const clef = if (std.Io.Dir.cwd().access(io, joint, .{})) true else |err| switch (err) {
+            error.FileNotFound => false,
+            else => return err,
+        };
+        if (!clef) {
+            const manifest = try std.fs.path.join(a, &.{ dir, "utq_config.json" });
+            std.Io.Dir.cwd().access(io, manifest, .{}) catch |err| return if (err == error.FileNotFound) layout else err;
+            if (o.max_videos == 0 or o.video_tokens == 0 or o.max_frames < 2 or c.video_token == null) return layout;
+        }
+        const video = readFile(a, io, dir, "video_preprocessor_config.json");
+        if (!clef and video == null) return layout;
         if (c.temporal != 2 or c.patch != 16 or c.merge != 2 or c.vision_start != 248053 or
             c.vision_end != 248054 or c.image_token != 248056 or c.video_token != 248057)
-            return p.reject("Clef-2: unsupported vision geometry or markers");
-        if (o.image_tokens > 4096 or o.max_images == 0 or o.max_images > 64)
+            return p.reject(if (clef) "Clef-2: unsupported vision geometry or markers" else "Qwen4: unsupported vision geometry or markers");
+        if (clef and (o.image_tokens > 4096 or o.max_images == 0 or o.max_images > 64))
             return p.reject("Clef-2: unsupported image limits");
         if (o.max_videos == 0 or o.video_tokens == 0 or o.max_frames < 2) return layout;
-        const video = readFile(a, io, dir, "video_preprocessor_config.json") orelse return layout;
-        layout.c.videoProcessor(a, video) catch return p.reject("Clef-2: unsupported video processor");
+        layout.c.videoProcessor(a, video orelse return layout) catch return p.reject(if (clef) "Clef-2: unsupported video processor" else "Qwen4: unsupported video processor");
         if (layout.c.video_max_pixels == null) return layout;
         if (o.video_tokens > 262144 or o.max_videos > 16 or o.max_frames > vl.video.max_frames)
-            return p.reject("Clef-2: unsupported video limits");
+            return p.reject(if (clef) "Clef-2: unsupported video limits" else "Qwen4: unsupported video limits");
         layout.capacity = try std.math.add(u32, o.image_tokens, o.video_tokens);
         layout.largest = @max(largest, @min(o.video_tokens, pair_limit));
         layout.video_markers = .{ c.vision_start, c.video_token.?, c.vision_end };
@@ -331,6 +340,14 @@ test "Clef-2 image-only admission checks markers and budgets without changing or
     const large: Api.VisionOpen = .{ .max_videos = 0, .image_tokens = 4097 };
     const ordinary = try Vision.loadConfig(a, t.io, path, 2048, large, &p);
     try t.expectEqual(large.image_tokens, ordinary.capacity);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "utq_config.json", .data = "{}" });
+    const media: Api.VisionOpen = .{ .image_tokens = 256, .max_videos = 1, .video_tokens = 512, .max_frames = 4 };
+    try t.expect((try Vision.loadConfig(a, t.io, path, 2048, media, &p)).video_markers == null);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "video_preprocessor_config.json", .data = "{\"size\":{\"longest_edge\":25165824}}" });
+    const utq = try Vision.loadConfig(a, t.io, path, 2048, media, &p);
+    try t.expectEqual(768, utq.capacity);
+    try t.expectEqual(248057, utq.video_markers.?[1]);
+    try tmp.dir.deleteFile(t.io, "utq_config.json");
     try tmp.dir.writeFile(t.io, .{ .sub_path = "joint_head_config.json", .data = "{}" });
     try t.expectError(error.UnsupportedQwen4, Vision.loadConfig(a, t.io, path, 2048, large, &p));
     try t.expectError(error.UnsupportedQwen4, Vision.loadConfig(a, t.io, path, 2048, .{ .max_images = 65 }, &p));

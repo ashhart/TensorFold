@@ -54,6 +54,7 @@ pub fn Placed(comptime B: type) type {
             scales: B.Buffer,
             biases: B.Buffer,
             params: wo.Params,
+            mtp_bf16: bool = false,
             exl3_halves: u16 = 0,
             exl3_codebook: exl3.Codebook = .mul1,
             utq_name: UtqName = if (UtqName == void) {} else null,
@@ -120,7 +121,6 @@ pub fn Placed(comptime B: type) type {
         }
         fn openPartFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, part: Part, budget: u64, mode: embed.Residency, problem: *cfg.Problem) !Self {
             if (part == .mtp and reader.checkpoint.fitq != null) return problem.reject("FITQ MTP weights");
-            if (part == .mtp and c.quant.mode == .utq) return problem.reject("UTQ MTP weights");
             var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
             errdefer out.drop();
             out.mtp_fp8 = part == .mtp_fp8;
@@ -144,6 +144,10 @@ pub fn Placed(comptime B: type) type {
                 const tied: ?B.Buffer = if (c.tie_embeddings) out.matrices.get(try std.fmt.bufPrint(&key, "{s}embed_tokens", .{reader.namespace.prefix()})).?.weight else null;
                 out.input = try embed.Held(B).open(backend, reader, mode, tied, problem);
                 if (added) try out.addBytes((try embed.weight(reader)).bytes.len);
+            }
+            if (part == .mtp and c.quant.mode == .utq) {
+                var matrices = out.matrices.valueIterator();
+                while (matrices.next()) |m| m.mtp_bf16 = true;
             }
             if (out.bytes != expected) return error.Qwen4PlacementChanged;
             return out;

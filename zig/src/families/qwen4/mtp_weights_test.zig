@@ -32,6 +32,11 @@ fn routed() !cfg.Config {
 }
 
 test "Qwen4 MTP weights: the head's 31 tensors are admitted; a missing or re-encoded one is named" {
+    try checkAdmission(false);
+    try checkAdmission(true);
+}
+
+fn checkAdmission(utq: bool) !void {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     var c = try routed();
@@ -40,6 +45,7 @@ test "Qwen4 MTP weights: the head's 31 tensors are admitted; a missing or re-enc
     var p: cfg.Problem = .{};
     try weights.walkMtp(&c, &sink, &p);
     try t.expectEqual(@as(usize, 31), sink.map.count());
+    if (utq) c.quant.mode = .utq;
     try weights.admitMtp(a, &c, sink.map, &p);
     var missing = try sink.map.clone(arena.allocator());
     _ = missing.swapRemove("mtp.fc_hidden.weight");
@@ -57,14 +63,15 @@ test "Qwen4 MTP weights: the head's 31 tensors are admitted; a missing or re-enc
 }
 
 test "Qwen4 MTP weights: placement keeps every expert's gate, up and down bytes and the host embedding norm" {
-    try checkPlacement(false);
+    try checkPlacement(false, false);
+    try checkPlacement(false, true);
 }
 
 test "Qwen4 EXL3 MTP weights: the host widens the FP16 hidden norm and applies gamma once" {
-    try checkPlacement(true);
+    try checkPlacement(true, false);
 }
 
-fn checkPlacement(half_hidden: bool) !void {
+fn checkPlacement(half_hidden: bool, utq: bool) !void {
     var c = try routed();
     defer c.deinit();
     var tmp = t.tmpDir(.{});
@@ -78,6 +85,7 @@ fn checkPlacement(half_hidden: bool) !void {
     defer r.close();
     const P = @import("device_weights.zig").Placed(fake.B);
     var p: cfg.Problem = .{};
+    if (utq) c.quant.mode = .utq;
     const bytes = try P.measurePart(a, &r, &c, .mtp, &p);
     var b: fake.B = .{};
     try t.expectError(error.Qwen4WeightsDoNotFit, P.openPart(a, &b, &r, &c, .mtp, bytes - 1, &p));
@@ -86,12 +94,14 @@ fn checkPlacement(half_hidden: bool) !void {
     defer w.deinitDrained();
     var m = try @import("model.zig").Model(fake.B).mtp(a, &w, &p);
     defer m.deinit();
+    try t.expectEqual(utq, m.fc_embedding.mtp_bf16);
     try t.expectEqual(c.experts, m.experts.len);
     const per = c.intermediate * c.hidden * 2;
     const gate_up = (try r.get("mtp.layers.0.mlp.experts.gate_up_proj")).bytes;
     const down = (try r.get("mtp.layers.0.mlp.experts.down_proj")).bytes;
     for ([_]usize{ 0, 3, c.experts - 1 }) |e| {
         const x = m.experts[e];
+        for ([_]@TypeOf(x.gate){ x.gate, x.up, x.down }) |projection| try t.expectEqual(utq, projection.mtp_bf16);
         try t.expectEqualSlices(u8, gate_up[2 * e * per ..][0..per], x.gate.weight);
         try t.expectEqualSlices(u8, gate_up[(2 * e + 1) * per ..][0..per], x.up.weight);
         try t.expectEqualSlices(u8, down[e * per ..][0..per], x.down.weight);

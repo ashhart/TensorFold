@@ -192,7 +192,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .ltx2 => return @import("ltx2_cuda_host.zig").open(a, gpa, io, o, problem),
         .none => {},
     }
-    if (refusals.backend(o)) |why| {
+    if (open_family.backendRefusal(gpa, io, o)) |why| {
         problem.* = why;
         return null;
     }

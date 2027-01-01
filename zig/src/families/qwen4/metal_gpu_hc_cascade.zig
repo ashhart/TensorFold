@@ -83,6 +83,9 @@ pub fn hop2Inject(g: anytype, w: anytype, hop2_idx: usize, exp_out: anytype, u_t
 /// Dispatch routed-only top-k MoE experts (no shared expert) using pre-computed `(picks, weights)`.
 pub fn expertsRoutedOnly(g: anytype, layer: usize, x: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
     const G = @TypeOf(g.*);
+    if (comptime @hasDecl(G, "UtqWeights") and G.UtqWeights != void) {
+        if (g.utq != null) return @import("metal_utq_ops.zig").routedOnly(g, layer, x, picks, weights, acts, expert_out, y);
+    }
     const exl3_t = @TypeOf(g.exl3);
     if (comptime exl3_t != ?void) if (g.exl3) |*v| {
         return v.forwardRoutedOnly(g, layer, x, picks, weights, acts, y);
@@ -103,7 +106,6 @@ pub fn expertsRoutedOnly(g: anytype, layer: usize, x: anytype, picks: anytype, w
     if (comptime exp_t != ?void) if (g.experts) |*v| {
         return v.forwardRoutedOnly(g, layer, x, picks, weights, acts, expert_out, y);
     };
-    _ = G;
     return error.Qwen4RoutedLayer;
 }
 

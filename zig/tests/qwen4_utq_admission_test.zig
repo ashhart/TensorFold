@@ -239,7 +239,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         defer cp.deinit();
 
         const s1: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 4, .streams = 1, .context = 256 };
-        var a1 = try q4.admitQwen4(gpa, io, dir, &cp, s1, 4, false);
+        var a1 = try q4.admitQwen4(gpa, io, dir, &cp, s1, 4);
         defer a1.deinit(gpa);
         try std.testing.expectEqual(q4.EmbedSource.utq_trellis, a1.embed_source);
         try std.testing.expect(a1.lm_head_is_trellis);
@@ -250,7 +250,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         try std.testing.expectEqual(try cp.getTrellis("embed_tokens").?.uniquePackedBytes(), a1.host_mapped_bytes);
 
         const s4: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 0, .streams = 4, .context = 256 };
-        var a4 = try q4.admitQwen4(gpa, io, dir, &cp, s4, 4, false);
+        var a4 = try q4.admitQwen4(gpa, io, dir, &cp, s4, 4);
         defer a4.deinit(gpa);
         try std.testing.expectEqual(@as(u64, 0), a4.embed_materialized_bytes);
         try std.testing.expectEqual(a1.kv_state_bytes * 4, a4.kv_state_bytes);
@@ -259,12 +259,12 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         const up = cp.trellis.getPtr("layers.0.mlp.experts.up_proj").?;
         gate.rate = .{ .per_expert = .{ .bpw_x2 = &.{ 7, 10 }, .codebook = &.{ .gauss128_i8, .gauss1024_i8 }, .pair_mask = 0x1010, .word_offsets = &.{ 0, 1792 } } };
         up.rate = gate.rate;
-        var mixed = try q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false);
+        var mixed = try q4.admitQwen4(gpa, io, dir, &cp, s1, 1);
         defer mixed.deinit(gpa);
         try std.testing.expect(mixed.moe_roles[0].down_rate == .uniform);
         up.rate.per_expert.bpw_x2 = &.{ 10, 7 };
         up.rate.per_expert.codebook = &.{ .gauss1024_i8, .gauss128_i8 };
-        var untied_pe = try q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false);
+        var untied_pe = try q4.admitQwen4(gpa, io, dir, &cp, s1, 1);
         defer untied_pe.deinit(gpa);
         try std.testing.expect(!untied_pe.moe_roles[0].gate_rate.eql(untied_pe.moe_roles[0].up_rate));
         up.rate = gate.rate;
@@ -272,15 +272,15 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         // Bogus shapes must fail closed.
         var bad_inter = s1;
         bad_inter.intermediate = 999999;
-        try std.testing.expectError(error.InvalidMoeShape, q4.admitQwen4(gpa, io, dir, &cp, bad_inter, 1, false));
+        try std.testing.expectError(error.InvalidMoeShape, q4.admitQwen4(gpa, io, dir, &cp, bad_inter, 1));
 
         var bad_topk = s1;
         bad_topk.top_k = 50;
-        try std.testing.expectError(error.InvalidModelShape, q4.admitQwen4(gpa, io, dir, &cp, bad_topk, 1, false));
+        try std.testing.expectError(error.InvalidModelShape, q4.admitQwen4(gpa, io, dir, &cp, bad_topk, 1));
 
         var bad_vocab = s1;
         bad_vocab.vocab = 7;
-        try std.testing.expectError(error.InvalidEmbedShape, q4.admitQwen4(gpa, io, dir, &cp, bad_vocab, 1, false));
+        try std.testing.expectError(error.InvalidEmbedShape, q4.admitQwen4(gpa, io, dir, &cp, bad_vocab, 1));
 
         // Padded text trellis (orig_n < nPad()) fails closed at admission before GPU load.
         const head = cp.trellis.getPtr("lm_head").?;
@@ -291,23 +291,20 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         const emb = cp.trellis.getPtr("embed_tokens").?;
         const emb_n_saved = emb.orig_n;
         emb.orig_n = 30;
-        try std.testing.expectError(error.PaddedShapeUnsupported, q4.admitQwen4(gpa, io, dir, &cp, pad_s, 1, false));
+        try std.testing.expectError(error.PaddedShapeUnsupported, q4.admitQwen4(gpa, io, dir, &cp, pad_s, 1));
         head.orig_n = orig_n_saved;
         emb.orig_n = emb_n_saved;
 
         // Non-dense lm_head kind must fail closed.
         head.kind = .embedding;
-        try std.testing.expectError(error.InvalidLmHeadShape, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false));
+        try std.testing.expectError(error.InvalidLmHeadShape, q4.admitQwen4(gpa, io, dir, &cp, s1, 1));
         head.kind = .dense;
-
-        // MTP execution refused.
-        try std.testing.expectError(error.UtqMtpUnsupported, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, true));
 
         // Real TensorFold competing markers (exact + suffix scan) must be refused without fallback.
         for ([_][]const u8{ "model.fitq", "drafter.fitq", "moe_L07.tffp5", "layer_12.tffpw", "manifests/exlr8-manifest-home.json" }) |marker| {
             if (std.mem.indexOfScalar(u8, marker, '/')) |slash| try tmp.dir.createDirPath(io, marker[0..slash]);
             try tmp.dir.writeFile(io, .{ .sub_path = marker, .data = "marker" });
-            try std.testing.expectError(error.CompetingQuantFormat, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false));
+            try std.testing.expectError(error.CompetingQuantFormat, q4.admitQwen4(gpa, io, dir, &cp, s1, 1));
             try tmp.dir.deleteFile(io, marker);
         }
     }
@@ -322,9 +319,21 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
         defer cp.deinit();
         const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 4, .streams = 1, .context = 256 };
-        var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
+        var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1);
         defer adm.deinit(gpa);
         try std.testing.expectEqual(q4.EmbedSource.bf16_passthrough, adm.embed_source);
+        try std.testing.expectEqual(cp.getPassthrough("embed_tokens").?.bytes, adm.host_mapped_bytes);
+        // FP8 PLE has two separately mapped passthroughs per layer.
+        const table = "layers.0.ple.ple_embedding.ngram_embedding.shard_0";
+        var entry = cp.getPassthrough("embed_tokens").?;
+        const table_bytes = entry.bytes;
+        try cp.passthrough.put(cp.arena.allocator(), table, entry);
+        entry.bytes = 128;
+        try cp.passthrough.put(cp.arena.allocator(), table ++ ".weight_scale", entry);
+        var mapped = try q4.admitQwen4(gpa, io, dir, &cp, s, 1);
+        defer mapped.deinit(gpa);
+        try std.testing.expectEqual(adm.weight_bytes, mapped.weight_bytes);
+        try std.testing.expectEqual(adm.host_mapped_bytes + table_bytes + 128, mapped.host_mapped_bytes);
         try std.testing.expectEqual(@as(u64, 0), adm.embed_materialized_bytes);
     }
 
@@ -338,7 +347,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
         defer cp.deinit();
         const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
-        try std.testing.expectError(error.AmbiguousEmbedTokens, q4.admitQwen4(gpa, io, dir, &cp, s, 1, false));
+        try std.testing.expectError(error.AmbiguousEmbedTokens, q4.admitQwen4(gpa, io, dir, &cp, s, 1));
     }
 
     // 4. Independent gate/up rates are admitted and tracked separately on MoeLayerRole.
@@ -351,7 +360,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
         defer cp.deinit();
         const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 0, .streams = 1, .context = 256 };
-        var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
+        var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1);
         defer adm.deinit(gpa);
         try std.testing.expectEqual(@as(u8, 6), adm.moe_roles[0].gate_rate.uniform.bpw_x2);
         try std.testing.expectEqual(@as(u8, 5), adm.moe_roles[0].up_rate.uniform.bpw_x2);
@@ -366,7 +375,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
         defer cp.deinit();
         const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 256, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 0, .streams = 1, .context = 256 };
-        var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
+        var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1);
         defer adm.deinit(gpa);
         try std.testing.expectEqual(@as(u64, 4096), adm.excluded_non_text_bytes);
         try std.testing.expectEqual(try cp.getTrellis("embed_tokens").?.uniquePackedBytes(), adm.host_mapped_bytes);
@@ -381,7 +390,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
         defer cp.deinit();
         const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 64, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
-        try std.testing.expectError(error.InvalidMoeShape, q4.admitQwen4(gpa, io, dir, &cp, s, 1, false));
+        try std.testing.expectError(error.InvalidMoeShape, q4.admitQwen4(gpa, io, dir, &cp, s, 1));
     }
 
     // 6. Extended 0.3.0 rates allowed on host-decoded embed_tokens, rejected on GPU-resident MoE before allocation.
@@ -398,7 +407,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
             var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
             defer cp.deinit();
             const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
-            var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
+            var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1);
             defer adm.deinit(gpa);
             try std.testing.expectEqual(q4.EmbedSource.utq_trellis, adm.embed_source);
         }
@@ -411,7 +420,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
             var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
             defer cp.deinit();
             const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
-            try std.testing.expectError(error.UnsupportedGpuRate, q4.admitQwen4(gpa, io, dir, &cp, s, 1, false));
+            try std.testing.expectError(error.UnsupportedGpuRate, q4.admitQwen4(gpa, io, dir, &cp, s, 1));
         }
     }
 }

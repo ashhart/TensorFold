@@ -98,7 +98,7 @@ test "info_utq reports valid manifests without shards, refuses unsafe paths, and
         try std.testing.expect(std.mem.indexOf(u8, txt, "supported by CPU reader") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "manifest-only summary") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "utq-inspect dir") != null);
-        try std.testing.expect(std.mem.indexOf(u8, txt, "serving: unsupported (compressed embed_tokens") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "serving: unsupported (missing config.json") != null);
     }
 
     // 2. Unsupported feature (`future_feature`) is flagged explicitly by name.
@@ -206,7 +206,7 @@ test "info.test.info_utq serving status matches Qwen4 native UTQ admission" {
         "\"is_complete\":true,\"mul_const\":\"0x6B859E4D\",\"bit_order\":\"lsb_ring\"," ++
         "\"tile_shape\":\"32x8\",\"hadamard_block\":128,\"rot_out\":false,\"tail_bite\":true," ++
         "\"signs_dtype\":\"packed_1bit_u32\",\"ple_embedding_dtype\":\"nf4_gs64\"," ++
-        "\"required_features\":[\"lsb_ring\",\"per_expert_bpw\",\"int8_gs64\",\"nf4_ple_gs64\",\"nf4_mtp_gs64\"]," ++
+        "\"required_features\":[\"lsb_ring\",\"embedding\",\"per_expert_bpw\",\"int8_gs64\",\"nf4_ple_gs64\",\"nf4_mtp_gs64\"]," ++
         "\"tensors\":{\"proj\":{\"shard\":\"s0.safetensors\"}},\"shard_sha256\":{\"s0.safetensors\":\"" ++ sha0 ++ "\"}}";
 
     const moe35b = "\"indexer_budget\":2048,\"moe_intermediate_size\":512,\"num_experts\":256,\"num_experts_per_tok\":8,\"shared_expert_intermediate_size\":512";

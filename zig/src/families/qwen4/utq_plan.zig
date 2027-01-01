@@ -19,7 +19,6 @@ pub const competing_markers = [_][]const u8{
 
 pub const Error = error{
     CompetingQuantFormat,
-    UtqMtpUnsupported,
     InvalidModelShape,
     MissingEmbedTokens,
     AmbiguousEmbedTokens,
@@ -124,11 +123,6 @@ pub fn rejectCompetingMarkers(gpa: std.mem.Allocator, io: std.Io, dir: []const u
     while (try it.next(io)) |entry| {
         if (isCompetingSuffix(entry.name)) return error.CompetingQuantFormat;
     }
-}
-
-/// Refuses MTP execution until dedicated UTQ MTP serving is qualified.
-pub fn rejectMtpExecution(mtp_requested: bool) Error!void {
-    if (mtp_requested) return error.UtqMtpUnsupported;
 }
 
 fn resolveEmbedSource(cp: *const utq.plan.CheckpointPlan, shape: ModelShape) Error!EmbedSource {
@@ -252,7 +246,6 @@ pub fn admitQwen4(
     cp: *const utq.plan.CheckpointPlan,
     shape: ModelShape,
     max_batch_rows: usize,
-    mtp_requested: bool,
 ) !Qwen4Admission {
     if (shape.layers == 0 or shape.hidden == 0 or shape.intermediate == 0 or shape.vocab == 0 or
         shape.streams == 0 or shape.context == 0 or max_batch_rows == 0)
@@ -265,7 +258,6 @@ pub fn admitQwen4(
     if (shape.experts == 0 and shape.top_k != 0) return error.InvalidModelShape;
 
     try rejectCompetingMarkers(gpa, io, dir);
-    try rejectMtpExecution(mtp_requested);
 
     const embed_src = try resolveEmbedSource(cp, shape);
     const lm_head_trellis = try validateLmHead(cp, shape);
@@ -308,7 +300,7 @@ pub fn admitQwen4(
             excluded_bytes = std.math.add(u64, excluded_bytes, ab) catch return error.Overflow;
         } else if (utq.plan.isExcludedNonText(kv.key_ptr.*)) {
             excluded_bytes = std.math.add(u64, excluded_bytes, ab) catch return error.Overflow;
-        } else if (at.kind == .nf4_ple_gs64) {
+        } else if (at.kind == .nf4_ple_gs64 or std.mem.eql(u8, utq.plan.canonicalPrefix(kv.key_ptr.*), "embed_tokens")) {
             host_mapped_bytes = std.math.add(u64, host_mapped_bytes, ab) catch return error.Overflow;
         } else {
             gpu_weight_bytes = std.math.add(u64, gpu_weight_bytes, ab) catch return error.Overflow;
@@ -318,6 +310,8 @@ pub fn admitQwen4(
     for (cp.passthrough.keys(), cp.passthrough.values()) |key, pe| {
         if (utq.plan.isExcludedNonText(key)) {
             excluded_bytes = std.math.add(u64, excluded_bytes, pe.bytes) catch return error.Overflow;
+        } else if (std.mem.eql(u8, key, "embed_tokens") or std.mem.indexOf(u8, key, ".ple.ple_embedding.ngram_embedding") != null) {
+            host_mapped_bytes = std.math.add(u64, host_mapped_bytes, pe.bytes) catch return error.Overflow;
         } else {
             gpu_weight_bytes = std.math.add(u64, gpu_weight_bytes, pe.bytes) catch return error.Overflow;
         }
