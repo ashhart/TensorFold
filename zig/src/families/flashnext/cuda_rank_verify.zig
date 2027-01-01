@@ -246,8 +246,39 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (any_replay) try s.collective.finish(s.engine.stream.*);
         }
 
+        /// Rank 0: keep one window; settled no-ops skip wire/sync/graph clear, full accept skips sync.
+        pub fn keepOne(s: *Session, comptime Tri: type, tri: Tri, q: *prompt.Seq, d: *mtp.Draft, count: usize) !void {
+            if (!s.drafting or count == 0 or count > d.rows) return error.CannotRewind;
+            if (count < d.rows and !d.open) return error.CannotRewind;
+            if (!d.layout.heads.eql(q.heads)) return error.DraftHeads;
+            if (q.rank_id == 0) return error.BadRankFrame;
+            if (!d.open and count == d.rows) return;
+            const h = try s.command(.{ .kind = .keep, .object = q.rank_id, .arg = count }, &.{});
+            errdefer s.poison();
+            const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
+            const replay = count < d.rows;
+            try ops.rollback(q, d, count);
+            if (replay) try s.collective.finish(s.engine.stream.*);
+            try s.ack(h);
+        }
+
+        /// Follower: validate one keep entry before mutating state, syncing only when a rollback replay ran.
+        pub fn keepOneReceive(s: *Session, comptime Tri: type, tri: Tri, h: wire.Header) !void {
+            if (!s.drafting) return error.UnsupportedRankOperation;
+            const q = s.seqs.get(h.object) orelse return error.UnknownRankSequence;
+            const d = s.windows.getPtr(h.object) orelse return error.CannotRewind;
+            const count: usize = @intCast(h.arg);
+            if (count == 0 or count > d.rows or (count < d.rows and !d.open)) return error.CannotRewind;
+            if (!d.open and count == d.rows) return;
+            const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
+            const replay = count < d.rows;
+            try ops.rollback(q, d, count);
+            if (replay) try s.collective.finish(s.engine.stream.*);
+        }
+
         test {
             _ = @import("cuda_rank_verify_test.zig").NS(S);
+            _ = @import("cuda_rank_keep_test.zig").NS(S);
         }
     };
 }
