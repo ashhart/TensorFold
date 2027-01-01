@@ -1,5 +1,7 @@
 //! Vision tower, projector, and media processor configuration for Muse Glimmer 1.5.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.InvalidConfig);
 
 pub const max_vision_layers: usize = 64;
 
@@ -66,42 +68,22 @@ pub const VisionConfig = struct {
     }
 
     fn getF32(obj: std.json.ObjectMap, key: []const u8, default: f32) f32 {
-        const v = obj.get(key) orelse return default;
-        return switch (v) {
-            .float => |f| @floatCast(f),
-            .integer => |i| @floatFromInt(i),
-            else => default,
-        };
+        return cf.optFloat32(obj, key, .absent, default) catch default;
     }
 
     fn getF64(obj: std.json.ObjectMap, key: []const u8, default: f64) f64 {
-        const v = obj.get(key) orelse return default;
-        return switch (v) {
-            .float => |f| f,
-            .integer => |i| @floatFromInt(i),
-            else => default,
-        };
+        return cf.optFloat(obj, key, .absent, default) catch default;
     }
 
     fn getBool(obj: std.json.ObjectMap, key: []const u8, default: bool) bool {
-        const v = obj.get(key) orelse return default;
-        return switch (v) {
-            .bool => |b| b,
-            else => default,
-        };
+        return cf.optFlag(obj, key, .absent, default) catch default;
     }
 
     fn getTriple(obj: std.json.ObjectMap, key: []const u8, default: [3]f32) [3]f32 {
         const v = obj.get(key) orelse return default;
         if (v != .array or v.array.items.len != 3) return default;
         var out = default;
-        for (v.array.items, 0..) |item, i| {
-            out[i] = switch (item) {
-                .float => |f| @floatCast(f),
-                .integer => |iv| @floatFromInt(iv),
-                else => return default,
-            };
-        }
+        for (v.array.items, 0..) |item, i| out[i] = cf.float32(item) catch return default;
         return out;
     }
 
