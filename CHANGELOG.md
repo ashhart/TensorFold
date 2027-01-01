@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Carry CUDA TP=2 execution witness checks across ranks during DeepSeek-V4.1 startup (#12847, Closes #10687)
+
 - glm(cuda): serve GLM-5.4 FITQ 2.0 checkpoints with mul1 projections and scoped local MTP (#12724, @ajensenwaud)
 
 - Validate Kimi K3 AttnRes block/layer bounds in explicit and default config paths before scratch allocation (#12996)
