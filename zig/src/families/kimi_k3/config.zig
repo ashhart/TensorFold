@@ -5,6 +5,9 @@ pub const dsa_config = @import("dsa_config.zig");
 
 pub const Kind = enum { kda, mla };
 pub const thinking_efforts = [_][]const u8{ "low", "medium", "high", "max" };
+pub const max_layers: u32 = 128;
+/// Matches zig/kernels/metal/kimi/norms.metal MAXE = 10 (k3_res_norm indexes 0..=nb).
+pub const max_attn_res_blocks: u32 = 9;
 
 pub const Config = struct {
     dsa: ?dsa_config.Indexer = null,
@@ -58,7 +61,41 @@ pub const Config = struct {
 
     /// Attention-residual block entries a row carries into layer i's first residual.
     pub fn blocksBefore(c: *const Config, i: u32) u32 {
-        return (i + c.block - 1) / c.block;
+        std.debug.assert(c.block > 0);
+        return if (i == 0) 0 else (i - 1) / c.block + 1;
+    }
+
+    /// Total completed AttnRes blocks across all layers; rejects out-of-range geometry.
+    pub fn attnResBlocks(c: *const Config) error{AttnResBlockOutOfRange}!u32 {
+        if (c.layers == 0 or c.layers > max_layers or c.block == 0 or c.block > max_layers)
+            return error.AttnResBlockOutOfRange;
+        const blocks = (c.layers - 1) / c.block + 1;
+        if (blocks > max_attn_res_blocks) return error.AttnResBlockOutOfRange;
+        return blocks;
+    }
+
+    pub fn validateAttnRes(c: *const Config) error{AttnResBlockOutOfRange}!void {
+        _ = try c.attnResBlocks();
+    }
+
+    /// Checked AttnRes block count for layer_idx (pre-attention or post-attention).
+    pub fn attnResBlockIndex(c: *const Config, layer_idx: u32, pre: bool) error{AttnResBlockOutOfRange}!u32 {
+        try c.validateAttnRes();
+        if (layer_idx >= c.layers) return error.AttnResBlockOutOfRange;
+        const blocks = if (pre) c.blocksBefore(layer_idx) else layer_idx / c.block + 1;
+        if (blocks > max_attn_res_blocks) return error.AttnResBlockOutOfRange;
+        if (pre and layer_idx % c.block == 0 and blocks >= max_attn_res_blocks)
+            return error.AttnResBlockOutOfRange;
+        return blocks;
+    }
+
+    /// Checked AttnRes block count for the output head after `layers` decoder layers.
+    pub fn headAttnResBlocks(c: *const Config, layers: u32) error{AttnResBlockOutOfRange}!u32 {
+        try c.validateAttnRes();
+        if (layers == 0 or layers > c.layers) return error.AttnResBlockOutOfRange;
+        const blocks = (layers - 1) / c.block + 1;
+        if (blocks > max_attn_res_blocks) return error.AttnResBlockOutOfRange;
+        return blocks;
     }
 
     pub fn countKind(c: *const Config, k: Kind) u32 {
@@ -124,7 +161,9 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     }
     const shared_experts = (r.optionalInt(u32, "num_shared_experts", .refused, u32_range) catch return error.BadConfig) orelse 0;
     c.shared_inter = std.math.mul(u32, c.moe_inter, shared_experts) catch return error.BadConfig;
-    if (c.layers > 128) return error.TooManyLayers;
+    if (c.layers > max_layers) return error.TooManyLayers;
+    if (c.layers == 0) return error.BadConfig;
+    c.validateAttnRes() catch return error.BadConfig;
     if (t.get("linear_attn_config")) |la| {
         if (la != .object) return error.BadConfig;
         const lr: cf.Reader = .{ .object = la.object, .source = "config.json linear_attn_config", .problem = &problem };
