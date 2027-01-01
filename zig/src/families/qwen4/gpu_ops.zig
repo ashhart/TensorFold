@@ -36,6 +36,8 @@ pub fn Ops(comptime G: type) type {
         finished: usize = 0,
         pre_normed: bool = false,
         prompt_normed: ?Tensor = null,
+        keep_final_residual: bool = false,
+        need_final_hidden: bool = false,
         fused_argmax: ?FusedArgmax = null,
         pub const Taps = struct { readout: bool = false, ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
@@ -564,6 +566,16 @@ pub fn Ops(comptime G: type) type {
         pub const routedWithLogits = Routed.routedWithLogits;
         pub const routedMtp = Routed.routedMtp;
         pub const routedOnly = Routed.routedOnly;
+        /// True when a non-final prefill chunk needs nothing after the final layer's mixer/KV write.
+        pub fn skipFinalLayerPostAttention(o: *const Self, layer: usize) bool {
+            if (o.head_rows != .none or o.trace != null or o.keep_final_residual or o.need_final_hidden or o.profile != null or o.fused_argmax != null) return false;
+            if (comptime has_clef) if (o.gpu.clef != null) return false;
+            if (o.taps) |t| {
+                if (t.readout) return false;
+                for (t.layers) |l| if (l == layer) return false;
+            }
+            return true;
+        }
         pub fn finishLayer(o: *Self, h: Tensor) !void {
             const live = o.hidden orelse return error.Qwen4ResidualMissing;
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
