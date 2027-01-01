@@ -16,6 +16,7 @@ pub const records = [_]M{
     .{ .name = "muse_glimmer exl3 tree mg_tree_exl3_qkvg_rot_out_rope_kv", .threads = 32, .tg_memory = 0, .reserved = 32, .offline = true },
     .{ .name = "muse_glimmer exl3 tree mg_tree_attn_split", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = true },
     .{ .name = "muse_glimmer exl3 tree mg_tree_attn_1pass_rot_in", .threads = 128, .tg_memory = 4160, .reserved = 128, .offline = true },
+    .{ .name = "muse_glimmer exl3 tree_gqa_block mg_tree_attn_1pass_gqa4_rot_in", .threads = 128, .tg_memory = 8320, .reserved = 128, .offline = true },
     .{ .name = "muse_glimmer exl3 tree mg_tree_attn_1pass16_rot_in", .threads = 512, .tg_memory = 16640, .reserved = 512, .offline = true },
     .{ .name = "muse_glimmer exl3 tree mg_tree_attn_split_gqa4", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = true },
     .{ .name = "muse_glimmer exl3 tree mg_tree_df_qk_norm_rope_kv", .threads = 64, .tg_memory = 16, .reserved = 64, .offline = true },
@@ -36,6 +37,6 @@ pub const records = [_]M{
 };
 
 test "Muse Glimmer EXL3 fused and unaligned embedding launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 30), records.len);
+    try std.testing.expectEqual(@as(usize, 31), records.len);
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
 }

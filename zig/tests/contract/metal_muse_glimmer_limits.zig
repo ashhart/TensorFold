@@ -31,6 +31,10 @@ pub fn resolve(d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) 
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_tree, .pre_m5 = if (d.offline) sources.muse_glimmer_tree else "" };
     }
+    if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 tree_gqa_block ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_tree_gqa_block, .pre_m5 = if (d.offline) sources.muse_glimmer_tree_gqa_block else "" };
+    }
     if (std.mem.startsWith(u8, d.name, "muse_glimmer exl3 gqa16 ")) {
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.muse_glimmer_attn_gqa16, .pre_m5 = if (d.offline) sources.muse_glimmer_attn_gqa16 else "" };

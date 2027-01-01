@@ -56,6 +56,153 @@ inline void mg_gqa16_linear_step(
   }
 }
 
+// Lane-parallel precise::exp over an 8-key tile (8 keys x 4 heads = 32 lanes; 0-ULP vs 8x mg_gqa16_tree_step).
+template <uint HPT>
+inline void mg_gqa16_tree_block8(
+    thread const float4 (&qv)[HPT], threadgroup const uint2 (&sm_k)[8][32],
+    threadgroup const uint2 (&sm_v)[8][32], float sm_scale, uint lane,
+    thread float4 (&acc)[HPT], thread float (&m_val)[HPT], thread float (&l_val)[HPT]) {
+  static_assert(HPT == 4u, "block8 lane packing requires HPT == 4");
+  uint gt_bits = 0u;
+  float my_arg = 0.0f;
+  bool my_zero = false;
+  #pragma clang loop unroll(full)
+  for (uint j = 0u; j < 8u; ++j) {
+    const float4 kv = mg_bf16x4(sm_k[j][lane]);
+    float sc[HPT];
+    #pragma clang loop unroll(full)
+    for (uint i = 0u; i < HPT; ++i) sc[i] = simd_sum(dot(qv[i], kv)) * sm_scale;
+    #pragma clang loop unroll(full)
+    for (uint i = 0u; i < HPT; ++i) {
+      const uint idx = j * HPT + i;
+      const bool gt = (sc[i] > m_val[i]);
+      if (lane == idx) {
+        my_zero = gt && (m_val[i] == -INFINITY);
+        my_arg = gt ? (m_val[i] - sc[i]) : (sc[i] - m_val[i]);
+      }
+      if (gt) {
+        gt_bits |= (1u << idx);
+        m_val[i] = sc[i];
+      }
+    }
+  }
+  const float my_e = my_zero ? 0.0f : precise::exp(my_arg);
+  if (gt_bits == 0u) {
+    #pragma clang loop unroll(full)
+    for (uint j = 0u; j < 8u; ++j) {
+      const float4 vv = mg_bf16x4(sm_v[j][lane]);
+      #pragma clang loop unroll(full)
+      for (uint i = 0u; i < HPT; ++i) {
+        const float e = simd_shuffle(my_e, ushort(j * HPT + i));
+        {
+          #pragma clang fp contract(off)
+          acc[i] = acc[i] + vv * e;
+        }
+        l_val[i] = l_val[i] + e;
+      }
+    }
+  } else {
+    #pragma clang loop unroll(full)
+    for (uint j = 0u; j < 8u; ++j) {
+      const float4 vv = mg_bf16x4(sm_v[j][lane]);
+      #pragma clang loop unroll(full)
+      for (uint i = 0u; i < HPT; ++i) {
+        const uint idx = j * HPT + i;
+        const float e = simd_shuffle(my_e, ushort(idx));
+        if ((gt_bits & (1u << idx)) != 0u) {
+          acc[i] = acc[i] * e + vv;
+          l_val[i] = l_val[i] * e + 1.0f;
+        } else {
+          {
+            #pragma clang fp contract(off)
+            acc[i] = acc[i] + vv * e;
+          }
+          l_val[i] = l_val[i] + e;
+        }
+      }
+    }
+  }
+}
+
+// Lane-parallel precise::exp over an 8-key tile for linear decode (0-ULP vs 8x mg_gqa16_linear_step).
+template <uint HPT>
+inline void mg_gqa16_linear_block8(
+    thread const float4 (&qv)[HPT], threadgroup const uint2 (&sm_k)[8][32],
+    threadgroup const uint2 (&sm_v)[8][32], float sm_scale, uint lane,
+    thread float4 (&acc)[HPT], thread float (&m_val)[HPT], thread float (&l_val)[HPT]) {
+  static_assert(HPT == 4u, "block8 lane packing requires HPT == 4");
+  float m_save[HPT];
+  #pragma clang loop unroll(full)
+  for (uint i = 0u; i < HPT; ++i) m_save[i] = m_val[i];
+  uint old_eq_bits = 0u;
+  uint cur_eq_bits = 0u;
+  bool any_nonfin = false;
+  float my_arg = 0.0f;
+  bool my_zero = false;
+  #pragma clang loop unroll(full)
+  for (uint j = 0u; j < 8u; ++j) {
+    const float4 kv = mg_bf16x4(sm_k[j][lane]);
+    float sc[HPT];
+    #pragma clang loop unroll(full)
+    for (uint i = 0u; i < HPT; ++i) sc[i] = simd_sum(dot(qv[i], kv)) * sm_scale;
+    #pragma clang loop unroll(full)
+    for (uint i = 0u; i < HPT; ++i) {
+      const uint idx = j * HPT + i;
+      const float new_m = max(m_val[i], sc[i]);
+      if (!isfinite(new_m)) any_nonfin = true;
+      const bool old_eq = (m_val[i] == new_m);
+      const bool cur_eq = (sc[i] == new_m);
+      if (old_eq) old_eq_bits |= (1u << idx);
+      if (cur_eq) cur_eq_bits |= (1u << idx);
+      if (lane == idx) {
+        my_zero = !old_eq && (m_val[i] == -INFINITY);
+        my_arg = old_eq ? (sc[i] - new_m) : (m_val[i] - new_m);
+      }
+      m_val[i] = new_m;
+    }
+  }
+  if (any_nonfin) {
+    #pragma clang loop unroll(full)
+    for (uint i = 0u; i < HPT; ++i) m_val[i] = m_save[i];
+    #pragma clang loop unroll(full)
+    for (uint j = 0u; j < 8u; ++j) {
+      mg_gqa16_linear_step<HPT>(qv, mg_bf16x4(sm_k[j][lane]), mg_bf16x4(sm_v[j][lane]), sm_scale, acc, m_val, l_val);
+    }
+    return;
+  }
+  const float my_e = my_zero ? 0.0f : precise::exp(my_arg);
+  // Matches mg_attn_decode_split (fma(acc, 1.0f, vv * e) == acc + (vv * e)) without contracting acc + vv * e.
+  if (old_eq_bits == 0xFFFFFFFFu && cur_eq_bits == 0u) {
+    #pragma clang loop unroll(full)
+    for (uint j = 0u; j < 8u; ++j) {
+      const float4 vv = mg_bf16x4(sm_v[j][lane]);
+      #pragma clang loop unroll(full)
+      for (uint i = 0u; i < HPT; ++i) {
+        const float e = simd_shuffle(my_e, ushort(j * HPT + i));
+        {
+          #pragma clang fp contract(off)
+          acc[i] = acc[i] + vv * e;
+        }
+        l_val[i] = l_val[i] + e;
+      }
+    }
+  } else {
+    #pragma clang loop unroll(full)
+    for (uint j = 0u; j < 8u; ++j) {
+      const float4 vv = mg_bf16x4(sm_v[j][lane]);
+      #pragma clang loop unroll(full)
+      for (uint i = 0u; i < HPT; ++i) {
+        const uint idx = j * HPT + i;
+        const float e = simd_shuffle(my_e, ushort(idx));
+        const float exp_old = ((old_eq_bits & (1u << idx)) != 0u) ? 1.0f : e;
+        const float exp_cur = ((cur_eq_bits & (1u << idx)) != 0u) ? 1.0f : e;
+        acc[i] = acc[i] * exp_old + vv * exp_cur;
+        l_val[i] = l_val[i] * exp_old + exp_cur;
+      }
+    }
+  }
+}
+
 // 1. 0-ULP GQA=16 R=2 tree Split-K (2 rows x 16 heads share 4096 B KV, BK=8; exact vs mg_tree_attn_split_gqa4).
 [[kernel, max_total_threads_per_threadgroup(256)]] void mg_tree_attn_split_gqa16(
     device const bfloat* q [[buffer(0)]], device const bfloat* k_cache [[buffer(1)]],
@@ -153,12 +300,7 @@ inline void mg_gqa16_linear_step(
     sm_k[sg][lane] = reinterpret_cast<device const uint2*>(k_cache + off)[lane];
     sm_v[sg][lane] = reinterpret_cast<device const uint2*>(v_cache + off)[lane];
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (in_shared) {
-      #pragma clang loop unroll(full)
-      for (uint j = 0u; j < 8u; ++j) {
-        mg_gqa16_tree_step<4u>(qv, mg_bf16x4(sm_k[j][lane]), mg_bf16x4(sm_v[j][lane]), a.sm_scale, acc, m_val, l_val);
-      }
-    }
+    if (in_shared) mg_gqa16_tree_block8<4u>(qv, sm_k, sm_v, a.sm_scale, lane, acc, m_val, l_val);
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
@@ -255,10 +397,7 @@ inline void mg_gqa16_linear_step(
     sm_k[sg + 4u][lane] = reinterpret_cast<device const uint2*>(k_cache + off1)[lane];
     sm_v[sg + 4u][lane] = reinterpret_cast<device const uint2*>(v_cache + off1)[lane];
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    #pragma clang loop unroll(full)
-    for (uint j = 0u; j < 8u; ++j) {
-      mg_gqa16_linear_step<4u>(qv, mg_bf16x4(sm_k[j][lane]), mg_bf16x4(sm_v[j][lane]), a.sm_scale, acc, m_val, l_val);
-    }
+    mg_gqa16_linear_block8<4u>(qv, sm_k, sm_v, a.sm_scale, lane, acc, m_val, l_val);
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
   for (uint kp = p_hi8; kp < p_hi; ++kp) {
@@ -369,12 +508,7 @@ inline void mg_gqa16_linear_step(
     sm_k[sg][lane] = reinterpret_cast<device const uint2*>(k_cache + off)[lane];
     sm_v[sg][lane] = reinterpret_cast<device const uint2*>(v_cache + off)[lane];
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (in_shared) {
-      #pragma clang loop unroll(full)
-      for (uint j = 0u; j < 8u; ++j) {
-        mg_gqa16_linear_step<4u>(qv, mg_bf16x4(sm_k[j][lane]), mg_bf16x4(sm_v[j][lane]), a.sm_scale, acc, m_val, l_val);
-      }
-    }
+    if (in_shared) mg_gqa16_linear_block8<4u>(qv, sm_k, sm_v, a.sm_scale, lane, acc, m_val, l_val);
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 

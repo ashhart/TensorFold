@@ -23,7 +23,7 @@ const nan16: u16 = 0x7fc0;
 
 const Kind = enum { tree, linear_r1, linear_r2 };
 const Layer = enum { full, sliding };
-const Control = enum { none, drop_anc, window_leak, drop_sm_scale, drop_epilogue };
+const Control = enum { none, drop_anc, window_leak, drop_sm_scale, drop_epilogue, bad_lane_exp, bad_lane_exp_mixed };
 
 const Variant = struct {
     name: []const u8,
@@ -43,6 +43,11 @@ const variants = [_]Variant{
     .{ .name = "muse_glimmer exl3 gqa16 control: sliding window leak", .kind = .linear_r1, .layer = .sliding, .ctl = .window_leak },
     .{ .name = "muse_glimmer exl3 gqa16 control: drop sm_scale", .kind = .linear_r2, .layer = .full, .ctl = .drop_sm_scale },
     .{ .name = "muse_glimmer exl3 gqa16 control: drop shared epilogue", .kind = .linear_r2, .layer = .full, .ctl = .drop_epilogue },
+    .{ .name = "muse_glimmer exl3 gqa16 control: tree bad block8 lane shuffle", .kind = .tree, .layer = .full, .ctl = .bad_lane_exp },
+    .{ .name = "muse_glimmer exl3 gqa16 control: tree bad block8 mixed shuffle", .kind = .tree, .layer = .full, .ctl = .bad_lane_exp_mixed },
+    .{ .name = "muse_glimmer exl3 gqa16 control: linear_r1 bad block8 lane shuffle", .kind = .linear_r1, .layer = .full, .ctl = .bad_lane_exp },
+    .{ .name = "muse_glimmer exl3 gqa16 control: linear_r2 bad block8 lane shuffle", .kind = .linear_r2, .layer = .full, .ctl = .bad_lane_exp },
+    .{ .name = "muse_glimmer exl3 gqa16 control: linear_r2 bad block8 mixed shuffle", .kind = .linear_r2, .layer = .full, .ctl = .bad_lane_exp_mixed },
 };
 
 const RowMeta = extern struct { slot: u32, pos: u32 };
@@ -206,6 +211,8 @@ fn compilePipe(a: std.mem.Allocator, device: mtl.Device, v: Variant) !mtl.Pipeli
         .window_leak => "const uint k_min = (is_sliding && (meta.pos + 1u) > a.window) ? (meta.pos + 1u - a.window) : 0u;",
         .drop_sm_scale => "for (uint i = 0u; i < HPT; ++i) sc[i] = simd_sum(dot(qv[i], kv)) * sm_scale;",
         .drop_epilogue => "for (uint kp = sh_hi8; kp < p_hi; ++kp) {",
+        .bad_lane_exp => "const float e = simd_shuffle(my_e, ushort(j * HPT + i));",
+        .bad_lane_exp_mixed => "const float e = simd_shuffle(my_e, ushort(idx));",
         .none => unreachable,
     };
     const repl: []const u8 = switch (v.ctl) {
@@ -213,6 +220,8 @@ fn compilePipe(a: std.mem.Allocator, device: mtl.Device, v: Variant) !mtl.Pipeli
         .window_leak => "const uint k_min = (is_sliding && meta.pos > a.window) ? (meta.pos - a.window) : 0u;",
         .drop_sm_scale => "for (uint i = 0u; i < HPT; ++i) sc[i] = simd_sum(dot(qv[i], kv));",
         .drop_epilogue => "for (uint kp = p_hi; kp < p_hi; ++kp) {",
+        .bad_lane_exp => "const float e = simd_shuffle(my_e, 0u);",
+        .bad_lane_exp_mixed => "const float e = simd_shuffle(my_e, 0u);",
         .none => unreachable,
     };
     if (std.mem.indexOf(u8, sources.muse_glimmer_attn_gqa16, needle) == null) return error.ControlNotPlanted;

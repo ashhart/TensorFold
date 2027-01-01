@@ -89,6 +89,7 @@ pub const muse_glimmer_kernels = [_][]const u8{
     "mg_vision.metal",
     "mg_exl3_fuse.metal",
     "mg_tree.metal",
+    "mg_tree_gqa_block.metal",
     "mg_attn_gqa16.metal",
     "mg_tree_attn_nax.metal",
     "mg_tree_sample.metal",

@@ -556,6 +556,7 @@ pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "m
 pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_dflash2_q8 = inlined(@embedFile("muse_glimmer/mg_dflash2_q8.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_tree_gqa_block = inlined(@embedFile("muse_glimmer/mg_tree_gqa_block.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_attn_gqa16 = inlined(@embedFile("muse_glimmer/mg_attn_gqa16.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree_attn_nax = inlined(@embedFile("muse_glimmer/mg_tree_attn_nax.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree_sample = inlined(@embedFile("muse_glimmer/mg_tree_sample.metal"), "mg_common.h", mg_common_hdr);
