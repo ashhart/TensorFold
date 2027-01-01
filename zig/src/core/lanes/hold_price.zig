@@ -113,19 +113,26 @@ pub fn payHolds(r: anytype, whos: anytype, sampled: bool, out: []i64, total_stre
     const paired = r.sharedPriceAt(total_streams, bucket, sampled);
     const streams = if (paired != null) total_streams else whos.len;
     const fixed = if (paired) |p| p.fixed else r.fixedMsAt(streams, bucket, sampled);
-    var rows: f64 = @floatFromInt(streams);
+    const width: f64 = @floatFromInt(streams);
+    const wait: f64 = if (r.k.lone_chances and !r.batched_heads) @max(1, width / 2) else 1; // block_pay's charge
+    var rows = width;
     var tokens = rows;
+    var least = std.math.inf(f64);
     const plain = r.shared_costs.get(@intCast(streams)) orelse return;
     const probe_ms = if (probes > 0) holdMs(r.k.hold_costs, probes, deepest) + r.k.absorb_ms else 0;
     var best = tokens / (plain + (if (paired) |p| p.plain else fixed) + probe_ms);
+    if (wait > 1) best *= r.k.plain_margin;
     var keep: usize = 0;
     for (order[0..m], 1..) |i, k| {
         rows += rowsOf(whos[i]);
-        tokens += try gainOf(r, whos[i]);
+        const gain = try gainOf(r, whos[i]);
+        tokens += gain;
+        least = @min(least, gain);
         deepest = @max(deepest, out[i]);
         const verify = lookupClamped(r.shared_costs, @intFromFloat(@ceil(rows))) orelse break;
-        const extra = (if (paired) |p| p.row else r.row_cost.extraMsAt(streams, bucket, sampled)) * (rows - @as(f64, @floatFromInt(streams)));
-        const now = tokens / (verify + (if (extra < 0) @max(extra, plain - verify) else extra) + fixed + holdMs(r.k.hold_costs, k + probes, deepest) + r.k.absorb_ms);
+        const extra = (if (paired) |p| p.row else r.row_cost.extraMsAt(streams, bucket, sampled)) * (rows - width);
+        const lead = tokens - width - (if (k == streams) width * least else 0); // drafts past what every stream gains
+        const now = (tokens - lead * (1 - 1 / wait)) / (verify + (if (extra < 0) @max(extra, plain - verify) else extra) + fixed + holdMs(r.k.hold_costs, k + probes, deepest) + r.k.absorb_ms);
         if (now > best) {
             best = now;
             keep = k;
