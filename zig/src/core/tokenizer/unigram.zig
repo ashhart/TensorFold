@@ -146,6 +146,8 @@ const Trie = struct {
 
         const owned_nodes = try nodes.toOwnedSlice(a);
         errdefer a.free(owned_nodes);
+        // Trailing padding lets `child` load a 16-byte SIMD vector from any non-empty edge slice safely.
+        if (edge_bytes.items.len > 0) try edge_bytes.appendNTimes(a, 0, linear_limit);
         const owned_bytes = try edge_bytes.toOwnedSlice(a);
         errdefer a.free(owned_bytes);
         return .{
@@ -171,14 +173,14 @@ const Trie = struct {
         if (len == 0) return null;
         const start = entry.edge_start;
         if (len > linear_limit) return t.wide_edges[start].child(b);
-        const bytes = t.edge_bytes[start..][0..len];
         const base = t.root_count + start;
-        if (len == 1) return if (bytes[0] == b) base else null;
-        for (bytes, 0..) |eb, idx| {
-            if (eb == b) return base + @as(u32, @intCast(idx));
-            if (eb > b) return null;
-        }
-        return null;
+        if (len == 1) return if (t.edge_bytes[start] == b) base else null;
+        const Vec = @Vector(16, u8);
+        const chunk: Vec = t.edge_bytes[start..][0..16].*;
+        const target: Vec = @splat(b);
+        const valid: u16 = @truncate((@as(u32, 1) << @as(u5, @intCast(len))) - 1);
+        const mask: u16 = @as(u16, @bitCast(chunk == target)) & valid;
+        return if (mask != 0) base + @as(u32, @ctz(mask)) else null;
     }
 
     /// The piece id a node completes, null when no piece ends there.
@@ -373,28 +375,98 @@ pub const Unigram = struct {
 
     /// Appends `ids` as text: Metaspace's U+2581 becomes a space, and byte runs are decoded with U+FFFD.
     pub fn decode(u: *const Unigram, a: Allocator, ids: []const u32, out: *std.ArrayList(u8), opts: Decode) Error!void {
-        var bytes: std.ArrayList(u8) = .empty;
-        defer bytes.deinit(a);
+        const metaspace = "\xe2\x96\x81";
+        var upper: usize = 0;
+        for (ids) |id| {
+            if (id < u.pieces.len) upper = std.math.add(usize, upper, u.pieces[id].len) catch return error.OutOfMemory;
+        }
+        if (upper > 0) try out.ensureUnusedCapacity(a, upper);
+        var byte_stack: [64]u8 = undefined;
+        var byte_len: usize = 0;
+        var byte_heap: std.ArrayList(u8) = .empty;
+        defer byte_heap.deinit(a);
         var first = true;
         for (ids) |id| {
             const piece = if (id < u.pieces.len) u.pieces[id] else continue;
             if (byteOf(piece)) |b| {
-                try bytes.append(a, b);
+                if (byte_heap.items.len == 0 and byte_len < byte_stack.len) {
+                    byte_stack[byte_len] = b;
+                    byte_len += 1;
+                } else {
+                    if (byte_heap.items.len == 0) {
+                        try byte_heap.ensureTotalCapacity(a, byte_stack.len * 2);
+                        byte_heap.appendSliceAssumeCapacity(byte_stack[0..byte_len]);
+                        byte_len = 0;
+                    }
+                    try byte_heap.append(a, b);
+                }
                 continue;
             }
-            if (bytes.items.len > 0) {
-                try unicode.appendLossy(out, a, bytes.items);
-                bytes.clearRetainingCapacity();
+            const pending = if (byte_heap.items.len > 0) byte_heap.items else byte_stack[0..byte_len];
+            if (pending.len > 0) {
+                try unicode.appendLossy(out, a, pending);
+                byte_len = 0;
+                byte_heap.clearRetainingCapacity();
                 first = false;
             }
             var i: usize = 0;
             while (i < piece.len) {
-                const d = unicode.decodeAt(piece, i);
-                if (d.cp != 0x2581) try out.appendSlice(a, piece[i..][0..d.len]) else if (!(first and opts.strip_leading_space)) try out.append(a, ' ');
+                const hit = std.mem.indexOfPos(u8, piece, i, metaspace) orelse piece.len;
+                if (hit > i) {
+                    try out.appendSlice(a, piece[i..hit]);
+                    first = false;
+                }
+                if (hit == piece.len) break;
+                if (!(first and opts.strip_leading_space)) try out.append(a, ' ');
                 first = false;
-                i += d.len;
+                i = hit + metaspace.len;
             }
         }
-        if (bytes.items.len > 0) try unicode.appendLossy(out, a, bytes.items);
+        const tail = if (byte_heap.items.len > 0) byte_heap.items else byte_stack[0..byte_len];
+        if (tail.len > 0) try unicode.appendLossy(out, a, tail);
     }
 };
+
+test "unigram: SIMD trie child matches scalar across len 1..16 and decode avoids scratch allocs" {
+    const a = std.testing.allocator;
+    // Test SIMD child lookup for every linear edge count 1..16.
+    for (1..Trie.linear_limit + 1) |deg| {
+        var spellings: [16][2]u8 = undefined;
+        var pieces: [16][]const u8 = undefined;
+        var match: [16]bool = @splat(true);
+        for (0..deg) |k| {
+            spellings[k] = .{ 'x', @intCast(10 + k * 7) };
+            pieces[k] = &spellings[k];
+        }
+        var trie = try Trie.build(a, pieces[0..deg], match[0..deg]);
+        defer trie.deinit(a);
+        const parent = trie.root['x'];
+        for (0..256) |b| {
+            const want: ?u32 = blk: {
+                for (0..deg) |k| if (10 + k * 7 == b) break :blk @intCast(k);
+                break :blk null;
+            };
+            const got = if (trie.child(parent, @intCast(b))) |node| trie.endId(node) else null;
+            try std.testing.expectEqual(want, got);
+        }
+    }
+    // Decode uses zero heap allocations into pre-sized out for <=64-byte byte-fallback runs and matches spill >64.
+    const pieces = [_][]const u8{ "\xe2\x96\x81hello", "\xe2\x96\x81world", "<0xE2>", "<0x82>", "<0xAC>", "<0x41>" };
+    const scores = [_]f64{ -1.0, -1.0, -2.0, -2.0, -2.0, -2.0 };
+    const match = [_]bool{ true, true, false, false, false, false };
+    var u = try Unigram.create(a, &pieces, &scores, &match, .{});
+    defer u.deinit(a);
+    var out_buf: [64]u8 = undefined;
+    var out: std.ArrayList(u8) = .initBuffer(&out_buf);
+    var zero_alloc = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    try u.decode(zero_alloc.allocator(), &.{ 0, 1, 2, 3, 4 }, &out, .{ .strip_leading_space = true });
+    try std.testing.expectEqual(@as(usize, 0), zero_alloc.allocations);
+    try std.testing.expectEqualStrings("hello world\u{20ac}", out.items);
+
+    var spill_ids: [70]u32 = @splat(5);
+    var spill_out: std.ArrayList(u8) = .empty;
+    defer spill_out.deinit(a);
+    try u.decode(a, &spill_ids, &spill_out, .{});
+    try std.testing.expectEqual(@as(usize, 70), spill_out.items.len);
+    for (spill_out.items) |ch| try std.testing.expectEqual(@as(u8, 'A'), ch);
+}
