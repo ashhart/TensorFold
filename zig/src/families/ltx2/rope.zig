@@ -92,6 +92,7 @@ fn causalAudioMelBounds(n: usize) struct { start: usize, end: usize } {
 
 /// Computes 3D video self-attention split-RoPE tables shaped `[32, f_lat*h_lat*w_lat, 64]`.
 pub fn video3dRope(a: std.mem.Allocator, f_lat: usize, h_lat: usize, w_lat: usize, fps: f32) !RopeTable {
+    if (!std.math.isFinite(fps) or fps <= 0.0) return error.InvalidFps;
     const heads = cfg.dit.v_heads;
     const dim = cfg.dit.v_dim;
     const half_head = cfg.dit.v_head_dim / 2;
@@ -210,6 +211,7 @@ pub fn audio1dRope(a: std.mem.Allocator, t_a: usize) !RopeTable {
 
 /// Computes temporal-only 1D cross-attention split-RoPE for video tokens `[32, T_v, 32]`.
 pub fn videoCross1dRope(a: std.mem.Allocator, f_lat: usize, h_lat: usize, w_lat: usize, fps: f32) !RopeTable {
+    if (!std.math.isFinite(fps) or fps <= 0.0) return error.InvalidFps;
     const heads = cfg.dit.a_heads;
     const dim = cfg.dit.a_dim;
     const half_head = cfg.dit.a_head_dim / 2;
@@ -260,7 +262,8 @@ pub fn videoCross1dRope(a: std.mem.Allocator, f_lat: usize, h_lat: usize, w_lat:
 
 /// Computes 1D text-connector split-RoPE shaped `[heads, seq_len, (dim / heads) / 2]`.
 pub fn connector1dRope(a: std.mem.Allocator, seq_len: usize, dim: usize, heads: usize) !RopeTable {
-    if (heads == 0 or dim % (heads * 2) != 0) return error.InvalidRopeGeometry;
+    const head_pair = std.math.mul(usize, heads, 2) catch return error.InvalidRopeGeometry;
+    if (heads == 0 or dim == 0 or dim % head_pair != 0) return error.InvalidRopeGeometry;
     const half_head = (dim / heads) / 2;
     const m_count = dim / 2;
 
@@ -303,6 +306,7 @@ pub fn gemma4Rope(
     partial_rotary_factor: f64,
 ) !GemmaRopeTable {
     if (head_dim == 0 or (head_dim & 1) != 0) return error.InvalidRopeGeometry;
+    if (!std.math.isFinite(theta) or theta <= 0.0) return error.InvalidRopeGeometry;
     if (!std.math.isFinite(partial_rotary_factor) or partial_rotary_factor <= 0.0 or partial_rotary_factor > 1.0) {
         return error.InvalidRopeGeometry;
     }
@@ -426,5 +430,19 @@ test "rope: gemma4 sliding and proportional global tables and hann-sinc 3x filte
     try std.testing.expectApproxEqAbs(@as(f32, 0.33), filt[21], 1e-6);
     for (0..21) |i| {
         try std.testing.expectApproxEqAbs(filt[i], filt[42 - i], 1e-7);
+    }
+}
+
+test "rope: invalid fps, theta, and overflowing connector head geometry are refused" {
+    const a = std.testing.allocator;
+    inline for (.{ @as(f32, 0.0), @as(f32, -24.0), std.math.nan(f32), std.math.inf(f32) }) |bad_fps| {
+        try std.testing.expectError(error.InvalidFps, video3dRope(a, 1, 1, 1, bad_fps));
+        try std.testing.expectError(error.InvalidFps, videoCross1dRope(a, 1, 1, 1, bad_fps));
+    }
+    try std.testing.expectError(error.InvalidRopeGeometry, connector1dRope(a, 4, 64, 0));
+    try std.testing.expectError(error.InvalidRopeGeometry, connector1dRope(a, 4, 0, 4));
+    try std.testing.expectError(error.InvalidRopeGeometry, connector1dRope(a, 4, 64, std.math.maxInt(usize)));
+    inline for (.{ @as(f64, 0.0), @as(f64, -10000.0), std.math.nan(f64), std.math.inf(f64) }) |bad_theta| {
+        try std.testing.expectError(error.InvalidRopeGeometry, gemma4Rope(a, 4, 64, bad_theta, 1.0));
     }
 }
