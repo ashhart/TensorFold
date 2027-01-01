@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: add evict-first weight streaming and coherent PDL across EXL3, TFQ3, Hy4 iHC, and NeMo audio kernels (#13135).
+
 - Server: skip session-park sweeps during model hot-switch and synchronize engine swap (#13132).
 
 - HIP and XPU: replace approximate GPU math intrinsics with exact IEEE FP32 arithmetic (#13131).
