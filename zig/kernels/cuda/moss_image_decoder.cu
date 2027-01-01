@@ -2,15 +2,18 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "common/l2_policy.cuh"
 #include "common/reduce.cuh"
 
 using tf_common::warp_max;
 using tf_common::warp_sum;
 
 // The latents x [h * w, 128] with the batch norm undone (x * s + m), each 2 x 2 patch unpacked: z [(2h)(2w), 32].
-extern "C" __global__ void __launch_bounds__(256) tf_md_unpack(const float* __restrict__ X, const float* __restrict__ S,
+extern "C" __global__ void __launch_bounds__(256) tf_md_unpack(const float* X, const float* __restrict__ S,
                                                                const float* __restrict__ M, float* __restrict__ Z,
                                                                int rows, int cols) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int w2 = cols * 2;
   const int at = blockIdx.x * 8 + (threadIdx.x >> 5);
   const int c = threadIdx.x & 31;
@@ -26,10 +29,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_md_unpack(const float* __re
 #define TF_MD_BN 64
 #define TF_MD_BK 16
 
-extern "C" __global__ void __launch_bounds__(256) tf_md_gemm(const float* __restrict__ A, const float* __restrict__ B,
+extern "C" __global__ void __launch_bounds__(256) tf_md_gemm(const float* A, const float* B,
                                                             const float* __restrict__ bias,
-                                                            const float* __restrict__ resid, float* __restrict__ C,
+                                                            const float* resid, float* __restrict__ C,
                                                             int m, int n, int k, int lda, int ldb, int bt, int add) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   __shared__ float As[TF_MD_BM][TF_MD_BK + 1];
   __shared__ float Bs[TF_MD_BK][TF_MD_BN + 1];
   const int tid = threadIdx.x;
@@ -94,10 +99,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_md_gemm(const float* __rest
 #define TF_MD_PR (TF_MD_TH + 2)
 #define TF_MD_PC (TF_MD_TW + 2)
 
-extern "C" __global__ void __launch_bounds__(256) tf_md_conv3x3(const float* __restrict__ X, const float* __restrict__ U,
+extern "C" __global__ void __launch_bounds__(256) tf_md_conv3x3(const float* X, const float* __restrict__ U,
                                                                const float* __restrict__ bias,
-                                                               const float* __restrict__ resid, float* __restrict__ Y,
+                                                               const float* resid, float* __restrict__ Y,
                                                                int rows, int cols, int cin, int cout, int up, int add) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   __shared__ __align__(16) float patch[TF_MD_PR * TF_MD_PC * TF_MD_TC];
   __shared__ float W[9 * TF_MD_TC * TF_MD_TN];
   const int tid = threadIdx.x;
@@ -172,9 +179,11 @@ extern "C" __global__ void __launch_bounds__(256) tf_md_conv3x3(const float* __r
 }
 
 // GroupNorm's parts over `pixels` pixels of x [pixels, channels]: a chunk's sums of a group, or of (x - mean)^2.
-extern "C" __global__ void tf_md_group_part(const float* __restrict__ X, const float* __restrict__ stats,
+extern "C" __global__ void tf_md_group_part(const float* X, const float* stats,
                                             float* __restrict__ part, int pixels, int channels, int chunk,
                                             int chunks, int centered) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   __shared__ float sums[384];
   const int t = threadIdx.x, tg = blockIdx.x;
   const int size = channels / 32;
@@ -196,8 +205,10 @@ extern "C" __global__ void tf_md_group_part(const float* __restrict__ X, const f
 }
 
 // stats from part's chunk sums, a warp a group: mean[32] when not centered, else rstd[32] = 1 / sqrt(var + eps).
-extern "C" __global__ void tf_md_group_finish(const float* __restrict__ part, float* __restrict__ stats, int pixels,
+extern "C" __global__ void tf_md_group_finish(const float* part, float* __restrict__ stats, int pixels,
                                               int channels, int chunks, int centered, float eps) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int lane = threadIdx.x & 31, sg = threadIdx.x >> 5;
   float s = 0.0f;
   for (int i = lane; i < chunks; i += 32) s += part[sg * chunks + i];
@@ -211,9 +222,11 @@ extern "C" __global__ void tf_md_group_finish(const float* __restrict__ part, fl
 }
 
 // y = GroupNorm(x) by stats (mean, rstd a group) with g, beta, then SiLU when silu; x, y [pixels, channels].
-extern "C" __global__ void __launch_bounds__(1024) tf_md_norm(const float* __restrict__ X, const float* __restrict__ stats,
+extern "C" __global__ void __launch_bounds__(1024) tf_md_norm(const float* X, const float* stats,
                                                              const float* __restrict__ G, const float* __restrict__ B,
                                                              float* __restrict__ Y, int channels, int silu) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int c = threadIdx.x, px = blockIdx.x;
   if (c >= channels) return;
   const int grp = c / (channels / 32);
@@ -224,7 +237,9 @@ extern "C" __global__ void __launch_bounds__(1024) tf_md_norm(const float* __res
 }
 
 // s [rows, rows] = softmax(s * scale) a row: the row's max, then exp, then the row's sum.
-extern "C" __global__ void __launch_bounds__(256) tf_md_softmax(float* __restrict__ S, int rows, float scale) {
+extern "C" __global__ void __launch_bounds__(256) tf_md_softmax(float* S, int rows, float scale) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   float* row = S + (size_t)blockIdx.x * rows;
   __shared__ float scratch[8];
   float most = -INFINITY;
