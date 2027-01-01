@@ -45,7 +45,8 @@ pub fn family(a: std.mem.Allocator, io: std.Io, dir: []const u8, meta: core.fit_
         return unpriced(meta, try env.describe(a, "TF_QWEN4_INT8_DENSE", env.rawText("TF_QWEN4_INT8_DENSE").?));
     const i8_moe = env.read(bool, "TF_QWEN4_INT8_MOE", false) catch
         return unpriced(meta, try env.describe(a, "TF_QWEN4_INT8_MOE", env.rawText("TF_QWEN4_INT8_MOE").?));
-    if (metal4 or q8 or hc_i8 or i8_dense or i8_moe) return unpriced(meta, "TF_METAL4 and Qwen4 opt-in Q8/INT8 modes need their own complete fit costs");
+    if (q8) return unpriced(meta, "TF_QWEN4_Q8_BACKBONE=1 is refused: runtime BF16-to-Q8 backbone requantization is retired under TensorFold's zero-lossy policy");
+    if (metal4 or hc_i8 or i8_dense or i8_moe) return unpriced(meta, "TF_METAL4 and Qwen4 opt-in INT8 modes need their own complete fit costs");
     const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
     defer a.free(text);
     const q = try a.create(Quote);

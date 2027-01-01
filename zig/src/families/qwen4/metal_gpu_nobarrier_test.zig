@@ -207,20 +207,19 @@ test "Qwen4 in-frame MTP: HC down-inject twins match the NAX, k-split and paired
     }
 }
 
-test "Qwen4 in-frame MTP: with a Q8 cache present the twins encode nothing and defer to the barriered encoders" {
+test "Qwen4 in-frame MTP: nobarrier twins encode exact BF16 and NAX directly with Q8 retired" {
     var k = try kernels(false);
     defer k.deinit();
-    k.q8 = .{ .device = .{}, .a = t.allocator };
     var b: Rec.Log = .{};
-    try t.expect(!E.hcUpMix(&k, .{ .log = &b }, 4, 64, 64, 4, h, 16, wt, nw, 32, y, 48));
-    try t.expect(!E.hcDownInject(&k, .{ .log = &b }, params(4, 256, 1024), params(4, 4, 1024), h, 16, wt, wi, y, 32, 256, inj, 64, 4, 4));
-    try t.expectEqual(@as(usize, 0), b.n);
-    // NAX still takes wide rows ahead of the cache, as the barriered encoder does
+    try t.expect(E.hcUpMix(&k, .{ .log = &b }, 4, 64, 64, 4, h, 16, wt, nw, 32, y, 48));
+    try t.expect(E.hcDownInject(&k, .{ .log = &b }, params(4, 256, 1024), params(4, 4, 1024), h, 16, wt, wi, y, 32, 256, inj, 64, 4, 4));
+    try t.expect(b.n >= 2);
+    // NAX still takes wide rows directly without any Q8 cache fallback.
     var n = try kernels(true);
     defer n.deinit();
-    n.q8 = .{ .device = .{}, .a = t.allocator };
-    try t.expect(E.hcUpMix(&n, .{ .log = &b }, 32, 64, 64, 4, h, 16, wt, nw, 32, y, 48));
-    try t.expectEqualStrings("qwen4_hc_up_mix_nax", b.events[0].pipe);
+    var nb: Rec.Log = .{};
+    try t.expect(E.hcUpMix(&n, .{ .log = &nb }, 32, 64, 64, 4, h, 16, wt, nw, 32, y, 48));
+    try t.expectEqualStrings("qwen4_hc_up_mix_nax", nb.events[0].pipe);
 }
 
 test "Qwen4 packed wide projection: preserve ordered arguments and keep a single final barrier" {

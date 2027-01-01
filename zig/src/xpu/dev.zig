@@ -3,8 +3,6 @@ const std = @import("std");
 const ze = @import("ze");
 const safetensors = @import("safetensors.zig");
 const q = @import("qwen27.zig");
-const fwd = @import("forward.zig");
-const a8 = fwd.a8;
 const alloc = q.alloc;
 
 // ---------------------------------------------------------------- safetensors (mmap through libc)

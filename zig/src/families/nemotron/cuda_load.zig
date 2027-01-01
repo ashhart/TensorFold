@@ -132,10 +132,8 @@ fn fill(p: *Pending, io: std.Io, dir: []const u8, c: Config, with_mtp: bool) !vo
     var tail: [96]u8 = undefined;
     w.norm_f = try L.raw("norm_f", try ck.expect(try std.fmt.bufPrint(&tail, "{s}{s}", .{ pre, c_load.normName() }), .bf16, &.{c_load.hidden}));
     const head_pre = try std.fmt.bufPrint(&tail, "{s}lm_head", .{pre});
-    w.head = if (c_load.format == .modelopt and try modelopt.headFp8Enabled())
-        try modelopt.fp8Head(L, &ck, "head", head_pre)
-    else
-        try L.dense(&ck, "head", &.{head_pre});
+    if (c_load.format == .modelopt) _ = try modelopt.headFp8Enabled();
+    w.head = try L.dense(&ck, "head", &.{head_pre});
     // a ModelOpt checkpoint keeps its MTP head in its own shards (absent in non-MTP checkpoints)
     if (c_load.format == .modelopt) {
         const mtp_pre = if (hf_salm) "llm.mtp." else try std.fmt.bufPrint(&tail, "{s}mtp.", .{pre});

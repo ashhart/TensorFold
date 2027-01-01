@@ -175,15 +175,12 @@ fn draftHead(L: *Loader, ck: *core.Checkpoint, c: Config) !void {
     if (p.kind != .bf16 or p.n != c.vocab or p.k != c.hidden) return error.UnexpectedTensor;
     const host = try L.staging(ids.len * p.k * 2);
     try W.gatherRows(L, p.w, ids, host);
-    if (try modelopt.headFp8Enabled()) {
-        L.w.draft_head = try modelopt.bf16ToFp8(L, "draft_head", host, ids.len, p.k);
-    } else {
-        const base = try L.tmp(host.len);
-        try L.ops.upload(base, host);
-        const out = try L.alloc("draft_head.weight", cuda.modelopt.padded(ids.len) * p.k * 2);
-        try m.pack.bf16Lane(L.ops.s, base, out, ids.len, p.k);
-        L.w.draft_head = .{ .bf16 = cuda.modelopt.bf16Weight(out, ids.len, p.k) };
-    }
+    _ = try modelopt.headFp8Enabled();
+    const base = try L.tmp(host.len);
+    try L.ops.upload(base, host);
+    const out = try L.alloc("draft_head.weight", cuda.modelopt.padded(ids.len) * p.k * 2);
+    try m.pack.bf16Lane(L.ops.s, base, out, ids.len, p.k);
+    L.w.draft_head = .{ .bf16 = cuda.modelopt.bf16Weight(out, ids.len, p.k) };
     try W.draftIds(L, ids);
     if (try @import("sys").environment.read(bool, "TF_NEMOTRON_SALM_DRAFT_COVERAGE", false)) {
         L.w.draft_coverage = try .init(L.gpa, c.vocab, ids);

@@ -28,17 +28,13 @@ pub fn convBytes() usize {
 
 pub fn kvRow() usize {
     const akv: usize = q.tpShape().akv;
-    return if (q.kv_i8) akv * 256 else akv * 256 * 2;
-}
-
-pub fn kvScalesRow() usize {
-    return @as(usize, q.tpShape().akv) * 4;
+    return akv * 256 * 2;
 }
 
 /// Per-rank bytes saveSlot takes at `at` tokens.
 pub fn snapBytes(r: *const Runner, at: u32) usize {
     var n: usize = 0;
-    for (&r.model.layers) |*l| n += if (l.attn) 2 * @as(usize, at) * (kvRow() + if (q.kv_i8) kvScalesRow() else 0) else recBytes() + convBytes();
+    for (&r.model.layers) |*l| n += if (l.attn) 2 * @as(usize, at) * kvRow() else recBytes() + convBytes();
     return n;
 }
 
@@ -50,7 +46,6 @@ pub fn saveSlot(r: *Runner, slot: u32, at: u32) !Snap {
     const rb = recBytes();
     const cb = convBytes();
     const kvr = kvRow();
-    const kvs = kvScalesRow();
     var snap: Snap = .{ .at = at, .bytes = bytes };
     errdefer r.dropSnap(snap);
 
@@ -65,10 +60,6 @@ pub fn saveSlot(r: *Runner, slot: u32, at: u32) !Snap {
                 for ([_]*anyopaque{ l.kc.?, l.vc.? }) |c| {
                     try copy(d, off(buf, o), c, @as(usize, at) * kvr);
                     o += @as(usize, at) * kvr;
-                    if (q.kv_i8) {
-                        try copy(d, off(buf, o), off(c, @as(usize, q.MAX_CTX) * kvr), @as(usize, at) * kvs);
-                        o += @as(usize, at) * kvs;
-                    }
                 }
                 continue;
             }
@@ -87,7 +78,6 @@ pub fn restoreSlot(r: *Runner, slot: u32, snap: Snap) !void {
     const rb = recBytes();
     const cb = convBytes();
     const kvr = kvRow();
-    const kvs = kvScalesRow();
     for (0..r.tp) |rk| {
         const d = r.devAt(rk);
         const m = r.modelAt(rk);
@@ -98,10 +88,6 @@ pub fn restoreSlot(r: *Runner, slot: u32, snap: Snap) !void {
                 for ([_]*anyopaque{ l.kc.?, l.vc.? }) |c| {
                     try copy(d, c, off(buf, o), @as(usize, at) * kvr);
                     o += @as(usize, at) * kvr;
-                    if (q.kv_i8) {
-                        try copy(d, off(c, @as(usize, q.MAX_CTX) * kvr), off(buf, o), @as(usize, at) * kvs);
-                        o += @as(usize, at) * kvs;
-                    }
                 }
                 continue;
             }

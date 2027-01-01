@@ -1,4 +1,4 @@
-//! TF_FLASHNEXT_HEAD_MXFP8: a BF16 lm_head re-coded to MXFP8 at load (#7383); a host contract no backend loads yet.
+//! TF_FLASHNEXT_HEAD_MXFP8: runtime BF16-to-MXFP8 lm_head requantization is refused under the zero-lossy rule.
 const std = @import("std");
 const environment = @import("sys").environment;
 
@@ -26,26 +26,22 @@ pub const group = 32;
 pub const k_tile = 64;
 pub const row_tile = 128;
 
-pub const Error = error{ HeadMxfp8Shape, HeadMxfp8Geometry };
+pub const Error = error{ HeadMxfp8Refused, HeadMxfp8Shape, HeadMxfp8Geometry };
 
 /// The admitted checkpoint's geometry, as the loader's shape gives it.
 pub const Model = struct { qwen4_35b: bool, vocab: u64, hidden: u64 };
 
-/// The plan for a head of `rows` x `cols` stored as `stored` in model `m`; refusals name the field at fault.
-pub fn plan(on: bool, m: Model, stored: Stored, rows: u64, cols: u64) Error!Plan {
+/// The plan for a head of `rows` x `cols` stored as `stored` in model `m`; runtime BF16 re-coding is always refused.
+pub fn plan(on: bool, _: Model, stored: Stored, _: u64, _: u64) Error!Plan {
     if (stored != .bf16) return .as_stored; // a head the checkpoint already quantized is left as stored
     if (!on) return .bf16;
-    if (!m.qwen4_35b) return error.HeadMxfp8Shape;
-    if (rows != m.vocab or cols != m.hidden) return error.HeadMxfp8Geometry;
-    if (rows == 0 or cols == 0 or cols % k_tile != 0 or rows > std.math.maxInt(u32) or cols > std.math.maxInt(u32))
-        return error.HeadMxfp8Geometry;
-    _ = mxfp8Bytes(rows, cols) catch return error.HeadMxfp8Geometry;
-    return .mxfp8;
+    return error.HeadMxfp8Refused;
 }
 
 /// Why `plan` refused, in the words a start-up log gives.
 pub fn why(err: Error) []const u8 {
     return switch (err) {
+        error.HeadMxfp8Refused => unwired,
         error.HeadMxfp8Shape => name ++ "=1: only the Qwen4-35B-A3B Flash Next shape re-codes its lm_head; unset it or set 0",
         error.HeadMxfp8Geometry => name ++ "=1: lm_head must be [vocab_size, hidden_size] with hidden_size a multiple of 64",
     };
@@ -62,8 +58,8 @@ pub fn mxfp8Bytes(rows: u64, cols: u64) error{Overflow}!u64 {
     return std.math.add(u64, try std.math.mul(u64, padded, cols), try std.math.mul(u64, padded, cols / group));
 }
 
-/// What every backend says while no loader takes the re-coded head: 1 stops the start, unset and 0 keep BF16.
-pub const unwired = name ++ "=1: the MXFP8 lm_head is a host contract no Flash Next backend loads yet; unset it or set 0";
+/// What every backend says when TF_FLASHNEXT_HEAD_MXFP8=1 is set: 1 stops the start, unset and 0 keep BF16.
+pub const unwired = name ++ "=1: runtime BF16-to-MXFP8 lm_head requantization is refused under the zero-lossy rule; unset it or set 0";
 
 /// A flag refusal for a backend's start: null keeps the BF16 head, else why the start stops.
 pub fn refusal(on: anyerror!bool) ?[]const u8 {
