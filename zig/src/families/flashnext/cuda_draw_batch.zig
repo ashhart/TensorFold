@@ -27,17 +27,31 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             scores: cuda.DeviceBuffer,
             host: []align(8) u8,
             on: bool,
+            waiter: ?*cuda.host_wait.Waiter = null,
             pub fn init(a: std.mem.Allocator, driver: *cuda.Driver, on: bool, columns: usize) !Batch {
                 var b = try cuda.DeviceBuffer.alloc(driver, bytes);
                 errdefer b.free();
                 var scores = try cuda.DeviceBuffer.alloc(driver, @import("cuda_draft_draw.zig").NS(S).scoreBytes(columns));
                 errdefer scores.free();
-                return .{ .scores = scores, .device = b, .host = std.mem.sliceAsBytes(try a.alloc(u64, bytes / 8)), .on = on };
+                const words = try a.alloc(u64, bytes / 8);
+                errdefer a.free(words);
+                const waiter = try a.create(cuda.host_wait.Waiter);
+                waiter.* = .{};
+                return .{ .scores = scores, .device = b, .host = std.mem.sliceAsBytes(words), .on = on, .waiter = waiter };
             }
             pub fn deinit(b: *Batch, a: std.mem.Allocator) void {
+                if (b.waiter) |w| {
+                    w.deinit();
+                    a.destroy(w);
+                }
                 b.scores.free();
                 b.device.free();
                 a.free(std.mem.bytesAsSlice(u64, b.host));
+            }
+            /// Waits for `st` through the owned WFE waiter when present, else `st.synchronize()`.
+            pub fn sync(b: Batch, st: cuda.Stream) !void {
+                if (b.waiter) |w| return w.synchronize(st);
+                return st.synchronize();
             }
             pub fn best(b: Batch, row: usize) [4]f32 {
                 return std.mem.bytesToValue([4]f32, b.host[row * 16 ..][0..16]);
@@ -89,7 +103,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (group and (greedy or k != 0)) {
                 if (greedy and !best_ready) try h.best(st, scores, vocab, vocab, rows, b.device.ptr);
                 if (k != 0) try h.topk(st, scores, vocab, vocab, rows, k, b.device.ptr + vals_at, b.device.ptr + cols_at);
-                try st.synchronize();
+                try b.sync(st);
                 try cuda.memory.download(st.d, b.device.ptr, b.host);
             }
             var row0: usize = 0;

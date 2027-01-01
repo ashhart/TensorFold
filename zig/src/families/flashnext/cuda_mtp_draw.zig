@@ -58,7 +58,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return err;
             };
             const row = d.host[0..h.ids.len];
-            try download(st, std.mem.sliceAsBytes(row), d.dlogits.ptr);
+            try downloadWith(h, st, std.mem.sliceAsBytes(row), d.dlogits.ptr);
             return mtp.drawPick(gpa, row, h.ids, best[1], position, sm);
         }
 
@@ -83,7 +83,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try h.topk(st, scores, v, ld, rows, k, tv, tc);
             const vals = d.host[0 .. rows * k];
             const cols: []i32 = @alignCast(std.mem.bytesAsSlice(i32, std.mem.sliceAsBytes(d.host[d.layout.rows * topk_max ..][0 .. 2 * rows * k])));
-            try st.synchronize();
+            try waitStream(h, st);
             try copyReady(st, std.mem.sliceAsBytes(vals), tv);
             try copyReady(st, std.mem.sliceAsBytes(cols), tc);
             return .{ .vals = vals, .cols = cols };
@@ -128,7 +128,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const scores = if (d.logit_paged) d.window_scores else d.logits.ptr; // on pieces: the rows its verify wrote
             if (bestFirst(sm, masks) and !queued) try h.best(st, scores, vocab, vocab, n, d.best.ptr);
             if (!mtp.isSampled(sm) and masks.len == 0) {
-                try st.synchronize();
+                try waitStream(h, st);
                 try checkBest(st, d, null);
                 for (pending[0..n], 0..) |*t, r| t.* = try full.pickBest(d.best_host[r * 4 ..][0..4].*);
                 @memcpy(out[0..n], pending[0..n]);
@@ -147,7 +147,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return;
             };
             const rows = d.host[0 .. n * vocab];
-            try download(st, std.mem.sliceAsBytes(rows), scores);
+            try downloadWith(h, st, std.mem.sliceAsBytes(rows), scores);
             if (masks.len == 0) {
                 try checkBest(st, d, rows);
             } else {
@@ -170,8 +170,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             @memcpy(out[0..n], pending[0..n]);
         }
 
+        fn waitStream(h: anytype, st: cuda.Stream) !void {
+            const H = @TypeOf(h);
+            const T = if (@typeInfo(H) == .pointer) @typeInfo(H).pointer.child else H;
+            if (comptime @hasField(T, "draw_batch")) return h.draw_batch.sync(st);
+            return st.synchronize();
+        }
+
         fn copyReady(st: cuda.Stream, dst: []u8, src: u64) !void {
             try cuda.memory.download(st.d, src, dst);
+        }
+
+        fn downloadWith(h: anytype, st: cuda.Stream, dst: []u8, src: u64) !void {
+            try waitStream(h, st);
+            try copyReady(st, dst, src);
         }
 
         fn download(st: cuda.Stream, dst: []u8, src: u64) !void {
@@ -183,7 +195,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn badCandidates(h: anytype, st: cuda.Stream, d: *mtp.Draft, row: usize) !void {
             const scores = if (d.logit_paged) d.window_scores else d.logits.ptr;
             try h.best(st, scores, vocab, vocab, d.rows, d.best.ptr);
-            try download(st, std.mem.sliceAsBytes(d.best_host[0 .. 4 * d.rows]), d.best.ptr);
+            try downloadWith(h, st, std.mem.sliceAsBytes(d.best_host[0 .. 4 * d.rows]), d.best.ptr);
             badVerify(d, row, d.best_host[row * 4 ..][0..4].*, null, false);
         }
 

@@ -32,10 +32,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return err;
                 };
             }
-            fn load(r: *Ready, st: cuda.Stream, ptr: u64, rows: usize) !void {
+            fn load(r: *Ready, h: *const mtp.Head, st: cuda.Stream, ptr: u64, rows: usize) !void {
                 const n = if (r.k == 0) rows * 16 else mtp_draft.colsAt(r.rows) + rows * r.k * 4;
                 if (n > mtp_draft.bestBytes(r.rows)) return error.ProposalScoreShape;
-                try st.synchronize();
+                try h.draw_batch.sync(st);
                 try cuda.memory.download(st.d, ptr, std.mem.asBytes(&r.words)[0..n]);
             }
         };
@@ -44,13 +44,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const n = h.ids.len;
             try h.best(st, d.dlogits.ptr, n, n, 1, d.best.ptr);
             if (!batch_on) {
-                try st.synchronize();
+                try h.draw_batch.sync(st);
                 try cuda.memory.download(st.d, d.best.ptr, std.mem.sliceAsBytes(d.best_host[0..4]));
                 return draw.pick(h, st, a, d, d.best_host[0..4].*, position, sm, false);
             }
             var ready = Ready{ .k = if (mtp.isSampled(sm) and draw.usable(sm.?)) sm.?.top_k else 0, .rows = d.layout.rows };
             if (ready.k != 0) try h.topk(st, d.dlogits.ptr, n, n, 1, ready.k, d.best.ptr + mtp_draft.valsAt(ready.rows), d.best.ptr + mtp_draft.colsAt(ready.rows));
-            try ready.load(st, d.best.ptr, 1);
+            try ready.load(h, st, d.best.ptr, 1);
             return ready.pick(h, st, a, d, 0, position, sm, false);
         }
 
@@ -64,7 +64,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             try h.best(st, h.draw_batch.scores.ptr, n, n, active.len, ds[0].best.ptr);
             if (ready.k != 0) try h.topk(st, h.draw_batch.scores.ptr, n, n, active.len, ready.k, ds[0].best.ptr + mtp_draft.valsAt(ready.rows), ds[0].best.ptr + mtp_draft.colsAt(ready.rows));
-            try ready.load(st, ds[0].best.ptr, active.len);
+            try ready.load(h, st, ds[0].best.ptr, active.len);
             return ready;
         }
     };
