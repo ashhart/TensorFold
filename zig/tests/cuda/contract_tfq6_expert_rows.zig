@@ -1,4 +1,4 @@
-//! TFQ routed experts for a window on CUDA, A16 and A8: every row's outputs bit-equal to its own one-row launch.
+//! TFQ routed experts on CUDA, A16, A8 and FP16 inputs: every row's outputs bit-equal to its own one-row launch.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -96,8 +96,8 @@ fn upload(a: std.mem.Allocator, d: *const cuda.Driver, bytes: []const u8, inter:
     };
 }
 
-/// How a window runs; `shifted`, `plan_shifted` and `a8_shifted` are controls that read the next slot's picks.
-const Kind = enum { group, solo, split, shifted, plan, plan_shifted, a8, a8_shifted };
+/// How a window runs; the `shifted` ones are controls that read the next slot's picks.
+const Kind = enum { group, solo, split, shifted, plan, plan_shifted, a8, a8_shifted, fp16, fp16_shifted };
 
 const Fix = struct {
     a: std.mem.Allocator,
@@ -130,8 +130,9 @@ const Fix = struct {
         const xo = f.x.ptr + r * dims * 2;
         const po = f.picks.ptr + r * top_k * 4;
         const eo = f.ey.ptr + r * top_k * dims * f.size();
-        var w = if (f.l.prefers_a8) f.planWs() else f.ws(1, top_k, wide);
-        w.fp32 = f.planned or f.l.prefers_a8;
+        const own = f.l.prefers_a8 or f.l.fp16;
+        var w = if (own) f.planWs() else f.ws(1, top_k, wide);
+        w.fp32 = f.planned or own;
         try moe.launchMoe(f.k, f.s, f.l, xo, dims, po, top_k, eo, top_k, 1, top_k, .swiglu_plain, 0, 0, false, !f.planned, w);
     }
 
@@ -151,8 +152,8 @@ const Fix = struct {
                 const picks = f.picks.ptr + @as(u64, @intFromBool(kind == .plan_shifted)) * 4;
                 try plan.launch(f.k, f.s, f.l, f.x.ptr, dims, picks, top_k, f.ey.ptr, top_k, rows, top_k, .swiglu_plain, 0, 0, f.planWs());
             },
-            .a8, .a8_shifted => {
-                const picks = f.picks.ptr + @as(u64, @intFromBool(kind == .a8_shifted)) * 4;
+            .a8, .a8_shifted, .fp16, .fp16_shifted => {
+                const picks = f.picks.ptr + @as(u64, @intFromBool(kind == .a8_shifted or kind == .fp16_shifted)) * 4;
                 try moe.launchMoe(f.k, f.s, f.l, f.x.ptr, dims, picks, top_k, f.ey.ptr, top_k, rows, top_k, .swiglu_plain, 0, 0, false, true, f.planWs());
             },
         }
@@ -216,6 +217,7 @@ fn fill(f: *Fix, seed: u64, nonfinite: bool) ![]u16 {
         x[dims + 3] = 0x7fc0;
         x[2 * dims + 5] = 0x7f80;
         x[2 * dims + 9] = 0xff80;
+        @memset(x[3 * dims ..][0..128], 0x46ea); // 29,952 each: finite, and past FP16 once turned
     }
     try f.x.upload(0, std.mem.sliceAsBytes(x));
     var picks: [plan_slots * 2]i32 = undefined;
@@ -274,6 +276,84 @@ fn a8Layer(f: *Fix, inter: u32, up_x2: u32) !void {
     try f.case(.a8_shifted, 4, 8, true);
 }
 
+/// The layer's outputs in float64 from FP16 inputs as the kernels round them, for the picks of `rows` rows.
+fn reference(f: *Fix, bytes: []const u8, x: []const u16, picks: []const i32, rows: usize, top_k: usize, out: []f64) !void {
+    const sh = try tfq6.validateTfp6Shard(bytes);
+    const inter = f.l.inter;
+    const a = f.a;
+    const in = try a.alloc(f32, @max(dims, inter));
+    defer a.free(in);
+    const y = try a.alloc(f64, 2 * @as(usize, inter));
+    defer a.free(y);
+    for (0..rows * top_k) |i| {
+        const e: usize = @intCast(picks[i]);
+        for (in[0..dims], x[i / top_k * dims ..][0..dims]) |*v, b| v.* = @bitCast(@as(u32, b) << 16);
+        for (0..2) |j| try turned(a, sh, &sh.metas[e * 3 + j], in[0..dims], y[j * inter ..][0..inter]);
+        for (in[0..inter], y[0..inter], y[inter..]) |*v, g, u| v.* = @floatCast(g / (1 + @exp(-g)) * u);
+        try turned(a, sh, &sh.metas[e * 3 + 2], in[0..inter], out[i * dims ..][0..dims]);
+    }
+}
+
+/// One projection in float64, its turned input rounded to FP16.
+fn turned(a: std.mem.Allocator, sh: tfq6.Tfp6Shard, m: *align(1) const tfq6.Tfp6TensorMeta, x: []const f32, y: []f64) !void {
+    const v = try a.alloc(f32, x.len);
+    defer a.free(v);
+    for (0..x.len / 128) |b| {
+        var t: [128]f64 = undefined;
+        for (&t, x[b * 128 ..][0..128], sh.su_sv[m.su_off + b * 128 ..][0..128]) |*o, e, s| o.* = @as(f64, e) * @as(f64, @floatCast(@as(f16, @bitCast(s))));
+        tfq6.fwht128(&t);
+        for (&t) |*o| o.* = @as(f16, @floatCast(o.*));
+        tfq6.fwht128(&t); // its own inverse: matvecRef turns it back to these halves
+        for (v[b * 128 ..][0..128], t) |*o, e| o.* = @floatCast(e);
+    }
+    try tfq6.matvecRef(sh.tensorWords(m), sh.tensorScales(m), m.r, m.c, m.rate_x2, null, sh.su_sv[m.sv_off..][0..m.r], v, false, y);
+}
+
+/// FP16 inputs on tensor cores: windows on both tile sizes, rates with and without fine bits, then against float64.
+fn fp16Layer(f: *Fix, inter: u32, up_x2: u32) !void {
+    const own = try shard(f.a, 0xf16 + inter, inter, up_x2);
+    defer f.a.free(own);
+    var owned = try upload(f.a, f.d, own, inter);
+    defer owned.deinit();
+    f.l = owned.layer;
+    f.l.fp16 = true;
+    for ([_]bool{ false, true }) |nonfinite| {
+        f.a.free(try fill(f, 0xf16 + inter, nonfinite));
+        for ([_]struct { usize, u32 }{ .{ 1, 8 }, .{ 3, 10 }, .{ 16, 8 }, .{ 17, 8 }, .{ 64, 8 }, .{ 100, 5 } }) |sh| try f.case(.fp16, sh[0], sh[1], false);
+    }
+    try f.case(.fp16_shifted, 4, 8, true);
+    var crowd: [500]i32 = undefined; // one expert over several of a prompt's tiles
+    for (&crowd, 0..) |*p, i| p.* = if (i % 2 == 0) 3 else @intCast(i % experts);
+    try f.picks.upload(0, std.mem.sliceAsBytes(&crowd));
+    try f.case(.fp16, 100, 5, false);
+    const x = try fill(f, inter, false);
+    defer f.a.free(x);
+    var picks: [3 * 8]i32 = undefined;
+    try f.picks.download(0, std.mem.sliceAsBytes(&picks));
+    const want = try f.a.alloc(f64, picks.len * dims);
+    defer f.a.free(want);
+    try reference(f, own, x, &picks, 3, 8, want);
+    const near = try apart(f, want);
+    f.l.fp16 = false; // the control: A16, whose turned inputs stay fp32
+    const far = try apart(f, want);
+    try check.expect(near < 1e-4 and far > 1e-4, "tfq6-expert-rows: at inter {d}, up at {d} half bits, fp16 stands {e:.2} from float64 on its rounded inputs, and A16 {e:.2}", .{ inter, up_x2, near, far });
+    check.pass("tfq6-expert-rows: at inter {d}, up at {d} half bits, fp16 stands {e:.2} from float64 on its rounded inputs, and A16 {e:.2}", .{ inter, up_x2, near, far });
+}
+
+/// The distance of three rows of eight picks from `want`, over its size.
+fn apart(f: *Fix, want: []const f64) !f64 {
+    try f.window(.fp16, 3, 8);
+    const got = try f.outputs(3, 8);
+    defer f.a.free(got);
+    var err: f64 = 0;
+    var size: f64 = 0;
+    for (std.mem.bytesAsSlice(f32, got), want) |g, w| {
+        err += (g - w) * (g - w);
+        size += w * w;
+    }
+    return @sqrt(err / size);
+}
+
 /// `tf-cuda-test tfq6-expert-rows`: grouped, planned, one-launch windows and split vs one-row launches.
 pub fn run(gpu: check.Gpu) !void {
     var s = try cuda.Stream.init(gpu.d, false);
@@ -292,6 +372,9 @@ pub fn run(gpu: check.Gpu) !void {
     var f: Fix = .{ .a = gpu.gpa, .d = gpu.d, .k = &k, .s = s, .l = undefined, .x = x, .picks = picks, .ey = ey, .act = act };
     try layer(&f, 256);
     try layer(&f, 1536);
+    try fp16Layer(&f, 256, 11);
+    try fp16Layer(&f, 768, 5);
+    try fp16Layer(&f, 1536, 3);
     try a8Layer(&f, 256, 11);
     try a8Layer(&f, 256, 3); // no fine bits
     try a8Layer(&f, 1536, 11);

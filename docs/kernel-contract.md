@@ -1879,6 +1879,16 @@ planned windows of 1 to 100 rows and 8 to 512 slots against the one-row launches
 row's picks and a refusal past 512 slots. `tfq6_moe_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc
 13.3 compiles the same registers and shared bytes.
 
+TFQ v6 experts on FP16 inputs (`tfq6_moe_f16.cuh`, `MoeLayer.fp16`): `tf_tfq6_moe_gu_f16_16` and
+`tf_tfq6_moe_down_f16_16` take up to 16 rows of one expert, and the `_64` pair a prompt's 64. An input is turned by
+its matrix's signs and FWHT-128 in FP32 and rounded once to FP16. The int8 weights are exact in FP16, and the tensor
+cores' dots are summed in FP32: a 128-column block from zero, then scaled into the row's sum, in column order. Every
+tile uses that one order, so a row's bytes do not depend on the rows beside it. `tf-cuda-test tfq6-expert-rows` holds
+windows of 1 to 100 rows to their one-row launches, five times each, with NaN, infinities and values past FP16's range
+once turned in the input, one expert over several tiles, and a control that reads the next row's picks. It also
+compares three rows with float64 on the same rounded inputs: within 1e-4 of the outputs' size, where the A16 kernels,
+which round no input, must stand further off. Later compilers' usage is pending.
+
 Inkling 2 Mini's Metal DFlash 2 selector adds `tf_ink2_df2_walk_sample` (`zig/kernels/metal/inkling2/dflash2_sample.metal`,
 registered in `inkling2_dflash2_metal_records.zig` with 256 threads and 528 bytes of threadgroup memory, tested by
 `metal_inkling2_dflash2*.zig`) for keyed-Gumbel coupled sampled walks matching `lanes.gpu_full`'s SplitMix64 uniform,

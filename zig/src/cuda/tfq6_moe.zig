@@ -34,6 +34,7 @@ pub const MoeLayer = struct {
     prefers_a8: bool = false,
     solo: bool = false, // A16: every row on the one-row kernels, one launch (each row's bytes its own one-row call's)
     split_gu: bool = false, // solo: gate and up in their own blocks at any row count, to fill the SMs (same sums)
+    fp16: bool = false, // turned inputs rounded to FP16 for tensor-core dots, one order at any row count (tfq6_moe_f16.zig)
 };
 
 /// Owning GPU allocation for one TFQ routed MoE layer (full or rank-sliced for EP-in-TP).
