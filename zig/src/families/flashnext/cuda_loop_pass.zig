@@ -29,6 +29,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return (a + b - 1) / b;
         }
 
+        const stack_lane_cap = 16;
+
+        /// Stack-backed per-pass lane scratch: zero heap allocations up to 16 concurrent lanes, spills cleanly past.
+        pub fn LaneScratch(comptime T: type) type {
+            return struct {
+                stack: [stack_lane_cap]T = undefined,
+                heap: ?[]T = null,
+
+                pub fn acquire(s: *@This(), gpa: std.mem.Allocator, len: usize) ![]T {
+                    if (len <= stack_lane_cap) return s.stack[0..len];
+                    const buf = try gpa.alloc(T, len);
+                    s.heap = buf;
+                    return buf;
+                }
+
+                pub fn deinit(s: *@This(), gpa: std.mem.Allocator) void {
+                    if (s.heap) |buf| gpa.free(buf);
+                    s.heap = null;
+                }
+            };
+        }
+
         /// Every layer of the looped order and adapter steps between them; stock per-layer body otherwise.
         pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, thread: *?std.Thread) !void {
             const s = self.s;
@@ -42,8 +64,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const base_seq = self.seq;
             const base_lanes = self.lanes;
             const Lane = std.meta.Child(@TypeOf(self.lanes));
-            const lanes_buf = try self.gpa.alloc(Lane, base_lanes.len);
-            defer self.gpa.free(lanes_buf);
+            var lane_scratch: LaneScratch(Lane) = .{};
+            defer lane_scratch.deinit(self.gpa);
+            const lanes_buf = try lane_scratch.acquire(self.gpa, base_lanes.len);
             defer {
                 self.seq = base_seq;
                 self.lanes = base_lanes;
@@ -322,6 +345,36 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try lora(self, at, .sh_down, act, w, out, dims, 0, .f32_add);
             // fp32 rows as pairs of 16-bit words into slot `slots - 1` of each row's [slots, dims]
             try self.copyCols(out, dims * 2, s.y + (s.slots - 1) * dims * 4, s.slots * dims * 2, dims * 2, n);
+        }
+
+        test "flashnext cuda loop pass: LaneScratch avoids heap allocations up to 16 lanes and spills cleanly" {
+            const t = std.testing;
+            var zero_alloc = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+            for ([_]usize{ 0, 1, 8, 16 }) |n| {
+                var sc: LaneScratch(u64) = .{};
+                defer sc.deinit(zero_alloc.allocator());
+                const slice = try sc.acquire(zero_alloc.allocator(), n);
+                try t.expectEqual(n, slice.len);
+                for (slice, 0..) |*v, i| v.* = i + 1;
+                if (n > 0) try t.expectEqual(@as(u64, n), slice[n - 1]);
+            }
+            try t.expectEqual(@as(usize, 0), zero_alloc.allocations);
+
+            var fail_spill: LaneScratch(u64) = .{};
+            defer fail_spill.deinit(zero_alloc.allocator());
+            try t.expectError(error.OutOfMemory, fail_spill.acquire(zero_alloc.allocator(), 17));
+
+            var tracked = t.FailingAllocator.init(t.allocator, .{});
+            var spill: LaneScratch(u64) = .{};
+            {
+                defer spill.deinit(tracked.allocator());
+                const slice = try spill.acquire(tracked.allocator(), 17);
+                try t.expectEqual(@as(usize, 1), tracked.allocations);
+                try t.expectEqual(@as(usize, 17), slice.len);
+                for (slice, 0..) |*v, i| v.* = i * 3;
+                try t.expectEqual(@as(u64, 48), slice[16]);
+            }
+            try t.expectEqual(@as(usize, 1), tracked.deallocations);
         }
     };
 }

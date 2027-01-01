@@ -31,11 +31,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// One launch's entries: `n` of them at byte `at` of the upload, edited into the rows at `logits`.
         const Segment = struct { logits: u64, at: usize, n: usize };
 
-        /// Round staging: entries per segment, one upload, then tf_penalize_rows per segment in stream order.
+        /// Round staging: entries per segment, persistent pinned upload, then tf_penalize_rows per segment.
         pub const Rows = struct {
             entries: Entries = .{},
             module: ?cuda.Module = null,
             draws: ?cuda.sample.Draws = null,
+            stage: ?cuda.copy_source.Buffer = null,
             dev: ?cuda.DeviceBuffer = null,
             bytes: std.ArrayList(u8) = .empty,
             segments: std.ArrayList(Segment) = .empty,
@@ -44,6 +45,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 self.entries.deinit(gpa);
                 self.bytes.deinit(gpa);
                 self.segments.deinit(gpa);
+                if (self.stage) |*st| st.free();
                 if (self.dev) |*b| b.free();
                 if (self.module) |*m| m.unload();
                 self.* = .{};
@@ -59,10 +61,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 defer self.entries.clear();
                 const n = self.entries.len();
                 if (n == 0) return;
+                const total = std.math.mul(usize, n, 12) catch return error.OutOfMemory;
+                try self.bytes.ensureUnusedCapacity(gpa, total);
                 const at = self.bytes.items.len;
-                try self.bytes.appendSlice(gpa, std.mem.sliceAsBytes(self.entries.rows.items));
-                try self.bytes.appendSlice(gpa, std.mem.sliceAsBytes(self.entries.toks.items));
-                try self.bytes.appendSlice(gpa, std.mem.sliceAsBytes(self.entries.subs.items));
+                self.bytes.appendSliceAssumeCapacity(std.mem.sliceAsBytes(self.entries.rows.items));
+                self.bytes.appendSliceAssumeCapacity(std.mem.sliceAsBytes(self.entries.toks.items));
+                self.bytes.appendSliceAssumeCapacity(std.mem.sliceAsBytes(self.entries.subs.items));
                 try self.segments.append(gpa, .{ .logits = logits, .at = at, .n = n });
             }
 
@@ -86,8 +90,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     }
                     self.dev = try cuda.DeviceBuffer.alloc(d, @max(2 * len, 64 << 10));
                 }
-                // uploadAsync stages its own pinned copy until complete: the list may be reused at once
-                try self.dev.?.uploadAsync(0, self.bytes.items, stream.handle);
+                if (self.stage == null or self.stage.?.bytes.len < len) {
+                    if (self.stage) |*st| {
+                        st.free();
+                        self.stage = null;
+                    }
+                    self.stage = try cuda.copy_source.Buffer.alloc(d, @max(2 * len, 64 << 10));
+                }
+                const st = &self.stage.?;
+                try st.wait();
+                @memcpy(st.bytes[0..len], self.bytes.items);
+                try st.copyTo(self.dev.?, 0, st.bytes[0..len], stream);
                 for (self.segments.items) |s| try draws.penalize(stream, s.logits, vocab, self.dev.?.ptr + s.at, s.n);
             }
 
@@ -181,6 +194,203 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_penalties_test.zig").NS(S);
+        }
+
+        fn stubApiFn(comptime FnPtr: type) FnPtr {
+            const info = @typeInfo(@typeInfo(FnPtr).pointer.child).@"fn";
+            const P = info.param_types;
+            return switch (P.len) {
+                0 => &struct {
+                    fn f() callconv(.c) cuda.abi.Result {
+                        return cuda.abi.error_not_found;
+                    }
+                }.f,
+                1 => &struct {
+                    fn f(_: P[0].?) callconv(.c) cuda.abi.Result {
+                        return cuda.abi.error_not_found;
+                    }
+                }.f,
+                2 => &struct {
+                    fn f(_: P[0].?, _: P[1].?) callconv(.c) cuda.abi.Result {
+                        return cuda.abi.error_not_found;
+                    }
+                }.f,
+                3 => &struct {
+                    fn f(_: P[0].?, _: P[1].?, _: P[2].?) callconv(.c) cuda.abi.Result {
+                        return cuda.abi.error_not_found;
+                    }
+                }.f,
+                4 => &struct {
+                    fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?) callconv(.c) cuda.abi.Result {
+                        return cuda.abi.error_not_found;
+                    }
+                }.f,
+                5 => &struct {
+                    fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?, _: P[4].?) callconv(.c) cuda.abi.Result {
+                        return cuda.abi.error_not_found;
+                    }
+                }.f,
+                11 => &struct {
+                    fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?, _: P[4].?, _: P[5].?, _: P[6].?, _: P[7].?, _: P[8].?, _: P[9].?, _: P[10].?) callconv(.c) cuda.abi.Result {
+                        return cuda.abi.error_not_found;
+                    }
+                }.f,
+                else => @compileError("unsupported cuda.abi.Api arity"),
+            };
+        }
+
+        pub fn stubDriver() cuda.Driver {
+            var api: cuda.abi.Api = undefined;
+            const info = @typeInfo(cuda.abi.Api).@"struct";
+            inline for (info.field_names, info.field_types) |name, T| @field(api, name) = stubApiFn(T);
+            return .{ .lib = undefined, .api = api, .func_name = null, .write_value32 = null };
+        }
+
+        test "flashnext cuda penalties: persistent pinned stage reuses one host alloc and pre-sizes segments" {
+            const t = std.testing;
+            const Fake = struct {
+                var host_allocs: usize = 0;
+                var host_live: usize = 0;
+                var dev_live: usize = 0;
+                var event_live: usize = 0;
+                var h2d_calls: usize = 0;
+                var event_syncs: usize = 0;
+                var launches: usize = 0;
+                var last_src: usize = 0;
+                var first_src: usize = 0;
+                var last_len: usize = 0;
+                var copied: [256]u8 = @splat(0);
+                var host_buf: ?[]align(16) u8 = null;
+
+                fn reset() void {
+                    host_allocs = 0;
+                    host_live = 0;
+                    dev_live = 0;
+                    event_live = 0;
+                    h2d_calls = 0;
+                    event_syncs = 0;
+                    launches = 0;
+                    last_src = 0;
+                    first_src = 0;
+                    last_len = 0;
+                    copied = @splat(0);
+                    host_buf = null;
+                }
+                fn memAlloc(out: *cuda.abi.DevicePtr, _: usize) callconv(.c) cuda.abi.Result {
+                    out.* = 0x2_0000;
+                    dev_live += 1;
+                    return cuda.abi.success;
+                }
+                fn memFree(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+                    dev_live -= 1;
+                    return cuda.abi.success;
+                }
+                fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+                    const b = t.allocator.alignedAlloc(u8, .@"16", @max(len, 16)) catch return cuda.abi.error_not_ready;
+                    host_buf = b;
+                    host_allocs += 1;
+                    host_live += 1;
+                    out.* = b.ptr;
+                    return cuda.abi.success;
+                }
+                fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+                    if (host_buf) |b| t.allocator.free(b);
+                    host_buf = null;
+                    host_live -= 1;
+                    return cuda.abi.success;
+                }
+                fn eventCreate(out: *cuda.abi.Event, _: c_uint) callconv(.c) cuda.abi.Result {
+                    event_live += 1;
+                    out.* = @ptrFromInt(0x8100);
+                    return cuda.abi.success;
+                }
+                fn eventRecord(_: cuda.abi.Event, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    return cuda.abi.success;
+                }
+                fn eventSync(_: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+                    event_syncs += 1;
+                    return cuda.abi.success;
+                }
+                fn eventDestroy(_: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+                    event_live -= 1;
+                    return cuda.abi.success;
+                }
+                fn h2dAsync(_: cuda.abi.DevicePtr, src: ?*const anyopaque, len: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+                    h2d_calls += 1;
+                    last_src = @intFromPtr(src.?);
+                    if (first_src == 0) first_src = last_src;
+                    last_len = len;
+                    const s: [*]const u8 = @ptrCast(src.?);
+                    @memcpy(copied[0..@min(len, copied.len)], s[0..@min(len, copied.len)]);
+                    return cuda.abi.success;
+                }
+                fn launch(_: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+                    launches += 1;
+                    return cuda.abi.success;
+                }
+            };
+            Fake.reset();
+            var d = stubDriver();
+            d.api.cuMemAlloc_v2 = Fake.memAlloc;
+            d.api.cuMemFree_v2 = Fake.memFree;
+            d.api.cuMemHostAlloc = Fake.hostAlloc;
+            d.api.cuMemFreeHost = Fake.hostFree;
+            d.api.cuEventCreate = Fake.eventCreate;
+            d.api.cuEventRecord = Fake.eventRecord;
+            d.api.cuEventSynchronize = Fake.eventSync;
+            d.api.cuEventDestroy_v2 = Fake.eventDestroy;
+            d.api.cuMemcpyHtoDAsync_v2 = Fake.h2dAsync;
+            d.api.cuLaunchKernel = Fake.launch;
+
+            const dummy_fn: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(0x6100) };
+            const stream = cuda.Stream.borrowed(&d, @ptrFromInt(0x10));
+            var r: Rows = .{
+                .draws = .{
+                    .draw_fn = dummy_fn,
+                    .draw_ids_fn = dummy_fn,
+                    .logprob_rows_fn = dummy_fn,
+                    .topk_slices_fn = dummy_fn,
+                    .topk_merge_fn = dummy_fn,
+                    .penalize_fn = dummy_fn,
+                },
+            };
+            var tracked = t.FailingAllocator.init(t.allocator, .{});
+            const a = tracked.allocator();
+            defer r.deinit(a);
+
+            // segment() packs rows, toks, and subs with one allocation for bytes and one for segments.
+            try r.entries.rows.append(a, 0);
+            try r.entries.toks.append(a, 7);
+            try r.entries.subs.append(a, 1.5);
+            const allocs_before = tracked.allocations;
+            try r.segment(a, 0x4000);
+            try t.expectEqual(@as(usize, 2), tracked.allocations - allocs_before);
+            try t.expectEqual(@as(usize, 12), r.bytes.items.len);
+            try r.apply(&d, stream, 64);
+            try t.expectEqual(@as(usize, 1), Fake.host_allocs);
+            try t.expectEqual(@as(usize, 1), Fake.h2d_calls);
+            try t.expectEqual(@as(usize, 12), Fake.last_len);
+            try t.expectEqual(@as(u32, 7), std.mem.readInt(u32, Fake.copied[4..8], .little));
+
+            // Subsequent rounds reuse the same pinned copy_source.Buffer with zero new host allocations.
+            for (0..2) |round_idx| {
+                try r.entries.rows.append(a, @intCast(round_idx + 1));
+                try r.entries.toks.append(a, @intCast(20 + round_idx));
+                try r.entries.subs.append(a, 0.5);
+                try r.segment(a, 0x4000);
+                try r.apply(&d, stream, 64);
+            }
+            try t.expectEqual(@as(usize, 1), Fake.host_allocs);
+            try t.expectEqual(@as(usize, 3), Fake.h2d_calls);
+            try t.expectEqual(@as(usize, 2), Fake.event_syncs);
+            try t.expectEqual(@as(usize, 3), Fake.launches);
+            try t.expectEqual(Fake.first_src, Fake.last_src);
+            try t.expectEqual(@as(u32, 21), std.mem.readInt(u32, Fake.copied[4..8], .little));
+
+            r.deinit(a);
+            try t.expectEqual(@as(usize, 0), Fake.host_live);
+            try t.expectEqual(@as(usize, 0), Fake.dev_live);
+            try t.expectEqual(@as(usize, 0), Fake.event_live);
         }
     };
 }
