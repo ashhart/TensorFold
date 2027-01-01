@@ -62,13 +62,13 @@ pub fn piecesOf(e: *const Engine, b: *const fw.Buffers) ?*const fw.Pieces {
 }
 
 /// Whether a pair at `start` would hold rows a drafter's context keeps: the prompt's last WIN (dflash.promptRun).
-pub fn tapped(start: usize, len: usize) bool {
-    return start + 2 * fw.prefill_rows + @as(usize, @intCast(dflash.WIN)) > len;
+fn tapped(e: *const Engine, start: usize, len: usize) bool {
+    return (e.has_drafter or e.drafter != null) and start + 2 * fw.prefill_rows + @as(usize, @intCast(dflash.WIN)) > len;
 }
 
 /// Rank 0's choice for the step at `start` (the others take the ids it sends); not with prompt rows, prof or taps.
 pub fn pairedAt(e: *const Engine, start: usize, len: usize, from: ?engine.Resume, marks: ?engine.Marks) bool {
-    if (e.pair == null or !e.settings.pair or ((e.has_drafter or e.drafter != null) and tapped(start, len)) or e.prompt_logprobs != null or e.prompt_profs[3] != null) return false;
+    if (e.pair == null or !e.settings.pair or tapped(e, start, len) or e.prompt_logprobs != null or e.prompt_profs[3] != null) return false;
     if (e.cur.cuts.items.len > 0) return false; // a paired step would step over a request start
     if (e.pieces.count == 1 and !e.settings.split) return false; // run takes such a chunk whole
     if (!takesTwo(start, len, e.share.world, if (marks) |m| m.at else &.{})) return false;
@@ -83,7 +83,7 @@ pub fn prefill(e: *Engine, part: []const u32, start: usize, len: usize, cancel: 
     if (len <= start + ra) return error.BadChunk;
     const rb: usize = @min(len - start - ra, fw.prefill_rows);
     const pair = if (e.pair) |*p| p else return error.BadChunk;
-    if (rb < e.share.world or part.len != @min(len - start, ra + rb + 1) or ((e.has_drafter or e.drafter != null) and tapped(start, len)) or e.prompt_logprobs != null) return error.BadChunk;
+    if (rb < e.share.world or part.len != @min(len - start, ra + rb + 1) or tapped(e, start, len) or e.prompt_logprobs != null) return error.BadChunk;
     if (!ringsAgree(e.cur.st.base, e.cur.st.ring_rows, start, rb)) return error.BadChunk; // pairedAt's rule, every rank
     for (part) |id| if (id >= e.c.vocab) return error.TokenOutsideVocabulary; // pairBody embeds staged ids unchecked
     const pair_stamp = trace.span(e.stream, .paired_prefill);
@@ -168,14 +168,35 @@ test "a prompt step takes the next chunk when it holds min_rows or more and no k
     try std.testing.expect(takesTwo(0, 3 * C, 3, &.{ 2 * C, 3 * C })); // marks past the pair
 }
 
-test "a pair ends before the rows a drafter keeps: the last window's chunks go, and are tapped, one at a time" {
+test "beside a drafter a step pairs until the last WIN rows, which are tapped a chunk at a time; without one, to the end" {
     const C = fw.prefill_rows;
-    const win: usize = @intCast(dflash.WIN);
-    try std.testing.expect(!tapped(0, 2 * C + win));
-    try std.testing.expect(tapped(0, 2 * C + win - 1)); // the second chunk would hold the window's first row
-    try std.testing.expect(tapped(C, 2 * C + win));
-    try std.testing.expect(!tapped(4 * C, 20 * C));
-    try std.testing.expect(tapped(0, C + min_rows)); // a prompt that ends in the pair
+    const len = 8 * C;
+    const last = len - 2 * C - @as(usize, @intCast(dflash.WIN)); // where a pair ends at the window's first row
+    var seq: @import("cuda_engine_types.zig").Seq = undefined;
+    seq.cuts = .empty;
+    seq.st.base = 0;
+    seq.st.ring_rows = len;
+    var e: Engine = undefined;
+    e.pair = @as(Pair, undefined);
+    e.settings = .{};
+    e.share.world = 2;
+    e.pieces.count = 3;
+    e.cur = &seq;
+    e.drafter = null;
+    e.prompt_logprobs = null;
+    e.prompt_profs = @splat(null);
+    for ([_]bool{ true, false }) |drafter| {
+        e.has_drafter = drafter;
+        try std.testing.expect(pairedAt(&e, 0, len, null, null));
+        try std.testing.expect(pairedAt(&e, last, len, null, null));
+        try std.testing.expectEqual(!drafter, pairedAt(&e, last, len - 1, null, null)); // one row too many
+        try std.testing.expectEqual(!drafter, pairedAt(&e, last + C, len, null, null));
+        try std.testing.expect(!pairedAt(&e, 0, len, null, .{ .at = &.{C}, .ctx = &e, .call = undefined })); // a mark
+    }
+    var loaded: dflash.Drafter = undefined; // has_drafter is off from the loop: the pointer alone counts too
+    e.drafter = &loaded;
+    try std.testing.expect(pairedAt(&e, last, len, null, null));
+    try std.testing.expect(!pairedAt(&e, last, len - 1, null, null));
 }
 
 fn uploadIds(pair: *const Pair, e: anytype, ids_a: []const i32, ids_b: []const i32) !void {

@@ -92,7 +92,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 17. DSpark | yes | yes | yes | yes | yes |
 | 18. Copy drafts | done [#1477] | done [#468]; wide C open | done [#2146]; wide C done [#2257] | done [#2022] | done [#1974] |
 | 19. Shared drafts | done [#1562] | no (null [#1762]) | done [#1779]; sampled CUDA windows share a logit gather; cap C done [#2257] | done [#1779] | done [#768] |
-| 20. Solo chunks | yes | done C[#1733] M[#2167] | done [#1823] | done C[#2391] | yes |
+| 20. Solo chunks | yes | done C[#1733] M[#2167] | done [#1823]; paired C[#1423], beside DFlash2 [#13118] | done C[#2391] | yes |
 | 21. Read-ahead | done [#1928] | no (row 22) | done [#1616] | done [#1928] | done [#2033] |
 | 22. Direct load | done [#2282] | done [#1901] | yes | done [#2282] | done [#458] |
 | 23. Page drop | done [#1884] | done [#1880] | done [#600] | done [#1884] | done [#1884] |
@@ -613,6 +613,7 @@ below; these are estimates for planning a port, not results.
     | flashnext (M) | 1,024-token reply beside a 64K prompt 48 → 8 s, prompt's first token 90 → 54 s | [#2167] |
     | flashnext (C), one GPU | prompts 15–23 % faster at `--parallel 1`, up to 8,192 rows a pass | [#2246] |
     | glm (C), TP=2 | prompts about 2 % sooner at 8K–128K, two chunks a step, replies unchanged | [#1423] |
+    | glm (C) beside DFlash2 | the same steps before the prompt's last 2,048 tokens: on v1.5.2, chats of 7.7K and 25K tokens read +1..+2 % at TP=2, +8..+13 % at TP=4 (`TF_GLM_PREFILL_REDUCE=bi`) | [#13118] |
     | gemma4 (C) | first token 31B −4..−5 %, E4B −9..−10 %, opt-in with `TF_GEMMA4_CHUNK_SOLO` | [#2391] |
     | deepseek_v41 (M) | a reply's longest pause beside a 131K prompt 203 → 7 s, prompt's first token level (M3 Ultra, opt-in) | [#2950] |
 
@@ -1004,3 +1005,4 @@ below; these are estimates for planning a port, not results.
 [#10581]: https://github.com/ashhart/TensorFold/pull/10581
 [#12117]: https://github.com/ashhart/TensorFold/issues/12117
 [#5602]: https://github.com/ashhart/TensorFold/pull/5602
+[#13118]: https://github.com/ashhart/TensorFold/pull/13118
