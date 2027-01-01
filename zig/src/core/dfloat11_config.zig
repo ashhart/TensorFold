@@ -72,7 +72,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) !?Config {
 
 fn number(v: ?std.json.Value) error{BadDfloat11Config}!u32 {
     const x = v orelse return error.BadDfloat11Config;
-    if (x != .integer) return error.BadDfloat11Config;
+    if (x != .integer or x.integer <= 0) return error.BadDfloat11Config;
     return std.math.cast(u32, x.integer) orelse error.BadDfloat11Config;
 }
 
@@ -84,6 +84,7 @@ const Atom = struct {
     len: usize,
 
     fn read(p: []const u8) ?Atom {
+        if (p.len == 0) return null;
         switch (p[0]) {
             '\\' => {
                 if (p.len < 2) return null;
@@ -125,7 +126,8 @@ fn matches(pattern: []const u8, name: []const u8) bool {
     var p: usize = 0;
     while (p < pattern.len) : (n += 1) {
         at[n] = @intCast(p);
-        p += Atom.read(pattern[p..]).?.len;
+        const atom = Atom.read(pattern[p..]) orelse return false;
+        p += atom.len;
     }
     // live[i]: the name read so far is the whole of atoms 0..i
     var live: [max_pattern_bytes + 1]bool = @splat(false);
@@ -136,12 +138,15 @@ fn matches(pattern: []const u8, name: []const u8) bool {
         var any = false;
         for (0..n + 1) |i| {
             if (!live[i]) continue;
-            if (i < n and Atom.read(pattern[at[i]..]).?.takes(c)) {
-                next[i + 1] = true;
-                any = true;
+            if (i < n) {
+                const cur = Atom.read(pattern[at[i]..]) orelse return false;
+                if (cur.takes(c)) {
+                    next[i + 1] = true;
+                    any = true;
+                }
             }
             if (i > 0) {
-                const prev = Atom.read(pattern[at[i - 1]..]).?;
+                const prev = Atom.read(pattern[at[i - 1]..]) orelse return false;
                 if (prev.many and prev.takes(c)) {
                     next[i] = true;
                     any = true;
@@ -233,4 +238,20 @@ test "a module two patterns describe is an error, not the first one's" {
     const c = (try parse(arena.allocator(), text)).?;
     try testing.expectEqualStrings("a", (try c.group("model.layers.3")).?.members[0]);
     try testing.expectError(error.AmbiguousDfloat11Pattern, c.group("model.layers.12"));
+}
+
+test "dfloat11 config rejects zero sizes and direct unreadable patterns without panicking" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "{\"dfloat11_config\":{\"bytes_per_thread\":0,\"threads_per_block\":[512],\"pattern_dict\":{}}}",
+        "{\"dfloat11_config\":{\"bytes_per_thread\":8,\"threads_per_block\":[0],\"pattern_dict\":{}}}",
+    }) |text| try testing.expectError(error.BadDfloat11Config, parse(a, text));
+    const direct: Config = .{
+        .bytes_per_thread = 8,
+        .threads_per_block = 512,
+        .patterns = &.{.{ .text = "bad\\", .members = &.{} }},
+    };
+    try testing.expectEqual(@as(?Pattern, null), try direct.group("bad"));
 }

@@ -155,8 +155,16 @@ fn shared(root: std.json.ObjectMap, dc: std.json.ObjectMap, key: []const u8) ?st
     return root.get(key) orelse dc.get(key);
 }
 
+const max_json_depth: usize = 64;
+const max_rope_depth: usize = 16;
+
 /// Whether two JSON values are the same value, through arrays and objects.
 fn same(a: std.json.Value, b: std.json.Value) bool {
+    return sameDepth(a, b, 0);
+}
+
+fn sameDepth(a: std.json.Value, b: std.json.Value, depth: usize) bool {
+    if (depth >= max_json_depth) return false;
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     return switch (a) {
         .integer => |x| x == b.integer,
@@ -167,7 +175,7 @@ fn same(a: std.json.Value, b: std.json.Value) bool {
         .null => true,
         .array => |x| blk: {
             if (x.items.len != b.array.items.len) break :blk false;
-            for (x.items, b.array.items) |p, q| if (!same(p, q)) break :blk false;
+            for (x.items, b.array.items) |p, q| if (!sameDepth(p, q, depth + 1)) break :blk false;
             break :blk true;
         },
         .object => |x| blk: {
@@ -175,7 +183,7 @@ fn same(a: std.json.Value, b: std.json.Value) bool {
             var it = x.iterator();
             while (it.next()) |kv| {
                 const other = b.object.get(kv.key_ptr.*) orelse break :blk false;
-                if (!same(kv.value_ptr.*, other)) break :blk false;
+                if (!sameDepth(kv.value_ptr.*, other, depth + 1)) break :blk false;
             }
             break :blk true;
         },
@@ -199,10 +207,15 @@ fn expectShared(root: std.json.ObjectMap, dc: std.json.ObjectMap, key: []const u
 
 /// The RoPE the profile declares beside its theta: only the default, unscaled, full-width kind parses.
 fn expectPlainRope(o: std.json.ObjectMap) Error!void {
+    return expectPlainRopeDepth(o, 0);
+}
+
+fn expectPlainRopeDepth(o: std.json.ObjectMap, depth: usize) Error!void {
+    if (depth >= max_rope_depth) return error.UnsupportedSemiARConfig;
     if (o.get("rope_scaling")) |v| {
         if (v != .null) {
             if (v != .object) return error.UnsupportedSemiARConfig;
-            try expectPlainRope(v.object);
+            try expectPlainRopeDepth(v.object, depth + 1);
         }
     }
     if (o.get("rope_type") orelse o.get("type")) |v| {
@@ -239,4 +252,24 @@ fn expectFfnDims(root: std.json.ObjectMap) Error!void {
     for (v.array.items) |item| {
         if (item != .integer or item.integer != intermediate) return error.UnsupportedSemiARConfig;
     }
+}
+
+test "semiar_config bounds recursion depth in same and expectPlainRope" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var node: std.json.Value = .{ .integer = 1 };
+    for (0..max_json_depth + 4) |_| {
+        var arr = std.json.Array.init(a);
+        try arr.append(node);
+        node = .{ .array = arr };
+    }
+    try std.testing.expect(!same(node, node));
+    var rope_obj: std.json.ObjectMap = .empty;
+    for (0..max_rope_depth + 2) |_| {
+        var outer: std.json.ObjectMap = .empty;
+        try outer.put(a, "rope_scaling", .{ .object = rope_obj });
+        rope_obj = outer;
+    }
+    try std.testing.expectError(error.UnsupportedSemiARConfig, expectPlainRope(rope_obj));
 }

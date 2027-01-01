@@ -18,15 +18,15 @@ pub fn parseJsonObject(a: Allocator, existing: ?[]const u8) !std.json.ObjectMap 
 }
 
 pub fn ensureObject(a: Allocator, parent: *std.json.ObjectMap, key: []const u8) !*std.json.ObjectMap {
-    if (parent.getPtr(key)) |v| return if (v.* == .object) &v.object else error.MalformedJson;
-    try parent.put(a, key, .{ .object = .empty });
-    return &parent.getPtr(key).?.object;
+    const gop = try parent.getOrPut(a, key);
+    if (!gop.found_existing) gop.value_ptr.* = .{ .object = .empty };
+    return if (gop.value_ptr.* == .object) &gop.value_ptr.object else error.MalformedJson;
 }
 
 pub fn ensureArray(a: Allocator, parent: *std.json.ObjectMap, key: []const u8) !*std.json.Array {
-    if (parent.getPtr(key)) |v| return if (v.* == .array) &v.array else error.MalformedJson;
-    try parent.put(a, key, .{ .array = .init(a) });
-    return &parent.getPtr(key).?.array;
+    const gop = try parent.getOrPut(a, key);
+    if (!gop.found_existing) gop.value_ptr.* = .{ .array = .init(a) };
+    return if (gop.value_ptr.* == .array) &gop.value_ptr.array else error.MalformedJson;
 }
 
 pub fn strField(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
@@ -88,7 +88,8 @@ pub fn revertTrackedJson(a: Allocator, obj: *std.json.ObjectMap, key: []const u8
     const cur_json = try compactJson(a, cur);
     if (!std.mem.eql(u8, cur_json, b.written)) return false;
     if (b.had_prev) {
-        const restored = std.json.parseFromSliceLeaky(std.json.Value, a, b.prev.?, .{
+        const prev_text = b.prev orelse return error.MalformedState;
+        const restored = std.json.parseFromSliceLeaky(std.json.Value, a, prev_text, .{
             .allocate = .alloc_always,
         }) catch return error.MalformedState;
         try obj.put(a, key, restored);
@@ -200,4 +201,14 @@ pub fn redactContinuePreview(a: Allocator, body: []const u8) ![]u8 {
         };
     };
     return formatJson(a, root);
+}
+
+test "revertTrackedJson returns MalformedState when had_prev is set without prev text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var obj: std.json.ObjectMap = .empty;
+    try obj.put(a, "k", .{ .string = "v" });
+    const bad: st.KeyBackup = .{ .had_prev = true, .prev = null, .written = "\"v\"" };
+    try std.testing.expectError(error.MalformedState, revertTrackedJson(a, &obj, "k", bad));
 }

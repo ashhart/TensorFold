@@ -100,7 +100,7 @@ pub const Manifest = struct {
     /// The manifest's own bytes: format marker, sample, sources, tables with hashes.
     pub fn render(m: *const Manifest) ![]u8 {
         var out: std.Io.Writer.Allocating = .init(m.arena.allocator());
-        defer out.deinit();
+        errdefer out.deinit();
         const w = &out.writer;
         try w.print("{{\"format\":\"{s}\",\"version\":{d},\"row_bytes\":{d},\"values\":{d},\"seed\":{d},\"samples\":[", .{ format_name, m.version, m.rows, m.values, m.seed });
         for (m.samples, 0..) |x, i| try w.print("{s}{d}", .{ if (i == 0) "" else ",", x });
@@ -118,7 +118,7 @@ pub const Manifest = struct {
             try w.print("{{\"layer\":{d},\"file\":\"{s}\",\"lo\":{d},\"hi\":{d},\"total\":{d},\"size\":{d},\"sha256\":\"{s}\"}}", .{ t.layer, t.file, t.lo, t.hi, t.total, t.size, &hex });
         }
         try w.writeAll("]}");
-        return out.written();
+        return out.toOwnedSlice();
     }
 
     /// The manifest's bytes beside `dir`'s tables: format marker, sample, sources, tables with hashes.
@@ -175,18 +175,26 @@ fn parseSource(al: Allocator, v: std.json.Value) !Source {
     const o = v.object;
     const name = str(o.get("tensor")) orelse return error.EngramManifestBad;
     const file = str(o.get("file")) orelse return error.EngramManifestBad;
+    if (!isSafeRelPath(file)) return error.EngramManifestBad;
     const dtype = str(o.get("dtype")) orelse return error.EngramManifestBad;
     const shape_v = (o.get("shape") orelse return error.EngramManifestBad);
     if (shape_v != .array) return error.EngramManifestBad;
     const shape = try al.alloc(usize, shape_v.array.items.len);
-    for (shape_v.array.items, 0..) |x, i| shape[i] = num(x) orelse return error.EngramManifestBad;
+    for (shape_v.array.items, 0..) |x, i| {
+        const dim = num(x) orelse return error.EngramManifestBad;
+        shape[i] = std.math.cast(usize, dim) orelse return error.EngramManifestBad;
+    }
+    const offset = num(o.get("offset")) orelse return error.EngramManifestBad;
+    const length = num(o.get("length")) orelse return error.EngramManifestBad;
+    const end = std.math.add(u64, offset, length) catch return error.EngramManifestBad;
+    if (end > std.math.maxInt(i64)) return error.EngramManifestBad;
     return Source{
         .name = try al.dupe(u8, name),
         .file = try al.dupe(u8, file),
         .dtype = try al.dupe(u8, dtype),
         .shape = shape,
-        .offset = num(o.get("offset")) orelse return error.EngramManifestBad,
-        .length = num(o.get("length")) orelse return error.EngramManifestBad,
+        .offset = offset,
+        .length = length,
     };
 }
 
@@ -198,14 +206,19 @@ fn parseTable(al: Allocator, v: std.json.Value) !Table {
     const file = str(o.get("file")) orelse return error.EngramManifestBad;
     if (!isPlainFilename(file)) return error.EngramManifestBad;
     const hex = str(o.get("sha256")) orelse return error.EngramManifestBad;
+    if (hex.len != 64) return error.EngramManifestBad;
     var sha: [32]u8 = undefined;
     _ = std.fmt.hexToBytes(&sha, hex) catch return error.EngramManifestBad;
+    const lo = num(o.get("lo")) orelse return error.EngramManifestBad;
+    const hi = num(o.get("hi")) orelse return error.EngramManifestBad;
+    const total = num(o.get("total")) orelse return error.EngramManifestBad;
+    if (lo > hi or hi > total) return error.EngramManifestBad;
     return Table{
         .layer = @intCast(layer),
         .file = try al.dupe(u8, file),
-        .lo = num(o.get("lo")) orelse return error.EngramManifestBad,
-        .hi = num(o.get("hi")) orelse return error.EngramManifestBad,
-        .total = num(o.get("total")) orelse return error.EngramManifestBad,
+        .lo = lo,
+        .hi = hi,
+        .total = total,
         .size = num(o.get("size")) orelse return error.EngramManifestBad,
         .sha = sha,
     };
@@ -344,7 +357,9 @@ fn checkText(a: Allocator, io: Io, release_dir: []const u8, tables_dir: []const 
     defer m.deinit();
     if (m.version != 1) return error.EngramManifestBad;
     if (m.rows != er.row_bytes or m.values != er.values) return error.EngramManifestBad;
-    if (m.tables.len == 0 or m.sources.len != m.tables.len * 2 or m.samples.len == 0) return error.EngramManifestBad;
+    if (m.tables.len == 0 or m.samples.len == 0) return error.EngramManifestBad;
+    const expected_sources = std.math.mul(usize, m.tables.len, 2) catch return error.EngramManifestBad;
+    if (m.sources.len != expected_sources) return error.EngramManifestBad;
     var pack = try Pack.open(a, io, release_dir);
     defer pack.deinit();
     var tdir = std.Io.Dir.cwd().openDir(io, tables_dir, .{}) catch return error.EngramShardCorrupt;
@@ -373,12 +388,12 @@ fn checkText(a: Allocator, io: Io, release_dir: []const u8, tables_dir: []const 
             if (full) {
                 const whole = try shaOf(f, io);
                 if (!std.mem.eql(u8, &whole, &t.sha)) return error.EngramShardCorrupt;
-                got.bytes += t.size;
+                got.bytes +|= t.size;
             }
             continue;
         }
-        const wi = pack.get(w.name).?;
-        const si = pack.get(s.name).?;
+        const wi = pack.get(w.name) orelse return error.EngramSourceMismatch;
+        const si = pack.get(s.name) orelse return error.EngramSourceMismatch;
         // a shard's rows are the release table's: its total must be the tensor's row count, so global reads stay inside
         if (wi.rank == 0 or h.total != wi.dims()[0]) return error.EngramShardCorrupt;
         // the seeded global rows inside this shard, then its first and last rows (a shard need not start at row 0)
@@ -390,16 +405,18 @@ fn checkText(a: Allocator, io: Io, release_dir: []const u8, tables_dir: []const 
             if (try f.readPositionalAll(io, &row, er.header_bytes + (x - h.lo) * er.row_bytes) != er.row_bytes) return error.EngramShardCorrupt;
             var wrow: [er.values]u8 = undefined;
             var srow: [8]u8 = undefined;
-            try pack.read(io, wi, .{ .offset = x * er.values, .len = er.values }, &wrow);
-            try pack.read(io, si, .{ .offset = x * 8, .len = 8 }, &srow);
+            const w_off = std.math.mul(u64, x, er.values) catch return error.EngramShardCorrupt;
+            const s_off = std.math.mul(u64, x, 8) catch return error.EngramShardCorrupt;
+            try pack.read(io, wi, .{ .offset = w_off, .len = er.values }, &wrow);
+            try pack.read(io, si, .{ .offset = s_off, .len = 8 }, &srow);
             if (!std.mem.eql(u8, row[0..er.values], &wrow) or !std.mem.eql(u8, row[er.values..], &srow)) return error.EngramSampleMismatch;
-            got.samples += 1;
-            got.bytes += er.row_bytes;
+            got.samples +|= 1;
+            got.bytes +|= er.row_bytes;
         };
         if (full) {
             const whole = try shaOf(f, io);
             if (!std.mem.eql(u8, &whole, &t.sha)) return error.EngramShardCorrupt;
-            got.bytes += t.size;
+            got.bytes +|= t.size;
         }
     }
     return got;
@@ -429,7 +446,21 @@ fn sourceMatches(a: Allocator, io: Io, p: *const Pack, s: Source) !bool {
     const f = std.Io.Dir.cwd().openFile(io, spath, .{}) catch return error.EngramSourceMismatch;
     defer f.close(io);
     const len = try f.length(io);
-    if (len < i.start + i.nbytes) return error.EngramSourceMismatch;
+    const end = std.math.add(u64, i.start, i.nbytes) catch return error.EngramSourceMismatch;
+    if (len < end) return error.EngramSourceMismatch;
+    return true;
+}
+
+/// Safe relative path check for source shards (allows nested folders, blocks traversal and absolute paths).
+fn isSafeRelPath(path: []const u8) bool {
+    if (path.len == 0 or std.fs.path.isAbsolute(path)) return false;
+    for (path) |ch| {
+        if (ch == '\\' or ch == ':' or ch < 0x20 or ch == 0x7f) return false;
+    }
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |seg| {
+        if (seg.len == 0 or std.mem.eql(u8, seg, ".") or std.mem.eql(u8, seg, "..")) return false;
+    }
     return true;
 }
 
@@ -469,7 +500,7 @@ fn fileSha256(io: Io, path: []const u8) ![32]u8 {
 
 fn shaOf(f: Io.File, io: Io) ![32]u8 {
     var h = Sha256.init(.{});
-    const buf = std.heap.page_allocator.alloc(u8, 1 << 20) catch @panic("the Engram manifest check cannot get a 1 MiB read buffer");
+    const buf = try std.heap.page_allocator.alloc(u8, 1 << 20);
     defer std.heap.page_allocator.free(buf);
     var pos: u64 = 0;
     while (true) {
@@ -479,4 +510,16 @@ fn shaOf(f: Io.File, io: Io) ![32]u8 {
         pos += n;
     }
     return h.finalResult();
+}
+
+test "engram manifest parser rejects short sha256, inverted spans, traversal source paths, and offset overflow" {
+    const a = std.testing.allocator;
+    const head = "{\"format\":\"dsv41-engram-manifest\",\"version\":1,\"row_bytes\":264,\"values\":256,\"seed\":1,\"samples\":[0],";
+    const bad_cases = [_][]const u8{
+        head ++ "\"sources\":[{\"tensor\":\"w\",\"file\":\"../bad.safetensors\",\"dtype\":\"F8_E4M3\",\"shape\":[1],\"offset\":0,\"length\":1}],\"tables\":[]}",
+        head ++ "\"sources\":[{\"tensor\":\"w\",\"file\":\"ok.safetensors\",\"dtype\":\"F8_E4M3\",\"shape\":[1],\"offset\":9223372036854775807,\"length\":9223372036854775807}],\"tables\":[]}",
+        head ++ "\"sources\":[],\"tables\":[{\"layer\":0,\"file\":\"engram-l0-r0of1.bin\",\"lo\":0,\"hi\":1,\"total\":1,\"size\":1,\"sha256\":\"aa\"}]}",
+        head ++ "\"sources\":[],\"tables\":[{\"layer\":0,\"file\":\"engram-l0-r0of1.bin\",\"lo\":5,\"hi\":2,\"total\":10,\"size\":1,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}",
+    };
+    for (bad_cases) |body| try std.testing.expectError(error.EngramManifestBad, Manifest.parse(a, body));
 }
