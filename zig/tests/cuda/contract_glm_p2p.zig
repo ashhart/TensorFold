@@ -11,7 +11,7 @@ const g = contract.gates;
 const max_blocks = 32; // glm_glue_p2p.cuh's kMaxBlocks
 const threads = 512; // the kernel's __launch_bounds__ and block
 const block_words = 512; // a block a share of this many uint4s (8 KiB), 1 to max_blocks
-const cap_words = max_blocks * block_words; // 512 KiB a rank, the served maximum
+const cap_words = (512 << 10) / 16; // 32,768 uint4s: 512 KiB a rank, the engine's default cap and the served maximum
 
 fn noSums(_: c.Shape) usize {
     return 0;
@@ -34,7 +34,7 @@ pub fn spec() c.Spec {
             .{ .rows = 600, .n = 1, .k = 1 }, // a partial final block: two blocks, the second short
             .{ .rows = 1024, .n = 1, .k = 1 }, // 16 KiB: two rows, two whole blocks
             .{ .rows = 8192, .n = 1, .k = 1 }, // 128 KiB: 32 rows, 16 blocks
-            .{ .rows = cap_words, .n = 1, .k = 1 }, // 512 KiB: the cap, 32 blocks
+            .{ .rows = cap_words, .n = 1, .k = 1 }, // 512 KiB: the cap, all 32 blocks a 1024-word share each
         },
     };
 }
@@ -44,6 +44,9 @@ pub const Gather = struct {
     rig: rig_.Rig,
     f: cuda.Function,
     bad_parity: bool = false, // the planted control: reads the inbox slot the call did not write
+    stale_flags: bool = false, // the planted control: the peer never published, so the wait must time out
+    epoch: u64 = 5, // this call's epoch, u64 end to end
+    timeout_ns: u64 = 1 << 30, // the flags are preset for the plain calls, so their wait never runs
     shape: c.Shape = undefined,
     rank: u32 = 0,
     words: usize = 0, // n16: this call's uint4 words a rank
@@ -74,7 +77,8 @@ pub const Gather = struct {
     pub fn kernel(self: *Gather) g.Kernel {
         var declared = spec();
         if (self.bad_parity) declared.name = "control: GLM p2p gather reads the inbox slot the call did not write";
-        return .{ .spec = declared, .ctx = self, .vt = &vt, .control = if (self.bad_parity) .shapes else null };
+        if (self.stale_flags) declared.name = "control: GLM p2p gather at an epoch the peer never published";
+        return .{ .spec = declared, .ctx = self, .vt = &vt, .control = if (self.bad_parity or self.stale_flags) .shapes else null };
     }
 
     const vt = g.hooks(Gather);
@@ -109,9 +113,8 @@ pub const Gather = struct {
         self.my_region = try self.rig.scratch(region_bytes); // mine: preloaded with the share the peer wrote
         self.all = try self.rig.output(2 * words * 16);
         self.status = try self.rig.scratch(16);
-        // The peer already wrote this call's epoch: my inbox's slot (the parity the epoch names) holds `theirs`,
-        // both regions' flag lines hold the epoch, so the kernel's wait passes without spinning.
-        const epoch: u32 = 5;
+        // The peer published this epoch: its parity's inbox slot holds `theirs`; my flags hold its two words.
+        const epoch = self.epoch;
         const par: usize = epoch & 1; // the kernel's slot parity for this call
         var mine_region = try a.alloc(u8, region_bytes);
         defer a.free(mine_region);
@@ -120,10 +123,16 @@ pub const Gather = struct {
         @memcpy(mine_region[slot_at..][0 .. words * 16], self.theirs); // the slot this call copies back
         var flags = try a.alloc(u8, 2 * max_blocks * 128);
         defer a.free(flags);
-        @memset(flags, 0);
-        for (0..2 * max_blocks) |line| std.mem.writeInt(u32, flags[line * 128 ..][0..4], epoch, .little);
+        @memset(flags, 0); // the control's lines stay zeroed: its peer never published, so its wait must time out
+        if (!self.stale_flags) {
+            for (0..2 * max_blocks) |line| {
+                std.mem.writeInt(u32, flags[line * 128 ..][0..4], @truncate(epoch), .little);
+                std.mem.writeInt(u32, flags[line * 128 + 4 ..][0..4], @truncate(epoch >> 32), .little);
+            }
+        }
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.my_region, .len = region_bytes }).upload(0, mine_region);
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.my_region + 2 * cap_words * 16, .len = flags.len }).upload(0, flags);
+        @memset(flags, 0); // the peer's lines start zeroed too: only the kernel's own publication may write the epoch there
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.peer_region + 2 * cap_words * 16, .len = flags.len }).upload(0, flags);
         return true;
     }
@@ -141,8 +150,8 @@ pub const Gather = struct {
         a.add(mine_inbox); // my_inbox: the peer's share is in the slot this epoch names
         a.add(self.my_region + 2 * cap_words * 16); // my_flags
         a.add(@as(i64, @intCast(self.slot_words)));
-        a.add(@as(u32, 5)); // epoch
-        a.add(@as(u64, 1 << 30)); // timeout_ns: the flags are preset, the wait never runs
+        a.add(self.epoch); // the call's epoch, u64 end to end
+        a.add(self.timeout_ns); // the flags are preset for the plain calls; only the control's wait runs, and it is short
         a.add(self.status);
         const grid: u32 = @intCast(std.math.clamp(std.math.divCeil(usize, self.words, block_words) catch 1, 1, max_blocks));
         try cuda.launch.launch(self.f, .{ .grid = .{ .x = grid }, .block = .{ .x = threads } }, self.rig.s, &a);
@@ -167,6 +176,27 @@ pub const Gather = struct {
     /// The bytes, read back and compared against the whole expected gather; null when they match.
     pub fn check(self: *Gather, _: g.Gate) !?[]const u8 {
         const a = self.rig.gpu.gpa;
+        const published = try self.rig.bytes(self.peer_region + 2 * cap_words * 16, 2 * max_blocks * 128);
+        defer a.free(published);
+        const par: usize = @intCast(self.epoch & 1); // the parity this call's slots and flag lines belong to
+        const grid: usize = @intCast(std.math.clamp(std.math.divCeil(usize, self.words, block_words) catch 1, 1, max_blocks));
+        for (0..2 * max_blocks) |line| { // the kernel publishes only its grid's lines of its parity; every other line stays zero
+            const at = line * 128;
+            const lo = std.mem.readInt(u32, published[at..][0..4], .little);
+            const hi = std.mem.readInt(u32, published[at + 4 ..][0..4], .little);
+            if (line / max_blocks == par and line % max_blocks < grid) {
+                if (lo != @as(u32, @truncate(self.epoch)) or hi != @as(u32, @truncate(self.epoch >> 32)))
+                    return try std.fmt.bufPrint(&self.msg, "flag line {d}: the kernel left {d}/{d} where this epoch's {d}/{d} is due", .{ line, lo, hi, @as(u32, @truncate(self.epoch)), @as(u32, @truncate(self.epoch >> 32)) });
+            } else if (lo != 0 or hi != 0) {
+                return try std.fmt.bufPrint(&self.msg, "flag line {d}: the kernel wrote {d}/{d} where zero is due (block {d} of parity {d} is not this call's)", .{ line, lo, hi, line % max_blocks, line / max_blocks });
+            }
+        }
+        const stored = try self.rig.bytes(self.peer_region + par * cap_words * 16, self.words * 16); // the share this call stored in the peer's inbox
+        defer a.free(stored);
+        if (!std.mem.eql(u8, stored, self.mine)) {
+            const at = std.mem.indexOfDiff(u8, stored, self.mine) orelse 0;
+            return try std.fmt.bufPrint(&self.msg, "byte {d}: the store left {d} where this rank's share is due in the peer's inbox", .{ at, stored[at] });
+        }
         const got = try self.rig.bytes(self.all, self.count());
         defer a.free(got);
         const want = try a.alloc(u8, self.count());
@@ -181,8 +211,13 @@ pub const Gather = struct {
     }
 };
 
-/// The clean case and the control: the control hands the kernel the slot one parity over, as a stale epoch would.
-pub fn pair(rig: rig_.Rig, glm_glue: cuda.Module) ![2]Gather {
+/// The clean case and three arms: a stale inbox slot, a u32-wrap epoch, a never-published epoch (its wait times out).
+pub fn pair(rig: rig_.Rig, glm_glue: cuda.Module) ![4]Gather {
     const f = try glm_glue.function("tf_glm_p2p_gather");
-    return .{ .{ .rig = rig, .f = f }, .{ .rig = rig, .f = f, .bad_parity = true } };
+    return .{
+        .{ .rig = rig, .f = f },
+        .{ .rig = rig, .f = f, .bad_parity = true },
+        .{ .rig = rig, .f = f, .epoch = 0x1_0000_0005 }, // the peer published (lo 5, hi 1): the wait must pass on both words
+        .{ .rig = rig, .f = f, .epoch = 0x8000_0001, .stale_flags = true, .timeout_ns = 2 * std.time.ns_per_ms }, // the trap a signed read passes: zeroed flags at this epoch must time out, not run
+    };
 }

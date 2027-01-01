@@ -79,9 +79,9 @@ pub const Group = struct {
     }
 
     /// Two ranks on one host: gathers on `s` up to `cap` bytes a rank go by peer stores if both ranks want and map it.
-    pub fn openP2p(g: *Group, gpa: std.mem.Allocator, d: *const driver.Driver, s: Stream, f: Function, wanted: bool, cap: usize, timeout_ns: u64) !void {
+    pub fn openP2p(g: *Group, gpa: std.mem.Allocator, io: std.Io, d: *const driver.Driver, s: Stream, f: Function, wanted: bool, cap: usize, timeout_ns: u64) !void {
         if (g.world != 2 or g.p2p != null) return;
-        g.p2p = try p2p_gather.Gather.open(gpa, d, g, s, f, wanted, cap, timeout_ns);
+        g.p2p = try p2p_gather.Gather.open(gpa, io, d, g, s, f, wanted, cap, timeout_ns);
     }
 
     /// Gathers up to `max_bytes` a rank go by RoCE writes if every rank asks (roce.wanted) and reaches all; else NCCL.

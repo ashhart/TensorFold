@@ -31,6 +31,10 @@ __device__ __forceinline__ uint64_t now_ns() {
   asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
   return t;
 }
+// hi lands with release after lo, so an acquire matching hi sees lo; a zeroed or half-written line never matches.
+__device__ __forceinline__ bool flag_ready(const uint32_t* line, uint64_t epoch) {
+  return ld_acquire_sys(line + 1) == (uint32_t)(epoch >> 32) && ld_acquire_sys(line) == (uint32_t)epoch;
+}
 
 }  // namespace glm_p2p
 
@@ -39,14 +43,14 @@ extern "C" __global__ void __launch_bounds__(512) tf_glm_p2p_gather(const uint4*
                                                                      int rank, int copy_mine, uint4* peer_inbox,
                                                                      uint32_t* peer_flags, const uint4* my_inbox,
                                                                      const uint32_t* my_flags, int64_t slot16,
-                                                                     uint32_t epoch, uint64_t timeout_ns,
+                                                                     uint64_t epoch, uint64_t timeout_ns,
                                                                      uint32_t* status) {
   glm_pdl::enter(); // the gather follows the stream's prior kernel; its writes (the staged partials) must be visible
   using namespace glm_p2p;
   const int b = blockIdx.x;
   const int64_t per = (n16 + gridDim.x - 1) / gridDim.x;
   const int64_t lo = min(n16, (int64_t)b * per), hi = min(n16, lo + per);
-  const int par = epoch & 1; // a rank reaches epoch e + 2 only after the peer's e + 1 flag: a slot is never written while read
+  const int par = (int)(epoch & 1); // a rank reaches epoch e + 2 only after the peer's e + 1 flag: a slot is never written while read
   uint4* to = peer_inbox + par * slot16;
   for (int64_t i = lo + threadIdx.x; i < hi; i += blockDim.x) to[i] = mine[i];
   if (copy_mine)
@@ -55,20 +59,25 @@ extern "C" __global__ void __launch_bounds__(512) tf_glm_p2p_gather(const uint4*
   __syncthreads();
   if (threadIdx.x == 0) {
     __threadfence_system();
-    st_release_sys(peer_flags + (par * kMaxBlocks + b) * kFlagWords, epoch); // release: the stores above are visible first
+    uint32_t* fl = peer_flags + (par * kMaxBlocks + b) * kFlagWords;
+    st_volatile(fl, (uint32_t)epoch); // the lo word goes first
+    st_release_sys(fl + 1, (uint32_t)(epoch >> 32)); // release: the hi word publishes the lo one and the stores above it
     const uint32_t* f = my_flags + (par * kMaxBlocks + b) * kFlagWords;
     int good = 1;
     uint64_t t0 = 0;
-    for (uint32_t spins = 1; (int32_t)(ld_acquire_sys(f) - epoch) < 0; ++spins) {
+    for (uint32_t spins = 1; !flag_ready(f, epoch); ++spins) {
       if ((spins & 1023) != 0) continue;
       const uint64_t t = now_ns();
       if (t0 == 0) t0 = t;
-      if (t - t0 > timeout_ns || ld_volatile(status) != 0) { // the host raises status[0] to abort; we report the epoch in status[1]
+      if (t - t0 > timeout_ns || ld_volatile(status) != 0) { // the host raises status[0] to abort; we report the epoch in status[1..2]
         good = 0;
         break;
       }
     }
-    if (!good) st_volatile(status + 1, epoch);
+    if (!good) {
+      st_volatile(status + 1, (uint32_t)epoch);
+      st_volatile(status + 2, (uint32_t)(epoch >> 32));
+    }
     ok = good;
   }
   __syncthreads();

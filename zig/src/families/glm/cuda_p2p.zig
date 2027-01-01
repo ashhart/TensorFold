@@ -31,14 +31,14 @@ fn environment(name: [:0]const u8) ?[]const u8 {
 }
 
 /// Both ranks call it after NCCL and the engine are up; a rank that wants it off, or cannot map it, keeps both on NCCL.
-pub fn open(gpa: std.mem.Allocator, d: *const cuda.Driver, g: *cuda.tp_group.Group, s: cuda.Stream, f: cuda.Function) !void {
+pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, s: cuda.Stream, f: cuda.Function) !void {
     if (g.world != 2 or g.fast != null) return; // RoCE already carries a two-host pair's small gathers
     // a bad value turns it off on this rank: the other rank still meets it in openP2p's exchange, so neither waits
     const set = Settings.read(&environment) catch blk: {
         std.log.err("TF_GLM_P2P_GATHER: 0 or 1; TF_GLM_P2P_GATHER_MAX_KB: 1 to 16384; TF_GLM_P2P_GATHER_TIMEOUT_S: 1 to 3600 (off)", .{});
         break :blk Settings{ .on = false };
     };
-    try g.openP2p(gpa, d, s, f, set.on, set.cap, set.timeout_ns);
+    try g.openP2p(gpa, io, d, s, f, set.on, set.cap, set.timeout_ns);
     if (g.p2p) |p| std.log.info("p2p gather: the engine stream's all-gathers up to {d} KiB a rank by peer stores (TF_GLM_P2P_GATHER=0: NCCL)", .{p.cap >> 10}) else std.log.info("p2p gather: off ({s}); NCCL carries every all-gather", .{if (set.on) "a rank could not map the other's memory" else "TF_GLM_P2P_GATHER=0 on a rank"});
 }
 
