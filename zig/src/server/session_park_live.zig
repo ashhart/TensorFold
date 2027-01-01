@@ -140,10 +140,10 @@ pub fn deinit(srv: *Server) void {
     srv.session_park.deinit(srv.gpa, hooks(srv));
 }
 
-/// The /metrics lines, after a sweep; nothing while the feature is off.
-pub fn render(srv: *Server, w: *std.Io.Writer) !void {
+/// The /metrics lines, after a sweep when live; nothing while the feature is off.
+pub fn render(srv: *Server, w: *std.Io.Writer, sweep_live: bool) !void {
     if (!enabled(srv)) return;
-    sweep(srv);
+    if (sweep_live) sweep(srv);
     const c = srv.session_park.snapshot(srv.io);
     const rows = [_]struct { []const u8, []const u8, []const u8, u64 }{
         .{ "session_auto_parked_total", "counter", "Idle agent sessions parked at a turn boundary.", c.auto_parked },

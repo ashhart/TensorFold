@@ -343,6 +343,73 @@ test "session park live: prompt cache pressure parks at once; other finishes and
     try t.expectEqual(@as(usize, 1), g.parks);
 }
 
+test "session park live: /metrics during model switch skips sweep and never touches the engine" {
+    const model_switch = @import("model_switch.zig");
+    const TrapEngine = struct {
+        status_calls: usize = 0,
+        imprint_calls: usize = 0,
+        memory_calls: usize = 0,
+        fn engine(x: *@This()) api.Engine {
+            return .{ .ctx = x, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .imprint = imprint } };
+        }
+        fn info(_: *anyopaque) api.Info {
+            return .{ .context_window = 4096, .prompt_cache = true };
+        }
+        fn submit(_: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+            return error.Busy;
+        }
+        fn cancel(_: *anyopaque, _: api.Id) void {}
+        fn status(ctx: *anyopaque, out: *api.Status, _: []u32) void {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            x.status_calls += 1;
+            out.* = .{};
+        }
+        fn memory(ctx: *anyopaque, _: bool) ?api.Memory {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            x.memory_calls += 1;
+            return null;
+        }
+        fn imprint(ctx: *anyopaque, _: *api.ImprintAsk) bool {
+            const x: *@This() = @ptrCast(@alignCast(ctx));
+            x.imprint_calls += 1;
+            return false;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: Join = .{};
+    var g: Agent = .{};
+    g.init();
+    defer g.deinit();
+    const srv = try server.Server.init(t.allocator, Clock.io(), g.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .session_auto_park_ms = 1000 }, null);
+    defer srv.deinit();
+    _ = try turn(srv, a, one);
+    Clock.advance(5_000);
+    var sw: model_switch.Switch = .{ .re = .{ .ctx = undefined, .open = undefined, .close_held = undefined, .replace = undefined } };
+    sw.state.store(.unloading, .release);
+    var trap: TrapEngine = .{};
+    srv.switch_state = &sw;
+    defer srv.switch_state = null;
+    srv.engine = trap.engine();
+    defer srv.engine = g.engine();
+    const during = try call(srv, a, "GET", "/metrics", "");
+    try t.expectEqual(@as(u16, 200), during.status);
+    try t.expectEqual(@as(usize, 0), trap.status_calls + trap.imprint_calls + trap.memory_calls);
+    try t.expectEqual(@as(?u64, 1), metric(during.body, "session_idle_sessions"));
+    try t.expectEqual(@as(?u64, 0), metric(during.body, "session_auto_parked_total"));
+    const mem_during = try call(srv, a, "GET", "/memory", "");
+    try t.expectEqual(@as(u16, 200), mem_during.status);
+    try t.expectEqual(@as(usize, 0), trap.status_calls + trap.imprint_calls + trap.memory_calls);
+    // once the switch finishes, /metrics resumes sweeping and parks the idle session
+    srv.engine = g.engine();
+    sw.state.store(.ready, .release);
+    const after = try call(srv, a, "GET", "/metrics", "");
+    try t.expectEqual(@as(u16, 200), after.status);
+    try t.expectEqual(@as(?u64, 1), metric(after.body, "session_auto_parked_total"));
+    try t.expectEqual(@as(usize, 1), g.parks);
+}
+
 test {
     _ = @import("session_park.zig");
 }
