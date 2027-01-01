@@ -1,6 +1,7 @@
 // Dense TFQ v6 at 6 bits under A8 for 1 to 8 rows: a warp decodes 16 outputs' weights once and meets every row's codes.
 #pragma once
 #include "tfq6_common.cuh"
+#include "tfq6_f16_rows.cuh"
 
 // Half of a 128-column block for 16 outputs: four 16x16 tiles' words and the 64 input codes a lane's rows bring.
 struct Tfq6ProjectHalf {

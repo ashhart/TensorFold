@@ -1,4 +1,4 @@
-//! TFQ6 dense decode under the contract on CUDA, A16 and 6-bit A8: a window's rows bit-equal to single-row launches.
+//! TFQ6 dense rows under the contract on CUDA, A16 and 6 bits on A8 or FP16 inputs: bit-equal to single-row launches.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -43,6 +43,27 @@ const projected = [_]c.Shape{
     sh(8, 6144, 5632), sh(1, 6144, 5376), sh(2, 640, 1024), sh(3, 1000, 2048), sh(4, 640, 512), sh(5, 512, 1024), sh(6, 256, 640),
 };
 
+/// Both block sizes and their tails on GLM-5.4's shapes: o_proj's share of three ranks, q_a, a padded kv_a, small ones.
+const halved = [_]c.Shape{
+    sh(3, 6144, 5632), sh(1, 2048, 6144), sh(16, 576, 1024), sh(17, 640, 1024), sh(65, 256, 640), sh(130, 128, 1000),
+};
+
+/// 6 bits on FP16 inputs: the K sums as A16's, from inputs that the reference rounds to FP16 as the kernel does.
+fn halves(control: bool) c.Spec {
+    return .{
+        .name = if (control) "control: tfq6 A16 decode, whose inputs stay fp32, posing as the FP16 rows' single-row launches" else "cuda tfq6 projection at 6 bits on fp16 inputs, any rows (tf_tfq6_f16_rows, tf_tfq6_f16_prompt)",
+        .accum = .f32,
+        .depth = depth,
+        .ops = 5,
+        .out = .f32,
+        .replaces = "each row's single-row tf_tfq6_f16_rows launch",
+        .nan = .{ .stated = rule },
+        .tiles = .{ .{ .size = 16 }, .{}, .{} },
+        .served = &halved,
+        .sums = .{ .f16 = 4, .bf16 = 0, .exact = false, .why = "K sums of int8 weights times rotated fp16 x: no input makes them exact in fp32, so gate 4 proves fp16's miss alone" },
+    };
+}
+
 fn projection(control: bool, narrow: bool) c.Spec {
     return .{
         .name = if (narrow) "control: tfq6 A8 projection's blocks summed in bf16 by the host's replay" else if (control) "control: tfq6 A8 projection's columns summed in two slices, posing as its rows' single-row launches" else "cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8)",
@@ -78,6 +99,7 @@ pub const Case = struct {
     rate: u32 = 8,
     control: bool = false,
     a8: bool = false,
+    fp16: bool = false, // FP16 inputs
     narrow: bool = false, // A8's control at gate 4
     shape: c.Shape = undefined,
     words: []u32 = &.{},
@@ -105,7 +127,7 @@ pub const Case = struct {
     }
 
     pub fn kernel(self: *Case) g.Kernel {
-        return .{ .spec = if (self.a8) projection(self.control, self.narrow) else spec(self.rate, self.control), .ctx = self, .vt = &vt, .control = if (self.narrow) .sums else if (self.control) .shapes else null };
+        return .{ .spec = if (self.fp16) halves(self.control) else if (self.a8) projection(self.control, self.narrow) else spec(self.rate, self.control), .ctx = self, .vt = &vt, .control = if (self.narrow) .sums else if (self.control) .shapes else null };
     }
 
     pub const vt = g.hooks(Case);
@@ -176,6 +198,10 @@ pub const Case = struct {
     pub fn run(self: *Case) !void {
         const s = self.shape;
         if (self.narrow) return self.inBf16();
+        if (self.fp16) {
+            if (self.control) try self.k6.matvecDecodeA16Rows(self.rig.s, self.w, self.xd, s.k, self.out, s.n, s.rows, 0, false, true) else try cuda.tfq6_f16.project(self.k6, self.rig.s, self.w, self.xd, s.k, self.out, s.n, s.rows, false, true);
+            return self.rig.s.synchronize();
+        }
         if (self.a8) {
             if (self.control) try self.singles(self.out, 2) else try self.k6.projectA8(self.rig.s, self.w, self.xd, s.k, self.out, s.n, s.rows, false, true);
         } else if (self.control) {
@@ -211,6 +237,10 @@ pub const Case = struct {
     pub fn replaced(self: *Case) ![]const u8 {
         const s = self.shape;
         if (self.a8) try self.singles(self.base, 1) else for (0..s.rows) |r| {
+            if (self.fp16) {
+                try cuda.tfq6_f16.project(self.k6, self.rig.s, self.w, self.xd + r * s.k * 2, s.k, self.base + r * s.n * 4, s.n, 1, false, true);
+                continue;
+            }
             try self.k6.matvecDecodeA16(self.rig.s, self.w, self.xd + r * s.k * 2, s.k, self.base + r * s.n * 2, s.n, 1, 0, false, false);
         }
         try self.rig.s.synchronize();
@@ -224,7 +254,7 @@ pub const Case = struct {
         defer a.free(got);
         const want = try self.replaced();
         if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from the single-row launches'", .{ at, got.len });
-        for (0..self.count()) |i| if (c.classOf(c.read(if (self.a8) .f32 else .bf16, got, i)) != .finite) return null;
+        for (0..self.count()) |i| if (c.classOf(c.read(if (self.a8 or self.fp16) .f32 else .bf16, got, i)) != .finite) return null;
         return try std.fmt.bufPrint(&self.msg, "no output is non-finite: the planted values prove nothing", .{});
     }
 
@@ -233,7 +263,7 @@ pub const Case = struct {
     }
 
     fn width(self: *Case) usize {
-        return if (self.a8) 4 else 2;
+        return if (self.a8 or self.fp16) 4 else 2;
     }
 
     /// The decoded int8 weights `[n, k]` (padded sizes) before the rotations, without the block scales.
@@ -302,6 +332,9 @@ pub const Case = struct {
                 }
                 fmt.fwht128(v);
                 if (self.a8) quantized(v);
+                if (self.fp16) for (v) |*e| {
+                    e.* = @as(f16, @floatCast(e.*));
+                };
             }
             for (0..n) |j| {
                 var abs: f64 = 0;
@@ -339,10 +372,10 @@ pub const Case = struct {
     }
 };
 
-/// The A16 rows kernel at rates 8 and 10, the 6-bit A8 projection, a control of each at gate 3, and A8's at gate 4.
+/// The A16 rows kernel at rates 8 and 10, the 6-bit projections, a control of each at gate 3, and A8's at gate 4.
 pub const Set = struct {
     k6: tf6.Kernels,
-    cases: [6]Case = undefined,
+    cases: [8]Case = undefined,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
@@ -350,7 +383,8 @@ pub const Set = struct {
         set.k6 = try tf6.Kernels.load(gpu.d);
         errdefer set.k6.unload();
         try set.k6.reserve(16 * 8192, 16 * 32768); // 16 rows of 8,192 codes, and at n x split-K of 32,768 floats
-        for (&set.cases, [_]u32{ 8, 10, 8, 12, 12, 12 }, 0..) |*cs, rate, i| cs.* = .{ .rig = .{ .gpu = gpu, .s = s }, .k6 = &set.k6, .rate = rate, .control = i == 2 or i == 4, .a8 = i > 2, .narrow = i == 5 };
+        try cuda.tfq6_f16.reserve(&set.k6, 8192);
+        for (&set.cases, [_]u32{ 8, 10, 8, 12, 12, 12, 12, 12 }, 0..) |*cs, rate, i| cs.* = .{ .rig = .{ .gpu = gpu, .s = s }, .k6 = &set.k6, .rate = rate, .control = i == 2 or i == 4 or i == 7, .a8 = i > 2 and i < 6, .narrow = i == 5, .fp16 = i > 5 };
         for (&set.cases) |*cs| try list.append(a, cs.kernel());
         return set;
     }

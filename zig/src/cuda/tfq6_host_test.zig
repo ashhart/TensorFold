@@ -562,6 +562,7 @@ test {
     _ = @import("tfq6_smem_dedup_test.zig");
     _ = @import("tfq6_moe_tile_test.zig");
     _ = @import("tfq6_project.zig");
+    _ = @import("tfq6_f16.zig");
     _ = @import("tfq6_moe_f16.zig");
     _ = @import("tfq6_splitk_test.zig");
 }

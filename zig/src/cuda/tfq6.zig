@@ -207,6 +207,7 @@ pub const Kernels = struct {
     decode_a8: [12]Function,
     prefill_a8: [12]Function,
     project_a8: [8]Function, // 6 bits, by rows (tfq6_project.cuh)
+    f16: ?@import("tfq6_f16.zig").Fns = null, // 6 bits on FP16 inputs
     decode_a16_mixed: Function,
     decode_a8_mixed: Function,
     prefill_a8_mixed: Function,
@@ -284,6 +285,7 @@ pub const Kernels = struct {
             .decode_a8 = da8,
             .prefill_a8 = pf8,
             .project_a8 = project,
+            .f16 = try .load(&mod),
             .moe_f16 = try .load(&mod),
             .decode_a16_mixed = try mod.function("tf_tfq6_decode_a16_mixed"),
             .decode_a8_mixed = try mod.function("tf_tfq6_decode_a8_mixed"),
@@ -374,7 +376,7 @@ pub const Kernels = struct {
         try launch_.launch(k.rmsnorm_fwht_a8, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, stream, &a);
     }
 
-    fn launchReduceSv(k: *const Kernels, stream: Stream, partials: u64, sv: u64, out: u64, n: u32, orig_n: u32, ldo: usize, rows: usize, split_k: u32, out_f32: bool) !void {
+    pub fn launchReduceSv(k: *const Kernels, stream: Stream, partials: u64, sv: u64, out: u64, n: u32, orig_n: u32, ldo: usize, rows: usize, split_k: u32, out_f32: bool) !void {
         var a: launch_.Args = .{};
         a.add(partials);
         a.add(sv);
@@ -556,6 +558,8 @@ pub const Kernels = struct {
         try launch_.launch(k.project_a8[rows - 1], .{ .grid = .{ .x = w.n / 64 }, .block = .{ .x = 128 } }, stream, &a);
         try k.launchReduceSv(stream, part.ptr, w.sv, out, w.n, w.orig_n, ldo, rows, 1, out_f32);
     }
+
+    pub const projectDense = @import("tfq6_f16.zig").dense;
 
     pub fn denseA8(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, in_f32: bool, out_f32: bool) !void {
         const one = [_]GroupProj{.{ .w = w, .out = out, .ldo = ldo }};

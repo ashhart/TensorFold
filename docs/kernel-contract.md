@@ -1861,6 +1861,11 @@ one-row `tf_tfq6_decode_a8_r12` launches, with columns summed in two slices as i
 A 128-column block's int8 dot is exact in int32 and enters the FP32 sum as one term, so gate 4 replays the sum over
 blocks, each at its own scale. FP16 and BF16 replays must miss by over 100x, and a control that puts the host's BF16
 replay in place of the kernel's outputs goes red at `sums`.
+A 6-bit matrix without the A8 mark takes its inputs on tensor cores (`tfq6_f16_rows.cuh`): `tf_tfq6_f16_rotate` turns
+each row by the matrix's signs and FWHT-128 in FP32 and rounds it once to FP16. `tf_tfq6_f16_rows` (16 rows a block, a
+slice of the columns each) and `tf_tfq6_f16_prompt` (64 rows) sum the dots in FP32 in one order, set by the matrix's
+shape alone. The same command holds 1 to 130 rows to their one-row launches byte for byte, and gate 4 replays the sum
+from the rounded inputs. The A16 decode kernel, which rounds no input, posing as these rows is the control.
 
 Group-limited routing for a few rows (`moe_glue.cu`, `tf_moe_topk_sigmoid_score_groups_row`) gives each row a block,
 an expert a thread, where the warp form gives a row one warp. `cuda.moe_glue` keeps the warp form as default and takes
