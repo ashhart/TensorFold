@@ -123,6 +123,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.driver = &d;
             engine.stream = &stream;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
             var pair: [2]c_int = undefined;
             var s = try session(&engine, 0, &pair);
             defer close(pair);
@@ -145,6 +146,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.driver = &d;
             engine.stream = &stream;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
             var v: images.Vision = undefined;
             v.a = a;
             v.limits = .{};
@@ -180,6 +182,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             engine.driver = &d;
             engine.stream = &stream;
             engine.carve = null;
+            engine.batch_k.qsa_int8 = null;
             var v: images.Vision = undefined;
             v.a = a;
             v.limits = .{};

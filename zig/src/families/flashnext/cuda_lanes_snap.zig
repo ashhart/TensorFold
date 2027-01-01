@@ -39,7 +39,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null and self.dflash == null and !shared;
                     for (if (shared) l.shared.marks else s.reuse.marks) |m| if (m > at and m < stop0) {
                         if (inpass and n < parts.max_marks) {
-                            if (snap.prepare(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), self.head != null and l.draft != null, l.seq.heads)) |p| {
+                            if (snap.prepareFor(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), self.head != null and l.draft != null, l.seq.heads, l.seq.qsa_int8, l.seq.paged != null)) |p| {
                                 l.prepared[n] = p;
                                 marks[n] = .{ .at = m, .base = p.buf.ptr };
                                 n += 1;
@@ -80,7 +80,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn bytes(ptr: *anyopaque, at: u32) u64 {
                     const self = of(ptr);
                     if (self.kv.share) return share.bytes(self);
-                    const base = snap.bytesOf(at, self.head != null, self.engine.heads, @import("cuda_loop_state.zig").slotsOf(self.engine.loop));
+                    const pooled_row: usize = if (self.engine.batch_k.qsa_int8 != null and self.kv.pool == null) snap.qsa_int8_row else snap.index_row;
+                    const base = snap.bytesFor(at, self.head != null, self.engine.heads, @import("cuda_loop_state.zig").slotsOf(self.engine.loop), pooled_row);
                     return base + if (self.dflash != null) dflash2.ringBytes() else 0;
                 }
 

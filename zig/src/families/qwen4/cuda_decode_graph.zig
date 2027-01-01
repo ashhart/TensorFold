@@ -536,6 +536,7 @@ pub fn runDecodeM1(
     }
     try e.gpu.prepareDecodeGraph(e.a);
     const dg = &e.gpu.decode_graph.?;
+    if (e.gpu.attention) |*att| if (try att.reserveQsaInt8(e.backend.stream, slot.state.layout.capacity / @max(@as(usize, 1), e.c.index_ratio))) dg.cache.clear(dg.a);
     try dg.prepare(e.backend.stream, &e.gpu, &e.model, slot.state.pos, token, p);
     try slot.state.beginInPlace();
 

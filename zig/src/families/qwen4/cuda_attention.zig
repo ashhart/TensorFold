@@ -86,9 +86,54 @@ pub fn Kernels(comptime cuda: type) type {
         const Self = @This();
         pub const View = struct { buffer: *const cuda.DeviceBuffer, offset: usize = 0, len: usize };
         pub const names = [_][:0]const u8{ "fn_attn_prep", "fn_qsa_pool", "fn_qsa_scores", "fn_qsa_select", "fn_attn_chunks_one", "fn_attn_merge", "fn_attn_gate" };
+        pub const QsaInt8 = struct {
+            const slice_rows: usize = 8;
+            const max_rows: usize = 8192;
+            mod: cuda.Module,
+            pool: cuda.Function,
+            scores_r1: cuda.Function,
+            scores_r8: cuda.Function,
+            scores_gen: cuda.Function,
+            compact: cuda.Function,
+            rescore: cuda.Function,
+            finalize: cuda.Function,
+            scratch: ?cuda.DeviceBuffer = null,
+            scratch_nb: usize = 0,
+
+            fn alignUp(n: usize, a: usize) usize {
+                return (n + a - 1) & ~(a - 1);
+            }
+            fn layout(nb: usize) struct { cand_ids: usize, cand_sc: usize, cand_n: usize, row_nf: usize, total: usize } {
+                const cand_sc = alignUp(slice_rows * nb * 4, 256);
+                const cand_n = alignUp(cand_sc + slice_rows * nb * 4, 256);
+                const row_nf = alignUp(cand_n + slice_rows * 4, 256);
+                return .{ .cand_ids = 0, .cand_sc = cand_sc, .cand_n = cand_n, .row_nf = row_nf, .total = alignUp(row_nf + max_rows * 4, 256) };
+            }
+            fn load(d: *const cuda.Driver) !QsaInt8 {
+                var mod = try cuda.Module.load(d, cuda.kernels.flashnext_qsa_int8);
+                errdefer mod.unload();
+                return .{
+                    .mod = mod,
+                    .pool = try mod.function("fn_qsa_pool_int8"),
+                    .scores_r1 = try mod.function("fn_qsa_int8_scores_r1"),
+                    .scores_r8 = try mod.function("fn_qsa_int8_scores_r8"),
+                    .scores_gen = try mod.function("fn_qsa_int8_scores_gen"),
+                    .compact = try mod.function("fn_qsa_int8_compact"),
+                    .rescore = try mod.function("fn_qsa_int8_rescore"),
+                    .finalize = try mod.function("fn_qsa_int8_finalize"),
+                };
+            }
+            fn deinit(q: *QsaInt8) void {
+                if (q.scratch) |*b| b.free();
+                q.scratch = null;
+                q.scratch_nb = 0;
+                q.mod.unload();
+            }
+        };
         attention: cuda.Module,
         batch: cuda.Module,
         f: [names.len]cuda.Function = undefined,
+        qsa_i8: ?QsaInt8 = null,
         pub fn load(d: *const cuda.Driver, attention: []const u8, batch: []const u8) !Self {
             var a = try cuda.Module.load(d, attention);
             errdefer a.unload();
@@ -101,11 +146,40 @@ pub fn Kernels(comptime cuda: type) type {
                 if (try out.f[i].attribute(.max_threads_per_block) < n) return error.Qwen4AttentionThreads;
             }
             try out.f[4].allowDynamicShared(shared);
+            if (comptime @hasDecl(cuda, "kernels")) {
+                const on = @import("sys").environment.read(bool, "TF_FLASHNEXT_QSA_INT8", false) catch false;
+                const cap = if (on) (d.currentCapability() catch 0) else 0;
+                if (on and cap >= 80 and cuda.kernels.flashnext_qsa_int8.len > 0) {
+                    out.qsa_i8 = try QsaInt8.load(d);
+                }
+            }
             return out;
+        }
+        pub fn deinitQsaInt8(k: *Self) void {
+            if (k.qsa_i8) |*q| q.deinit();
+            k.qsa_i8 = null;
+        }
+        pub fn reserveQsaInt8(k: *Self, s: cuda.Stream, nb: usize) !bool {
+            if (comptime !@hasDecl(cuda, "kernels")) return false;
+            const q = if (k.qsa_i8) |*qi| qi else return false;
+            const need = @max(@as(usize, 1), nb);
+            if (q.scratch != null and q.scratch_nb >= need) return false;
+            try s.synchronize();
+            if (q.scratch) |*b| b.free();
+            q.scratch = null;
+            q.scratch_nb = 0;
+            const lay = QsaInt8.layout(need);
+            var buf = try cuda.DeviceBuffer.alloc(s.d, lay.total);
+            errdefer buf.free();
+            try buf.fill8(0, s.handle);
+            q.scratch = buf;
+            q.scratch_nb = need;
+            return true;
         }
         pub fn close(k: *Self, s: cuda.Stream) !void {
             if (s.d != k.attention.d) return error.Qwen4AttentionContext;
             try s.synchronize();
+            k.deinitQsaInt8();
             k.batch.unload();
             k.attention.unload();
             k.* = undefined;
@@ -159,21 +233,73 @@ pub fn Kernels(comptime cuda: type) type {
             const heads = if (p.cache_only) 0 else g.heads;
             ints(&a, &.{ g.inputWidth(p.cache_only), heads, g.kv, g.index_heads, g.index_dim, g.rotary / 2 });
             try k.go(s, 0, .{ p.rows, heads + g.kv + g.index_heads + 1, 1 }, 256, &a);
-            a = .{};
-            ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
-            a.add(p.eps);
-            ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
-            try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
-            if (p.cache_only) return;
-            if (z.sparse) {
+            if (k.qsa_i8 != null and !p.retain_scratch) {
+                const qi = &k.qsa_i8.?;
                 a = .{};
-                ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13] });
-                ints(&a, &.{ z.score_stride, g.index_heads, g.ratio, g.top });
-                try k.go(s, 2, .{ p.rows, (z.score_stride + 63) / 64, 1 }, 256, &a);
+                ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
+                a.add(p.eps);
+                ints(&a, &.{ p.rows, g.rotary / 2, g.ratio });
+                try cuda.launch.launch(qi.pool, .{ .grid = .{ .x = @intCast(p.rows / g.ratio + 2) }, .block = .{ .x = 128 }, .shared = 0 }, s, &a);
+                if (p.cache_only) return;
+                if (z.sparse) {
+                    const sb = qi.scratch orelse return error.Qwen4AttentionBuffer;
+                    if (z.score_stride > qi.scratch_nb) return error.Qwen4AttentionBuffer;
+                    const lay = QsaInt8.layout(qi.scratch_nb);
+                    const cand_ids = sb.ptr + lay.cand_ids;
+                    const cand_sc = sb.ptr + lay.cand_sc;
+                    const cand_n = sb.ptr + lay.cand_n;
+                    const row_nf = sb.ptr + lay.row_nf;
+                    const idw = try g.ids();
+                    a = .{};
+                    ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13], row_nf });
+                    if (g.index_heads == 4) {
+                        ints(&a, &.{ z.score_stride, g.ratio, g.top, p.rows });
+                        if (p.rows == 1) {
+                            try cuda.launch.launch(qi.scores_r1, .{ .grid = .{ .x = 1, .y = @intCast((z.score_stride + 127) / 128) }, .block = .{ .x = 256 }, .shared = 0 }, s, &a);
+                        } else {
+                            try cuda.launch.launch(qi.scores_r8, .{ .grid = .{ .x = @intCast((p.rows + 7) / 8), .y = @intCast((z.score_stride + 255) / 256) }, .block = .{ .x = 256 }, .shared = 0 }, s, &a);
+                        }
+                    } else {
+                        ints(&a, &.{ z.score_stride, g.index_heads, g.ratio, g.top, p.rows });
+                        try cuda.launch.launch(qi.scores_gen, .{ .grid = .{ .x = @intCast(p.rows), .y = @intCast((z.score_stride + 127) / 128) }, .block = .{ .x = 256 }, .shared = 0 }, s, &a);
+                    }
+                    const rctas: u32 = @min(@as(u32, 256), @max(@as(u32, 1), @as(u32, @intCast(((z.score_stride + 63) / 64) * 8))));
+                    var r0: usize = 0;
+                    while (r0 < p.rows) : (r0 += QsaInt8.slice_rows) {
+                        const sm: u32 = @intCast(@min(QsaInt8.slice_rows, p.rows - r0));
+                        a = .{};
+                        ptrs(&a, &.{ pointers[13], pointers[1], row_nf, cand_ids, cand_n, pointers[15], pointers[16] });
+                        ints(&a, &.{ z.score_stride, g.top, g.ratio, r0 });
+                        try cuda.launch.launch(qi.compact, .{ .grid = .{ .x = sm }, .block = .{ .x = 1024 }, .shared = 0 }, s, &a);
+                        a = .{};
+                        ptrs(&a, &.{ pointers[10], pointers[11], pointers[5], pointers[6] });
+                        a.add(p.eps);
+                        ptrs(&a, &.{ cand_ids, cand_n, cand_sc });
+                        ints(&a, &.{ z.score_stride, g.index_heads, g.rotary / 2, g.ratio, r0 });
+                        try cuda.launch.launch(qi.rescore, .{ .grid = .{ .x = sm, .y = rctas }, .block = .{ .x = 128 }, .shared = 0 }, s, &a);
+                        a = .{};
+                        ptrs(&a, &.{ pointers[13], cand_ids, cand_sc, cand_n, pointers[1], row_nf, pointers[14], pointers[15], pointers[16] });
+                        ints(&a, &.{ z.score_stride, idw, g.top, g.ratio, r0 });
+                        try cuda.launch.launch(qi.finalize, .{ .grid = .{ .x = sm }, .block = .{ .x = 256 }, .shared = 0 }, s, &a);
+                    }
+                }
+            } else {
                 a = .{};
-                ptrs(&a, &.{ pointers[13], pointers[1], pointers[14], pointers[15], pointers[16] });
-                ints(&a, &.{ z.score_stride, try g.ids(), g.top, g.ratio });
-                try k.go(s, 3, .{ p.rows, 1, 1 }, 1024, &a);
+                ptrs(&a, &.{ pointers[11], pointers[12], pointers[1], pointers[5], pointers[6] });
+                a.add(p.eps);
+                ints(&a, &.{ p.rows, g.index_dim, g.rotary / 2, g.ratio });
+                try k.go(s, 1, .{ p.rows / g.ratio + 2, 1, 1 }, 128, &a);
+                if (p.cache_only) return;
+                if (z.sparse) {
+                    a = .{};
+                    ptrs(&a, &.{ pointers[10], pointers[12], pointers[1], pointers[13] });
+                    ints(&a, &.{ z.score_stride, g.index_heads, g.ratio, g.top });
+                    try k.go(s, 2, .{ p.rows, (z.score_stride + 63) / 64, 1 }, 256, &a);
+                    a = .{};
+                    ptrs(&a, &.{ pointers[13], pointers[1], pointers[14], pointers[15], pointers[16] });
+                    ints(&a, &.{ z.score_stride, try g.ids(), g.top, g.ratio });
+                    try k.go(s, 3, .{ p.rows, 1, 1 }, 1024, &a);
+                }
             }
             a = .{};
             ptrs(&a, &.{ pointers[7], pointers[8], pointers[9], pointers[1], pointers[17], pointers[18], pointers[19], pointers[14], pointers[15], pointers[16] });

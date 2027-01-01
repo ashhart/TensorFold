@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext/qwen4: add opt-in 0-ULP two-pass INT8-g16 QSA block selector on CUDA (`TF_FLASHNEXT_QSA_INT8=1`, `sm_80+`, 160 B/block on FlashNext non-paged per-sequence pooled allocations [-37.5% vs BF16]; Qwen4 and pooled-KV lanes keep 256 B/block slots, bit-identical to BF16) (#12425, #12455).
+
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
 ## 1.5.3
