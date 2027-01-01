@@ -153,19 +153,31 @@ pub fn release(f: *Forward) !void {
     f.slot = .{};
 }
 
-/// Rank 0: [op, id, position, key words, ids...]; RAM restores omit the ids.
-pub fn sendRestore(f: *Forward, id: u32, want: Forward.Want, ids: ?[]const u32) !void {
-    if (!f.leads()) return;
+/// Stack fast-path capacity for `sendRestore` control words (covers RAM restores and <= 251-token prompts).
+pub const restore_stack_words = 256;
+
+/// Encodes `[op_sess_restore, id, want..., ids...]` into `stack` when it fits, else allocates on `gpa`.
+pub fn packRestoreWords(gpa: std.mem.Allocator, stack: *[restore_stack_words]i64, id: u32, want: Forward.Want, ids: ?[]const u32) !struct { words: []i64, heap: bool } {
     const extra = if (ids) |x| x.len else 0;
-    const msg = try f.gpa.alloc(i64, 5 + extra);
-    defer f.gpa.free(msg);
+    const need = 5 + extra;
+    const heap = need > stack.len;
+    const msg = if (heap) try gpa.alloc(i64, need) else stack[0..need];
     msg[0] = op_sess_restore;
     msg[1] = id;
     want.encode(msg[2..5]);
     if (ids) |x| for (x, msg[5..]) |t, *y| {
         y.* = t;
     };
-    try f.link.?.send(msg);
+    return .{ .words = msg, .heap = heap };
+}
+
+/// Rank 0: [op, id, position, key words, ids...]; RAM restores omit the ids.
+pub fn sendRestore(f: *Forward, id: u32, want: Forward.Want, ids: ?[]const u32) !void {
+    if (!f.leads()) return;
+    var stack: [restore_stack_words]i64 = undefined;
+    const msg = try packRestoreWords(f.gpa, &stack, id, want, ids);
+    defer if (msg.heap) f.gpa.free(msg.words);
+    try f.link.?.send(msg.words);
 }
 
 /// Rank 0: a session operation to the followers (before running it).
@@ -381,4 +393,36 @@ test "follower refusals: only agreed pre-launch pool operations continue; device
     try t.expect(!recoverable(op_sess_restore, error.PoolExhausted));
     try t.expect(!recoverable(9999, error.PoolExhausted));
     try t.expect(recoverable(op_window, error.MissingTritonVariant));
+}
+
+test "sendRestore packRestoreWords stays zero-allocation on RAM and short prompt restores" {
+    const t = std.testing;
+    var stack: [restore_stack_words]i64 = undefined;
+    const want: Forward.Want = .{ .pos = 4096, .key = @splat(0xab) };
+
+    // RAM restore (ids == null): zero heap allocation.
+    const ram = try packRestoreWords(t.failing_allocator, &stack, 7, want, null);
+    try t.expect(!ram.heap);
+    try t.expectEqual(@as(usize, 5), ram.words.len);
+    try t.expectEqual(op_sess_restore, ram.words[0]);
+    try t.expectEqual(@as(i64, 7), ram.words[1]);
+    try t.expectEqual(want, try Forward.Want.decode(ram.words[2..5]));
+
+    // Short NVMe restore (fits stack): zero heap allocation.
+    const short_ids = [_]u32{ 10, 20, 30 };
+    const short = try packRestoreWords(t.failing_allocator, &stack, 9, want, &short_ids);
+    try t.expect(!short.heap);
+    try t.expectEqual(@as(usize, 8), short.words.len);
+    try t.expectEqualSlices(i64, &.{ 10, 20, 30 }, short.words[5..8]);
+
+    // Long NVMe restore (> restore_stack_words): falls back to gpa cleanly.
+    var long_ids: [restore_stack_words]u32 = undefined;
+    for (&long_ids, 0..) |*v, i| v.* = @intCast(i + 1);
+    try t.expectError(error.OutOfMemory, packRestoreWords(t.failing_allocator, &stack, 3, want, &long_ids));
+    const long = try packRestoreWords(t.allocator, &stack, 3, want, &long_ids);
+    defer if (long.heap) t.allocator.free(long.words);
+    try t.expect(long.heap);
+    try t.expectEqual(@as(usize, 5 + long_ids.len), long.words.len);
+    try t.expectEqual(@as(i64, 1), long.words[5]);
+    try t.expectEqual(@as(i64, @intCast(long_ids.len)), long.words[long.words.len - 1]);
 }

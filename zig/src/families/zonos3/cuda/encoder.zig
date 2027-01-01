@@ -32,6 +32,7 @@ pub const Encoder = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     k: kern.Kernels,
     mod: cuda.Module,
     fns: [names.len]cuda.Function,
@@ -56,6 +57,8 @@ pub const Encoder = struct {
         e.gpa = gpa;
         e.d = d;
         e.stream = stream;
+        e.waiter = .{};
+        errdefer e.waiter.deinit();
         e.bufs = .empty;
         e.k = try kern.Kernels.load(d);
         errdefer e.k.unload();
@@ -84,6 +87,7 @@ pub const Encoder = struct {
     }
 
     pub fn destroy(e: *Encoder) void {
+        e.waiter.deinit();
         e.stream.synchronize() catch {};
         e.freeState();
         e.w.deinit();
@@ -110,8 +114,8 @@ pub const Encoder = struct {
     }
 
     pub fn download(e: *Encoder, src: u64, out: []u8) !void {
-        try e.buf(src).downloadAsync(0, out, e.stream.handle);
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
+        try cuda.memory.download(e.d, src, out);
     }
 
     fn go(e: *Encoder, which: F, gx: usize, gy: usize, shared: usize, a: *cuda.Args) !void {
