@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cleanup: remove five zero-caller prototype islands (`cold_start`, `cta_raster`, `derive`, `refined`, `scope`) and ratchet unwired-island baseline to 90 (#13037).
+
 - Fail closed on unquantized flat BF16 MiniCPM-o 5.5 MoE checkpoints on CUDA while keeping quantized and Metal/HIP paths intact (#13000)
 
 - Enforce full prompt-cache key and state integrity checks on restore, rewind, and offloaded lookup (#12976)
