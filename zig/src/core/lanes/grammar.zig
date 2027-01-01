@@ -372,9 +372,11 @@ pub const Constraint = struct {
     /// A chain walked in order, then grown past its last kept row by the grammar's own drafts up to `room` rows.
     fn chain(c: *Constraint, a: Allocator, tokens: []const u32, forced: bool, room: usize) !Window {
         var masks: std.ArrayList(u32) = .empty;
+        errdefer masks.deinit(a);
         var taken: usize = 0; // tokens the matcher took for this walk, all rolled back before returning
+        errdefer if (taken > 0) c.rules.vtable.rollback(c.rules.ptr, taken) catch {};
         var active = c.active;
-        var free = false; // a forced row the grammar rejected: it and the rows after it stay unconstrained
+        var free = false; // a forced row the grammar rejected or terminated on: it and later rows stay unconstrained
         var ended = false; // a planned draft was the stop token: nothing after it is verified
         var filled = false;
         var opened: ?usize = null; // the row whose token closed the think block, for the budget's answer limit
@@ -388,8 +390,12 @@ pub const Constraint = struct {
                 } else if (!free and try c.rules.vtable.accept(c.rules.ptr, t)) {
                     taken += 1;
                     if (c.rules.vtable.terminated(c.rules.ptr)) {
-                        ended = true;
-                        break;
+                        if (forced) {
+                            free = true;
+                        } else {
+                            ended = true;
+                            break;
+                        }
                     }
                 } else if (forced) free = true else break;
             }
@@ -401,23 +407,40 @@ pub const Constraint = struct {
             kept += 1;
         }
         var extra: []u32 = &.{};
+        var extra_buf: ?[]u32 = null;
+        errdefer if (extra_buf) |buf| a.free(buf);
         if (!forced and !free and !ended and active and room > kept) {
             const drafts = try a.alloc(u32, room - kept);
+            extra_buf = drafts;
             const n = try c.rules.vtable.drafts(c.rules.ptr, drafts);
             for (drafts[0..n]) |t| {
                 if (!try c.rules.vtable.accept(c.rules.ptr, t)) break;
                 taken += 1;
+                if (c.rules.vtable.terminated(c.rules.ptr)) {
+                    try c.rules.vtable.rollback(c.rules.ptr, 1);
+                    taken -= 1;
+                    break;
+                }
                 try c.fill(try masks.addManyAsSlice(a, c.words), c.leftAt(kept + extra.len, opened));
                 extra = drafts[0 .. extra.len + 1];
             }
+            if (extra.len == 0) {
+                a.free(drafts);
+                extra_buf = null;
+            }
         }
-        try c.rules.vtable.rollback(c.rules.ptr, taken);
+        const rollback_n = taken;
+        taken = 0;
+        try c.rules.vtable.rollback(c.rules.ptr, rollback_n);
         const rows = try a.alloc(u32, kept);
+        errdefer a.free(rows);
         const parents = try a.alloc(i32, kept);
+        errdefer a.free(parents);
         for (rows, parents, 0..) |*r, *p, i| {
             r.* = @intCast(i);
             p.* = @as(i32, @intCast(i)) - 1;
         }
+        if (!filled) masks.deinit(a);
         return .{ .rows = rows, .parents = parents, .masks = if (filled) masks.items else &.{}, .extra = extra };
     }
 };
