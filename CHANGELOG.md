@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen4 CUDA: carry fused prompt norm output directly into next attention and readout (`q4wide 10`) with FP32 Gate 4 interval proof, BF16-sum control, and GB10 `sm_121` contract receipts.
 
+- Qwen4 CUDA: add opt-in lossless selective MTP drafter checkpoint retention with recompute-on-resume (#6546, #12435).
+
 - Tests: stabilize linear-time server and parser checks against timing jitter while preserving quadratic failure bounds.
 
 - CUDA: add capacity-gated L2 persistence for hot recurrent states across Qwen3.5, Nemotron, GLM, LFM3, and LFM2.5-MoE.

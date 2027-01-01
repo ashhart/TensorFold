@@ -320,6 +320,7 @@ pub const LaneHost = struct {
         ledger.release(h, job); // its stream's caches are already freed (reaped, discarded or released)
         load.ended(job);
         h.unlock();
+        @import("lane_cache_queue.zig").abandonLent(h, job);
         if (h.rounds) |rd| rd.vtable.left(rd.ctx, @intFromPtr(job));
         job.reported();
         job.cache_promise = .{};

@@ -80,7 +80,108 @@ pub fn collect(s: *pc.Store) void {
 /// Release a lookup without reporting a restore, including cancellation and admission failure.
 pub fn release(s: *pc.Store, e: *pc.Entry) void {
     if (e.borrowers > 0) e.borrowers -= 1;
+    consolidate(s, e);
     collect(s);
+}
+
+/// Release a lent borrower hold; consolidation is optional when queue protection could not be copied.
+pub fn releaseLent(s: *pc.Store, serial: u64, consolidate_entry: bool) void {
+    for (s.entries.items) |e| if (e.serial == serial) {
+        if (e.borrowers > 0) e.borrowers -= 1;
+        if (consolidate_entry) consolidate(s, e);
+        collect(s);
+        return;
+    };
+}
+
+/// Transfer a lent borrower hold to a job's active entry without incrementing the count again.
+pub fn reborrowLent(s: *pc.Store, serial: u64) ?*pc.Entry {
+    if (serial == 0) return null;
+    sweepDeadlines(s);
+    for (s.entries.items) |e| if (e.serial == serial) {
+        if (e.expired) {
+            releaseLent(s, serial, false);
+            return null;
+        }
+        if (e.borrowers == 0) {
+            // A missing retained hold is an invariant failure; optimized builds recover by looking up again.
+            std.debug.assert(e.borrowers > 0);
+            std.log.err("prompt cache: lent serial {d} has no retained borrower; retrying lookup", .{serial});
+            return null;
+        }
+        return e;
+    };
+    return null;
+}
+
+/// Retire an unborrowed target-only copy once an equivalent full image has been published.
+pub fn consolidate(s: *pc.Store, e: *pc.Entry) void {
+    // Deadlines are per-entry: merging metadata could extend a confidential copy's lifetime.
+    if (!s.representationAware() or s.confidential_keep or e.expired or e.spill_pins != 0) return;
+    if (e.draftable) {
+        retireDuplicates(s, e);
+        return;
+    }
+    if (e.borrowers != 0 or protected(s, e)) return;
+    for (s.entries.items) |full| if (full.draftable and !full.expired and full.spill_pins == 0 and sameState(e, full)) {
+        mergeMetadata(full, e);
+        removeEntry(s, e);
+        return;
+    };
+}
+
+/// A queued job that held a serial without borrowing it has ended; retry consolidation for that exact image.
+pub fn abandonedLent(s: *pc.Store, serial: u64, pinned: bool) void {
+    if (pinned) return releaseLent(s, serial, true);
+    for (s.entries.items) |e| if (e.serial == serial) {
+        consolidate(s, e);
+        collect(s);
+        return;
+    };
+}
+
+fn retireDuplicates(s: *pc.Store, full: *pc.Entry) void {
+    var i: usize = 0;
+    while (i < s.entries.items.len) {
+        const old = s.entries.items[i];
+        if (old != full and !old.draftable and !old.expired and old.borrowers == 0 and old.spill_pins == 0 and !protected(s, old) and sameState(old, full)) {
+            mergeMetadata(full, old);
+            removeEntry(s, old);
+        } else i += 1;
+    }
+}
+
+fn protected(s: *const pc.Store, e: *const pc.Entry) bool {
+    return if (s.reservation_guard) |guard| guard.protects(s, e) else false;
+}
+
+fn sameState(a: *const pc.Entry, b: *const pc.Entry) bool {
+    if (a.salt != b.salt or a.at != b.at or a.image_frame != b.image_frame or
+        !std.mem.eql(u32, a.tokens, b.tokens) or !std.mem.eql([2]u32, a.decode_spans, b.decode_spans) or
+        a.images.len != b.images.len) return false;
+    for (a.images, b.images) |x, y| if (!std.meta.eql(x, y)) return false;
+    return true;
+}
+
+fn mergeMetadata(full: *pc.Entry, old: *const pc.Entry) void {
+    full.shared = full.shared or old.shared;
+    full.branched = full.branched or old.branched or !std.mem.eql(u32, full.last, old.last);
+    full.rewind = full.rewind or old.rewind;
+    full.intermediate = full.intermediate or old.intermediate;
+    full.image_noted = full.image_noted or old.image_noted;
+    // Preserve `born`: its generation owns the existing descendant links.
+    full.used = @max(full.used, old.used);
+    full.resume_credit = @max(full.resume_credit, old.resume_credit);
+    full.seen.created_ms = if (full.seen.created_ms == 0) old.seen.created_ms else if (old.seen.created_ms == 0) full.seen.created_ms else @min(full.seen.created_ms, old.seen.created_ms);
+    full.seen.last_ms = @max(full.seen.last_ms, old.seen.last_ms);
+    full.seen.hits +|= old.seen.hits;
+}
+
+fn removeEntry(s: *pc.Store, e: *pc.Entry) void {
+    if (e.borrowers != 0 or e.spill_pins != 0 or protected(s, e)) return;
+    const i = std.mem.indexOfScalar(*pc.Entry, s.entries.items, e) orelse return;
+    s.remove(i);
+    s.counts.evicted += 1;
 }
 
 /// A completed restore updates reuse history; a refusal expires the exact borrowed state.

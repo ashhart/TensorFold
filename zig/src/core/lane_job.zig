@@ -40,6 +40,7 @@ pub const Job = struct {
     entry: ?*pc.Entry = null, // the kept state the backend restores, until its prompt pass reports
     materialized_saved: ?pc.Saved = null, // temporary native Saved decoded from CompressedSnapshots for async restore
     lent: ?u64 = null, // a filling job's kept state (its serial), given back until its first call borrows it again
+    lent_pinned: bool = false, // representation-aware stores retain the borrower hold while this job is lent
     cache_promise: @import("prompt_cache_reserve.zig").Room = .{}, // net room for this pass, until kept or ended
     scoped: ?*@import("handover_stores.zig").Slot = null, // #2349: its handover scope's store, held while it runs
     handover_refused: bool = false, // #2349: its handed-over state failed to restore; nothing of a fresh prefill goes out
@@ -150,6 +151,9 @@ pub const Job = struct {
             const previous_spliced = store.keep_spliced; // a spliced prefix's keeps stay spliced: never exported
             store.keep_spliced = s.reuse.spliced;
             defer store.keep_spliced = previous_spliced;
+            const previous_draft_query = store.draft_query;
+            store.draft_query = job.request.drafts;
+            defer store.draft_query = previous_draft_query;
             _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
             return;
         }
@@ -175,6 +179,9 @@ pub const Job = struct {
         const previous_spliced = store.keep_spliced;
         store.keep_spliced = s.reuse.spliced and !s.reuse_failed;
         defer store.keep_spliced = previous_spliced;
+        const previous_draft_query = store.draft_query;
+        store.draft_query = job.request.drafts;
+        defer store.draft_query = previous_draft_query;
         _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
     }
 
@@ -200,7 +207,7 @@ pub const Job = struct {
         if (job.stream.reuse_failed or ok) store.resumedWithReason(e, job.cacheKey(), if (ok) null else job.stream.reuse_error orelse error.RestoreRejected) else store.release(e);
     }
 
-    /// Queue for filling: return its kept state to the store until its first call, leaving none pinned.
+    /// Into the fill queue: representation-aware stores keep its borrower hold until reborrow or abandonment.
     pub fn lending(job: *Job) *Job {
         if (job.request.scope != 0) return job; // #2349: a scoped job keeps its borrow, so no lookup again finds a shorter state
         job.dropMaterialized();
@@ -209,7 +216,8 @@ pub const Job = struct {
         if (e.serial == 0) return job; // not the index's (it numbers every entry it adds): the borrow stays
         job.lent = e.serial;
         job.entry = null;
-        store.release(e);
+        job.lent_pinned = store.representationAware();
+        if (!job.lent_pinned) store.release(e);
         return job;
     }
 
@@ -217,8 +225,11 @@ pub const Job = struct {
     pub fn reborrow(job: *Job) void {
         const serial = job.lent orelse return;
         job.lent = null;
+        const pinned = job.lent_pinned;
+        job.lent_pinned = false;
         const store = job.host.cache orelse return;
-        if (store.reborrow(serial)) |e| {
+        const found = if (pinned) store.reborrowLent(serial) else store.reborrow(serial);
+        if (found) |e| {
             if (store.ram_compress) |rc| {
                 const mat = rc.materialize(e.saved) catch |err| {
                     store.resumedWithReason(e, job.cacheKey(), err);

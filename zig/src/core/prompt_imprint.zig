@@ -147,15 +147,7 @@ pub const Imprint = struct {
 
     /// The longest learned state `prompt` resumes: its tokens a prefix, a row left, `starts` below it the prompt's own.
     pub fn best(m: *const Imprint, prompt: []const u32, starts: []const u32, planned: bool, longer_than: u32) ?*const Meta {
-        var out: ?*const Meta = null;
-        for (m.metas.items) |*x| {
-            if (x.at <= longer_than or x.tokens.len > prompt.len or x.at >= prompt.len) continue;
-            if (out != null and x.at <= out.?.at) continue;
-            if (!std.mem.eql(u32, prompt[0..x.tokens.len], x.tokens)) continue;
-            if (planned and !sameBelow(starts, x.starts, x.at)) continue;
-            out = x;
-        }
-        return out;
+        return @import("prompt_imprint_best.zig").best(Meta, m.metas.items, prompt, starts, planned, longer_than);
     }
 
     /// State `key` was read: the most recently used now.
@@ -421,11 +413,6 @@ fn cut(starts: []const u32, at: u32) []const u32 {
     var n: usize = 0;
     while (n < starts.len and starts[n] < at) n += 1;
     return starts[0..n];
-}
-
-/// Whether a prompt's chunk starts below `at` are the learned pass's (a planned family's state depends on them).
-fn sameBelow(starts: []const u32, learned: []const u32, at: u32) bool {
-    return std.mem.eql(u32, cut(starts, at), learned) and std.mem.indexOfScalar(u32, starts, at) != null;
 }
 
 /// An identity directory's name: 16 hex digits.

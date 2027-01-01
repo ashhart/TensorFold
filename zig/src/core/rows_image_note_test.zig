@@ -5,6 +5,7 @@ const pc = @import("prompt_cache.zig");
 const rows = @import("rows_store.zig");
 const fake = @import("rows_fake.zig");
 const notes = @import("prompt_cache_note.zig");
+const testing = std.testing;
 const a = std.testing.allocator;
 
 test "image note: one notice a conversation, along its marks and warm keeps; another prefix gets its own" {
@@ -50,4 +51,39 @@ test "image note: one notice a conversation, along its marks and warm keeps; ano
         try std.testing.expect(!rows.write.pending(r));
         try std.testing.expectEqual(@as(usize, 0), f.gathered);
     };
+}
+
+test "cache consolidation retires a queued target-only row and carries lifecycle metadata to the full row" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    defer a.free(root);
+    const tokens = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    var f: fake.Fake = .{ .gpa = a, .prompt = &tokens, .at = 4, .draftable = false };
+    var s = pc.Store.init(a, f.draftAwareSnapshots(), .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1 }, 1 << 30);
+    const r = try rows.attach(a, &s, .{ .root = root, .identity = 6546, .cap = 1 << 30, .daily = 1 << 30, .floor = 0, .lookahead = 1 });
+    r.second_sight = .{ .configured = true, .enabled = false };
+    defer r.deinit();
+    defer s.deinit();
+    s.disk = r;
+
+    try testing.expect(s.keepBorn(&tokens, 8, 4, null, &.{}, &.{}));
+    const target_only = s.entries.items[0];
+    target_only.shared = true;
+    target_only.branched = true;
+    target_only.rewind = true;
+    target_only.intermediate = true;
+    target_only.image_noted = true;
+    try testing.expectEqual(@as(usize, 1), r.queue.items.len);
+    try testing.expectEqual(target_only, r.queue.items[0].entry);
+
+    f.draftable = true;
+    s.draft_query = true;
+    try testing.expect(s.keepBorn(&tokens, 8, 4, null, &.{}, &.{}));
+    const full = s.findFor(&tokens, &.{}, &.{}, true) orelse return error.MissingFullRow;
+    try testing.expectEqual(@as(usize, 1), s.entries.items.len);
+    try testing.expectEqual(@as(usize, 1), r.queue.items.len);
+    try testing.expectEqual(full, r.queue.items[0].entry);
+    try testing.expect(full.shared and full.branched and full.rewind and full.intermediate and full.image_noted);
+    try testing.expectEqual(full.bytes, s.held);
 }

@@ -33,9 +33,83 @@ fn boundary(r: pc.Rules, len: usize, from: u32, user: u32, starts: []const u32, 
 }
 
 pub fn same(s: *const pc.Store, e: *const pc.Entry, prompt: []const u32, at: u32, lookahead: u32, spans: []const modes.Span) bool {
-    return !e.expired and e.at == at and e.tokens.len == @as(usize, at) + lookahead and
+    return !e.expired and e.salt == s.salt and e.at == at and e.tokens.len == @as(usize, at) + lookahead and
         e.tokens.len <= prompt.len and std.mem.eql(u32, e.tokens, prompt[0..e.tokens.len]) and
         modes.equal(e.decode_spans, spans, at) and @import("cache_images.zig").matches(s, e);
+}
+
+pub const LegacyCredit = enum { first_existing, prospective };
+
+/// The one existing physical image credited to each prospective logical checkpoint.
+pub const Credits = struct {
+    entries: std.ArrayList(*pc.Entry) = .empty,
+    bytes: u64 = 0,
+    physical: bool = false,
+    store: ?*const pc.Store = null,
+    prompt: []const u32 = &.{},
+    required: []const u32 = &.{},
+    spans: []const modes.Span = &.{},
+
+    pub fn deinit(c: *Credits, a: std.mem.Allocator) void {
+        c.entries.deinit(a);
+        c.* = .{};
+    }
+
+    pub fn includes(c: *const Credits, e: *const pc.Entry) bool {
+        if (c.physical) return std.mem.indexOfScalar(*pc.Entry, c.entries.items, @constCast(e)) != null;
+        const s = c.store orelse return false;
+        for (c.required) |at| if (same(s, e, c.prompt, at, s.rules.lookahead, c.spans)) return true;
+        return false;
+    }
+};
+
+/// Price prospective marks and any additional borrowed images still kept alive.
+pub fn creditRequired(
+    s: *pc.Store,
+    a: std.mem.Allocator,
+    prompt: []const u32,
+    required: []const u32,
+    spans: []const modes.Span,
+    legacy: LegacyCredit,
+    restored: ?*pc.Entry,
+) !Credits {
+    var out: Credits = .{ .physical = s.representationAware(), .store = s, .prompt = prompt, .required = required, .spans = spans };
+    errdefer out.deinit(a);
+    for (required) |at| {
+        var bytes = s.family.vtable.bytes(s.family.ptr, at);
+        if (out.physical) {
+            var selected: ?*pc.Entry = null;
+            var selected_priority: u8 = std.math.maxInt(u8);
+            for (s.entries.items) |e| {
+                if (!same(s, e, prompt, at, s.rules.lookahead, spans) or
+                    !s.representationSufficientFor(e, at, s.draft_query)) continue;
+                const candidate_priority: u8 = if (e == restored or e.borrowers > 0)
+                    0
+                else if (s.reservation_guard) |guard|
+                    if (guard.protects(s, e)) 1 else 2
+                else
+                    2;
+                if (selected == null or candidate_priority < selected_priority or
+                    (candidate_priority == selected_priority and e.bytes < selected.?.bytes))
+                {
+                    selected = e;
+                    selected_priority = candidate_priority;
+                }
+            }
+            if (selected) |e| {
+                bytes = @max(bytes, e.bytes);
+                try out.entries.append(a, e);
+            }
+        } else if (legacy == .first_existing) {
+            // Preserve the pre-representation-aware accounting and its first-match rule.
+            for (s.entries.items) |e| if (same(s, e, prompt, at, s.rules.lookahead, spans)) {
+                bytes = @max(bytes, e.bytes);
+                break;
+            };
+        }
+        out.bytes +|= bytes;
+    }
+    return out;
 }
 
 /// Takes ownership of marks only on success. Endpoint, rewind, other marks and outstanding borrows have priority.
@@ -55,22 +129,13 @@ pub fn add(s: *pc.Store, a: std.mem.Allocator, prompt: []const u32, from: u32, e
     for ([_]u32{ if (endpoint_bytes > 0 and endpoint_bytes <= s.budget) endpoint else 0, s.active_rewind_at }) |p| {
         if (p > 0 and std.mem.indexOfScalar(u32, required.items, p) == null) try required.append(a, p);
     }
-    var used: u64 = 0;
+    var credits = try creditRequired(s, a, prompt, required.items, spans, .first_existing, restored);
+    defer credits.deinit(a);
+    var used = credits.bytes;
     var slots: usize = required.items.len;
-    for (required.items) |p| {
-        var bytes = s.family.vtable.bytes(s.family.ptr, p);
-        for (s.entries.items) |e| if (same(s, e, prompt, p, s.rules.lookahead, spans)) {
-            bytes = @max(bytes, e.bytes);
-            break;
-        };
-        used +|= bytes;
-    }
     // Other in-flight restores cannot be evicted. The current restore has not been borrowed by lookup yet.
     for (s.entries.items) |e| if (e.borrowers > 0 or e == restored) {
-        const included = for (required.items) |p| {
-            if (same(s, e, prompt, p, s.rules.lookahead, spans)) break true;
-        } else false;
-        if (!included) {
+        if (!credits.includes(e)) {
             used +|= e.bytes;
             slots +|= 1;
         }

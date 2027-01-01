@@ -13,6 +13,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const sizes = @import("cuda_seq_bytes.zig").NS(S);
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
 
+        pub const qwen4_moe_shape = flashnext_geom.isQwen4Moe(S);
+        const flashnext_125b_shape = S.layers == 48 and S.dims == 2560 and S.experts == 512;
+
         const index_row = wt.index_dim * 2;
         const tail_bytes = wt.ple_tail_n * wt.wide * 2;
         /// The MTP head's cache: its own layer, whole on every rank.
@@ -215,12 +218,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return snap;
         }
 
-        /// After the pass ran past `snap.at`: the attention caches' first rows (and the head's) into `snap`, queued.
+        /// After the pass ran past `snap.at`: the attention caches represented by `snap` into it, queued.
         pub fn finish(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *Snap) !void {
             if (seq.fed < snap.at) return error.NotAtMark;
             if (!std.meta.eql(snap.extra, extraOf(seq))) return error.SnapShape;
-            if (d) |h| if (!snap.head or h.len < snap.at) return error.NotAtMark;
-            try move(stream, seq, d, snap.buf.ptr, snap.at, .rows);
+            const draft = if (snap.head) d orelse return error.NoHeadState else null;
+            if (draft) |h| if (h.len < snap.at) return error.NotAtMark;
+            try move(stream, seq, draft, snap.buf.ptr, snap.at, .rows);
         }
 
         /// `seq` becomes `snap`'s state; refused when it cannot hold it.
@@ -267,6 +271,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "a state's bytes: about 110 MiB of DeltaNet states and the n-gram tail, then 27 KiB a token" {
+            if (!flashnext_125b_shape) return;
             try std.testing.expectEqual(@as(usize, 12 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, false, .full) - bytes(0, false, .full));
             // a complete block of 4 adds its pooled row
             try std.testing.expectEqual(@as(usize, 12 * (4 * (2 * 2 * 256 * 2 + 128 * 2) + 128 * 2)), bytes(4, false, .full) - bytes(0, false, .full));
@@ -276,6 +281,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "a state at a rank's half of the heads: half the conv windows, states and KV rows, the indexer and the head's whole" {
+            if (!flashnext_125b_shape) return;
             const h = Heads.half;
             try std.testing.expectEqual(@as(usize, 36 * (3 * 5120 * 2 + 24 * 128 * 128 * 4) + 9 * 4 * 2560 * 2), bytes(0, false, h));
             try std.testing.expectEqual(@as(usize, 12 * (2 * 256 * 2 + 128 * 2)), bytes(1, false, h) - bytes(0, false, h));
@@ -301,6 +307,88 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectError(error.SnapShape, restore(stream, &seq, null, &kept));
                 try std.testing.expectEqual(@as(usize, 0), seq.fed);
             }
+        }
+
+        test "Qwen4 drafter rows in a 1M prompt ladder are an independently sized optional snapshot part" {
+            if (!qwen4_moe_shape) return;
+            const context: usize = 1_048_576;
+            const sample_tokens: usize = 65_536;
+            const drafter_per_token = (bytes(sample_tokens, true, .full) - bytes(sample_tokens, false, .full)) / sample_tokens;
+            try std.testing.expectEqual(drafter_per_token * context, bytes(context, true, .full) - bytes(context, false, .full));
+            var ladder_tokens: usize = 0;
+            var ladder_bytes: usize = 0;
+            for ([_]usize{ 65_536, 131_072, 262_144, 524_288 }) |at| {
+                ladder_tokens += at;
+                const saved = bytes(at, true, .full) - bytes(at, false, .full);
+                try std.testing.expectEqual(drafter_per_token * at, saved);
+                ladder_bytes += saved;
+            }
+            try std.testing.expectEqual(@as(usize, 983_040), ladder_tokens);
+            try std.testing.expectEqual(drafter_per_token * ladder_tokens, ladder_bytes);
+        }
+
+        test "Qwen4 cache and draft-window geometry match target, indexer, snapshot and spare bytes" {
+            if (!qwen4_moe_shape) return;
+            const context: usize = 1_048_576;
+            const sample_tokens: usize = 65_536;
+            const expected_drafter_per_token: usize =
+                2 * 2 * 256 * 2 + // BF16 K/V rows
+                128 * 2 + // raw indexer keys
+                128 * 2 / 4; // pooled indexer keys
+            const sampled_drafter_per_token =
+                (bytes(sample_tokens, true, .full) - bytes(sample_tokens, false, .full)) / sample_tokens;
+            const target_base: usize = 30 * (3 * 8192 * 2 + 32 * 128 * 128 * 4) + 9 * 8192 * 2;
+            const target_attention: usize = 10 * (context * (2 * 2 * 256 * 2 + 128 * 2) + context / 4 * 128 * 2);
+            try std.testing.expectEqual(@as(usize, 2368), expected_drafter_per_token);
+            try std.testing.expectEqual(expected_drafter_per_token, sampled_drafter_per_token);
+            try std.testing.expectEqual(@as(usize, 64_536_576), target_base);
+            try std.testing.expectEqual(@as(usize, 24_830_279_680), target_attention);
+            try std.testing.expectEqual(target_base + target_attention, bytes(context, false, .full));
+            try std.testing.expectEqual(
+                expected_drafter_per_token,
+                (bytes(context, true, .full) - bytes(context, false, .full)) / context,
+            );
+            try std.testing.expectEqual(
+                expected_drafter_per_token * context,
+                bytes(context, true, .full) - bytes(context, false, .full),
+            );
+
+            const target = order(4, false, .full);
+            const full = order(4, true, .full);
+            try std.testing.expectEqual(@as(usize, 4) * index_row, target.p[4].n); // raw indexer keys per attention layer
+            try std.testing.expectEqual(index_row, target.p[5].n); // one pooled row for four positions
+            try std.testing.expectEqual(@as(usize, 4) * index_row, full.p[9].n);
+            try std.testing.expectEqual(index_row, full.p[10].n);
+            try std.testing.expectEqual(wt.attn_n * 4 * index_row, target.p[4].layers * target.p[4].n);
+            try std.testing.expectEqual(wt.attn_n * index_row, target.p[5].layers * target.p[5].n);
+            try std.testing.expectEqual(@as(usize, 64_483_840), layout.tail(4));
+            var target_bytes: usize = 0;
+            for (target.p[0..target.len]) |p| target_bytes += p.layers * p.n;
+            var draft_bytes: usize = 0;
+            for (full.p[7..full.len]) |p| draft_bytes += p.layers * p.n;
+            try std.testing.expectEqual(bytes(4, false, .full), target_bytes);
+            try std.testing.expectEqual(bytes(4, true, .full) - bytes(4, false, .full), draft_bytes);
+
+            const draft_n = 16;
+            const rows = 1536;
+            const cap = 65_536;
+            try std.testing.expectEqual(@as(usize, 2_097_152), Draft.Layout.of(.full).state);
+            try std.testing.expectEqual(@as(usize, 62_914_560), 30 * Draft.Layout.of(.full).state); // DeltaNet spare buffers
+            const pool_bytes = 2 * sizes.kvBytes(cap, .full) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
+            try std.testing.expectEqual(pool_bytes, Draft.bytes(cap, draft_n, rows, .full) - Draft.bytes(0, draft_n, rows, .full));
+            try std.testing.expectEqual((7 + wt.linear_n) * 256, Draft.runBytes(draft_n, rows) - Draft.bytes(0, draft_n, rows, .full));
+        }
+
+        test "a target-only snapshot refuses a drafted restore before copying any rows" {
+            var driver: cuda.Driver = undefined;
+            const stream: cuda.Stream = .{ .d = &driver, .handle = null };
+            const kept: Snap = .{ .buf = .{ .d = &driver, .ptr = 0x100, .len = 1, .borrowed = true }, .at = 1, .history = .{ 8, 9 }, .head = false, .heads = .full };
+            var seq: prompt.Seq = .{ .heads = .full, .conv = &.{}, .state = &.{}, .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &driver, .ptr = 0, .len = 0 }, .history = .{ 0, 0 }, .fed = 0, .logits = &.{}, .cap = 8 };
+            var draft: Draft = undefined;
+            draft.cap = 8;
+            try std.testing.expectError(error.NoHeadState, restore(stream, &seq, &draft, &kept));
+            try std.testing.expectEqual(@as(usize, 0), seq.fed);
+            try std.testing.expectEqual([2]i64{ 0, 0 }, seq.history);
         }
 
         test {

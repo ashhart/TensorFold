@@ -131,7 +131,7 @@ test "prompt_cache why: frame_changed and image_changed, by identity and by a re
     const a = box.arena.allocator();
     _ = box.f.pass(&box.s, words[0..60], .{});
     try t.expect(box.s.keepBornFrame(&words, 100, 60, null, &.{}, &.{}, &.{}, 42));
-    const frame = try box.s.lookupUserFrame(a, &words, 100, 0, 0, 0, &.{}, &.{}, &.{}, &.{}, 43);
+    const frame = try box.s.lookupUserFrame(a, &words, 100, 0, 0, 0, &.{}, &.{}, &.{}, &.{}, 43, false);
     try expectWhy(.frame_changed, 60, 0, frame.why);
     const picture: Image = .{ .pixels = &.{}, .gh = 2, .gw = 2, .at = 10, .tokens = 4, .hash = 7 };
     var other = picture;

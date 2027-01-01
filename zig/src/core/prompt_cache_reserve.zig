@@ -3,9 +3,14 @@ const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const modes = @import("cache_modes.zig");
 const images = @import("cache_images.zig");
-const others = @import("prompt_cache_others.zig");
 const policy = @import("prompt_cache_policy.zig");
+const rows_pin = @import("rows_pin.zig");
 pub const Room = struct { bytes: u64 = 0, slots: usize = 0 };
+/// Free family storage retained for later saves.
+pub fn spare(s: *const pc.Store) u64 {
+    return if (s.family.vtable.spare) |f| f(s.family.ptr) else 0;
+}
+
 pub const Guard = struct {
     ctx: *anyopaque,
     needed: *const fn (*anyopaque, *const pc.Entry) bool,
@@ -28,13 +33,13 @@ pub const Guard = struct {
 
 /// Bytes a new state at `at` would take: 0 when it is already kept.
 fn newBytes(s: *const pc.Store, prompt: []const u32, at: u32, spans: []const modes.Span) u64 {
-    return if (exists(s, prompt, at, spans)) 0 else s.family.vtable.bytes(s.family.ptr, at);
+    return if (exists(s, prompt, at, spans, s.draft_query)) 0 else s.family.vtable.bytes(s.family.ptr, at);
 }
 
-fn exists(s: *const pc.Store, prompt: []const u32, at: u32, spans: []const modes.Span) bool {
+fn exists(s: *const pc.Store, prompt: []const u32, at: u32, spans: []const modes.Span, drafted: bool) bool {
     const n = @as(usize, at) + s.rules.lookahead;
     for (s.entries.items) |e| {
-        if (!e.expired and e.salt == s.salt and e.at == at and e.tokens.len == n and n <= prompt.len and
+        if (!e.expired and e.salt == s.salt and s.representationSufficientFor(e, at, drafted) and e.at == at and e.tokens.len == n and n <= prompt.len and
             std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e))
             return true;
     }
@@ -42,9 +47,10 @@ fn exists(s: *const pc.Store, prompt: []const u32, at: u32, spans: []const modes
 }
 
 /// The current restore funds its replacement only when no borrow, spill pin or branch will still need it.
-fn reclaimable(s: *const pc.Store, from: ?*pc.Entry, prompt: []const u32, born: u32) Room {
+fn reclaimable(s: *const pc.Store, from: ?*pc.Entry, prompt: []const u32, born: u32, replacement_at: ?u32) Room {
     const e = from orelse return .{};
-    if (e.borrowers > 0 or e.spill_pins > 0 or !policy.redundant(s, e, prompt, born)) return .{};
+    const replacement_draftable = if (replacement_at) |at| s.draftableAt(at, s.draft_query) else !s.draft_query;
+    if (e.borrowers > 0 or e.spill_pins > 0 or !policy.redundantAt(s, e, prompt, born, replacement_at, replacement_draftable)) return .{};
     if (policy.continuedLater(s, e) and !std.mem.eql(u32, prompt, e.last)) return .{};
     if (s.reservation_guard) |g| if (g.protects(s, e)) return .{};
     return .{ .bytes = e.bytes, .slots = 1 };
@@ -63,8 +69,8 @@ pub fn evictable(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, spil
     return out;
 }
 
-fn future(s: *const pc.Store, from: ?*pc.Entry, prompt: []const u32, born: u32) Room {
-    const credit = reclaimable(s, from, prompt, born);
+fn future(s: *const pc.Store, from: ?*pc.Entry, prompt: []const u32, born: u32, replacement_at: ?u32) Room {
+    const credit = reclaimable(s, from, prompt, born, replacement_at);
     const promised: Room = if (s.reservation_guard) |g| g.promised else .{};
     return .{ .bytes = (s.budget -| s.held) +| credit.bytes -| promised.bytes, .slots = (s.most -| s.entries.items.len) +| credit.slots -| promised.slots };
 }
@@ -124,12 +130,14 @@ pub fn reserve(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, m
     }
     var need: u64 = 0;
     var new: usize = 0;
-    for (marks) |at| if (!exists(s, prompt, at, spans)) {
+    for (marks) |at| if (!exists(s, prompt, at, spans, s.draft_query)) {
         need += s.family.vtable.bytes(s.family.ptr, at);
         new += 1;
     };
     while ((!s.family.vtable.compressed_ram and s.held + need > s.budget) or s.entries.items.len + @min(new, s.most) > s.most) {
-        const i = others.victim(s, from, prompt, born, need, @min(new, s.most)) orelse return;
+        const at: ?u32 = if (marks.len == 0) null else marks[marks.len - 1];
+        const can_draft = if (at) |p| s.draftableAt(p, s.draft_query) else !s.draft_query;
+        const i = rows_pin.victimOthersAt(s, from, prompt, born, need, @min(new, s.most), at, can_draft) orelse return;
         s.remove(i);
         s.counts.evicted += 1;
     }
@@ -145,43 +153,31 @@ const KeepRewinds = struct {
     }
 };
 
-/// Evict for one guarded priority state at `at` (null: none), after `ahead` bytes and `ahead_slots` earlier states.
+/// Evict for one guarded priority state at `at` (null: none), after earlier priority states.
 fn reserveOneCount(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, place: ?u32, spans: []const modes.Span, ahead: u64, ahead_slots: usize) void {
     const at = place orelse return;
-    if (exists(s, prompt, at, spans)) return;
-    makeRoom(s, prompt, born, from, .{ .bytes = s.family.vtable.bytes(s.family.ptr, at) + ahead, .slots = ahead_slots + 1 }, reclaimable(s, from, prompt, born));
+    if (exists(s, prompt, at, spans, s.draft_query)) return;
+    const need = Room{ .bytes = s.family.vtable.bytes(s.family.ptr, at) + ahead, .slots = ahead_slots + 1 };
+    makeRoom(s, prompt, born, from, need, reclaimable(s, from, prompt, born, at), at);
 }
 
-fn makeRoom(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, need: Room, credit: Room) void {
-    if (need.bytes > s.budget or need.slots > s.most) return;
-    const promised = s.reservation_guard.?.promised;
-    // Preserve deficits: freeing a state must pay the other jobs' promises before this state can fit.
-    var bytes: i128 = @as(i128, s.budget) - s.held + credit.bytes - promised.bytes;
-    var slots: i128 = @as(i128, s.most) - s.entries.items.len + credit.slots - promised.slots;
-    const can = evictable(s, from, prompt, .immediate);
-    if (bytes + can.bytes < need.bytes or slots + can.slots < need.slots) return;
-    while (bytes < need.bytes or slots < need.slots) {
-        // The proof above includes restore credit and promises; the save-side fits check does not.
-        const i = policy.victimIn(s, from, prompt, born, s.keep_others) orelse return;
-        bytes += s.entries.items[i].bytes;
-        slots += 1;
-        s.remove(i);
-        s.counts.evicted += 1;
-    }
-}
-
-// An extension may be evicted for the fallback. Only this request itself can guarantee its restore stays redundant.
-fn fallbackCredit(s: *const pc.Store, from: ?*pc.Entry, prompt: []const u32, born: u32) Room {
+// Kept for the explicit budget-fallback module and its regression tests; lookup admission uses `fitting` directly.
+fn fallbackCredit(s: *const pc.Store, from: ?*pc.Entry, prompt: []const u32, born: u32, marks: []const u32) Room {
+    const replacement_at: ?u32 = if (marks.len == 0) null else marks[marks.len - 1];
+    const replacement_draftable = if (replacement_at) |at| s.draftableAt(at, s.draft_query) else !s.draft_query;
     const e = from orelse return .{};
     if (born < e.born or (born == e.born and e.rewind) or prompt.len <= e.tokens.len) return .{};
-    return reclaimable(s, from, prompt, born);
+    if (e.borrowers > 0 or e.spill_pins > 0 or !policy.redundantAt(s, e, prompt, born, replacement_at, replacement_draftable)) return .{};
+    if (policy.continuedLater(s, e) and !std.mem.eql(u32, prompt, e.last)) return .{};
+    if (s.reservation_guard) |g| if (g.protects(s, e)) return .{};
+    return .{ .bytes = e.bytes, .slots = 1 };
 }
 
-/// Additional copies after admitted marks, protected restores, promises and unreusable spare storage.
+/// Room left for one earlier fallback after admitted marks, promises and unreusable spare storage.
 pub fn fallbackRoom(s: *const pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, marks: []const u32, spans: []const modes.Span) Room {
     const reusable = s.family.vtable.reuses != null and s.family.vtable.charged != null;
     const fixed_spare = s.family.vtable.trim == null and !reusable;
-    const credit = fallbackCredit(s, from, prompt, born);
+    const credit = fallbackCredit(s, from, prompt, born, marks);
     const can = evictable(s, from, prompt, .immediate);
     const promised: Room = if (s.reservation_guard) |g| g.promised else .{};
     const freeable = !fixed_spare or s.family.vtable.spare == null;
@@ -197,7 +193,32 @@ pub fn fallbackRoom(s: *const pc.Store, prompt: []const u32, born: u32, from: ?*
     return .{ .bytes = @intCast(@max(0, bytes)), .slots = @intCast(@max(0, slots)) };
 }
 
-/// A fallback never removes an admitted cold cut: reserve their combined copies before fitting again.
+fn makeRoom(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, need: Room, credit: Room, replacement_at: ?u32) void {
+    if (need.bytes > s.budget or need.slots > s.most) return;
+    const promised = s.reservation_guard.?.promised;
+    var bytes: i128 = @as(i128, s.budget) - s.held + credit.bytes - promised.bytes;
+    var slots: i128 = @as(i128, s.most) - s.entries.items.len + credit.slots - promised.slots;
+    const need_bytes: i128 = @intCast(need.bytes);
+    const need_slots: i128 = @intCast(need.slots);
+    var can = evictable(s, from, prompt, .immediate);
+    if (bytes + @as(i128, @intCast(can.bytes)) < need_bytes or slots + @as(i128, @intCast(can.slots)) < need_slots) {
+        const after_fence = evictable(s, from, prompt, .after_fence);
+        if (bytes + @as(i128, @intCast(after_fence.bytes)) < need_bytes or slots + @as(i128, @intCast(after_fence.slots)) < need_slots) return;
+        if (!rows_pin.finishAndFence(s)) return;
+        can = evictable(s, from, prompt, .immediate);
+        if (bytes + @as(i128, @intCast(can.bytes)) < need_bytes or slots + @as(i128, @intCast(can.slots)) < need_slots) return;
+    }
+    while (bytes < need_bytes or slots < need_slots) {
+        const draftable = if (replacement_at) |at| s.draftableAt(at, s.draft_query) else !s.draft_query;
+        const i = rows_pin.victimInAt(s, from, prompt, born, s.keep_others, replacement_at, draftable) orelse return;
+        bytes += s.entries.items[i].bytes;
+        slots += 1;
+        s.remove(i);
+        s.counts.evicted += 1;
+    }
+}
+
+/// Reserve the admitted cold cuts together before asking the fitting planner for a fallback.
 pub fn reserveFallback(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, marks: []const u32, spans: []const modes.Span) void {
     if (s.reservation_guard == null) return reserve(s, prompt, born, from, marks, spans, 0);
     var need: Room = .{};
@@ -206,13 +227,14 @@ pub fn reserveFallback(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.
         need.bytes +|= n;
         need.slots +|= @intFromBool(n > 0);
     }
-    makeRoom(s, prompt, born, from, need, fallbackCredit(s, from, prompt, born));
+    const replacement_at: ?u32 = if (marks.len == 0) null else marks[marks.len - 1];
+    makeRoom(s, prompt, born, from, need, fallbackCredit(s, from, prompt, born, marks), replacement_at);
 }
 
 /// The bytes and slots `marks` take as new states: what a lookup's promise holds for them.
 pub fn roomFor(s: *const pc.Store, prompt: []const u32, marks: []const u32, spans: []const modes.Span) Room {
     var used: Room = .{};
-    for (marks) |at| if (!exists(s, prompt, at, spans)) {
+    for (marks) |at| if (!exists(s, prompt, at, spans, s.draft_query)) {
         used.bytes +|= s.family.vtable.bytes(s.family.ptr, at);
         used.slots +|= 1;
     };
@@ -234,7 +256,7 @@ pub fn fitting(s: *pc.Store, a: std.mem.Allocator, prompt: []const u32, marks: [
     defer a.free(marks);
     var out: std.ArrayList(u32) = .empty;
     errdefer out.deinit(a);
-    var room = future(s, from, prompt, born);
+    var room = future(s, from, prompt, born, endpoint);
     const end = priority(marks, endpoint);
     if (end) |at| try admit(s, a, &out, &room, prompt, at, spans);
     const rewind = rewindPriority(s, marks, endpoint); // with message starts: the next question's state
@@ -249,9 +271,29 @@ pub fn fitting(s: *pc.Store, a: std.mem.Allocator, prompt: []const u32, marks: [
     s.counts.trimmed += marks.len - fitted.len;
     if (s.reservation_guard.?.promise) |promise| {
         const used = roomFor(s, prompt, fitted, spans);
-        const credit = reclaimable(s, from, prompt, born);
+        const credit = reclaimable(s, from, prompt, born, endpoint);
         promise.* = .{ .bytes = used.bytes -| credit.bytes, .slots = used.slots -| credit.slots };
     }
     std.mem.sort(u32, fitted, {}, std.sort.asc(u32));
     return fitted;
+}
+
+test "reservation treats a matching prefix from another cache salt as a new checkpoint" {
+    const Fake = @import("prompt_cache_fake.zig").Fake;
+    const a = std.testing.allocator;
+    var f: Fake = .{ .gpa = a, .draft_state = true, .full_extra_bytes = 100 };
+    var s = pc.Store.init(a, f.draftAwareSnapshots(), .{ .lookahead = 1, .min_prompt = 0 }, 1 << 20);
+    defer s.deinit();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    s.salt = 41;
+    f.at = 4;
+    try std.testing.expect(s.keepBorn(&prompt, 8, 4, null, &.{}, &.{}));
+    const borrowed = s.entries.items[0];
+    borrowed.borrowers = 1;
+    s.salt = 42;
+    s.draft_query = true;
+
+    try std.testing.expect(!exists(&s, &prompt, 4, &.{}, true));
+    try std.testing.expectEqual(s.family.vtable.bytes(s.family.ptr, 4), newBytes(&s, &prompt, 4, &.{}));
+    s.release(borrowed);
 }

@@ -13,7 +13,7 @@ const mtp_row = 4;
 const ring_row = 4;
 
 /// A kept state: its position and image.
-pub const Kept = struct { at: u32, img: []u8 };
+pub const Kept = struct { at: u32, img: []u8, draftable: bool = true };
 
 /// The error every copy fails with once `after` of them have succeeded.
 pub const Fault = struct { after: usize, err: anyerror };
@@ -30,6 +30,7 @@ pub const Fake = struct {
     sum: u64 = 0,
     restored_ok: bool = true, // every restore so far equalled the image a fresh pass gives
     refuse: bool = false, // every restore of a kept state fails, as a backend's copy refusal
+    draftable: bool = true, // used by the representation-aware rows fixture below
     live: usize = 0,
     blanks: usize = 0,
     slots: ?usize = null, // a family whose states each take one of so many slots (Nemotron CUDA's): past them, none
@@ -40,6 +41,28 @@ pub const Fake = struct {
     pub fn snapshots(f: *Fake) pc.Snapshots {
         return .{ .ptr = f, .vtable = &.{ .bytes = bytesFn, .save = saveFn, .restore = restoreFn, .drop = dropFn, .rows = &.{ .parts = partsFn, .gather = gatherFn, .blank = blankFn, .scatter = scatterFn } } };
     }
+
+    /// The same row fixture with target-only/full representation metadata for cache lifetime tests.
+    pub fn draftAwareSnapshots(f: *Fake) pc.Snapshots {
+        return .{ .ptr = f, .vtable = &.{
+            .bytes = bytesFn,
+            .save = saveFn,
+            .restore = restoreFn,
+            .drop = dropFn,
+            .draftable = draftableFn,
+            .draftable_at = draftableAtFn,
+            .representation_aware = representationAwareFn,
+            .rows = &draftImage,
+        } };
+    }
+
+    const draftImage: rows.Image = .{
+        .parts = partsFn,
+        .gather = gatherFn,
+        .blank = blankFn,
+        .scatter = scatterFn,
+        .whole = wholeFn,
+    };
 
     fn of(ptr: *anyopaque) *Fake {
         return @ptrCast(@alignCast(ptr));
@@ -104,13 +127,30 @@ pub const Fake = struct {
     fn bytesFn(ptr: *anyopaque, at: u32) u64 {
         return imageBytes(at) + of(ptr).padding;
     }
+
+    fn draftableFn(_: *anyopaque, saved: pc.Saved) bool {
+        return (@as(*Kept, @ptrCast(@alignCast(saved)))).draftable;
+    }
+
+    fn draftableAtFn(ptr: *anyopaque, _: u32, _: bool) bool {
+        return of(ptr).draftable;
+    }
+
+    fn representationAwareFn(_: *anyopaque) bool {
+        return true;
+    }
+
+    fn wholeFn(_: *anyopaque, saved: pc.Saved) bool {
+        return (@as(*Kept, @ptrCast(@alignCast(saved)))).draftable;
+    }
+
     fn saveFn(ptr: *anyopaque, _: ?*anyopaque, at: u32) anyerror!pc.Saved {
         const f = of(ptr);
         if (at != f.at) return error.NotAtMark;
         if (f.slots) |n| if (f.live >= n) return error.NoSnapshotSlot;
         const k = try f.gpa.create(Kept);
         errdefer f.gpa.destroy(k);
-        k.* = .{ .at = at, .img = try f.gpa.alloc(u8, imageBytes(at) + f.padding) };
+        k.* = .{ .at = at, .img = try f.gpa.alloc(u8, imageBytes(at) + f.padding), .draftable = f.draftable };
         f.build(at, k.img);
         f.live += 1;
         return k;

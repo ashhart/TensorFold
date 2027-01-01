@@ -136,6 +136,7 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const cwd = std.Io.Dir.cwd();
     errdefer cwd.rename(used, cwd, dir, h.io) catch {}; // a failed install gives the bundle back, as before
     e.saved = rows.read.read(r, 0) catch return error.HandoverCorrupt;
+    e.draftable = s.savedDraftable(e.saved);
     if (s.family.vtable.charged) |f| e.bytes = f(s.family.ptr, e.saved);
     @import("prompt_cache_index.zig").add(s, e) catch |err| {
         s.family.vtable.drop(s.family.ptr, e.saved);

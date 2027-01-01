@@ -36,13 +36,9 @@ fn age(s: *const pc.Store, e: *const pc.Entry) u64 {
     return (s.clock -| e.used) -| (@as(u64, 8) * e.resume_credit);
 }
 
-pub fn victim(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, native: usize) usize {
-    return victimEligible(s, skip, prompt, born, own_only, native, null);
-}
-
-/// The same decayed credit and tie order, restricted to the caller's eligible candidates.
-pub fn victimEligible(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, native: usize, eligibility: ?policy.Eligibility) usize {
-    if (policy.redundant(s, s.entries.items[native], prompt, born)) return native;
+/// The same decayed credit and tie order, restricted to replacement-compatible candidates.
+pub fn victim(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, native: usize, candidate_at: ?u32, candidate_draftable: bool, eligibility: ?policy.Eligibility) usize {
+    if (policy.redundantAt(s, s.entries.items[native], prompt, born, candidate_at, candidate_draftable)) return native;
     var best = native;
     for (s.entries.items, 0..) |e, i| {
         if (e.borrowers > 0 or e.spill_pins > 0 or e == skip) continue;
@@ -59,4 +55,9 @@ pub fn victimEligible(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32,
         }
     }
     return best;
+}
+
+/// The legacy eligibility-only entry point, used by policy callers without a known replacement position.
+pub fn victimEligible(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, native: usize, eligibility: ?policy.Eligibility) usize {
+    return victim(s, skip, prompt, born, own_only, native, null, !s.representationAware(), eligibility);
 }

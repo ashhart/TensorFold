@@ -56,3 +56,49 @@ test "rows serial: two states read back from disk carry their own serials, and a
     try t.expect(s.reborrow(serial) == null);
     try t.expectEqual(@as(u32, 0), read[0].borrowers);
 }
+
+test "rows serial: a plain disk restore keeps its target-only representation during later drafted lookup" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(dir);
+    var prompt: [2000]u32 = undefined;
+    for (&prompt, 0..) |*token, i| token.* = @intCast(17 + i * 3);
+    var f: fake.Fake = .{ .gpa = a, .prompt = &prompt, .at = 1400 };
+    const Disk = struct {
+        fn targetOnly(_: *anyopaque, _: u32) bool {
+            return false;
+        }
+        fn scatter(ptr: *anyopaque, saved: pc.Saved, ranges: []const rows.image.Range, in: []const u8) anyerror!void {
+            const kept: *fake.Kept = @ptrCast(@alignCast(saved));
+            kept.draftable = false;
+            const source: *fake.Fake = @ptrCast(@alignCast(ptr));
+            try source.snapshots().vtable.rows.?.scatter(ptr, saved, ranges, in);
+        }
+    };
+    var family = f.draftAwareSnapshots();
+    var table = family.vtable.*;
+    var img = table.rows.?.*;
+    img.scatter = Disk.scatter;
+    table.rows = &img;
+    table.disk_draftable = Disk.targetOnly;
+    family.vtable = &table;
+    {
+        const r = try rows.Rows.open(a, family, options(dir));
+        defer r.deinit();
+        var s = pc.Store.init(a, family, rules, 1 << 30);
+        defer s.deinit();
+        s.disk = r;
+        try t.expect(s.keep(&prompt, 1400, null, &.{}, &.{}));
+        while (rows.write.step(r)) {}
+    }
+    const r = try rows.Rows.open(a, family, options(dir));
+    defer r.deinit();
+    var s = pc.Store.init(a, family, rules, 1 << 30);
+    defer s.deinit();
+    s.disk = r;
+    const plain = rows.read.recall(&s, &prompt, prompt.len, &.{}, &.{}, null) orelse return error.NotReadBack;
+    try t.expect(!plain.draftable);
+    try t.expect(s.findFor(&prompt, &.{}, &.{}, false) == plain);
+    try t.expect(s.findFor(&prompt, &.{}, &.{}, true) == null);
+}

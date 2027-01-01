@@ -31,6 +31,7 @@ pub fn Kept(comptime V: type) type {
             .parts = parts,
             .gather = gather,
             .blank = blank,
+            .blank_bytes = if (@hasDecl(V, "blankBytes")) blankBytes else null,
             .scatter = scatter,
             .whole = if (@hasDecl(V, "whole")) whole else null,
         };
@@ -119,6 +120,10 @@ pub fn Kept(comptime V: type) type {
 
         fn blank(ptr: *anyopaque, at: u32) anyerror!Saved {
             return @ptrCast(try V.blank(of(ptr), at));
+        }
+
+        fn blankBytes(ptr: *anyopaque, at: u32) u64 {
+            return V.blankBytes(of(ptr), at);
         }
 
         fn whole(ptr: *anyopaque, saved: Saved) bool {

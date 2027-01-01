@@ -264,6 +264,33 @@ test "cache budget fallback: state sizes need not be monotone and holds or absen
     }
 }
 
+test "cache budget fallback: keep the right representation for drafted and plain selective queries" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ids = try words(a, 524_290);
+    var f: Fake = .{ .gpa = t.allocator, .full_extra_bytes = 100_000, .draftable_through = 131_072 };
+    var s = pc.Store.init(t.allocator, f.draftAwareSnapshots(), .{ .planned = true, .grid = 8192, .lookahead = 1, .min_prompt = 0 }, 100 + 262_144);
+    defer s.deinit();
+    for ([_]struct { drafted: bool, want: u32 }{
+        .{ .drafted = true, .want = 131_072 },
+        .{ .drafted = false, .want = 262_144 },
+    }) |case| {
+        s.draft_query = case.drafted;
+        const got = try pc.budget_fallback.add(&s, a, &.{}, .{
+            .prompt = ids,
+            .born = @intCast(ids.len),
+            .from = 0,
+            .endpoint = 524_289,
+            .requested = true,
+            .starts = &.{},
+            .spans = &.{},
+            .restored = null,
+        });
+        try t.expectEqualSlices(u32, &.{case.want}, got);
+    }
+}
+
 test "cache budget fallback: lookahead, decoded spans, image identities, frames and salt still key the state" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -277,7 +304,7 @@ test "cache budget fallback: lookahead, decoded spans, image identities, frames 
     const Image = @import("lanes").stream.Image;
     const image: Image = .{ .pixels = &.{}, .gh = 2, .gw = 2, .at = 512, .tokens = 1, .hash = 7 };
     const spans: []const @import("cache_modes.zig").Span = &.{.{ 100, 200 }};
-    const p = try s.lookupUserFrame(a, ids, @intCast(ids.len), 12705, 0, 0, &.{}, &.{}, spans, &.{image}, 42);
+    const p = try s.lookupUserFrame(a, ids, @intCast(ids.len), 12705, 0, 0, &.{}, &.{}, spans, &.{image}, 42, false);
     try t.expectEqualSlices(u32, &.{8192}, p.marks);
     f.at = 8192;
     try t.expect(s.keepBornFrame(ids, @intCast(ids.len), 8192, null, &.{}, spans, &.{image}, 42));
@@ -285,7 +312,7 @@ test "cache budget fallback: lookahead, decoded spans, image identities, frames 
     entry.borrowers = 1; // miss probes cannot evict the state whose different identities they test
     defer s.release(entry);
     try t.expectEqual(@as(usize, 8193), entry.tokens.len);
-    const good = try s.lookupUserFrame(a, ids, @intCast(ids.len), 12705, 0, 0, &.{}, &.{}, spans, &.{image}, 42);
+    const good = try s.lookupUserFrame(a, ids, @intCast(ids.len), 12705, 0, 0, &.{}, &.{}, spans, &.{image}, 42, false);
     try t.expectEqual(entry, good.entry.?);
     s.release(good.entry.?);
     const edited = try a.dupe(u32, ids);
@@ -294,7 +321,7 @@ test "cache budget fallback: lookahead, decoded spans, image identities, frames 
         var changed_image = image;
         if (mode == 2) changed_image.hash += 1;
         if (mode == 4) s.salt = 1;
-        const miss = try s.lookupUserFrame(a, if (mode == 0) edited else ids, @intCast(ids.len), 12705, 0, 0, &.{}, &.{}, if (mode == 1) &.{.{ 100, 201 }} else spans, &.{changed_image}, if (mode == 3) 43 else 42);
+        const miss = try s.lookupUserFrame(a, if (mode == 0) edited else ids, @intCast(ids.len), 12705, 0, 0, &.{}, &.{}, if (mode == 1) &.{.{ 100, 201 }} else spans, &.{changed_image}, if (mode == 3) 43 else 42, false);
         try t.expect(miss.entry == null);
     }
 }

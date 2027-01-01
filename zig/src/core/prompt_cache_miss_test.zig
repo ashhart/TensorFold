@@ -264,7 +264,7 @@ test "miss reasons: a different pre-image frame says frame_changed" {
     f.at = 8;
     const image = [_]Image{img(7)};
     _ = store.keepBornFrame(prompt, 12, 8, null, &.{}, &.{}, &image, 1);
-    const l = try store.lookupUserFrame(arena.allocator(), prompt, 12, 0, 0, 0, &.{}, &.{}, &.{}, &image, 2);
+    const l = try store.lookupUserFrame(arena.allocator(), prompt, 12, 0, 0, 0, &.{}, &.{}, &.{}, &image, 2, false);
     try std.testing.expectEqual(miss.Reason.frame_changed, l.miss.?.reason);
 }
 

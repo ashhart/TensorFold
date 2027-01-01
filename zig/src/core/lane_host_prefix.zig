@@ -65,7 +65,7 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
     store.salt = r.cacheSalt();
     defer store.salt = previous_salt;
     const key = exports.resumable(r);
-    const have: u32 = if (store.find(key, r.chunks, spans)) |e| e.at else 0;
+    const have: u32 = if (store.findFor(key, r.chunks, spans, r.drafts)) |e| e.at else 0;
     const least = have +| @max(store.rules.min_gap, 1); // a cut this far past what is kept already
     var best: Waiting = .{};
     for (h.filling.items) |l| { // admitted fills never wait, so the oldest always runs
@@ -77,14 +77,17 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
         }
         if (!l.started or l.prefilled != null or l.request.background or !keyed(l.request) or l.request.cacheSalt() != r.cacheSalt()) continue;
         if (l.stream.reuse.pulled) continue; // a fresh pull has no eligible earlier mark
-        // single-flight whole fills join only at a resumable handoff cut; off-grid cuts never keep a twin's state
-        if (joinable(h, r, spans, l) and exports.keeps(l, l.cut[0]) and room(h, job, l) and l.marks.len > 0 and store.most != 0) {
+        // Whole fills join only where the waiter can resume the saved representation.
+        if (l.marks.len > 0 and store.most != 0 and joinable(h, r, spans, l) and exports.keeps(l, l.cut[0]) and
+            (!r.drafts or store.draftableAt(l.cut[0], l.request.drafts)) and room(h, job, l))
+        {
             best = .{ .leader = l, .id = l.id, .whole = true };
             break; // filling order: the oldest leader
         }
         for (l.marks) |at| {
             // a pass that began past a mark (slot 0's in-place resume, unseen by the plan) never stands there
             if (at <= l.reached or at <= l.stream.cached or at < least or at <= best.at) continue;
+            if (r.drafts and !store.draftableAt(at, l.request.drafts)) continue;
             if (!exports.keeps(l, at)) continue; // a handoff's cut is kept only where its store resumes it
             if (store.wouldServe(key, r.chunks, spans, l.request.cacheKey(), h.spans(l.request), at))
                 best = .{ .leader = l, .id = l.id, .at = at };

@@ -11,6 +11,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const rows = api.prompt_cache.rows;
         const sh = snap.shape;
         const Allocator = std.mem.Allocator;
+        const SnapshotPolicy = @import("cuda_lanes_snap.zig").NS(S).SnapshotPolicy;
+
+        /// Persistent row chains use one fixed layout. Selective omission remains a RAM-cache policy only.
+        fn includesHead(has_head: bool, _: SnapshotPolicy, _: u32) bool {
+            return has_head;
+        }
+
+        fn retainedHead(c: anytype, at: u32) bool {
+            return includesHead(c.head != null, c.snapshot_policy, at);
+        }
+
+        fn wholeLayout(model_has_head: bool, saved_has_head: bool, rank_id: u64, full_heads: bool) bool {
+            return saved_has_head == model_has_head and rank_id == 0 and full_heads;
+        }
 
         const words = 32; // the n-gram history, the position, whether the MTP head's rows follow
 
@@ -77,7 +91,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
 
                 pub fn parts(c: *const Target, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
-                    try body(at, c.head != null, out, a);
+                    try body(at, retainedHead(c, at), out, a);
                 }
 
                 pub fn save(c: *Target, s: *lanes.Stream, at: u32) !*State {
@@ -88,7 +102,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     F.snap_drop(c, st);
                 }
 
-                /// A device buffer for `at` tokens with the head's rows if this server drafts, filled by `scatter`.
+                /// Persistent snapshots use the uniform full layout, filled by `scatter`.
                 pub fn blank(c: *Target, at: u32) !*State {
                     const head = c.head != null;
                     const st = try c.gpa.create(snap.Snap);
@@ -97,13 +111,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return st;
                 }
 
+                /// Admission reserves the exact full image that `blank` allocates, independent of the RAM keep policy.
+                pub fn blankBytes(c: *const Target, at: u32) u64 {
+                    return @intCast(snap.bytes(at, c.head != null, .full));
+                }
+
                 /// A state from a stream that did not draft lacks the head's rows: off disk.
                 pub fn whole(c: *const Target, st: *const State) bool {
                     // a state with --loop-adapter extra slots has no disk image (partsOf names model layers)
-                    return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full) and std.meta.eql(st.extra, snap.no_extra);
+                    return wholeLayout(c.head != null, st.head, st.rank_id, st.heads.eql(.full)) and std.meta.eql(st.extra, snap.no_extra);
                 }
 
-                /// What else the states depend on: whether the MTP head's rows are part of them.
+                /// Drafter presence determines the uniform persistent row layout.
                 pub fn facts(c: *const Target) [1]u64 {
                     return .{@intFromBool(c.head != null)};
                 }
@@ -196,6 +215,33 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectEqual(@as(u64, snap.bytes(at, head, .full)), moved);
                 try std.testing.expectEqual(rows.image.imageBytes(parts.items), off);
             };
+        }
+
+        test "the disk row image keeps a uniform full layout across selective RAM marks" {
+            const a = std.testing.allocator;
+            try std.testing.expect(!includesHead(false, .full, 256));
+            try std.testing.expect(!wholeLayout(true, false, 0, true)); // a target-only RAM mark is not persistent
+            try std.testing.expect(wholeLayout(true, true, 0, true));
+            try std.testing.expect(wholeLayout(false, false, 0, true));
+            try std.testing.expect(!wholeLayout(true, true, 1, true));
+            try std.testing.expect(!wholeLayout(true, true, 0, false));
+            for ([_]u32{ 262_144, 512 * 1024, 1_048_576 }) |at| {
+                var full: std.ArrayList(rows.image.Part) = .empty;
+                defer full.deinit(a);
+                var selective: std.ArrayList(rows.image.Part) = .empty;
+                defer selective.deinit(a);
+                const has_head = includesHead(true, .selective, at);
+                try partsOf(at, includesHead(true, .full, at), &full, a);
+                try partsOf(at, has_head, &selective, a);
+                try std.testing.expectEqual(words + snap.bytes(at, true, .full), rows.image.imageBytes(full.items));
+                try std.testing.expectEqual(rows.image.imageBytes(full.items), rows.image.imageBytes(selective.items));
+                try std.testing.expectEqual(full.items.len, selective.items.len);
+                for (full.items, selective.items) |expected, actual| {
+                    try std.testing.expectEqual(expected.bytes, actual.bytes);
+                    try std.testing.expectEqual(expected.row, actual.row);
+                    try std.testing.expectEqual(expected.per, actual.per);
+                }
+            }
         }
     };
 }

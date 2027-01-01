@@ -35,3 +35,40 @@ test "repeat cache: first computes, second keeps, third resumes with identical s
     const chat = try store.marks(arena.allocator(), &prompt, 0, 12, &.{}, &.{}, &.{});
     try std.testing.expectEqualSlices(u32, &.{12}, chat);
 }
+
+test "a repeated raw drafted completion keeps and resumes its nearest full Qwen4 rung" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 139_373);
+    for (prompt, 0..) |*token, i| token.* = @intCast(i + 1);
+    const rules: pc.Rules = .{
+        .repeat_min = 16,
+        .min_prompt = 0,
+        .min_gap = 256,
+        .lookahead = 1,
+        .intermediate = 8192,
+        .intermediate_most = 4,
+        .intermediate_min = 32_768,
+    };
+    var f: fake.Fake = .{ .gpa = gpa, .full_extra_bytes = 4096, .draftable_through = 131_072 };
+    var store = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, 1 << 30);
+    defer store.deinit();
+
+    const first = try store.beginUser(a, prompt, 0, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqual(@as(usize, 0), first.marks.len);
+    const expected = f.pass(&store, prompt, first);
+    store.repeat_log.note(gpa, store.rules.repeat_min, prompt);
+
+    store.draft_query = true;
+    const repeated = try store.beginUser(a, prompt, 0, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expect(std.mem.indexOfScalar(u32, repeated.marks, 131_072) != null);
+    try std.testing.expect(std.mem.indexOfScalar(u32, repeated.marks, 139_372) == null);
+    try std.testing.expectEqual(expected, f.pass(&store, prompt, repeated));
+    store.repeat_log.note(gpa, store.rules.repeat_min, prompt);
+
+    const resumed = try store.beginUser(a, prompt, 0, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqual(@as(u32, 131_072), resumed.from);
+    try std.testing.expectEqual(expected, f.pass(&store, prompt, resumed));
+}

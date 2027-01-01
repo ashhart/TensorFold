@@ -21,11 +21,16 @@ pub fn warmQuiet(comptime F: type) u64 {
 
 /// Native CUDA families own their grid, independently of the server's template chunk starts.
 pub fn passRules(comptime F: type, prompt_rows: u32) api.prompt_cache.Rules {
+    return passRulesFor(F, prompt_rows, false);
+}
+
+/// Resolve the family's planner, keeping an explicitly required checkpoint ladder enabled.
+pub fn passRulesFor(comptime F: type, prompt_rows: u32, force_intermediate: bool) api.prompt_cache.Rules {
     var rules = cacheRules(F);
     rules.chunk = prompt_rows;
     if (@hasDecl(F, "snap_repeat_min")) rules.repeat_min = if (std.c.getenv("TF_FLASHNEXT_REPEAT_CACHE")) |v| (if (std.mem.eql(u8, std.mem.span(v), "0")) 0 else F.snap_repeat_min) else F.snap_repeat_min;
     // Opt-in until a served A/B shows the extra marks pay: TF_PROMPT_INTERMEDIATE=1 enables the family's ladder.
-    if (rules.intermediate > 0 and !(@import("sys").environment.read(bool, "TF_PROMPT_INTERMEDIATE", false) catch false)) rules.intermediate = 0;
+    if (rules.intermediate > 0 and !force_intermediate and !(@import("sys").environment.read(bool, "TF_PROMPT_INTERMEDIATE", false) catch false)) rules.intermediate = 0;
     // A chunk-invariant family resumes at every request start, so its cache cuts there too; others keep it off.
     if (!snapInvariant(F)) rules.chunk_starts = false;
     return rules;
@@ -40,7 +45,12 @@ pub fn warmQuietAt(comptime F: type, tp: u32) u64 {
 
 /// Final native-store rules: only a family's opt-in cross-rank request-start implementation warms across TP.
 pub fn storeRules(comptime F: type, tp: u32, prompt_rows: u32) api.prompt_cache.Rules {
-    var rules = passRules(F, prompt_rows);
+    return storeRulesFor(F, tp, prompt_rows, false);
+}
+
+/// Final native-store rules with a family-required intermediate ladder retained despite the global opt-in.
+pub fn storeRulesFor(comptime F: type, tp: u32, prompt_rows: u32, force_intermediate: bool) api.prompt_cache.Rules {
+    var rules = passRulesFor(F, prompt_rows, force_intermediate);
     if (tp != 1 and !@hasDecl(F, "request_starts_warm_quiet")) rules.warm = .off;
     if (tp != 1) rules.any_endpoint = false;
     if (warmQuietAt(F, tp) != warmQuiet(F)) { // one rank's own warm pass, on the family's grid
@@ -151,6 +161,10 @@ test "the ladder stays off unless TF_PROMPT_INTERMEDIATE is set" {
     try std.testing.expectEqual(@as(u32, 0), passRules(Ladder, 512).intermediate);
     _ = env.setenv("TF_PROMPT_INTERMEDIATE", "1", 1);
     try std.testing.expectEqual(@as(u32, 8192), passRules(Ladder, 512).intermediate);
+    _ = env.unsetenv("TF_PROMPT_INTERMEDIATE");
+    try std.testing.expectEqual(@as(u32, 0), storeRules(Ladder, 1, 512).intermediate);
+    try std.testing.expectEqual(@as(u32, 8192), passRulesFor(Ladder, 512, true).intermediate);
+    try std.testing.expectEqual(@as(u32, 8192), storeRulesFor(Ladder, 1, 512, true).intermediate);
 }
 
 test {

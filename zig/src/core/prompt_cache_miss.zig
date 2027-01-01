@@ -22,6 +22,7 @@ pub const Reason = enum {
     cleared,
     not_kept,
     restore_failed,
+    incompatible,
 };
 
 /// One miss's facts: N, what resumed, the tokens lost between them, the index at N; a token change's diverging tokens.
@@ -133,6 +134,11 @@ pub fn derive(s: *const pc.Store, prompt: []const u32, starts: []const u32, span
             break;
         }
         // the tokens match through the state's length: the exact-reuse checks decide
+        if (!s.draftCompatible(e)) {
+            cause = .incompatible;
+            n = e.at;
+            break;
+        }
         if (!s.usable(e.at, starts)) {
             cause = if (s.rules.planned and starts.len > 0) .between_marks else if (s.rules.planned) .off_grid else cause;
             n = e.at;

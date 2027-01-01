@@ -446,7 +446,7 @@ test "an earlier affordable start is kept when the recent four cost too much" {
     }
 }
 
-test "an earlier affordable start fills each exact residual under the recent four" {
+test "a required endpoint and message start share the exact remaining budget" {
     const gpa = std.testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -462,7 +462,7 @@ test "an earlier affordable start fills each exact residual under the recent fou
         .{ .residual = 17099, .want = 13000 },
         .{ .residual = 17100, .want = 17000 },
         .{ .residual = 29099, .want = 25000 },
-        .{ .residual = 29100, .want = 29000 },
+        .{ .residual = 29100, .want = 29000 }, // 32,800 endpoint + 29,100 start exactly fits 61,900.
     };
     for (cases) |c| {
         var f: Fake = .{ .gpa = gpa };

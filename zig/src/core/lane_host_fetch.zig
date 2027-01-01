@@ -61,7 +61,7 @@ pub fn queue(h: *LaneHost) void {
                 continue;
             };
             job.fetch.writing = null;
-        } else if (prefetch.writing(store, key, q.chunks, h.spans(q))) |name| {
+        } else if (prefetch.writingFor(store, key, q.chunks, h.spans(q), q.drafts)) |name| {
             job.fetch.writing = name;
             job.fetch.since = write.nowNs();
             continue;
@@ -109,7 +109,7 @@ fn named(h: *LaneHost, name: Name) bool {
 fn readKey(h: *LaneHost, store: *pc.Store, q: *const api.Request) []const u32 {
     const key = q.cacheKey(); // `lane_stream.open` looks a handoff up whole, so its cut on disk is read there first
     if (q.handoff == null) return key;
-    const at: usize = if (store.find(key, q.chunks, h.spans(q))) |e| e.at else 0;
+    const at: usize = if (store.findFor(key, q.chunks, h.spans(q), q.drafts)) |e| e.at else 0;
     return if (at + 1 >= q.prompt.len) exports.resumable(q) else key; // the cut in RAM: below() reads the state below
 }
 

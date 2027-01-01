@@ -207,6 +207,123 @@ test "interior copies share the existing spare-buffer budget without exceeding i
     try std.testing.expect(s.held + s.spare() <= s.budget);
 }
 
+test "interior planner charges an incompatible borrowed image beside its required replacement" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 13008);
+    @memset(prompt, 7);
+    var f: Fake = .{ .gpa = gpa, .draft_state = false, .full_extra_bytes = 100 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), .{ .chunk = 2048, .lookahead = 1, .min_prompt = 0, .min_gap = 1 }, 10700);
+    defer s.deinit();
+    f.at = 16;
+    try std.testing.expect(s.keepBorn(prompt, 16, 16, null, &.{}, &.{}));
+    const borrowed = s.entries.items[0];
+    borrowed.borrowers = 1;
+    f.draft_state = true;
+    s.draft_query = true;
+
+    const required = try a.dupe(u32, &.{16});
+    const planned = try interior.add(&s, a, prompt, 0, 13000, 16, &.{}, &.{}, required, 0, 0, null);
+    defer a.free(planned);
+    // The target-only allocation at 16 coexists with its prospective full replacement, so the 10,240 mark cannot fit.
+    try std.testing.expectEqualSlices(u32, &.{16}, planned);
+    s.release(borrowed);
+}
+
+test "interior planner does not credit a borrowed full checkpoint from another cache salt" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 13008);
+    @memset(prompt, 7);
+    var f: Fake = .{ .gpa = gpa, .draft_state = true, .full_extra_bytes = 100 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), .{ .chunk = 2048, .lookahead = 1, .min_prompt = 0, .min_gap = 1 }, 10700);
+    defer s.deinit();
+    s.salt = 41;
+    f.at = 16;
+    try std.testing.expect(s.keepBorn(prompt, 16, 16, null, &.{}, &.{}));
+    const borrowed = s.entries.items[0];
+    try std.testing.expect(borrowed.draftable);
+    borrowed.borrowers = 1;
+
+    // The identical position and tokens belong to another cache namespace and cannot satisfy this keep.
+    s.salt = 42;
+    s.draft_query = true;
+    const required = try a.dupe(u32, &.{16});
+    const planned = try interior.add(&s, a, prompt, 0, 13000, 16, &.{}, &.{}, required, 0, 0, null);
+    defer a.free(planned);
+    try std.testing.expectEqualSlices(u32, &.{16}, planned);
+    s.release(borrowed);
+}
+
+test "physical checkpoint credit prefers a borrowed compatible representation" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 13008);
+    @memset(prompt, 7);
+    var f: Fake = .{ .gpa = gpa, .draft_state = false, .full_extra_bytes = 100 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1 }, 1 << 20);
+    defer s.deinit();
+    f.at = 16;
+    try std.testing.expect(s.keepBorn(prompt, 16, 16, null, &.{}, &.{}));
+    const target_only = s.entries.items[0];
+    target_only.borrowers = 1;
+
+    f.draft_state = true;
+    s.draft_query = true;
+    try std.testing.expect(s.keepBorn(prompt, 16, 16, null, &.{}, &.{}));
+    const full = s.findFor(prompt, &.{}, &.{}, true) orelse return error.MissingFullRepresentation;
+    try std.testing.expect(full.draftable);
+    try std.testing.expectEqual(@as(usize, 2), s.entries.items.len);
+
+    // Put the reclaimable full copy first to prove entry insertion order does not select the credit.
+    std.mem.swap(*pc.Entry, &s.entries.items[0], &s.entries.items[1]);
+    std.mem.swap(*pc.Entry, &s.by_position.items[0], &s.by_position.items[1]);
+    s.draft_query = false;
+    f.draft_state = false;
+    const required = [_]u32{16};
+    var credits = try interior.creditRequired(&s, a, prompt, &required, &.{}, .first_existing, null);
+    defer credits.deinit(a);
+    try std.testing.expectEqual(target_only.bytes, credits.bytes);
+    try std.testing.expect(credits.includes(target_only));
+    try std.testing.expect(!credits.includes(full));
+    s.release(target_only);
+}
+
+test "legacy checkpoint planners retain their caller-specific byte accounting without a physical list" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 13008);
+    @memset(prompt, 7);
+    var f: Fake = .{ .gpa = gpa, .draft_state = false };
+    var s = pc.Store.init(gpa, f.snapshots(), .{ .lookahead = 1, .min_prompt = 0 }, 1 << 20);
+    defer s.deinit();
+    f.at = 16;
+    try std.testing.expect(s.keepBorn(prompt, 16, 16, null, &.{}, &.{}));
+    const existing = s.entries.items[0];
+    try std.testing.expect(s.grow(existing.saved, 100));
+    const required = [_]u32{16};
+
+    var first = try interior.creditRequired(&s, a, prompt, &required, &.{}, .first_existing, null);
+    defer first.deinit(a);
+    try std.testing.expectEqual(@as(u64, 216), first.bytes);
+    try std.testing.expectEqual(@as(usize, 0), first.entries.items.len);
+    try std.testing.expect(first.includes(existing));
+
+    var prospective = try interior.creditRequired(&s, a, prompt, &required, &.{}, .prospective, null);
+    defer prospective.deinit(a);
+    try std.testing.expectEqual(@as(u64, 116), prospective.bytes);
+    try std.testing.expectEqual(@as(usize, 0), prospective.entries.items.len);
+    try std.testing.expect(prospective.includes(existing));
+}
+
 test "interior snapshot keys retain lookahead and canonical decoded arithmetic" {
     const gpa = std.testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);

@@ -153,6 +153,9 @@ pub fn keepReply(h: *LaneHost, s: *lanes.Stream) void {
         return;
     };
     defer if (job.request.scope == 0) guard.deinit(h);
+    const previous_draft_query = store.draft_query;
+    store.draft_query = job.request.drafts;
+    defer store.draft_query = previous_draft_query;
     const born = job.request.bornLen();
     const target: u32 = if (s.history_len == 0) 0 else if (s.history_len == prompt_len and store.rules.lookahead > 0) prompt_len -| store.rules.lookahead else s.history_len;
     const pin = (if (target > 0 and target < stands) findHistory(store, keyed, target, job.request.chunks, spans, job.request.images, job.frame, stands) else null) orelse

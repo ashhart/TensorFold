@@ -327,6 +327,11 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
         pc.why.restoreFailed(s, prompt, fail_len, fail_at, fail_key);
         return failed(before, fail_at, err, have);
     };
+    e.draftable = s.savedDraftable(e.saved);
+    if (!s.draftCompatible(e)) {
+        s.family.vtable.drop(s.family.ptr, e.saved);
+        return have;
+    }
     if (s.family.vtable.charged) |f| e.bytes = f(s.family.ptr, e.saved);
     @import("prompt_cache_index.zig").add(s, e) catch {
         s.family.vtable.drop(s.family.ptr, e.saved);
