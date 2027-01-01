@@ -2,6 +2,7 @@
 const std = @import("std");
 const fmt = @import("tfq3_format.zig");
 const tfq4 = fmt.tfq4;
+const abi = @import("abi.zig");
 const driver = @import("driver.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -14,6 +15,13 @@ const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
 const DeviceBuffer = memory.DeviceBuffer;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 /// Uploaded `pw_v4_e8p_tables.bin` device buffer plus validated codebook metadata.
 pub const UploadedTables = struct {
@@ -82,6 +90,7 @@ pub const Kernels = struct {
     moe_down: Function,
     xrot: ?DeviceBuffer = null,
     xrot_elems: usize = 0,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -97,6 +106,7 @@ pub const Kernels = struct {
             .moe_gu = try mod.function("tf_tfq4_moe_gu_swiglu"),
             .moe_gu_softcap = try mod.function("tf_tfq4_moe_gu_softcap"),
             .moe_down = try mod.function("tf_tfq4_moe_down"),
+            .pdl = dependentLaunches(d),
         };
     }
 
@@ -143,7 +153,7 @@ pub const Kernels = struct {
                 a.add(w.k);
                 a.add(@as(u32, @intCast(ldx)));
                 a.add(w.k_sign_off);
-                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 } }, stream, &a);
+                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 }, .pdl = k.pdl }, stream, &a);
             }
             {
                 var a: launch_.Args = .{};
@@ -159,7 +169,7 @@ pub const Kernels = struct {
                 a.add(w.sr_split);
                 a.add(w.row_off);
                 a.add(f32_flag);
-                try launch_.launch(kernel, .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 } }, stream, &a);
+                try launch_.launch(kernel, .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 }, .pdl = k.pdl }, stream, &a);
             }
             done += take;
         }

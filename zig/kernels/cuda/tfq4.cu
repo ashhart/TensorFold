@@ -6,7 +6,7 @@ __device__ void tfq4_dense_impl(
     const uint32_t* __restrict__ W,
     const __half* __restrict__ scales,
     const uint4* __restrict__ e8p_lut,
-    const __half* __restrict__ X_rot,
+    const __half* X_rot,
     void* __restrict__ OUT,
     uint32_t rows,
     uint32_t n,
@@ -16,6 +16,8 @@ __device__ void tfq4_dense_impl(
     uint32_t row_off,
     uint32_t out_f32
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t rb = blockIdx.x;
     const uint32_t r0 = rb * 128u;
     const uint32_t m0 = blockIdx.y * 16u;
@@ -73,11 +75,11 @@ __device__ void tfq4_dense_impl(
             for (uint32_t pass = 0u; pass < 4u; ++pass) {
                 const uint32_t global_r = r0 + warp * 16u + pass * 4u + sub_r;
                 const uint32_t* blk = W + static_cast<uint64_t>(global_r) * words_per_row + static_cast<uint64_t>(bc) * wpb_row;
-                const uint32_t packed = __ldg(&blk[sub_w]);
+                const uint32_t packed = tf_common::ld_nc_evict_first32(&blk[sub_w]);
                 const uint32_t c0 = packed & 0xFFFFu, c1 = packed >> 16;
                 uint32_t idx0 = c0 & 255u, idx1 = c1 & 255u;
                 if constexpr (IS_225) {
-                    const uint32_t hi = __ldg(&blk[8]);
+                    const uint32_t hi = tf_common::ld_nc_evict_first32(&blk[8]);
                     idx0 |= ((hi >> (sub_w * 4u)) & 3u) << 8;
                     idx1 |= ((hi >> (sub_w * 4u + 2u)) & 3u) << 8;
                 }
@@ -132,11 +134,11 @@ __device__ void tfq4_dense_impl(
                 for (uint32_t pass = 0u; pass < 4u; ++pass) {
                     const uint32_t global_r = r0 + warp * 16u + pass * 4u + sub_r;
                     const uint32_t* blk = W + static_cast<uint64_t>(global_r) * words_per_row + static_cast<uint64_t>(bc) * wpb_row;
-                    const uint32_t packed = __ldg(&blk[sub_w]);
+                    const uint32_t packed = tf_common::ld_nc_evict_first32(&blk[sub_w]);
                     const uint32_t c0 = packed & 0xFFFFu, c1 = packed >> 16;
                     uint32_t idx0 = c0 & 255u, idx1 = c1 & 255u;
                     if constexpr (IS_225) {
-                        const uint32_t hi = __ldg(&blk[8]);
+                        const uint32_t hi = tf_common::ld_nc_evict_first32(&blk[8]);
                         idx0 |= ((hi >> (sub_w * 4u)) & 3u) << 8;
                         idx1 |= ((hi >> (sub_w * 4u + 2u)) & 3u) << 8;
                     }
@@ -204,8 +206,8 @@ __device__ void tfq4_moe_gu_impl(
     const Tfq3ExpertMeta* __restrict__ metas,
     const Tfq3Tables* __restrict__ T,
     const uint4* __restrict__ T4,
-    const __half* __restrict__ X_rot,
-    const int32_t* __restrict__ picks,
+    const __half* X_rot,
+    const int32_t* picks,
     __half* __restrict__ act_rot,
     uint32_t dims,
     uint32_t inter,
@@ -217,6 +219,8 @@ __device__ void tfq4_moe_gu_impl(
     uint32_t act_mode,
     uint32_t table4_kind
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     const uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
     const int32_t eid = picks[static_cast<uint64_t>(row) * pick_stride + s];
@@ -324,9 +328,11 @@ __device__ void tfq4_moe_gu_impl(
 extern "C" {
 
 __global__ void tf_tfq4_fwht_x(
-    const __nv_bfloat16* __restrict__ x, __half* __restrict__ x_rot,
+    const __nv_bfloat16* x, __half* __restrict__ x_rot,
     uint32_t k, uint32_t ldx, uint32_t k_sign_off
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t bc = blockIdx.x, r = blockIdx.y, c0 = bc * 128u, cs = c0 + k_sign_off, lane = threadIdx.x;
     const __nv_bfloat16* src = x + static_cast<uint64_t>(r) * ldx + c0;
     float4 v = make_float4(
@@ -387,8 +393,8 @@ __global__ void tf_tfq4_moe_down(
     const Tfq3ExpertMeta* __restrict__ metas,
     const Tfq3Tables* __restrict__ T,
     const uint4* __restrict__ T4,
-    const __half* __restrict__ act_rot,
-    const int32_t* __restrict__ picks,
+    const __half* act_rot,
+    const int32_t* picks,
     void* __restrict__ ey,
     uint32_t dims,
     uint32_t inter,
@@ -399,6 +405,8 @@ __global__ void tf_tfq4_moe_down(
     uint32_t out_f32,
     uint32_t table4_kind
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     const uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
     const int32_t eid = picks[static_cast<uint64_t>(row) * pick_stride + s];

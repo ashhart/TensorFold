@@ -11,6 +11,8 @@ extern "C" __global__ void __launch_bounds__(NT)
     tf_wrows_part_512_pg_vo(const __nv_bfloat16* q, const __nv_bfloat16* vc, const int* pos, const int* slot,
                             float* po, float* pm, float* pl, int h, int hk, float scale, const int* tab,
                             long long page, int tok, int stride, const __nv_bfloat16* kw, const float* inv) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     part_vo<512>(q, vc, pos, slot, po, pm, pl, h, hk, scale, Vk{kw, inv}, Pg{tab, page, tok, stride});
 }
 
@@ -20,6 +22,8 @@ extern "C" __global__ void __launch_bounds__(NT)
                              int chunks, const __nv_bfloat16* q, const __nv_bfloat16* vc, const int* pos,
                              const int* slot, float scale, const int* tab, long long page, int tok, int stride,
                              const __nv_bfloat16* kw, const float* inv) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     merge_vo<512>(po, pm, pl, out, h, hk, chunks, q, vc, pos, slot, scale, Pg{tab, page, tok, stride}, Vk{kw, inv});
 }
 
@@ -27,6 +31,8 @@ extern "C" __global__ void __launch_bounds__(NT)
 extern "C" __global__ void __launch_bounds__(128) tf_wrows_put_v(const __nv_bfloat16* v, __nv_bfloat16* vc,
                                                                  const int* pos, const int* slot, const int* tab,
                                                                  long long page, int tok, int stride, int row) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int64_t r = blockIdx.x;
     const int p = pos[r];
     const int64_t id = tab[slot[r] * stride + p / tok];
@@ -39,6 +45,8 @@ extern "C" __global__ void __launch_bounds__(128) tf_wrows_put_v(const __nv_bflo
 extern "C" __global__ void __launch_bounds__(256)
     tf_vonly_keys(const __nv_bfloat16* vc, __nv_bfloat16* ks, const int* tab, long long page, int tok, int hk,
                   int k0, const __nv_bfloat16* kw, const float* inv) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int D = 512;
     const int key = k0 + blockIdx.x, kh = blockIdx.y, d = threadIdx.x;
     const int64_t at = static_cast<int64_t>(tab[key / tok]) * page + (static_cast<int64_t>(key % tok) * hk + kh) * D;

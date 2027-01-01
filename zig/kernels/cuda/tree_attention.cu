@@ -34,8 +34,10 @@ using tf_attn_tc::texp;
 using namespace tf_tree;
 
 // Each row's root-to-row path (global window rows, root first) and its depth, from parents (-1 at a root).
-extern "C" __global__ void tf_tree_paths(const int* __restrict__ parents, int* __restrict__ paths,
+extern "C" __global__ void tf_tree_paths(const int* parents, int* __restrict__ paths,
                                          int* __restrict__ depths, int rows) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int node = blockIdx.x * blockDim.x + threadIdx.x;
     if (node >= rows) return;
     int depth = 0;
@@ -48,9 +50,9 @@ extern "C" __global__ void tf_tree_paths(const int* __restrict__ parents, int* _
 // Group gi of key head kh for 16 (row, head) pairs from pf (m: row rq + m / G, head m % G); !ODD true: run tree_odd.
 template <int D, int HB, int W, int ST, bool ODD, typename... P>
 __device__ __forceinline__ bool tree_group(
-    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kn, const __nv_bfloat16* __restrict__ vn,
-    const __nv_bfloat16* __restrict__ origin, const long long* __restrict__ offs, const int* __restrict__ row_stream,
-    const int* __restrict__ streams, const int* __restrict__ paths, const int* __restrict__ depths,
+    const __nv_bfloat16* q, const __nv_bfloat16* kn, const __nv_bfloat16* vn,
+    const __nv_bfloat16* origin, const long long* offs, const int* row_stream,
+    const int* streams, const int* paths, const int* depths,
     float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h, int hk, float scale, int gi, int ng,
     int64_t rq, int pf, int npairs, int64_t row, int slice, const P&... pg) {
     constexpr int C = D / 8, K16 = D / 16, NB = D / 8, NT8 = HB / 8, PK = HB / 16;
@@ -347,10 +349,12 @@ __device__ __noinline__ void tree_odd(
 // A stream's full committed groups once for its rows, 16 (row, head) pairs a block: each partial a row block's bits.
 template <int D, int HB, int W, int ST, typename... P>
 __device__ __forceinline__ void tree_shared(
-    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ origin, const long long* __restrict__ offs,
-    const int* __restrict__ row_stream, const int* __restrict__ streams, const int* __restrict__ paths,
-    const int* __restrict__ depths, float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h, int hk,
-    float scale, int ng, int n, const __nv_bfloat16* __restrict__ kn, P... pg) {
+    const __nv_bfloat16* q, const __nv_bfloat16* origin, const long long* offs,
+    const int* row_stream, const int* streams, const int* paths,
+    const int* depths, float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h, int hk,
+    float scale, int ng, int n, const __nv_bfloat16* kn, P... pg) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int G = h / hk;
     const int per = W == 4 ? 1 : 4; // slices an item takes a block
     const auto odd = [&](const __nv_bfloat16* v, int gi, int64_t rq, int pf, int npairs, int64_t row, int slice) {
@@ -374,10 +378,10 @@ __device__ __forceinline__ void tree_shared(
 }
 
 #define TF_TREE_SHARED_ARGS                                                                                     \
-    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ origin, const long long* __restrict__ offs, \
-        const int* __restrict__ row_stream, const int* __restrict__ streams, const int* __restrict__ paths,          \
-        const int* __restrict__ depths, float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h, \
-        int hk, float scale, int ng, int n, const __nv_bfloat16* __restrict__ kn
+    const __nv_bfloat16* q, const __nv_bfloat16* origin, const long long* offs,                                 \
+        const int* row_stream, const int* streams, const int* paths,                                            \
+        const int* depths, float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h,       \
+        int hk, float scale, int ng, int n, const __nv_bfloat16* kn
 // PGB bounds the _pg twin: head dim 128 one-warp twins take a register budget (sm_121 left them at 168, spilling)
 #define TF_TREE_SHARED(NAME, D, HB, W, ST, PGB)                                                                         \
     extern "C" __global__ void __launch_bounds__(32 * W) NAME(TF_TREE_SHARED_ARGS) {                                  \
@@ -385,7 +389,7 @@ __device__ __forceinline__ void tree_shared(
                                   kn);                                                                                \
     }                                                                                                                 \
     extern "C" __global__ void PGB                                                                                    \
-        NAME##_pg(TF_TREE_SHARED_ARGS, const int* __restrict__ tab, long long page, int tok, int stride) {           \
+        NAME##_pg(TF_TREE_SHARED_ARGS, const int* tab, long long page, int tok, int stride) {                         \
         tree_shared<D, HB, W, ST>(q, origin, offs, row_stream, streams, paths, depths, po, pm, pl, h, hk, scale,        \
                                         ng, n, kn, Pg{tab, page, tok, stride});                                       \
     }
@@ -400,10 +404,12 @@ TF_TREE_SHARED(tf_tree_shared_256_w1s3, 256, 16, 1, 3, __launch_bounds__(32))
 // Block (row, key head, group slot): the row's groups past its stream's full committed ones, slot, slot + slots, ...
 template <int D, int HB, int W, int ST, typename... P>
 __device__ __forceinline__ void tree_part(
-    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kn, const __nv_bfloat16* __restrict__ vn,
-    const __nv_bfloat16* __restrict__ origin, const long long* __restrict__ offs, const int* __restrict__ row_stream,
-    const int* __restrict__ streams, const int* __restrict__ paths, const int* __restrict__ depths,
+    const __nv_bfloat16* q, const __nv_bfloat16* kn, const __nv_bfloat16* vn,
+    const __nv_bfloat16* origin, const long long* offs, const int* row_stream,
+    const int* streams, const int* paths, const int* depths,
     float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h, int hk, float scale, int ng, P... pg) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int64_t r = blockIdx.x;
     const int p = streams[4 * row_stream[r] + 2], total = p + depths[r];
     const int per = W == 4 ? 1 : 4, slot = blockIdx.z / per, slots = gridDim.z / per;
@@ -420,10 +426,10 @@ __device__ __forceinline__ void tree_part(
 }
 
 #define TF_TREE_PART_ARGS                                                                                       \
-    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kn, const __nv_bfloat16* __restrict__ vn,  \
-        const __nv_bfloat16* __restrict__ origin, const long long* __restrict__ offs,                                 \
-        const int* __restrict__ row_stream, const int* __restrict__ streams, const int* __restrict__ paths,          \
-        const int* __restrict__ depths, float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h, \
+    const __nv_bfloat16* q, const __nv_bfloat16* kn, const __nv_bfloat16* vn,                                   \
+        const __nv_bfloat16* origin, const long long* offs,                                                     \
+        const int* row_stream, const int* streams, const int* paths,                                            \
+        const int* depths, float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int h,       \
         int hk, float scale, int ng
 #define TF_TREE_PART(NAME, D, HB, W, ST)                                                                                \
     extern "C" __global__ void __launch_bounds__(32 * W) NAME(TF_TREE_PART_ARGS) {                                    \
@@ -431,7 +437,7 @@ __device__ __forceinline__ void tree_part(
                                 ng);                                                                                  \
     }                                                                                                                 \
     extern "C" __global__ void __launch_bounds__(32 * W)                                                              \
-        NAME##_pg(TF_TREE_PART_ARGS, const int* __restrict__ tab, long long page, int tok, int stride) {             \
+        NAME##_pg(TF_TREE_PART_ARGS, const int* tab, long long page, int tok, int stride) {                           \
         tree_part<D, HB, W, ST>(q, kn, vn, origin, offs, row_stream, streams, paths, depths, po, pm, pl, h, hk,         \
                                       scale, ng, Pg{tab, page, tok, stride});                                         \
     }
@@ -447,9 +453,11 @@ TF_TREE_PART(tf_tree_part_256_w1s3, 256, 16, 1, 3)
 constexpr int MERGE_CHUNK = 16; // partials per chunk: 16 groups, or 4 groups of 4 slices
 
 extern "C" __global__ void __launch_bounds__(256) tf_tree_merge(
-    const float* __restrict__ po, const float* __restrict__ pm, const float* __restrict__ pl,
-    const int* __restrict__ row_stream, const int* __restrict__ streams, const int* __restrict__ depths,
+    const float* po, const float* pm, const float* pl,
+    const int* row_stream, const int* streams, const int* depths,
     __nv_bfloat16* __restrict__ out, int h, int hk, int ng, int d, int sliced) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int64_t r = blockIdx.x;
     const int kh = blockIdx.y, G = h / hk, hd = blockIdx.z; // block (row, key head, head): each element alone
     const int total = streams[4 * row_stream[r] + 2] + depths[r];

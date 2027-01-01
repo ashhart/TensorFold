@@ -1,5 +1,6 @@
 //! tree_attention.cu for every CUDA family: drafted rows over committed keys and their paths, groups in order.
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -9,6 +10,13 @@ const Driver = @import("driver.zig").Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
+
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 /// Keys a group, a path's most rows, the part kernels' shared memory (four warps' K/V slots; at 256 also the queries).
 pub const span = 512;
@@ -43,12 +51,13 @@ pub const TreeAttention = struct {
     shared_blocks: usize = 96,
     /// The device's SMs (0: four-warp blocks only): small grids take pipelined one-warp blocks (the same bits).
     sms: usize = 0,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !TreeAttention {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.tree_attention);
         errdefer mod.unload();
-        return .{ .mod = mod, .paths_fn = try mod.function("tf_tree_paths"), .fns = .{ try kernelsOf(&mod, ""), try kernelsOf(&mod, "_pg") }, .merge_fn = try mod.function("tf_tree_merge") };
+        return .{ .mod = mod, .paths_fn = try mod.function("tf_tree_paths"), .fns = .{ try kernelsOf(&mod, ""), try kernelsOf(&mod, "_pg") }, .merge_fn = try mod.function("tf_tree_merge"), .pdl = dependentLaunches(d) };
     }
 
     fn kernelsOf(mod: *Module, comptime sfx: []const u8) !Kernels {
@@ -96,7 +105,7 @@ pub const TreeAttention = struct {
         var a: launch_.Args = .{};
         for ([_]u64{ parents, out_paths, depths }) |v| a.add(v);
         a.add(@as(i32, @intCast(n)));
-        try launch_.launch(g.paths_fn, .{ .grid = .{ .x = @intCast((n + 127) / 128), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, s, &a);
+        try launch_.launch(g.paths_fn, .{ .grid = .{ .x = @intCast((n + 127) / 128), .y = 1, .z = 1 }, .block = .{ .x = 128 }, .pdl = g.pdl }, s, &a);
     }
 
     /// q [n, h, dim] (128 or 256) over committed keys and paths (kn, vn: window rows) -> out; ng >= a row's groups.
@@ -133,9 +142,9 @@ pub const TreeAttention = struct {
         // three stages where the one-warp grid fits one wave of the SMs (a block each), else two (two blocks an SM)
         const deep: usize = if (@min(n * ng, g.shared_blocks) * slices * hk <= g.sms) 1 else 0;
         const smem = if (one) smemW1(@intCast(deep + 2), which) else part_smem[which];
-        try launch_.launch(if (one) k.shared_w1[deep][which] else k.shared[which], .{ .grid = .{ .x = @intCast(@min(n * ng, g.shared_blocks) * per), .y = @intCast(hk), .z = 1 }, .block = .{ .x = block }, .shared = smem }, s, &c);
+        try launch_.launch(if (one) k.shared_w1[deep][which] else k.shared[which], .{ .grid = .{ .x = @intCast(@min(n * ng, g.shared_blocks) * per), .y = @intCast(hk), .z = 1 }, .block = .{ .x = block }, .shared = smem, .pdl = g.pdl }, s, &c);
         // a row's own block: its boundary group and at most the next (a path is at most 128 keys)
-        try launch_.launch(if (one) k.part_w1[deep][which] else k.part[which], .{ .grid = .{ .x = @intCast(n), .y = @intCast(hk), .z = @intCast(@min(ng, 2) * per) }, .block = .{ .x = block }, .shared = smem }, s, &a);
+        try launch_.launch(if (one) k.part_w1[deep][which] else k.part[which], .{ .grid = .{ .x = @intCast(n), .y = @intCast(hk), .z = @intCast(@min(ng, 2) * per) }, .block = .{ .x = block }, .shared = smem, .pdl = g.pdl }, s, &a);
         var b: launch_.Args = .{};
         for ([_]u64{ o[0], o[1], o[2], rows.row_stream, rows.streams, rows.depths, out }) |v| b.add(v);
         b.add(@as(i32, @intCast(h)));
@@ -143,6 +152,6 @@ pub const TreeAttention = struct {
         b.add(@as(i32, @intCast(ng)));
         b.add(@as(i32, @intCast(dim)));
         b.add(@as(i32, @intFromBool(one)));
-        try launch_.launch(g.merge_fn, .{ .grid = .{ .x = @intCast(n), .y = @intCast(hk), .z = @intCast(h / hk) }, .block = .{ .x = 256 } }, s, &b);
+        try launch_.launch(g.merge_fn, .{ .grid = .{ .x = @intCast(n), .y = @intCast(hk), .z = @intCast(h / hk) }, .block = .{ .x = 256 }, .pdl = g.pdl }, s, &b);
     }
 };

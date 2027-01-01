@@ -1,5 +1,6 @@
 //! block_attention.cu for every CUDA family: a DFlash-style drafter's block rows over their context and the block.
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -10,6 +11,13 @@ const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
 
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
+
 /// A 32-key K and V tile (head dim 128), shared by the block's warps.
 const smem: u32 = 2 * 32 * 16 * 16;
 
@@ -19,6 +27,7 @@ pub const Shape = struct { h: usize, hk: usize, rows: usize, block: usize, windo
 pub const BlockAttention = struct {
     mod: Module,
     fn_: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !BlockAttention {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -26,7 +35,7 @@ pub const BlockAttention = struct {
         errdefer mod.unload();
         const f = try mod.function("tf_block_attention");
         try f.allowDynamicShared(smem);
-        return .{ .mod = mod, .fn_ = f };
+        return .{ .mod = mod, .fn_ = f, .pdl = dependentLaunches(d) };
     }
 
     pub fn unload(g: *BlockAttention) void {
@@ -43,6 +52,6 @@ pub const BlockAttention = struct {
         for ([_]usize{ sh.window, sh.rows, sh.h, sh.hk, sh.block }) |v| a.add(@as(i32, @intCast(v)));
         a.add(@as(i32, @intFromBool(sh.causal)));
         const grid: launch_.Dim3 = .{ .x = @intCast(sh.rows / sh.block), .y = @intCast(sh.hk), .z = 1 };
-        try launch_.launch(g.fn_, .{ .grid = grid, .block = .{ .x = @intCast(32 * (sh.h / sh.hk)) }, .shared = smem }, s, &a);
+        try launch_.launch(g.fn_, .{ .grid = grid, .block = .{ .x = @intCast(32 * (sh.h / sh.hk)) }, .shared = smem, .pdl = g.pdl }, s, &a);
     }
 };

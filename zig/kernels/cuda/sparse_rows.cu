@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "common/index_rows.cuh"
+#include "common/qmm_frag.cuh"
 
 // grid (ceil(ld / 64), rows), 64 threads, H * D * 2 bytes shared; row r scores keys [sink, pos + 1 - local) only.
 extern "C" __global__ void __launch_bounds__(64)
@@ -10,6 +11,8 @@ extern "C" __global__ void __launch_bounds__(64)
                          const int* slots, const int* table, int64_t tstride, int pt, int64_t ctx, int sink, int local,
                          float* out, int* counts, int64_t ld, int H, float scale, int relu, int max,
                          int round_q) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   extern __shared__ __align__(16) unsigned char smem[];
   __nv_bfloat16* qs_ = reinterpret_cast<__nv_bfloat16*>(smem);
   const int64_t r = blockIdx.y, t = pos[r], c0 = t + 1 - sink - local, n = c0 < 0 ? 0 : (c0 > ld ? ld : c0);
@@ -33,6 +36,8 @@ extern "C" __global__ void __launch_bounds__(64)
 extern "C" __global__ void __launch_bounds__(256)
     tf_index_lists(const int* pos, const int* slots, const int* top, const int* picked, int k, int sink, int local,
                    const int* table, int64_t tstride, int pt, int64_t ctx, int* list, int* counts, int hk, int cap) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int64_t r = blockIdx.x, t = pos[r], s = slots[r];
   const bool dense = t + 1 <= (int64_t)sink + k + local;
   const int p = dense ? 0 : (picked[r] < 0 ? 0 : (picked[r] > k ? k : picked[r]));
