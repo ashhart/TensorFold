@@ -33,9 +33,11 @@ pub const records = [_]M{
     .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m4_bf16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m4_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m2_gu_swiglu", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q4g64_nax_ks8_m2_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q4g64_nax_ks8_m4_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
 };
 
 test "Muse Glimmer EXL3 fused and unaligned embedding launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 30), records.len);
+    try std.testing.expectEqual(@as(usize, 32), records.len);
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
 }

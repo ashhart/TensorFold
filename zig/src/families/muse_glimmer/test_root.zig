@@ -20,6 +20,7 @@ test {
     _ = @import("dflash2_tree_test.zig");
     _ = @import("dflash2_q8_metal_test.zig");
     _ = @import("dflash2_batch_test.zig");
+    _ = @import("dflash2_q4_head_test.zig");
     _ = @import("gpu_plan_test.zig");
     _ = @import("exl3_rows_metal_test.zig");
     _ = mg.exl3_rows;

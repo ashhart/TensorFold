@@ -265,6 +265,23 @@ pub fn encodeGateUpSwigluBatched(
     k.gateUpSwiglu(e, x, lay.mlp_gate, lay.mlp_up, act, .{ .buf = dr.sc.mlp_gate }, .{ .buf = dr.sc.mlp_up }, a);
 }
 
+pub const LmHeadPlan = struct {
+    pipe: mtl.Pipeline,
+    grid: mtl.Size,
+    threads: u32,
+    bm: u32,
+};
+
+/// Plans batched Q4_g64 SK=8 NAX lm_head dispatch (BM=16/32/64, 0-ULP with BM=16), or null for fallback.
+pub fn planQ4LmHeadBatched(pipes: *const cfg.DfPipelines, rows: u32, hidden: u32, vocab: u32) ?LmHeadPlan {
+    if (rows == 0 or rows > 128 or hidden == 0 or vocab == 0 or (hidden & 511) != 0 or (vocab & 15) != 0) return null;
+    const d = pipes.q4LmHeadPipeForRows(rows) orelse return null;
+    const n_tiles = vocab / 16;
+    const m_tiles = ceilDiv(rows, d.bm);
+    const grid = if (d.bm > 16) mtl.Size.of(m_tiles, n_tiles, 1) else mtl.Size.of(n_tiles, m_tiles, 1);
+    return .{ .pipe = d.pipe, .grid = grid, .threads = d.threads, .bm = d.bm };
+}
+
 fn encodeLmHeadBatched(
     dr: *const Drafter,
     k: *const kernels.Kernels,
@@ -277,21 +294,18 @@ fn encodeLmHeadBatched(
 ) void {
     const H = dr.c.hidden;
     const V = dr.c.vocab;
-    // Reuse main's existing packed lm_head kernel (`mg_q4g64_nax_ks8_f32`) via tg.y tiles (0-ULP with rows=15).
-    if (rows <= 128 and (H & 511) == 0 and (V & 15) == 0) {
-        if (dr.lmh_wp) |wp| if (dr.lmh_sp) |sp| {
-            if (dr.pipes.q4_nax_f32) |p| {
-                e.setPipeline(p);
-                e.setBuffer(x.buf, x.off, 0);
-                e.setBuffer(wp, 0, 1);
-                e.setBuffer(sp, 0, 2);
-                e.setBuffer(logits.buf, logits.off, 3);
-                e.setValue(kernels.DenseArgs{ .K = H, .N = V, .rows = rows, .x_stride = H, .y_stride = V }, 4);
-                e.dispatchGroups(mtl.Size.of(V / 16, ceilDiv(rows, 16), 1), mtl.Size.of(256, 1, 1));
-                return;
-            }
-        };
-    }
+    if (dr.lmh_wp) |wp| if (dr.lmh_sp) |sp| {
+        if (planQ4LmHeadBatched(&dr.pipes, rows, H, V)) |plan| {
+            e.setPipeline(plan.pipe);
+            e.setBuffer(x.buf, x.off, 0);
+            e.setBuffer(wp, 0, 1);
+            e.setBuffer(sp, 0, 2);
+            e.setBuffer(logits.buf, logits.off, 3);
+            e.setValue(kernels.DenseArgs{ .K = H, .N = V, .rows = rows, .x_stride = H, .y_stride = dr.logits_stride }, 4);
+            e.dispatchGroups(plan.grid, mtl.Size.of(plan.threads, 1, 1));
+            return;
+        }
+    };
     exl3_dflash.encodeDraftLmHead(&dr.pipes, k, exl3_gpu, e, x, target_lm_head, dr.lmh_wp, dr.lmh_sp, logits, dr.logits_stride, rows, H, V);
 }
 

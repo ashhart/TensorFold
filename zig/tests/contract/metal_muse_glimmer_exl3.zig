@@ -10,6 +10,7 @@ const mg_tree_attn = @import("metal_muse_glimmer_tree_attn.zig");
 const mg_tree_sample = @import("metal_muse_glimmer_tree_sample.zig");
 const mg_attn = @import("metal_muse_glimmer_attn.zig");
 const mg_df_batch = @import("metal_muse_glimmer_dflash2_batch.zig");
+const mg_df_q4_batch = @import("metal_muse_glimmer_dflash2_q4_batch.zig");
 const mg_attn_gqa16 = @import("metal_muse_glimmer_attn_gqa16.zig");
 const mg_tree_attn_nax = @import("metal_muse_glimmer_tree_attn_nax.zig");
 
@@ -519,6 +520,7 @@ pub const Suite = struct {
     tree_sample: ?*mg_tree_sample.Suite = null,
     attn: ?*mg_attn.Suite = null,
     df_batch: ?*mg_df_batch.Suite = null,
+    df_q4_batch: ?*mg_df_q4_batch.Suite = null,
     attn_gqa16: ?*mg_attn_gqa16.Suite = null,
     tree_attn_nax: ?*mg_tree_attn_nax.Suite = null,
 
@@ -539,6 +541,7 @@ pub const Suite = struct {
         s.tree_sample = try mg_tree_sample.Suite.create(a, device, queue, kernels, only);
         s.attn = try mg_attn.Suite.create(a, device, queue, kernels, only);
         s.df_batch = try mg_df_batch.Suite.create(a, device, queue, kernels, only);
+        s.df_q4_batch = try mg_df_q4_batch.Suite.create(a, device, queue, kernels, only);
         s.attn_gqa16 = try mg_attn_gqa16.Suite.create(a, device, queue, kernels, only);
         s.tree_attn_nax = try mg_tree_attn_nax.Suite.create(a, device, queue, kernels, only);
         return s;
@@ -547,6 +550,7 @@ pub const Suite = struct {
     pub fn destroy(s: *Suite) void {
         if (s.tree_attn_nax) |tn| tn.destroy();
         if (s.attn_gqa16) |ag| ag.destroy();
+        if (s.df_q4_batch) |dq| dq.destroy();
         if (s.df_batch) |db| db.destroy();
         if (s.attn) |at| at.destroy();
         if (s.tree_sample) |ts| ts.destroy();

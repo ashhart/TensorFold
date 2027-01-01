@@ -115,6 +115,18 @@ pub fn addTargets(
     });
     const snap_run = b.addRunArtifact(b.addTest(.{ .root_module = snap_mod }));
     b.step("test-muse-glimmer-snapshot-host", "Muse Glimmer 1.5 pure-CPU prompt-cache snapshot unit tests").dependOn(&snap_run.step);
+    const q4_head_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/muse_glimmer/dflash2_q4_head_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "muse_glimmer", .module = mg_mod },
+        },
+    });
+    const q4_head_run = b.addRunArtifact(b.addTest(.{ .root_module = q4_head_mod }));
+    b.step("test-muse-glimmer-dflash2-q4-host", "Muse Glimmer 1.5 pure-CPU batched Q4 lm_head selector unit tests").dependOn(&q4_head_run.step);
     const mg_test_step = b.step("test-muse-glimmer", "Muse Glimmer 1.5 host and Metal 4 parity unit tests");
     mg_test_step.dependOn(&mg_run.step);
     mg_test_step.dependOn(&fix_run.step);

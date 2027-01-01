@@ -493,4 +493,78 @@ template [[host_name("mg_q8g64_nax_ks8_m2_gu_swiglu")]] kernel void mg_q8g64_nax
     Y[ulong(m0 + r) * a.y_stride + n0 + cc] = v;
   }
 }
+
+inline bfloat4 mg_dec_u4x4(uint word, uint nib_shift, float2 sm) {
+  const uint nibs = word >> nib_shift;
+  return bfloat4(float4(
+      float(nibs & 15u), float((nibs >> 4) & 15u), float((nibs >> 8) & 15u), float((nibs >> 12) & 15u)) * sm.x + sm.y);
+}
+
+// Batched K-split=8 Metal 4 NAX BM=16*MB (MB=2,4), BN=16, K=32 Q4_g64 LM Head (0-ULP with mg_q4g64_nax_ks8_f32).
+template <uint MB>
+[[kernel, max_total_threads_per_threadgroup(256)]] void mg_q4g64_nax_ks8_batch_t(
+    device const bfloat* X [[buffer(0)]],
+    device const uint4* Wp [[buffer(1)]],
+    device const half2* Sp [[buffer(2)]],
+    device float* Y [[buffer(3)]],
+    constant DenseArgs& a [[buffer(4)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    ushort sg [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+  constexpr int TM = int(16u * MB);
+  const uint n_tile = tg.y, m_tile = tg.x;
+  const uint n0 = n_tile * 16u, m_base = m_tile * uint(TM);
+  const uint groups = a.K >> 6, g_per = groups >> 3;
+  if (m_base >= a.rows || n0 >= a.N || g_per == 0u) return;
+  const short2 hm = mg_df_ks4_home(lane);
+  const uint hx = uint(hm.x), hy = uint(hm.y);
+  const uint g0 = uint(sg) * g_per, g1 = g0 + g_per;
+  const uint nib_shift = (hx & 4u) << 2;
+  device const uint4* wp = Wp + (ulong(n_tile) * groups + g0) * 32u + uint(lane);
+  device const half2* sp = Sp + (ulong(n_tile) * groups + g0) * 16u;
+  const uint rr = uint(sg) * 2u + (lane >> 4), cc = lane & 15u;
+  const bool odd = (lane & 1u) != 0u;
+  const uint rows_rem = min(uint(TM), a.rows - m_base);
+
+  using namespace mpp::tensor_ops;
+  constexpr auto d0 = matmul2d_descriptor(TM, 16, 32, false, true, true, matmul2d_descriptor::mode::multiply);
+  constexpr auto da = matmul2d_descriptor(TM, 16, 32, false, true, true, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<d0, execution_simdgroup> op0;
+  matmul2d<da, execution_simdgroup> op;
+  auto right = op.template get_right_input_cooperative_tensor<bfloat, bfloat, float>();
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tA(
+      const_cast<device bfloat*>(X + ulong(m_base) * a.x_stride),
+      dextents<int32_t, 2>(int(a.x_stride), int(rows_rem)));
+  auto a0 = tA.slice<32, TM>(0, 0);
+  auto acc = op.template get_destination_cooperative_tensor<
+      decltype(a0), metal::remove_addrspace_t<decltype(right)>, float>();
+
+  for (uint g = g0; g < g1; ++g) {
+    const float2 sm0 = float2(sp[hy]), sm1 = float2(sp[hy + 8u]);
+    sp += 16u;
+    const uint4 w_my = *wp; wp += 32u;
+    const uint4 w_peer = simd_shuffle_xor(w_my, 1u);
+    const uint kb = g << 6;
+    #pragma unroll
+    for (uint sub = 0u; sub < 2u; ++sub) {
+      const uint k0 = kb + (sub << 5);
+      const uint4 ws = ((sub == 0u) == !odd) ? w_my : w_peer;
+      mg_load_right(right,
+          mg_dec_u4x4(ws.x, nib_shift, sm0), mg_dec_u4x4(ws.y, nib_shift, sm0),
+          mg_dec_u4x4(ws.z, nib_shift, sm1), mg_dec_u4x4(ws.w, nib_shift, sm1));
+      auto sa = tA.slice<32, TM>(int(k0), 0);
+      if (g == g0 && sub == 0u) op0.run(sa, right, acc);
+      else op.run(sa, right, acc);
+    }
+  }
+  threadgroup float part[8][16][16];
+  #pragma unroll
+  for (uint b = 0u; b < MB; ++b) {
+    if (b > 0u) threadgroup_barrier(mem_flags::mem_threadgroup);
+    mg_store_q8_tile<float, decltype(acc), 8u>(part, acc, short(b * 8u), Y, a, m_base + b * 16u, n0, sg, hx, hy, rr, cc);
+  }
+}
+
+template [[host_name("mg_q4g64_nax_ks8_m2_f32")]] kernel void mg_q4g64_nax_ks8_batch_t<2u>(device const bfloat*, device const uint4*, device const half2*, device float*, constant DenseArgs&, uint2, ushort, ushort);
+template [[host_name("mg_q4g64_nax_ks8_m4_f32")]] kernel void mg_q4g64_nax_ks8_batch_t<4u>(device const bfloat*, device const uint4*, device const half2*, device float*, constant DenseArgs&, uint2, ushort, ushort);
 #endif
