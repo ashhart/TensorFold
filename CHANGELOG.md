@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA (SM120): dispatch mixed per-expert UTQ rates in one grid and reuse dense CB2/R12 tiles across 8- and 16-row batches (#12882).
+
 - Config parsers: guard unchecked integer casts, float conversions, and overflow arithmetic across six model family loaders.
 
 - Core parsers: harden manifest, EXLR8 codec, tokenizer, and snapshot bounds against overflow and malformed binary headers.
@@ -88,7 +90,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
-- Qwen4 CUDA (UTQ): dispatch mixed per-expert rates in one SM120 grid and reuse dense CB2/R12 weight tiles across decode rows (#12882).
 
 ## 1.5.2
 
