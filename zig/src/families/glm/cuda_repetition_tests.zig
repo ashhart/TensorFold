@@ -1,5 +1,7 @@
 const std = @import("std");
+const cuda = @import("cuda");
 const rep = @import("cuda_repetition.zig");
+const dev_mod = @import("cuda_repetition_device.zig");
 const lanes = @import("lanes");
 const a = std.testing.allocator;
 
@@ -200,4 +202,148 @@ test "GLM repetition: forced committed tokens enter history while original promp
     _ = try h.sync(a, &.{ 0, 1, 10 });
     try std.testing.expectEqualSlices(u32, &.{1027}, h.bits);
     try std.testing.expectEqualSlices(u32, &.{3}, h.prompt_bits);
+}
+
+test "GLM repetition: device stage reuses persistent pinned buffer and unwinds OOM cleanly" {
+    const t = std.testing;
+    const R = cuda.abi.Result;
+    const Fake = struct {
+        var dev_next: u64 = 0x4100_0000;
+        var dev_live: usize = 0;
+        var host_buf: ?[]align(16) u8 = null;
+        var host_allocs: usize = 0;
+        var host_live: usize = 0;
+        var fail_host: bool = false;
+        var event_live: usize = 0;
+        var event_syncs: usize = 0;
+        var h2d_calls: usize = 0;
+        var first_src: usize = 0;
+        var last_src: usize = 0;
+        var last_factors: [2]f32 = .{ 0, 0 };
+        var dev_free_before_host_free: usize = 0;
+        fn reset() void {
+            dev_next = 0x4100_0000;
+            dev_live = 0;
+            host_buf = null;
+            host_allocs = 0;
+            host_live = 0;
+            fail_host = false;
+            event_live = 0;
+            event_syncs = 0;
+            h2d_calls = 0;
+            first_src = 0;
+            last_src = 0;
+            last_factors = .{ 0, 0 };
+            dev_free_before_host_free = 0;
+        }
+        fn memAlloc(out: *u64, len: usize) callconv(.c) R {
+            out.* = dev_next;
+            dev_next += std.mem.alignForward(u64, @max(len, 256), 256);
+            dev_live += 1;
+            return cuda.abi.success;
+        }
+        fn memFree(_: u64) callconv(.c) R {
+            if (host_live > 0) dev_free_before_host_free += 1;
+            dev_live -= 1;
+            return cuda.abi.success;
+        }
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) R {
+            if (fail_host) return cuda.abi.error_not_ready;
+            const b = t.allocator.alignedAlloc(u8, .@"16", @max(len, 16)) catch return cuda.abi.error_not_ready;
+            @memset(b, 0);
+            host_buf = b;
+            host_allocs += 1;
+            host_live += 1;
+            out.* = b.ptr;
+            return cuda.abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) R {
+            if (host_buf) |b| t.allocator.free(b);
+            host_buf = null;
+            host_live -= 1;
+            return cuda.abi.success;
+        }
+        fn evCreate(out: *cuda.abi.Event, _: c_uint) callconv(.c) R {
+            event_live += 1;
+            out.* = @ptrFromInt(0x6100);
+            return cuda.abi.success;
+        }
+        fn evRecord(_: cuda.abi.Event, _: cuda.abi.Stream) callconv(.c) R {
+            return cuda.abi.success;
+        }
+        fn evSync(_: cuda.abi.Event) callconv(.c) R {
+            event_syncs += 1;
+            return cuda.abi.success;
+        }
+        fn evDestroy(_: cuda.abi.Event) callconv(.c) R {
+            event_live -= 1;
+            return cuda.abi.success;
+        }
+        fn h2dAsync(_: u64, src: ?*const anyopaque, len: usize, _: cuda.abi.Stream) callconv(.c) R {
+            h2d_calls += 1;
+            last_src = @intFromPtr(src.?);
+            if (first_src == 0) first_src = last_src;
+            const bytes = @as([*]const u8, @ptrCast(src.?))[0..len];
+            @memcpy(std.mem.sliceAsBytes(&last_factors)[0..@min(len, 8)], bytes[0..@min(len, 8)]);
+            return cuda.abi.success;
+        }
+    };
+    const prev = cuda.copy_source.current();
+    cuda.copy_source.setCurrent(@ptrFromInt(0x6118));
+    defer cuda.copy_source.setCurrent(prev);
+    Fake.reset();
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemAlloc_v2 = Fake.memAlloc;
+    d.api.cuMemFree_v2 = Fake.memFree;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuEventCreate = Fake.evCreate;
+    d.api.cuEventRecord = Fake.evRecord;
+    d.api.cuEventSynchronize = Fake.evSync;
+    d.api.cuEventDestroy_v2 = Fake.evDestroy;
+    d.api.cuMemcpyHtoDAsync_v2 = Fake.h2dAsync;
+    const stream = cuda.Stream.borrowed(&d, @ptrFromInt(0x62));
+
+    // Empty table allocates nothing on device or host.
+    var p: dev_mod.Device = .{};
+    try p.prepare(&d, stream, .{}, 4);
+    try t.expectEqual(@as(usize, 0), Fake.dev_live);
+    try t.expectEqual(@as(usize, 0), Fake.host_allocs);
+
+    // OOM on pinned stage unwinds both masks and factors buffers with zero leaks.
+    var active: rep.Table = .{};
+    try active.set(&.{
+        .{ .slot = 0, .position = 10, .factor = 1.25 },
+        .{ .slot = 1, .position = 20, .factor = 0.75 },
+    }, 64, 2, 8, 100);
+    Fake.fail_host = true;
+    try t.expectError(error.NotReady, p.prepare(&d, stream, active, 2));
+    try t.expectEqual(@as(usize, 0), Fake.dev_live);
+    try t.expectEqual(@as(usize, 0), Fake.host_live);
+    try t.expect(p.masks == null and p.factors == null and p.stage == null);
+
+    // Three active steps reuse the single persistent pinned buffer and drain before device free.
+    Fake.fail_host = false;
+    for (0..3) |step| {
+        const f0: f32 = 1.1 + @as(f32, @floatFromInt(step)) * 0.1;
+        var tbl: rep.Table = .{};
+        try tbl.set(&.{
+            .{ .slot = 0, .position = @intCast(10 + step), .factor = f0 },
+            .{ .slot = 1, .position = @intCast(20 + step), .factor = 0.5 },
+        }, 64, 2, 8, 100);
+        try p.prepare(&d, stream, tbl, 2);
+        try t.expectEqual(f0, Fake.last_factors[0]);
+        try t.expectEqual(@as(f32, 0.5), Fake.last_factors[1]);
+    }
+    try t.expectEqual(@as(usize, 2), Fake.dev_live);
+    try t.expectEqual(@as(usize, 1), Fake.host_allocs);
+    try t.expectEqual(@as(usize, 3), Fake.h2d_calls);
+    try t.expectEqual(@as(usize, 2), Fake.event_syncs);
+    try t.expectEqual(Fake.first_src, Fake.last_src);
+    p.deinit();
+    try t.expectEqual(@as(usize, 3), Fake.event_syncs);
+    try t.expectEqual(@as(usize, 0), Fake.dev_free_before_host_free);
+    try t.expectEqual(@as(usize, 0), Fake.dev_live);
+    try t.expectEqual(@as(usize, 0), Fake.host_live);
+    try t.expectEqual(@as(usize, 0), Fake.event_live);
 }

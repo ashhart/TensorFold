@@ -52,6 +52,7 @@ pub const Images = struct {
     slots: std.AutoHashMapUnmanaged(u32, Slot) = .empty,
     map_dev: cuda.DeviceBuffer, // i32 [max_prompt_rows]
     map_host: []i32,
+    map_stage: ?cuda.copy_source.Buffer = null,
 
     pub const template_wraps = true;
     pub const part_type = "image";
@@ -119,6 +120,7 @@ pub const Images = struct {
         while (it.next()) |sl| sl.deinit(v.gpa);
         v.slots.deinit(v.gpa);
         if (v.tower) |t| t.deinit();
+        if (v.map_stage) |*st| st.free();
         v.gpa.free(v.map_host);
         v.map_dev.free();
         v.gpa.destroy(v);
@@ -313,16 +315,27 @@ pub const Images = struct {
         const sl = v.slots.getPtr(slot) orelse return;
         if (sl.spans.items.len == 0 or rows == 0) return;
         if (rows > v.map_host.len) return error.BadWindow;
+        const hi = lo + rows;
         var any = false;
-        for (v.map_host[0..rows], lo..) |*m, p| {
+        for (sl.spans.items) |sp| {
+            const sp_end: usize = @as(usize, sp.at) + @as(usize, sp.n);
+            if (sp.n > 0 and sp.at < hi and sp_end > lo) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) return;
+        if (v.map_stage == null) v.map_stage = try cuda.copy_source.Buffer.alloc(v.d, v.map_host.len * 4);
+        const st = &v.map_stage.?;
+        try st.wait();
+        const dst = st.slice(i32)[0..rows];
+        for (dst, lo..) |*m, p| {
             m.* = -1;
             for (sl.spans.items) |sp| if (p >= sp.at and p < sp.at + sp.n) {
                 m.* = @intCast(sp.row + (p - sp.at));
-                any = true;
             };
         }
-        if (!any) return;
-        try v.map_dev.uploadAsync(0, std.mem.sliceAsBytes(v.map_host[0..rows]), o.s.handle);
+        try st.copyTo(v.map_dev, 0, std.mem.sliceAsBytes(dst), o.s);
         try o.spliceRows(sl.rows.ptr, emb, v.map_dev.ptr, rows, v.out_hidden);
     }
 };
@@ -417,4 +430,167 @@ test "vision admission charges per-stream M-RoPE pos3 buffer up to max_pos" {
     v.releaseSlot(0);
     try std.testing.expectEqual(base_bytes, v.bytes());
     try std.testing.expectEqual(base_live, fake.live());
+}
+
+test "Ling vision splice: skips text chunks and reuses one pinned map_stage across image chunks" {
+    const t = std.testing;
+    const R = cuda.abi.Result;
+    const Fake = struct {
+        var dev_next: u64 = 0x8100_0000;
+        var dev_live: usize = 0;
+        var host_buf: ?[]align(16) u8 = null;
+        var host_allocs: usize = 0;
+        var host_live: usize = 0;
+        var event_live: usize = 0;
+        var event_syncs: usize = 0;
+        var stream_syncs: usize = 0;
+        var h2d_calls: usize = 0;
+        var launches: usize = 0;
+        var first_src: usize = 0;
+        var last_src: usize = 0;
+        var last_map: [4]i32 = @splat(-99);
+        fn reset() void {
+            dev_next = 0x8100_0000;
+            dev_live = 0;
+            host_buf = null;
+            host_allocs = 0;
+            host_live = 0;
+            event_live = 0;
+            event_syncs = 0;
+            stream_syncs = 0;
+            h2d_calls = 0;
+            launches = 0;
+            first_src = 0;
+            last_src = 0;
+            last_map = @splat(-99);
+        }
+        fn memAlloc(out: *u64, len: usize) callconv(.c) R {
+            out.* = dev_next;
+            dev_next += std.mem.alignForward(u64, @max(len, 256), 256);
+            dev_live += 1;
+            return cuda.abi.success;
+        }
+        fn memFree(_: u64) callconv(.c) R {
+            dev_live -= 1;
+            return cuda.abi.success;
+        }
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) R {
+            const b = t.allocator.alignedAlloc(u8, .@"16", @max(len, 16)) catch return cuda.abi.error_not_ready;
+            @memset(b, 0);
+            host_buf = b;
+            host_allocs += 1;
+            host_live += 1;
+            out.* = b.ptr;
+            return cuda.abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) R {
+            if (host_buf) |b| t.allocator.free(b);
+            host_buf = null;
+            host_live -= 1;
+            return cuda.abi.success;
+        }
+        fn evCreate(out: *cuda.abi.Event, _: c_uint) callconv(.c) R {
+            event_live += 1;
+            out.* = @ptrFromInt(0x8200);
+            return cuda.abi.success;
+        }
+        fn evRecord(_: cuda.abi.Event, _: cuda.abi.Stream) callconv(.c) R {
+            return cuda.abi.success;
+        }
+        fn evSync(_: cuda.abi.Event) callconv(.c) R {
+            event_syncs += 1;
+            return cuda.abi.success;
+        }
+        fn evDestroy(_: cuda.abi.Event) callconv(.c) R {
+            event_live -= 1;
+            return cuda.abi.success;
+        }
+        fn streamSync(_: cuda.abi.Stream) callconv(.c) R {
+            stream_syncs += 1;
+            return cuda.abi.success;
+        }
+        fn ctxSync() callconv(.c) R {
+            return cuda.abi.success;
+        }
+        fn h2dAsync(_: u64, src: ?*const anyopaque, len: usize, _: cuda.abi.Stream) callconv(.c) R {
+            h2d_calls += 1;
+            last_src = @intFromPtr(src.?);
+            if (first_src == 0) first_src = last_src;
+            const bytes = @as([*]const u8, @ptrCast(src.?))[0..len];
+            @memcpy(std.mem.sliceAsBytes(&last_map)[0..@min(len, 16)], bytes[0..@min(len, 16)]);
+            return cuda.abi.success;
+        }
+        fn launch(_: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) R {
+            launches += 1;
+            return cuda.abi.success;
+        }
+    };
+    const prev = cuda.copy_source.current();
+    cuda.copy_source.setCurrent(@ptrFromInt(0x8118));
+    defer cuda.copy_source.setCurrent(prev);
+    Fake.reset();
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemAlloc_v2 = Fake.memAlloc;
+    d.api.cuMemFree_v2 = Fake.memFree;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuEventCreate = Fake.evCreate;
+    d.api.cuEventRecord = Fake.evRecord;
+    d.api.cuEventSynchronize = Fake.evSync;
+    d.api.cuEventDestroy_v2 = Fake.evDestroy;
+    d.api.cuStreamSynchronize = Fake.streamSync;
+    d.api.cuCtxSynchronize = Fake.ctxSync;
+    d.api.cuMemcpyHtoDAsync_v2 = Fake.h2dAsync;
+    d.api.cuLaunchKernel = Fake.launch;
+
+    const stream = cuda.Stream.borrowed(&d, @ptrFromInt(0x83));
+    const v = try t.allocator.create(Images);
+    v.* = .{
+        .gpa = t.allocator,
+        .io = t.io,
+        .d = &d,
+        .stream = stream,
+        .cfg = undefined,
+        .tower_cfg = undefined,
+        .out_hidden = 64,
+        .max_pos = 64,
+        .centered_mrope = true,
+        .hw_n = 24,
+        .limits = .{ .image_tokens = 16, .max_images = 4 },
+        .marks = .{ .image = 1, .open = 2, .close = 3 },
+        .mark_ids = .{ 2, 1, 3 },
+        .map_dev = try cuda.DeviceBuffer.alloc(&d, 16),
+        .map_host = try t.allocator.alloc(i32, 4),
+    };
+    const sl = try v.slotOf(0);
+    try sl.spans.append(t.allocator, .{ .at = 4, .n = 6, .row = 10 });
+    var mods: graph.Modules = undefined;
+    mods.splice_rows = .{ .d = &d, .handle = @ptrFromInt(0x84) };
+    const ops: graph.Ops = .{ .m = &mods, .s = stream, .prompt = true, .part = 0 };
+
+    // Text-only chunk [0, 4) skips allocation, upload, and launch completely.
+    try v.splice(ops, 0, 0, 4, 0x9000_0000);
+    try t.expectEqual(@as(usize, 0), Fake.host_allocs);
+    try t.expectEqual(@as(usize, 0), Fake.h2d_calls);
+    try t.expectEqual(@as(usize, 0), Fake.launches);
+
+    // Three overlapping image chunks reuse one pinned buffer with exact per-row indices.
+    try v.splice(ops, 0, 2, 4, 0x9000_0000);
+    try t.expectEqualSlices(i32, &.{ -1, -1, 10, 11 }, &Fake.last_map);
+    try v.splice(ops, 0, 6, 4, 0x9000_0000);
+    try t.expectEqualSlices(i32, &.{ 12, 13, 14, 15 }, &Fake.last_map);
+    try v.splice(ops, 0, 8, 4, 0x9000_0000);
+    try t.expectEqualSlices(i32, &.{ 14, 15, -1, -1 }, &Fake.last_map);
+    try t.expectEqual(@as(usize, 1), Fake.host_allocs);
+    try t.expectEqual(@as(usize, 3), Fake.h2d_calls);
+    try t.expectEqual(@as(usize, 3), Fake.launches);
+    try t.expectEqual(@as(usize, 2), Fake.event_syncs);
+    try t.expectEqual(Fake.first_src, Fake.last_src);
+
+    v.deinit();
+    try t.expectEqual(@as(usize, 1), Fake.stream_syncs);
+    try t.expectEqual(@as(usize, 3), Fake.event_syncs);
+    try t.expectEqual(@as(usize, 0), Fake.host_live);
+    try t.expectEqual(@as(usize, 0), Fake.event_live);
+    try t.expectEqual(@as(usize, 0), Fake.dev_live);
 }
