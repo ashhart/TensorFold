@@ -224,7 +224,7 @@ test "Darwin invalidates only non-kept UBC pages of a live shared mapping" {
     const file = try tmp.dir.openFile(io, "mapped", .{});
     defer file.close(io);
     try std.testing.expectEqual(@as(c_int, 0), platform.c.fsync(file.handle));
-    var map = try std.Io.File.MemoryMap.create(io, file, .{ .len = data.len, .protection = .{ .write = false }, .populate = false });
+    var map = try std.Io.File.MemoryMap.create(io, file, .{ .len = data.len, .protection = .{ .read = true, .write = false }, .populate = false });
     defer map.destroy(io);
     try std.testing.expect(map.section != null);
     try std.testing.expectEqualSlices(u8, data, map.memory);

@@ -192,7 +192,8 @@ test "checkpoint admission: each failed allocation of an indexed open gives back
         var i: usize = 0;
         while (true) : (i += 1) {
             var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = i, .resize_fail_index = 0 });
-            if (open(how, failing.allocator(), t.io, c.dir)) |opened| {
+            const gpa = @import("checkpoint_oom_test.zig").allocator(&failing);
+            if (open(how, gpa, t.io, c.dir)) |opened| {
                 var ck = opened;
                 ck.close();
             } else |err| if (!failing.has_induced_failure) return err;

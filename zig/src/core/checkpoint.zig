@@ -319,7 +319,8 @@ fn expectBalanced(comptime run: anytype, io: Io, dir: []const u8) !void {
     var i: usize = 0;
     while (true) : (i += 1) {
         var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = i, .resize_fail_index = 0 });
-        run(failing.allocator(), io, dir) catch |err| if (!failing.has_induced_failure) return err;
+        const gpa = @import("checkpoint_oom_test.zig").allocator(&failing);
+        run(gpa, io, dir) catch |err| if (!failing.has_induced_failure) return err;
         try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
         if (!failing.has_induced_failure) return;
     }

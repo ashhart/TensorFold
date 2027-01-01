@@ -143,7 +143,8 @@ test "lazy safetensors: a failed allocation while a checkpoint opens or maps lea
     var i: usize = 0;
     while (true) : (i += 1) {
         var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = i, .resize_fail_index = 0 });
-        openLazily(failing.allocator(), std.testing.io, dir) catch |err| if (!failing.has_induced_failure) return err;
+        const gpa = @import("checkpoint_oom_test.zig").allocator(&failing);
+        openLazily(gpa, std.testing.io, dir) catch |err| if (!failing.has_induced_failure) return err;
         try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
         if (!failing.has_induced_failure) break;
     }
