@@ -60,16 +60,16 @@ pub fn quantize24(x: f32) i24 {
 
 /// A 44-byte RIFF/WAVE header: integer PCM (tag 1) or IEEE float (tag 3), samples interleaved by channel.
 pub fn wavHeader(rate: u32, channels: u16, bits: u16, float: bool, data_bytes: u32) [44]u8 {
-    const block: u16 = channels * (bits / 8);
+    const block: u16 = channels *| (bits / 8);
     var h: [44]u8 = undefined;
     @memcpy(h[0..4], "RIFF");
-    std.mem.writeInt(u32, h[4..8], 36 + data_bytes, .little);
+    std.mem.writeInt(u32, h[4..8], 36 +| data_bytes, .little);
     @memcpy(h[8..16], "WAVEfmt ");
     std.mem.writeInt(u32, h[16..20], 16, .little); // fmt chunk size
     std.mem.writeInt(u16, h[20..22], if (float) 3 else 1, .little);
     std.mem.writeInt(u16, h[22..24], channels, .little);
     std.mem.writeInt(u32, h[24..28], rate, .little);
-    std.mem.writeInt(u32, h[28..32], rate * block, .little); // byte rate
+    std.mem.writeInt(u32, h[28..32], rate *| block, .little); // byte rate
     std.mem.writeInt(u16, h[32..34], block, .little);
     std.mem.writeInt(u16, h[34..36], bits, .little);
     @memcpy(h[36..40], "data");
@@ -161,4 +161,13 @@ test "audio out: only mp3, opus and aac are lossy; without their library each is
         try std.testing.expectEqualStrings(speech_encode.missing(f.lossy().?), unavailable(f, a).?);
         try std.testing.expectError(error.EncodeFailed, encode(a, &take, 44100, 44100, 1, f));
     }
+}
+
+test "security: audio_out wavHeader saturates extreme rate, channel, and byte counts" {
+    const h1 = wavHeader(0x8000_0000, 1, 16, false, 0);
+    try std.testing.expectEqual(std.math.maxInt(u32), std.mem.readInt(u32, h1[28..32], .little));
+    const h2 = wavHeader(44100, 1, 16, false, 0xFFFF_FFE0);
+    try std.testing.expectEqual(std.math.maxInt(u32), std.mem.readInt(u32, h2[4..8], .little));
+    const h3 = wavHeader(44100, 0x8000, 16, false, 0);
+    try std.testing.expectEqual(std.math.maxInt(u16), std.mem.readInt(u16, h3[32..34], .little));
 }

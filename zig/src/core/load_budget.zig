@@ -11,14 +11,17 @@ pub fn limit(ram: u64, working_set: u64, text: ?[]const u8) error{BadLoadLimit}!
     const t = std.mem.trim(u8, text orelse "", " \t");
     if (t.len == 0) return @intFromFloat(@as(f64, @floatFromInt(ram)) * default_share);
     const gb = std.fmt.parseFloat(f64, t) catch return error.BadLoadLimit;
-    // compared as floats, so a value past u64's range never reaches @intFromFloat
-    if (!std.math.isFinite(gb) or gb <= 0 or gb * 1e9 > @as(f64, @floatFromInt(ram))) return error.BadLoadLimit;
-    return @min(@as(u64, @intFromFloat(gb * 1e9)), @min(ram, working_set));
+    // compared as floats, so a value at or past 2^64 never reaches @intFromFloat
+    const bytes = gb * 1e9;
+    if (!std.math.isFinite(gb) or gb <= 0 or !std.math.isFinite(bytes) or bytes >= 0x1p64 or
+        bytes > @as(f64, @floatFromInt(ram))) return error.BadLoadLimit;
+    return @min(@as(u64, @intFromFloat(bytes)), @min(ram, working_set));
 }
 
 /// Bytes for caches: `most` less what stays resident and `keep`.
 pub fn cachesFrom(most: u64, resident: u64, keep: u64) u64 {
-    return if (most > resident + keep) most - resident - keep else 0;
+    const needed = resident +| keep;
+    return if (most > needed) most - needed else 0;
 }
 
 /// The limit: `ram` times the share, or `text`'s GB capped at `@min(ram, working_set)` without refusing huge values.
@@ -43,7 +46,7 @@ pub const Ledger = struct {
     held: u64 = 0,
 
     pub fn fits(l: *const Ledger, bytes: u64) bool {
-        return l.held + bytes <= l.limit;
+        return bytes <= l.limit and l.held <= l.limit - bytes;
     }
 
     pub fn take(l: *Ledger, bytes: u64) void {
@@ -192,4 +195,14 @@ test "load budget: the longest context is the last whose caches fit" {
     try std.testing.expectEqual(@as(usize, 512), longest(@as(u64, 1024), per.bytes, 4096 * 1024, 512));
     try std.testing.expectEqual(@as(usize, 0), longest(@as(u64, 1024), per.bytes, 1000, 512));
     try std.testing.expectEqual(@as(usize, 0), longest(@as(u64, 1024), per.bytes, 4096 * 1024, 0));
+}
+
+test "load budget: limit, caches, and Ledger.fits handle u64 boundary and overflow inputs safely" {
+    try std.testing.expectError(
+        error.BadLoadLimit,
+        limit(std.math.maxInt(u64), std.math.maxInt(u64), "18446744073.709551616"),
+    );
+    try std.testing.expectEqual(@as(u64, 0), try caches(64 << 30, 64 << 30, null, std.math.maxInt(u64)));
+    const l: Ledger = .{ .limit = 100, .held = 1 };
+    try std.testing.expect(!l.fits(std.math.maxInt(u64)));
 }

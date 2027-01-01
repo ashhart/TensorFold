@@ -138,16 +138,30 @@ pub const Weights = struct {
 
     /// One axis's weights from its sizes: torch's antialiased float resize reads them as they are.
     pub fn init(a: Allocator, filter: Filter, in: usize, out: usize) Allocator.Error!Weights {
+        if (in == 0 or out == 0) {
+            const first = try a.alloc(usize, out);
+            errdefer a.free(first);
+            const count = try a.alloc(usize, out);
+            errdefer a.free(count);
+            @memset(first, 0);
+            @memset(count, 0);
+            return .{ .first = first, .count = count, .real = try a.alloc(f64, 0), .size = 0 };
+        }
         const scale = @as(f64, @floatFromInt(in)) / @as(f64, @floatFromInt(out));
         const stretch = @max(scale, 1.0); // shrinking widens the kernel by the factor: the antialiased form
         const support = filter.support() * stretch;
         const inv = 1 / stretch; // both libraries scale by the reciprocal
-        const size = @as(usize, @intFromFloat(@ceil(support))) * 2 + 1;
+        const ceil_sup = @ceil(support);
+        if (!std.math.isFinite(ceil_sup) or ceil_sup < 0 or
+            ceil_sup >= @as(f64, @floatFromInt(std.math.maxInt(usize) / 2))) return error.OutOfMemory;
+        const half: usize = @intFromFloat(ceil_sup);
+        const size = std.math.add(usize, std.math.mul(usize, half, 2) catch return error.OutOfMemory, 1) catch return error.OutOfMemory;
+        const weight_count = std.math.mul(usize, out, size) catch return error.OutOfMemory;
         const first = try a.alloc(usize, out);
         errdefer a.free(first);
         const count = try a.alloc(usize, out);
         errdefer a.free(count);
-        const real = try a.alloc(f64, out * size);
+        const real = try a.alloc(f64, weight_count);
         @memset(real, 0);
         for (0..out) |i| {
             const center = (@as(f64, @floatFromInt(i)) + 0.5) * scale;
@@ -288,15 +302,29 @@ const FloatTaps = struct {
     size: usize,
 
     fn init(a: Allocator, in: usize, out: usize) Allocator.Error!FloatTaps {
+        if (in == 0 or out == 0) {
+            const first = try a.alloc(usize, out);
+            errdefer a.free(first);
+            const count = try a.alloc(usize, out);
+            errdefer a.free(count);
+            @memset(first, 0);
+            @memset(count, 0);
+            return .{ .first = first, .count = count, .weights = try a.alloc(f32, 0), .size = 0 };
+        }
         const scale = @as(f32, @floatFromInt(in)) / @as(f32, @floatFromInt(out));
         const support: f32 = if (scale >= 1) 2 * scale else 2;
         const inv: f32 = if (scale >= 1) @floatCast(1 / @as(f64, scale)) else 1;
-        const size = @as(usize, @intFromFloat(@ceil(support))) * 2 + 1;
+        const ceil_sup: f64 = @ceil(@as(f64, support));
+        if (!std.math.isFinite(ceil_sup) or ceil_sup < 0 or
+            ceil_sup >= @as(f64, @floatFromInt(std.math.maxInt(usize) / 2))) return error.OutOfMemory;
+        const half: usize = @intFromFloat(ceil_sup);
+        const size = std.math.add(usize, std.math.mul(usize, half, 2) catch return error.OutOfMemory, 1) catch return error.OutOfMemory;
+        const weight_count = std.math.mul(usize, out, size) catch return error.OutOfMemory;
         const first = try a.alloc(usize, out);
         errdefer a.free(first);
         const count = try a.alloc(usize, out);
         errdefer a.free(count);
-        const weights = try a.alloc(f32, out * size);
+        const weights = try a.alloc(f32, weight_count);
         @memset(weights, 0);
         for (0..out) |i| {
             const center: f32 = @floatCast(@as(f64, scale) * (@as(f64, @floatFromInt(i)) + 0.5));
@@ -452,4 +480,35 @@ test "lanczos matches Pillow 13's Image.resize(LANCZOS): shrinking, enlarging, b
     var f: u64 = 0xcbf29ce484222325;
     for (out) |b| f = (f ^ b) *% 0x100000001b3;
     try std.testing.expectEqual(@as(u64, 0x06d024b99dfb8c23), f);
+}
+
+test "Weights.init and FloatTaps.init handle zero extents and overflowing support widths safely" {
+    var empty_out = try Weights.init(std.testing.allocator, .bicubic, 16, 0);
+    defer empty_out.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), empty_out.size);
+
+    var empty_in = try Weights.init(std.testing.allocator, .bicubic, 0, 4);
+    defer empty_in.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 4), empty_in.first.len);
+    for (0..4) |i| {
+        const tap = empty_in.at(i);
+        try std.testing.expectEqual(@as(usize, 0), tap[0]);
+        try std.testing.expectEqual(@as(usize, 0), tap[1].len);
+    }
+    try std.testing.expectError(
+        error.OutOfMemory,
+        Weights.init(std.testing.allocator, .lanczos, @as(usize, 1) << 63, 1),
+    );
+
+    var ft_out = try FloatTaps.init(std.testing.allocator, 16, 0);
+    defer ft_out.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), ft_out.size);
+    var ft_in = try FloatTaps.init(std.testing.allocator, 0, 3);
+    defer ft_in.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 3), ft_in.first.len);
+    try std.testing.expectEqual(@as(usize, 0), ft_in.count[2]);
+    try std.testing.expectError(
+        error.OutOfMemory,
+        FloatTaps.init(std.testing.allocator, @as(usize, 1) << 63, 1),
+    );
 }
