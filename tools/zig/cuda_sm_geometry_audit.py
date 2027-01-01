@@ -23,8 +23,8 @@ ALLOWED_PHYSICAL_SM_GATES: dict[str, tuple[frozenset[int], str]] = {
         "SM120 wide-SM (>= 96 SMs) concurrent-stream kernel threshold",
     ),
     "zig/src/cuda/nvfp4.zig": (
-        frozenset({82}),
-        "SM120 82-SM RTX 5090 Mobile prompt16 small-M gate (excludes 170-SM desktop)",
+        frozenset({48, 82}),
+        "SM120 82-SM RTX 5090 Mobile and SM121 48-SM DGX Spark GB10 prompt16 small-M gates (excludes 170-SM desktop)",
     ),
     "zig/src/cuda/nvfp4_thor.zig": (
         frozenset({20}),
