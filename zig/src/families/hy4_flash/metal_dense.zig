@@ -10,6 +10,7 @@ const mla_gpu = @import("mla_metal.zig");
 const shape_ = @import("mla_weights.zig");
 const weights = @import("model_weights.zig");
 const bf16 = @import("metal_bf16.zig");
+const trellis = @import("metal_exl3_linears.zig");
 const rope = @import("rope.zig");
 const gpu_qkv = @import("metal_tensor_qkv.zig");
 const lane = @import("../../core/lane_projection.zig");
@@ -41,6 +42,7 @@ const InputWeights = union(enum) {
     portable: struct { q_a: affine.Weights, q_b: affine.Weights, kv_a: affine.Weights, gates: affine.Weights },
     tensor: struct { qkv: gpu_qkv.Packed, q_b: gpu_qkv.Packed, flavor: usize },
     bf16: struct { q_a: bf16.Matrix, q_b: bf16.Matrix, kv_a: bf16.Matrix, gates: bf16.Matrix },
+    exl3: struct { q_a: trellis.Matrix, q_b: trellis.Matrix, kv_a: trellis.Matrix, gates: trellis.Matrix },
 };
 
 pub const Attention = struct {
@@ -80,6 +82,15 @@ pub const Attention = struct {
                 .kv_a = try b.bf16Matrix(if (w.project_kv == .bf16) w.project_kv.bf16 else return error.BadHy4Bf16Shape),
                 .gates = try b.bf16Matrix(if (w.attention.gate == .bf16) w.attention.gate.bf16 else return error.BadHy4Bf16Shape),
             } },
+            .exl3 => |q_a| blk: {
+                if (w.attention.query != .exl3 or w.project_kv != .exl3 or w.attention.gate != .exl3) return error.Hy4LinearKindsDiffer;
+                break :blk .{ .exl3 = .{
+                    .q_a = try trellis.Matrix.upload(&b, q_a),
+                    .q_b = try trellis.Matrix.upload(&b, w.attention.query.exl3),
+                    .kv_a = try trellis.Matrix.upload(&b, w.project_kv.exl3),
+                    .gates = try trellis.Matrix.upload(&b, w.attention.gate.exl3),
+                } };
+            },
             .affine => |q_a| blk: {
                 const q_b = if (w.attention.query == .affine) w.attention.query.affine else return error.BadHy4Bf16Shape;
                 const kv_a = if (w.project_kv == .affine) w.project_kv.affine else return error.BadHy4Bf16Shape;
@@ -112,7 +123,7 @@ pub const Attention = struct {
             .o_norm = try b.upload(w.attention_output_norm.bytes),
             .wk = try b.upload(std.mem.sliceAsBytes(w.absorbed.key)),
             .wv = try b.upload(std.mem.sliceAsBytes(w.absorbed.value)),
-            .bits = if (w.project_query == .bf16) 16 else if (w.absorbed.packed_rows) |p| p.bits else 4,
+            .bits = if (w.project_query != .affine) 16 else if (w.absorbed.packed_rows) |p| p.bits else 4,
             .sinks = try b.upload(std.mem.sliceAsBytes(w.sinks[0..heads])),
             .index = if (w.index) |*ix| try index.Weights.upload(&b, ix, use_tensors) else null,
         };
@@ -199,6 +210,7 @@ pub const Kernels = struct {
     tensors: ?gpu_qkv.Kernels = null,
     rows: ?Rows = null,
     linears: ?Linears = null,
+    exl3: ?trellis.Kernels = null,
     bf16: ?bf16.Kernels = null,
 
     pub fn load(device: mtl.Device) !Kernels {
@@ -220,6 +232,7 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(self: *Kernels) void {
+        if (self.exl3) |*k| k.deinit();
         if (self.bf16) |*k| k.deinit();
         if (self.linears) |*l| l.deinit();
         if (self.rows) |r| r.deinit();
@@ -280,6 +293,17 @@ pub const Kernels = struct {
             }
             return;
         }
+        if (outs[0].w == .exl3) {
+            const ops = &(self.exl3 orelse return error.Hy4Exl3KernelsMissing);
+            var all: [8]trellis.Out = undefined;
+            if (outs.len > all.len) return error.BadHy4Exl3Call;
+            for (outs, all[0..outs.len]) |o, *t| {
+                // a padded projection's caller trims it: only attention's kv_a is one
+                if (o.w != .exl3 or o.w.exl3.n != o.w.exl3.m.n) return error.Hy4LinearKindsDiffer;
+                t.* = .{ .w = o.w.exl3, .y = tview(o.y) };
+            }
+            return ops.encode(e, tview(x), all[0..outs.len], rows);
+        }
         if (outs[0].w == .portable) {
             for (outs) |o| try self.project(e, o.w.portable, x, o.y, rows);
             return;
@@ -321,6 +345,10 @@ pub const Kernels = struct {
 
     fn tref(x: Ref) lane.Ref {
         return .{ .buf = x.buffer, .off = x.offset };
+    }
+
+    fn tview(x: Ref) trellis.View {
+        return .{ .buffer = x.buffer, .offset = x.offset };
     }
 
     pub fn norm(self: *const Kernels, e: mtl.ComputeEncoder, x: Ref, gain: mtl.Buffer, y: Ref, rows: u32, width: u32, epsilon: f32) !void {
@@ -464,6 +492,17 @@ pub const Kernels = struct {
                 try self.norm(e, q_a, w.q_norm, s.query_norm, rows, w.query_rank, w.epsilon);
                 e.barrier();
                 try ops.linear(e, m.q_b, .{ .buffer = s.query_norm.buffer, .offset = s.query_norm.offset }, .{ .buffer = s.query.buffer, .offset = s.query.offset }, rows);
+            },
+            .exl3 => |m| {
+                const ops = &(self.exl3 orelse return error.Hy4Exl3KernelsMissing);
+                const pad = ops.pad(rows, m.kv_a.m.n) orelse return error.ShortHy4Scratch;
+                try ops.encode(e, tview(s.normalized), &.{ .{ .w = m.q_a, .y = tview(q_a) }, .{ .w = m.kv_a, .y = pad }, .{ .w = m.gates, .y = tview(gates) } }, rows);
+                e.barrier();
+                // one row needs no trim: nothing follows its 576 columns
+                if (rows == 1) kv = .{ .buffer = pad.buffer, .offset = pad.offset } else ops.trim(e, pad, tview(kv), rows, m.kv_a.n, @intCast(m.kv_a.m.n));
+                try self.norm(e, q_a, w.q_norm, s.query_norm, rows, w.query_rank, w.epsilon);
+                e.barrier();
+                try ops.encode(e, tview(s.query_norm), &.{.{ .w = m.q_b, .y = tview(s.query) }}, rows);
             },
             .portable => |m| {
                 try self.project(e, m.q_a, s.normalized, q_a, rows);

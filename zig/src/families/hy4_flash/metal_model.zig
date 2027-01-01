@@ -62,6 +62,7 @@ const Head = struct {
         var lookup: ?mtl.Pipeline = null;
         errdefer if (lookup) |p| p.deinit();
         const embedding: @FieldType(Head, "embedding") = switch (w.embedding) {
+            .exl3 => return error.Hy4EmbeddingMustBeBf16,
             .bf16 => |t| .{ .bf16 = .{ .w = try b.upload(t.bytes), .vocab = @intCast(t.shape[0]), .hidden = @intCast(t.shape[1]) } },
             .affine => |m| blk: {
                 const lib = try mtl.Library.fromSource(device, source.embed_norm, mtl.CompileOptions.mlx());
@@ -153,6 +154,7 @@ pub const Model = struct {
         const t = host.config.value.text_config;
         var common = try dense.Kernels.loadForModel(a, device, t, host.bits);
         errdefer common.deinit();
+        if (host.exl3_dense) common.exl3 = try @import("metal_exl3_linears.zig").Kernels.load(device);
         if (host.experts == .exl3 or host.experts == .bf16 or host.experts == .fitq2) if (common.projections.nax) |*n| try n.loadLists(a, device);
         const fitq2_store: ?*fitq2.Store = if (host.experts == .fitq2) try fitq2.Store.open(a, io, dir) else null;
         errdefer if (fitq2_store) |s| s.deinit();

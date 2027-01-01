@@ -8,6 +8,9 @@ pub const Projection = struct {
     geometry: core.exl3_layout.Group,
 };
 
+/// A dense projection and its checkpoint width; the stored one is padded to whole 128-column blocks.
+pub const Dense = struct { projection: Projection, n: usize };
+
 pub const Expert = struct { gate: Projection, up: Projection, down: Projection };
 
 pub fn readExpert(source: anytype, layer: usize, expert: usize, latent: usize, intermediate: usize) !Expert {
@@ -66,7 +69,10 @@ pub fn hasLinear(source: anytype, prefix: []const u8) bool {
 pub fn readLinear(source: anytype, prefix: []const u8, k: usize, n_logical: usize) !Projection {
     if (k == 0 or k % 128 != 0 or n_logical == 0) return error.BadHy4LinearShape;
     if (n_logical > std.math.maxInt(usize) - 127) return error.BadHy4LinearShape;
+    // Engram reads its projections' biases itself
+    const own_bias = std.mem.indexOf(u8, prefix, ".engram_layer.") != null;
     for ([_][]const u8{ "mcg", "bias", "weight", "su", "sv" }) |suffix| {
+        if (own_bias and std.mem.eql(u8, suffix, "bias")) continue;
         var full: [224]u8 = undefined;
         if (source.has(try std.fmt.bufPrint(&full, "{s}.{s}", .{ prefix, suffix }))) return error.UnsupportedHy4Linear;
     }
@@ -247,6 +253,14 @@ test "readLinear takes the exact 128-multiple, pads 576 to 640, and refuses stra
     try std.testing.expectError(error.UnsupportedHy4Linear, readLinear(stray, "p", 128, 128));
     const stray_bias = Stray{ .base = exact, .extra = "p.bias" };
     try std.testing.expectError(error.UnsupportedHy4Linear, readLinear(stray_bias, "p", 128, 128));
+
+    const value = "l.engram_layer.value_proj";
+    const engram = Named{
+        .names = &.{ value ++ ".trellis", value ++ ".suh", value ++ ".svh", value ++ ".mul1" },
+        .tensors = &.{ i16_8_8, f16_128, f16_128, mul1 },
+    };
+    _ = try readLinear(Stray{ .base = engram, .extra = value ++ ".bias" }, value, 128, 128);
+    try std.testing.expectError(error.UnsupportedHy4Linear, readLinear(Stray{ .base = engram, .extra = value ++ ".weight" }, value, 128, 128));
 }
 
 test "readLinear refuses an n_logical whose 128-column alignment would overflow" {

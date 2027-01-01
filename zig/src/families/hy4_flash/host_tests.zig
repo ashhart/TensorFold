@@ -112,6 +112,38 @@ test "Engram gathers direct BF16 rows in token and head order" {
     try std.testing.expectError(error.BadEngramOutput, table.gather(a, &.{window0}, out[1..]));
 }
 
+test "Engram gathers EXL3 rows with each head's own bias" {
+    const codec = @import("engram_trellis.zig");
+    const n = engram.columns * 2;
+    var rows: [n][codec.row_bytes]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(3);
+    for (&rows) |*row| {
+        prng.random().bytes(row);
+        std.mem.writeInt(u16, row[0..2], @bitCast(@as(f16, 0.125)), .little);
+    }
+    var offsets: [engram.columns]u32 = undefined;
+    for (&offsets, 0..) |*offset, i| offset.* = @intCast(i * 2);
+    var bias: [engram.columns][codec.width]f16 = undefined;
+    for (&bias, 0..) |*head, i| head.* = @splat(@floatFromInt(i));
+    const lookup = [2]u32{ 0, 1 };
+    const table: engram_rows.Table = .{
+        .map = .{ .bytes = std.mem.asBytes(&lookup), .pad = 0 },
+        .hash = .{ .multipliers = .{ 3, 5, 7 }, .primes = @splat(2), .offsets = offsets },
+        .storage = .{ .trellis = .{ .rows = tensor(.i16, n, codec.words_per_row, std.mem.asBytes(&rows)), .bias = bias } },
+        .width = codec.width,
+    };
+    const a = std.testing.allocator;
+    const window = [3]u32{ 1, 0, 1 };
+    var out: [engram.columns * codec.width]u16 = undefined;
+    try table.gather(a, &.{window}, &out);
+    for (table.windowRows(window), 0..) |row, head| {
+        var want: [codec.width]u16 = undefined;
+        codec.decodeRow(&rows[row], &bias[head], &want);
+        try std.testing.expectEqualSlices(u16, &want, out[head * codec.width ..][0..codec.width]);
+    }
+    try std.testing.expectError(error.BadEngramOutput, table.gather(a, &.{window}, out[1..]));
+}
+
 const auxiliary_data = [2]u8{ 0, 0 };
 const auxiliary_entries = [_]core.checkpoint_fixture.Entry{
     .{ .name = "model.norm.weight", .dtype = "BF16", .shape = &.{1}, .bytes = &auxiliary_data },

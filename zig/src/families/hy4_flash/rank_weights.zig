@@ -3,6 +3,7 @@ const std = @import("std");
 const core = @import("core");
 const loader = @import("loader.zig");
 const mla = @import("mla_weights.zig");
+const exl3 = @import("exl3_weights.zig");
 
 const Affine = core.quant.mlx.Host;
 const Tensor = core.checkpoint_host.Tensor;
@@ -13,6 +14,7 @@ const group = 64;
 pub const Matrix = union(enum) {
     affine: Affine,
     bf16: Tensor,
+    exl3: exl3.Dense,
 };
 
 pub const Range = struct {
@@ -73,6 +75,7 @@ pub const Attention = struct {
                 a.free(out.biases.bytes);
             },
             .bf16 => |out| a.free(out.bytes),
+            .exl3 => {},
         };
         self.* = undefined;
     }
@@ -106,6 +109,10 @@ pub const Experts = struct {
 
 pub fn matrix(model: *loader.Loaded, key: []const u8, dims: []const usize) !Matrix {
     if (model.bits == 16) {
+        if (exl3.hasLinear(&model.checkpoint, key)) {
+            if (dims.len != 2) return error.BadHy4ProjectionWidth;
+            return .{ .exl3 = .{ .projection = try exl3.readLinear(&model.checkpoint, key, dims[1], dims[0]), .n = dims[0] } };
+        }
         var name: [120]u8 = undefined;
         return .{ .bf16 = try model.checkpoint.expect(try std.fmt.bufPrint(&name, "{s}.weight", .{key}), .bf16, dims) };
     }
@@ -135,6 +142,7 @@ fn takeRowsMatrix(a: std.mem.Allocator, p: Matrix, span: Span) !Matrix {
     return switch (p) {
         .affine => |m| .{ .affine = try takeRows(a, m, span) },
         .bf16 => |t| .{ .bf16 = try core.quant.slice.takeRows(a, t, &.{span}) },
+        .exl3 => |m| if (span.from == 0 and span.to == m.n) p else error.Hy4Exl3NeedsOneRank,
     };
 }
 
@@ -142,6 +150,7 @@ fn takeColsMatrix(a: std.mem.Allocator, p: Matrix, cols: Span) !Matrix {
     return switch (p) {
         .affine => |m| .{ .affine = try takeCols(a, m, cols) },
         .bf16 => |t| .{ .bf16 = try core.quant.slice.takeCols(a, t, cols.from, cols.to) },
+        .exl3 => error.Hy4Exl3NeedsOneRank,
     };
 }
 
