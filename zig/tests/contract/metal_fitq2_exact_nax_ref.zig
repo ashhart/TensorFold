@@ -135,6 +135,11 @@ pub const CpuKulisch = struct {
                 break;
             }
         }
+        if (top < 0) {
+            const ub = f32Bits(unit);
+            const sb = f32Bits(s_row);
+            if (((ub >> 23) & 0xFF) == 0xFF or ((sb >> 23) & 0xFF) == 0xFF) return @bitCast(@as(u32, 0x7FC00000));
+        }
         if (top < 0 or unit == 0 or s_row == 0) return 0.0;
         const msb_bit: i32 = top * 32 + (31 - @as(i32, @clz(m[@intCast(top)])));
         var low_bit: i32 = msb_bit - 126;
@@ -189,7 +194,7 @@ pub fn roundU128Prod(mag: u128, neg: u32, exp2: i32, unit: f32, s_row: f32) f32 
     var sh: i32 = msb - 23;
     if (out_e < -126) {
         const sub_sh: i32 = -149 - e;
-        if (sub_sh >= 128) return @bitCast(sign << 31);
+        if (sub_sh > 128) return @bitCast(sign << 31);
         sh = sub_sh;
     }
     var m24: u32 = 0;
@@ -272,4 +277,35 @@ pub fn equalBits(got: []const f32, want: []const f32, label: []const u8) !void {
             return error.ExactMismatch;
         }
     }
+}
+
+/// sub_sh == 128 must round the 2^-149 bit, not flush it: w = 2^127 + 1 -> +-0x00000001.
+pub fn selfCheckSubSh128() !void {
+    const mag: u128 = (@as(u128, 1) << 127) | 1;
+    const tiny: f32 = @bitCast(@as(u32, 0x00000001));
+    if (f32Bits(roundU128Prod(mag, 0, 21, tiny, tiny)) != 0x00000001) return error.SubSh128Mismatch;
+    if (f32Bits(roundU128Prod(mag, 1, 21, tiny, tiny)) != 0x80000001) return error.SubSh128Mismatch;
+    std.debug.print("PASS FITQ2 EXACT math: sub_sh==128 w=2^127+1 -> +-0x00000001\n", .{});
+}
+
+/// 0 * Inf and 0 * NaN must be NaN, not zero, on empty accumulators.
+pub fn selfCheckZeroNonFinite() !void {
+    const inf: f32 = @bitCast(@as(u32, 0x7F800000));
+    const nan: f32 = @bitCast(@as(u32, 0x7FC00000));
+    var k = CpuKulisch{};
+    if (f32Bits(k.roundToF32(inf, 1.0)) != 0x7FC00000) return error.ZeroNonFiniteMismatch;
+    if (f32Bits(k.roundToF32(nan, 1.0)) != 0x7FC00000) return error.ZeroNonFiniteMismatch;
+    if (f32Bits(k.roundToF32(1.0, inf)) != 0x7FC00000) return error.ZeroNonFiniteMismatch;
+    if (f32Bits(k.roundToF32(1.0, nan)) != 0x7FC00000) return error.ZeroNonFiniteMismatch;
+    if (f32Bits(roundU128Prod(0, 0, 0, inf, 1.0)) != 0x7FC00000) return error.ZeroNonFiniteMismatch;
+    if (f32Bits(roundU128Prod(0, 0, 0, 1.0, nan)) != 0x7FC00000) return error.ZeroNonFiniteMismatch;
+    std.debug.print("PASS FITQ2 EXACT math: 0*Inf and 0*NaN -> NaN\n", .{});
+}
+
+test "FITQ2 exact math: sub_sh == 128 keeps +-2^-149" {
+    try selfCheckSubSh128();
+}
+
+test "FITQ2 exact math: zero times Inf/NaN is NaN" {
+    try selfCheckZeroNonFinite();
 }

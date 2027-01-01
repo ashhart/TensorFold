@@ -17,7 +17,7 @@ fn bindBufs(e: anytype, bufs: []const R.Ref) void {
     for (bufs, 0..) |b, i| e.setBuffer(b.buf, b.off, @intCast(i));
 }
 
-fn runAll16CodesAndAdv(a: std.mem.Allocator, device: M.Device, queue: M.Queue, has_nax: bool) !void {
+fn runAll16CodesAndAdv(a: std.mem.Allocator, device: M.Device, queue: M.Queue, has_nax: bool, n: u32) !void {
     var seed: u32 = 0x51C0DE17;
     const p_enc = try R.pipelineWith(device, sources.core_fitq2_exact_nax, "tf_fq2_exact_encode_rows", opt_m32);
     defer p_enc.deinit();
@@ -33,7 +33,6 @@ fn runAll16CodesAndAdv(a: std.mem.Allocator, device: M.Device, queue: M.Queue, h
     defer p_dg.deinit();
 
     const m: u32 = 8;
-    const n: u32 = 64;
     const k: u32 = 128;
     const x = try a.alloc(f32, m * k);
     defer a.free(x);
@@ -50,6 +49,10 @@ fn runAll16CodesAndAdv(a: std.mem.Allocator, device: M.Device, queue: M.Queue, h
     const s = try a.alloc(f32, n);
     defer a.free(s);
     for (s) |*v| v.* = (@as(f32, @floatFromInt(@as(i32, @intCast(randNext(&seed) % 2000)) - 1000)) * 0.001) + 0.137;
+    if (n != 64) {
+        s[0] = std.math.inf(f32);
+        s[1] = std.math.nan(f32);
+    }
     const want = try a.alloc(f32, m * n);
     defer a.free(want);
 
@@ -105,6 +108,19 @@ fn runAll16CodesAndAdv(a: std.mem.Allocator, device: M.Device, queue: M.Queue, h
         if (!try r.intact()) return error.GuardCorrupt;
         const got_dec: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, r.bytes(by, m * n * 4)));
         try equalBits(got_dec, want, "decode-vs-cpu-oracle");
+
+        const by_fb = try r.output(@as(usize, m) * n * 4);
+        var args_fb = args;
+        args_fb.flags = 2;
+        const pass_fb = r.begin();
+        pass_fb.e.setPipeline(p_fb);
+        bindBufs(pass_fb.e, &.{ bx, bw, bs, bmeta, by_fb });
+        pass_fb.e.setValue(args_fb, 5);
+        pass_fb.e.dispatchThreads(M.Size.of(n, m, 1), M.Size.of(64, 1, 1));
+        try r.finish(pass_fb);
+        if (!try r.intact()) return error.GuardCorrupt;
+        const got_fb: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, r.bytes(by_fb, m * n * 4)));
+        try equalBits(got_fb, want, "kulisch-vs-cpu-oracle");
 
         if (has_nax) {
             const sym = exact.pickDenseNaxKernel(code, 4);
@@ -205,7 +221,7 @@ fn runRowParity(a: std.mem.Allocator, device: M.Device, queue: M.Queue) !void {
     std.debug.print("PASS FITQ2 EXACT NAX 0-byte seam parity rows=1,2,4,8,32,64,65,256,512,1024,2048\n", .{});
 }
 
-fn runMoeParity(a: std.mem.Allocator, device: M.Device, queue: M.Queue, has_nax: bool) !void {
+fn runMoeParity(a: std.mem.Allocator, device: M.Device, queue: M.Queue, has_nax: bool, n: u32) !void {
     const p_enc = try R.pipelineWith(device, sources.core_fitq2_exact_nax, "tf_fq2_exact_encode_rows", opt_m32);
     defer p_enc.deinit();
     const p_md = try R.pipelineWith(device, sources.core_fitq2_exact_nax_moe, "tf_fq2_exact_moe_dec_fq3p5", opt_m32);
@@ -214,7 +230,6 @@ fn runMoeParity(a: std.mem.Allocator, device: M.Device, queue: M.Queue, has_nax:
     defer p_mr.deinit();
     const e_cnt: u32 = 4;
     const top_k: u32 = 4;
-    const n: u32 = 64;
     const k: u32 = 128;
     const eb = try exact.moeExpertBytes(n, k);
     const w = try a.alloc(u8, e_cnt * eb);
@@ -232,6 +247,12 @@ fn runMoeParity(a: std.mem.Allocator, device: M.Device, queue: M.Queue, has_nax:
     for (w) |*b| b.* = @truncate(randNext(&seed));
     for (s) |*v| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(randNext(&seed) % 1000)) - 500)) * 0.001 + 0.07;
     for (x) |*v| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(randNext(&seed) % 2048)) - 1024)) * 0.125;
+    if (n != 64) {
+        @memset(x[0..@as(usize, k)], 0);
+        const s0 = @as(usize, tids[0]) * n;
+        s[s0] = std.math.inf(f32);
+        s[s0 + 1] = std.math.nan(f32);
+    }
     const want = try a.alloc(f32, top_k * n);
     defer a.free(want);
     for (0..top_k) |slot| {
@@ -487,8 +508,12 @@ pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]cons
             !std.mem.startsWith(u8, name, "Metal FITQ2 EXACT") and !std.mem.startsWith(u8, name, "Metal FITQ2 NAX")) return;
     }
     const has_nax = device.tensorUnits();
-    try runAll16CodesAndAdv(a, device, queue, has_nax);
+    try ref.selfCheckSubSh128();
+    try ref.selfCheckZeroNonFinite();
+    try runAll16CodesAndAdv(a, device, queue, has_nax, 64);
+    try runAll16CodesAndAdv(a, device, queue, has_nax, 80);
     if (has_nax) try runRowParity(a, device, queue);
-    try runMoeParity(a, device, queue, has_nax);
+    try runMoeParity(a, device, queue, has_nax, 64);
+    try runMoeParity(a, device, queue, has_nax, 80);
     try runControls(a, device, queue);
 }

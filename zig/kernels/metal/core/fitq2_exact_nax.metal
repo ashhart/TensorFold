@@ -461,6 +461,8 @@ inline void tf_fq2e_nax_unpack_smW(
     const uint nt = nt0 + (nr >> 4u);
     const uint r = nr & 15u;
     const uint kt = kt0 + kt_l;
+    threadgroup uint* dst = reinterpret_cast<threadgroup uint*>(smW) + nr * (BK >> 2u) + kt_l * 4u;
+    if (nt >= n_tiles) { dst[0] = 0u; dst[1] = 0u; dst[2] = 0u; dst[3] = 0u; continue; }
     uint u0, u1, u2, u3;
     if (CODE == 12u || CODE == 14u) {
       const uint w_words = TF_FQ2_SPECS[CODE].W;
@@ -474,7 +476,6 @@ inline void tf_fq2e_nax_unpack_smW(
     } else {
       tf_fq2e_row_u_gen(W, n_tiles, nt, kt, r, code_dyn, u0, u1, u2, u3);
     }
-    threadgroup uint* dst = reinterpret_cast<threadgroup uint*>(smW) + nr * (BK >> 2u) + kt_l * 4u;
     dst[0] = tf_fq2e_swar_sub(u0, ksub);
     dst[1] = tf_fq2e_swar_sub(u1, ksub);
     dst[2] = tf_fq2e_swar_sub(u2, ksub);
@@ -514,9 +515,14 @@ inline void tf_fq2e_nax_impl(
     } else {
       for (uint idx = tid; idx < BN * (BK >> 2u); idx += NSG * 32u) {
         const uint nr = idx % BN, kw = idx / BN;
-        const device uchar* wr = W + ulong(n0 + nr) * a.k + kb * BK + kw * 4u;
-        const uint u = uint(wr[0]) | (uint(wr[1]) << 8u) | (uint(wr[2]) << 16u) | (uint(wr[3]) << 24u);
-        reinterpret_cast<threadgroup uint*>(smW)[nr * (BK >> 2u) + kw] = tf_fq2e_swar_sub(u, ksub);
+        threadgroup uint* dst = reinterpret_cast<threadgroup uint*>(smW) + nr * (BK >> 2u) + kw;
+        if (n0 + nr < a.n) {
+          const device uchar* wr = W + ulong(n0 + nr) * a.k + kb * BK + kw * 4u;
+          const uint u = uint(wr[0]) | (uint(wr[1]) << 8u) | (uint(wr[2]) << 16u) | (uint(wr[3]) << 24u);
+          dst[0] = tf_fq2e_swar_sub(u, ksub);
+        } else {
+          dst[0] = 0u;
+        }
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);

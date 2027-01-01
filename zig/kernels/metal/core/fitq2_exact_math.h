@@ -79,7 +79,7 @@ FQ2_INLINE float fq2_round_u128_prod_to_f32(
   FQ2_I32 sh = msb - 23;
   if (out_e < -126) {
     const FQ2_I32 sub_sh = (-149) - e;
-    if (sub_sh >= 128) return FQ2_BITS_TO_F32(sign << 31u);
+    if (sub_sh > 128) return FQ2_BITS_TO_F32(sign << 31u);
     sh = sub_sh;
   }
   FQ2_U32 m24 = 0u, rbit = 0u, sticky = 0u;
@@ -100,6 +100,10 @@ FQ2_INLINE float fq2_round_u128_prod_to_f32(
     rbit = FQ2_U32((w1 >> (us - 1u)) & 1ul);
     sticky = (w0 != 0ul) ? 1u : 0u;
     if (us > 1u) sticky |= ((w1 & ((1ul << (us - 1u)) - 1ul)) != 0ul ? 1u : 0u);
+  } else if (sh == 128) {
+    m24 = 0u;
+    rbit = FQ2_U32(w1 >> 63u);
+    sticky = (((w1 & 0x7FFFFFFFFFFFFFFFul) | w0) != 0ul) ? 1u : 0u;
   }
   if (rbit != 0u && (sticky != 0u || (m24 & 1u) != 0u)) m24 += 1u;
   if (out_e < -126) {
@@ -112,6 +116,9 @@ FQ2_INLINE float fq2_round_u128_prod_to_f32(
 }
 
 FQ2_INLINE float fq2_exact_round_i64_to_f32(FQ2_I64 mant, FQ2_I32 exp2, float unit, float s_row) {
+  const FQ2_U32 ub = FQ2_F32_TO_BITS(unit), sb = FQ2_F32_TO_BITS(s_row);
+  if (((ub >> 23u) & 0xFFu) == 0xFFu || ((sb >> 23u) & 0xFFu) == 0xFFu)
+    return FQ2_BITS_TO_F32(0x7FC00000u);
   if (mant == 0l || unit == 0.0f || s_row == 0.0f) return 0.0f;
   const FQ2_U32 neg = (mant < 0l) ? 1u : 0u;
   const FQ2_U64 mag = neg ? (FQ2_U64(0) - FQ2_U64(mant)) : FQ2_U64(mant);
@@ -120,6 +127,9 @@ FQ2_INLINE float fq2_exact_round_i64_to_f32(FQ2_I64 mant, FQ2_I32 exp2, float un
 
 FQ2_INLINE float fq2_exact_round_i128_to_f32(
     FQ2_I64 hi, FQ2_U64 lo, FQ2_I32 exp2, float unit, float s_row) {
+  const FQ2_U32 ub = FQ2_F32_TO_BITS(unit), sb = FQ2_F32_TO_BITS(s_row);
+  if (((ub >> 23u) & 0xFFu) == 0xFFu || ((sb >> 23u) & 0xFFu) == 0xFFu)
+    return FQ2_BITS_TO_F32(0x7FC00000u);
   if ((hi == 0l && lo == 0ul) || unit == 0.0f || s_row == 0.0f) return 0.0f;
   const FQ2_U32 neg = (hi < 0l) ? 1u : 0u;
   FQ2_U64 mlo = lo, mhi = FQ2_U64(hi);
@@ -231,6 +241,11 @@ FQ2_INLINE float fq2_kulisch_round_to_f32(FQ2_CREF k, FQ2_U32 nf_mask, float uni
   }
   int top = -1;
   for (int i = 11; i >= 0; --i) if (m[i] != 0u) { top = i; break; }
+  if (top < 0) {
+    const FQ2_U32 ub = FQ2_F32_TO_BITS(unit), sb = FQ2_F32_TO_BITS(s_row);
+    if (((ub >> 23u) & 0xFFu) == 0xFFu || ((sb >> 23u) & 0xFFu) == 0xFFu)
+      return FQ2_BITS_TO_F32(0x7FC00000u);
+  }
   if (top < 0 || unit == 0.0f || s_row == 0.0f) return 0.0f;
   const FQ2_I32 msb_bit = top * 32 + (31 - FQ2_I32(FQ2_CLZ_U32(m[top])));
   FQ2_I32 low_bit = msb_bit - 126;

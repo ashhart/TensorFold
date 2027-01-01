@@ -78,6 +78,38 @@ test "FITQ2 EXACT NAX MockEnc zero-call rejections and valid paths" {
     try std.testing.expectEqual(@as(usize, 1), menc.dispatches);
 }
 
+test "FITQ2 EXACT NAX huge u32 dimensions reject with InvalidShape" {
+    var enc = MockEnc{};
+    const huge_d = exact.ExactArgs{
+        .m = std.math.maxInt(u32),
+        .n = std.math.maxInt(u32) - 15,
+        .k = std.math.maxInt(u32) - 127,
+        .code = exact.plain8_code,
+        .slices = 3,
+        .split_k = 64,
+        .top_k = 1,
+        .flags = 0,
+    };
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeRows(&enc, 1, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, huge_d));
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeDenseDecode(&enc, 1, 2, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, 0x70000, 0x80000, huge_d));
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeDenseNax(&enc, 1, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, huge_d));
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeDenseKulisch(&enc, 1, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, huge_d));
+    const huge_m = exact.MoeExactArgs{
+        .m = std.math.maxInt(u32),
+        .n = std.math.maxInt(u32) - 15,
+        .k = std.math.maxInt(u32) - 127,
+        .top_k = 1,
+        .num_experts = std.math.maxInt(u32),
+        .slices = 3,
+        .split_k = 64,
+        .flags = 0,
+    };
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeMoeDecode(&enc, 1, 2, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, 0x70000, 0x80000, 0x90000, huge_m));
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeMoeNax(&enc, 1, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, 0x70000, 0x80000, 0x90000, 1, 1, 32, huge_m));
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeMoeKulisch(&enc, 1, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, huge_m));
+    try std.testing.expectEqual(@as(usize, 0), enc.calls);
+}
+
 test "FITQ2 EXACT NAX shader symbol boundary and negative mutations" {
     const dsrc = sources.core_fitq2_exact_nax;
     const msrc = sources.core_fitq2_exact_nax_moe;

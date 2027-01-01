@@ -237,10 +237,11 @@ inline void tf_fq2em_nax_impl(
       const uint nt = nt0 + (nr >> 4u), r = nr & 15u;
       const uint w3 = (3u * r + 2u) >> 2u, p3 = (w3 == 0u) ? 11u : (w3 - 1u);
       const uint pp3 = (p3 == 0u) ? 11u : (p3 - 1u), sh3 = 32u * (w3 + 1u) - 24u * (r + 1u);
+      threadgroup uint* dst = reinterpret_cast<threadgroup uint*>(smW) + nr * (BK >> 2u) + kt_l * 4u;
+      if (nt >= n_tiles) { dst[0] = 0u; dst[1] = 0u; dst[2] = 0u; dst[3] = 0u; continue; }
       uint hi, lo, pp, fa, u0, u1, u2, u3;
       tf_fq2em_load_fq3p5(W + (ulong(kt0 + kt_l) * n_tiles + nt) * 28u, r, w3, p3, pp3, sh3, hi, lo, pp, fa);
       tf_fq2em_dec_fq3p5_u(hi, lo, pp, fa, sh3, u0, u1, u2, u3);
-      threadgroup uint* dst = reinterpret_cast<threadgroup uint*>(smW) + nr * (BK >> 2u) + kt_l * 4u;
       dst[0] = tf_fq2em_swar_sub21(u0);
       dst[1] = tf_fq2em_swar_sub21(u1);
       dst[2] = tf_fq2em_swar_sub21(u2);
