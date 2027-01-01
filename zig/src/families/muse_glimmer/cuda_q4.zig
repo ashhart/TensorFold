@@ -119,9 +119,9 @@ pub const RepackStage = struct {
             const p_len = take * half_k;
             const s_off = row_off * n_groups * 2;
             const s_len = take * n_groups * 2;
-            try st.d.check(st.d.api.cuMemcpyHtoD_v2(st.packed_buf.ptr, tp.bytes[p_off..].ptr, p_len), "cuMemcpyHtoD");
-            try st.d.check(st.d.api.cuMemcpyHtoD_v2(st.scale_buf.ptr, ts.bytes[s_off..].ptr, s_len), "cuMemcpyHtoD");
-            try st.d.check(st.d.api.cuMemcpyHtoD_v2(st.offset_buf.ptr, to.bytes[s_off..].ptr, s_len), "cuMemcpyHtoD");
+            try st.packed_buf.upload(0, tp.bytes[p_off..][0..p_len]);
+            try st.scale_buf.upload(0, ts.bytes[s_off..][0..s_len]);
+            try st.offset_buf.upload(0, to.bytes[s_off..][0..s_len]);
             try st.q4.launchRepackMma(
                 st.s,
                 st.packed_buf.ptr,

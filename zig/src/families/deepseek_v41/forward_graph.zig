@@ -148,6 +148,7 @@ pub const Graphed = struct {
     engine: graphs.gc.CudaEngine,
     piecewise: ssd_graph.CudaPiecewiseEngine,
     agreement: graphs.Agreement,
+    waiter: cuda.host_wait.Waiter = .{},
     cache: graphs.Cache,
     statics: graphs.Statics,
     stages: std.ArrayList(graphs.EngramStage) = .empty,
@@ -210,7 +211,7 @@ pub const Graphed = struct {
     }
 
     pub fn drain(g: *Graphed) !void {
-        try g.agreement.stream.synchronize();
+        try g.waiter.synchronize(g.agreement.stream);
         try g.statics.drain();
         for (g.stages.items) |*st| try st.drain();
     }
@@ -226,6 +227,7 @@ pub const Graphed = struct {
         g.stages.deinit(g.gpa);
         g.programs.deinit(g.gpa);
         g.statics.deinit();
+        g.waiter.deinit();
         g.agreement.deinit();
     }
 

@@ -1,6 +1,7 @@
 //! The LiLiCorr tap-ring absorb: ring keep/trim, the re-projections a trim forces, the tap/surgery dumps.
 
 const std = @import("std");
+const cuda = @import("cuda");
 const head = @import("cuda_lilicorr_head.zig");
 const lc = @import("cuda_lilicorr.zig");
 
@@ -109,9 +110,8 @@ pub fn absorbRows(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, r
                 const host_buffer = try d.gpa.alloc(u8, bytes_len);
                 defer d.gpa.free(host_buffer);
 
-                // Issue DtoH copy - must use try for the check call as per the law
-                try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(host_buffer.ptr, d.taps_in, bytes_len, d.e.stream.handle), "cuMemcpyDtoHAsync_v2 tapshash");
                 try d.e.stream.synchronize();
+                try cuda.memory.download(d.e.ctx.d, d.taps_in, host_buffer);
                 if (prompt and start == 0 and !lc.tap_dumped) {
                     lc.tap_dumped = true;
                     const f = try std.Io.Dir.cwd().createFile(d.e.io, "/tmp/our_taps_in.bin", .{});
@@ -148,8 +148,8 @@ pub fn absorbRows(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, r
             const tb = rows * c.hidden * 2;
             const th_host = try d.gpa.alloc(u8, tb);
             defer d.gpa.free(th_host);
-            try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(th_host.ptr, d.th, tb, d.e.stream.handle), "cuMemcpyDtoHAsync thdump");
             try d.e.stream.synchronize();
+            try cuda.memory.download(d.e.ctx.d, d.th, th_host);
             const f2 = try std.Io.Dir.cwd().createFile(d.e.io, "/tmp/our_th.bin", .{});
             defer f2.close(d.e.io);
             try std.Io.File.writePositionalAll(f2, d.e.io, th_host, 0);
@@ -176,8 +176,8 @@ pub fn absorbRows(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, r
                 const bytes_len = rows * c.hidden * 2;
                 const host_buffer = try d.gpa.alloc(u8, bytes_len);
                 defer d.gpa.free(host_buffer);
-                try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(host_buffer.ptr, d.thn, bytes_len, d.e.stream.handle), "cuMemcpyDtoHAsync_v2 ctx");
                 try d.e.stream.synchronize();
+                try cuda.memory.download(d.e.ctx.d, d.thn, host_buffer);
 
                 // Calculate stats
                 var maxabs: f32 = 0.0;
@@ -210,8 +210,8 @@ pub fn absorbRows(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, r
             const th_bytes = rows * c.hidden * 2;
             const th_host = try d.gpa.alloc(u8, th_bytes);
             defer d.gpa.free(th_host);
-            try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(th_host.ptr, d.thn, th_bytes, d.e.stream.handle), "cuMemcpyDtoHAsync thn");
             try d.e.stream.synchronize();
+            try cuda.memory.download(d.e.ctx.d, d.thn, th_host);
             var thh: u64 = 0xcbf29ce484222325;
             for (th_host) |byte| {
                 thh = thh ^ @as(u64, byte);
@@ -220,8 +220,8 @@ pub fn absorbRows(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, r
             const rk_bytes = c.ringRows() * c.kvWidth() * 2;
             const rk_host = try d.gpa.alloc(u8, rk_bytes);
             defer d.gpa.free(rk_host);
-            try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(rk_host.ptr, ringK(d, ctx, 0), rk_bytes, d.e.stream.handle), "cuMemcpyDtoHAsync ringK0");
             try d.e.stream.synchronize();
+            try cuda.memory.download(d.e.ctx.d, ringK(d, ctx, 0), rk_host);
             var rkh: u64 = 0xcbf29ce484222325;
             for (rk_host) |byte| {
                 rkh = rkh ^ @as(u64, byte);

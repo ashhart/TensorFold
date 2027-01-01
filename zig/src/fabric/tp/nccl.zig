@@ -37,9 +37,10 @@ pub const Nccl = struct {
     borrowed: ?*cuda.tp_group.Group = null,
     on_failure: ?*const fn ([]const u8) void = null,
     aborted: std.atomic.Value(bool) = .init(false),
-    /// The barrier's one-float buffers and its own stream (host path only).
+    /// The barrier's one-float buffers, its own stream, and its WFET waiter (host path only).
     scratch: cuda.DeviceBuffer,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
 
     /// Joins the communicator `id` names (every rank calls it with the same id; it returns once all have).
     pub fn init(lib: *const nccl.Library, d: *const cuda.Driver, id: nccl.UniqueId, rank: u32, world: u32) !Nccl {
@@ -64,6 +65,7 @@ pub const Nccl = struct {
 
     pub fn deinit(n: *Nccl) void {
         _ = n.stream.synchronize() catch {};
+        n.waiter.deinit();
         n.stream.deinit();
         n.scratch.free();
         if (n.borrowed == null and !n.aborted.load(.acquire)) _ = n.lib.api.ncclCommDestroy(n.comm);
@@ -158,7 +160,7 @@ pub const Nccl = struct {
         const n = self_(ptr);
         try n.live();
         try n.call(n.lib.api.ncclAllGather(n.scratch.ptr, n.scratch.ptr + 4, 1, .f32, n.comm, n.stream.handle), "ncclAllGather");
-        n.stream.synchronize() catch return if (n.aborted.load(.acquire)) error.Aborted else error.BackendFailed;
+        n.waiter.synchronize(n.stream) catch return if (n.aborted.load(.acquire)) error.Aborted else error.BackendFailed;
     }
 
     fn check(ptr: *anyopaque) Error!void {
@@ -179,3 +181,49 @@ pub const Nccl = struct {
         if (n.borrowed) |g| g.abort() else _ = n.lib.api.ncclCommAbort(n.comm);
     }
 };
+
+test "nccl barrier waiter: deinit drains waiter before stream destroy" {
+    const abi = cuda.abi;
+    const Fake = struct {
+        var sync_before_destroy: usize = 0;
+        var sync_after_destroy: usize = 0;
+        var destroyed_stream: bool = false;
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            if (destroyed_stream) sync_after_destroy += 1 else sync_before_destroy += 1;
+            return abi.success;
+        }
+        fn destroyStream(_: abi.Stream) callconv(.c) abi.Result {
+            destroyed_stream = true;
+            return abi.success;
+        }
+        fn freeDev(_: abi.DevicePtr) callconv(.c) abi.Result {
+            return abi.success;
+        }
+    };
+    Fake.sync_before_destroy = 0;
+    Fake.sync_after_destroy = 0;
+    Fake.destroyed_stream = false;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuStreamDestroy_v2 = Fake.destroyStream;
+    d.api.cuMemFree_v2 = Fake.freeDev;
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x88) };
+    var n: Nccl = .{
+        .lib = undefined,
+        .d = &d,
+        .comm = null,
+        .me = 0,
+        .size = 2,
+        .aborted = .init(true),
+        .scratch = .{ .d = &d, .ptr = 0, .len = 0, .borrowed = true },
+        .stream = stream,
+        .waiter = .{ .seq = 4, .refused = true, .pending = stream },
+    };
+    n.deinit();
+    try std.testing.expect(Fake.destroyed_stream);
+    try std.testing.expectEqual(@as(usize, 3), Fake.sync_before_destroy);
+    try std.testing.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+    try std.testing.expectEqual(@as(u32, 0), n.waiter.seq);
+    try std.testing.expect(n.waiter.pending == null);
+    try std.testing.expect(!n.waiter.refused);
+}

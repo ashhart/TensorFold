@@ -213,8 +213,8 @@ pub fn widenBuf(bytes: []const u8, dst: []f32) void {
 
 /// S5b: the five candidate features + LayerNorm - the host score()'s exact code; output [56,5] bf16 (1.1KB HtoD).
 pub fn featuresBits(gpa: std.mem.Allocator, w: *const head.Weights, log_probs: []const f32, dst: []u16) !void {
-    const feats = try gpa.alloc(f32, head.lattice * 5);
-    defer gpa.free(feats);
+    _ = gpa;
+    var feats: [head.lattice * 5]f32 = undefined;
     var mx: [head.slots]f32 = undefined;
     for (0..head.slots) |s| {
         var m: f32 = -std.math.floatMax(f32);
@@ -360,7 +360,7 @@ pub fn hold(d: *Draft, items: []const Hold) !void {
             pat[pi] = 0x80;
             pat[pi + 1] = 0x3F; // bf16 1.0
         }
-        try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyHtoDAsync_v2(contexts[0].ring.ptr, pat.ptr, @intCast(bytes), d.e.stream.handle), "ring poison HtoD");
+        try cuda.copy_source.enqueue(d.e.ctx.d, contexts[0].ring.ptr, pat, d.e.stream);
         try d.e.stream.synchronize();
         std.debug.print("[poison] ring filled bytes={d}\n", .{bytes});
     }
@@ -429,7 +429,7 @@ pub fn hold(d: *Draft, items: []const Hold) !void {
         var emb_ids: [head.slots * head.topk]i32 = undefined;
         for (cand, 0..) |id, k| emb_ids[k] = @intCast(id);
         const hp_t_emb = holdStamp();
-        try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyHtoDAsync_v2(d.cand_ids, &emb_ids, emb_ids.len * 4, d.e.stream.handle), "cuMemcpyHtoDAsync cand ids");
+        try cuda.copy_source.enqueue(d.e.ctx.d, d.cand_ids, std.mem.sliceAsBytes(&emb_ids), d.e.stream);
         const hg = cuda_glue.Glue{ .set = if (d.e.k.triton) |*t| t else null, .f = &d.e.k.glue, .s = d.e.stream, .emb = &d.e.k.emb, .norms = &d.e.k.norms, .moe = &d.e.k.moe };
         if (d.e.w.embed.bf16) try hg.embed16(d.cand_ids, d.e.w.embed.w, d.cand_emb, emb_ids.len, d.c.hidden) else try hg.embed(d.cand_ids, d.e.w.embed.w, d.e.w.embed.s, d.e.w.embed.b, d.cand_emb, emb_ids.len, d.c.hidden);
         if (holdProfOn()) hp_emb += holdMs() - hp_t_emb;
@@ -462,16 +462,16 @@ pub fn hold(d: *Draft, items: []const Hold) !void {
                     const hc = head.model_hidden;
                     const ce = try d.gpa.alloc(u8, 8 * hc * 2);
                     defer d.gpa.free(ce);
-                    try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(ce.ptr, d.cand_emb, 8 * hc * 2, d.e.stream.handle), "ce dump");
                     try d.e.stream.synchronize();
+                    try cuda.memory.download(d.e.ctx.d, d.cand_emb, ce);
                     var ph: [8]u64 = @splat(0xcbf29ce484222325);
                     for (0..8) |ci| for (0..hc * 2) |bi| {
                         ph[ci] = (ph[ci] ^ @as(u64, ce[ci * hc * 2 + bi])) *% 0x100000001b3;
                     };
                     const an = try d.gpa.alloc(u8, d.c.hidden * 2);
                     defer d.gpa.free(an);
-                    try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(an.ptr, d.anchor, d.c.hidden * 2, d.e.stream.handle), "an dump");
                     try d.e.stream.synchronize();
+                    try cuda.memory.download(d.e.ctx.d, d.anchor, an);
                     var ah: u64 = 0xcbf29ce484222325;
                     for (an) |byte| ah = (ah ^ @as(u64, byte)) *% 0x100000001b3;
                     std.debug.print("[head-inp] candemb={x:0>8},{x:0>8},{x:0>8},{x:0>8},{x:0>8},{x:0>8},{x:0>8},{x:0>8} anchor={x:0>16}\n", .{ ph[0], ph[1], ph[2], ph[3], ph[4], ph[5], ph[6], ph[7], ah });
@@ -504,10 +504,8 @@ pub fn hold(d: *Draft, items: []const Hold) !void {
                     const host_buffer = try d.gpa.alloc(u8, bytes_len);
                     defer d.gpa.free(host_buffer);
 
-                    // Issue cuMemcpyDtoHAsync_v2 to copy bytes_len bytes FROM d.x INTO the host buffer
-                    try d.e.ctx.d.check(d.e.ctx.d.api.cuMemcpyDtoHAsync_v2(host_buffer.ptr, d.x, bytes_len, d.e.stream.handle), "cuMemcpyDtoHAsync dxhash");
-                    // Synchronize the stream to ensure copy completes
                     try d.e.stream.synchronize();
+                    try cuda.memory.download(d.e.ctx.d, d.x, host_buffer);
 
                     // Create a hash of the bytes
                     var hash: u64 = 0xcbf29ce484222325;
