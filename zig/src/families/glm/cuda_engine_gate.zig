@@ -26,7 +26,7 @@ pub fn shared(e: *Engine, v: f64) !f64 {
     const stamp = prof_mod.span(e.profiling_prompt, e.stream, .control_reduce);
     try e.lib.check(e.lib.api.ncclAllReduce(e.shared_buf.ptr, e.shared_buf.ptr, 1, .f64, .max, e.comm, e.stream.handle), "ncclAllReduce");
     stamp.end();
-    try e.stream.synchronize();
+    try e.waiter.synchronize(e.stream);
     try e.shared_buf.download(0, std.mem.asBytes(&x));
     return x;
 }
