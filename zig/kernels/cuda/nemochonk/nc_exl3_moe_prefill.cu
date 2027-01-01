@@ -4,10 +4,10 @@
 // Fused Prefill grouped EXL3 Tensor Core MMA + FWHT128 epilogue (bmax=64, 8 warps x 16 N-cols = 128 cols/CTA).
 template <int K2, bool IS_W1>
 __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
-    const half* __restrict__ X,
+    const half* X,
     const NcExl3Expert* __restrict__ desc,
-    const NcExl3Bucket* __restrict__ buckets,
-    const uint32_t* __restrict__ bucket_count,
+    const NcExl3Bucket* buckets,
+    const uint32_t* bucket_count,
     void* __restrict__ out_ptr,
     uint32_t x_stride,
     uint32_t out_stride,
@@ -22,8 +22,10 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
   };
   __shared__ SharedBuf sm;
   __shared__ float tot[8][32][32];
+  qmm_frag::grid_launch();
 
   const uint32_t bi = blockIdx.y;
+  qmm_frag::grid_wait();
   if (bi >= bucket_count[0]) return;
   const NcExl3Bucket b = buckets[bi];
   const NcExl3Expert* d = desc + b.local_e;
@@ -119,13 +121,13 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
   auto load_tile2 = [&](uint32_t buf, uint32_t kt2) {
     const bool ok = l_ok && (kt2 + lc_tile < k_tiles);
     *reinterpret_cast<uint4*>(sm.sm_x[buf] + lr * XLD + lc) =
-        ok ? __ldg(reinterpret_cast<const uint4*>(x_src + kt2 * 16u)) : make_uint4(0u, 0u, 0u, 0u);
+        ok ? *reinterpret_cast<const uint4*>(x_src + kt2 * 16u) : make_uint4(0u, 0u, 0u, 0u);
   };
 
   if (k_tiles >= 1u) {
     load_tile2(0u, 0u);
     uint32_t w[lane_words<K2>()];
-    ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), w);
+    nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), w);
     r0 += PAIR_B;
     __syncthreads();
 
@@ -141,7 +143,7 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
         uint32_t nw[lane_words<K2>()];
         const bool has_next = (kt + 1u < k_tiles);
         if (has_next) {
-          ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), nw);
+          nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), nw);
           r0 += PAIR_B;
         }
 
@@ -208,15 +210,15 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
 
 #define NC_XP_EXL3_P64_W1(SYM, K2) \
   extern "C" __global__ void __launch_bounds__(256) SYM( \
-      const half* __restrict__ X, const NcExl3Expert* __restrict__ desc, const NcExl3Bucket* __restrict__ buckets, \
-      const uint32_t* __restrict__ bucket_count, half* __restrict__ act_rot, NcExl3MoeArgs a) { \
+      const half* X, const NcExl3Expert* __restrict__ desc, const NcExl3Bucket* buckets, \
+      const uint32_t* bucket_count, half* __restrict__ act_rot, NcExl3MoeArgs a) { \
     nc_xp_exl3_p64_fused_impl<K2, true>(X, desc, buckets, bucket_count, act_rot, a.latent, a.max_inter, a.latent, a.clamp_scale); \
   }
 
 #define NC_XP_EXL3_P64_W2(SYM, K2) \
   extern "C" __global__ void __launch_bounds__(256) SYM( \
-      const half* __restrict__ X, const NcExl3Expert* __restrict__ desc, const NcExl3Bucket* __restrict__ buckets, \
-      const uint32_t* __restrict__ bucket_count, __nv_bfloat16* __restrict__ xp_out, NcExl3MoeArgs a) { \
+      const half* X, const NcExl3Expert* __restrict__ desc, const NcExl3Bucket* buckets, \
+      const uint32_t* bucket_count, __nv_bfloat16* __restrict__ xp_out, NcExl3MoeArgs a) { \
     nc_xp_exl3_p64_fused_impl<K2, false>(X, desc, buckets, bucket_count, xp_out, a.max_inter, a.latent, a.latent, a.clamp_scale); \
   }
 

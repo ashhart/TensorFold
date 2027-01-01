@@ -4,6 +4,22 @@
 
 using namespace tf_exl3;
 
+// Streaming L1::no_allocate + L2::evict_first EXL3 trellis lane-word load via shared tf_common helper.
+template <int K2>
+__device__ __forceinline__ void nc_exl3_ldg_lane_evict(
+    const uint32_t* tile, int lane, uint32_t (&w)[lane_words<K2>()]) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+  int word, offset;
+  lane_start<K2>(lane, word, offset);
+#pragma unroll
+  for (int i = 0; i < lane_words<K2>(); ++i) {
+    w[i] = tf_common::ld_nc_evict_first32(tile + (word + i) % tile_words<K2>());
+  }
+#else
+  ldg_lane_words<K2>(tile, lane, w);
+#endif
+}
+
 struct NcExl3RotInArgs {
   uint32_t rows, k, x_stride, pad;
 };
@@ -24,19 +40,21 @@ struct NcExl3DenseArgs {
 
 // Rotate BF16 X [rows, x_stride] * FP16 suh [k] -> FWHT128 -> FP16 rotated [rows, k].
 extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_in(
-    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* x,
     const half* __restrict__ suh,
     half* __restrict__ rotated,
     NcExl3RotInArgs a) {
-  const uint32_t blk = blockIdx.x * 4u + (threadIdx.x >> 5);
+  qmm_frag::grid_launch();
+  const uint32_t blk = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
   const uint32_t row = blockIdx.y;
   const uint32_t lane = threadIdx.x & 31u;
   if (row >= a.rows || blk * 128u >= a.k) return;
   const uint32_t col = blk * 128u + lane * 4u;
-  const float4 xv = nc_bf16x4(__ldg(reinterpret_cast<const uint2*>(x + static_cast<uint64_t>(row) * a.x_stride + col)));
   const uint2 su2 = __ldg(reinterpret_cast<const uint2*>(suh + col));
   const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&su2.x));
   const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&su2.y));
+  qmm_frag::grid_wait();
+  const float4 xv = nc_bf16x4(*reinterpret_cast<const uint2*>(x + static_cast<uint64_t>(row) * a.x_stride + col));
   float v[4] = { xv.x * s0.x, xv.y * s0.y, xv.z * s1.x, xv.w * s1.y };
   fwht128(v, static_cast<int>(lane));
   const half2 o0 = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
@@ -47,17 +65,22 @@ extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_in(
 
 // Sum splits FP32 partial outputs -> FWHT128 -> * FP16 svh -> BF16 Y [rows, y_stride].
 extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_out(
-    const float* __restrict__ sums,
+    const float* sums,
     const half* __restrict__ svh,
     __nv_bfloat16* __restrict__ y,
     NcExl3RotOutArgs a) {
-  const uint32_t blk = blockIdx.x * 4u + (threadIdx.x >> 5);
+  qmm_frag::grid_launch();
+  const uint32_t blk = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
   const uint32_t row = blockIdx.y;
   const uint32_t lane = threadIdx.x & 31u;
   if (row >= a.rows || blk * 128u >= a.n) return;
   const uint32_t col = blk * 128u + lane * 4u;
+  const uint2 sv2 = __ldg(reinterpret_cast<const uint2*>(svh + col));
+  const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&sv2.x));
+  const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&sv2.y));
   const uint64_t stride = static_cast<uint64_t>(a.rows) * a.n;
   const uint64_t off = static_cast<uint64_t>(row) * a.n + col;
+  qmm_frag::grid_wait();
   float4 acc = *reinterpret_cast<const float4*>(sums + off);
   for (uint32_t s = 1u; s < a.splits; ++s) {
     const float4 p = *reinterpret_cast<const float4*>(sums + off + static_cast<uint64_t>(s) * stride);
@@ -65,9 +88,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_out(
   }
   float v[4] = { acc.x, acc.y, acc.z, acc.w };
   fwht128(v, static_cast<int>(lane));
-  const uint2 sv2 = __ldg(reinterpret_cast<const uint2*>(svh + col));
-  const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&sv2.x));
-  const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&sv2.y));
   const float4 out4 = make_float4(
       (v[0] * HAD_SCALE) * s0.x,
       (v[1] * HAD_SCALE) * s0.y,
@@ -78,25 +98,17 @@ extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_out(
 
 // Fused W1 rot_out -> nc_clamped_relu2 -> W2 rot_in for DenseFFN & Shared experts.
 extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_out_relu2_rot_in(
-    const float* __restrict__ sums,
+    const float* sums,
     const half* __restrict__ svh_w1,
     const half* __restrict__ suh_w2,
     half* __restrict__ act_rot,
     NcExl3Relu2RotArgs a) {
-  const uint32_t blk = blockIdx.x * 4u + (threadIdx.x >> 5);
+  qmm_frag::grid_launch();
+  const uint32_t blk = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
   const uint32_t row = blockIdx.y;
   const uint32_t lane = threadIdx.x & 31u;
   if (row >= a.rows || blk * 128u >= a.n) return;
   const uint32_t col = blk * 128u + lane * 4u;
-  const uint64_t stride = static_cast<uint64_t>(a.rows) * a.n;
-  const uint64_t off = static_cast<uint64_t>(row) * a.n + col;
-  float4 acc = *reinterpret_cast<const float4*>(sums + off);
-  for (uint32_t s = 1u; s < a.splits; ++s) {
-    const float4 p = *reinterpret_cast<const float4*>(sums + off + static_cast<uint64_t>(s) * stride);
-    acc.x += p.x; acc.y += p.y; acc.z += p.z; acc.w += p.w;
-  }
-  float v[4] = { acc.x, acc.y, acc.z, acc.w };
-  fwht128(v, static_cast<int>(lane));
   const uint2 sv2 = __ldg(reinterpret_cast<const uint2*>(svh_w1 + col));
   const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&sv2.x));
   const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&sv2.y));
@@ -105,6 +117,16 @@ extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_out_relu2_rot_in(
   const float2 u1 = __half22float2(*reinterpret_cast<const half2*>(&su2.y));
   const float sv[4] = { s0.x, s0.y, s1.x, s1.y };
   const float su[4] = { u0.x, u0.y, u1.x, u1.y };
+  const uint64_t stride = static_cast<uint64_t>(a.rows) * a.n;
+  const uint64_t off = static_cast<uint64_t>(row) * a.n + col;
+  qmm_frag::grid_wait();
+  float4 acc = *reinterpret_cast<const float4*>(sums + off);
+  for (uint32_t s = 1u; s < a.splits; ++s) {
+    const float4 p = *reinterpret_cast<const float4*>(sums + off + static_cast<uint64_t>(s) * stride);
+    acc.x += p.x; acc.y += p.y; acc.z += p.z; acc.w += p.w;
+  }
+  float v[4] = { acc.x, acc.y, acc.z, acc.w };
+  fwht128(v, static_cast<int>(lane));
 #pragma unroll
   for (int j = 0; j < 4; ++j) {
     const float x = nc_bf16_round((v[j] * HAD_SCALE) * sv[j]);
@@ -121,11 +143,12 @@ extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_out_relu2_rot_in(
 // 3.0/4.0 bpw mcg dense Tensor Core MMA matmul for 1..16 rows with fixed K-split across MAX_R=4,8,16.
 template <int K2, uint32_t MAX_R>
 __device__ __forceinline__ void nc_exl3_small_impl(
-    const half* __restrict__ X,
+    const half* X,
     const uint8_t* __restrict__ trellis,
     float* __restrict__ sums,
     NcExl3DenseArgs a) {
   __shared__ float part[4][MAX_R][32];
+  qmm_frag::grid_launch();
   const uint32_t w0 = blockIdx.x * 32u;
   const uint32_t split_id = blockIdx.z;
   if (w0 >= a.n || split_id >= a.splits) return;
@@ -152,12 +175,13 @@ __device__ __forceinline__ void nc_exl3_small_impl(
   float d2[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
   float d3[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-  // 1-stage software-pipelined trellis prefetch hides DRAM latency behind decode_lane + mma16816.
+  // Preload initial trellis words before grid_wait to overlap DRAM latency with producer rot_in epilogue.
   if (kt0 < kt1) {
     uint32_t w_lo[lane_words<K2>()], w_hi[lane_words<K2>()];
-    ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), w_lo);
-    ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0 + a.ns), static_cast<int>(lane), w_hi);
+    nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), w_lo);
+    nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0 + a.ns), static_cast<int>(lane), w_hi);
     r0 += a.ks;
+    qmm_frag::grid_wait();
 
     for (uint32_t kt = kt0; kt < kt1; ++kt) {
       uint32_t af[4];
@@ -170,8 +194,8 @@ __device__ __forceinline__ void nc_exl3_small_impl(
 
       uint32_t nw_lo[lane_words<K2>()], nw_hi[lane_words<K2>()];
       if (kt + 1u < kt1) {
-        ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), nw_lo);
-        ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0 + a.ns), static_cast<int>(lane), nw_hi);
+        nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), nw_lo);
+        nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0 + a.ns), static_cast<int>(lane), nw_hi);
         r0 += a.ks;
       }
 
@@ -188,6 +212,8 @@ __device__ __forceinline__ void nc_exl3_small_impl(
         for (int i = 0; i < lane_words<K2>(); ++i) { w_lo[i] = nw_lo[i]; w_hi[i] = nw_hi[i]; }
       }
     }
+  } else {
+    qmm_frag::grid_wait();
   }
 
   if (live0) {
@@ -213,7 +239,7 @@ __device__ __forceinline__ void nc_exl3_small_impl(
 
 #define NC_EXL3_SMALL_DEF(SYM, K2, MR) \
   extern "C" __global__ void __launch_bounds__(128) SYM( \
-      const half* __restrict__ X, const uint8_t* __restrict__ trellis, float* __restrict__ sums, NcExl3DenseArgs a) { \
+      const half* X, const uint8_t* __restrict__ trellis, float* __restrict__ sums, NcExl3DenseArgs a) { \
     nc_exl3_small_impl<K2, MR>(X, trellis, sums, a); \
   }
 
@@ -227,13 +253,14 @@ NC_EXL3_SMALL_DEF(nc_exl3_k3_small, 6, 16u)
 // Bit-exact 64-row EXL3 dense prefill MMA matching nc_exl3_small_impl K-split and 4-warp reduction order.
 template <int K2>
 __device__ __forceinline__ void nc_exl3_p64_impl(
-    const half* __restrict__ X,
+    const half* X,
     const uint8_t* __restrict__ trellis,
     float* __restrict__ sums,
     NcExl3DenseArgs a) {
   constexpr uint32_t XLD = 40u;
   __shared__ half sm_x[2][64 * XLD];
   __shared__ float tot[8][32][32];
+  qmm_frag::grid_launch();
 
   const uint32_t col0 = blockIdx.x * 128u;
   const uint32_t row0 = blockIdx.y * 64u;
@@ -326,14 +353,15 @@ __device__ __forceinline__ void nc_exl3_p64_impl(
   auto load_tile2 = [&](uint32_t buf, uint32_t kt2) {
     const bool ok = lr_ok && (kt2 + lc_tile < kt_stop);
     *reinterpret_cast<uint4*>(sm_x[buf] + lr * XLD + lc) =
-        ok ? __ldg(reinterpret_cast<const uint4*>(x_src + kt2 * 16u)) : make_uint4(0u, 0u, 0u, 0u);
+        ok ? *reinterpret_cast<const uint4*>(x_src + kt2 * 16u) : make_uint4(0u, 0u, 0u, 0u);
   };
 
   if (kt_start < kt_stop) {
-    load_tile2(0u, kt_start);
     uint32_t w[lane_words<K2>()];
-    ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), w);
+    nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), w);
     r0 += a.ks;
+    qmm_frag::grid_wait();
+    load_tile2(0u, kt_start);
     __syncthreads();
 
     const uint32_t n_kt = kt_stop - kt_start;
@@ -350,7 +378,7 @@ __device__ __forceinline__ void nc_exl3_p64_impl(
         uint32_t nw[lane_words<K2>()];
         const bool has_next = (kt + 1u < kt_stop);
         if (has_next) {
-          ldg_lane_words<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), nw);
+          nc_exl3_ldg_lane_evict<K2>(reinterpret_cast<const uint32_t*>(r0), static_cast<int>(lane), nw);
           r0 += a.ks;
         }
 
@@ -392,6 +420,8 @@ __device__ __forceinline__ void nc_exl3_p64_impl(
       }
       if (u + 2u < n_kt) __syncthreads();
     }
+  } else {
+    qmm_frag::grid_wait();
   }
 
   const uint32_t c_base = col0 + warp * 16u + 2u * t;
@@ -415,7 +445,7 @@ __device__ __forceinline__ void nc_exl3_p64_impl(
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_exl3_k4_p64(
-    const half* __restrict__ X,
+    const half* X,
     const uint8_t* __restrict__ trellis,
     float* __restrict__ sums,
     NcExl3DenseArgs a) {
@@ -423,7 +453,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_exl3_k4_p64(
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_exl3_k3_p64(
-    const half* __restrict__ X,
+    const half* X,
     const uint8_t* __restrict__ trellis,
     float* __restrict__ sums,
     NcExl3DenseArgs a) {
