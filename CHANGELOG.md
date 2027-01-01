@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: harden zero-lossy runtime gate (`pr_check_exact.py`) to block quantized KV, eviction, expert dropping, online A8 activation quantization, and approximate-math bypasses (#13046).
+
 - Tools: add `tools/cuda_roofline_check.py` SKU-aware receipt exactness and bandwidth roofline verifier (#13045).
 
 - Tools: add `tools/spark_roce_doctor.py` ConnectX-7 RoCE preflight diagnostic helper for multi-Spark serving (#13044).
