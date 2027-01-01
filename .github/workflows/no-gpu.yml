@@ -248,7 +248,7 @@ jobs:
       # build graph evaluation and shared compiles run once in parallel.
       - name: zig build PR fast host suite
         if: ${{ github.event_name == 'pull_request' }}
-        run: zig build -Dfixed-cpu test test-cuda-host test-host-ci-linux-fast test-kernel-contract test-golden test-gradient-serving test-qwen-serving-host test-glm-pdl-scan test-server-security test-pull-security fuzz-cortheon native-cpu --test-timeout 15m
+        run: zig build -Dfixed-cpu test test-cuda-host test-host-ci-linux-fast test-kernel-contract test-golden test-gradient-serving test-qwen-serving-host test-qwen4-ple-prefill-host test-qwen4-ple-prefill-safe-host test-qwen4-ple-readahead-host test-qwen4-ple-host-bound-host test-qwen4-ple-populate-host test-glm-pdl-scan test-server-security test-pull-security fuzz-cortheon native-cpu --test-timeout 15m
       # The host aggregate is split across `zig` and `zig-b` (two runners) and already covers every test-* check above
       # (kernel-contract, golden, serving pins, security); adding fuzz-cortheon and native-cpu here avoids separate
       # serial builds.

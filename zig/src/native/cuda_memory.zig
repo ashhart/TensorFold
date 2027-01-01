@@ -97,8 +97,11 @@ pub fn hostCacheBytes(a: std.mem.Allocator, io: std.Io, asked: ?f64, room: u64, 
 pub fn hostMemory(a: std.mem.Allocator, io: std.Io) ?MemInfo {
     if (@import("builtin").os.tag == .windows) return windowsMem();
     const text = procText(a, io, "/proc/meminfo") orelse return null;
-    const zones = procText(a, io, "/proc/zoneinfo");
-    return counting(meminfo(text) orelse return null, zones);
+    defer a.free(text);
+    const m = meminfo(text) orelse return null;
+    const zones = procText(a, io, "/proc/zoneinfo") orelse return m;
+    defer a.free(zones);
+    return counting(m, zones);
 }
 
 /// Half the remaining room, with the old default as a floor, never beyond the room.

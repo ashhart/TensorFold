@@ -245,13 +245,14 @@ const P = struct {
         const mapped: u64 = @intCast((try F.ple_bound.capFromEnv()) orelse 0);
         const caps: F.native_admission.PleCaps = .{ .mapped = mapped, .staging = staging };
         const available = hostRoom(a, io) catch return problem.reject("Qwen4 PLE host-memory admission: available host memory cannot be measured");
-        if (try pleHostRefusal(a, caps, available)) |why| return problem.reject(why);
+        if (try pleHostRefusal(a, caps, available)) |why| {
+            defer a.free(why);
+            return problem.reject(why);
+        }
     }
     pub fn hostRoom(a: std.mem.Allocator, io: std.Io) !u64 {
         const memory = @import("cuda_memory.zig");
-        const text = memory.procText(a, io, "/proc/meminfo") orelse return error.Qwen4PinnedBudgetUnavailable;
-        defer a.free(text);
-        const host = try memory.counts(true, .{ .total = 0, .available = 0 }, text);
+        const host = memory.hostMemory(a, io) orelse return error.Qwen4PinnedBudgetUnavailable;
         const reserve = try memory.reserveBytes(@import("sys").environment.rawText("TENSORFOLD_MEMORY_RESERVE_GIB"), host.total, true);
         return host.available -| reserve;
     }
@@ -365,11 +366,11 @@ test "Qwen4 PLE host admission: combined cap boundary and named refusal" {
     try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_PLE_STAGING_BYTES") != null);
 }
 
-test "Qwen4 CUDA PLE host admission refuses in Native.open before CUDA platform open" {
+test "Qwen4 PLE populate: CUDA host admission refuses in Native.open before CUDA platform open" {
     const t = std.testing;
     const sys = @import("sys");
     const io = t.io;
-    const names = [_][:0]const u8{ "TF_QWEN4_PLE_HOST_MIB", "TF_QWEN4_PLE_STAGING_BYTES", "TF_QWEN4_LAZY_MAPS" };
+    const names = [_][:0]const u8{ "TF_QWEN4_PLE_HOST_MIB", "TF_QWEN4_PLE_STAGING_BYTES", "TF_QWEN4_LAZY_MAPS", "TENSORFOLD_MEMORY_RESERVE_GIB" };
     var saved: [names.len]?[:0]u8 = @splat(null);
     for (names, &saved) |name, *value| {
         if ((sys.environment.Process{}).get(name)) |raw| value.* = try t.allocator.dupeSentinel(u8, raw, 0);
@@ -383,20 +384,47 @@ test "Qwen4 CUDA PLE host admission refuses in Native.open before CUDA platform 
     };
     _ = sys.env.setenv("TF_QWEN4_PLE_HOST_MIB", "1048576", 1);
     _ = sys.env.setenv("TF_QWEN4_PLE_STAGING_BYTES", "4096", 1);
+    _ = sys.env.unsetenv("TENSORFOLD_MEMORY_RESERVE_GIB");
 
     var dir = t.tmpDir(.{});
     defer dir.cleanup();
     try dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = @embedFile("../families/qwen4/fixtures/native-dense.json") });
-    var arena: std.heap.ArenaAllocator = .init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+    const a = t.allocator;
     const path = try dir.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(path);
     const request: Api.Open = .{ .dir = path, .model_type = "qwen4" };
     var problem: F.Problem = .{};
 
     try t.expectError(error.UnsupportedQwen4, Native.open(a, io, request, &problem));
-    try t.expect(std.mem.indexOf(u8, problem.name(), "Qwen4 PLE host-memory admission") != null);
+    const expected = if (@import("builtin").os.tag == .linux) "Qwen4 PLE host-memory admission" else "Qwen4 releases capped PLE pages on Linux only";
+    try t.expect(std.mem.indexOf(u8, problem.name(), expected) != null);
     try t.expect(std.mem.indexOf(u8, problem.name(), "TF_QWEN4_PLE_HOST_MIB") != null);
+}
+
+test "Qwen4 PLE populate: default admission uses portable host counters when the mapped cap is unset" {
+    const os = @import("builtin").os.tag;
+    if (os != .linux and os != .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const sys = @import("sys");
+    const names = [_][:0]const u8{ "TF_QWEN4_PLE_HOST_MIB", "TF_QWEN4_PLE_STAGING_BYTES", "TF_QWEN4_LAZY_MAPS", "TENSORFOLD_MEMORY_RESERVE_GIB" };
+    var saved: [names.len]?[:0]u8 = @splat(null);
+    for (names, &saved) |name, *value| {
+        if ((sys.environment.Process{}).get(name)) |raw| value.* = try t.allocator.dupeSentinel(u8, raw, 0);
+        _ = sys.env.unsetenv(name);
+    }
+    defer for (names, saved) |name, value| {
+        if (value) |raw| {
+            _ = sys.env.setenv(name, raw.ptr, 1);
+            t.allocator.free(raw);
+        } else _ = sys.env.unsetenv(name);
+    };
+    _ = sys.env.setenv("TF_QWEN4_PLE_STAGING_BYTES", "4096", 1);
+
+    var problem: F.Problem = .{};
+    var config = try @import("../families/qwen4/config.zig").parse(t.allocator, @embedFile("../families/qwen4/fixtures/native-dense.json"), &problem);
+    defer config.deinit();
+    try t.expect(config.ple_count > 0);
+    try P.pleAdmission(t.allocator, t.io, .{ .dir = "/unused-qwen4-ple-config", .model_type = "qwen4" }, &config, &problem);
 }
 
 test "Qwen4 PLE populate reaches the CUDA engine's GPU type" {
