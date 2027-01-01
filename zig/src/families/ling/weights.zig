@@ -7,6 +7,7 @@ const names = @import("names.zig");
 const routing = @import("route.zig");
 pub const proj = @import("weights_proj.zig");
 pub const cuts = @import("weights_cut.zig");
+pub const fuse = @import("weights_fuse.zig");
 pub const size = @import("weights_size.zig");
 
 const Config = config.Config;
@@ -18,14 +19,16 @@ pub const Store = proj.Store;
 pub const drains = proj.drains;
 pub const uploaded = proj.uploaded;
 
-/// KDA: full-rank projections, q|k|v short convs as #804 chain reads them, decay and output norm tensors.
+/// KDA: full-rank projections, optional fused qkv/fg, short convs as #804 chain reads them, decay, norm.
 pub const Kda = struct {
     q: Proj,
     k: Proj,
     v: Proj,
+    qkv: ?Proj = null, // optional fused [3 * n, D] replacing separate q, k, v launches
     b: Proj, // beta, a row per head
     f: Proj, // the decay's full-rank projection
     g: Proj, // the output gate's full-rank projection
+    fg: ?Proj = null, // optional fused [2 * n, D] replacing separate f, g launches
     o: Proj,
     conv: u64, // fp32 [3 heads dk][taps]: q_conv1d | k_conv1d | v_conv1d
     conv_right: u64 = 0, // fp32 [3 heads dk][3]: LLaDA3 right conv1d (0 if absent)
@@ -69,7 +72,9 @@ pub const Moe = struct {
     bias: u64, // fp32 [experts], 0 without moe_router_enable_expert_bias
     routed: Routed,
     shared: ?Mlp,
-    experts: usize, // loaded experts (all but in a test's partial load)
+    experts: usize, // total routed experts in the model (or partial test count)
+    e_lo: u32 = 0, // EP start expert on this rank (0 when not EP)
+    local_experts: u32 = 0, // EP local expert count (0 or experts when not EP)
     shared_limit: f32,
 };
 
@@ -148,21 +153,29 @@ const Loader = struct {
         return L.r.small(if (bare) m else try std.fmt.bufPrint(&b, "{s}.weight", .{m}), names.numel(L.c, role), to);
     }
 
-    /// The MLP of gate, up and down `role`s under `prefix`, at names.dims' widths.
-    fn mlp(L: *Loader, prefix: []const u8, gate: Role) !Mlp {
+    /// The MLP of gate, up and down `role`s under `prefix`, fusing gate+up when format allows.
+    fn mlp(L: *Loader, prefix: []const u8, gate: Role, uncut: bool) !Mlp {
         const nk = names.dims(L.c, gate).linear;
-        const s = L.share(nk[0]) orelse return L.r.mlp(prefix, nk[0], nk[1]);
-        var m: [3]Proj = undefined;
-        inline for (.{ "gate_proj", "up_proj", "down_proj" }, 0..) |p, j| {
-            var b: [192]u8 = undefined;
-            const name = try std.fmt.bufPrint(&b, "{s}{s}", .{ prefix, p });
-            m[j] = if (j < 2) try cuts.linear(&L.r, name, nk[0], nk[1], .{ .out = &.{s} }) else try cuts.linear(&L.r, name, nk[1], nk[0], .{ .in = s });
+        const s: ?cuts.Span = if (uncut) null else L.share(nk[0]);
+        var gb: [192]u8 = undefined;
+        var ub: [192]u8 = undefined;
+        var db: [192]u8 = undefined;
+        var lb: [192]u8 = undefined;
+        const gn = try std.fmt.bufPrint(&gb, "{s}gate_proj", .{prefix});
+        const un = try std.fmt.bufPrint(&ub, "{s}up_proj", .{prefix});
+        const dn = try std.fmt.bufPrint(&db, "{s}down_proj", .{prefix});
+        const down = if (s) |sp| try cuts.linear(&L.r, dn, nk[1], nk[0], .{ .in = sp }) else try L.r.linear(dn, nk[1], nk[0]);
+        if (try fuse.loadFused(&L.r, try std.fmt.bufPrint(&lb, "{s}gate_up_proj", .{prefix}), &.{ gn, un }, nk[0], nk[1], s)) |gu| {
+            return .{ .gate = gu, .up = gu, .down = down, .gate_up = gu };
         }
-        return .{ .gate = m[0], .up = m[1], .down = m[2] };
+        const g_w = if (s) |sp| try cuts.linear(&L.r, gn, nk[0], nk[1], .{ .out = &.{sp} }) else try L.r.linear(gn, nk[0], nk[1]);
+        const u_w = if (s) |sp| try cuts.linear(&L.r, un, nk[0], nk[1], .{ .out = &.{sp} }) else try L.r.linear(un, nk[0], nk[1]);
+        return .{ .gate = g_w, .up = u_w, .down = down };
     }
 
     fn kda(L: *Loader, i: u32) !Kda {
         const n = names.dims(L.c, .kda_q_conv).conv[0];
+        const d: usize = L.c.hidden;
         var b: [96]u8 = undefined;
         var cb: [96]u8 = undefined;
         const qkv_trellis = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.qkv_proj.trellis", .{i});
@@ -173,32 +186,34 @@ const Loader = struct {
         var crb: [128]u8 = undefined;
         const has_r = L.c.has_soldiff and L.r.ck.has(try std.fmt.bufPrint(&rb, "{s}q_conv1d_right.weight", .{pfx}));
         const crname = try std.fmt.bufPrint(&crb, "model.layers.{d}.attention.conv_right", .{i});
-        if (L.opts.world > 1) return .{
-            .q = try L.cutLin(i, .kda_q, true),
-            .k = try L.cutLin(i, .kda_k, true),
-            .v = try L.cutLin(i, .kda_v, true),
-            .b = try L.cutLin(i, .kda_b, true),
-            .f = try L.cutLin(i, .kda_f, true),
-            .g = try L.cutLin(i, .kda_g, true),
-            .o = try L.cutLin(i, .kda_o, false),
-            .conv = try cuts.convsUnfused(&L.r, pfx, n, L.c.conv, L.share(n).?, cname),
-            .conv_right = if (has_r) try cuts.convsUnfusedRight(&L.r, pfx, n, L.share(n).?, crname) else 0,
-            .a_log = try cuts.small(&L.r, try L.module(i, .kda_a_log), names.numel(L.c, .kda_a_log), .f32, L.share(L.c.kda_heads).?),
-            .dt_bias = try cuts.small(&L.r, try L.module(i, .kda_dt_bias), n, .f32, L.share(n).?),
-            .o_norm = try L.small(i, .kda_o_norm, .bf16),
-        };
+        const s = L.share(n);
+        var qb: [192]u8 = undefined;
+        var kb: [192]u8 = undefined;
+        var vb: [192]u8 = undefined;
+        var fb: [192]u8 = undefined;
+        var gb: [192]u8 = undefined;
+        var lb: [192]u8 = undefined;
+        const qn = try names.moduleName(&qb, i, .kda_q, null);
+        const kn = try names.moduleName(&kb, i, .kda_k, null);
+        const vn = try names.moduleName(&vb, i, .kda_v, null);
+        const fn_ = try names.moduleName(&fb, i, .kda_f, null);
+        const gn = try names.moduleName(&gb, i, .kda_g, null);
+        const qkv = try fuse.loadFused(&L.r, try std.fmt.bufPrint(&lb, "{s}qkv_fused", .{pfx}), &.{ qn, kn, vn }, n, d, s);
+        const fg = try fuse.loadFused(&L.r, try std.fmt.bufPrint(&lb, "{s}fg_fused", .{pfx}), &.{ fn_, gn }, n, d, s);
         return .{
-            .q = try L.lin(i, .kda_q),
-            .k = try L.lin(i, .kda_k),
-            .v = try L.lin(i, .kda_v),
-            .b = try L.lin(i, .kda_b),
-            .f = try L.lin(i, .kda_f),
-            .g = try L.lin(i, .kda_g),
-            .o = try L.lin(i, .kda_o),
-            .conv = try L.r.convs(pfx, n, cname),
-            .conv_right = if (has_r) try L.r.convsRight(pfx, n, crname) else 0,
-            .a_log = try L.small(i, .kda_a_log, .f32),
-            .dt_bias = try L.small(i, .kda_dt_bias, .f32),
+            .q = qkv orelse try L.cutLin(i, .kda_q, true),
+            .k = qkv orelse try L.cutLin(i, .kda_k, true),
+            .v = qkv orelse try L.cutLin(i, .kda_v, true),
+            .qkv = qkv,
+            .b = try L.cutLin(i, .kda_b, true),
+            .f = fg orelse try L.cutLin(i, .kda_f, true),
+            .g = fg orelse try L.cutLin(i, .kda_g, true),
+            .fg = fg,
+            .o = try L.cutLin(i, .kda_o, false),
+            .conv = if (s) |sp| try cuts.convsUnfused(&L.r, pfx, n, L.c.conv, sp, cname) else try L.r.convs(pfx, n, cname),
+            .conv_right = if (has_r) (if (s) |sp| try cuts.convsUnfusedRight(&L.r, pfx, n, sp, crname) else try L.r.convsRight(pfx, n, crname)) else 0,
+            .a_log = if (L.share(L.c.kda_heads)) |sp| try cuts.small(&L.r, try L.module(i, .kda_a_log), names.numel(L.c, .kda_a_log), .f32, sp) else try L.small(i, .kda_a_log, .f32),
+            .dt_bias = if (s) |sp| try cuts.small(&L.r, try L.module(i, .kda_dt_bias), n, .f32, sp) else try L.small(i, .kda_dt_bias, .f32),
             .o_norm = try L.small(i, .kda_o_norm, .bf16),
         };
     }
@@ -226,6 +241,7 @@ const Loader = struct {
             .q = .{ .exl3 = try w.columns(0, @intCast(h)) },
             .k = .{ .exl3 = try w.columns(@intCast(h), @intCast(h)) },
             .v = .{ .exl3 = try w.columns(@intCast(2 * h), @intCast(h)) },
+            .qkv = qkv,
             .b = try L.cutLin(i, .kda_b, true),
             .f = try L.cutLin(i, .kda_f, true),
             .g = try L.cutLin(i, .kda_g, true),
@@ -242,6 +258,7 @@ const Loader = struct {
             .q = .{ .exl3 = try w.columns(0, @intCast(n)) },
             .k = .{ .exl3 = try w.columns(@intCast(n), @intCast(n)) },
             .v = .{ .exl3 = try w.columns(@intCast(2 * n), @intCast(n)) },
+            .qkv = qkv,
             .b = try L.lin(i, .kda_b),
             .f = try L.lin(i, .kda_f),
             .g = try L.lin(i, .kda_g),
@@ -331,15 +348,24 @@ const Loader = struct {
             return error.QuantizedRouter;
         }
         const count = @min(c.experts, L.opts.experts orelse c.experts);
+        const ep = cuts.epRouted(c.*, L.opts.world);
+        const local_e: u32 = @intCast(if (ep) count / L.opts.world else count);
+        const e_lo: u32 = if (ep) L.opts.rank * local_e else 0;
+        const sh_r0 = cuts.sharedRank0Only(c.*, L.opts.world);
         const lim = @import("cuda.zig").limits(c, i);
         var b: [96]u8 = undefined;
         const x = names.dims(c, .expert_gate).linear;
         return .{
             .router = try L.small(i, .router, .bf16),
             .bias = if (c.expert_bias) try routerBias(&L.r, i) else 0,
-            .routed = try L.r.experts(i, count, x[0], x[1], lim.routed, L.share(x[0]), L.opts.rank, L.opts.world),
-            .shared = if (c.shared_inter > 0) try L.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.shared_experts.", .{i}), .shared_gate) else null,
+            .routed = try L.r.experts(i, count, x[0], x[1], lim.routed, if (ep) null else L.share(x[0]), L.opts.rank, L.opts.world),
+            .shared = if (c.shared_inter > 0 and (!sh_r0 or L.opts.rank == 0))
+                try L.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.shared_experts.", .{i}), .shared_gate, sh_r0)
+            else
+                null,
             .experts = count,
+            .e_lo = e_lo,
+            .local_experts = local_e,
             .shared_limit = lim.shared,
         };
     }
@@ -355,7 +381,7 @@ const Loader = struct {
                 .kda => .{ .kda = try L.kda(i) },
                 .mla => .{ .mla = try L.mla(i) },
             },
-            .ffn = if (c.isMoe(i)) .{ .moe = try L.moe(i) } else .{ .dense = try L.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.", .{i}), .dense_gate) },
+            .ffn = if (c.isMoe(i)) .{ .moe = try L.moe(i) } else .{ .dense = try L.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.", .{i}), .dense_gate, false) },
         };
     }
 };

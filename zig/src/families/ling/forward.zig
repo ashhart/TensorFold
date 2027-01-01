@@ -123,15 +123,13 @@ pub const Forward = struct {
             .kda => |a| try block_kda.block(o, b, a, c, g.slot[j], segs, rows),
             .mla => |a| try block_mla.block(o, b, a, g.absorb[g.slot[j]], g, g.slot[j], segs, rows),
         }
-        try f.reduce(rows);
-        try o.add(b.x, b.y, b.x, rows * D);
+        try f.reduceAdd(rows);
         try o.rmsnorm(b.x, D, l.mlp_norm, b.normed, D, c.eps, rows, D);
         switch (l.ffn) {
             .dense => |m| try block_ffn.mlp(o, b, m, b.normed, D, rows, 0, b.y),
             .moe => |e| try block_ffn.moe(o, b, e, g, l.index, rows, picks),
         }
-        try f.reduce(rows);
-        try o.add(b.x, b.y, b.x, rows * D);
+        try f.reduceAdd(rows);
         if (f.taps) |ts| {
             for (ts.layers, 0..) |tid, ti| if (tid == l.index) {
                 try o.copy(b.x, D * 2, ts.dst + ti * D * 2, ts.layers.len * D * 2, rows, D * 2);
@@ -140,13 +138,13 @@ pub const Forward = struct {
         }
     }
 
-    /// TP=2: gather partial b.y in rank order and sum once in fp32 to bf16 in b.y; TP=1: no-op.
-    fn reduce(f: *const Forward, rows: usize) !void {
-        const g = f.g.tp orelse return;
-        if (g.world != 2) return error.BadWorld;
+    /// Multi-rank TP gather reduce + residual add into b.x (TP=1: plain residual add).
+    pub fn reduceAdd(f: *const Forward, rows: usize) !void {
         const n = rows * f.g.w.config.hidden;
+        const g = f.g.tp orelse return f.ops().add(f.b.x, f.b.y, f.b.x, n);
+        if (g.world < 2 or g.world > 8) return error.BadWorld;
         try g.allGather(f.s, f.b.y, f.b.xg, n * 2);
-        try f.ops().add(f.b.xg, f.b.xg + n * 2, f.b.y, n);
+        try f.ops().reduceAdd(f.b.xg, f.b.x, n, g.world);
     }
 
     /// The final norm and lm_head of b.x's rows into b.logits (bf16 [rows][vocab]).

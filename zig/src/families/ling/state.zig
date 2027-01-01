@@ -143,7 +143,11 @@ fn partBytes(m: *const graph.Modules, w: *const weights.Weights, rows: usize) us
     };
     for (w.layers) |l| {
         switch (l.mixer) {
-            .kda => |a| for ([_]weights.Proj{ a.q, a.k, a.v, a.b, a.f, a.g, a.o }) |p| one.of(m, p, rows, &most),
+            .kda => |a| {
+                if (a.qkv) |p| one.of(m, p, rows, &most) else for ([_]weights.Proj{ a.q, a.k, a.v }) |p| one.of(m, p, rows, &most);
+                if (a.fg) |p| one.of(m, p, rows, &most) else for ([_]weights.Proj{ a.f, a.g }) |p| one.of(m, p, rows, &most);
+                for ([_]weights.Proj{ a.b, a.o }) |p| one.of(m, p, rows, &most);
+            },
             .mla => |a| {
                 for ([_]?weights.Proj{ a.q, a.q_a, a.q_b, a.kv_a, a.kv_b, a.gate, a.o }) |p| if (p) |x| one.of(m, x, rows, &most);
                 if (a.indexer) |idx| for ([_]?weights.Proj{ idx.wq_b, idx.wk, idx.weights_proj, idx.wk_gate }) |p| if (p) |x| one.of(m, x, rows, &most);
@@ -153,7 +157,10 @@ fn partBytes(m: *const graph.Modules, w: *const weights.Weights, rows: usize) us
             .dense => |x| .{ x, null },
             .moe => |e| .{ e.shared, if (e.routed == .lanes and e.routed.lanes.len > 0) e.routed.lanes[0] else null },
         };
-        for (mlps) |x| if (x) |p| for ([_]weights.Proj{ p.gate, p.up, p.down }) |q| one.of(m, q, rows, &most);
+        for (mlps) |x| if (x) |p| {
+            if (p.gate_up) |gu| one.of(m, gu, rows, &most) else for ([_]weights.Proj{ p.gate, p.up }) |q| one.of(m, q, rows, &most);
+            one.of(m, p.down, rows, &most);
+        };
     }
     if (w.head) |hd| one.of(m, hd, rows, &most);
     return most;
@@ -196,6 +203,7 @@ pub const Buffers = struct {
     mlog: u64, // fp32 [rows][experts]
     rpart: u64, // fp32 [router_ks][rows][experts]
     pick: u64, // i32 [rows][top_k + 1]
+    ep_pick: u64, // i32 [rows][top_k + 1]: EP local remapped picks (skip = local_experts)
     wts: u64, // fp32 [rows][top_k + 1]
     plan: cuda.grouped.Plan,
     eact: u64, // bf16 [pairs][moe_inter]
@@ -259,8 +267,8 @@ pub const Buffers = struct {
         const hist = if (pairs > cuda.grouped.small) (pairs + cuda.grouped.small - 1) / cuda.grouped.small * (E + 1) else 1;
         const sizes = [_]usize{
             rows * 4,                                            rows * D * 2,                                  rows * D * 2,                                                                            rows * D * 2,
-            rows * D * 2,                                        rows * @max(n, width) * 2,                     partBytes(m, w, rows),                                                                   if (prompt) rows * kdaStride(w) * 2 else 16,
-            rows * n * 2,                                        rows * n * 2,                                  rows * n * 2,                                                                            rows * n * 4,
+            rows * D * 2,                                        rows * @max(3 * n, width) * 2,                 partBytes(m, w, rows),                                                                   if (prompt) rows * kdaStride(w) * 2 else 16,
+            rows * 2 * n * 2,                                    rows * n * 2,                                  rows * n * 2,                                                                            rows * n * 4,
             rows * n * 2,                                        rows * n * 4,                                  rows * H * 4,                                                                            rows * n * 4,
             rows * n * 2,                                        rows * ql * 2,                                 rows * ql * 2,                                                                           rows * HM * c.qkDim() * 2,
             rows * kv_rows * 2,                                  rows * cache_width * 2,                        rows * HM * cache_width * 2,                                                             rows * HM * ol_head_bytes,
@@ -273,6 +281,7 @@ pub const Buffers = struct {
             if (has_csa) rows * idx_d * 2 else 16,               if (has_csa) rows * idx_h * idx_d * 2 else 16, if (has_csa) rows * idx_h * 2 else 16,                                                   if (has_csa and att == null) cr * max_blocks * 4 else 16,
             if (has_csa and att == null) cr * tok_w * 4 else 16, if (has_csa and att == null) cr * 4 else 16,   fq2_sz[0],                                                                               fq2_sz[1],
             fq2_sz[2],                                           fq2_sz[3],                                     fq2_sz[4],                                                                               fq2_sz[5],
+            pairs * 4,
         };
         var p: [sizes.len]u64 = undefined;
         const a = try Arena.init(d, &sizes, &p);
@@ -312,6 +321,7 @@ pub const Buffers = struct {
             .mlog = p[34],
             .rpart = p[35],
             .pick = p[36],
+            .ep_pick = p[60],
             .wts = p[37],
             .plan = .{ .members = p[38], .items = p[39], .counts = p[40], .rank = p[41], .hist = p[42] },
             .eact = p[43],

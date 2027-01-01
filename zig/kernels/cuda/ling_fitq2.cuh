@@ -170,15 +170,25 @@ extern "C" __global__ void __launch_bounds__(256)
   const uint32_t e1 = t + 256u;
   const bool h0 = ((int)e0 < local_experts);
   const bool h1 = ((int)e1 < local_experts);
+  __shared__ int sh_ep[2048];
   uint32_t c0 = 0u, c1 = 0u;
-  if (h0 || h1) {
-    for (uint32_t p = 0u; p < total; ++p) {
+  for (uint32_t base = 0u; base < total; base += 2048u) {
+    const uint32_t chunk = (total - base < 2048u) ? (total - base) : 2048u;
+    for (uint32_t i = t; i < chunk; i += 256u) {
+      const uint32_t p = base + i;
       const uint32_t r = p / (uint32_t)topk;
       const uint32_t k = p - r * (uint32_t)topk;
-      const int ep = pick[r * (uint32_t)slots + k] - e_lo;
-      if (h0 && ep == (int)e0) c0 += 1u;
-      if (h1 && ep == (int)e1) c1 += 1u;
+      sh_ep[i] = pick[r * (uint32_t)slots + k] - e_lo;
     }
+    __syncthreads();
+    if (h0 || h1) {
+      for (uint32_t i = 0u; i < chunk; ++i) {
+        const int ep = sh_ep[i];
+        if (h0 && ep == (int)e0) c0 += 1u;
+        if (h1 && ep == (int)e1) c1 += 1u;
+      }
+    }
+    __syncthreads();
   }
   const uint32_t a0 = (c0 > 0u) ? 1u : 0u;
   const uint32_t a1 = (c1 > 0u) ? 1u : 0u;
@@ -230,20 +240,33 @@ extern "C" __global__ void __launch_bounds__(256)
     jb.count = c1;
     out_jobs[ji1] = jb;
   }
-  if (c0 > 0u || c1 > 0u) {
-    uint32_t k0 = 0u, k1 = 0u;
-    for (uint32_t p = 0u; p < total; ++p) {
-      const uint32_t r = p / (uint32_t)topk;
-      const uint32_t k = p - r * (uint32_t)topk;
-      const int ep = pick[r * (uint32_t)slots + k] - e_lo;
-      if (c0 > 0u && ep == (int)e0) {
-        out_pairs[po0 + k0] = make_uint2(r, p);
-        k0 += 1u;
-      } else if (c1 > 0u && ep == (int)e1) {
-        out_pairs[po1 + k1] = make_uint2(r, p);
-        k1 += 1u;
+  uint32_t k0 = 0u, k1 = 0u;
+  for (uint32_t base = 0u; base < total; base += 2048u) {
+    const uint32_t chunk = (total - base < 2048u) ? (total - base) : 2048u;
+    if (total > 2048u) {
+      for (uint32_t i = t; i < chunk; i += 256u) {
+        const uint32_t p = base + i;
+        const uint32_t r = p / (uint32_t)topk;
+        const uint32_t k = p - r * (uint32_t)topk;
+        sh_ep[i] = pick[r * (uint32_t)slots + k] - e_lo;
+      }
+      __syncthreads();
+    }
+    if (c0 > 0u || c1 > 0u) {
+      for (uint32_t i = 0u; i < chunk; ++i) {
+        const int ep = sh_ep[i];
+        if (c0 > 0u && ep == (int)e0) {
+          const uint32_t p = base + i;
+          out_pairs[po0 + k0] = make_uint2(p / (uint32_t)topk, p);
+          k0 += 1u;
+        } else if (c1 > 0u && ep == (int)e1) {
+          const uint32_t p = base + i;
+          out_pairs[po1 + k1] = make_uint2(p / (uint32_t)topk, p);
+          k1 += 1u;
+        }
       }
     }
+    if (total > 2048u) __syncthreads();
   }
   for (uint32_t j = tot_a + t; (int)j < max_active; j += 256u) out_jobs[j].count = 0u;
 }

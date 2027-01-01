@@ -78,9 +78,9 @@ pub fn parseConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, tc: *con
     return c;
 }
 
-/// Fail-closed TP geometry check for DSpark weights.
+/// Fail-closed TP geometry check for DSpark weights (worlds 1, 2, 4 or 8).
 pub fn checkTp(c: *const dc.Config, world: u32) !void {
-    if (world != 1 and world != 2) return error.TpWorld;
+    if (world != 1 and world != 2 and world != 4 and world != 8) return error.TpWorld;
     if (c.heads % world != 0 or c.moe_inter % world != 0 or c.shared_inter % world != 0) return error.TpShape;
     if (c.tapWidth() % world != 0 or c.vocab % world != 0) return error.TpShape;
     const mr = c.moe_inter / world;
@@ -285,11 +285,21 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
         lw.router = try w.store.keep(rt_t.bytes, try layerMod(&nb, pfx, li, "mlp.gate.weight"));
         lw.expert_bias = try r.small(try layerMod(&nb, pfx, li, "mlp.gate.expert_bias"), c.experts, .f32);
 
-        lw.shared = .{
-            .gate = try cutLinear(&r, try layerMod(&nb, pfx, li, "mlp.shared_experts.gate_proj"), c.shared_inter, c.hidden, s_span, null),
-            .up = try cutLinear(&r, try layerMod(&nb, pfx, li, "mlp.shared_experts.up_proj"), c.shared_inter, c.hidden, s_span, null),
-            .down = try cutLinear(&r, try layerMod(&nb, pfx, li, "mlp.shared_experts.down_proj"), c.hidden, c.shared_inter, null, s_span),
-        };
+        var gb: [256]u8 = undefined;
+        var ub: [256]u8 = undefined;
+        var fb: [96]u8 = undefined;
+        const g_name = try layerMod(&gb, pfx, li, "mlp.shared_experts.gate_proj");
+        const u_name = try layerMod(&ub, pfx, li, "mlp.shared_experts.up_proj");
+        const fused = try @import("weights_fuse.zig").loadFused(&r, try std.fmt.bufPrint(&fb, "dspark.{d}.shared.gate_up", .{li}), &.{ g_name, u_name }, c.shared_inter, c.hidden, s_span);
+        const dn = try cutLinear(&r, try layerMod(&nb, pfx, li, "mlp.shared_experts.down_proj"), c.hidden, c.shared_inter, null, s_span);
+        lw.shared = if (fused) |gu|
+            .{ .gate = gu, .up = gu, .down = dn, .gate_up = gu }
+        else
+            .{
+                .gate = try cutLinear(&r, g_name, c.shared_inter, c.hidden, s_span, null),
+                .up = try cutLinear(&r, u_name, c.shared_inter, c.hidden, s_span, null),
+                .down = dn,
+            };
         lw.routed = try packExperts(&r, m, pfx, li, &c, moe_span.lo, moe_span.len());
     }
     try stream.synchronize();
@@ -310,4 +320,12 @@ pub fn rankBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, tc: *const
         hr * (c.qk_nope + c.v_dim) * c.kv_lora * 2 + hr * H * 2 + H * hr * c.v_dim * 2;
     const moe = @as(u64, c.experts) * (3 * mr * H * 2 + H * 2 + 4) + 3 * sr * H * 2;
     return globals + @as(u64, c.layers) * (attn + moe);
+}
+
+test "DSpark checkTp admits Ling-3.3-flash-dspark geometry at world 1, 2, 4 and refuses 3" {
+    const c: dc.Config = .{};
+    try checkTp(&c, 1);
+    try checkTp(&c, 2);
+    try checkTp(&c, 4);
+    try std.testing.expectError(error.TpWorld, checkTp(&c, 3));
 }

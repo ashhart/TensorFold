@@ -269,10 +269,13 @@ fn checkDsparkKernels(gpu: check.Gpu, m: *const ling.graph.Modules, s: cuda.Stre
     const d_ring = try store.alloc(ring_cap * 576 * 2, "dring");
     const ring_idx = store.buffers.items.len - 1;
     try store.buffers.items[ring_idx].fill8(0, s.handle);
+    const h_params = [_]i32{ @intCast(pos0), @intCast(pos0), @intCast(pos0 + write_rows), @intCast(pos0) };
+    const d_params = try store.keep(std.mem.sliceAsBytes(&h_params), "dparams");
     {
         var a: cuda.Args = .{};
         inline for (.{ d_lat, d_ring }) |v| a.add(v);
         inline for (.{ write_rows, pos0, ring_cap }) |v| a.add(@as(c_int, @intCast(v)));
+        a.add(@as(u64, 0));
         try cuda.launch.launch(m.dspark_kv_write, .{ .grid = .{ .x = @intCast(write_rows) }, .block = .{ .x = 256 } }, s, &a);
     }
     try s.synchronize();
@@ -304,6 +307,7 @@ fn checkDsparkKernels(gpu: check.Gpu, m: *const ling.graph.Modules, s: cuda.Stre
         inline for (.{ d_qa, d_ring, d_po, d_pm, d_pl }) |v| a.add(v);
         inline for (.{ B, HR, lo, hi, ring_cap, splits }) |v| a.add(@as(c_int, @intCast(v)));
         a.add(scale);
+        a.add(@as(u64, 0));
         try cuda.launch.launch(m.dspark_mla_attn, .{ .grid = .{ .x = @intCast(HR), .y = @intCast(splits), .z = @intCast(B) }, .block = .{ .x = 256 } }, s, &a);
     }
     {
@@ -316,6 +320,34 @@ fn checkDsparkKernels(gpu: check.Gpu, m: *const ling.graph.Modules, s: cuda.Stre
     const got_ol = try gpa.alloc(u16, B * HR * 512);
     defer gpa.free(got_ol);
     try store.buffers.items[ol_idx].download(0, std.mem.sliceAsBytes(got_ol));
+    // Verify indirect (CUDA graph) params pointer matches direct path bit-for-bit.
+    try store.buffers.items[ring_idx].fill8(0, s.handle);
+    {
+        var a: cuda.Args = .{};
+        inline for (.{ d_lat, d_ring }) |v| a.add(v);
+        inline for (.{ write_rows, @as(usize, 0), ring_cap }) |v| a.add(@as(c_int, @intCast(v)));
+        a.add(d_params);
+        try cuda.launch.launch(m.dspark_kv_write, .{ .grid = .{ .x = @intCast(write_rows) }, .block = .{ .x = 256 } }, s, &a);
+    }
+    {
+        var a: cuda.Args = .{};
+        inline for (.{ d_qa, d_ring, d_po, d_pm, d_pl }) |v| a.add(v);
+        inline for (.{ B, HR, @as(usize, 0), @as(usize, 0), ring_cap, splits }) |v| a.add(@as(c_int, @intCast(v)));
+        a.add(scale);
+        a.add(d_params);
+        try cuda.launch.launch(m.dspark_mla_attn, .{ .grid = .{ .x = @intCast(HR), .y = @intCast(splits), .z = @intCast(B) }, .block = .{ .x = 256 } }, s, &a);
+    }
+    {
+        var a: cuda.Args = .{};
+        inline for (.{ d_po, d_pm, d_pl, d_ol }) |v| a.add(v);
+        inline for (.{ B, HR, splits }) |v| a.add(@as(c_int, @intCast(v)));
+        try cuda.launch.launch(m.dspark_mla_merge, .{ .grid = .{ .x = @intCast(HR), .y = @intCast(B) }, .block = .{ .x = 256 } }, s, &a);
+    }
+    try s.synchronize();
+    const got_ol_ind = try gpa.alloc(u16, B * HR * 512);
+    defer gpa.free(got_ol_ind);
+    try store.buffers.items[ol_idx].download(0, std.mem.sliceAsBytes(got_ol_ind));
+    try check.expect(std.mem.eql(u16, got_ol, got_ol_ind), "dspark indirect params matches direct path bit-exact", .{});
     var worst_attn: f64 = 0;
     for (0..B) |r| for (0..HR) |h| {
         var sc: [write_rows]f64 = undefined;
@@ -367,8 +399,8 @@ fn checkDsparkKernels(gpu: check.Gpu, m: *const ling.graph.Modules, s: cuda.Stre
     var h_seq = [_]i32{ 2, -1 };
     const d_seq = try store.keep(std.mem.sliceAsBytes(&h_seq), "mseq");
     const seq_idx = store.buffers.items.len - 1;
-    const d_bp = try store.alloc(4 * 8, "mbp");
-    const d_pairs = try store.alloc(2 * 8, "mpairs");
+    const d_bp = try store.alloc(4 * 16, "mbp");
+    const d_pairs = try store.alloc(2 * 16, "mpairs");
     for (0..2) |rk| {
         var a: cuda.Args = .{};
         a.add(if (rk == 0) d_lg0 else d_lg1);
@@ -381,7 +413,7 @@ fn checkDsparkKernels(gpu: check.Gpu, m: *const ling.graph.Modules, s: cuda.Stre
         var a1: cuda.Args = .{};
         a1.add(d_bp);
         a1.add(@as(c_int, @intCast((VR + 63) / 64)));
-        a1.add(d_pairs + rk * 8);
+        a1.add(d_pairs + rk * 16);
         a1.add(@as(u64, 0));
         a1.add(@as(c_int, 0));
         try cuda.launch.launch(m.dspark_pick_merge, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, s, &a1);

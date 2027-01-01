@@ -40,7 +40,10 @@ test {
     _ = @import("engine.zig");
     _ = @import("engine_test.zig");
     _ = @import("weights_cut.zig");
+    _ = @import("weights_fuse.zig");
     _ = @import("weights_size.zig");
+    _ = @import("cuda_dspark_weights.zig");
+    _ = @import("cuda_dspark_graph.zig");
     _ = @import("weights_bias_test.zig");
     _ = @import("weights_marker_test.zig");
     _ = @import("weights_wkc_test.zig");
@@ -176,6 +179,9 @@ test "LLaDA3 CUDA TP=2 cut and Ops.maskVocab fail-closed host refusal bounds" {
         .copy_rows = undefined,
         .add_i32 = undefined,
         .add = undefined,
+        .reduce = .{ .d = &d, .handle = @ptrFromInt(0x500) },
+        .reduce_add = .{ .d = &d, .handle = @ptrFromInt(0x600) },
+        .ep_filter = .{ .d = &d, .handle = @ptrFromInt(0x700) },
         .combine = undefined,
         .pattn = undefined,
         .csa_update_keys = undefined,
@@ -218,6 +224,16 @@ test "LLaDA3 CUDA TP=2 cut and Ops.maskVocab fail-closed host refusal bounds" {
     try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 0, 157184));
     try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 1, 256));
     try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 1, 600));
+    try t.expectError(error.BadWorld, o.reduce(1, 2, 16, 0));
+    try t.expectError(error.BadWorld, o.reduce(1, 2, 16, 9));
+    try t.expectError(error.BadWorld, o.reduce(0, 2, 16, 4));
+    try t.expectError(error.BadWorld, o.reduceAdd(1, 0, 16, 4));
+    try t.expectError(error.BadWorld, o.reduceAdd(1, 2, 16, 0));
+    try t.expectError(error.TpShape, o.epFilter(1, 2, 16, 0, 0));
+    try t.expectError(error.TpShape, o.epFilter(0, 2, 16, 0, 128));
+    try o.reduce(1, 2, 0, 0);
+    try o.reduceAdd(1, 2, 0, 0);
+    try o.epFilter(1, 2, 0, 0, 0);
     try t.expectEqual(@as(u64, 0), fake_driver.count());
 }
 

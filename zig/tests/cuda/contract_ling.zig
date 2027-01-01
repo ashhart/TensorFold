@@ -12,11 +12,12 @@ const g = contract.gates;
 pub const Kind = enum { add, combine, copy, swiglu, xs }; // copy: the Copy type below
 
 /// wide: swiglu/xs the 512 block (else 64), copy 16-byte rows (else bytes), combine by expert (else by slot).
-pub const Entry = struct { name: []const u8, kind: Kind, wide: bool = true, limit: f32 = std.math.inf(f32) };
+pub const Entry = struct { name: []const u8, kind: Kind, wide: bool = true, ep_slice: bool = false, limit: f32 = std.math.inf(f32) };
 
 pub const entries = [_]Entry{
     .{ .name = "cuda ling glue tf_ling_add (bf16 x + y)", .kind = .add },
     .{ .name = "cuda ling glue tf_ling_combine (by slot, + shared)", .kind = .combine, .wide = false },
+    .{ .name = "cuda ling glue tf_ling_combine (by slot, EP slice, + shared)", .kind = .combine, .wide = false, .ep_slice = true },
     .{ .name = "cuda ling glue tf_ling_combine (by expert, + shared)", .kind = .combine },
     .{ .name = "cuda ling glue tf_ling_copy_rows (16-byte rows)", .kind = .copy },
     .{ .name = "cuda ling glue tf_ling_copy_rows (byte rows)", .kind = .copy, .wide = false },
@@ -236,8 +237,8 @@ pub const Glue = struct {
         for (0..rows) |r| {
             var used: [experts]bool = @splat(false);
             for (0..ns) |j| {
-                var x = rng.uintLessThan(u32, experts);
-                while (used[x]) x = (x + 1) % experts;
+                var x = if (fill == .stress and self.entry.ep_slice and j < k) 4 + rng.uintLessThan(u32, 8) else rng.uintLessThan(u32, experts);
+                while (used[x]) x = if (fill == .stress and self.entry.ep_slice and j < k) 4 + ((x - 4 + 1) % 8) else (x + 1) % experts;
                 used[x] = true;
                 self.ids[r * ns + j] = @intCast(x);
                 self.f[r * ns + j] = if (j < k) rng.float(f32) * 0.5 else std.math.nan(f32); // past `used`: never read
@@ -264,6 +265,7 @@ pub const Glue = struct {
         if (fill == .nonfinite) {
             const planted = [_]struct { usize, usize, f32 }{ .{ 0, 0, std.math.nan(f32) }, .{ 1, 1, std.math.inf(f32) }, .{ 2, 0, std.math.inf(f32) }, .{ 2, 2, -std.math.inf(f32) } };
             for (planted) |p| if (p[0] < rows) {
+                if (self.entry.ep_slice) self.ids[p[0] * ns + p[1]] = 4 + @as(i32, @intCast(p[1]));
                 self.a16[self.yAt(p[0], p[1], 17)] = c.toBf16(p[2]);
             };
         }
@@ -296,7 +298,9 @@ pub const Glue = struct {
                 try cuda.launch.launch(self.fns.add, .{ .grid = .{ .x = cdiv(s.rows * s.n, 256) }, .block = .{ .x = 256 } }, st, &a);
             },
             .combine => {
-                inline for (.{ self.in[0], self.in[1], self.in[2], self.in[3], self.out, @as(i64, @intCast(s.rows)), @as(i64, @intCast(s.n)), @as(c_int, @intCast(self.slots())), @as(c_int, @intCast(s.k)), @as(c_int, @intFromBool(e.wide)) }) |v| a.add(v);
+                const e_lo: c_int = if (e.ep_slice) 4 else 0;
+                const e_hi: c_int = if (e.ep_slice) 12 else experts;
+                inline for (.{ self.in[0], self.in[1], self.in[2], self.in[3], self.out, @as(i64, @intCast(s.rows)), @as(i64, @intCast(s.n)), @as(c_int, @intCast(self.slots())), @as(c_int, @intCast(s.k)), @as(c_int, @intFromBool(e.wide)), e_lo, e_hi }) |v| a.add(v);
                 try cuda.launch.launch(self.fns.combine, .{ .grid = .{ .x = @intCast(s.rows), .y = cdiv(s.n, 256) }, .block = .{ .x = 256 } }, st, &a);
             },
             .copy => {
@@ -327,7 +331,12 @@ pub const Glue = struct {
         const d = self.shape.n;
         const r = o / d;
         const col = o % d;
-        for (t[0..self.shape.k], 0..) |*v, j| v.* = bf(self.a16[self.yAt(r, j, col)]) * self.f[r * self.slots() + j];
+        const e_lo: i32 = if (self.entry.ep_slice) 4 else 0;
+        const e_hi: i32 = if (self.entry.ep_slice) 12 else experts;
+        for (t[0..self.shape.k], 0..) |*v, j| {
+            const ep = self.ids[r * self.slots() + j];
+            v.* = if (ep >= e_lo and ep < e_hi) bf(self.a16[self.yAt(r, j, col)]) * self.f[r * self.slots() + j] else 0.0;
+        }
         return bf(self.b16[o]);
     }
 
@@ -445,6 +454,7 @@ pub const Set = struct {
     copies: [entries.len]Copy = undefined,
     pattn: @import("contract_ling_pattn.zig").Pattn = undefined,
     csa: @import("contract_ling_csa.zig").Set = undefined,
+    tp: @import("contract_ling_tp.zig").Set = undefined,
 
     /// The set, its kernels appended to `list`.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -471,10 +481,14 @@ pub const Set = struct {
         set.csa = try @import("contract_ling_csa.zig").Set.init(gpu, s, lg, a, list);
         errdefer set.csa.deinit();
         try set.csa.append(a, list);
+        set.tp = try @import("contract_ling_tp.zig").Set.init(gpu, s, lg);
+        errdefer set.tp.deinit();
+        try set.tp.append(a, list);
         return set;
     }
 
     pub fn deinit(set: *Set) void {
+        set.tp.deinit();
         set.csa.deinit();
         set.pattn.deinit();
         for (&set.glue, &set.copies) |*x, *y| {

@@ -104,7 +104,8 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
                     try o.csaScore(b.csa_q + row * idx_h * idx_d * 2, b.csa_w + row * idx_h * 2, st.idxCacheAt(mi), at, b.csa_scores, m, scored, c.index_n_heads, c.index_compress_ratio, c.indexBudget(), b.csa_max_blocks, st.csa_max_blocks);
                 }
                 try o.csaTopkExpand(b.csa_scores, at, b.csa_tokens, b.csa_counts, m, c.index_compress_ratio, c.indexBudget(), b.csa_max_blocks, b.csa_tok_w, st.csa_max_blocks);
-                try ops.attentionSparse(&o.m.ling, o.set(), o.s, b.qa + row * H * kw * 2, st.cacheAt(mi), at, b.csa_tokens, b.csa_counts, b.csa_tok_w, b.partials, b.ol + row * H * lw * 2, b.dummy, m, H, lw, b.nch, scale);
+                const sparse_nch = if (o.csa_blks_fix == 0) @min(b.nch, latent.chunksFor(st.pos + r0 + m)) else b.nch;
+                try ops.attentionSparse(&o.m.ling, o.set(), o.s, b.qa + row * H * kw * 2, st.cacheAt(mi), at, b.csa_tokens, b.csa_counts, b.csa_tok_w, b.partials, b.ol + row * H * lw * 2, b.dummy, m, H, lw, sparse_nch, scale);
             }
             continue;
         }

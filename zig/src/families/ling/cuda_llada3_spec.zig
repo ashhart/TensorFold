@@ -369,15 +369,28 @@ pub const SelfSpec = struct {
         const H: usize = c.kda_heads;
         const n = H * graph.kda.dk;
         const ps = st.stride;
-        for ([_]weights.Proj{ a.q, a.k, a.v, a.b }, [_]usize{ 0, n, 2 * n, 3 * n }) |w, col0| {
+        if (a.qkv) |qkv| {
+            try o.mm(qkv, b.normed, D, rows, b.tmp);
+            try o.copy(b.tmp, 3 * n * 2, ss.kp, ps * 2, rows, 3 * n * 2);
+            try o.mm(a.b, b.normed, D, rows, b.tmp);
+            const bn = a.b.outputs();
+            try o.copy(b.tmp, bn * 2, ss.kp + 3 * n * 2, ps * 2, rows, bn * 2);
+        } else for ([_]weights.Proj{ a.q, a.k, a.v, a.b }, [_]usize{ 0, n, 2 * n, 3 * n }) |w, col0| {
             try o.mm(w, b.normed, D, rows, b.tmp);
             const w_n = w.outputs();
             try o.copy(b.tmp, w_n * 2, ss.kp + col0 * 2, ps * 2, rows, w_n * 2);
         }
-        try o.mm(a.f, b.normed, D, rows, b.ka);
-        try o.mm(a.g, b.normed, D, rows, b.kg);
+        const fg_fused = a.fg != null;
+        if (a.fg) |fg| {
+            try o.mm(fg, b.normed, D, rows, b.ka);
+        } else {
+            try o.mm(a.f, b.normed, D, rows, b.ka);
+            try o.mm(a.g, b.normed, D, rows, b.kg);
+        }
+        const fg_stride = if (fg_fused) 2 * n else n;
+        const g_ptr = if (fg_fused) b.ka + n * 2 else b.kg;
         const cur = st.cur[li];
-        try o.bikda(H, ss.kp, ps, 3 * n, b.ka, n, b.kg, n, st.convAt(li), a.conv, a.conv_right, st.recAt(cur, li), a.a_log, a.dt_bias, a.o_norm, c.eps, c.lower_bound, rows, b.saves.out);
+        try o.bikda(H, ss.kp, ps, 3 * n, b.ka, fg_stride, g_ptr, fg_stride, st.convAt(li), a.conv, a.conv_right, st.recAt(cur, li), a.a_log, a.dt_bias, a.o_norm, c.eps, c.lower_bound, rows, b.saves.out);
         try o.mm(a.o, b.saves.out, n, rows, b.y);
     }
 
@@ -464,23 +477,13 @@ pub const SelfSpec = struct {
                 .kda => |a| try ss.blockKdaBidir(o, b, st, a, c, g.slot[j], block),
                 .mla => |a| try ss.blockMlaBidir(o, b, st, a, g.absorb[g.slot[j]], g, g.slot[j], block),
             }
-            if (g.tp) |tpg| {
-                const n_el = block * D;
-                try tpg.allGather(f.s, b.y, b.xg, n_el * 2);
-                try o.add(b.xg, b.xg + n_el * 2, b.y, n_el);
-            }
-            try o.add(b.x, b.y, b.x, block * D);
+            try f.reduceAdd(block);
             try o.rmsnorm(b.x, D, l.mlp_norm, b.normed, D, c.eps, block, D);
             switch (l.ffn) {
                 .dense => |m| try block_ffn.mlp(o, b, m, b.normed, D, block, 0, b.y),
                 .moe => |e| try block_ffn.moe(o, b, e, g, l.index, block, null),
             }
-            if (g.tp) |tpg| {
-                const n_el = block * D;
-                try tpg.allGather(f.s, b.y, b.xg, n_el * 2);
-                try o.add(b.xg, b.xg + n_el * 2, b.y, n_el);
-            }
-            try o.add(b.x, b.y, b.x, block * D);
+            try f.reduceAdd(block);
         }
 
         // 2. Final norm, lm_head (+ vocab mask) on rows 1..block, and top-20 shortlist.

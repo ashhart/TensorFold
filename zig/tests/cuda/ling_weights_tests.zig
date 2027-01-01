@@ -137,6 +137,35 @@ pub fn linear(r: *Rig, kit: *const Kit, ck: *core.Checkpoint, c: *const Config, 
     }
 }
 
+/// Fused row-concatenated projection (qkv, fg, gate_up): decode and prompt rows vs stacked float64 products.
+pub fn fusedLinear(r: *Rig, kit: *const Kit, ck: *core.Checkpoint, c: *const Config, modules: []const []const u8, w: W.Proj, rows: usize) !void {
+    const n = w.outputs();
+    const k = w.inputs();
+    const part_n = n / modules.len;
+    try check.expect(part_n * modules.len == n, "fused width {d} divides by {d}", .{ n, modules.len });
+    try check.expect(tagged(w, c.format(modules[0])), "{s}: fused as {s}, config says {t}", .{ modules[0], @tagName(w), c.format(modules[0]) });
+    const x = try r.bfs(rows * k, 1.0);
+    const want = try r.a.alloc(f64, rows * n);
+    const tol = try r.a.alloc(f64, rows * n);
+    for (modules, 0..) |mod, mi| {
+        const m = try Mat.read(ck, c, mod, part_n, k);
+        const ref = try reference(r.a, m, x, rows);
+        for (0..rows) |row| {
+            @memcpy(want[row * n + mi * part_n ..][0..part_n], ref.want[row * part_n ..][0..part_n]);
+            @memcpy(tol[row * n + mi * part_n ..][0..part_n], ref.tol[row * part_n ..][0..part_n]);
+        }
+    }
+    const dx = try r.dev(std.mem.sliceAsBytes(x));
+    const part = try r.zeros(8 * rows * n * 4);
+    var name: [256]u8 = undefined;
+    for ([_]bool{ false, true }) |prompt| {
+        const out = try r.zeros(rows * n * 2);
+        const in: cuda.qlinear.Rows = .{ .x = dx, .ldx = k, .part = part };
+        if (prompt) try kit.linear().prompt(r.s, w, in, out, rows) else try kit.linear().decode(r.s, w, in, out, rows);
+        try r.close(try std.fmt.bufPrint(&name, "{s}+fused {t} {s} [{d}, {d}]", .{ modules[0], c.format(modules[0]), if (prompt) "prompt" else "decode", n, k }), out, false, want, tol);
+    }
+}
+
 pub const Item = struct { Role, W.Proj };
 
 fn put(out: []Item, at: *usize, role: Role, p: ?W.Proj) void {
@@ -145,11 +174,16 @@ fn put(out: []Item, at: *usize, role: Role, p: ?W.Proj) void {
     at.* += 1;
 }
 
-/// Every projection a layer holds, by role (routed experts apart).
+/// Every unfused projection a layer holds, by role (routed experts and fused bundles apart).
 pub fn projections(l: *const W.Layer, out: []Item) usize {
     var n: usize = 0;
     switch (l.mixer) {
-        .kda => |a| for ([_]Role{ .kda_q, .kda_k, .kda_v, .kda_b, .kda_f, .kda_g, .kda_o }, [_]W.Proj{ a.q, a.k, a.v, a.b, a.f, a.g, a.o }) |role, p| put(out, &n, role, p),
+        .kda => |a| {
+            if (a.qkv == null) for ([_]Role{ .kda_q, .kda_k, .kda_v }, [_]W.Proj{ a.q, a.k, a.v }) |role, p| put(out, &n, role, p);
+            put(out, &n, .kda_b, a.b);
+            if (a.fg == null) for ([_]Role{ .kda_f, .kda_g }, [_]W.Proj{ a.f, a.g }) |role, p| put(out, &n, role, p);
+            put(out, &n, .kda_o, a.o);
+        },
         .mla => |a| for ([_]Role{ .mla_q, .mla_q_a, .mla_q_b, .mla_kv_a, .mla_kv_b, .mla_gate, .mla_o }, [_]?W.Proj{ a.q, a.q_a, a.q_b, a.kv_a, a.kv_b, a.gate, a.o }) |role, p| put(out, &n, role, p),
     }
     var roles = [3]Role{ .dense_gate, .dense_up, .dense_down };
@@ -161,7 +195,13 @@ pub fn projections(l: *const W.Layer, out: []Item) usize {
             roles = .{ .shared_gate, .shared_up, .shared_down };
         },
     }
-    if (m) |x| for (roles, [_]W.Proj{ x.gate, x.up, x.down }) |role, p| put(out, &n, role, p);
+    if (m) |x| {
+        if (x.gate_up == null) {
+            put(out, &n, roles[0], x.gate);
+            put(out, &n, roles[1], x.up);
+        }
+        put(out, &n, roles[2], x.down);
+    }
     return n;
 }
 
@@ -280,6 +320,33 @@ pub fn layers(r: *Rig, kit: *const Kit, ck: *core.Checkpoint, w: *const W.Weight
             try linear(r, kit, ck, c, try ling.names.moduleName(&b, l.index, e[0], null), e[1], 3);
             np += 1;
         }
+        var fb: [3][192]u8 = undefined;
+        if (l.mixer == .kda) {
+            const a = l.mixer.kda;
+            if (a.qkv) |qkv| {
+                const m0 = try ling.names.moduleName(&fb[0], l.index, .kda_q, null);
+                const m1 = try ling.names.moduleName(&fb[1], l.index, .kda_k, null);
+                const m2 = try ling.names.moduleName(&fb[2], l.index, .kda_v, null);
+                try fusedLinear(r, kit, ck, c, &.{ m0, m1, m2 }, qkv, 3);
+                np += 3;
+            }
+            if (a.fg) |fg| {
+                const m0 = try ling.names.moduleName(&fb[0], l.index, .kda_f, null);
+                const m1 = try ling.names.moduleName(&fb[1], l.index, .kda_g, null);
+                try fusedLinear(r, kit, ck, c, &.{ m0, m1 }, fg, 3);
+                np += 2;
+            }
+        }
+        const mlp_opt: ?struct { W.Mlp, Role, Role } = switch (l.ffn) {
+            .dense => |d| .{ d, .dense_gate, .dense_up },
+            .moe => |e| if (e.shared) |s| .{ s, .shared_gate, .shared_up } else null,
+        };
+        if (mlp_opt) |x| if (x[0].gate_up) |gu| {
+            const m0 = try ling.names.moduleName(&fb[0], l.index, x[1], null);
+            const m1 = try ling.names.moduleName(&fb[1], l.index, x[2], null);
+            try fusedLinear(r, kit, ck, c, &.{ m0, m1 }, gu, 3);
+            np += 2;
+        };
         if (l.ffn == .moe) switch (l.ffn.moe.routed) {
             .grouped => |g| {
                 try experts(r, kit, ck, c, l.index, g, 2);

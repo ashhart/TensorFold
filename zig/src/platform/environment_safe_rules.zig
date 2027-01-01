@@ -182,8 +182,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_LOOP_GUARD_STRICT", .scope = .common, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case; default 0 enables standard loop-guard thresholds)" },
     .{ .name = "TF_LBF11", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables 100% lossless LBF11 BF16 weight packing on Metal 4; default 1 on tensor-unit GPUs)" },
     .{ .name = "TF_LING_SME2", .scope = .cpu, .kind = .flag, .forms = "0 or 1 (1: Ling CPU dense-row dots use four-way accumulators on aarch64 SME2 hosts; reduction order differs; needs FEAT_SME2)" },
-    .{ .name = "TF_LING_RANK", .scope = .cuda, .kind = .u32, .max = 1, .forms = "0 or 1 (this rank of TF_LING_WORLD)" },
-    .{ .name = "TF_LING_WORLD", .scope = .cuda, .kind = .u32, .min = 1, .max = 2, .forms = "1 or 2 (Ling's ranks)" },
+    .{ .name = "TF_LING_RANK", .scope = .cuda, .kind = .u32, .max = 7, .forms = "0 .. 7 (this rank of TF_LING_WORLD)" },
+    .{ .name = "TF_LING_WORLD", .scope = .cuda, .kind = .u32, .min = 1, .max = 8, .forms = "1, 2, 4 or 8 (Ling's ranks)" },
     .{ .name = "TF_MUSE_GLIMMER_CVEC", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "GGUF v3 control vector path for Muse-Glimmer (unset or blank keeps it off)" },
     .{ .name = "TF_MUSE_GLIMMER_CVEC_SCALE", .scope = .cuda, .kind = .signed_real, .forms = "finite control-vector scale multiplier (default 1.0)" },
     .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "inclusive layer range FIRST:LAST for Muse-Glimmer control vector (default 1:51)" },
@@ -229,8 +229,8 @@ fn Cases(comptime Case: type) type {
 
 test "environment: Ling rank and world reject out-of-range values" {
     const e = @import("environment.zig");
-    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_RANK", "2"));
-    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_WORLD", "3"));
+    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_RANK", "8"));
+    try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_LING_WORLD", "9"));
     try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_MUSE_GLIMMER_NAX_TREE_ATTN", "true"));
     try @import("std").testing.expectError(error.InvalidEnvironment, e.parse("TF_MUSE_GLIMMER_NAX_TREE_ATTN", "2"));
 }
