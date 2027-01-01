@@ -1,5 +1,7 @@
 //! Muse Glimmer 1.5 DFlash-2 drafter config, kernel args, and Metal pipelines.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadDrafterConfig);
 const mtl = @import("metal");
 const store = @import("store.zig");
 
@@ -320,11 +322,7 @@ pub const DfPipelines = struct {
 };
 
 fn optU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .integer => |n| std.math.cast(u32, n),
-        else => null,
-    };
+    return cf.maybeInt(u32, obj, key, .absent, .{ .min = 0, .max = std.math.maxInt(u32) }) catch null;
 }
 
 fn needU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
@@ -342,10 +340,5 @@ fn pickF32(df: ?std.json.ObjectMap, top: std.json.ObjectMap, key: []const u8) ?f
 }
 
 fn optF32(obj: std.json.ObjectMap, key: []const u8) ?f32 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |n| @floatFromInt(n),
-        else => null,
-    };
+    return cf.maybeFloat32(obj, key, .absent) catch null;
 }

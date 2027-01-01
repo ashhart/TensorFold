@@ -1,5 +1,8 @@
 //! Validated config.json parser for GLM-5.4 DFlash2 drafters (Speculators nested + flat dflash_config schemas).
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.NotGlmLoopDFlash2);
+const ucf = config_fields.Family(error.UnsupportedGlmLoopDFlash2);
 const gl_cfg = @import("config.zig");
 
 pub const global_window: u32 = 16384;
@@ -112,20 +115,12 @@ fn readOptU32(o: std.json.ObjectMap, k: []const u8) Error!?u32 {
 }
 
 fn readF64(o: std.json.ObjectMap, k: []const u8) Error!f64 {
-    const v = o.get(k) orelse return error.NotGlmLoopDFlash2;
-    const val: f64 = switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => return error.NotGlmLoopDFlash2,
-    };
-    if (!std.math.isFinite(val)) return error.UnsupportedGlmLoopDFlash2;
-    return val;
+    const val = try cf.floatField(o, k);
+    return if (std.math.isFinite(val)) val else error.UnsupportedGlmLoopDFlash2;
 }
 
 fn expectOptBool(o: std.json.ObjectMap, k: []const u8, want: bool) Error!void {
-    if (o.get(k)) |v| {
-        if (v != .bool or v.bool != want) return error.UnsupportedGlmLoopDFlash2;
-    }
+    if (try ucf.maybeFlag(o, k, .refused)) |b| if (b != want) return error.UnsupportedGlmLoopDFlash2;
 }
 
 fn expectOptStr(o: std.json.ObjectMap, k: []const u8, want: []const u8) Error!void {

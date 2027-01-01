@@ -1,5 +1,7 @@
 //! Admission for the BF16 dots.mocr Qwen2 decoder and custom image tower.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadDotsConfig);
 const eos = @import("core").tokenizer.eos;
 const Allocator = std.mem.Allocator;
 const Object = std.json.ObjectMap;
@@ -145,22 +147,15 @@ pub fn jsonError(e: anyerror) Error {
 }
 
 pub fn object(v: std.json.Value) Error!Object {
-    return if (v == .object) v.object else error.BadDotsConfig;
+    return cf.object(v);
 }
 
 pub fn positive(o: Object, key: []const u8) Error!u32 {
-    const v = o.get(key) orelse return error.BadDotsConfig;
-    if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) return error.BadDotsConfig;
-    return @intCast(v.integer);
+    return cf.int(u32, o, key, config_fields.positive_u32);
 }
 
 pub fn number(o: Object, key: []const u8) Error!f64 {
-    const v = o.get(key) orelse return error.BadDotsConfig;
-    const n: f64 = switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => return error.BadDotsConfig,
-    };
+    const n = try cf.floatField(o, key);
     return if (std.math.isFinite(n)) n else error.BadDotsConfig;
 }
 
@@ -171,15 +166,11 @@ fn epsilon(o: Object) Error!f32 {
 }
 
 pub fn expectText(o: Object, key: []const u8, want: []const u8) Error!void {
-    const v = o.get(key) orelse return error.BadDotsConfig;
-    if (v != .string) return error.BadDotsConfig;
-    if (!std.mem.eql(u8, v.string, want)) return error.UnsupportedDotsConfig;
+    if (!std.mem.eql(u8, try cf.string(o, key), want)) return error.UnsupportedDotsConfig;
 }
 
 pub fn expectBool(o: Object, key: []const u8, want: bool) Error!void {
-    const v = o.get(key) orelse return error.BadDotsConfig;
-    if (v != .bool) return error.BadDotsConfig;
-    if (v.bool != want) return error.UnsupportedDotsConfig;
+    if (try cf.flag(o, key) != want) return error.UnsupportedDotsConfig;
 }
 
 pub fn absent(o: Object, key: []const u8) Error!void {
