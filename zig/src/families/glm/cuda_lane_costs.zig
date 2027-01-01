@@ -188,7 +188,7 @@ fn keyShape(e: *const engine.Engine, sm: usize, driver: c_int, shape: []u8, pin:
         if (e.m.experts.wide_tile) " expertTile64" else "",
     });
     // TF_GLM_KV_SPLIT on a call of its own (the key above is at a format call's 32-argument limit), before the pin
-    const split = try std.fmt.bufPrint(shape[head.len..], " split{d}{s}{s}{s}{s}", .{ @intFromBool(set.kv_split), if (e.drafter != null and e.m.priced_windows) " pricedWindows" else "", if (set.mtp_chain) " mtpChainChecked" else "", if (set.kv_ranks) " kvRanks" else "", tail });
+    const split = try std.fmt.bufPrint(shape[head.len..], " split{d}{s}{s}{s}{s}{s}", .{ @intFromBool(set.kv_split), if (e.drafter != null and e.m.priced_windows) " pricedWindows" else "", if (set.mtp_chain) " mtpChainChecked" else "", if (set.kv_ranks) " kvRanks" else "", if (e.w.table != null) " sentRows" else "", tail });
     return shape[0 .. head.len + split.len];
 }
 
@@ -279,13 +279,14 @@ test "GLM cost identity: the consumed key includes drafter precision and all tim
     e.m.dsel = true;
     e.m.experts.wide_tile = false;
     e.m.priced_windows = false;
+    e.w.table = null;
     var dr: dflash.Drafter = undefined;
     dr.bits = 4;
     dr.checkpoint_digest = @splat(2);
     e.drafter = &dr;
     var base: [512]u8 = undefined;
     const before = try keyShape(&e, 121, 13000, &base, null);
-    for (0..22) |which| {
+    for (0..23) |which| {
         const original = e.settings;
         switch (which) {
             0 => dr.bits = 0,
@@ -310,6 +311,7 @@ test "GLM cost identity: the consumed key includes drafter precision and all tim
             19 => e.settings.kv_split = true, // the timing stream books its pages from one owner's class
             20 => e.settings.mtp_chain = true,
             21 => e.settings.kv_ranks = true, // a window then gathers its latent rows
+            22 => e.w.table = .{ .map = &.{}, .rows = &.{}, .row = 0 }, // the host then sends each window's token rows
             else => unreachable,
         }
         var changed: [512]u8 = undefined;
@@ -326,6 +328,7 @@ test "GLM cost identity: the consumed key includes drafter precision and all tim
         e.m.dsel = true;
         e.m.experts.wide_tile = false;
         e.m.priced_windows = false;
+        e.w.table = null;
     }
     // a named form only ends the identity, so the race's key stays as it was
     var classic: [512]u8 = undefined;
@@ -384,6 +387,7 @@ test "GLM cost identity: a record kept at one named form is not reused at the ot
     e.m.dsel = true;
     e.m.experts.wide_tile = false;
     e.m.priced_windows = false;
+    e.w.table = null;
     e.drafter = null;
     var shapes: [2][512]u8 = undefined;
     var keys: [2][32]u8 = undefined;
