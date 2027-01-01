@@ -77,6 +77,10 @@ pub const ScatterOpts = struct {
     chunk_start: u32 = 0,
 };
 
+pub fn supportsPdl(sm: u32) bool {
+    return sm >= 90;
+}
+
 pub const Funcs = struct {
     scatter_vis_wide: Function,
     rmsnorm: Function,
@@ -87,6 +91,7 @@ pub const Funcs = struct {
     fn_swiglu: Function,
     patch_merge: Function,
     gelu_tanh: Function,
+    pdl: bool = false,
 
     pub fn load(m_vis: Module) !Funcs {
         return .{
@@ -99,6 +104,7 @@ pub const Funcs = struct {
             .fn_swiglu = try m_vis.function("nc_vis_swiglu"),
             .patch_merge = try m_vis.function("nc_vis_patch_merge"),
             .gelu_tanh = try m_vis.function("nc_vis_gelu_tanh"),
+            .pdl = supportsPdl(m_vis.d.currentCapability() catch 0),
         };
     }
 
@@ -145,7 +151,7 @@ pub const Funcs = struct {
                 .dst_off = s_beg - chunk_start,
                 .src_off = sp.src_off + (s_beg - sp.at),
             });
-            try launch(f.scatter_vis_wide, .{ .grid = .{ .x = ((D >> 3) + 255) / 256, .y = count }, .block = .{ .x = 256 } }, s, &args);
+            try launch(f.scatter_vis_wide, .{ .grid = .{ .x = ((D >> 3) + 255) / 256, .y = count }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
         }
         return true;
     }
@@ -159,7 +165,7 @@ pub const Funcs = struct {
         args.add(w.ptr);
         args.add(y.ptr);
         args.add(VisNormArgs{ .rows = rows, .D = D, .eps = eps });
-        try launch(f.rmsnorm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.rmsnorm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn addRmsNorm(f: *const Funcs, s: Stream, x: Ref, upd: Ref, w: Ref, y: Ref, rows: u32, D: u32, eps: f32) !void {
@@ -172,7 +178,7 @@ pub const Funcs = struct {
         args.add(w.ptr);
         args.add(y.ptr);
         args.add(VisNormArgs{ .rows = rows, .D = D, .eps = eps });
-        try launch(f.add_rmsnorm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.add_rmsnorm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn addInplace(f: *const Funcs, s: Stream, x: Ref, upd: Ref, rows: u32, D: u32) !void {
@@ -182,7 +188,7 @@ pub const Funcs = struct {
         args.add(x.ptr);
         args.add(upd.ptr);
         args.add(VisAddArgs{ .rows = rows, .D = D });
-        try launch(f.add_inplace, .{ .grid = .{ .x = ((D >> 2) + 255) / 256, .y = rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.add_inplace, .{ .grid = .{ .x = ((D >> 2) + 255) / 256, .y = rows }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn rope2dPack(f: *const Funcs, s: Stream, qkv: Ref, qh: Ref, kh: Ref, vh: Ref, N: u32, H: u32, gw: u32, theta: f32) !void {
@@ -198,7 +204,7 @@ pub const Funcs = struct {
         args.add(kh.ptr);
         args.add(vh.ptr);
         args.add(VisRopeArgs{ .N = N, .H = H, .gw = gw, .half_mode = 0, .theta = theta });
-        try launch(f.rope2d_pack, .{ .grid = .{ .x = N, .y = H }, .block = .{ .x = 64 } }, s, &args);
+        try launch(f.rope2d_pack, .{ .grid = .{ .x = N, .y = H }, .block = .{ .x = 64 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn attn(f: *const Funcs, s: Stream, qh: Ref, kh: Ref, vh: Ref, out: Ref, N: u32, H: u32, scale: f32) !void {
@@ -213,7 +219,7 @@ pub const Funcs = struct {
         args.add(vh.ptr);
         args.add(out.ptr);
         args.add(VisAttnArgs{ .N = N, .H = H, .scale = scale });
-        try launch(f.fn_attn, .{ .grid = .{ .x = (H + 3) / 4, .y = N }, .block = .{ .x = 128 } }, s, &args);
+        try launch(f.fn_attn, .{ .grid = .{ .x = (H + 3) / 4, .y = N }, .block = .{ .x = 128 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn swiglu(f: *const Funcs, s: Stream, gate_up: Ref, out: Ref, N: u32, I: u32) !void {
@@ -223,7 +229,7 @@ pub const Funcs = struct {
         args.add(gate_up.ptr);
         args.add(out.ptr);
         args.add(VisSwigluArgs{ .N = N, .I = I });
-        try launch(f.fn_swiglu, .{ .grid = .{ .x = ((I >> 2) + 255) / 256, .y = N }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.fn_swiglu, .{ .grid = .{ .x = ((I >> 2) + 255) / 256, .y = N }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn patchMerge(f: *const Funcs, s: Stream, x: Ref, out: Ref, gh: u32, gw: u32, D: u32) !void {
@@ -238,7 +244,7 @@ pub const Funcs = struct {
         args.add(x.ptr);
         args.add(out.ptr);
         args.add(VisMergeArgs{ .gh = gh, .gw = gw, .D = D });
-        try launch(f.patch_merge, .{ .grid = .{ .x = (per + 255) / 256, .y = tokens }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.patch_merge, .{ .grid = .{ .x = (per + 255) / 256, .y = tokens }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn geluTanh(f: *const Funcs, s: Stream, x: Ref, total4: u32) !void {
@@ -246,7 +252,7 @@ pub const Funcs = struct {
         var args = Args{};
         args.add(x.ptr);
         args.add(VisGeluArgs{ .total4 = total4 });
-        try launch(f.gelu_tanh, .{ .grid = .{ .x = (total4 + 255) / 256 }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.gelu_tanh, .{ .grid = .{ .x = (total4 + 255) / 256 }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 };
 
@@ -338,4 +344,55 @@ test "vision kernel wrappers refuse malformed args with zero GPU dispatches" {
     try funcs.patchMerge(s, r, r, 4, 4, 2048);
     try funcs.geluTanh(s, r, 3072);
     try t.expectEqual(@as(usize, 9), Fake.calls);
+}
+
+test "vision kernel wrappers emit PDL launch attribute when enabled on sm_90+" {
+    const t = std.testing;
+    const FakeEx = struct {
+        var ex_calls: usize = 0;
+        var pdl_seen: usize = 0;
+        fn launchEx(
+            cfg: *const cuda.abi.LaunchConfig,
+            _: cuda.abi.Function,
+            _: ?[*]?*anyopaque,
+            _: ?[*]?*anyopaque,
+        ) callconv(.c) cuda.abi.Result {
+            ex_calls += 1;
+            if (cfg.attrs) |attrs| {
+                for (0..cfg.num_attrs) |i| {
+                    if (attrs[i].id == .programmatic_stream_serialization and attrs[i].value.int == 1) pdl_seen += 1;
+                }
+            }
+            return cuda.abi.success;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuLaunchKernelEx = FakeEx.launchEx;
+    const fn_h: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const funcs: Funcs = .{
+        .scatter_vis_wide = fn_h,
+        .rmsnorm = fn_h,
+        .add_rmsnorm = fn_h,
+        .add_inplace = fn_h,
+        .rope2d_pack = fn_h,
+        .fn_attn = fn_h,
+        .fn_swiglu = fn_h,
+        .patch_merge = fn_h,
+        .gelu_tanh = fn_h,
+        .pdl = true,
+    };
+    const s: Stream = .{ .d = &d, .handle = @ptrFromInt(2) };
+    const r = Ref{ .ptr = 0x1000 };
+    FakeEx.ex_calls = 0;
+    FakeEx.pdl_seen = 0;
+    try funcs.rmsNorm(s, r, r, r, 4, 2048, 1e-5);
+    try funcs.attn(s, r, r, r, r, 16, 16, 0.088);
+    try funcs.geluTanh(s, r, 3072);
+    try t.expectEqual(@as(usize, 3), FakeEx.ex_calls);
+    try t.expectEqual(@as(usize, 3), FakeEx.pdl_seen);
+    try t.expect(!supportsPdl(89));
+    try t.expect(supportsPdl(90));
+    try t.expect(supportsPdl(120));
+    try t.expect(supportsPdl(121));
 }

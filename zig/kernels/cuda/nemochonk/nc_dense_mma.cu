@@ -23,13 +23,14 @@ __device__ __forceinline__ void nc_swizzle_gn8(
 
 template <typename OutT, bool GATE_DOWN>
 __device__ __forceinline__ void nc_bf16_mma_core(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ W,
     OutT* __restrict__ Y,
     __nv_bfloat16* __restrict__ Y_down,
     uint32_t K, uint32_t total_N, uint32_t N_gate, uint32_t N_down,
     uint32_t rows, uint32_t x_stride, uint32_t y_stride, float clamp_scale) {
   constexpr uint32_t BM = 64u, BN = 128u, BK = 32u, STAGES = 3u;
+  qmm_frag::grid_launch();
   uint32_t n_tile, m_tile;
   nc_swizzle_gn8(blockIdx.x, blockIdx.y, total_N, rows, BM, BN, n_tile, m_tile);
   const uint32_t n0 = n_tile * BN;
@@ -79,7 +80,8 @@ __device__ __forceinline__ void nc_bf16_mma_core(
     nc_cp_async_commit();
   };
 
-  // Prime stages 0 and 1.
+  // Prime stages 0 and 1 after waiting on predecessor writes to X.
+  qmm_frag::grid_wait();
   issue_tile(0u, 0u);
   const bool has_k1 = (BK < K);
   if (has_k1) {
@@ -135,38 +137,67 @@ __device__ __forceinline__ void nc_bf16_mma_core(
     }
   };
 
+  auto store_pair = [&](uint32_t rl, uint32_t c0, float v0, float v1) {
+    if (c0 + 1u < cols_rem) {
+      if constexpr (GATE_DOWN) {
+        const uint32_t gn = n0 + c0;
+        if ((gn + 1u < N_gate) && ((N_gate & 1u) == 0u) && ((reinterpret_cast<uintptr_t>(Y) & 7u) == 0u)) {
+          *reinterpret_cast<float2*>(reinterpret_cast<float*>(Y) + static_cast<uint64_t>(row0 + rl) * N_gate + gn) = make_float2(v0, v1);
+          return;
+        }
+        if ((gn >= N_gate) && ((N_gate & 1u) == 0u) && ((N_down & 1u) == 0u) && ((reinterpret_cast<uintptr_t>(Y_down) & 3u) == 0u)) {
+          *reinterpret_cast<uint32_t*>(Y_down + static_cast<uint64_t>(row0 + rl) * N_down + (gn - N_gate)) = nc_pack_bf2_u32(v0, v1);
+          return;
+        }
+      } else {
+        if (clamp_scale > 0.0f) { v0 = nc_clamped_relu2(v0, clamp_scale); v1 = nc_clamped_relu2(v1, clamp_scale); }
+        const uint64_t off = static_cast<uint64_t>(row0 + rl) * y_stride + n0 + c0;
+        if constexpr (sizeof(OutT) == 2) {
+          if (((y_stride & 1u) == 0u) && ((reinterpret_cast<uintptr_t>(Y) & 3u) == 0u)) {
+            *reinterpret_cast<uint32_t*>(Y + off) = nc_pack_bf2_u32(v0, v1);
+            return;
+          }
+        } else {
+          if (((y_stride & 1u) == 0u) && ((reinterpret_cast<uintptr_t>(Y) & 7u) == 0u)) {
+            *reinterpret_cast<float2*>(Y + off) = make_float2(v0, v1);
+            return;
+          }
+        }
+        Y[off + 0u] = nc_cast_out<OutT>(v0);
+        Y[off + 1u] = nc_cast_out<OutT>(v1);
+        return;
+      }
+    }
+    if (c0 + 0u < cols_rem) store_one(rl, c0 + 0u, v0);
+    if (c0 + 1u < cols_rem) store_one(rl, c0 + 1u, v1);
+  };
+
 #pragma unroll
   for (uint32_t mt = 0u; mt < 2u; ++mt) {
     const uint32_t ra = wm + mt * 16u + gq, rb = ra + 8u;
 #pragma unroll
     for (uint32_t nt = 0u; nt < 4u; ++nt) {
       const uint32_t c0 = wn + nt * 8u + 2u * tl;
-      if (ra < rows_rem) {
-        if (c0 + 0u < cols_rem) store_one(ra, c0 + 0u, acc[mt][nt][0]);
-        if (c0 + 1u < cols_rem) store_one(ra, c0 + 1u, acc[mt][nt][1]);
-      }
-      if (rb < rows_rem) {
-        if (c0 + 0u < cols_rem) store_one(rb, c0 + 0u, acc[mt][nt][2]);
-        if (c0 + 1u < cols_rem) store_one(rb, c0 + 1u, acc[mt][nt][3]);
-      }
+      if (ra < rows_rem) store_pair(ra, c0, acc[mt][nt][0], acc[mt][nt][1]);
+      if (rb < rows_rem) store_pair(rb, c0, acc[mt][nt][2], acc[mt][nt][3]);
     }
   }
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_bf16_mma_bf16(
-    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
+    const __nv_bfloat16* X, const __nv_bfloat16* __restrict__ W,
     __nv_bfloat16* __restrict__ Y, DenseArgs a) {
   nc_bf16_mma_core<__nv_bfloat16, false>(X, W, Y, nullptr, a.K, a.N, 0u, 0u, a.rows, a.x_stride, a.y_stride, a.clamp_scale);
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_bf16_mma_f32(
-    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
+    const __nv_bfloat16* X, const __nv_bfloat16* __restrict__ W,
     float* __restrict__ Y, DenseArgs a) {
   nc_bf16_mma_core<float, false>(X, W, Y, nullptr, a.K, a.N, 0u, 0u, a.rows, a.x_stride, a.y_stride, a.clamp_scale);
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_bf16_mma_gate_down(
-    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
+    const __nv_bfloat16* X, const __nv_bfloat16* __restrict__ W,
     float* __restrict__ Y_gate, __nv_bfloat16* __restrict__ Y_down, GateDownArgs a) {
   nc_bf16_mma_core<float, true>(X, W, Y_gate, Y_down, a.K, a.N_gate + a.N_down, a.N_gate, a.N_down, a.rows, a.K, a.N_gate, 0.0f);
 }
@@ -174,10 +205,11 @@ extern "C" __global__ void __launch_bounds__(256) nc_bf16_mma_gate_down(
 // Row-parallel exact BF16 GEMM for thin N (< 64, rows >= 16, K % 8 == 0), e.g. DSA indexer weights_proj [4, 3072].
 template <typename OutT>
 __device__ __forceinline__ void nc_bf16_thin_n_impl(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ W,
     OutT* __restrict__ Y,
     DenseArgs a) {
+  qmm_frag::grid_launch();
   const uint32_t sg = threadIdx.x >> 5;
   const uint32_t lane = threadIdx.x & 31u;
   const uint32_t r = blockIdx.x * 4u + sg;
@@ -186,15 +218,17 @@ __device__ __forceinline__ void nc_bf16_thin_n_impl(
   const uint4* xr = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(r) * a.x_stride);
   const uint4* W4 = reinterpret_cast<const uint4*>(W);
   const uint64_t ws4 = static_cast<uint64_t>(blocks);
+  const uint64_t pol = tf_common::ld_nc_evict_pol();
+  qmm_frag::grid_wait();
   for (uint32_t n0 = 0u; n0 < a.N; n0 += 8u) {
     const uint32_t nn = (a.N - n0 < 8u) ? (a.N - n0) : 8u;
     float acc[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     for (uint32_t b = lane; b < blocks; b += 32u) {
-      const uint4 xv = __ldg(xr + b);
+      const uint4 xv = xr[b];
       const float4 x0 = nc_bf16x4(make_uint2(xv.x, xv.y));
       const float4 x1 = nc_bf16x4(make_uint2(xv.z, xv.w));
       for (uint32_t j = 0u; j < nn; ++j) {
-        const uint4 wv = __ldg(W4 + static_cast<uint64_t>(n0 + j) * ws4 + b);
+        const uint4 wv = tf_common::ld_nc_evict(W4 + static_cast<uint64_t>(n0 + j) * ws4 + b, pol);
         acc[j] += nc_dot4(x0, nc_bf16x4(make_uint2(wv.x, wv.y))) + nc_dot4(x1, nc_bf16x4(make_uint2(wv.z, wv.w)));
       }
     }
@@ -209,13 +243,13 @@ __device__ __forceinline__ void nc_bf16_thin_n_impl(
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_bf16_thin_n_bf16(
-    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
+    const __nv_bfloat16* X, const __nv_bfloat16* __restrict__ W,
     __nv_bfloat16* __restrict__ Y, DenseArgs a) {
   nc_bf16_thin_n_impl<__nv_bfloat16>(X, W, Y, a);
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_bf16_thin_n_f32(
-    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
+    const __nv_bfloat16* X, const __nv_bfloat16* __restrict__ W,
     float* __restrict__ Y, DenseArgs a) {
   nc_bf16_thin_n_impl<float>(X, W, Y, a);
 }

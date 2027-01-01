@@ -24,9 +24,10 @@ __device__ __forceinline__ void nc_cp64(uint4* dst, const __nv_bfloat16* src, ui
 
 // Kernel 4B: Parallel WY prep per (head, chunk) with cp.async + XOR-swizzled ldmatrix + zero-reread Q/KdT. Grid: (...
 extern "C" __global__ void __launch_bounds__(128, 4) nc_gdp_chunk_wy(
-    uint8_t* __restrict__ SCR,
+    uint8_t* SCR,
     GdpChunkArgs a) {
   constexpr uint32_t C = C_STEP;
+  qmm_frag::grid_launch();
   const uint32_t h = blockIdx.x, ch = blockIdx.y;
   if (h >= H_NUM || ch >= a.nc) return;
   const uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u, gq = lane >> 2, tl = lane & 3u;
@@ -51,6 +52,7 @@ extern "C" __global__ void __launch_bounds__(128, 4) nc_gdp_chunk_wy(
   } sm;
   __shared__ float Gp[C], Bt[C], ExpG[C];
 
+  qmm_frag::grid_wait();
   nc_cp128<8>(sm.s1.k, K_c, tid);
   nc_cp128<4>(sm.s1.q, Q_c, tid);
   nc_cp_async_commit();
@@ -245,7 +247,7 @@ extern "C" __global__ void __launch_bounds__(128, 4) nc_gdp_chunk_wy(
       for (uint32_t it = 0u; it < 4u; ++it) {
         const uint32_t idx = tid + it * 128u, br = idx >> 3, bc8 = idx & 7u;
         const float sc = (pass < 2u) ? (Bt[br] * ExpG[br]) : Bt[br];
-        const uint4 v4 = __ldg(reinterpret_cast<const uint4*>(src + br * src_ld + (bc8 << 3)));
+        const uint4 v4 = *reinterpret_cast<const uint4*>(src + br * src_ld + (bc8 << 3));
         const float4 f0 = nc_bf16x4(make_uint2(v4.x, v4.y)), f1 = nc_bf16x4(make_uint2(v4.z, v4.w));
         const uint2 p0 = nc_pack_bf4(make_float4(f0.x * sc, f0.y * sc, f0.z * sc, f0.w * sc));
         const uint2 p1 = nc_pack_bf4(make_float4(f1.x * sc, f1.y * sc, f1.z * sc, f1.w * sc));
@@ -281,12 +283,13 @@ extern "C" __global__ void __launch_bounds__(128, 4) nc_gdp_chunk_wy(
 
 // Kernel 4C: Inter-chunk recurrence + gated output with FULL 48 KiB pipelined cp.async overlap + ldmatrix.x4.trans...
 extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_recur_mma(
-    const __nv_bfloat16* __restrict__ qkvg,
-    const uint8_t* __restrict__ SCR,
+    const __nv_bfloat16* qkvg,
+    const uint8_t* SCR,
     float* __restrict__ gdp_u,
     GdpState base,
     GdpChunkArgs a) {
   constexpr uint32_t C = C_STEP;
+  qmm_frag::grid_launch();
   const uint32_t sub = blockIdx.x, h = blockIdx.y;
   if (h >= H_NUM || sub >= 2u) return;
   const uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u, gq = lane >> 2, tl = lane & 3u;
@@ -306,15 +309,10 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_recur_mma(
   uint32_t* Hb_bf2 = reinterpret_cast<uint32_t*>(hu.Hb);
   uint32_t* Unet_bf2 = reinterpret_cast<uint32_t*>(hu.Unet);
 
-  if (a.nc > 0u) {
-    nc_cp128<8>(sm_w, W_h, tid);
-    nc_cp128<4>(sm_qm.qd, Qd_h, tid);
-    nc_cp_async_commit();
-  }
-
   float h_reg[2][4][4];
   const uint32_t dk0 = sg * 32u;
   float* S_head = base.S + (static_cast<uint64_t>(a.slot) * H_NUM + h) * (DV * DK);
+  qmm_frag::grid_wait();
 #pragma unroll
   for (uint32_t mt = 0u; mt < 2u; ++mt) {
     const uint32_t ka = dk0 + mt * 16u + gq, kb = ka + 8u;
@@ -326,6 +324,12 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_recur_mma(
       h_reg[mt][nt][2] = S_head[static_cast<uint64_t>(va + 0u) * DK + kb];
       h_reg[mt][nt][3] = S_head[static_cast<uint64_t>(va + 1u) * DK + kb];
     }
+  }
+
+  if (a.nc > 0u) {
+    nc_cp128<8>(sm_w, W_h, tid);
+    nc_cp128<4>(sm_qm.qd, Qd_h, tid);
+    nc_cp_async_commit();
   }
 
   const uint32_t r_sg = sg * 16u, a_r_off = lane & 15u, a_c_off = lane >> 4;
@@ -389,8 +393,8 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_recur_mma(
 #pragma unroll
       for (uint32_t nt = 0u; nt < 4u; ++nt) {
         const uint32_t c0 = nt * 8u + 2u * tl;
-        const uint32_t ua = __ldg(reinterpret_cast<const uint32_t*>(U_c + ra * DV + v0 + c0));
-        const uint32_t ub = __ldg(reinterpret_cast<const uint32_t*>(U_c + rb * DV + v0 + c0));
+        const uint32_t ua = *reinterpret_cast<const uint32_t*>(U_c + ra * DV + v0 + c0);
+        const uint32_t ub = *reinterpret_cast<const uint32_t*>(U_c + rb * DV + v0 + c0);
         const __nv_bfloat162 va = *reinterpret_cast<const __nv_bfloat162*>(&ua);
         const __nv_bfloat162 vb = *reinterpret_cast<const __nv_bfloat162*>(&ub);
         Unet_bf2[nc_swiz32_t(ra, nt) * 4u + tl] = nc_pack_bf2(__bfloat162float(va.x) - u_acc[nt][0], __bfloat162float(va.y) - u_acc[nt][1]);
@@ -423,7 +427,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_recur_mma(
 #pragma unroll
             for (uint32_t nt = 0u; nt < 4u; ++nt) {
               const uint32_t c0 = nt * 8u + 2u * tl;
-              const uint32_t g2 = __ldg(reinterpret_cast<const uint32_t*>(gp + c0));
+              const uint32_t g2 = *reinterpret_cast<const uint32_t*>(gp + c0);
               const __nv_bfloat162 gv = *reinterpret_cast<const __nv_bfloat162*>(&g2);
               *reinterpret_cast<float2*>(up + c0) = make_float2(
                   nc_bf16_round(o_acc[nt][oi]) * nc_silu(__bfloat162float(gv.x)),
@@ -436,7 +440,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_chunk_recur_mma(
       store_u(r_sg + gq + 8u, 2u);
     }
 
-    const float g_end = __ldg(Gend_h + ch);
+    const float g_end = Gend_h[ch];
 #pragma unroll
     for (uint32_t mt = 0u; mt < 2u; ++mt) {
 #pragma unroll

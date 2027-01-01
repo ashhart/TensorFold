@@ -21,10 +21,10 @@ __device__ __forceinline__ uint32_t nc_dsa_swiz32(uint32_t r, uint32_t c8)  { re
 
 // 1. SM12.1 BF16 MMA 64x64 indexer scoring with cp.async sm_q + XOR-swizzled ldmatrix (33.7 KiB -> 3 CTAs/SM!).
 extern "C" __global__ void __launch_bounds__(256, 3) nc_dsa_ix_scores_mma(
-    const __nv_bfloat16* __restrict__ q_ix,
-    const __nv_bfloat16* __restrict__ w_ix,
-    const uint8_t* __restrict__ ix_cache,
-    const DsaRow* __restrict__ mrows,
+    const __nv_bfloat16* q_ix,
+    const __nv_bfloat16* w_ix,
+    const uint8_t* ix_cache,
+    const DsaRow* mrows,
     float* __restrict__ scores,
     DsaArgs a) {
   __shared__ uint4 sm_k[64u * 16u];  // 16 KiB
@@ -33,11 +33,13 @@ extern "C" __global__ void __launch_bounds__(256, 3) nc_dsa_ix_scores_mma(
   __shared__ float sm_w[64][4];
   __shared__ uint32_t sm_max[8];
   __shared__ uint32_t sm_min[8];
+  qmm_frag::grid_launch();
 
   const uint32_t j0 = blockIdx.x * 64u, r0 = blockIdx.y * 64u;
   if (r0 >= a.rows) return;
   const uint32_t q_rem = (a.rows - r0 < 64u) ? (a.rows - r0) : 64u;
   const uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u;
+  qmm_frag::grid_wait();
 
   uint32_t c_val = 0u, c_min_v = 0xFFFFFFFFu;
   if (tid < q_rem) {
@@ -88,8 +90,8 @@ extern "C" __global__ void __launch_bounds__(256, 3) nc_dsa_ix_scores_mma(
       const uint32_t* kw = reinterpret_cast<const uint32_t*>(kp + (c8_base << 3));
 #pragma unroll
       for (uint32_t i = 0u; i < 4u; ++i) {
-        const uint2 p0 = nc_pack_bf4(nc_e4m3x4(__ldg(kw + i * 2u + 0u), ksc256));
-        const uint2 p1 = nc_pack_bf4(nc_e4m3x4(__ldg(kw + i * 2u + 1u), ksc256));
+        const uint2 p0 = nc_pack_bf4(nc_e4m3x4(kw[i * 2u + 0u], ksc256));
+        const uint2 p1 = nc_pack_bf4(nc_e4m3x4(kw[i * 2u + 1u], ksc256));
         sm_k[nc_dsa_swiz128(key, c8_base + i)] = make_uint4(p0.x, p0.y, p1.x, p1.y);
       }
     } else {
@@ -177,16 +179,19 @@ extern "C" __global__ void __launch_bounds__(256, 3) nc_dsa_ix_scores_mma(
 
 // 2. Fast exact top-2048 selection: 0-spill 2-pass 11-bit radix, then index-ordered emission (deterministic).
 extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
-    const float* __restrict__ scores,
-    const DsaRow* __restrict__ mrows,
+    const float* scores,
+    const DsaRow* mrows,
     uint32_t* __restrict__ topk_idx,
     DsaArgs a) {
   __shared__ uint32_t hist[2048];
   __shared__ uint32_t sg_tot[8], sg_g[8], sg_e[8];
   __shared__ uint32_t sm_chosen, sm_cnt, sm_target;
+  qmm_frag::grid_launch();
 
   const uint32_t r_loc = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r_loc >= a.rows) return;
+  for (uint32_t b = t; b < 2048u; b += 256u) hist[b] = 0u;
+  qmm_frag::grid_wait();
   const uint32_t r = a.row_base + r_loc;
   const uint32_t c_end = mrows[r].pos + 1u;
   uint32_t* dst = topk_idx + static_cast<uint64_t>(r) * a.topk;
@@ -222,16 +227,19 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
 
   uint32_t target = a.topk, matched_prefix = 0u, matched_mask = 0u;
 
-  for (uint32_t b = t; b < 2048u; b += 256u) hist[b] = 0u;
   __syncthreads();
   for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-    const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
-    atomicAdd(&hist[nc_f32_ord(fv.x) >> 21u], 1u);
-    atomicAdd(&hist[nc_f32_ord(fv.y) >> 21u], 1u);
-    atomicAdd(&hist[nc_f32_ord(fv.z) >> 21u], 1u);
-    atomicAdd(&hist[nc_f32_ord(fv.w) >> 21u], 1u);
+    const float4 fv = reinterpret_cast<const float4*>(sr)[j4];
+    const uint32_t b0 = nc_f32_ord(fv.x) >> 21u, b1 = nc_f32_ord(fv.y) >> 21u;
+    const uint32_t b2 = nc_f32_ord(fv.z) >> 21u, b3 = nc_f32_ord(fv.w) >> 21u;
+    if (b0 == b1 && b1 == b2 && b2 == b3) {
+      atomicAdd(&hist[b0], 4u);
+    } else {
+      atomicAdd(&hist[b0], 1u); atomicAdd(&hist[b1], 1u);
+      atomicAdd(&hist[b2], 1u); atomicAdd(&hist[b3], 1u);
+    }
   }
-  for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) atomicAdd(&hist[nc_f32_ord(__ldg(sr + j)) >> 21u], 1u);
+  for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) atomicAdd(&hist[nc_f32_ord(sr[j]) >> 21u], 1u);
   __syncthreads();
   find_bin_desc(2048u, target);
   matched_prefix = sm_chosen << 21u; matched_mask = 0xFFE00000u; target = sm_target;
@@ -240,7 +248,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     for (uint32_t b = t; b < 2048u; b += 256u) hist[b] = 0u;
     __syncthreads();
     for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-      const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
+      const float4 fv = reinterpret_cast<const float4*>(sr)[j4];
       const uint32_t o0 = nc_f32_ord(fv.x), o1 = nc_f32_ord(fv.y), o2 = nc_f32_ord(fv.z), o3 = nc_f32_ord(fv.w);
       if ((o0 & matched_mask) == matched_prefix) atomicAdd(&hist[(o0 >> 10u) & 0x7FFu], 1u);
       if ((o1 & matched_mask) == matched_prefix) atomicAdd(&hist[(o1 >> 10u) & 0x7FFu], 1u);
@@ -248,7 +256,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
       if ((o3 & matched_mask) == matched_prefix) atomicAdd(&hist[(o3 >> 10u) & 0x7FFu], 1u);
     }
     for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) {
-      const uint32_t o = nc_f32_ord(__ldg(sr + j));
+      const uint32_t o = nc_f32_ord(sr[j]);
       if ((o & matched_mask) == matched_prefix) atomicAdd(&hist[(o >> 10u) & 0x7FFu], 1u);
     }
     __syncthreads();
@@ -260,7 +268,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
     for (uint32_t b = t; b < 1024u; b += 256u) hist[b] = 0u;
     __syncthreads();
     for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-      const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
+      const float4 fv = reinterpret_cast<const float4*>(sr)[j4];
       const uint32_t o0 = nc_f32_ord(fv.x), o1 = nc_f32_ord(fv.y), o2 = nc_f32_ord(fv.z), o3 = nc_f32_ord(fv.w);
       if ((o0 & matched_mask) == matched_prefix) atomicAdd(&hist[o0 & 0x3FFu], 1u);
       if ((o1 & matched_mask) == matched_prefix) atomicAdd(&hist[o1 & 0x3FFu], 1u);
@@ -268,7 +276,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
       if ((o3 & matched_mask) == matched_prefix) atomicAdd(&hist[o3 & 0x3FFu], 1u);
     }
     for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) {
-      const uint32_t o = nc_f32_ord(__ldg(sr + j));
+      const uint32_t o = nc_f32_ord(sr[j]);
       if ((o & matched_mask) == matched_prefix) atomicAdd(&hist[o & 0x3FFu], 1u);
     }
     __syncthreads();
@@ -282,10 +290,10 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
   auto classify = [&](uint32_t j, uint32_t& gm, uint32_t& em) {  // bit k: key j+k above / equal to the threshold
     float v[4];
     if (n4 != 0u && j + 4u <= c_end) {
-      const float4 f = __ldg(reinterpret_cast<const float4*>(sr + j));
+      const float4 f = *reinterpret_cast<const float4*>(sr + j);
       v[0] = f.x; v[1] = f.y; v[2] = f.z; v[3] = f.w;
     } else {
-      for (uint32_t k = 0u; k < 4u; ++k) v[k] = (j + k < c_end) ? __ldg(sr + j + k) : 0.0f;
+      for (uint32_t k = 0u; k < 4u; ++k) v[k] = (j + k < c_end) ? sr[j + k] : 0.0f;
     }
     gm = 0u; em = 0u;
     for (uint32_t k = 0u; k < 4u; ++k) {
@@ -330,10 +338,10 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_fast(
 
 // 3. 256-th Pipelined cp.async + zero-transpose ldmatrix.x4.trans MQA prefill (0-ULP bit-exact!).
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_prefill_sparse(
-    const __nv_bfloat16* __restrict__ qkv,
-    const __nv_bfloat16* __restrict__ kv_cache,
-    const DsaRow* __restrict__ mrows,
-    const uint32_t* __restrict__ topk_idx,
+    const __nv_bfloat16* qkv,
+    const __nv_bfloat16* kv_cache,
+    const DsaRow* mrows,
+    const uint32_t* topk_idx,
     __nv_bfloat16* __restrict__ out,
     DsaArgs a) {
   __shared__ uint4 sm_q[16u * 32u];   //  8 KiB: [16, 256] swizzled
@@ -344,10 +352,12 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_prefill_sparse(
   __shared__ float sm_eold[16];
   __shared__ float sm_l[16];
   __shared__ uint32_t sm_idx[2][32];
+  qmm_frag::grid_launch();
 
   const uint32_t r = blockIdx.x, h_base = blockIdx.y * 16u;
   if (r >= a.rows || h_base >= a.n_heads) return;
   const uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u, gq = lane >> 2, tl = lane & 3u;
+  qmm_frag::grid_wait();
 
   const DsaRow mr = mrows[r];
   const uint32_t c_end = (mr.anc_mask != 0u) ? (mr.base_pos + static_cast<uint32_t>(__popc(mr.anc_mask))) : (mr.pos + 1u);
@@ -365,7 +375,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_prefill_sparse(
     nc_cp_async_cg_16_z(&sm_q[nc_dsa_swiz256(h, c8)], q_base + (h_base + h) * HEAD_DIM + (c8 << 3), h_base + h < a.n_heads);
   }
   nc_cp_async_commit();
-  if (sparse && tid < 32u) sm_idx[0][tid] = (tid < n_keys) ? __ldg(idx_row + tid) : 0u;
+  if (sparse && tid < 32u) sm_idx[0][tid] = (tid < n_keys) ? idx_row[tid] : 0u;
   __syncthreads();
 
   auto issue_kv = [&](uint4* dst_buf, uint32_t tile_pos, uint32_t idx_buf, uint32_t kv_off) {
@@ -405,7 +415,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_prefill_sparse(
     // Immediately kick off V[tile] -> sm_v AND load sm_idx[nxt] while QK MMA runs!
     issue_kv(sm_v, tile, cur_ib, 256u);
     if (has_next && sparse && tid < 32u) {
-      sm_idx[nxt_ib][tid] = (tile + 32u + tid < n_keys) ? __ldg(idx_row + tile + 32u + tid) : 0u;
+      sm_idx[nxt_ib][tid] = (tile + 32u + tid < n_keys) ? idx_row[tile + 32u + tid] : 0u;
     }
     const uint4* k_ptr = sm_k;
 
