@@ -191,9 +191,9 @@ test "long values full of closers, and many such calls, are searched in linear w
             try t.expect(bytes[1][k] <= 16 * bytes[0][k]);
             for (bytes, timed.texts) |b, text| try t.expect(b[k] <= 32 * text.len);
         }
-        // the bytes the counter does not see: within 24x the time (or 20 ms) for the bigger reply
-        const f = try @import("linear_time.zig").fastest(3, &timed, Timed.run);
-        try t.expect(f.ns[1] <= 20 * std.time.ns_per_ms or f.work[1] <= 24 * f.work[0]);
+        // the bytes the counter does not see: within 3x of 8 small runs (or 20 ms) for the bigger reply
+        const res = try @import("linear_time.zig").check(.{ .rounds = 3, .scale = 8, .max_ratio = 3, .min_large_ns = 20 * std.time.ns_per_ms }, &timed, Timed.run);
+        try t.expect(res.ok);
     }
 }
 
@@ -227,9 +227,9 @@ test "a long XML parameter name fed a byte at a time is read in linear time" {
         @memset(name, 'q');
         text.* = try std.mem.concat(a, u8, &.{ "<tool_call><function=lookup><parameter=", name, ">a </tool_call> b</parameter></function></tool_call>" });
     }
-    // 8x the name: under 16x the CPU time, where a rescan from the name's start on every byte took near 56x
-    const f = try @import("linear_time.zig").fastest(5, &named, Named.run);
-    try t.expect(f.work[1] < 16 * f.work[0]);
+    // 8x the name: within 2x of 8 small runs, where a rescan from the name's start on every byte took near 7x
+    const res = try @import("linear_time.zig").check(.{ .rounds = 5, .scale = 8, .max_ratio = 2 }, &named, Named.run);
+    try t.expect(res.ok);
 }
 
 test "hashed MCP aliases resolve unambiguously, reject ambiguous or false suffix matches, and stream with resolved schema" {

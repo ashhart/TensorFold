@@ -204,10 +204,10 @@ const Timed = struct {
         const want = t.want orelse return std.testing.expect(r.calls == null);
         try std.testing.expectEqualStrings(want, r.calls.?[0].get("function").?.get("arguments").?.string);
     }
-    /// Within 24x (or 20 ms) for the bigger reply; each size keeps its fastest of five.
+    /// Within 3x of 8 small runs (or 20 ms) for the bigger reply; each size keeps its fastest of five.
     fn linear(t: *const Timed) !void {
-        const f = try @import("linear_time.zig").fastest(5, t, run);
-        try std.testing.expect(f.ns[1] <= 20 * std.time.ns_per_ms or f.work[1] <= 24 * f.work[0]);
+        const res = try @import("linear_time.zig").check(.{ .rounds = 5, .scale = 8, .max_ratio = 3, .min_large_ns = 20 * std.time.ns_per_ms }, t, run);
+        try std.testing.expect(res.ok);
     }
 };
 

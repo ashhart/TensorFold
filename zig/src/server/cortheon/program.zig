@@ -451,9 +451,9 @@ test "a message of unclosed tags reads its own words in linear time" {
             for (text.*, 0..) |*c, i| c.* = unit[i % unit.len];
         }
         defer for (u.texts) |text| std.testing.allocator.free(text);
-        const f = try @import("../linear_time.zig").fastest(3, &u, Unclosed.run);
-        try std.testing.expect(f.ns[1] < 5 * std.time.ns_per_s); // 2 MiB; a request may carry 32
-        try std.testing.expect(f.work[1] < 24 * @max(f.work[0], 1)); // 8x the bytes: near 8x the work, not a quadratic's 64x
+        const res = try @import("../linear_time.zig").check(.{ .rounds = 3, .scale = 8, .max_ratio = 3 }, &u, Unclosed.run);
+        try std.testing.expect(res.ns[1] < 5 * std.time.ns_per_s); // 2 MiB; a request may carry 32
+        try std.testing.expect(res.ok); // 8x the bytes: near 1x the work of 8 small runs, not a quadratic's 8x
     }
 }
 
