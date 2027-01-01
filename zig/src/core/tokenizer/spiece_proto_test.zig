@@ -264,3 +264,25 @@ test "a corrupt charsmap in the normalizer is refused, never read out of bounds"
     const map = try precompiled.Map.parse(charsmap);
     try std.testing.expect((try map.longest("a", 0)) != null);
 }
+
+test "spiece_proto SIMD ASCII fast path validates offsets 0..35 and rejects invalid high bytes" {
+    const a = std.testing.allocator;
+    var buf: [40]u8 = undefined;
+    for (0..36) |n| {
+        @memset(buf[0..n], 'a');
+        const ok_pieces = [_]spiece.Piece{.{ .text = buf[0..n], .score = -1.5 }};
+        const ok_raw = try spiece.buildModel(a, &ok_pieces, .{}, .{});
+        defer a.free(ok_raw);
+        const parsed = try proto.parse(a, ok_raw);
+        defer parsed.deinit(a);
+        try std.testing.expectEqualStrings(buf[0..n], parsed.pieces[0].piece);
+
+        if (n > 0) {
+            buf[n - 1] = 0xfe;
+            const bad_pieces = [_]spiece.Piece{.{ .text = buf[0..n], .score = -1.5 }};
+            const bad_raw = try spiece.buildModel(a, &bad_pieces, .{}, .{});
+            defer a.free(bad_raw);
+            try std.testing.expectError(error.InvalidUtf8, proto.parse(a, bad_raw));
+        }
+    }
+}

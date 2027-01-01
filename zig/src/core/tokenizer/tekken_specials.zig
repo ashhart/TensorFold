@@ -8,6 +8,24 @@ pub const Match = struct {
     special: Special,
 };
 
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
+fn scanLtOrLb(text: []const u8, start: usize) ?usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const hit = (blk == @as(SimdVec, @splat('<'))) | (blk == @as(SimdVec, @splat('[')));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+        i += simd_lanes;
+    }
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '<' or text[i] == '[') return i;
+    }
+    return null;
+}
+
 pub const Index = struct {
     lt: []Special = &.{},
     lb: []Special = &.{},
@@ -16,11 +34,9 @@ pub const Index = struct {
     lt_has_len1: bool = false,
     lb_has_len1: bool = false,
 
-    pub fn build(arena: std.mem.Allocator, scratch: std.mem.Allocator, named: []const Special) !Index {
-        var lt_list: std.ArrayList(Special) = .empty;
-        defer lt_list.deinit(scratch);
-        var lb_list: std.ArrayList(Special) = .empty;
-        defer lb_list.deinit(scratch);
+    pub fn build(arena: std.mem.Allocator, _: std.mem.Allocator, named: []const Special) !Index {
+        var lt_count: usize = 0;
+        var lb_count: usize = 0;
         var lt_mask: [4]u64 = .{ 0, 0, 0, 0 };
         var lb_mask: [4]u64 = .{ 0, 0, 0, 0 };
         var lt_len1 = false;
@@ -28,16 +44,30 @@ pub const Index = struct {
         for (named) |sp| {
             if (sp.str.len == 0) continue;
             if (sp.str[0] == '<') {
-                try lt_list.append(scratch, sp);
+                lt_count += 1;
                 if (sp.str.len == 1) lt_len1 = true else setBit(&lt_mask, sp.str[1]);
             } else if (sp.str[0] == '[') {
-                try lb_list.append(scratch, sp);
+                lb_count += 1;
                 if (sp.str.len == 1) lb_len1 = true else setBit(&lb_mask, sp.str[1]);
             }
         }
+        const lt_out: []Special = if (lt_count > 0) try arena.alloc(Special, lt_count) else &.{};
+        const lb_out: []Special = if (lb_count > 0) try arena.alloc(Special, lb_count) else &.{};
+        var lt_i: usize = 0;
+        var lb_i: usize = 0;
+        for (named) |sp| {
+            if (sp.str.len == 0) continue;
+            if (sp.str[0] == '<') {
+                lt_out[lt_i] = sp;
+                lt_i += 1;
+            } else if (sp.str[0] == '[') {
+                lb_out[lb_i] = sp;
+                lb_i += 1;
+            }
+        }
         return .{
-            .lt = try arena.dupe(Special, lt_list.items),
-            .lb = try arena.dupe(Special, lb_list.items),
+            .lt = lt_out,
+            .lb = lb_out,
             .lt_second_mask = lt_mask,
             .lb_second_mask = lb_mask,
             .lt_has_len1 = lt_len1,
@@ -52,10 +82,11 @@ pub const Index = struct {
     pub fn findNext(self: *const Index, text: []const u8, start: usize) ?Match {
         const has_lt = self.lt.len > 0;
         const has_lb = self.lb.len > 0;
+        if (!has_lt and !has_lb) return null;
         var scan = start;
         while (scan < text.len) {
             const found = if (has_lt and has_lb)
-                std.mem.indexOfAnyPos(u8, text, scan, "[<")
+                scanLtOrLb(text, scan)
             else if (has_lt)
                 std.mem.indexOfScalarPos(u8, text, scan, '<')
             else

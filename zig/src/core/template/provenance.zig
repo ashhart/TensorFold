@@ -49,19 +49,29 @@ pub const Str = struct {
 
     pub fn slice(s: Str, a: Allocator, start: usize, end: usize) Allocator.Error!Str {
         std.debug.assert(start <= end and end <= s.s.len);
-        if (start == end) return .{ .s = s.s[start..end], .safe = s.safe };
-        var spans: std.ArrayList(Span) = .empty;
+        if (start == end or s.spans.len == 0) return .{ .s = s.s[start..end], .safe = s.safe };
         var lo: usize = 0;
         var hi = s.spans.len;
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
             if (s.spans[mid][1] <= start) lo = mid + 1 else hi = mid;
         }
+        var count: usize = 0;
         for (s.spans[lo..]) |p| {
             if (p[0] >= end) break;
-            if (p[1] > start) try spans.append(a, .{ @max(start, p[0]) - start, @min(end, p[1]) - start });
+            if (p[1] > start) count += 1;
         }
-        return .{ .s = s.s[start..end], .safe = s.safe, .spans = spans.items };
+        if (count == 0) return .{ .s = s.s[start..end], .safe = s.safe };
+        const spans = try a.alloc(Span, count);
+        var out_i: usize = 0;
+        for (s.spans[lo..]) |p| {
+            if (p[0] >= end) break;
+            if (p[1] > start) {
+                spans[out_i] = .{ @max(start, p[0]) - start, @min(end, p[1]) - start };
+                out_i += 1;
+            }
+        }
+        return .{ .s = s.s[start..end], .safe = s.safe, .spans = spans };
     }
 
     /// A borrowed substring of this string, including an empty substring at its end.
@@ -79,14 +89,24 @@ pub const Cursor = struct {
     pub fn part(c: *Cursor, a: Allocator, bytes: []const u8) Allocator.Error!Str {
         const start = substringOffset(c.source.s, bytes) orelse return Str.request(a, bytes);
         const end = start + bytes.len;
-        if (start == end) return .{ .s = bytes, .safe = c.source.safe };
+        if (start == end or c.index >= c.source.spans.len) return .{ .s = bytes, .safe = c.source.safe };
         while (c.index < c.source.spans.len and c.source.spans[c.index][1] <= start) c.index += 1;
-        var spans: std.ArrayList(Span) = .empty;
+        var count: usize = 0;
         for (c.source.spans[c.index..]) |p| {
             if (p[0] >= end) break;
-            if (p[1] > start) try spans.append(a, .{ @max(start, p[0]) - start, @min(end, p[1]) - start });
+            if (p[1] > start) count += 1;
         }
-        return .{ .s = bytes, .safe = c.source.safe, .spans = spans.items };
+        if (count == 0) return .{ .s = bytes, .safe = c.source.safe };
+        const spans = try a.alloc(Span, count);
+        var out_i: usize = 0;
+        for (c.source.spans[c.index..]) |p| {
+            if (p[0] >= end) break;
+            if (p[1] > start) {
+                spans[out_i] = .{ @max(start, p[0]) - start, @min(end, p[1]) - start };
+                out_i += 1;
+            }
+        }
+        return .{ .s = bytes, .safe = c.source.safe, .spans = spans };
     }
 };
 
@@ -102,9 +122,11 @@ pub const Buffer = struct {
     pub fn append(b: *Buffer, a: Allocator, s: Str) Allocator.Error!void {
         const offset = b.text.items.len;
         try b.text.appendSlice(a, s.s);
+        if (s.spans.len == 0) return;
+        try b.spans.ensureUnusedCapacity(a, s.spans.len);
         for (s.spans) |p| {
             // Never mutate an earlier range: an accumulator's prior value may still refer to it.
-            try b.spans.append(a, .{ offset + p[0], offset + p[1] });
+            b.spans.appendAssumeCapacity(.{ offset + p[0], offset + p[1] });
             b.span_steps += 1;
         }
     }

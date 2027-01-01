@@ -101,20 +101,42 @@ const entities = [_]Entity{
     .{ .name = "Tab", .text = "\t" },          .{ .name = "NewLine", .text = "\n" },
 };
 
+const entity_map = blk: {
+    @setEvalBranchQuota(50_000);
+    const Entry = struct { []const u8, []const u8 };
+    var kvs: [entities.len]Entry = undefined;
+    for (entities, 0..) |e, idx| kvs[idx] = .{ e.name, e.text };
+    break :blk std.StaticStringMap([]const u8).initComptime(kvs);
+};
+
+const hex_lut: [256]u8 = blk: {
+    var tbl: [256]u8 = @splat(0xff);
+    for ('0'..'9' + 1) |c| tbl[c] = @intCast(c - '0');
+    for ('a'..'f' + 1) |c| tbl[c] = @intCast(c - 'a' + 10);
+    for ('A'..'F' + 1) |c| tbl[c] = @intCast(c - 'A' + 10);
+    break :blk tbl;
+};
+
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
 fn named(name: []const u8) ?[]const u8 {
-    for (entities) |entity| if (std.mem.eql(u8, entity.name, name)) return entity.text;
-    return null;
+    return entity_map.get(name);
 }
 
 /// One html.unescape pass: every reference replaces its spelling, and anything unrecognised stays literal.
 fn unescape(a: Allocator, s: []const u8) Allocator.Error![]u8 {
+    const first = std.mem.indexOfScalar(u8, s, '&') orelse return a.dupe(u8, s);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
-    var i: usize = 0;
+    try out.ensureTotalCapacity(a, s.len);
+    out.appendSliceAssumeCapacity(s[0..first]);
+    var i: usize = first;
     while (i < s.len) {
         if (s[i] != '&') {
-            try out.append(a, s[i]);
-            i += 1;
+            const next = std.mem.indexOfScalarPos(u8, s, i + 1, '&') orelse s.len;
+            try out.appendSlice(a, s[i..next]);
+            i = next;
             continue;
         }
         const parsed = parseRef(s, i);
@@ -150,11 +172,12 @@ fn parseRef(s: []const u8, at: usize) ?Parsed {
     const hex = i < s.len and (s[i] == 'x' or s[i] == 'X');
     if (hex) i += 1;
     const start = i;
-    const radix: u8 = if (hex) 16 else 10;
-    const base: u64 = radix;
+    const limit: u8 = if (hex) 16 else 10;
+    const base: u64 = limit;
     var value: u64 = 0;
     while (i < s.len) : (i += 1) {
-        const digit = std.fmt.charToDigit(s[i], radix) catch break;
+        const digit = hex_lut[s[i]];
+        if (digit >= limit) break;
         if (value <= 0x10ffff) value = value * base + digit;
     }
     if (i == start) return null;
@@ -185,29 +208,54 @@ fn strip(a: Allocator, s: []const u8) Allocator.Error![]u8 {
 
 /// HTML unescapes twice (so double-encoded text becomes plain) and trims the result, like basic_clean.
 pub fn basicClean(a: Allocator, s: []const u8) Allocator.Error![]u8 {
+    if (std.mem.indexOfScalar(u8, s, '&') == null) return strip(a, s);
     const once = try unescape(a, s);
     defer a.free(once);
+    if (std.mem.indexOfScalar(u8, once, '&') == null) return strip(a, once);
     const twice = try unescape(a, once);
     defer a.free(twice);
     return strip(a, twice);
+}
+
+fn scanPlainAsciiWordEnd(s: []const u8, start: usize) usize {
+    var i = start;
+    while (s.len - i >= simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        const stop = (blk <= @as(SimdVec, @splat(0x20))) | (blk >= @as(SimdVec, @splat(0x80)));
+        const bits: u16 = @bitCast(stop);
+        if (bits != 0) return i + @ctz(bits);
+        i += simd_lanes;
+    }
+    while (i < s.len and s[i] > 0x20 and s[i] < 0x80) : (i += 1) {}
+    return i;
 }
 
 /// Collapses every whitespace run to one ASCII space and trims both ends, like whitespace_clean.
 pub fn whitespaceClean(a: Allocator, s: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
+    if (s.len > 0) try out.ensureTotalCapacity(a, s.len);
     var pending_space = false;
     var i: usize = 0;
     while (i < s.len) {
+        const b = s[i];
+        if (b > 0x20 and b < 0x80) {
+            const end = scanPlainAsciiWordEnd(s, i);
+            if (pending_space) out.appendAssumeCapacity(' ');
+            pending_space = false;
+            out.appendSliceAssumeCapacity(s[i..end]);
+            i = end;
+            continue;
+        }
         const step = unicode.scan(s, i);
         if (step.cp) |cp| if (isSpace(cp)) {
             pending_space = out.items.len > 0;
             i += step.len;
             continue;
         };
-        if (pending_space) try out.append(a, ' ');
+        if (pending_space) out.appendAssumeCapacity(' ');
         pending_space = false;
-        try out.appendSlice(a, s[i..][0..step.len]);
+        out.appendSliceAssumeCapacity(s[i..][0..step.len]);
         i += step.len;
     }
     return out.toOwnedSlice(a);

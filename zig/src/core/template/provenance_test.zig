@@ -254,3 +254,39 @@ test "provenance foreign substrings fail safe in both offset helpers" {
     try t.expectEqual(@as(usize, 0), empty.spans.len);
     try t.expect(empty.safe);
 }
+
+test "provenance exact single-allocation slice and cursor plus SIMD str.format boundaries" {
+    var fail = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    const text = "0123456789abcdef0123456789abcdef";
+    const spans = [_]v.Span{ .{ 2, 5 }, .{ 8, 12 }, .{ 16, 20 }, .{ 24, 28 } };
+    const src = v.Str{ .s = text, .spans = &spans, .safe = true };
+
+    // Non-overlapping slice and empty spans allocate nothing.
+    const miss = try src.slice(fail.allocator(), 5, 8);
+    try t.expectEqual(@as(usize, 0), miss.spans.len);
+    const plain = v.Str{ .s = text };
+    const plain_sub = try plain.slice(fail.allocator(), 1, 20);
+    try t.expectEqualStrings(text[1..20], plain_sub.s);
+    var cur_miss: v.Cursor = .{ .source = src };
+    try t.expectEqual(@as(usize, 0), (try cur_miss.part(fail.allocator(), text[5..8])).spans.len);
+    try t.expectEqual(@as(usize, 0), fail.alloc_index);
+
+    // Multi-span slice and cursor each make exactly one exact allocation.
+    var one_s = t.FailingAllocator.init(t.allocator, .{ .fail_index = 1 });
+    const hit_s = try src.slice(one_s.allocator(), 3, 26);
+    defer one_s.allocator().free(hit_s.spans);
+    try t.expectEqual(@as(usize, 1), one_s.alloc_index);
+    try t.expectEqualSlices(v.Span, &.{ .{ 0, 2 }, .{ 5, 9 }, .{ 13, 17 }, .{ 21, 23 } }, hit_s.spans);
+
+    var one_c = t.FailingAllocator.init(t.allocator, .{ .fail_index = 1 });
+    var cur: v.Cursor = .{ .source = src };
+    const hit_c = try cur.part(one_c.allocator(), text[3..26]);
+    defer one_c.allocator().free(hit_c.spans);
+    try t.expectEqual(@as(usize, 1), one_c.alloc_index);
+    try t.expectEqualSlices(v.Span, hit_s.spans, hit_c.spans);
+
+    // SIMD str.format across multi-vector spans, escaped braces, adjacent fields, and refusals.
+    const ctx = "{\"x\":\"<SPECIAL>\",\"y\":\"OK\"}";
+    try exact("{{ '0123456789abcdef0123456789abcdef{{}}{{}}{}{}'.format(x, y) }}", ctx, "0123456789abcdef0123456789abcdef{}{}<SPECIAL>OK", &.{.{ 36, 47 }});
+    try exact("{{ '{1}0123456789abcdef0123456789abcdef{0}'.format(x, y) }}", ctx, "OK0123456789abcdef0123456789abcdef<SPECIAL>", &.{ .{ 0, 2 }, .{ 34, 43 } });
+}

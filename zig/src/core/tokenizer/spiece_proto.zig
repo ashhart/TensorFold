@@ -42,6 +42,20 @@ pub const Model = struct {
 
 const Tag = struct { field: u32, wire: u3 };
 
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
+fn isAscii(s: []const u8) bool {
+    var i: usize = 0;
+    while (s.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        if ((@reduce(.Or, blk) & 0x80) != 0) return false;
+    }
+    var tail: u8 = 0;
+    for (s[i..]) |b| tail |= b;
+    return (tail & 0x80) == 0;
+}
+
 const Reader = struct {
     b: []const u8,
     i: usize = 0,
@@ -51,8 +65,12 @@ const Reader = struct {
     }
 
     fn varint(r: *Reader) Error!u64 {
-        var value: u64 = 0;
-        var shift: u6 = 0;
+        if (r.i >= r.b.len) return error.TruncatedProtobuf;
+        const first = r.b[r.i];
+        r.i += 1;
+        if (first < 0x80) return first;
+        var value: u64 = first & 0x7f;
+        var shift: u6 = 7;
         while (true) {
             if (r.i >= r.b.len) return error.TruncatedProtobuf;
             const byte = r.b[r.i];
@@ -118,7 +136,7 @@ const Reader = struct {
 
     fn text(r: *Reader) Error![]const u8 {
         const s = try r.bytes();
-        if (!std.unicode.utf8ValidateSlice(s)) return error.InvalidUtf8;
+        if (!isAscii(s) and !std.unicode.utf8ValidateSlice(s)) return error.InvalidUtf8;
         return s;
     }
 };
@@ -127,6 +145,7 @@ const Reader = struct {
 pub fn parse(a: Allocator, bytes: []const u8) (Error || Allocator.Error)!Model {
     var pieces: std.ArrayList(Piece) = .empty;
     errdefer pieces.deinit(a);
+    if (bytes.len >= 64) try pieces.ensureTotalCapacity(a, @min(bytes.len / 20 + 16, 262144));
     var model = Model{};
     var r = Reader{ .b = bytes };
     while (r.i < bytes.len) {
