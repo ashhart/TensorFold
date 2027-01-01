@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Remove four unwired prototype islands (25 dead files) and ratchet unwired-island baseline to 95 (#12978)
+
 - Stop advertising unsupported TFQ v6 Metal capability for Mistral Large 5 and NemoChonk (#12982)
 
 - Stage opt-in SiLU*up and RMSNorm fusions inside Qwen2.7 Metal scalar GEMVs (#7841)
