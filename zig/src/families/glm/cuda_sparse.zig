@@ -140,6 +140,11 @@ pub const Scratch = struct {
 /// A prompt chunk's indexer rows split across the ranks (TF_GLM_INDEX_SPLIT): a block each, the picks all-gathered.
 pub const Split = struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: usize, world: usize };
 
+/// Whether a segment can reuse pre-scored prefix blocks: only unroped indexers stay exact under a shifted tail pos.
+pub fn canUsePreScores(g: Geometry, s: Scratch, pt: u64, page_blocks: usize) bool {
+    return g.rope == 0 and s.pre_scores != 0 and pt != 0 and page_blocks > 0;
+}
+
 /// Whether rank 0 splits a prompt chunk's indexer rows at `start`: from `from` on (0: never), over two ranks or more.
 pub fn splitAt(start: usize, from: usize, world: usize) bool {
     return from > 0 and world > 1 and start >= from;
@@ -181,7 +186,7 @@ pub fn selectTokensProfile(set: glue.Set, ops: cuda.Module, stream: cuda.Stream,
         const dec = if (set.dscore) |k| if (k.takesDecode(rows, np_max, nb, pk, t.ps)) k else null else null;
         // TF_GLM_INDEX_SHARE: the first pre_nb blocks are in place; the rest score through views a page run along
         const page_blocks = @import("cuda_cache_shape.zig").page_rows / g.pool / 64;
-        const pre = s.pre_scores != 0 and quick == null and split == null and a == 0 and n == rows and t.pt != 0 and page_blocks > 0;
+        const pre = canUsePreScores(g, s, t.pt, page_blocks) and quick == null and split == null and a == 0 and n == rows;
         const sc = if (pre) s.pre_scores else s.scores;
         const from: usize = if (pre) @min(s.pre_nb, nb) else 0;
         var at_s = at;
@@ -312,4 +317,111 @@ test "GLM index geometry: indexUpdate passes GLM-5.3-Flash's rope 0 and pools of
         try std.testing.expectEqual([2]c_int{ @intCast(g.rope), @intCast(g.pool) }, R.last);
     }
     try std.testing.expectError(error.IndexShape, indexUpdate(.{ .glue = &ks }, stream, 0, 160, 0, 0, 0, 0, 0, 0, 0, .{}, 0, 64, .{ .pool = 2 }));
+}
+
+test "GLM index share: roped geometry keeps unshifted pos across prefix and tail while unroped reuses pre_scores" {
+    const H = struct {
+        const add_fn: usize = 10;
+        const scores_fn: usize = 20;
+        const dscore_fn: usize = 21;
+        const select_fn: usize = 30;
+        const select_wide_fn: usize = 31;
+        const assemble_fn: usize = 40;
+        var add_calls: usize = 0;
+        var add_delta: c_int = 0;
+        var score_fn_id: usize = 0;
+        var score_out: u64 = 0;
+        var score_pos: u64 = 0;
+        var score_nb: i64 = 0;
+        var score_pt: u64 = 0;
+        var score_rope: c_int = -1;
+        var select_scores: u64 = 0;
+        fn reset() void {
+            add_calls = 0;
+            add_delta = 0;
+            score_fn_id = 0;
+            score_out = 0;
+            score_pos = 0;
+            score_nb = 0;
+            score_pt = 0;
+            score_rope = -1;
+            select_scores = 0;
+        }
+        fn resolve(out: *cuda.abi.Function, _: cuda.abi.Module, name: [*:0]const u8) callconv(.c) cuda.abi.Result {
+            const s = std.mem.span(name);
+            if (std.mem.eql(u8, s, "tf_glm_add_i32")) out.* = @ptrFromInt(add_fn) else if (std.mem.eql(u8, s, "tf_glm_dsa_tokens")) out.* = @ptrFromInt(assemble_fn) else return 1;
+            return 0;
+        }
+        fn read(comptime T: type, args: ?[*]?*anyopaque, idx: usize) T {
+            return @as(*const T, @ptrCast(@alignCast(args.?[idx].?))).*;
+        }
+        fn launch(func: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) c_int {
+            switch (@intFromPtr(func)) {
+                add_fn => {
+                    add_calls += 1;
+                    add_delta = read(c_int, args, 1);
+                },
+                scores_fn => {
+                    score_fn_id = scores_fn;
+                    score_out = read(u64, args, 4);
+                    score_pos = read(u64, args, 5);
+                    score_nb = read(i64, args, 7);
+                    score_pt = read(u64, args, 12);
+                    score_rope = read(c_int, args, 15);
+                },
+                dscore_fn => {
+                    score_fn_id = dscore_fn;
+                    score_out = read(u64, args, 4);
+                    score_pos = read(u64, args, 5);
+                    score_nb = read(i64, args, 8);
+                    score_pt = read(u64, args, 13);
+                    score_rope = read(c_int, args, 16);
+                },
+                select_fn, select_wide_fn => select_scores = read(u64, args, 0),
+                else => {},
+            }
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuModuleGetFunction = H.resolve;
+    d.api.cuLaunchKernel = H.launch;
+    d.api.cuLaunchKernelEx = cuda_pdl.forwardEx(H.launch);
+    var ks: glue.Kernels = undefined;
+    ks.scores = .{ .d = &d, .handle = @ptrFromInt(H.scores_fn) };
+    ks.select_rows = .{ .d = &d, .handle = @ptrFromInt(H.select_fn) };
+    ks.select_rows_wide = .{ .d = &d, .handle = @ptrFromInt(H.select_wide_fn) };
+    var dk: index_mod.Kernels = undefined;
+    dk.scores_fn = .{ .d = &d, .handle = @ptrFromInt(H.dscore_fn) };
+    const ops: cuda.Module = .{ .d = &d, .handle = null };
+    const stream: cuda.Stream = .{ .d = &d, .handle = null };
+    const s: Scratch = .{ .scores = 0x5000, .ls = 0x5100, .li = 0x5200, .pools = 0x5300, .at = 0x5400, .pre_scores = 0x9000, .pre_nb = 128 };
+    const full: Geometry = .{ .pool = 1, .topk = 2048, .rope = 64, .inv = 0x1000 };
+    try std.testing.expect(!canUsePreScores(full, s, 0x4000, 8));
+    for ([_]?*const index_mod.Kernels{ &dk, null }) |dscore| {
+        H.reset();
+        try selectTokens(.{ .glue = &ks, .dscore = dscore }, ops, stream, 0x100, 0x200, 160, 0x300, .{ .pt = 0x4000, .ps = 4096 }, 0x7000, 10000, 8, 32, 128, full, 1 << 20, s, 0x8000, 0x8100);
+        try std.testing.expectEqual(@as(usize, 0), H.add_calls);
+        try std.testing.expectEqual(if (dscore != null) H.dscore_fn else H.scores_fn, H.score_fn_id);
+        try std.testing.expectEqual(s.scores, H.score_out);
+        try std.testing.expectEqual(@as(u64, 0x7000), H.score_pos);
+        try std.testing.expectEqual(@as(i64, @intCast(cdiv(10008, 64))), H.score_nb);
+        try std.testing.expectEqual(@as(u64, 0x4000), H.score_pt);
+        try std.testing.expectEqual(@as(c_int, 64), H.score_rope);
+        try std.testing.expectEqual(s.scores, H.select_scores);
+    }
+    // GLM-5.3-Flash (rope == 0) still reuses pre_scores and shifts the tail view by 128 blocks.
+    const flash: Geometry = .{};
+    try std.testing.expect(canUsePreScores(flash, s, 0x4000, 2));
+    H.reset();
+    try selectTokens(.{ .glue = &ks, .dscore = &dk }, ops, stream, 0x100, 0x200, 160, 0x300, .{ .pt = 0x4000, .ps = 4096 }, 0x7000, 65536, 8, 32, 128, flash, 1 << 20, s, 0x8000, 0x8100);
+    try std.testing.expectEqual(@as(usize, 1), H.add_calls);
+    try std.testing.expectEqual(@as(c_int, -4 * 64 * 128), H.add_delta);
+    try std.testing.expectEqual(H.dscore_fn, H.score_fn_id);
+    try std.testing.expectEqual(s.pre_scores + 128 * 64 * 4, H.score_out);
+    try std.testing.expectEqual(s.at, H.score_pos);
+    try std.testing.expectEqual(@as(i64, @intCast(cdiv(16386, 64) - 128)), H.score_nb);
+    try std.testing.expectEqual(@as(u64, 0x4000 + (128 / 2) * 4), H.score_pt);
+    try std.testing.expectEqual(@as(c_int, 0), H.score_rope);
+    try std.testing.expectEqual(s.pre_scores, H.select_scores);
 }
