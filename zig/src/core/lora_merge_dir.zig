@@ -1,4 +1,4 @@
-//! `tensorfold merge`: a LoRA folded onto SHIPPED's own scales, or with `--quantize` into DENSE quantized fresh.
+//! `tensorfold merge`: a LoRA merged into dense weights, folded onto SHIPPED's scales, or `--quantize`d fresh.
 const std = @import("std");
 const se = @import("shard_edit.zig");
 const lm = @import("lora_merge.zig");
@@ -46,15 +46,19 @@ fn merge(gpa: Allocator, arena: Allocator, io: Io, out: *Io.Writer, err: *Io.Wri
     try out.print("copying {s} to {s}\n", .{ shipped_dir, stage });
     try copyFolder(io, shipped_dir, stage);
     for (p.jobs) |j| {
-        const old = try lp.quantOf(gpa, &shipped, j);
-        defer lp.free(gpa, old);
         const f = try lp.factors(gpa, err, &p, j);
         defer gpa.free(f.a);
         defer gpa.free(f.b);
+        const lora: lm.Lora = .{ .a = f.a, .b = f.b, .r = p.r, .scale = p.scale };
+        if (p.mode == .dense) {
+            try mergeDenseJob(gpa, arena, io, out, err, &shipped, stage, j, lora);
+            continue;
+        }
+        const old = try lp.quantOf(gpa, &shipped, j);
+        defer lp.free(gpa, old);
         const new = try lm.allocQuant(gpa, j.n, j.k, j.group);
         defer lm.freeQuant(gpa, new);
         var bad: usize = 0;
-        const lora: lm.Lora = .{ .a = f.a, .b = f.b, .r = p.r, .scale = p.scale };
         const done = if (dense) |*d| fresh: {
             const w = try lp.denseOf(gpa, err, d, j);
             defer gpa.free(w);
@@ -79,8 +83,30 @@ fn merge(gpa: Allocator, arena: Allocator, io: Io, out: *Io.Writer, err: *Io.Wri
         try se.overwrite(gpa, io, stage, edits[0..if (dense == null) 1 else 3]); // a fold moves codes only
     }
     try publish(io, err, stage, dest);
-    const how = if (dense == null) "folded onto the shipped scales" else "quantized fresh from the dense base";
+    const how = if (p.mode == .dense)
+        "merged into the dense weights"
+    else if (dense == null)
+        "folded onto the shipped scales"
+    else
+        "quantized fresh from the dense base";
     try out.print("merged {d} projections ({s}), r = {d}, alpha / r = {d}; wrote {s}\n", .{ p.jobs.len, how, p.r, p.scale, dest });
+}
+
+fn mergeDenseJob(gpa: Allocator, arena: Allocator, io: Io, out: *Io.Writer, err: *Io.Writer, shipped: *lp.Shards, stage: []const u8, j: lp.Job, lora: lm.Lora) !void {
+    const wname = try std.fmt.allocPrint(arena, "{s}.weight", .{j.shippedName()});
+    const old = (try shipped.get(wname)) orelse return error.MissingTensor;
+    const new_bytes = try gpa.alloc(u8, old.bytes.len);
+    defer gpa.free(new_bytes);
+    var bad_row: usize = 0;
+    const changed = lm.mergeDenseBytes(gpa, j.dtype, j.n, j.k, old.bytes, lora, new_bytes, &bad_row) catch |e| switch (e) {
+        error.NonFinite => return lp.refuse(err, j.module, try std.fmt.allocPrint(arena, "row {d}: a non-finite weight or merged value", .{bad_row})),
+        else => return e,
+    };
+    try out.print("{s}: {d} x {d}, {s}, {d} of {d} weights differ from the shipped tensor\n", .{ j.module, j.n, j.k, @tagName(j.dtype), changed, j.n * j.k });
+    if (changed == 0) return;
+    try regularShard(arena, io, err, stage, shipped.shardOf(wname).?);
+    const shape = [2]usize{ j.n, j.k };
+    try se.overwrite(gpa, io, stage, &.{.{ .name = wname, .dtype = j.dtype, .shape = &shape, .bytes = new_bytes }});
 }
 
 /// Refuses a source folder holding anything but regular files (or symlinks to them): only flat folders are copied.
@@ -95,7 +121,9 @@ fn checkSource(io: Io, err: *Io.Writer, base: []const u8) !void {
 
 /// Moves `stage` to `dest`: rename replaces an empty folder atomically and fails on a non-empty one.
 pub fn publish(io: Io, err: *Io.Writer, stage: []const u8, dest: []const u8) !void {
-    Io.Dir.cwd().rename(stage, Io.Dir.cwd(), dest, io) catch |e| switch (e) {
+    const trimmed = std.mem.trimEnd(u8, dest, "/");
+    const target = if (trimmed.len > 0) trimmed else dest;
+    Io.Dir.cwd().rename(stage, Io.Dir.cwd(), target, io) catch |e| switch (e) {
         error.DirNotEmpty => return lp.refuse(err, dest, "OUT must be a new or empty folder"),
         else => return e,
     };
@@ -152,6 +180,7 @@ fn copyFolder(io: Io, base: []const u8, dest: []const u8) !void {
 test {
     _ = @import("lora_merge_dir_test.zig");
     _ = @import("lora_fold_test.zig");
+    _ = @import("lora_dense_test.zig");
     _ = @import("lora_gate_test.zig");
     _ = @import("lora_quantizer_test.zig");
 }
