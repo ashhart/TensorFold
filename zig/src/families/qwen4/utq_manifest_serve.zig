@@ -47,8 +47,10 @@ pub fn checkNativeGeometry(c: *const cfg.Config, backend: Backend, p: *cfg.Probl
             return p.reject("Vulkan Qwen4 Ultra layer geometry");
         if (g.heads != 16 or g.kv != 2 or g.index_heads != 4 or g.rotary != 64 or g.ratio != 4 or g.top != 512 or c.key_heads != 16 or c.value_heads != 32)
             return p.reject("Vulkan Qwen4 Ultra attention geometry");
-        if (c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or c.ngram_parts != 128 or c.quant.mode != .bf16)
-            return p.reject("Vulkan Qwen4 Ultra lexical and BF16 storage geometry");
+        const vulkan_quant = c.quant.mode == .bf16 or
+            (c.quant.mode == .modelopt and (c.quant.default.format == .bf16 or c.quant.default.format == .nvfp4));
+        if (c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or c.ngram_parts != 128 or !vulkan_quant)
+            return p.reject("Vulkan Qwen4 Ultra lexical and BF16/NVFP4 storage geometry");
     }
     if (g.top > std.math.maxInt(i32) / (2 * 1024)) return p.reject("indexer_budget");
     if (c.ple_count > 0) {

@@ -302,6 +302,7 @@ test "Vulkan NVFP4 pool forward equals the checkpoint's experts at the smallest 
             }) |c| {
                 const g = try Rig.init(f, c);
                 defer g.deinit();
+                try t.expectEqual(c.slots * one, g.pool.limit_bytes);
                 // a narrower pass leaves its experts behind for the wide one after it
                 for ([_]usize{ c.rows, 1, c.rows }, 0..) |rows, seed| try g.check(f, seed, rows);
             }

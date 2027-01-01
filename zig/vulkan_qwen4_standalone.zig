@@ -28,20 +28,66 @@ const images: native.Images = .{
 
 pub const Problem = cfg.Problem;
 
+fn hasModelOptNvfp4(obj: std.json.ObjectMap) bool {
+    for ([_][]const u8{ "quantization_config", "quantization" }) |key| {
+        const val = obj.get(key) orelse continue;
+        if (val != .object) continue;
+        const method = val.object.get("quant_method") orelse continue;
+        if (method != .string or !std.mem.eql(u8, method.string, "modelopt")) continue;
+        const algo = val.object.get("quant_algo") orelse continue;
+        if (algo != .string) continue;
+        if (std.mem.eql(u8, algo.string, "MIXED_PRECISION") or
+            std.mem.eql(u8, algo.string, "NVFP4") or
+            std.mem.eql(u8, algo.string, "W4A16_NVFP4")) return true;
+    }
+    return false;
+}
+
+/// Pure config matcher: admits Qwen4 MoE folders carrying either packed TFP6 shards or ModelOpt NVFP4 config.
+pub fn matchesConfig(a: std.mem.Allocator, text: []const u8, has_tfp6: bool) bool {
+    const document = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return false;
+    defer document.deinit();
+    if (document.value != .object) return false;
+    const root = document.value.object;
+    const model_type = root.get("model_type") orelse return false;
+    if (model_type != .string) return false;
+    if (!std.mem.eql(u8, model_type.string, "qwen4_moe") and !std.mem.eql(u8, model_type.string, "qwen4_moe_text")) return false;
+    if (has_tfp6) return true;
+    if (hasModelOptNvfp4(root)) return true;
+    if (root.get("text_config")) |tc| if (tc == .object and hasModelOptNvfp4(tc.object)) return true;
+    return false;
+}
+
 pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const config = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(config);
     const text = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(64 << 20)) catch return false;
     defer a.free(text);
-    const document = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return false;
-    defer document.deinit();
-    if (document.value != .object) return false;
-    const model_type = document.value.object.get("model_type") orelse return false;
-    if (model_type != .string or !std.mem.eql(u8, model_type.string, "qwen4_moe")) return false;
-    const member = std.fs.path.join(a, &.{ dir, "moe_L00.tffp6" }) catch return false;
-    defer a.free(member);
-    std.Io.Dir.cwd().access(io, member, .{}) catch return false;
-    return true;
+    const has_tfp6 = blk: {
+        const member = std.fs.path.join(a, &.{ dir, "moe_L00.tffp6" }) catch break :blk false;
+        defer a.free(member);
+        std.Io.Dir.cwd().access(io, member, .{}) catch break :blk false;
+        break :blk true;
+    };
+    return matchesConfig(a, text, has_tfp6);
+}
+
+/// Refuses explicit `--expert-cache-bytes` on packed folders (and non-NVFP4 folders directly) before Vulkan opens.
+pub fn checkCliExpertCache(a: std.mem.Allocator, io: std.Io, dir: []const u8, expert_cache_bytes: u64, p: *Problem) !void {
+    if (expert_cache_bytes == 0) return;
+    const has_pack = @import("src/families/qwen4/moe_quant.zig").hasPack(io, dir) or blk: {
+        const tfp6 = std.fs.path.join(a, &.{ dir, "moe_L00.tffp6" }) catch break :blk false;
+        defer a.free(tfp6);
+        std.Io.Dir.cwd().access(io, tfp6, .{}) catch break :blk false;
+        break :blk true;
+    };
+    if (has_pack) return p.reject("--expert-cache-bytes: this folder serves packed experts, which have no byte limit");
+    const config = std.fs.path.join(a, &.{ dir, "config.json" }) catch return;
+    defer a.free(config);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(64 << 20)) catch return;
+    defer a.free(text);
+    if (!matchesConfig(a, text, false))
+        return p.reject("--expert-cache-bytes: this folder has no ModelOpt NVFP4 routed experts");
 }
 
 pub const Options = struct {
@@ -52,17 +98,22 @@ pub const Options = struct {
     enable_prefix_cache: bool = true,
     /// Rows a prompt pass reads, 1 to 16: fewer need less state and scratch, more passes.
     window: usize = 8,
-    /// Routed-expert cache limit; Vulkan has no such cache yet, so all but 0 is refused.
+    /// Routed-expert pool limit in bytes (required for ModelOpt NVFP4 on Vulkan; 0 for packed TFP6).
     expert_cache_bytes: u64 = 0,
 
     pub fn check(o: Options, p: *Problem) !void {
         if (o.window == 0 or o.window > 16) return p.reject("--window");
-        if (o.expert_cache_bytes != 0) return p.reject("expert_cache_bytes");
     }
 
     pub fn engine(o: Options, budget: u64, p: *Problem) !admission.Options {
         try o.check(p);
-        return .{ .capacity = o.context, .window = @min(o.window, o.context), .budget = budget };
+        return .{
+            .capacity = o.context,
+            .window = @min(o.window, o.context),
+            .budget = budget,
+            .unmapped = @import("builtin").abi == .android,
+            .expert_cache_bytes = o.expert_cache_bytes,
+        };
     }
 };
 
@@ -145,6 +196,14 @@ pub const Session = struct {
         return s.engine.healthy();
     }
 
+    pub fn expertPoolSlots(s: *const Session) usize {
+        return if (s.engine.gpu.nvfp4_pool) |*pool| pool.plan.pool.slots else 0;
+    }
+
+    pub fn expertPoolLimitBytes(s: *const Session) u64 {
+        return if (s.engine.gpu.nvfp4_pool) |*pool| pool.limit_bytes else 0;
+    }
+
     fn elapsed(s: *Session, from: std.Io.Timestamp) f64 {
         return @as(f64, @floatFromInt(from.durationTo(std.Io.Clock.awake.now(s.io)).toNanoseconds())) / 1e6;
     }
@@ -183,4 +242,57 @@ pub fn generate(a: std.mem.Allocator, io: std.Io, dir: []const u8, tokens: []con
     const s = try Session.open(a, io, dir, opts, p);
     defer s.close();
     _ = try s.generate(tokens, opts.max_tokens, p, downstream);
+}
+
+test "Vulkan NVFP4 pool standalone Options.engine forwards limit/window/unmapped and Session reports pool limit and slots" {
+    const t = std.testing;
+    var p: Problem = .{};
+
+    // Options.engine forwards expert_cache_bytes verbatim, clamps window to context, and sets android unmapped.
+    const opts_fixed: Options = .{
+        .context = 1024,
+        .max_tokens = 16,
+        .device = null,
+        .budget = null,
+        .window = 4,
+        .expert_cache_bytes = 113_246_208,
+    };
+    const adm_fixed = try opts_fixed.engine(10 * (1 << 30), &p);
+    try t.expectEqual(@as(usize, 1024), adm_fixed.capacity);
+    try t.expectEqual(@as(usize, 4), adm_fixed.window);
+    try t.expectEqual(@as(u64, 10 * (1 << 30)), adm_fixed.budget);
+    try t.expectEqual(@import("builtin").abi == .android, adm_fixed.unmapped);
+    try t.expectEqual(@as(u64, 113_246_208), adm_fixed.expert_cache_bytes);
+
+    const opts_clamp: Options = .{
+        .context = 2,
+        .max_tokens = 1,
+        .device = null,
+        .budget = null,
+        .window = 8,
+        .expert_cache_bytes = std.math.maxInt(u64),
+    };
+    const adm_clamp = try opts_clamp.engine(4 * (1 << 30), &p);
+    try t.expectEqual(@as(usize, 2), adm_clamp.window);
+    try t.expectEqual(std.math.maxInt(u64), adm_clamp.expert_cache_bytes);
+
+    // Session.expertPoolSlots and Session.expertPoolLimitBytes report 0 when absent and exact pool values when present.
+    var eng: Gpu.Engine = undefined;
+    eng.gpu.nvfp4_pool = null;
+    var s: Session = undefined;
+    s.engine = &eng;
+    try t.expectEqual(@as(usize, 0), s.expertPoolSlots());
+    try t.expectEqual(@as(u64, 0), s.expertPoolLimitBytes());
+
+    var pool_val: @import("src/families/qwen4/vulkan_nvfp4_pool.zig").Experts = undefined;
+    pool_val.limit_bytes = 113_246_208;
+    pool_val.plan.pool.slots = 64;
+    eng.gpu.nvfp4_pool = pool_val;
+    try t.expectEqual(@as(usize, 64), s.expertPoolSlots());
+    try t.expectEqual(@as(u64, 113_246_208), s.expertPoolLimitBytes());
+
+    eng.gpu.nvfp4_pool.?.limit_bytes = 1_206_779_904;
+    eng.gpu.nvfp4_pool.?.plan.pool.slots = 682;
+    try t.expectEqual(@as(usize, 682), s.expertPoolSlots());
+    try t.expectEqual(@as(u64, 1_206_779_904), s.expertPoolLimitBytes());
 }

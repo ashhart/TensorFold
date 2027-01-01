@@ -18,6 +18,7 @@ pub fn options(b: *std.Build) Options {
 
 /// Declared with or without -Dvulkan=true: the source-only host tests need no SDK, shader compiler or device.
 pub fn sourceTests(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.Optimize, o: Options) void {
+    @import("vulkan_nvfp4.zig").hostTests(b, all);
     @import("qwen4_android.zig").steps(b, optimize, o);
     const loader = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/loader.zig"), .target = b.graph.host }) });
     const loader_step = b.step("test-vulkan-loader-host", "The Vulkan loader's file name on every target, without an SDK");
