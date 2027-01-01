@@ -85,6 +85,28 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8, fail: *Fail) Error!Node
 }
 
 const max_depth = 256;
+const simd_width = 16;
+const SimdVec = @Vector(simd_width, u8);
+const SimdMask = u16;
+
+fn scanPlainString(text: []const u8, start: usize) usize {
+    var i = start;
+    while (text.len - i >= simd_width) {
+        const blk: SimdVec = text[i..][0..simd_width].*;
+        const m_lo: SimdMask = @bitCast(blk < @as(SimdVec, @splat(0x20)));
+        const m_hi: SimdMask = @bitCast(blk > @as(SimdVec, @splat(0x7E)));
+        const m_q: SimdMask = @bitCast(blk == @as(SimdVec, @splat('"')));
+        const m_bs: SimdMask = @bitCast(blk == @as(SimdVec, @splat('\\')));
+        const mask = m_lo | m_hi | m_q | m_bs;
+        if (mask != 0) return i + @ctz(mask);
+        i += simd_width;
+    }
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (c < 0x20 or c > 0x7E or c == '"' or c == '\\') break;
+    }
+    return i;
+}
 
 const Parser = struct {
     arena: std.mem.Allocator,
@@ -135,16 +157,24 @@ const Parser = struct {
 
     fn members(p: *Parser, depth: usize) Error![]const Member {
         p.at += 1;
-        var out: std.ArrayList(Member) = .empty;
         if (p.peek() == '}') {
             p.at += 1;
             return &.{};
         }
+        var stack: [16]Member = undefined;
+        var stack_len: usize = 0;
+        var heap: std.ArrayList(Member) = .empty;
         while (true) {
             if (p.peek() != '"') return p.refuse("a key expected");
             const at = p.at;
             const key = try p.str();
-            if (out.items.len > 0) switch (std.mem.order(u8, out.items[out.items.len - 1].key, key)) {
+            const prev_key: ?[]const u8 = if (heap.items.len != 0)
+                heap.items[heap.items.len - 1].key
+            else if (stack_len != 0)
+                stack[stack_len - 1].key
+            else
+                null;
+            if (prev_key) |pk| switch (std.mem.order(u8, pk, key)) {
                 .lt => {},
                 .eq => {
                     p.fail.* = .{ .at = at, .what = "duplicate key" };
@@ -156,10 +186,21 @@ const Parser = struct {
                 },
             };
             try p.expect(':');
-            try out.append(p.arena, .{ .key = key, .at = at, .node = try p.value(depth + 1) });
+            const m: Member = .{ .key = key, .at = at, .node = try p.value(depth + 1) };
+            if (heap.items.len == 0 and stack_len < stack.len) {
+                stack[stack_len] = m;
+                stack_len += 1;
+            } else {
+                if (heap.items.len == 0) {
+                    try heap.ensureTotalCapacity(p.arena, stack.len * 2);
+                    heap.appendSliceAssumeCapacity(stack[0..stack_len]);
+                }
+                try heap.append(p.arena, m);
+            }
             if (p.peek() == '}') {
                 p.at += 1;
-                return out.toOwnedSlice(p.arena);
+                if (heap.items.len == 0) return p.arena.dupe(Member, stack[0..stack_len]);
+                return heap.toOwnedSlice(p.arena);
             }
             try p.expect(',');
         }
@@ -167,16 +208,29 @@ const Parser = struct {
 
     fn items(p: *Parser, depth: usize) Error![]const Node {
         p.at += 1;
-        var out: std.ArrayList(Node) = .empty;
         if (p.peek() == ']') {
             p.at += 1;
             return &.{};
         }
+        var stack: [16]Node = undefined;
+        var stack_len: usize = 0;
+        var heap: std.ArrayList(Node) = .empty;
         while (true) {
-            try out.append(p.arena, try p.value(depth + 1));
+            const n = try p.value(depth + 1);
+            if (heap.items.len == 0 and stack_len < stack.len) {
+                stack[stack_len] = n;
+                stack_len += 1;
+            } else {
+                if (heap.items.len == 0) {
+                    try heap.ensureTotalCapacity(p.arena, stack.len * 2);
+                    heap.appendSliceAssumeCapacity(stack[0..stack_len]);
+                }
+                try heap.append(p.arena, n);
+            }
             if (p.peek() == ']') {
                 p.at += 1;
-                return out.toOwnedSlice(p.arena);
+                if (heap.items.len == 0) return p.arena.dupe(Node, stack[0..stack_len]);
+                return heap.toOwnedSlice(p.arena);
             }
             try p.expect(',');
         }
@@ -185,7 +239,17 @@ const Parser = struct {
     /// A string in its one canonical spelling, unescaped to WTF-8.
     fn str(p: *Parser) Error![]const u8 {
         p.at += 1;
+        const start = p.at;
+        const first_stop = scanPlainString(p.text, start);
+        p.at = first_stop;
+        const first_c = p.peek() orelse return p.refuse("unterminated string");
+        if (first_c == '"') {
+            p.at += 1;
+            return p.text[start..first_stop];
+        }
+        if (first_c != '\\') return p.refuse("a character a canonical string escapes");
         var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(p.arena, p.text[start..first_stop]);
         while (true) {
             const c = p.peek() orelse return p.refuse("unterminated string");
             switch (c) {
@@ -195,8 +259,9 @@ const Parser = struct {
                 },
                 '\\' => try p.escape(&out),
                 0x20...0x21, 0x23...0x5B, 0x5D...0x7E => {
-                    try out.append(p.arena, c);
-                    p.at += 1;
+                    const run_end = scanPlainString(p.text, p.at);
+                    try out.appendSlice(p.arena, p.text[p.at..run_end]);
+                    p.at = run_end;
                 },
                 else => return p.refuse("a character a canonical string escapes"),
             }
@@ -395,4 +460,57 @@ test "FITQ header: only the canonical spelling parses" {
     };
     for (bad) |t| try expectRefused(t, error.HeaderNotCanonical);
     try expectRefused("{\"a\":1,\"a\":1}", error.DuplicateKey);
+}
+
+test "FITQ header: SIMD unescaped string borrows zero-alloc, large objects/arrays spill, and OOM cleans up" {
+    const gpa = std.testing.allocator;
+    // Unescaped top-level string allocates zero bytes in the arena.
+    var zero = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 0 });
+    var fail: Fail = .{};
+    const plain = "\"0123456789abcdef0123456789abcdef_model.layers.0.weight\"";
+    const s_node = try parse(zero.allocator(), plain, &fail);
+    try std.testing.expectEqualStrings(plain[1 .. plain.len - 1], s_node.string().?);
+    try std.testing.expectEqual(@as(usize, 0), zero.alloc_index);
+
+    // Invalid non-canonical byte at every SIMD lane 0..19 reports exact fail.at offset.
+    var bad_buf: [32]u8 = undefined;
+    for (0..20) |lane| {
+        bad_buf[0] = '"';
+        @memset(bad_buf[1 .. 1 + lane], 'a');
+        bad_buf[1 + lane] = 0x7f;
+        bad_buf[2 + lane] = '"';
+        var f: Fail = .{};
+        try std.testing.expectError(error.HeaderNotCanonical, parse(zero.allocator(), bad_buf[0 .. 3 + lane], &f));
+        try std.testing.expectEqual(1 + lane, f.at);
+    }
+
+    // >16 members and >16 array items exercise stack->heap spill identically.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var doc: std.ArrayList(u8) = .empty;
+    try doc.append(a, '{');
+    for (0..22) |i| {
+        if (i > 0) try doc.append(a, ',');
+        try doc.print(a, "\"k{d:0>2}\":[", .{i});
+        for (0..20) |j| {
+            if (j > 0) try doc.append(a, ',');
+            try doc.print(a, "{d}", .{j});
+        }
+        try doc.append(a, ']');
+    }
+    try doc.append(a, '}');
+    const parsed = try parse(a, doc.items, &fail);
+    try std.testing.expectEqual(@as(usize, 22), parsed.object().?.len);
+    try std.testing.expectEqual(@as(usize, 20), parsed.get("k21").?.v.array.len);
+    try std.testing.expectEqual(@as(?u64, 19), parsed.get("k21").?.v.array[19].uint());
+
+    try std.testing.checkAllAllocationFailures(gpa, struct {
+        fn run(failing: std.mem.Allocator, text: []const u8) !void {
+            var ar: std.heap.ArenaAllocator = .init(failing);
+            defer ar.deinit();
+            var f: Fail = .{};
+            _ = try parse(ar.allocator(), text, &f);
+        }
+    }.run, .{doc.items});
 }

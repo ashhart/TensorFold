@@ -31,14 +31,16 @@ pub fn build(cx: *Cx, rf: Value) errors.Refused![]const u8 {
     if (list != .array or list.array.len == 0) return cx.refuse(no_structures);
     if (list.array.len > most) return cx.fail(.request, field ++ " takes at most {d} structures", .{most});
     const tags = try a.alloc(Value, list.array.len);
-    const begins = try a.alloc([]const u8, list.array.len);
+    var begins_buf: [most][]const u8 = undefined;
+    const begins = begins_buf[0..list.array.len];
     const ws = try json.intValue(a, blanks);
+    var where_buf: [64]u8 = undefined;
     for (list.array, tags, begins, 0..) |s, *tag, *begin, i| {
         if (s != .object) return cx.fail(.request, field ++ " structures[{d}] must be an object with begin, schema and end", .{i});
         begin.* = try tagText(cx, s.get("begin"), i, "begin");
         const end = try tagText(cx, s.get("end"), i, "end");
         const raw = s.field("schema") orelse return cx.fail(.request, field ++ " structures[{d}] needs schema (a JSON schema object)", .{i});
-        const where = try std.fmt.allocPrint(a, field ++ " structures[{d}].schema", .{i});
+        const where = std.fmt.bufPrint(&where_buf, field ++ " structures[{d}].schema", .{i}) catch unreachable;
         const content = try node(a, "json_schema", &.{ .{ "json_schema", try grammar.schemaValue(cx, raw, where) }, .{ "max_whitespace_cnt", ws } });
         tag.* = try node(a, "tag", &.{ .{ "begin", .{ .string = begin.* } }, .{ "content", content }, .{ "end", .{ .string = end } } });
     }
@@ -62,14 +64,18 @@ fn tagText(cx: *Cx, v: ?Value, i: usize, key: []const u8) errors.Refused![]const
 
 /// Without triggers: each distinct begin no shorter begin starts, so every begin starts with exactly one trigger.
 fn defaults(a: Allocator, begins: []const []const u8) Allocator.Error!Value {
-    var out: std.ArrayList(Value) = .empty;
+    var out_buf: [most]Value = undefined;
+    var n: usize = 0;
     for (begins, 0..) |b, i| {
         const held = for (begins, 0..) |x, j| {
             if (std.mem.startsWith(u8, b, x) and (x.len < b.len or j < i)) break true;
         } else false;
-        if (!held) try out.append(a, .{ .string = b });
+        if (!held) {
+            out_buf[n] = .{ .string = b };
+            n += 1;
+        }
     }
-    return .{ .array = out.items };
+    return .{ .array = try a.dupe(Value, out_buf[0..n]) };
 }
 
 /// Given triggers: distinct, each starting some begin, and every begin starting with exactly one (as xgrammar needs).
@@ -208,4 +214,32 @@ test "structural_tag: requests without it get the spec they get today" {
     }
     try std.testing.expectError(error.Refused, specOf(&cx, "{\"response_format\":{\"type\":\"bogus\"}}"));
     try std.testing.expectEqualStrings("response_format type must be text, json_object or json_schema, not 'bogus'", cx.message);
+}
+
+test "structural_tag: max-64 structures, default trigger deduplication, and OOM cleanup" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var body: std.ArrayList(u8) = .empty;
+    try body.appendSlice(a, head ++ ",\"structures\":[");
+    for (0..most) |i| {
+        if (i > 0) try body.append(a, ',');
+        try body.print(a, "{{\"begin\":\"<t{d:0>2}>\",\"schema\":{{\"type\":\"object\"}},\"end\":\"</t{d:0>2}>\"}}", .{ i, i });
+    }
+    try body.appendSlice(a, "]}}");
+    var cx: Cx = .{ .a = a };
+    const s = (try specOf(&cx, body.items)).?;
+    const v = (try json.parse(a, s.text)).ok;
+    try std.testing.expectEqual(@as(usize, most), v.get("format").?.get("triggers").?.array.len);
+
+    const parsed_body = (try json.parse(a, head ++ ",\"structures\":[" ++ weather ++ "," ++ time ++ "]}}")).ok;
+    try std.testing.checkAllAllocationFailures(gpa, struct {
+        fn run(failing: Allocator, req: Value) !void {
+            var ar: std.heap.ArenaAllocator = .init(failing);
+            defer ar.deinit();
+            var c: Cx = .{ .a = ar.allocator() };
+            _ = try grammar.spec(&c, req);
+        }
+    }.run, .{parsed_body});
 }

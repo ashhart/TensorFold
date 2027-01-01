@@ -17,6 +17,37 @@ pub const Source = struct { path: [:0]const u8, memory: []const u8 };
 /// A piece: `len` bytes at file offset `lo` (4 KiB-aligned) of `file`, read to `dst` within the arena.
 const Piece = struct { file: usize, lo: u64, len: usize, dst: usize };
 const Range = struct { file: usize, lo: u64, hi: u64 };
+const ViewLoc = struct { file: usize, lo: u64 };
+
+fn StackList(comptime T: type, comptime N: usize) type {
+    return struct {
+        const Self = @This();
+        stack: [N]T = undefined,
+        stack_len: usize = 0,
+        heap: std.ArrayList(T) = .empty,
+
+        fn deinit(s: *Self, gpa: std.mem.Allocator) void {
+            s.heap.deinit(gpa);
+        }
+
+        fn items(s: *Self) []T {
+            return if (s.heap.items.len != 0) s.heap.items else s.stack[0..s.stack_len];
+        }
+
+        fn append(s: *Self, gpa: std.mem.Allocator, val: T) !void {
+            if (s.heap.items.len == 0 and s.stack_len < N) {
+                s.stack[s.stack_len] = val;
+                s.stack_len += 1;
+                return;
+            }
+            if (s.heap.items.len == 0) {
+                try s.heap.ensureTotalCapacity(gpa, N * 2);
+                s.heap.appendSliceAssumeCapacity(s.stack[0..s.stack_len]);
+            }
+            try s.heap.append(gpa, val);
+        }
+    };
+}
 
 /// TF_LOAD_DIRECT=0 leaves loaders on their mappings; direct_io owns the switch.
 pub const enabled = direct_io.enabled;
@@ -38,22 +69,27 @@ pub const Gather = struct {
     /// Each non-empty view re-read from its source's file into the arena and pointed there, until the next read.
     pub fn read(g: *Gather, sources: []const Source, views: []const *[]const u8) !void {
         if (sources.len > max_sources) return error.TooManySources;
-        var ranges: std.ArrayList(Range) = .empty;
+        var ranges: StackList(Range, 64) = .{};
         defer ranges.deinit(g.gpa);
+        var locs: StackList(ViewLoc, 64) = .{};
+        defer locs.deinit(g.gpa);
         for (views) |v| {
             if (v.len == 0) continue;
             const file = locate(sources, v.*) orelse return error.UnmappedView;
             const lo: u64 = @intFromPtr(v.ptr) - @intFromPtr(sources[file].memory.ptr);
             try ranges.append(g.gpa, .{ .file = file, .lo = lo, .hi = lo + v.len });
+            try locs.append(g.gpa, .{ .file = file, .lo = lo });
         }
-        if (ranges.items.len == 0) return;
-        std.mem.sort(Range, ranges.items, {}, lower);
+        const range_items = ranges.items();
+        if (range_items.len == 0) return;
+        std.mem.sort(Range, range_items, {}, lower);
         // joined ranges, each laid out in the arena from its 4 KiB-aligned start so a view keeps its offset in it
-        var joined: std.ArrayList(Range) = .empty;
+        var joined: StackList(Range, 32) = .{};
         defer joined.deinit(g.gpa);
-        for (ranges.items) |r| {
-            if (joined.items.len > 0) {
-                const last = &joined.items[joined.items.len - 1];
+        for (range_items) |r| {
+            const j_items = joined.items();
+            if (j_items.len > 0) {
+                const last = &j_items[j_items.len - 1];
                 if (last.file == r.file and r.lo <= last.hi + join_gap) {
                     last.hi = @max(last.hi, r.hi);
                     continue;
@@ -61,12 +97,15 @@ pub const Gather = struct {
             }
             try joined.append(g.gpa, .{ .file = r.file, .lo = std.mem.alignBackward(u64, r.lo, direct_io.alignment), .hi = r.hi });
         }
-        var pieces: std.ArrayList(Piece) = .empty;
+        const joined_items = joined.items();
+        var pieces: StackList(Piece, 64) = .{};
         defer pieces.deinit(g.gpa);
-        var bases = try g.gpa.alloc(usize, joined.items.len);
-        defer g.gpa.free(bases);
+        var bases_stack: [32]usize = undefined;
+        const bases_heap: ?[]usize = if (joined_items.len <= bases_stack.len) null else try g.gpa.alloc(usize, joined_items.len);
+        defer if (bases_heap) |h| g.gpa.free(h);
+        const bases = if (bases_heap) |h| h else bases_stack[0..joined_items.len];
         var at: usize = 0;
-        for (joined.items, 0..) |j, k| {
+        for (joined_items, 0..) |j, k| {
             bases[k] = at;
             var lo = j.lo;
             while (lo < j.hi) : (lo = @min(lo + chunk, j.hi)) {
@@ -80,14 +119,16 @@ pub const Gather = struct {
             g.arena = &.{};
             g.arena = try g.gpa.alignedAlloc(u8, .fromByteUnits(direct_io.alignment), at);
         }
-        try readAll(g, sources, pieces.items);
+        try readAll(g, sources, pieces.items());
         // every view into its joined range's copy: joined ranges are sorted like the views' ranges
+        const loc_items = locs.items();
+        var loc_i: usize = 0;
         for (views) |v| {
             if (v.len == 0) continue;
-            const file = locate(sources, v.*).?;
-            const lo: u64 = @intFromPtr(v.ptr) - @intFromPtr(sources[file].memory.ptr);
-            const k = find(joined.items, file, lo);
-            const off = bases[k] + @as(usize, @intCast(lo - joined.items[k].lo));
+            const loc = loc_items[loc_i];
+            loc_i += 1;
+            const k = find(joined_items, loc.file, loc.lo);
+            const off = bases[k] + @as(usize, @intCast(loc.lo - joined_items[k].lo));
             v.* = g.arena[off..][0..v.len];
         }
     }
@@ -358,4 +399,51 @@ test "a view outside every mapping is refused" {
     var g = Gather.init(gpa, 2);
     defer g.deinit();
     try std.testing.expectError(error.UnmappedView, g.read(&sources, &.{&v}));
+}
+
+test "steady-state Gather.read allocates zero temporary buffers and >64 views spill cleanly" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const n = 256 * 1024;
+    const bytes = try gpa.alloc(u8, n);
+    defer gpa.free(bytes);
+    for (bytes, 0..) |*b, i| b.* = @truncate(i * 31 + 7);
+    try tmp.dir.writeFile(io, .{ .sub_path = "many.bin", .data = bytes });
+    const real = try tmp.dir.realPathFileAlloc(io, "many.bin", gpa);
+    defer gpa.free(real);
+    const path = try gpa.dupeSentinel(u8, real, 0);
+    defer gpa.free(path);
+    const sources = [_]Source{.{ .path = path, .memory = bytes }};
+
+    // Steady-state small gather uses zero heap allocations once arena is warm.
+    var g = Gather.init(gpa, 2);
+    defer g.deinit();
+    var v0: []const u8 = bytes[13..1024];
+    try g.read(&sources, &.{&v0});
+    try std.testing.expectEqualSlices(u8, bytes[13..1024], v0);
+    {
+        var zero = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 0 });
+        g.gpa = zero.allocator();
+        defer g.gpa = gpa;
+        var v1: []const u8 = bytes[100..900];
+        try g.read(&sources, &.{&v1});
+        try std.testing.expectEqual(@as(usize, 0), zero.alloc_index);
+        try std.testing.expectEqualSlices(u8, bytes[100..900], v1);
+    }
+
+    // >64 views spill StackList(Range/ViewLoc, 64) to heap cleanly.
+    var views: [70][]const u8 = undefined;
+    var ptrs: [70]*[]const u8 = undefined;
+    for (&views, &ptrs, 0..) |*vw, *pt, i| {
+        const rev = 69 - i;
+        vw.* = bytes[rev * 2048 + 3 ..][0..512];
+        pt.* = vw;
+    }
+    try g.read(&sources, &ptrs);
+    for (views, 0..) |vw, i| {
+        const rev = 69 - i;
+        try std.testing.expectEqualSlices(u8, bytes[rev * 2048 + 3 ..][0..512], vw);
+    }
 }
