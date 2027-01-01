@@ -76,8 +76,16 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
             try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(sigmoid) }, Fake.args[3..7]);
         }
     };
-    // not SM120 (sm_121 here): the image holds the kernel, serving keeps the staged 32x16 kernel and its grid
+    // SM121 (DGX Spark GB10): serving dispatches the 64x16 kernel for both served 2048-row prompt shapes
     k.prompt_64x16_served = ops.servesPrompt64x16(121);
+    for ([_][2]usize{ .{ 3072, 2304 }, .{ 2304, 3072 } }) |shape| {
+        try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
+        try std.testing.expectEqual(@as(usize, 16), Fake.function);
+        try std.testing.expectEqual([3]u32{ 32, @intCast(shape[0] / 16), 1 }, Fake.grid);
+        try std.testing.expectEqualSlices(u64, &.{ 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], 0 }, Fake.args[0..7]);
+    }
+    // non-SM12x (sm_90 here): the image holds the kernel, serving keeps the staged 32x16 kernel and its grid
+    k.prompt_64x16_served = ops.servesPrompt64x16(90);
     for ([_][2]usize{ .{ 3072, 2304 }, .{ 2304, 3072 } }) |shape| {
         try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
         try std.testing.expectEqual(@as(usize, 13), Fake.function);
@@ -93,8 +101,9 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     const bare = ops.contractKernels(&k);
     try ops.rowdot(&bare, stream, 0x1000, 0x2000, 0x3000, 2048, 3072, 2304, true, false);
     try std.testing.expectEqual(@as(usize, 13), Fake.function);
-    for ([_]u32{ 80, 86, 89, 90, 100, 110, 121 }) |cap| try std.testing.expect(!ops.servesPrompt64x16(cap));
+    for ([_]u32{ 80, 86, 89, 90, 100, 110 }) |cap| try std.testing.expect(!ops.servesPrompt64x16(cap));
     try std.testing.expect(ops.servesPrompt64x16(120));
+    try std.testing.expect(ops.servesPrompt64x16(121));
 }
 
 test "rowdot dispatch streams 8 MiB+ weights, the 16-row tile past a stream block's 8 rows" {
