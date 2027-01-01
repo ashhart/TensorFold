@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Protect shared system-prompt and branch-point slots from cache eviction while preserving longest pre-edit checkpoints (#12997)
+
 - Fail closed with structured JSON 500/503 error responses on request-arena OOM across chat, responses, embeddings, and switch routes (#12995)
 
 - Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
