@@ -93,3 +93,40 @@ test "a tree shaped as a chain takes the grammar's own drafts as chain rows, and
         try std.testing.expectEqual(@as(usize, 0), g.at);
     }
 }
+
+test "forced think-close terminating an active grammar with logprobs completes without OOB" {
+    var cfg = try et.model();
+    defer cfg.deinit(gpa);
+    var target: fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: fake.FixedClock = .{};
+    var engine = Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer engine.deinit();
+    const prompt = [_]u32{ 3, 1, 4, 1, 5 };
+    var g: Spell = .{ .want = &.{ 5, 8 } };
+    var k: grammar.Constraint = .init(g.rules(), (fake.vocab + 31) / 32, null);
+    // Token 5 prefill, think_budget of 2 forces think_close[0]=8 then queues forced [96, 7, 11]; 96 terminates Spell.
+    var s = try sm.Stream.init(gpa, .{
+        .id = "forced-lp",
+        .prompt = &prompt,
+        .max_new = 10,
+        .eos = &.{96},
+        .drafts = true,
+        .grammar = &k,
+        .think_budget = 2,
+        .think_close = &.{ 8, 96, 7, 11 },
+        .think_open = true,
+        .logprobs = 0,
+    });
+    defer s.deinit(gpa);
+    try engine.addStream(&s);
+    var steps: usize = 0;
+    while (engine.activeCount() > 0) {
+        try std.testing.expect(steps < 16);
+        try engine.step();
+        steps += 1;
+    }
+    try std.testing.expectEqual(sm.Reason.stop, s.reason);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 8, 96 }, s.emitted());
+    try std.testing.expectEqual(s.emitted().len, s.rows.items.len);
+}
