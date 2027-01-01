@@ -100,3 +100,35 @@ test "whitespace_clean collapses runs and trims without touching other character
         try std.testing.expectEqualStrings(case[1], out);
     }
 }
+
+test "basic_clean plain fast path makes one allocation and whitespace_clean SIMD matches ASCII boundaries" {
+    var one = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
+    const plain = try basic(one.allocator(), "   plain ascii prompt without ampersands   ");
+    defer one.allocator().free(plain);
+    try std.testing.expectEqualStrings("plain ascii prompt without ampersands", plain);
+    try std.testing.expectEqual(@as(usize, 1), one.alloc_index);
+
+    // Non-space control bytes (0x01, 0x07, 0x7f) stay intact while 0x1c..0x1f collapse to ASCII space.
+    const a = std.testing.allocator;
+    const ctrl = try spaced(a, "  0123456789abcdef012345\x1c\x1d\x1e\x1f0123456789abcdef\x07end  ");
+    defer a.free(ctrl);
+    try std.testing.expectEqualStrings("0123456789abcdef012345 0123456789abcdef\x07end", ctrl);
+
+    // SIMD word-run boundary offsets 0..35 with trailing whitespace and UTF-8.
+    var buf: [64]u8 = undefined;
+    for (0..36) |n| {
+        @memset(buf[0..n], 'x');
+        buf[n] = '\t';
+        buf[n + 1] = ' ';
+        buf[n + 2] = 'y';
+        const got = try spaced(a, buf[0 .. n + 3]);
+        defer a.free(got);
+        if (n == 0) {
+            try std.testing.expectEqualStrings("y", got);
+        } else {
+            try std.testing.expectEqual(n + 2, got.len);
+            try std.testing.expectEqual(@as(u8, ' '), got[n]);
+            try std.testing.expectEqual(@as(u8, 'y'), got[n + 1]);
+        }
+    }
+}

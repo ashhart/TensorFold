@@ -129,14 +129,37 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, route: []const u8) void {
     routes.sendValue(conn, a, cx.status(), .{ .object = wrapped });
 }
 
+fn writeU32Dec(dst: []u8, v: u32) usize {
+    var tmp: [10]u8 = undefined;
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        tmp[n] = @intCast('0' + (x % 10));
+        n += 1;
+        x /= 10;
+        if (x == 0) break;
+    }
+    for (0..n) |i| dst[i] = tmp[n - 1 - i];
+    return n;
+}
+
 /// The reply's token ids hashed: drafted and ``"draft": false`` replies must match.
 pub fn tokenSha256(tokens: []const u32) [64]u8 {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
-    var buf: [16]u8 = undefined;
+    var buf: [512]u8 = undefined;
+    var len: usize = 0;
     for (tokens, 0..) |t, i| {
-        if (i > 0) h.update(",");
-        h.update(std.fmt.bufPrint(&buf, "{d}", .{t}) catch unreachable);
+        if (len + 11 > buf.len) {
+            h.update(buf[0..len]);
+            len = 0;
+        }
+        if (i > 0) {
+            buf[len] = ',';
+            len += 1;
+        }
+        len += writeU32Dec(buf[len..], t);
     }
+    if (len > 0) h.update(buf[0..len]);
     var d: [32]u8 = undefined;
     h.final(&d);
     return std.fmt.bytesToHex(d, .lower);

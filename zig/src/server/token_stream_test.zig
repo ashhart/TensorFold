@@ -504,3 +504,26 @@ test "token stream: capabilities advertise the implemented wire version" {
     try std.testing.expectEqual(@as(usize, 1), versions.len);
     try std.testing.expectEqual(@as(i64, 1), versions[0].integer);
 }
+
+test "tokenSha256 batched stack buffer matches scalar per-token SHA-256 across chunk boundaries" {
+    const tokens_mod = @import("tokens.zig");
+    var ids: [600]u32 = undefined;
+    const edge = [_]u32{ 0, 1, 9, 10, 99, 100, 999, 1000, 65535, 1000000, 0x7fffffff, 0xffffffff };
+    for (&ids, 0..) |*slot, i| {
+        slot.* = if (i < edge.len) edge[i] else @intCast((i * 2654435761) & 0xffffffff);
+    }
+    for ([_]usize{ 0, 1, 2, 12, 64, 127, 255, 600 }) |n| {
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        var num: [16]u8 = undefined;
+        for (ids[0..n], 0..) |id, i| {
+            if (i > 0) h.update(",");
+            h.update(std.fmt.bufPrint(&num, "{d}", .{id}) catch unreachable);
+        }
+        var d: [32]u8 = undefined;
+        h.final(&d);
+        const want = std.fmt.bytesToHex(d, .lower);
+        const got = tokens_mod.tokenSha256(ids[0..n]);
+        try std.testing.expectEqualStrings(&want, &got);
+        try std.testing.expectEqualStrings(want[0..12], &tokens_mod.tokenSha(ids[0..n]));
+    }
+}
