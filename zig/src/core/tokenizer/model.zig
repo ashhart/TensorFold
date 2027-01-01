@@ -117,6 +117,7 @@ pub const Model = struct {
         }
         if (pending_unk) |u| try symbols.append(a, .{ .id = u, .prev = 0, .next = 0 });
         const syms = symbols.items;
+        if (syms.len > std.math.maxInt(i32)) return error.InvalidTokenizer;
         for (syms, 0..) |*s, k| {
             s.prev = @as(i32, @intCast(k)) - 1;
             s.next = if (k + 1 < syms.len) @intCast(k + 1) else -1;
@@ -211,9 +212,10 @@ fn loadUnigramVocab(keep: Allocator, scratch: Allocator, scanner: *std.json.Scan
             .number => |n| std.fmt.parseFloat(f64, n) catch return error.InvalidTokenizer,
             else => return error.InvalidTokenizer,
         };
+        if (!std.math.isFinite(score)) return error.InvalidTokenizer;
         if (try scanner.next() != .array_end) return error.InvalidTokenizer;
+        if (pieces.items.len > max_id) return error.InvalidTokenizer;
         const at: u32 = @intCast(pieces.items.len);
-        if (at > max_id) return error.InvalidTokenizer;
         try vocab.put(piece, at);
         try tokens.put(at, piece);
         try pieces.append(scratch, piece);
@@ -310,12 +312,16 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
         } else if (std.mem.eql(u8, key, "ignore_merges")) {
             model.ignore_merges = try nextBool(scanner);
         } else if (std.mem.eql(u8, key, "max_input_chars_per_word")) {
-            model.max_chars = (try nextCount(scanner)) orelse 100;
+            model.max_chars = if (try nextCount(scanner)) |n| std.math.cast(usize, n) orelse return error.InvalidTokenizer else 100;
         } else if (std.mem.eql(u8, key, "dropout")) {
             // BPE dropout samples merges at random, so no exact encoding exists.
             switch (try scanner.next()) {
                 .null => {},
-                .number => |n| if ((std.fmt.parseFloat(f64, n) catch 1) > 0) return error.UnsupportedModel,
+                .number => |n| {
+                    const d = std.fmt.parseFloat(f64, n) catch return error.InvalidTokenizer;
+                    if (!std.math.isFinite(d) or d < 0) return error.InvalidTokenizer;
+                    if (d > 0) return error.UnsupportedModel;
+                },
                 else => return error.InvalidTokenizer,
             }
         } else try scanner.skipValue();
@@ -325,7 +331,7 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
     const defaults = Model.empty(model.kind);
     model.prefix = if (have_prefix) prefix else defaults.prefix;
     model.unk_token = if (have_unk) unk else if (model.kind == .wordlevel) "<unk>" else defaults.unk_token;
-    model.size = @intCast(vocab.count());
+    model.size = std.math.cast(u32, vocab.count()) orelse return error.InvalidTokenizer;
     if (model.kind == .unigram) {
         if (unigram_pieces.items.len == 0 or unigram_pieces.items.len != unigram_scores.items.len) return error.InvalidTokenizer;
         model.size = @intCast(unigram_pieces.items.len);
@@ -348,7 +354,8 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
     if (model.byte_fallback) model.byte_ids = unigram.byteIds(vocab);
     const skip = if (model.prefix) |p| p.len else 0;
     var joined: std.ArrayList(u8) = .empty;
-    try model.merges.ensureTotalCapacity(keep, @intCast(merges.items.len));
+    const merge_cap = std.math.cast(u32, merges.items.len) orelse return error.InvalidTokenizer;
+    try model.merges.ensureTotalCapacity(keep, merge_cap);
     for (merges.items, 0..) |m, rank| {
         const left = vocab.get(m[0]) orelse return error.InvalidTokenizer;
         const right = vocab.get(m[1]) orelse return error.InvalidTokenizer;
