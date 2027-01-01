@@ -243,8 +243,8 @@ __device__ __forceinline__ void tf_exl3q_beam1024_step(
 
 template <uint32_t TgThreads, uint32_t Halves>
 __device__ __forceinline__ void tf_exl3q_beam1024_impl(
-    const float* __restrict__ w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out,
-    uint8_t* __restrict__ pred_buf, const float* __restrict__ row_weights, const TfExl3qViterbiArgs& a) {
+    const float* w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out,
+    uint8_t* __restrict__ pred_buf, const float* row_weights, const TfExl3qViterbiArgs& a) {
   const uint32_t bid = blockIdx.x;
   if (bid >= a.batch_tiles) return;
   const uint32_t tid = threadIdx.x;
@@ -463,9 +463,10 @@ __device__ __forceinline__ void tf_exl3q_beam1024_impl(
 
 #define TF_EXL3Q_DEF_BEAM(NAME, HALVES) \
   extern "C" __global__ void __launch_bounds__(256) NAME( \
-      const float* __restrict__ w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out, \
-      const float* __restrict__ lut, uint8_t* __restrict__ pred_buf, const float* __restrict__ row_weights, \
+      const float* w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out, \
+      const float* lut, uint8_t* __restrict__ pred_buf, const float* row_weights, \
       TfExl3qViterbiArgs a) { \
+    tf_exl3q_pdl_enter(); \
     (void)lut; \
     tf_exl3q_beam1024_impl<256, HALVES>(w_in, w_hat, trellis_out, pred_buf, row_weights, a); \
   }

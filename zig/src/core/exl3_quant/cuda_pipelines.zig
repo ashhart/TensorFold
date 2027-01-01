@@ -6,6 +6,14 @@ const ops_fatbin align(16) = @embedFile("fatbin_exl3_quant_ops").*;
 const viterbi_fatbin align(16) = @embedFile("fatbin_exl3_quant_viterbi").*;
 const beam_fatbin align(16) = @embedFile("fatbin_exl3_quant_beam").*;
 
+/// Whether the active context's device supports Hopper+ programmatic dependent launches (sm_90+).
+pub fn dependentLaunches(d: *const cuda.Driver) bool {
+    var dev: cuda.abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+}
+
 /// Compiled CUDA modules and kernel functions for EXL3 quantization on sm_80+.
 pub const Pipelines = struct {
     ops_mod: cuda.Module,
@@ -30,6 +38,7 @@ pub const Pipelines = struct {
     beam_h7: cuda.Function,
     beam_h8: cuda.Function,
     beam_h10: cuda.Function,
+    pdl: bool = false,
 
     pub fn init(d: *const cuda.Driver) !Pipelines {
         var ops_mod = try cuda.Module.load(d, &ops_fatbin);
@@ -77,6 +86,7 @@ pub const Pipelines = struct {
             .beam_h7 = try beam_mod.function("tf_exl3q_viterbi_beam_h7"),
             .beam_h8 = try beam_mod.function("tf_exl3q_viterbi_beam_h8"),
             .beam_h10 = try beam_mod.function("tf_exl3q_viterbi_beam_h10"),
+            .pdl = dependentLaunches(d),
         };
     }
 
