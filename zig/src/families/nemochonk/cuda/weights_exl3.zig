@@ -101,14 +101,15 @@ pub fn loadValidatedExpertSuh(shards: *const Shards, prefix: []const u8, e_lo: u
 fn uploadBytes(d: *const Driver, stream: Stream, dst_ptr: u64, src: []const u8, h_stage: HostBuffer) !void {
     const cap = h_stage.bytes.len;
     var done: usize = 0;
+    errdefer if (done > 0) stream.synchronize() catch {};
     while (done < src.len) {
         const ch = @min(cap, src.len - done);
-        try stream.synchronize();
+        if (done > 0) try stream.synchronize();
         @memcpy(h_stage.bytes[0..ch], src[done..][0..ch]);
         try d.check(d.api.cuMemcpyHtoDAsync_v2(dst_ptr + done, h_stage.bytes.ptr, ch, stream.handle), "cuMemcpyHtoDAsync");
         done += ch;
     }
-    try stream.synchronize();
+    if (src.len > 0) try stream.synchronize();
 }
 
 /// Try to load a single 4.0/3.0 bpw mcg EXL3 dense weight, optionally sliced on 128-aligned N/K.
