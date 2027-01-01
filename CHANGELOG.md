@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enforce full prompt-cache key and state integrity checks on restore, rewind, and offloaded lookup (#12976)
+
 - build: install the grammar shared library beside dev server binaries
 
 - Metal FITQ 2.0: add 0-ULP row-invariant batched-decode planner and bounded-buffer encoder for 1 to 64 rows (#13021).
