@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse Glimmer CUDA tensor parallelism (`--tp 2`)** (#10514): adds two-rank CUDA tensor parallelism over NCCL for ModelOpt NVFP4 Muse Glimmer checkpoints with cross-platform rank environment filtering.
+
 - **Qwen4 Living Weights backward hardening** (#12954): adds checked shape/overflow validation, input-output alias rejection, `errdefer` non-finite cleanup, and binary64 adjoint verification in `living_backward.zig` (refs #1804).
 
 - **Unwired module cleanup batch 3** (#12952): removes four zero-caller modules (`multi_stream_spec`, `warm_pool`, `hetero_tp_plan`, `weight_readout`) and lowers the unwired-island baseline ratchet to 99.
