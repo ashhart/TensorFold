@@ -1,0 +1,62 @@
+{
+  "tool": "perf_receipt_server + bench_prompt16_smallm_tokens --lengths 2048 8192 --tokens 16, no drafter, --prompt-cache-gib 0 --parallel 1 --context 16384 --no-thinking --temperature 0",
+  "checkpoint_id": "swbiggart/Qwen4-35B-A3B-UTQ-3.92bpw-16G@e05050f1d124a7907b26663fcfa82a7b43cf4ef1",
+  "base_sha": "d7d1a71c763586b3e454f8a4c2328ef84cf2de4c",
+  "head_sha": "8b04a85f62d86f61eebb6c2b19571efa8a4e8079",
+  "base_binary_sha256": "0ffdfecd28969026e3e7acfdc79a2297e25085cdc32c30be3a0a2709f57c7f83",
+  "head_binary_sha256": "7a4aabe4433026de30550d3c226e26634d271d23bfcde03c7f2a7dc0cc2ac662",
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "ttft_s": {
+    "2048": {
+      "base": [
+        1.022845,
+        1.025868
+      ],
+      "head": [
+        0.91806,
+        0.917514
+      ]
+    },
+    "8192": {
+      "base": [
+        4.135242,
+        4.138079
+      ],
+      "head": [
+        3.703227,
+        3.704446
+      ]
+    }
+  },
+  "prefill_tok_s": {
+    "2048": {
+      "base": [
+        2002.26,
+        1996.36
+      ],
+      "head": [
+        2230.79,
+        2232.12
+      ]
+    },
+    "8192": {
+      "base": [
+        1981.02,
+        1979.66
+      ],
+      "head": [
+        2212.12,
+        2211.4
+      ]
+    }
+  },
+  "token_sha256": [
+    "3a3cfc361c39ea71c91262f03b885e896f3b99c62aec8447381bde92a2a0d788",
+    "91718366c117528dea91a62d9c2ad3caa2a39915fca18c17572aa995784fb653"
+  ]
+}
