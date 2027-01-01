@@ -5,6 +5,16 @@ const init_mod = @import("native_kernels_init.zig");
 const exl3_mod = @import("native_exl3.zig");
 const fitq2_exec = @import("native_fitq2_exec.zig");
 
+const FakeWindow = struct {
+    scores: fake.Pipeline,
+    weights: fake.Pipeline,
+    sums: fake.Pipeline,
+
+    pub fn deinit(w: *FakeWindow) void {
+        inline for (.{ "scores", "weights", "sums" }) |f| @field(w, f).deinit();
+    }
+};
+
 const FakeKernels = struct {
     rows_bf16: [4]fake.Pipeline,
     rows_f32: [4]fake.Pipeline,
@@ -40,6 +50,7 @@ const FakeKernels = struct {
     csa_score: fake.Pipeline,
     csa_topk: fake.Pipeline,
     mla_sparse_attend: fake.Pipeline,
+    csa_window: FakeWindow,
     fp8_moe_gu: fake.Pipeline,
     fp8_moe_down: fake.Pipeline,
     fp8_moe_down_f32: fake.Pipeline,

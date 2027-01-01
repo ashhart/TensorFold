@@ -484,7 +484,7 @@ test "FITQ2 fixture tile spans are whole tiles and byte-exact" {
     var fx = try makePackedDense(t.allocator, 64, 256, 12, 128, 128, 0x51C0DE17, true);
     defer fx.deinit(t.allocator);
     const spec = (@as(fitq.Code2, @fromBackingInt(@intCast(12)))).spec();
-    try t.expectEqual(@as(usize, 64 / 16 * 256 / 16 * spec.W * 4), fx.streams.len);
+    try t.expectEqual(@as(usize, 64 / 16 * 256 / 16 * @as(usize, spec.W) * 4), fx.streams.len);
     try t.expectEqual(@as(usize, 64 * 4), fx.s_row.len);
     try t.expectEqual(@as(usize, (256 + 31) / 32 * 4), fx.sign_in.?.len);
     try t.expectEqual(@as(usize, (64 + 31) / 32 * 4), fx.out_signs.len);

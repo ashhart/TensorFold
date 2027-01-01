@@ -10,6 +10,7 @@ const gpu_qkv = @import("metal_tensor_qkv.zig");
 const lane = @import("../../core/lane_projection.zig");
 const ranks = @import("rank_weights.zig");
 const bf16 = @import("metal_bf16.zig");
+const trellis = @import("metal_exl3_linears.zig");
 const Ref = mla_gpu.Ref;
 
 pub const Buffers = struct {
@@ -54,10 +55,11 @@ pub const Buffers = struct {
         return .{ .w = try self.upload(t.bytes), .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]) };
     }
 
-    /// A dense projection's weights: BF16, core row kernels, or packed for the tensor units' lane projection.
+    /// A dense projection's weights: BF16, EXL3, core row kernels, or packed for the tensor units' lane projection.
     pub fn linear(self: *Buffers, m: ranks.Matrix, tensors: bool) !Linear {
         const w = switch (m) {
             .bf16 => |t| return .{ .bf16 = try self.bf16Matrix(t) },
+            .exl3 => |t| return .{ .exl3 = try trellis.Matrix.upload(self, t) },
             .affine => |a| a,
         };
         const n: u32 = @intCast(w.words.shape[0]);
@@ -74,17 +76,18 @@ pub const Buffers = struct {
     }
 };
 
-/// A dense projection [n, k]: core affine row kernels, tensor-unit lane projection, or lossless BF16.
+/// A dense projection [n, k]: core affine row kernels, tensor-unit lane projection, lossless BF16, or EXL3.
 pub const Linear = union(enum) {
     portable: affine.Weights,
     tensor: struct { w: lane.Ref, sb: lane.Ref, n: u32, k: u32 },
     bf16: bf16.Matrix,
+    exl3: trellis.Matrix,
 
     pub fn outputs(self: Linear) u32 {
         return switch (self) {
             .portable => |w| @intCast(w.n),
             .tensor => |t| t.n,
-            .bf16 => |m| m.n,
+            inline .bf16, .exl3 => |m| m.n,
         };
     }
 };

@@ -32,16 +32,30 @@ struct LingProjArgs {
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
+    constexpr uint N = 16u, SPAN = N * 256u; // values a thread reads at once, so that it waits for them once
     threadgroup float part[8];
     device bfloat* x = X + ulong(row) * a.x_stride;
     const device bfloat* d = delta + ulong(row) * a.x_stride;
     device bfloat* y = Y + ulong(row) * a.y_stride;
+    bfloat v[N], u[N], g[N];
     float ss = 0.0f;
-    for (uint i = t; i < a.D; i += 256u) {
-        const bfloat v = bfloat(float(x[i]) + float(d[i]));
-        x[i] = v;
-        const float fv = float(v);
-        ss = fma(fv, fv, ss);
+    for (uint at = t; at < a.D; at += SPAN) {
+#pragma clang loop unroll(full)
+        for (uint j = 0u; j < N; ++j) {
+            const uint i = at + j * 256u < a.D ? at + j * 256u : at;
+            v[j] = x[i];
+            u[j] = d[i];
+            g[j] = w[i];
+        }
+#pragma clang loop unroll(full)
+        for (uint j = 0u; j < N; ++j) {
+            if (at + j * 256u >= a.D) break;
+            v[j] = bfloat(float(v[j]) + float(u[j]));
+            ss = fma(float(v[j]), float(v[j]), ss);
+        }
+#pragma clang loop unroll(full)
+        for (uint j = 0u; j < N; ++j)
+            if (at + j * 256u < a.D) x[at + j * 256u] = v[j];
     }
     const float s = simd_sum(ss);
     if (lane == 0u) part[sg] = s;
@@ -49,8 +63,18 @@ struct LingProjArgs {
     float total = 0.0f;
     for (uint i = 0u; i < 8u; ++i) total += part[i];
     const float r = precise::rsqrt(total / float(a.D) + a.eps);
-    for (uint i = t; i < a.D; i += 256u) {
-        y[i] = bfloat(float(w[i]) * float(bfloat(float(x[i]) * r)));
+    for (uint at = t; at < a.D; at += SPAN) {
+        if (a.D > SPAN) {
+#pragma clang loop unroll(full)
+            for (uint j = 0u; j < N; ++j) {
+                const uint i = at + j * 256u < a.D ? at + j * 256u : at;
+                v[j] = x[i];
+                g[j] = w[i];
+            }
+        }
+#pragma clang loop unroll(full)
+        for (uint j = 0u; j < N; ++j)
+            if (at + j * 256u < a.D) y[at + j * 256u] = bfloat(float(g[j]) * float(bfloat(float(v[j]) * r)));
     }
 }
 

@@ -210,13 +210,18 @@ pub const Store = struct {
         return if (s.matchIdentity(a, authorization, x_api_key)) |matched| matched.label else null;
     }
 
-    /// The key a request carries with its scopes; the first configured key wins when both headers hold one.
+    /// The key a request carries with its scopes; the first configured key wins when headers hold one.
     pub fn matchIdentity(s: *Store, a: Allocator, authorization: ?[]const u8, x_api_key: ?[]const u8) ?Matched {
+        return s.matchIdentityHeaders(a, authorization, x_api_key, null);
+    }
+
+    /// Constant-time key verification across Authorization: Bearer, x-api-key and x-goog-api-key.
+    pub fn matchIdentityHeaders(s: *Store, a: Allocator, authorization: ?[]const u8, x_api_key: ?[]const u8, x_goog_api_key: ?[]const u8) ?Matched {
         const m = log.io();
         s.mutex.lockUncancelable(m);
         defer s.mutex.unlock(m);
         s.refresh(std.Io.Clock.awake.now(m).toNanoseconds());
-        var candidates: [2][32]u8 = undefined;
+        var candidates: [3][32]u8 = undefined;
         candidates[0] = emptyDigest();
         if (authorization) |value| {
             if (std.mem.indexOfScalar(u8, value, ' ')) |space| {
@@ -224,6 +229,7 @@ pub const Store = struct {
             }
         }
         candidates[1] = if (x_api_key) |value| headerDigest(a, value) else emptyDigest();
+        candidates[2] = if (x_goog_api_key) |value| headerDigest(a, value) else emptyDigest();
         var selected: ?Key = null;
         for ([_][]Key{ s.static.items, s.file }) |keys| for (keys) |key| {
             var matched = false;

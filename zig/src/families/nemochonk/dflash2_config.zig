@@ -1,5 +1,7 @@
 //! Validated config.json parser for NemoChonk-Nano-95B DFlash2DraftModel (RicursiveAI / z-lab contract).
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.NotNemochonkDFlash2);
 const nc_cfg = @import("config.zig");
 
 pub const global_window: u32 = 16384;
@@ -85,12 +87,7 @@ fn readU32(o: std.json.ObjectMap, k: []const u8) Error!u32 {
 }
 
 fn readF32(o: std.json.ObjectMap, k: []const u8) Error!f32 {
-    const v = o.get(k) orelse return error.NotNemochonkDFlash2;
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| @floatCast(f),
-        else => error.NotNemochonkDFlash2,
-    };
+    return (try cf.maybeFloat32(o, k, .refused)) orelse error.NotNemochonkDFlash2;
 }
 
 pub const Limits = struct {
@@ -137,15 +134,9 @@ pub fn parseWithLimits(gpa: std.mem.Allocator, bytes: []const u8, target: *const
     } else try readF32(o, "rope_theta");
 
     var softcap: f32 = 0.0;
-    if (dc.get("final_logit_softcapping")) |sc| {
-        if (sc != .null) {
-            softcap = switch (sc) {
-                .integer => |i| @floatFromInt(i),
-                .float => |f| @floatCast(f),
-                else => return error.NotNemochonkDFlash2,
-            };
-            if (!std.math.isFinite(softcap) or softcap < 0) return error.UnsupportedNemochonkDFlash2;
-        }
+    if (try cf.maybeFloat32(dc, "final_logit_softcapping", .absent)) |sc| {
+        if (!std.math.isFinite(sc) or sc < 0) return error.UnsupportedNemochonkDFlash2;
+        softcap = sc;
     }
 
     var c = Config{

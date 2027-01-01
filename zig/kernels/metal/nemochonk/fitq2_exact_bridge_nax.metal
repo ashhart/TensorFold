@@ -424,4 +424,3 @@ void nc_fq2e_apply_peel_moe(
     }
   }
 }
-

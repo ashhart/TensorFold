@@ -32,12 +32,22 @@ struct LingWindowEight {
   half4 a, b;
 };
 
-// Eight neighbouring weights of a 16x16 tile that starts `at` words into W, as exact FP16 integers.
+/// The packed words that eight neighbouring weights are made from.
+struct LingWindowWords {
+  uint2 pair;
+  uint extra;
+};
+
+inline LingWindowWords ling_window_words(const device uint* W, uint at, LingWindowLane c) {
+  return LingWindowWords{uint2(*reinterpret_cast<const device packed_uint2*>(W + at + c.word)), W[at + c.extra]};
+}
+
+// Eight neighbouring weights of a 16x16 tile, as exact FP16 integers.
 template <uint R2>
-inline LingWindowEight ling_window_eight(const device uint* W, uint at, LingWindowLane c) {
+inline LingWindowEight ling_window_unpack(LingWindowWords words, LingWindowLane c) {
   static_assert(R2 == 5u || R2 == 12u, "a rate of Ling's pack");
   constexpr uint STEP = (R2 & 1u) ? 6u : 8u, LOW = 0x0F0F0F0Fu, EVEN = 0x00FF00FFu, ONE = 0x64006400u;
-  const uint2 pair = uint2(*reinterpret_cast<const device packed_uint2*>(W + at + c.word));
+  const uint2 pair = words.pair;
   const uint u = (select(pair.x, TFQ6_SEED, c.first) << c.left) | (select(pair.y, pair.x, c.first) >> c.right);
   const uint x0 = u >> 14u, x1 = extract_bits(u, 14u - STEP, 18u);
   const uint r0 = insert_bits(u >> 21u, x0, 11u, 7u), r1 = insert_bits(extract_bits(u, 21u - STEP, 11u), x1, 11u, 7u);
@@ -45,7 +55,7 @@ inline LingWindowEight ling_window_eight(const device uint* W, uint at, LingWind
   // a byte less 15 times its high half is the sum of its halves
   const uint h0 = ((a0 >> 4) & LOW) + ((b0 >> 4) & LOW), h1 = ((a1 >> 4) & LOW) + ((b1 >> 4) & LOW);
   uint n0 = a0 + b0 - h0 * 15u, n1 = a1 + b1 - h1 * 15u;
-  const uint f = W[at + c.extra];
+  const uint f = words.extra;
   if (R2 == 5u) {
     n0 += ((f >> c.extra_shift) & 0x01010101u) * 12u;
     n1 += ((f >> (c.extra_shift + 1u)) & 0x01010101u) * 12u;
@@ -58,6 +68,12 @@ inline LingWindowEight ling_window_eight(const device uint* W, uint at, LingWind
   const half2 e1 = as_type<half2>((n1 & EVEN) | ONE), o1 = as_type<half2>(((n1 >> 8) & EVEN) | ONE);
   constexpr half LESS = R2 == 5u ? 1060.0h : 1144.0h;
   return LingWindowEight{half4(e0.x, o0.x, e0.y, o0.y) - LESS, half4(e1.x, o1.x, e1.y, o1.y) - LESS};
+}
+
+/// The same from a tile that starts `at` words into W.
+template <uint R2>
+inline LingWindowEight ling_window_eight(const device uint* W, uint at, LingWindowLane c) {
+  return ling_window_unpack<R2>(ling_window_words(W, at, c), c);
 }
 
 // One expert, ROWS rows, two 16-row tiles a threadgroup: PARTS sums of BLOCKS blocks, shared out to simdgroups.

@@ -107,3 +107,78 @@ test "K3 rejects malformed tags, negative/u32 bounds, zero attn_res_block_size, 
     try std.testing.expectEqual(@as(f32, -5.0), int_gate.lower_bound);
     try std.testing.expectEqual(@as(u32, 128), int_gate.kdaWidth());
 }
+
+test "K3 rejects out-of-range AttnRes block sizes, zero layers, and configs exceeding kernel MAXE" {
+    const out_of_range = [_][]const u8{
+        "{\"num_hidden_layers\":0}",
+        "{\"num_hidden_layers\":8,\"attn_res_block_size\":0}",
+        "{\"num_hidden_layers\":93,\"attn_res_block_size\":129}",
+        "{\"num_hidden_layers\":93,\"attn_res_block_size\":4294967295}",
+        "{\"num_hidden_layers\":93,\"attn_res_block_size\":10}",
+        "{\"num_hidden_layers\":93,\"attn_res_block_size\":1}",
+        "{\"num_hidden_layers\":109,\"attn_res_block_size\":12}",
+    };
+    for (out_of_range) |bad| {
+        try std.testing.expectError(error.BadConfig, config.parse(std.testing.allocator, bad));
+    }
+    try std.testing.expectError(error.TooManyLayers, config.parse(std.testing.allocator, "{\"num_hidden_layers\":129}"));
+
+    const exact_max = try config.parse(std.testing.allocator, "{\"num_hidden_layers\":108,\"attn_res_block_size\":12}");
+    try std.testing.expectEqual(@as(u32, config.max_attn_res_blocks), try exact_max.attnResBlocks());
+    const ninety_three_b11 = try config.parse(std.testing.allocator, "{\"num_hidden_layers\":93,\"attn_res_block_size\":11}");
+    try std.testing.expectEqual(@as(u32, config.max_attn_res_blocks), try ninety_three_b11.attnResBlocks());
+}
+
+test "K3 checked AttnRes block indices guard layer bounds, kernel MAXE, and u32 overflow" {
+    const def = config.Config{};
+    try std.testing.expectEqual(@as(u32, 8), try def.attnResBlocks());
+    try std.testing.expectEqual(@as(u32, 8), try def.headAttnResBlocks(def.layers));
+    for (0..def.layers) |li| {
+        const i: u32 = @intCast(li);
+        const pre = try def.attnResBlockIndex(i, true);
+        const post = try def.attnResBlockIndex(i, false);
+        try std.testing.expect(pre <= config.max_attn_res_blocks);
+        try std.testing.expect(post <= config.max_attn_res_blocks);
+        if (i % def.block == 0) try std.testing.expect(pre < config.max_attn_res_blocks);
+    }
+    try std.testing.expectError(error.AttnResBlockOutOfRange, def.attnResBlockIndex(def.layers, true));
+    try std.testing.expectError(error.AttnResBlockOutOfRange, def.attnResBlockIndex(def.layers, false));
+    try std.testing.expectError(error.AttnResBlockOutOfRange, def.attnResBlockIndex(std.math.maxInt(u32), true));
+    try std.testing.expectError(error.AttnResBlockOutOfRange, def.headAttnResBlocks(0));
+    try std.testing.expectError(error.AttnResBlockOutOfRange, def.headAttnResBlocks(def.layers + 1));
+
+    var zero_block = def;
+    zero_block.block = 0;
+    try std.testing.expectError(error.AttnResBlockOutOfRange, zero_block.validateAttnRes());
+    try std.testing.expectError(error.AttnResBlockOutOfRange, zero_block.attnResBlockIndex(0, true));
+
+    var too_many_blocks = def;
+    too_many_blocks.block = 10;
+    try std.testing.expectError(error.AttnResBlockOutOfRange, too_many_blocks.validateAttnRes());
+    try std.testing.expectError(error.AttnResBlockOutOfRange, too_many_blocks.headAttnResBlocks(93));
+
+    var zero_layers = def;
+    zero_layers.layers = 0;
+    try std.testing.expectError(error.AttnResBlockOutOfRange, zero_layers.validateAttnRes());
+
+    var huge_block = def;
+    huge_block.block = std.math.maxInt(u32);
+    try std.testing.expectEqual(@as(u32, 0), huge_block.blocksBefore(0));
+    try std.testing.expectEqual(@as(u32, 1), huge_block.blocksBefore(1));
+    try std.testing.expectEqual(@as(u32, 1), huge_block.blocksBefore(92));
+    try std.testing.expectError(error.AttnResBlockOutOfRange, huge_block.validateAttnRes());
+}
+
+test "K3 accepts cut-down layer counts with explicit attn_res_block_size identically to omitted default" {
+    const omitted = try config.parse(std.testing.allocator, "{\"num_hidden_layers\":8}");
+    const explicit = try config.parse(std.testing.allocator, "{\"num_hidden_layers\":8,\"attn_res_block_size\":12}");
+    try std.testing.expect(std.meta.eql(omitted, explicit));
+    try std.testing.expectEqual(@as(u32, 1), try explicit.attnResBlocks());
+    try std.testing.expectEqual(@as(u32, 1), try explicit.headAttnResBlocks(8));
+    try std.testing.expectEqual(@as(u32, 0), try explicit.attnResBlockIndex(0, true));
+    try std.testing.expectEqual(@as(u32, 1), try explicit.attnResBlockIndex(7, true));
+    try std.testing.expectEqual(@as(u32, 1), try explicit.attnResBlockIndex(7, false));
+
+    const single_block = try config.parse(std.testing.allocator, "{\"num_hidden_layers\":93,\"attn_res_block_size\":94}");
+    try std.testing.expectEqual(@as(u32, 1), try single_block.attnResBlocks());
+}

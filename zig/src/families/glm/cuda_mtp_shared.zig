@@ -4,7 +4,6 @@ const std = @import("std");
 const cuda = @import("cuda");
 const fw = @import("cuda_forward.zig");
 const glue = @import("cuda_glue.zig");
-const b16 = @import("cuda_b16.zig");
 const latent = @import("cuda_latent.zig");
 const dsa_block = @import("cuda_dsa_block.zig");
 const engine = @import("cuda_engine.zig");
@@ -56,7 +55,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
         }
         try glue.rmsnorm(f.set(), f.stream, b.me, D, m.enorm, b.mcat, 2 * D, null, c.eps, n, D);
         try glue.rmsnorm(f.set(), f.stream, b.hin, D, m.hnorm, b.mcat + D * 2, 2 * D, null, c.eps, n, D);
-        try b16.matmul(f.set(), f.stream, b.mcat, 2 * D, m.eh, b.mx, b.kda.mm_part, n, D, 2 * D, false);
+        try @import("cuda_proj.zig").matmul(f.set(), f.stream, m.eh, b.mcat, 2 * D, b.mx, b.kda.mm_part, n, D, 2 * D, false);
         try glue.rmsnormBy(f.set(), f.stream, b.mx, D, m.layer.in_norm, b.normed, D, b.xs, c.eps, n, D);
         const a = m.layer.mixer.mla;
         var sparse_any = false;

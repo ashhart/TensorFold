@@ -197,7 +197,7 @@ fn recordRound(one_sync: bool, standalone_draft_head: bool) !Round {
         e.w.mtp = .{
             .enorm = 0,
             .hnorm = 0,
-            .eh = 0,
+            .eh = .{ .bf16 = 0 },
             .norm = 0,
             .layer = undefined,
             .draft = draft_head,

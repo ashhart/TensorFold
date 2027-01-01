@@ -551,4 +551,3 @@ void nc_fq2e_bf16_dense_exact_f32_nc8(
     uint lane [[thread_index_in_simdgroup]]) {
   nc_fq2e_bf16_dense_exact_impl<float, 8u, 8u>(X, W, Y, a, tg, sg, lane);
 }
-

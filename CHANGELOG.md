@@ -4,6 +4,42 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemochonk(metal): add FITQ 2.0 exact Metal 3.2 decode and Metal 4.0 INT8 NAX prefill (#12868)
+
+- docs(nemochonk): add CUDA sm_121 GB10 recipe and drafter guidance (#13022). Thanks to @olekslev.
+
+- Carry CUDA TP=2 execution witness checks across ranks during DeepSeek-V4.1 startup (#12847, Closes #10687)
+
+- Mobile: bump `js-yaml` to `4.3.3` and `3.15.3` in `/app/mobile` lockfile (#12873).
+
+- App: bump `tar` from `8.1.12` to `8.2.3` in `/app` (#12872).
+
+- glm(cuda): serve GLM-5.4 FITQ 2.0 checkpoints with mul1 projections and scoped local MTP (#12724, @ajensenwaud)
+
+- Validate Kimi K3 AttnRes block/layer bounds in explicit and default config paths before scratch allocation (#12996)
+
+- Read full EXL3 dense linear and Engram packs for Hy4-flash on Metal (#12963)
+
+- Adopt shared config_fields helpers across six family config parsers (#12957)
+
+- Split Ling Metal sparse window attention into three ordered bit-exact steps (+2.28% on M5 Ultra) (#12793)
+
+- Save DeepSeek V4.1 Metal prompt cache on release when the final linear window kept all rows (#12765)
+
+- Enable world-4 default CUDA admission for DeepSeek-V4.1-Flash-1214 release weights while keeping TFQ world-4 refusal (#11774)
+
+- Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
+
+- Remove four unwired prototype islands (25 dead files) and ratchet unwired-island baseline to 95 (#12978)
+
+- Stop advertising unsupported TFQ v6 Metal capability for Mistral Large 5 and NemoChonk (#12982)
+
+- Stage opt-in SiLU*up and RMSNorm fusions inside Qwen2.7 Metal scalar GEMVs (#7841)
+
+- Add native Zig turn-chained session receipt builder and Ed25519 signer (#12984)
+
+- Migrate Flash Next, Inkling 2, Kimi K3, Qwen3, and Qwen3.5 config parsers to shared `config_fields` helpers (#12964)
+
 - Fix silent tool-call drops on malformed or split streaming envelopes while preserving exact prose and tool output (#12981)
 
 - Wire five previously unreferenced CPU unit test suites into CI (#12972)

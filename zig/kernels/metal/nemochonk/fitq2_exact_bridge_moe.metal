@@ -369,4 +369,3 @@ void nc_fq2e_moe_kulisch_fb(
   }
   }
 }
-

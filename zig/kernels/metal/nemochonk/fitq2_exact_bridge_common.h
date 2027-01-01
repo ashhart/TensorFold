@@ -188,4 +188,3 @@ inline void nc_fq2e_i128_add_i64_sh(thread ulong& hi, thread ulong& lo, long val
     lo = nlo;
   }
 }
-

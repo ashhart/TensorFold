@@ -74,7 +74,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/decode_graph_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/verify_seal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/prefill_sched_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/packed_prefill_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/boot_profile_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
@@ -86,10 +85,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_transfer_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_compress_lossless_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/agent_hibernate_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/workspace_draft_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/suffix_drafter_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/bos_sink_guard_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/zero_trust_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/derive_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/arch_desc_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mega_dispatch_host.zig").steps(b, selected_optimize orelse .debug);
@@ -277,6 +273,7 @@ pub fn build(b: *std.Build) void {
     };
     @import("zig/build/metal_fitq_host.zig").compile(b, fitq_mods.metal, fitq_mods.engine, fitq_mods.sources, @import("zig/build/metal_fitq_host.zig").steps(b, test_step));
     @import("zig/build/metal_fitq2_host.zig").compile(b, fitq_mods.metal, fitq_mods.sources, contract_build.module(b, fitq_mods.metal.resolved_target orelse b.graph.host, .debug), @import("zig/build/metal_fitq2_host.zig").steps(b, test_step));
+    _ = @import("zig/build/metal_nemochonk.zig").hostSteps(b, fitq_mods.engine, test_step);
     @import("zig/build/glm_tfq3_host.zig").compileSteps(b, fitq_mods.metal, fitq_mods.engine);
     @import("zig/build/h3_host.zig").tests(b, target, test_step);
     @import("zig/build/mistral_contrastive_host.zig").tests(b, test_step);

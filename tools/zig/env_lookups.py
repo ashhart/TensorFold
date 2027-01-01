@@ -122,6 +122,7 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/deepseek_v41/serve_knobs.zig", "get(n)"): "list:names",
     ("zig/src/families/deepseek_v41/session_slots_cli.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/glm/cuda_l2pf.zig", "get(k[0])"): ("TF_GLM_L2PF_MB", "TF_GLM_L2PF_CTAS", "TF_GLM_L2PF_PACE_GBPS"),
+    ("zig/src/families/glm/cuda_native_loop.zig", "ranks.environment(d[0])"): ("TF_GLM_SHARED", "TF_GLM_MULTI_FILL"),
     ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS"),
     ("zig/src/families/liquid/cuda_native.zig", "@import(\"profile\").lookup(F.pages_env)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
@@ -207,4 +208,6 @@ NOT_READ: dict[str, str] = {
         "OECP_ERR_UNKNOWN_DTYPE", "OECP_ERR_UNKNOWN_HEAD_ORDER", "OECP_ERR_UNKNOWN_PART_KIND",
         "OECP_ERR_UNKNOWN_ROPE_STYLE", "OECP_ERR_UNKNOWN_STATE_KIND", "OECP_ERR_UNSUPPORTED_VERSION",
         "OECP_ERR_VOCAB_MISMATCH")},
+    **{n: "a Gemini v1beta REST API error status or finishReason wire literal, not an env var" for n in (
+        "INVALID_ARGUMENT", "MAX_TOKENS", "NOT_FOUND", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED")},
 }

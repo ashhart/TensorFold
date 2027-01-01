@@ -50,6 +50,7 @@ pub fn nativeShape(c: Config) !void {
     supported.experts = c.experts;
     supported.full_attn = c.full_attn;
     supported.dsa = c.dsa;
+    c.validateAttnRes() catch return error.UnsupportedKimiNativeGeometry;
     if (!std.meta.eql(c, supported) or c.layers == 0 or c.layers > 93 or c.vocab < 256 or
         c.vocab > 163840 or c.vocab % 32 != 0 or c.experts < 16 or c.experts > 896 or c.experts % 8 != 0)
         return error.UnsupportedKimiNativeGeometry;

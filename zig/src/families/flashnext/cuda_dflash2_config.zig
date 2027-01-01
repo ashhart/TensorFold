@@ -1,5 +1,7 @@
 //! Config parser and shape validation for Flash Next (Qwen4-35B-A3B) external DFlash2 drafters.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadDFlash2Config);
 const qwen4 = @import("cuda_shape.zig").qwen4_moe;
 
 pub const max_taps: usize = 8;
@@ -64,26 +66,13 @@ pub const Config = struct {
         const dc = dc_val.object;
         const read = struct {
             fn int(o: std.json.ObjectMap, key: []const u8) !u32 {
-                const v = o.get(key) orelse return error.BadDFlash2Config;
-                if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) return error.BadDFlash2Config;
-                return @intCast(v.integer);
+                return cf.int(u32, o, key, config_fields.positive_u32);
             }
             fn float(o: std.json.ObjectMap, key: []const u8) !f32 {
-                const v = o.get(key) orelse return error.BadDFlash2Config;
-                return switch (v) {
-                    .integer => |i| @floatFromInt(i),
-                    .float => |f| @floatCast(f),
-                    else => error.BadDFlash2Config,
-                };
+                return (try cf.maybeFloat32(o, key, .refused)) orelse error.BadDFlash2Config;
             }
             fn optFloat(o: std.json.ObjectMap, key: []const u8) !f32 {
-                const v = o.get(key) orelse return 0.0;
-                return switch (v) {
-                    .null => 0.0,
-                    .integer => |i| @floatFromInt(i),
-                    .float => |f| @floatCast(f),
-                    else => error.BadDFlash2Config,
-                };
+                return cf.optFloat32(o, key, .absent, 0.0);
             }
         };
         if (root.get("has_embed_tokens")) |v| {

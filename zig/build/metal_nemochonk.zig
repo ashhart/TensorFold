@@ -35,10 +35,11 @@ pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
         cc.addArg("-o");
         link.addFileArg(cc.addOutputFileArg(pair[1]));
     }
-    var fq2e_buf: [4][]const u8 = .{ "-std=metal4.0", "-O3", "-fmetal-math-mode=safe", "-mmacosx-version-min=15.0" };
-    for (flags) |fl| if (std.mem.startsWith(u8, fl, "-mmacosx-version-min=")) {
-        fq2e_buf[3] = fl;
-    };
+    var fq2e_buf: [4][]const u8 = .{ "-std=metal3.2", "-O3", "-fmetal-math-mode=safe", "-mmacosx-version-min=15.0" };
+    for (flags) |fl| {
+        if (std.mem.startsWith(u8, fl, "-std=")) fq2e_buf[0] = fl;
+        if (std.mem.startsWith(u8, fl, "-mmacosx-version-min=")) fq2e_buf[3] = fl;
+    }
     const fq2e_flags = fq2e_buf;
     for ([_][]const u8{
         "fitq2_exact_bridge_dense.metal",
@@ -119,4 +120,47 @@ pub fn fitq2ContractModule(b: *std.Build, target: std.Build.ResolvedTarget, opti
             }) },
         },
     });
+}
+
+/// Host-only NemoChonk FITQ 2.0 loader and CPU reference checks, with no Metal device or shader compiler.
+pub fn hostSteps(b: *std.Build, engine: *std.Build.Module, all: *std.Build.Step) *std.Build.Step {
+    const step = b.step("test-metal-nemochonk-fitq2-host", "NemoChonk FITQ 2.0 loader and CPU reference host tests");
+    all.dependOn(step);
+    for ([_]std.builtin.OptimizeMode{ .debug, .safe }) |mode| {
+        const core_bridge = b.createModule(.{
+            .root_source_file = b.path("zig/src/families/nemochonk/core_bridge.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .imports = &.{.{ .name = "core", .module = engine }},
+        });
+        const ref_root = b.createModule(.{
+            .root_source_file = b.path("zig/tests/contract/metal_nemochonk_fitq2_ref.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{.{ .name = "tensorfold", .module = engine }},
+        });
+        const ref_run = b.addRunArtifact(b.addTest(.{
+            .root_module = ref_root,
+            .filters = &.{ "FITQ2 fixture tile spans are whole tiles and byte-exact", "FITQ2 FWHT-128 kernel form applies the unnormalised 1/128 twice" },
+        }));
+        ref_run.setCwd(b.path("."));
+        step.dependOn(&ref_run.step);
+
+        const loader_root = b.createModule(.{
+            .root_source_file = b.path("zig/src/families/nemochonk/weights_fitq2.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{.{ .name = "core_bridge", .module = core_bridge }},
+        });
+        for (engine.import_table.keys(), engine.import_table.values()) |name, m| loader_root.addImport(name, m);
+        const loader_run = b.addRunArtifact(b.addTest(.{
+            .root_module = loader_root,
+            .filters = &.{ "MoE expert code2 must agree inside and across experts", "Holder partial-init cleanup frees earlier arrays" },
+        }));
+        loader_run.setCwd(b.path("."));
+        step.dependOn(&loader_run.step);
+    }
+    return step;
 }

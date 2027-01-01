@@ -34,6 +34,7 @@ pub const DraftHead = union(enum) {
     tfq3: cuda.tfq3.DenseWeight,
     tfq5: cuda.tfq5.DenseWeight,
     bf16: struct { w: u64, n: usize, k: usize },
+    exl3: cuda.exl3.Weight, // the stored head itself
 
     pub fn outputs(h: DraftHead) usize {
         return switch (h) {
@@ -41,6 +42,7 @@ pub const DraftHead = union(enum) {
             .tfq3 => |w| w.n,
             .tfq5 => |w| w.n,
             .bf16 => |b| b.n,
+            .exl3 => |w| w.n,
         };
     }
 
@@ -63,6 +65,10 @@ pub const DraftHead = union(enum) {
             },
             .bf16 => |b| {
                 try b16.matmul(set, stream, x, b.k, b.w, out, 0, rows, b.n, b.k, false);
+            },
+            .exl3 => |w| {
+                const r = set.mul1 orelse return error.FormatNotLoaded;
+                try r.run(stream, w, x, w.k, out, w.n, rows, false, false);
             },
         }
     }
@@ -555,7 +561,7 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st
         const hnorm = try uploadBuf(&w, d, (try ck.get(try std.fmt.bufPrint(&b[0], "{s}layers.{d}.hnorm.weight", .{ pfx, mi }))).bytes);
         const eh = try stackDequant(&w, d, &ck, &.{try std.fmt.bufPrint(&b[0], "{s}layers.{d}.eh_proj", .{ pfx, mi })}, &.{c.hidden}, 2 * c.hidden);
         const mnorm = try uploadBuf(&w, d, (try ck.get(try std.fmt.bufPrint(&b[0], "{s}layers.{d}.shared_head.norm.weight", .{ pfx, mi }))).bytes);
-        w.mtp = .{ .enorm = enorm, .hnorm = hnorm, .eh = eh, .norm = mnorm, .layer = m_layer, .draft = draft_head };
+        w.mtp = .{ .enorm = enorm, .hnorm = hnorm, .eh = .{ .bf16 = eh }, .norm = mnorm, .layer = m_layer, .draft = draft_head };
     }
     try stream.synchronize();
     return w;

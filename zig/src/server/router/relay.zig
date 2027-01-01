@@ -15,7 +15,7 @@ pub const Result = struct { outcome: Outcome, status: u16 = 0 };
 pub const Limits = struct { idle_ms: i64 = 3_600_000 };
 
 /// Request headers the router sets or ends itself: hop-by-hop, framing, the host, the keys and the origin it checked.
-const dropped = [_][]const u8{ "host", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade", "expect", "authorization", "x-api-key", "proxy-authorization", "origin" };
+const dropped = [_][]const u8{ "host", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade", "expect", "authorization", "x-api-key", "x-goog-api-key", "proxy-authorization", "origin" };
 
 /// Sends ``conn``'s request with ``body`` to the child on ``port`` under its ``key``, then relays the reply.
 pub fn forward(conn: *Conn, a: Allocator, port: u16, key: []const u8, body: []const u8, limits: Limits) Result {

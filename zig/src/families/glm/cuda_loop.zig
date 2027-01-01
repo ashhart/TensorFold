@@ -27,7 +27,7 @@ fn has(c: *const cfg.Config) bool {
 pub fn refused(c: *const cfg.Config, layers: usize, o: anytype) !void {
     if (!has(c)) return;
     const s = &o.settings;
-    if (s.pages or s.kv8 or s.solo or s.pair or s.graphs or s.kv_host != 0 or s.kv_split or o.mtp or o.drafter) return error.LoopSetting;
+    if (s.pages or s.kv8 or s.solo or s.pair or s.graphs or s.kv_host != 0 or s.kv_split or o.drafter) return error.LoopSetting;
     if (s.dense_bits != 16 or s.head_bits != 16) return error.LoopSetting;
     if (layers != c.layers and layers > c.loop.prelude + c.loop.body) return error.LoopCutShort; // a cut inside the coda
 }
@@ -120,9 +120,9 @@ pub const Keys = struct {
             k.end = 0;
         }
         if (pos > k.end or pos < k.base or (k.base > 0 and pos - k.base < reach)) return error.LoopKeysMissing;
-        if (rows > key_rows - keep_rows) return error.BadWindow;
+        if (rows > key_rows - 2 * keep_rows) return error.BadWindow; // so a rebase's source stays past its destination
         if (pos + rows > k.base + key_rows) {
-            const nb = pos - keep_rows; // past key_rows, so past keep_rows
+            const nb = pos - keep_rows; // past base + keep_rows, so past every row the copies write
             const d = k.buf.d;
             for (caches, 0..) |c, i| {
                 const p = try k.at(i, c.lc);
@@ -172,6 +172,7 @@ pub fn whole(f: *const fw.Forward, R: usize) !void {
     const loop = c.loop;
     const layers: u32 = @intCast(f.ranks[0].w.layers.len);
     const runs = if (layers == c.layers) loop.runs() else layers;
+    const pf = f.prefetch();
     for (f.ranks) |r| {
         if (r.segs.len > 0) return error.LoopSetting;
         if (r.st.loop) |*k| try k.ready(f.stream, r.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], r.st.pos, R);
@@ -195,17 +196,25 @@ pub fn whole(f: *const fw.Forward, R: usize) !void {
             } else try second(k, f.stream, a, r, j, R);
             try dsa_block.fill(f.set(), f.stream, a, r.b.dsa, 0, R, fw.Forward.slot(r, R));
         }
+        if (f.prof) |p| p.mark(f.stream, .mla);
+        if (pf) |p| try p.fork(f.stream, j, .f);
         try resolve(f, R);
+        if (f.prof) |p| p.mark(f.stream, .gather_a);
         for (f.ranks) |r| {
             const l = r.w.layers[j];
             try f.pre(r, l.ffn_hc, l.post_norm, R);
             try f.ffn(r, l, R, fw.Forward.slot(r, R));
         }
+        if (f.prof) |p| p.mark(f.stream, if (f.ranks[0].w.layers[j].ffn == .dense) .dense else .shared);
+        // site n of a layer reads the one after it: name the one before the next run's
+        if (pf) |p| if (run + 1 < runs) try p.fork(f.stream, loop.layerOf(run + 1) - 1, .n);
         try resolve(f, R);
+        if (f.prof) |p| p.mark(f.stream, .gather_b);
         if (looped and j + 1 == loop.prelude + loop.body) if (layers == c.layers) for (f.ranks) |r|
             try gate(f, r, cycle, R);
     }
     for (f.ranks) |r| try glue.streamMean(f.set(), f.stream, r.b.x, r.b.hidden, R, c.hidden, c.hc);
+    if (pf) |p| try p.join(f.stream);
 }
 
 fn resolve(f: *const fw.Forward, R: usize) !void {
@@ -315,8 +324,9 @@ test "GLM-5.4 config: each setting the loop does not carry is refused, weights p
     try refused(&c, 78, &O{});
     try refused(&c, 54, &O{});
     try std.testing.expectError(error.LoopCutShort, refused(&c, 55, &O{}));
+    try refused(&c, 78, &O{ .mtp = true });
     var each: [11]O = @splat(.{});
-    each[0].mtp = true;
+    each[0].settings.kv_host = 2;
     each[1].drafter = true;
     each[2].settings.dense_bits = 4;
     each[3].settings.head_bits = 8;
@@ -346,6 +356,18 @@ test "GLM-5.4 config: a kept state's second keys are the 127 rows before it, and
     try std.testing.expect(k.holds(3000) and k.base == 2873 and k.end == 3000);
     k.hold(60); // a short prompt keeps every row it has
     try std.testing.expect(Keys.kept(60) == 60 and k.base == 0 and k.holds(60) and k.holds(0));
+}
+
+test "GLM-5.4 config: a rebase reads only rows past those it writes, and a pass too wide for that is refused" {
+    const most = key_rows - 2 * keep_rows;
+    for ([_]usize{ 1, fw.prefill_rows, most, key_rows - keep_rows }) |rows| {
+        var k: Keys = .{ .buf = .{ .ptr = 0, .len = 0, .d = undefined }, .row = 1152, .base = 1000, .end = 1000 + key_rows };
+        k.ready(undefined, &.{}, k.end - rows + 1, rows) catch |err| { // the first position that needs one
+            try std.testing.expect(rows > most and err == error.BadWindow);
+            continue;
+        };
+        try std.testing.expect(k.base >= 1000 + keep_rows);
+    }
 }
 
 test "GLM-5.4 config: a second key set lies whole rows from its first cache, either side, and inside its own bytes" {

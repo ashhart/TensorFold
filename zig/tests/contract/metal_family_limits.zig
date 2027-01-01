@@ -218,6 +218,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const body = try @import("metal_ling_tfq6_controls.zig").source(fun);
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
     }
+    if (std.mem.startsWith(u8, d.name, "metal ling window ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const body = @import("metal_ling_window.zig").sourceOf(fun) orelse return error.UnknownLaunch;
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
     if (std.mem.startsWith(u8, d.name, "nemotron paged ")) {
         if (!assemble) return @as(Launch, undefined);
         return try pagedLaunch(a, device, d, fun);

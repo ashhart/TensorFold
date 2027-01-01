@@ -1,5 +1,8 @@
 //! The supported K3.1 release geometry; unknown DSA semantics or shapes must never fall back to dense K3.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadK31Config);
+const shape = config_fields.Family(error.UnsupportedK31Shape);
 const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 
@@ -8,7 +11,7 @@ pub const Indexer = struct { heads: u32 = 32, dim: u32 = 128, topk: u32 = 2048 }
 pub const limit_message = "Kimi K3.1 supports at most 2047 total evaluated tokens, including the cached prefix and reply";
 
 fn object(v: Value) !Object {
-    return if (v == .object) v.object else error.BadK31Config;
+    return cf.object(v);
 }
 
 fn integer(o: Object, key: []const u8, want: i64) !void {
@@ -17,23 +20,17 @@ fn integer(o: Object, key: []const u8, want: i64) !void {
 }
 
 fn number(o: Object, key: []const u8, want: f64) !void {
-    const v = o.get(key) orelse return error.BadK31Config;
-    const got: f64 = switch (v) {
-        .integer => @floatFromInt(v.integer),
-        .float => v.float,
-        else => return error.BadK31Config,
-    };
-    if (got != want) return error.UnsupportedK31Shape;
+    if ((try cf.floatField(o, key)) != want) return error.UnsupportedK31Shape;
 }
 
 fn string(o: Object, key: []const u8, want: []const u8) !void {
-    const v = o.get(key) orelse return error.BadK31Config;
-    if (v != .string or !std.mem.eql(u8, v.string, want)) return error.UnsupportedK31Shape;
+    if (!o.contains(key)) return error.BadK31Config;
+    if (!std.mem.eql(u8, try shape.string(o, key), want)) return error.UnsupportedK31Shape;
 }
 
 fn boolean(o: Object, key: []const u8, want: bool) !void {
-    const v = o.get(key) orelse return error.BadK31Config;
-    if (v != .bool or v.bool != want) return error.UnsupportedK31Shape;
+    if (!o.contains(key)) return error.BadK31Config;
+    if ((try shape.flag(o, key)) != want) return error.UnsupportedK31Shape;
 }
 
 fn layerSet(o: Object, key: []const u8) !std.StaticBitSet(128) {
@@ -108,4 +105,24 @@ pub fn parse(root: Object, text: Object) !?Indexer {
 /// Stop one token below our GLM all-visible boundary, including the offset's possible one-position shift.
 pub fn checkEnd(pos: u32, rows: u32) !void {
     if (@as(u64, pos) + rows > prefix_limit) return error.K31ContextLimit;
+}
+
+test "string and boolean distinguish missing keys from wrong JSON types" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const raw =
+        \\{"index_k_norm_type":123,"bad_str":"other","ok_str":"layernorm","use_full_rank_gate":null,"bad_bool":false,"ok_bool":true}
+    ;
+    const parsed = try std.json.parseFromSlice(Value, arena.allocator(), raw, .{});
+    const o = parsed.value.object;
+
+    try std.testing.expectError(error.BadK31Config, string(o, "missing", "layernorm"));
+    try std.testing.expectError(error.UnsupportedK31Shape, string(o, "index_k_norm_type", "layernorm"));
+    try std.testing.expectError(error.UnsupportedK31Shape, string(o, "bad_str", "layernorm"));
+    try string(o, "ok_str", "layernorm");
+
+    try std.testing.expectError(error.BadK31Config, boolean(o, "missing", true));
+    try std.testing.expectError(error.UnsupportedK31Shape, boolean(o, "use_full_rank_gate", true));
+    try std.testing.expectError(error.UnsupportedK31Shape, boolean(o, "bad_bool", true));
+    try boolean(o, "ok_bool", true);
 }
