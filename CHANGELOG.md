@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tooling: ratchet unwired island allowlist from 104 to 103 after wiring `core/entropy_weight`.
+
 - Config parsers: guard unchecked integer casts, float conversions, and overflow arithmetic across six model family loaders.
 
 - Core parsers: harden manifest, EXLR8 codec, tokenizer, and snapshot bounds against overflow and malformed binary headers.
