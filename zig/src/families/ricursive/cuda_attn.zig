@@ -138,7 +138,7 @@ pub const GlobalDecode = struct {
     tree: ta.TreeAttention,
     plan: cuda.DeviceBuffer,
     scratch: cuda.DeviceBuffer,
-    host: []u8,
+    host: *cuda.copy_source.Buffer,
     gpa: std.mem.Allocator,
     max_rows: usize,
     /// The most keys a row sees (pos + rows): the partials are strided by its groups.
@@ -156,27 +156,31 @@ pub const GlobalDecode = struct {
         var tree = try ta.TreeAttention.load(d);
         errdefer tree.unload();
         tree.sms = try smCount(d);
-        const host = try gpa.alloc(u8, planBytes(max_rows));
-        errdefer gpa.free(host);
-        @memset(host, 0);
-        var p = try cuda.DeviceBuffer.alloc(d, host.len);
+        const host = try gpa.create(cuda.copy_source.Buffer);
+        errdefer gpa.destroy(host);
+        host.* = try cuda.copy_source.Buffer.alloc(d, planBytes(max_rows));
+        errdefer host.free();
+        @memset(host.bytes, 0);
+        var p = try cuda.DeviceBuffer.alloc(d, host.bytes.len);
         errdefer p.free();
         const sc = try cuda.DeviceBuffer.alloc(d, scratchBytes(max_rows, context));
         return .{ .tree = tree, .plan = p, .scratch = sc, .host = host, .gpa = gpa, .max_rows = max_rows, .context = context };
     }
 
     pub fn deinit(g: *GlobalDecode) void {
+        g.host.free();
+        g.gpa.destroy(g.host);
         g.scratch.free();
         g.plan.free();
-        g.gpa.free(g.host);
         g.tree.unload();
     }
 
     /// The plan's fixed fields for every row, uploaded once (stagePlan): a round then uploads only its committed keys.
     pub fn stage(g: *GlobalDecode, s: Stream, v_off: usize) !void {
         if (v_off > std.math.maxInt(i63)) return error.GlobalShape;
-        stagePlan(g.host, g.max_rows, @intCast(v_off));
-        try g.plan.uploadAsync(0, g.host, s.handle);
+        try g.host.wait();
+        stagePlan(g.host.bytes, g.max_rows, @intCast(v_off));
+        try g.host.copyTo(g.plan, 0, g.host.bytes, s);
         g.v_off = v_off;
     }
 
@@ -207,8 +211,9 @@ pub fn decodeHeads(g: *const GlobalDecode, s: Stream, a: DecodeArgs, h: usize) !
     if (h == 0 or h > global_heads or h % global_kv_heads != 0) return error.GlobalShape;
     if (a.rows == 0) return;
     const origin = @min(a.kc, a.vc);
-    plan(g.host, g.max_rows, a.pos, a.rows, @intCast((a.kc - origin) / 2), @intCast((a.vc - origin) / 2));
-    try g.plan.uploadAsync(0, g.host, s.handle);
+    try g.host.wait();
+    plan(g.host.bytes, g.max_rows, a.pos, a.rows, @intCast((a.kc - origin) / 2), @intCast((a.vc - origin) / 2));
+    try g.host.copyTo(g.plan, 0, g.host.bytes, s);
     const pg: ta.Pages = .{ .table = a.pages.table, .page = a.pages.page_elems, .tok = a.pages.tokens, .stride = 0 };
     try run(g, s, a.q, a.kc, a.vc, a.out, a.rows, h, pg, ta.TreeAttention.groups(a.pos + a.rows), a.scale);
 }
@@ -238,7 +243,8 @@ pub fn oneWarp(g: *const GlobalDecode, rows: usize, ng: usize) bool {
 pub fn planRows(g: *const GlobalDecode, s: Stream, pos: []const usize, fixed: bool) !Planned {
     const v_off = g.v_off orelse return error.PlanNotStaged;
     try admitRows(g.max_rows, g.context, pos, v_off);
-    try g.plan.uploadAsync(4 * g.max_rows, commitRows(g.host, g.max_rows, pos), s.handle);
+    try g.host.wait();
+    try g.host.copyTo(g.plan, 4 * g.max_rows, commitRows(g.host.bytes, g.max_rows, pos), s);
     return .{ .rows = pos.len, .ng = if (fixed) g.groups() else groupsOf(pos), .v_off = v_off };
 }
 
@@ -394,4 +400,158 @@ test "global decode rows: 1 to init's rows, each position within the context" {
 test "global decode scratch: 16 rows' partials over 131,072 keys (256 groups), then the slices" {
     try std.testing.expectEqual(@as(usize, (16 * 80 * 256 + 1024 * 4 * 10) * 130 * 4), scratchBytes(16, 131072));
     try std.testing.expectEqual(@as(usize, 191_692_800), scratchBytes(16, 131072));
+}
+
+test "GlobalDecode persistent pinned plan: stage and planRows reuse one buffer and drain before device free" {
+    const t = std.testing;
+    const R = cuda.abi.Result;
+    const Fake = struct {
+        var dev_next: u64 = 0x5100_0000;
+        var dev_live: usize = 0;
+        var host_buf: ?[]align(16) u8 = null;
+        var host_allocs: usize = 0;
+        var host_live: usize = 0;
+        var event_live: usize = 0;
+        var event_syncs: usize = 0;
+        var mod_unloads: usize = 0;
+        var h2d_calls: usize = 0;
+        var h2d_srcs: [4]usize = @splat(0);
+        var h2d_dsts: [4]u64 = @splat(0);
+        var h2d_lens: [4]usize = @splat(0);
+        var last_committed: i32 = 0;
+        var dev_free_before_host_free: usize = 0;
+        fn reset() void {
+            dev_next = 0x5100_0000;
+            dev_live = 0;
+            host_buf = null;
+            host_allocs = 0;
+            host_live = 0;
+            event_live = 0;
+            event_syncs = 0;
+            mod_unloads = 0;
+            h2d_calls = 0;
+            h2d_srcs = @splat(0);
+            h2d_dsts = @splat(0);
+            h2d_lens = @splat(0);
+            last_committed = 0;
+            dev_free_before_host_free = 0;
+        }
+        fn memAlloc(out: *u64, len: usize) callconv(.c) R {
+            out.* = dev_next;
+            dev_next += std.mem.alignForward(u64, @max(len, 256), 256);
+            dev_live += 1;
+            return cuda.abi.success;
+        }
+        fn memFree(_: u64) callconv(.c) R {
+            if (host_live > 0) dev_free_before_host_free += 1;
+            dev_live -= 1;
+            return cuda.abi.success;
+        }
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) R {
+            const b = t.allocator.alignedAlloc(u8, .@"16", @max(len, 16)) catch return cuda.abi.error_not_ready;
+            @memset(b, 0);
+            host_buf = b;
+            host_allocs += 1;
+            host_live += 1;
+            out.* = b.ptr;
+            return cuda.abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) R {
+            if (host_buf) |b| t.allocator.free(b);
+            host_buf = null;
+            host_live -= 1;
+            return cuda.abi.success;
+        }
+        fn evCreate(out: *cuda.abi.Event, _: c_uint) callconv(.c) R {
+            event_live += 1;
+            out.* = @ptrFromInt(0x7100);
+            return cuda.abi.success;
+        }
+        fn evRecord(_: cuda.abi.Event, _: cuda.abi.Stream) callconv(.c) R {
+            return cuda.abi.success;
+        }
+        fn evSync(_: cuda.abi.Event) callconv(.c) R {
+            event_syncs += 1;
+            return cuda.abi.success;
+        }
+        fn evDestroy(_: cuda.abi.Event) callconv(.c) R {
+            event_live -= 1;
+            return cuda.abi.success;
+        }
+        fn modUnload(_: cuda.abi.Module) callconv(.c) R {
+            mod_unloads += 1;
+            return cuda.abi.success;
+        }
+        fn h2dAsync(dst: u64, src: ?*const anyopaque, len: usize, _: cuda.abi.Stream) callconv(.c) R {
+            if (h2d_calls < 4) {
+                h2d_srcs[h2d_calls] = @intFromPtr(src.?);
+                h2d_dsts[h2d_calls] = dst;
+                h2d_lens[h2d_calls] = len;
+            }
+            if (h2d_calls > 0 and len >= 12) {
+                const p: [*]const u8 = @ptrCast(src.?);
+                last_committed = std.mem.readInt(i32, p[8..12], .little);
+            }
+            h2d_calls += 1;
+            return cuda.abi.success;
+        }
+    };
+    const prev = cuda.copy_source.current();
+    cuda.copy_source.setCurrent(@ptrFromInt(0x7118));
+    defer cuda.copy_source.setCurrent(prev);
+    Fake.reset();
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemAlloc_v2 = Fake.memAlloc;
+    d.api.cuMemFree_v2 = Fake.memFree;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuEventCreate = Fake.evCreate;
+    d.api.cuEventRecord = Fake.evRecord;
+    d.api.cuEventSynchronize = Fake.evSync;
+    d.api.cuEventDestroy_v2 = Fake.evDestroy;
+    d.api.cuModuleUnload = Fake.modUnload;
+    d.api.cuMemcpyHtoDAsync_v2 = Fake.h2dAsync;
+
+    var tree: ta.TreeAttention = undefined;
+    tree.mod = .{ .d = &d, .handle = @ptrFromInt(0x7200) };
+    tree.sms = 48;
+    const host = try t.allocator.create(cuda.copy_source.Buffer);
+    host.* = try cuda.copy_source.Buffer.alloc(&d, planBytes(4));
+    const plan_buf = try cuda.DeviceBuffer.alloc(&d, host.bytes.len);
+    const scratch_buf = try cuda.DeviceBuffer.alloc(&d, 256);
+    var gd: GlobalDecode = .{
+        .tree = tree,
+        .plan = plan_buf,
+        .scratch = scratch_buf,
+        .host = host,
+        .gpa = t.allocator,
+        .max_rows = 4,
+        .context = 4096,
+    };
+    const stream = cuda.Stream.borrowed(&d, @ptrFromInt(0x73));
+    const base = @intFromPtr(gd.host.bytes.ptr);
+    try gd.stage(stream, 4608);
+    for (0..3) |round| {
+        const p = try planRows(&gd, stream, &.{ 10 + round, 20 + round }, false);
+        try t.expectEqual(@as(usize, 2), p.rows);
+        try t.expectEqual(@as(i32, @intCast(11 + round)), Fake.last_committed);
+    }
+    try t.expectEqual(@as(usize, 1), Fake.host_allocs);
+    try t.expectEqual(@as(usize, 4), Fake.h2d_calls);
+    try t.expectEqual(@as(usize, 3), Fake.event_syncs);
+    try t.expectEqual(base, Fake.h2d_srcs[0]);
+    try t.expectEqual(plan_buf.ptr, Fake.h2d_dsts[0]);
+    try t.expectEqual(planBytes(4), Fake.h2d_lens[0]);
+    for (1..4) |i| {
+        try t.expectEqual(base + 16, Fake.h2d_srcs[i]);
+        try t.expectEqual(plan_buf.ptr + 16, Fake.h2d_dsts[i]);
+        try t.expectEqual(@as(usize, 32), Fake.h2d_lens[i]);
+    }
+    gd.deinit();
+    try t.expectEqual(@as(usize, 4), Fake.event_syncs);
+    try t.expectEqual(@as(usize, 0), Fake.dev_free_before_host_free);
+    try t.expectEqual(@as(usize, 0), Fake.host_live);
+    try t.expectEqual(@as(usize, 0), Fake.event_live);
+    try t.expectEqual(@as(usize, 0), Fake.dev_live);
+    try t.expectEqual(@as(usize, 1), Fake.mod_unloads);
 }

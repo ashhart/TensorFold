@@ -9,12 +9,14 @@ pub const Device = struct {
     table: rep.Table = .{},
     masks: ?cuda.DeviceBuffer = null,
     factors: ?cuda.DeviceBuffer = null,
-    host_factors: [rep.max_rows]f32 = undefined,
+    stage: ?cuda.copy_source.Buffer = null,
     words: usize = 0,
 
     pub fn deinit(p: *Device) void {
+        if (p.stage) |*st| st.free();
         if (p.masks) |*b| b.free();
         if (p.factors) |*b| b.free();
+        p.* = .{};
     }
 
     pub fn prepare(p: *Device, d: *const cuda.Driver, stream: cuda.Stream, table: rep.Table, words: usize) !void {
@@ -25,14 +27,20 @@ pub const Device = struct {
         if (p.masks == null) {
             var masks = try cuda.DeviceBuffer.alloc(d, rep.max_rows * words * 4);
             errdefer masks.free();
-            const factors = try cuda.DeviceBuffer.alloc(d, rep.max_rows * 4);
+            var factors = try cuda.DeviceBuffer.alloc(d, rep.max_rows * 4);
+            errdefer factors.free();
+            const stage = try cuda.copy_source.Buffer.alloc(d, rep.max_rows * 4);
             p.masks = masks;
             p.factors = factors;
+            p.stage = stage;
             p.words = words;
         }
-        if (words != p.words or table.len * words * 4 > p.masks.?.len) return error.BadProcessorTable;
-        for (table.rows[0..table.len], 0..) |r, i| p.host_factors[i] = r.factor;
-        try p.factors.?.uploadAsync(0, std.mem.sliceAsBytes(p.host_factors[0..table.len]), stream.handle);
+        if (words != p.words or table.len > rep.max_rows or table.len * words * 4 > p.masks.?.len) return error.BadProcessorTable;
+        const st = &p.stage.?;
+        try st.wait();
+        const dst = st.slice(f32)[0..table.len];
+        for (table.rows[0..table.len], dst) |r, *o| o.* = r.factor;
+        try st.copyTo(p.factors.?, 0, std.mem.sliceAsBytes(dst), stream);
         p.table = table;
     }
 

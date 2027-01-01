@@ -87,12 +87,17 @@ pub fn keepAs(e: anytype, id: u64) !void {
     const cur = try e.gpa.dupe(u1, e.cur.st.cur);
     errdefer e.gpa.free(cur);
     try pool.move(e.stream, &lease, &plan, true);
-    try e.stream.synchronize();
+    try syncStream(e);
     e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = plan.len, .full_len = full_len, .pos = at, .mtp_len = e.cur.st.mtp_len, .cur = cur, .bases = .{ e.cur.st.base, e.cur.st.mtp_base }, .below = prompt_cuts.below(e.cur.cuts.items, @intCast(at)), .shared = plan.shared, .drafter_from = drafter_from, .shared_ids = shared_ids, .home = home });
     if (profiled) {
         const wall_ms: f64 = @as(f64, @floatFromInt(std.Io.Clock.awake.now(e.io).toNanoseconds() - started)) / 1e6;
         std.log.info("glm prof snapshot rank={d} slot={d} id={d} pos={d} bytes={d} parts={d} wall_ms={d:.4}", .{ e.share.rank, e.slot, id, at, plan.len, plan.count, wall_ms });
     }
+}
+
+fn syncStream(e: anytype) !void {
+    if (comptime @hasField(@TypeOf(e.*), "waiter")) return e.waiter.synchronize(e.stream);
+    return e.stream.synchronize();
 }
 
 /// Whether an index ring of `rows` rows based at `base` holds every row up to `len`, as the image's ring bytes do.
@@ -153,7 +158,7 @@ pub fn restore(e: anytype, id: u64) !void {
         try e.cur.st.restoreHost(e.stream, kept.pos, kept.mtp_len, kept.cur, kept.bases);
         if (kept.drafter_from) |from| try drafter_snap.restore(e, from);
         e.cur.in_head = 0;
-        try e.stream.synchronize();
+        try syncStream(e);
         return;
     }
     if (s.home != null) {
@@ -172,7 +177,7 @@ pub fn restore(e: anytype, id: u64) !void {
     try e.cur.st.restoreHost(e.stream, kept.pos, kept.mtp_len, kept.cur, kept.bases);
     if (kept.drafter_from) |from| try drafter_snap.restore(e, from);
     e.cur.in_head = 0;
-    try e.stream.synchronize();
+    try syncStream(e);
 }
 
 fn residentEligible(e: anytype, slot: u32) bool {
@@ -296,7 +301,7 @@ fn materialize(e: anytype, id: u64) bool {
     pool.moveResident(e.stream, &s.lease, &lease, &plan, &small.small) catch {
         copied = false;
     };
-    if (copied) e.stream.synchronize() catch {
+    if (copied) syncStream(e) catch {
         copied = false;
     };
     const charged = pages.rounded(plan.len) catch 0;
