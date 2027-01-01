@@ -423,7 +423,7 @@ test "Qwen4 PLE populate: default admission uses portable host counters when the
     _ = sys.env.setenv("TF_QWEN4_PLE_STAGING_BYTES", "4096", 1);
 
     var problem: F.Problem = .{};
-    var config = try @import("../families/qwen4/config.zig").parse(t.allocator, @embedFile("../families/qwen4/fixtures/native-dense.json"), &problem);
+    var config = try F.config.parse(t.allocator, @embedFile("../families/qwen4/fixtures/native-dense.json"), &problem);
     defer config.deinit();
     try t.expect(config.ple_count > 0);
     try P.pleAdmission(t.allocator, t.io, .{ .dir = "/unused-qwen4-ple-config", .model_type = "qwen4" }, &config, &problem);
