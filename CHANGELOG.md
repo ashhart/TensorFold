@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools: add `tools/spark_roce_doctor.py` ConnectX-7 RoCE preflight diagnostic helper for multi-Spark serving (#13044).
+
 - Tools: enforce bit-exact serving flag and environment checks across benchmark, conformance, and receipt harnesses (#13043).
 
 - Docs: expand DGX Spark and NemoChonk CUDA serving recipes, RoCE guidance, and add NemoChonk CUDA conformance profile (#13041).
