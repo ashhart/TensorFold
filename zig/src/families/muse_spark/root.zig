@@ -33,4 +33,5 @@ test {
 test {
     _ = @import("admission.zig");
     _ = @import("admission_test.zig");
+    _ = @import("tp4_test.zig");
 }

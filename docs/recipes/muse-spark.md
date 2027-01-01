@@ -1,7 +1,7 @@
 # Muse Spark Open
 
 The `muse_spark` family serves an EXL3 pack of Muse Spark Open's text model (exllamav3's `muse_spark` module, mul1
-codebook) on the native CUDA server, on two DGX Sparks (GB10, sm_121) as tensor-parallel ranks, with plain decode.
+codebook) on the native CUDA server, on two or four DGX Sparks (GB10, sm_121) as tensor-parallel ranks, with plain decode.
 Package: `zig/src/families/muse_spark/`, kernels in `zig/kernels/cuda/muse_spark/`. There is no Python family for
 this model, so the kernels are hand-written CUDA and the parity reference is exllamav3's forward.
 
@@ -58,17 +58,18 @@ graphed decode equals eager decode, the prompt path equals decode rows, and a re
 
 ## Serving
 
-- Two Sparks only: rank 1 runs `tf-muse follow PACK` with `TF_TP_WORLD=2 TF_TP_RANK=1 TF_TP_MASTER=<rank 0>
-  TF_TP_PORT=<port>`; then rank 0 runs `tensorfold-native serve --model PACK` with the same `TF_TP_*` and
-  `TF_TP_RANK=0`. `TF_COMM_BACKEND` picks `roce` (the default) or `nccl` for the gathers; both give the same bytes.
+- Two or four Sparks: followers run `tf-muse follow PACK` with `TF_TP_WORLD=2|4 TF_TP_RANK=<1..world-1>
+  TF_TP_MASTER=<rank 0> TF_TP_PORT=<port>` (add `TF_TP_ROCE_RELAY=1` on a 4-Spark switchless 2-HCA ring); then rank 0
+  runs `tensorfold-native serve --model PACK` with the same `TF_TP_*` and `TF_TP_RANK=0`. `TF_COMM_BACKEND` picks
+  `roce` (the default) or `nccl` for the gathers; both give the same bytes.
 - Both ranks also need `TF_RANK_SECRET_FILE=<key file>`, the same owner-only file on each Spark (make it once with
   `head -c 32 /dev/urandom | base64 > rank.key && chmod 600 rank.key` and copy it privately); without it, a rank that
   reaches the other Spark refuses to start. See [rank authentication](../../SECURITY.md#ranks-on-more-than-one-host).
 - The release archive ships only `tensorfold-native`, so build rank 1's `tf-muse` from source on that Spark:
   `zig build tf-muse -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast` (it lands in `zig-out/bin`).
-- The family is admitted only as it was run: on a GB10 (sm_121) at two ranks. Any other GPU is refused
-  (`MuseSparkRequiresSm121`), and so is one rank or any other world size (`MuseSparkRequiresTwoRanks`), at admission
-  and in `tf-muse follow`; a malformed `TF_TP_*` is refused (`BadSetting`) rather than sized as one GPU.
+- The family is admitted on GB10 (sm_121) at two or four ranks. Any other GPU is refused (`MuseSparkRequiresSm121`),
+  and so is one rank or any other world size (`MuseSparkUnsupportedWorld`), at admission and in `tf-muse follow`; a
+  malformed `TF_TP_*` is refused (`BadSetting`) rather than sized as one GPU.
 - `--prompt-cache-gib N`: the prompt cache's budget a rank (`0` turns it off; 1 when not given). A kept state costs
   about 0.2 GiB a rank whatever its length.
 - Memory: at the 1.8 bpw pack a rank holds about 108 GiB serving (measured on two GB10s with a 24K-token prompt

@@ -95,9 +95,9 @@ pub const DConfig = struct {
         return c;
     }
 
-    /// A rank's view at two ranks: query / KV heads and the MLP width split (the context projection fc by outputs).
+    /// A rank's view at two or four ranks: query / KV heads and MLP width split (context projection fc by outputs).
     pub fn rankView(c: DConfig, world: usize) !DConfig {
-        if (world != 2) return error.MuseSparkRequiresTwoRanks;
+        if (world != 2 and world != 4) return error.MuseSparkUnsupportedWorld;
         if (c.heads % world != 0 or c.kv_heads % world != 0) return error.HeadsSplit;
         if ((c.kv_heads / world) * c.head_dim % 128 != 0) return error.HeadsSplit;
         if (c.inter % (128 * world) != 0 or c.hidden % (128 * world) != 0) return error.WidthSplit;
@@ -212,11 +212,16 @@ test "DConfig.parse reads RadixArk's Muse Spark DFlash2" {
     try std.testing.expectEqual(@as(usize, 2), c.conv_k);
     try std.testing.expectEqual(@as(f64, 20), c.softcap);
     try std.testing.expectApproxEqRel(@as(f64, 0.17677669529663687), c.out_mult, 1e-12);
-    try std.testing.expectError(error.MuseSparkRequiresTwoRanks, c.rankView(1));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, c.rankView(1));
+    try std.testing.expectError(error.MuseSparkUnsupportedWorld, c.rankView(3));
     const r = try c.rankView(2);
     try std.testing.expectEqual(@as(usize, 32), r.heads);
     try std.testing.expectEqual(@as(usize, 4), r.kv_heads);
     try std.testing.expectEqual(@as(usize, 14336), r.inter);
+    const r4 = try c.rankView(4);
+    try std.testing.expectEqual(@as(usize, 16), r4.heads);
+    try std.testing.expectEqual(@as(usize, 2), r4.kv_heads);
+    try std.testing.expectEqual(@as(usize, 7168), r4.inter);
 }
 
 test "DConfig.parse refuses what the drafter does not wire" {
@@ -283,9 +288,20 @@ test "drafter cuts at TP=2 sit on 128-column blocks" {
         try std.testing.expect(cc.lo % 128 == 0 and cc.hi % 128 == 0);
     }
     try std.testing.expect(layerCut(c, .q, "x", 0, 1).axis == .whole);
-    // a draft pass reads about half the drafter a rank when split
+    // a draft pass reads about half the drafter a rank at TP=2 and a quarter at TP=4
     const split = passBytes(c, 2, 4.0) / 1e9;
+    const split4 = passBytes(c, 4, 4.0) / 1e9;
     const repl = passBytes(c, 1, 4.0) / 1e9;
     try std.testing.expect(split > 1.0 and split < 1.3);
+    try std.testing.expect(split4 > 0.5 and split4 < 0.7);
     try std.testing.expect(repl > 2.0 and repl < 2.4);
+    for (0..4) |rk| {
+        const fc4 = fcCut(c, rk, 4);
+        try std.testing.expectEqual(rk * 2048, fc4.lo);
+        try std.testing.expectEqual((rk + 1) * 2048, fc4.hi);
+        for (std.enums.values(Mat)) |m| {
+            const cc = layerCut(c, m, "x", rk, 4);
+            try std.testing.expect(cc.lo % 128 == 0 and cc.hi % 128 == 0);
+        }
+    }
 }

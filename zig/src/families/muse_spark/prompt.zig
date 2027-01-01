@@ -131,11 +131,13 @@ pub const Prompt = struct {
         return pr.ar.total;
     }
 
-    /// The ranks' fp32 partials [count] gathered into big (rank-major); (rank 0's, rank 1's or 0).
+    /// The ranks' fp32 partials [count] gathered into big; TP=2 returns (r0, r1), TP>2 folds in rank order.
     fn gather(pr: *Prompt, s: Stream, part: u64, count: usize) ![2]u64 {
         const c = pr.m.comm orelse return .{ part, 0 };
         try c.allGather(part, pr.big, count, .f32, s.handle);
-        return .{ pr.big, pr.big + count * 4 };
+        if (pr.m.w.world == 2) return .{ pr.big, pr.big + count * 4 };
+        try pr.m.foldParts(s, pr.big, count);
+        return .{ pr.big, 0 };
     }
 
     /// An EXL3 projection of the chunk's n rows in 128-row windows: x [n, K] fp16 -> out [n, N].

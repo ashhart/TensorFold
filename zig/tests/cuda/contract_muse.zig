@@ -141,6 +141,8 @@ pub const Group = struct {
                 .router => "muse_router",
                 .topk => "muse_topk",
                 .argmax => "muse_argmax",
+                .argmax_n => "muse_argmax_n",
+                .parts_fold => "muse_parts_fold",
                 .softcap => "muse_softcap",
                 .rope => "muse_rope_tables",
             },
