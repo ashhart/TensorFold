@@ -70,6 +70,37 @@ class Settings:
 
 THINKING = ("default", "on", "off")
 THEMES = ("system", "light", "dark")
+EXACT_KV_MODES = frozenset({"bf16", "fp16"})
+EXACT_PROMPT_MODES = frozenset({"bf16", "fp16", "fp32"})
+KV_PRECISION_FLAGS = frozenset({"--kv-cache", "--kv-cache-type", "--kv-cache-dtype"})
+
+
+def _refuse_lossy_extra_args(args: list[str]) -> None:
+    """Refuse retired lossy runtime flags in extra_args under the Zero-Lossy Pledge."""
+    i = 0
+    while i < len(args):
+        raw = args[i].strip()
+        flag, sep, inline_val = raw.partition("=")
+        low_flag = flag.lower()
+        if (low_flag in ("--layer-skip", "--early-exit", "--fast-math", "--use-fast-math", "--use_fast_math",
+                         "--expert-drop", "--drop-experts", "--kv-evict",
+                         "--attention-sink-drop", "--kv-quant", "--w4a8", "--w8a8")
+                or (low_flag.startswith("-") and ("lossy" in low_flag or "approx" in low_flag)
+                    and "zero-lossy" not in low_flag and not low_flag.startswith("--no-"))):
+            raise ValueError(f"{flag} is refused under TensorFold's Zero-Lossy Pledge")
+        if low_flag in KV_PRECISION_FLAGS:
+            val = inline_val if sep else (args[i + 1] if i + 1 < len(args) else "")
+            if val.strip().lower() not in EXACT_KV_MODES:
+                raise ValueError(f"{flag} {val!r} is refused: only verbatim bf16 or fp16 KV cache is allowed")
+            if not sep and i + 1 < len(args):
+                i += 1
+        elif low_flag == "--prompt-precision":
+            val = inline_val if sep else (args[i + 1] if i + 1 < len(args) else "")
+            if val.strip().lower() not in EXACT_PROMPT_MODES:
+                raise ValueError(f"{flag} {val!r} is refused under TensorFold's Zero-Lossy Pledge")
+            if not sep and i + 1 < len(args):
+                i += 1
+        i += 1
 
 
 def validate(patch: dict) -> dict:
@@ -135,6 +166,7 @@ def validate(patch: dict) -> dict:
                     raise ValueError(f"{flag} would put a secret on the command line: {native.SECRET[flag]}")
                 if native.managed(flag):
                     raise ValueError(f"{flag} is set by TensorFold Web: {native.managed(flag)}")
+            _refuse_lossy_extra_args(value)
             out[key] = value
     return out
 
@@ -209,6 +241,11 @@ def load() -> Settings:
         _engine_url(s.engine_url)                       # checked as the settings API checks it; kept as saved
     except ValueError:                                  # a file edited by hand: the default address, not a broken one
         s.engine_url = Settings().engine_url
+    if isinstance(s.extra_args, list):
+        try:
+            _refuse_lossy_extra_args([a for a in s.extra_args if isinstance(a, str)])
+        except ValueError:
+            s.extra_args = []
     return s
 
 

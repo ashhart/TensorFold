@@ -3,14 +3,16 @@
 This clean-room architectural reference documents hardware scheduling, scoreboard wait-slot,
 and operand-chain design considerations for Apple Silicon AGX3 matrix instructions
 (`f16matmad8x8` and `f32matmad8x8`) across `G17G` (M5 / AGX3C) and `G18G` (M6 / AGX3D).
-It guides TensorFold kernel authors targeting Metal 4 NAX (`zig/src/core/w4a8_nax.zig`,
-`zig/src/metal/device.zig`) and Vulkan cooperative-matrix paths (`engines/vulkan_tf`).
+It guides TensorFold kernel authors targeting bit-exact Metal 4 NAX
+(`zig/src/metal/device.zig`, `zig/kernels/metal/`) and Vulkan cooperative-matrix paths
+(`engines/vulkan_tf`). Runtime lossy activation quantization is not admitted under the
+Zero-Lossy Pledge.
 
 ## Qualification Status
 
 - **Verified in-repo interfaces:** `device.generation()` (`applegpu_gN*` parsing) and
   `device.tensorUnits()` (`generation() >= 17`) in `zig/src/metal/device.zig`, Metal 4 NAX
-  staging patterns in `zig/src/core/w4a8_nax.zig`, and the 5-gate kernel contract in
+  XOR-swizzled staging patterns, and the 5-gate kernel contract in
   `zig/src/core/contract/`.
 - **Architecture design targets pending silicon measurement:** The `G17G` (AGX3C) vs `G18G`
   (AGX3D) wait-slot depths, operand-chain latency behavior, `4-8` tile interleaving sweet spots,
@@ -37,9 +39,10 @@ Both `G17G` and `G18G` satisfy `device.tensorUnits()` (`generation() >= 17`) and
 1. **`f32matmad8x8` (FP32 accumulator) is mandatory for bit-exact reductions:**
    - TensorFold's Gate 4 (`zig/src/core/contract/`) verifies integer stress sums to prove no
      hidden FP16 accumulator truncation occurs across K-loops.
-   - Kernels summing quantized weights (W4A16, W4A8, W8A8, BF16/FP16 activations) MUST target
+   - Kernels summing pre-quantized checkpoint weights (W4A16, BF16/FP16 activations) MUST target
      FP32 accumulators (`f32matmad8x8` / `float` cooperative-matrix C/D tiles), never FP16
-     accumulators (`f16matmad8x8` outputting FP16 C tiles) on served exact paths.
+     accumulators (`f16matmad8x8` outputting FP16 C tiles) on served exact paths. Runtime lossy
+     activation quantization is retired under the Zero-Lossy Pledge.
 2. **`f16matmad8x8` role:**
    - Useful only where exact FP16-in / FP32-acc lowering is verified or in non-target draft-side
      scoring where the target model verifies every output token verbatim.
@@ -78,8 +81,8 @@ wait slots rather than stalling the issuing simdgroup immediately:
 
 ## 4. Mapping to Metal 4 NAX and Vulkan Cooperative Matrix
 
-### Metal 4 NAX (`zig/src/core/w4a8_nax.zig` and `zig/kernels/metal/`)
-- Prefer XOR-swizzled threadgroup staging (the `tf_w4a8_nax_u4_tgxor_128x32` pattern) so 8x8
+### Metal 4 NAX (`zig/kernels/metal/`)
+- Prefer XOR-swizzled threadgroup staging so 8x8
   fragment loads avoid threadgroup bank conflicts while feeding both A and B operand banks.
 - Structure outer loops as `for k_tile` -> `for m_subtile` -> `for n_subtile` so consecutive
   `matmul2d` / `simdgroup_multiply_accumulate` ops always rotate across independent C tiles

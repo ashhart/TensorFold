@@ -22,9 +22,10 @@ of lanes a memory budget admits. JPEG inputs need libjpeg-turbo 3.1.4.1;
 PNG needs no library. Video is refused.
 
 Replies carry no reasoning block: all text is answer content. The engine
-keeps no prompt states, so `--prompt-cache-gib` is refused; so are
-`--drafter`, `--slide`, `--kv-cache fp8` and `--prompt-precision int8`.
-The engine's own copy drafts and `--no-drafts` give the same tokens.
+keeps no prompt states, so `--prompt-cache-gib`, `--drafter` and `--slide`
+are refused; KV cache and activations stay verbatim BF16 under TensorFold's
+Zero-Lossy Pledge. The engine's own copy drafts and `--no-drafts` give the
+same tokens.
 
 | Responsibility | Files |
 |---|---|
