@@ -76,6 +76,8 @@ pub const MemoryOp = union(enum) {
         detail: *ForgetDetail,
         before_commit: ?BeforeCommit = null,
     },
+    /// Make published base and journal names durable before reconciling pending graph deletions.
+    sync_bank_dir,
     /// CPU-only lookup: `parent_units` counts all bank units of `parent_id` (staged included); active units only.
     parent_active: u32,
     /// Remove all units and delete `<model_dir>/living-weights.safetensors` + `.delta`.
