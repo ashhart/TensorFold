@@ -183,3 +183,64 @@ test "a failed spawn aborts and joins the ranks already running before it return
         try std.testing.expectEqual(at, freed.load(.acquire));
     }
 }
+
+test "tp host waitUntil skips clock reads during fast spins and enforces batched timeout and abort" {
+    const t = std.testing;
+    const Clock = struct {
+        var calls: u32 = 0;
+        var ns: u64 = 1000;
+        var step_ns: u64 = 50;
+        fn read() u64 {
+            calls += 1;
+            const out = ns;
+            ns += step_ns;
+            return out;
+        }
+    };
+    const Counter = struct {
+        polls: u32 = 0,
+        ready_at: u32,
+        fn ready(c: *@This()) bool {
+            c.polls += 1;
+            return c.polls >= c.ready_at;
+        }
+    };
+
+    var g = host.Group.init(2);
+    g.timeout_ns = 120;
+
+    // 1. Immediate readiness makes zero clock reads.
+    Clock.calls = 0;
+    var immediate: Counter = .{ .ready_at = 1 };
+    try host.waitUntil(&g, &immediate, Counter.ready, Clock.read);
+    try t.expectEqual(@as(u32, 0), Clock.calls);
+
+    // 2. Arrival within fast_spins avoids clock_gettime completely.
+    Clock.calls = 0;
+    var fast: Counter = .{ .ready_at = 16 };
+    try host.waitUntil(&g, &fast, Counter.ready, Clock.read);
+    try t.expectEqual(@as(u32, 0), Clock.calls);
+    try t.expectEqual(@as(u32, 16), fast.polls);
+
+    // 3. Sustained wait batches clock reads by clock_stride and fires Timeout once elapsed > timeout_ns.
+    Clock.calls = 0;
+    Clock.ns = 1000;
+    Clock.step_ns = 50;
+    var never: Counter = .{ .ready_at = std.math.maxInt(u32) };
+    try t.expectError(error.Timeout, host.waitUntil(&g, &never, Counter.ready, Clock.read));
+    try t.expectEqual(@as(u32, 4), Clock.calls);
+    try t.expect(never.polls >= host.fast_spins + 3 * host.clock_stride);
+
+    // 4. Zero timeout refuses immediately when not ready without spinning.
+    Clock.calls = 0;
+    g.timeout_ns = 0;
+    var zero: Counter = .{ .ready_at = 2 };
+    try t.expectError(error.Timeout, host.waitUntil(&g, &zero, Counter.ready, Clock.read));
+    try t.expectEqual(@as(u32, 0), Clock.calls);
+
+    // 5. Aborted group wakes immediately with error.Aborted.
+    g.timeout_ns = 10 * std.time.ns_per_s;
+    g.aborted.store(true, .release);
+    var aborted: Counter = .{ .ready_at = 10 };
+    try t.expectError(error.Aborted, host.waitUntil(&g, &aborted, Counter.ready, Clock.read));
+}
