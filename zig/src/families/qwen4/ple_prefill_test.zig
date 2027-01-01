@@ -414,7 +414,8 @@ test "Qwen4 CUDA PLE staging: production window shares read-ahead cap across chu
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), output);
     try t.expectEqual(cap, host_bound.stats.advised);
     try t.expect(host_bound.stats.advised <= host_bound.cap);
-    try t.expectEqual(@as(usize, 2 * @max(8192 / 2 / stride * stride, MockPleCopyStage.minimum_capacity)), gpu.ple_staging.highWater());
+    const expected_slot_bytes: usize = @max(@as(usize, 8192) / 2 / stride * stride, MockPleCopyStage.minimum_capacity);
+    try t.expectEqual(expected_slot_bytes * 2, gpu.ple_staging.highWater());
     try t.expect(gpu.ple_staging.highWater() <= gpu.ple_staging.limit);
 
     var no_ahead_bound = try bound.Bound.init(t.allocator, cap, .{ .call = Release.call });
