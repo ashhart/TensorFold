@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cache & router: isolate SSD KV state by TP world/rank/layer split, distinguish unsalted from `cache_salt=0`, and refuse confidential flags in router child tables.
+
 - Ling (Metal, CUDA): add lossless BF16 LLaDA3.0-Air-Preview support, row-invariant Metal 4 NAX BF16 MoE, and native BiKDA/TVCE self-spec with exact global top-20 shortlist (#12821).
 
 - Muse Spark: generalize `headCut`/`headStride` for TP=1/2/4 partition checks, enforce `CutNotOnBlock`, and fix OOM unwinding in `verifyRankPartition` (`#5935`).
