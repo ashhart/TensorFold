@@ -14,7 +14,7 @@ const prompt = [_]u32{ 3, 7, 11, 5, 19, 23, 2, 9, 3, 17, 29, 13, 5, 11, 7, 2, 2,
 
 const MockPleDriver = struct {};
 const MockPleStream = struct { d: *MockPleDriver };
-const MockPleDeviceBuffer = struct { d: *MockPleDriver, bytes: []u8 };
+const MockPleDeviceBuffer = struct { d: *MockPleDriver, bytes: []u8, len: usize };
 const MockPleCopyStage = struct {
     pub const Buffer = struct { bytes: []align(2) u8 };
     pub const minimum_capacity: usize = 4096;
@@ -32,7 +32,7 @@ const MockPleCopyStage = struct {
 
     pub fn copyTo(s: *@This(), dst: MockPleDeviceBuffer, offset: usize, _: MockPleStream) error{CopySourceLimit}!void {
         const source = s.buf orelse return error.CopySourceLimit;
-        if (offset > dst.bytes.len or s.used > dst.bytes.len - offset or s.used > source.bytes.len) return error.CopySourceLimit;
+        if (dst.len != dst.bytes.len or offset > dst.len or s.used > dst.len - offset or s.used > source.bytes.len) return error.CopySourceLimit;
         @memcpy(dst.bytes[offset..][0..s.used], source.bytes[0..s.used]);
     }
 
@@ -407,7 +407,7 @@ test "Qwen4 CUDA PLE staging: production window shares read-ahead cap across chu
     };
     var gpu: Gpu = .{ .c = &C, .backend = &backend, .ple_bound = &host_bound };
     const weights = .{ .table = "t", .policy = view };
-    const embedding = .{ .buffer = MockPleDeviceBuffer{ .d = &driver, .bytes = output }, .offset = 0 };
+    const embedding = .{ .buffer = MockPleDeviceBuffer{ .d = &driver, .bytes = output, .len = output.len }, .offset = 0 };
     var problem: cfg.Problem = .{};
 
     try staging.stage(MockPleCuda, &gpu, t.allocator, &table, weights, &tokens, embedding, 0, &problem);
@@ -460,7 +460,8 @@ test "Qwen4 CUDA PLE decode graph staging: stageRowsTo records actual pinned hig
     try staging.stageRowsTo(MockPleCuda, &gpu, t.allocator, &table, "t", ids, count, heads, width, .{ .d = &driver, .bytes = second }, stream, {}, null);
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), first);
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), second);
-    try t.expectEqual(@as(usize, 2 * @max(count * C.ple_dim * @sizeOf(u16), MockPleCopyStage.minimum_capacity)), gpu.ple_staging.highWater());
+    const expected_slot_bytes: usize = @max(count * C.ple_dim * @sizeOf(u16), MockPleCopyStage.minimum_capacity);
+    try t.expectEqual(expected_slot_bytes * 2, gpu.ple_staging.highWater());
     try t.expect(gpu.ple_staging.highWater() <= gpu.ple_staging.limit);
 }
 
