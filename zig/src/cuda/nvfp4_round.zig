@@ -1,5 +1,6 @@
 //! nvfp4_round.cu for every CUDA family: bf16 rows rounded to NVFP4 in place (core/nvfp4_round.zig), and cache rows.
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -12,15 +13,24 @@ const Stream = stream_.Stream;
 
 const threads = 128;
 
+/// Whether the current context's device supports Hopper+ programmatic dependent launches (sm_90+).
+pub fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
+
 pub const Nvfp4Round = struct {
     mod: Module,
     kv_fn: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !Nvfp4Round {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.nvfp4_round);
         errdefer mod.unload();
-        return .{ .mod = mod, .kv_fn = try mod.function("tf_nvfp4_round_kv") };
+        return .{ .mod = mod, .kv_fn = try mod.function("tf_nvfp4_round_kv"), .pdl = dependentLaunches(d) };
     }
 
     pub fn unload(g: *Nvfp4Round) void {
@@ -40,7 +50,7 @@ pub const Nvfp4Round = struct {
         a.add(@as(i32, @intCast(width)));
         for ([_]u64{ kc, vc, slots, pos }) |p| a.add(p);
         a.add(@as(i64, @intCast(ctx)));
-        try launch_.launch(g.kv_fn, .{ .grid = .{ .x = blocks, .y = 2, .z = 1 }, .block = .{ .x = threads } }, s, &a);
+        try launch_.launch(g.kv_fn, .{ .grid = .{ .x = blocks, .y = 2, .z = 1 }, .block = .{ .x = threads }, .pdl = g.pdl }, s, &a);
     }
 };
 
@@ -69,4 +79,52 @@ test "nvfp4 round: rows whose grid passes CUDA's x limit and caches without a co
     try t.expectError(error.Nvfp4Context, g.kv(s, 1, 2, 4, 16, 3, 4, 5, 6, @as(usize, std.math.maxInt(i64)) + 1));
     try t.expectError(error.Nvfp4Context, g.kv(s, 1, 2, 4, 16, 0, 0, 0, 0, @as(usize, std.math.maxInt(i64)) + 1));
     try t.expectError(error.Nvfp4Width, g.kv(s, 1, 2, 4, 24, 3, 4, 5, 6, 8));
+}
+
+test "nvfp4 round: PDL gates on sm_90+ and emits programmatic launch attribute when enabled" {
+    const Mock = struct {
+        var ctx_res: abi.Result = abi.success;
+        var major: c_int = 12;
+        var plain: usize = 0;
+        var pdl: usize = 0;
+        fn ctxDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev.* = 0;
+            return ctx_res;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.attrs) |attrs| for (attrs[0..cfg.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    try std.testing.expect(dependentLaunches(&d));
+    Mock.major = 8;
+    try std.testing.expect(!dependentLaunches(&d));
+    Mock.ctx_res = abi.error_not_ready;
+    try std.testing.expect(!dependentLaunches(&d));
+
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const s: Stream = .{ .d = &d, .handle = null };
+    Mock.plain = 0;
+    Mock.pdl = 0;
+    const on: Nvfp4Round = .{ .mod = .{ .d = &d, .handle = null }, .kv_fn = f, .pdl = true };
+    try on.kv(s, 16, 32, 2, 128, 0, 0, 0, 0, 0);
+    const off: Nvfp4Round = .{ .mod = .{ .d = &d, .handle = null }, .kv_fn = f, .pdl = false };
+    try off.kv(s, 16, 32, 2, 128, 0, 0, 0, 0, 0);
+    try std.testing.expectEqual(@as(usize, 1), Mock.pdl);
+    try std.testing.expectEqual(@as(usize, 1), Mock.plain);
 }
