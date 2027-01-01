@@ -63,6 +63,20 @@ engine scored 58/60 on a 60-question subset.
   `MIXED_PRECISION` while Flash Next loaded it. Both are open questions in
   [#7380](https://github.com/ashhart/TensorFold/issues/7380), not addressed here.
 
+## Verified `sm_120` and `sm_121` receipts on `main`
+
+Every checked-in Qwen4-35B-A3B CUDA receipt below preserves bit-exact verbatim BF16 KV cache and passes SHA-256
+token parity (`exactness_sha256` and `receipt_sha256`). Verify exactness hashes and active-byte roofline headroom
+(`1,792 GB/s` on `sm_120`, `273 GB/s` on `sm_121`) locally with `python3 tools/cuda_roofline_check.py --strict`:
+
+| Hardware | Checkpoint & mode | Measured head tok/s | Receipt |
+|---|---|---:|---|
+| RTX PRO 6000 Blackwell (`sm_120`) | UTQ 3.92 bpw plain (`c1`) | `218.66` | [perf-receipt.json](../receipts/qwen4-cuda-utq-perf/perf-receipt.json) |
+| RTX PRO 6000 Blackwell (`sm_120`) | UTQ 3.92 bpw plain (`c8`) | `306.66` | [perf-receipt-c8.json](../receipts/qwen4-cuda-utq-perf/perf-receipt-c8.json) |
+| RTX 5090 (`sm_120`) | ModelOpt NVFP4 M=1 graph plain (`c1`) | `87.15` | [perf-receipt.json](../receipts/qwen4-cuda-m1-graph/perf-receipt.json) |
+| RTX PRO 6000 Blackwell (`sm_120`) | Block-FP8 0-ULP wide GDN plain (`c1`) | `71.70` | [perf-receipt.json](../receipts/qwen4-cuda-0ulp-wide-gdn/perf-receipt.json) |
+| NVIDIA GB10 / DGX Spark (`sm_121`) | Block-FP8 + DFlash2 verify graph (`c1`) | `49.26` | [perf-receipt.json](../receipts/qwen4-cuda-verify-graph/perf-receipt.json) |
+
 ## Experimental aggregate prompt scheduling
 
 `TF_QWEN4_AGG_PREFILL=1` lets the shared lane host prefill up to 16 independent text prompts together on CUDA when

@@ -101,7 +101,13 @@ head -c 32 /dev/urandom | base64 > rank.key
 chmod 600 rank.key
 ```
 
-Pass the same file via `TF_RANK_SECRET_FILE="$PWD/rank.key"` on every rank.
+Pass the same file via `TF_RANK_SECRET_FILE="$PWD/rank.key"` on every rank. Before launching a three-GB10 ConnectX-7
+run, verify ACTIVE RDMA ports, distinct `/24` link subnets, RoCE v2 GID indices, uniform MTU, `TF_ROCE_HCA <= 2`, and
+owner-only key permissions with:
+
+```sh
+python3 tools/spark_roce_doctor.py --tp 3 --rank <R> --topology direct --rank-secret "$PWD/rank.key"
+```
 
 ## Serving commands
 

@@ -16,7 +16,7 @@ brew install ashhart/tensorfold/tensorfold
 Or install the signed macOS release archive with the signature-verifying installer:
 
 ```sh
-V=1.5.0
+V=1.5.2
 curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
 sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
@@ -36,12 +36,27 @@ for archive requirements. The same installer picks the `linux-x86_64` or `linux-
 Ed25519 signature and SHA-256 before extracting:
 
 ```sh
-V=1.5.0
+V=1.5.2
 curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
 sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
 tensorfold start --check
 ```
+
+#### DGX Spark / RTX Spark (`sm_121`) and Blackwell (`sm_120`) zero-chore preflight
+
+Release archives include prebuilt kernels for Blackwell discrete cards (`sm_120`: RTX 5090, RTX PRO 6000) and
+NVIDIA GB10 unified-memory systems (`sm_121`: DGX Spark and OEM RTX Spark systems). All serving paths keep verbatim
+BF16 KV cache by default under the Zero-Lossy Pledge.
+
+- **Single node (`1x GB10` or `1x sm_120`):** run `tensorfold doctor` and `tensorfold device` to confirm driver R580+,
+  compute capability, and memory headroom, then start with `tensorfold start --check`.
+- **Multi-Spark ConnectX-7 clusters (`2x-4x GB10`):** validate RDMA link state, RoCE v2 IPv4 GID indices, uniform
+  MTU, dual-HCA pairing, `TF_ROCE_HCA` limits, and `chmod 600` rank secrets with
+  `python3 tools/spark_roce_doctor.py --tp 2 --rank 0 --rank-secret "$PWD/rank.key"` (use `--tp 3` or `--tp 4` for
+  larger setups) and follow [multi-gpu-spark-cluster.md](recipes/multi-gpu-spark-cluster.md).
+- **Roofline and exactness audit:** verify checked-in `sm_120` (`1,792 GB/s`) and `sm_121` (`273 GB/s`) performance
+  receipts with `python3 tools/cuda_roofline_check.py --strict`.
 
 ### Linux with an AMD GPU (ROCm / HIP)
 
