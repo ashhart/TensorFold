@@ -107,7 +107,22 @@ pub const State = struct {
 };
 
 pub fn fileId(path: []const u8) u64 {
-    return std.hash.Wyhash.hash(0, path);
+    return fileIdFor(path, @import("builtin").os.tag == .windows);
+}
+
+fn fileIdFor(path: []const u8, comptime windows: bool) u64 {
+    const Wyhash = std.hash.Wyhash;
+    if (!windows) return Wyhash.hash(0, path);
+    var parts = std.mem.splitScalar(u8, path, '\\');
+    const first = parts.next().?;
+    if (first.len == path.len) return Wyhash.hash(0, path);
+    var hash = Wyhash.init(0);
+    hash.update(first);
+    while (parts.next()) |part| {
+        hash.update("/");
+        hash.update(part);
+    }
+    return hash.final();
 }
 
 pub fn mapped(path: []const u8) void {
@@ -133,4 +148,17 @@ pub fn saturatingAdd(value: *Atomic(u64), amount: u64) void {
 
 test {
     _ = @import("state_test.zig");
+}
+
+test "boot progress: Windows shard identities accept both separators and keep the directory" {
+    const t = std.testing;
+    try t.expectEqual(fileIdFor("dir/shard.safetensors", true), fileIdFor("dir\\shard.safetensors", true));
+    try t.expectEqual(fileIdFor("a/b/c.safetensors", true), fileIdFor("a\\b/c.safetensors", true));
+    try t.expect(fileIdFor("a\\s.safetensors", true) != fileIdFor("b\\s.safetensors", true));
+    try t.expect(fileIdFor("dir/shard.safetensors", false) != fileIdFor("dir\\shard.safetensors", false));
+
+    const prefix: [47]u8 = @splat('d');
+    const slash = prefix ++ "/nested/shard.safetensors";
+    const backslash = prefix ++ "\\nested\\shard.safetensors";
+    try t.expectEqual(fileIdFor(slash, true), fileIdFor(backslash, true));
 }
