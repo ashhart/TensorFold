@@ -29,11 +29,18 @@ pub fn victimMain(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, bor
     return mainIn(s, skip, prompt, born, false, null);
 }
 
+/// Fallback protection rank: active rewind/anchor last, then shared/branched prefixes, then ordinary leaves.
+pub fn fallbackTier(e: *const pc.Entry, rewind: bool) u8 {
+    if (rewind) return 2;
+    if (!e.expired and (e.shared or e.branched)) return 1;
+    return 0;
+}
+
 fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, eligibility: ?Eligibility) ?usize {
     var best: ?usize = null;
     var rung: ?usize = null; // a superseded ladder checkpoint: after every other redundant copy, before any newest state
     var oldest: ?usize = null;
-    var oldest_rewind = false;
+    var oldest_tier: u8 = 0;
     for (s.entries.items, 0..) |e, i| { // one prefix compare an entry: the superseded scan and the oldest scan share it
         if (e.borrowers > 0 or e.spill_pins > 0 or e == skip) continue;
         if (s.reservation_guard) |g| if (g.protects(s, e)) continue;
@@ -41,9 +48,10 @@ fn mainIn(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, 
         if (eligibility) |filter| if (!filter.allows(filter.ctx, e)) continue;
         const on = e.tokens.len <= prompt.len and std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens);
         const rewind = !e.expired and (e.at == s.active_rewind_at or e.at == s.active_anchor_at) and on; // active rewind/anchor goes last
-        if (e.borrowers == 0 and e != skip and (oldest == null or (if (rewind != oldest_rewind) oldest_rewind else e.used < s.entries.items[oldest.?].used))) {
+        const tier = fallbackTier(e, rewind);
+        if (e.borrowers == 0 and e != skip and (oldest == null or (if (tier != oldest_tier) tier < oldest_tier else e.used < s.entries.items[oldest.?].used))) {
             oldest = i;
-            oldest_rewind = rewind;
+            oldest_tier = tier;
         }
         if (e.borrowers > 0 or e.shared or e.branched or e.anchor or e == skip or rewind) continue;
         const now = (born > e.born or (born == e.born and !e.rewind)) and prompt.len > e.tokens.len and on;
