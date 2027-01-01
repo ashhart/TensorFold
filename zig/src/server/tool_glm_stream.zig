@@ -15,6 +15,43 @@ const value_open = "<arg_value>";
 const value_close = "</arg_value>";
 const call_close = "</tool_call>";
 const space = reply_text.isSpaceByte;
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
+fn findJsonQuoteOrSlash(text: []const u8, start: usize) ?usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const hit = (blk == @as(SimdVec, @splat('"'))) | (blk == @as(SimdVec, @splat('\\')));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '"' or text[i] == '\\') return i;
+    }
+    return null;
+}
+
+fn findJsonStruct(text: []const u8, start: usize) ?usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const hit = (blk == @as(SimdVec, @splat('"'))) |
+            (blk == @as(SimdVec, @splat('{'))) |
+            (blk == @as(SimdVec, @splat('}'))) |
+            (blk == @as(SimdVec, @splat('['))) |
+            (blk == @as(SimdVec, @splat(']')));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < text.len) : (i += 1) {
+        switch (text[i]) {
+            '"', '{', '}', '[', ']' => return i,
+            else => {},
+        }
+    }
+    return null;
+}
 
 /// What the Streamer does after the GLM state machine ran: go on, wait for text, or send the call whole.
 pub const Next = enum { more, wait, unstreamable, outside };
@@ -110,7 +147,12 @@ fn decide(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Er
             const raw = reply_text.pyStrip(text[@min(s.glm.base, text.len)..i]);
             if (raw.len == 0 or std.mem.indexOfAny(u8, raw, "<>\n\r") != null) return .unstreamable;
             for ([_][]const u8{ "{", "[", "call:", ":" }) |lead| if (std.mem.startsWith(u8, raw, lead)) return .unstreamable;
-            const name = s.known.get(try std.ascii.allocLowerString(s.a, raw)) orelse return .unstreamable;
+            var lower_buf: [128]u8 = undefined;
+            const lower = if (raw.len <= lower_buf.len)
+                std.ascii.lowerString(lower_buf[0..raw.len], raw)
+            else
+                try std.ascii.allocLowerString(s.a, raw);
+            const name = s.known.get(lower) orelse return .unstreamable;
             try s.begin(name, out);
             s.state = .glm;
             s.glm.key_text = i + key_open.len;
@@ -265,17 +307,24 @@ fn jsonHeader(s: anytype, text: []const u8) Next {
     const argument_key = "\"arguments\"";
     var at = @max(s.glm.json_scan, s.glm.base);
     while (at < text.len) : (at += 1) {
-        const ch = text[at];
         if (s.glm.json_in_string) {
             if (s.glm.json_escaped) {
                 s.glm.json_escaped = false;
-            } else if (ch == '\\') {
+                continue;
+            }
+            const next = findJsonQuoteOrSlash(text, at) orelse {
+                s.glm.json_scan = text.len;
+                return .wait;
+            };
+            at = next;
+            if (text[at] == '\\') {
                 s.glm.json_escaped = true;
-            } else if (ch == '"') {
+            } else {
                 s.glm.json_in_string = false;
             }
             continue;
         }
+        const ch = text[at];
         if (ch == '{') {
             s.glm.json_depth += 1;
         } else if (ch == '}') {
@@ -360,17 +409,29 @@ fn cutJson(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.E
 fn jsonArguments(s: anytype, text: []const u8) Next {
     var at = s.glm.json_scan;
     while (at < text.len) : (at += 1) {
-        const ch = text[at];
         if (s.glm.json_in_string) {
             if (s.glm.json_escaped) {
                 s.glm.json_escaped = false;
-            } else if (ch == '\\') {
+                continue;
+            }
+            const next = findJsonQuoteOrSlash(text, at) orelse {
+                s.glm.json_scan = text.len;
+                return .wait;
+            };
+            at = next;
+            if (text[at] == '\\') {
                 s.glm.json_escaped = true;
-            } else if (ch == '"') {
+            } else {
                 s.glm.json_in_string = false;
             }
             continue;
         }
+        const next = findJsonStruct(text, at) orelse {
+            s.glm.json_scan = text.len;
+            return .wait;
+        };
+        at = next;
+        const ch = text[at];
         if (ch == '"') {
             s.glm.json_in_string = true;
         } else if (ch == '{' or ch == '[') {

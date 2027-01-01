@@ -7,6 +7,19 @@ const Allocator = std.mem.Allocator;
 
 pub const preTokenizerRegex = json_mod.preTokenizerRegex;
 pub const toHfTokenizerJson = json_mod.toHfTokenizerJson;
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
+fn scanAsciiEnd(s: []const u8, start: usize) usize {
+    var i = start;
+    while (s.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        const bits: u16 = @bitCast(blk >= @as(SimdVec, @splat(0x80)));
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < s.len and s[i] < 0x80) : (i += 1) {}
+    return i;
+}
 
 /// Tokenizer family inferred from GGUF tokenizer.ggml.model and merge/score metadata.
 pub const ModelKind = enum { gpt2, llama_merges, llama_scores, t5 };
@@ -180,7 +193,8 @@ pub const Tokenizer = struct {
         while (try tok_it.next()) |val| : (idx += 1) {
             const copy = try a.dupe(u8, val.string);
             pieces[idx] = copy;
-            if (!vocab.contains(copy)) vocab.putAssumeCapacity(copy, idx);
+            const gop = vocab.getOrPutAssumeCapacity(copy);
+            if (!gop.found_existing) gop.value_ptr.* = idx;
             hasher.update(std.mem.asBytes(&idx));
             hasher.update(copy);
             hasher.update(&.{0});
@@ -255,7 +269,8 @@ pub const Tokenizer = struct {
                 } else try std.mem.concat(a, u8, &.{ left_s, right_s });
                 const merged_id = vocab.get(joined) orelse continue;
                 const key = (@as(u64, left_id) << 32) | right_id;
-                if (!merges.contains(key)) merges.putAssumeCapacity(key, .{ .rank = rank, .id = merged_id });
+                const gop = merges.getOrPutAssumeCapacity(key);
+                if (!gop.found_existing) gop.value_ptr.* = .{ .rank = rank, .id = merged_id };
             }
         }
 
@@ -342,22 +357,29 @@ pub const Tokenizer = struct {
     pub fn encode(self: *const Tokenizer, a: Allocator, text: []const u8, add_special: bool) Allocator.Error![]u32 {
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(a);
+        if (text.len > 0) try out.ensureTotalCapacity(a, text.len / 3 + 8);
         if (add_special and self.meta.add_bos) {
             if (self.meta.bos_id) |bos| try out.append(a, bos);
         }
-        var pos: usize = 0;
-        var plain_start: usize = 0;
-        while (pos < text.len) {
-            if (self.matchSpecial(text[pos..])) |sp| {
-                if (pos > plain_start) try encode_mod.encodePlainInto(self, a, text[plain_start..pos], &out);
-                try out.append(a, sp.id);
-                pos += sp.content.len;
-                plain_start = pos;
-            } else {
-                pos += 1;
+        if (self.specials.len == 0) {
+            if (text.len > 0) try encode_mod.encodePlainInto(self, a, text, &out);
+        } else {
+            var pos: usize = 0;
+            var plain_start: usize = 0;
+            while (pos < text.len) {
+                while (pos < text.len and !self.special_starts[text[pos]]) : (pos += 1) {}
+                if (pos >= text.len) break;
+                if (self.matchSpecial(text[pos..])) |sp| {
+                    if (pos > plain_start) try encode_mod.encodePlainInto(self, a, text[plain_start..pos], &out);
+                    try out.append(a, sp.id);
+                    pos += sp.content.len;
+                    plain_start = pos;
+                } else {
+                    pos += 1;
+                }
             }
+            if (plain_start < text.len) try encode_mod.encodePlainInto(self, a, text[plain_start..], &out);
         }
-        if (plain_start < text.len) try encode_mod.encodePlainInto(self, a, text[plain_start..], &out);
         if (add_special and self.meta.add_eos) {
             if (self.meta.eos_id) |eos| try out.append(a, eos);
         }
@@ -368,6 +390,7 @@ pub const Tokenizer = struct {
     pub fn encodePlain(self: *const Tokenizer, a: Allocator, text: []const u8) Allocator.Error![]u32 {
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(a);
+        if (text.len > 0) try out.ensureTotalCapacity(a, text.len / 3 + 8);
         try encode_mod.encodePlainInto(self, a, text, &out);
         return out.toOwnedSlice(a);
     }
@@ -376,16 +399,21 @@ pub const Tokenizer = struct {
     pub fn encodeSegment(self: *const Tokenizer, a: Allocator, text: []const u8, specials: bool, at_start: *bool) Allocator.Error![]u32 {
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(a);
+        if (text.len > 0) try out.ensureTotalCapacity(a, text.len / 3 + 8);
         var pos: usize = 0;
         var plain_start: usize = 0;
-        while (specials and pos < text.len) {
-            if (self.matchSpecial(text[pos..])) |sp| {
-                try self.encodeSegmentPlain(a, text[plain_start..pos], at_start, &out);
-                try out.append(a, sp.id);
-                pos += sp.content.len;
-                plain_start = pos;
-            } else {
-                pos += 1;
+        if (specials and self.specials.len > 0) {
+            while (pos < text.len) {
+                while (pos < text.len and !self.special_starts[text[pos]]) : (pos += 1) {}
+                if (pos >= text.len) break;
+                if (self.matchSpecial(text[pos..])) |sp| {
+                    try self.encodeSegmentPlain(a, text[plain_start..pos], at_start, &out);
+                    try out.append(a, sp.id);
+                    pos += sp.content.len;
+                    plain_start = pos;
+                } else {
+                    pos += 1;
+                }
             }
         }
         try self.encodeSegmentPlain(a, text[plain_start..], at_start, &out);
@@ -407,6 +435,7 @@ pub const Tokenizer = struct {
         if (self.isSpecial(id)) return try a.dupe(u8, piece);
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(a);
+        try out.ensureTotalCapacity(a, piece.len);
         try self.appendDecodedPiece(a, piece, &out);
         return try out.toOwnedSlice(a);
     }
@@ -415,6 +444,7 @@ pub const Tokenizer = struct {
     pub fn decode(self: *const Tokenizer, a: Allocator, ids: []const u32, skip_special: bool) Allocator.Error![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(a);
+        if (ids.len > 0) try out.ensureTotalCapacity(a, ids.len * 4 + 8);
         var first_text = true;
         for (ids) |id| {
             if (id >= self.pieces.len) continue;
@@ -435,40 +465,84 @@ pub const Tokenizer = struct {
     }
 
     fn appendDecodedPiece(self: *const Tokenizer, a: Allocator, piece: []const u8, out: *std.ArrayList(u8)) Allocator.Error!void {
+        try out.ensureUnusedCapacity(a, piece.len);
         if (self.meta.model_kind == .gpt2) {
             var i: usize = 0;
             while (i < piece.len) {
+                if (piece[i] < 0x80) {
+                    const end = scanAsciiEnd(piece, i);
+                    out.appendSliceAssumeCapacity(piece[i..end]);
+                    i = end;
+                    continue;
+                }
                 const clen = std.unicode.utf8ByteSequenceLength(piece[i]) catch {
-                    try out.append(a, piece[i]);
+                    out.appendAssumeCapacity(piece[i]);
                     i += 1;
                     continue;
                 };
                 if (i + clen <= piece.len) {
                     const cp = std.unicode.utf8Decode(piece[i .. i + clen]) catch 0x10FFFF;
                     if (cp < cp_to_byte.len and cp_to_byte[cp] >= 0) {
-                        try out.append(a, @intCast(cp_to_byte[cp]));
+                        out.appendAssumeCapacity(@intCast(cp_to_byte[cp]));
                         i += clen;
                         continue;
                     }
                 }
-                try out.appendSlice(a, piece[i..@min(i + clen, piece.len)]);
+                out.appendSliceAssumeCapacity(piece[i..@min(i + clen, piece.len)]);
                 i += clen;
             }
             return;
         }
         if (parseByteFallbackPiece(piece)) |b| {
-            try out.append(a, b);
+            out.appendAssumeCapacity(b);
             return;
         }
         var i: usize = 0;
         while (i < piece.len) {
-            if (i + 3 <= piece.len and piece[i] == 0xE2 and piece[i + 1] == 0x96 and piece[i + 2] == 0x81) {
-                try out.append(a, ' ');
-                i += 3;
+            const next = std.mem.indexOfScalarPos(u8, piece, i, 0xE2) orelse {
+                out.appendSliceAssumeCapacity(piece[i..]);
+                break;
+            };
+            if (next > i) out.appendSliceAssumeCapacity(piece[i..next]);
+            if (next + 3 <= piece.len and piece[next + 1] == 0x96 and piece[next + 2] == 0x81) {
+                out.appendAssumeCapacity(' ');
+                i = next + 3;
             } else {
-                try out.append(a, piece[i]);
-                i += 1;
+                out.appendAssumeCapacity(0xE2);
+                i = next + 1;
             }
         }
     }
 };
+
+test {
+    _ = json_mod;
+}
+
+test "gguf_tokenizer SIMD GPT-2 ASCII decode and SentencePiece span decode match byte-exact reference" {
+    const a = std.testing.allocator;
+    var gpt2_tok: Tokenizer = .{
+        .gpa = a,
+        .arena = std.heap.ArenaAllocator.init(a),
+        .meta = .{ .model_kind = .gpt2, .model_name = "gpt2", .pre = "qwen2", .vocab_size = 0 },
+        .pieces = &.{},
+        .scores = &.{},
+        .token_types = &.{},
+    };
+    defer gpt2_tok.arena.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    // Mix multi-lane ASCII, ByteLevel space (\xC4\xA0 = U+0120 -> ' '), unmapped UTF-8, and control bytes.
+    const gpt2_piece = "0123456789abcdef\xC4\xA00123456789abcdef\x00\x7f\xE4\xB8\x96\xC4\xA0end";
+    try gpt2_tok.appendDecodedPiece(a, gpt2_piece, &out);
+    try std.testing.expectEqualStrings("0123456789abcdef 0123456789abcdef\x00\x7f\xE4\xB8\x96 end", out.items);
+
+    // SentencePiece: metaspace (\xE2\x96\x81), non-metaspace 0xE2 UTF-8, truncated 0xE2 tail, and <0xHH>.
+    gpt2_tok.meta.model_kind = .llama_merges;
+    out.clearRetainingCapacity();
+    try gpt2_tok.appendDecodedPiece(a, "\xE2\x96\x810123456789abcdef\xE2\x80\x94\xE2\x96\x81tail\xE2\x96", &out);
+    try std.testing.expectEqualStrings(" 0123456789abcdef\xE2\x80\x94 tail\xE2\x96", out.items);
+    out.clearRetainingCapacity();
+    try gpt2_tok.appendDecodedPiece(a, "<0x0A>", &out);
+    try std.testing.expectEqualStrings("\n", out.items);
+}

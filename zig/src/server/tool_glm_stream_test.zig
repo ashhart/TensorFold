@@ -550,3 +550,29 @@ test "GLM JSON two-call recovery agrees at every cut position" {
         );
     }
 }
+
+test "GLM SIMD JSON scanner and stack lowercase match byte-chunked streaming across 16B boundaries" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = try toolsOf(a);
+    const body = "0123456789abcdef0123456789abcdef\\\"quoted\\\"\\\\tail[1,{2},3]0123456789abcdef";
+    const json_reply = "<tool_call>{\"note\":\"0123456789abcdef\\\"hdr\\\"\",\"name\":\"write_file\"," ++
+        "\"arguments\":{\"path\":\"notes.txt\",\"content\":\"" ++ body ++ "\",\"limit\":42}}</tool_call>";
+    const parsed_whole = try tool_parse.parse(a, json_reply, tools, null);
+    const whole_args = try joined(a, try tool_parse.deltas(a, parsed_whole.calls.?));
+    for ([_]usize{ 1, 7, 15, 16, 17, 33, json_reply.len }) |step| {
+        var s = try Streamer.init(a, tools);
+        var out: std.ArrayList(Value) = .empty;
+        var pos: usize = 0;
+        while (pos < json_reply.len) {
+            pos = @min(pos + step, json_reply.len);
+            try s.feed(json_reply[0..pos], &out);
+        }
+        try s.finish(json_reply, &out);
+        try std.testing.expectEqualStrings(whole_args, try joined(a, out.items));
+    }
+    const mixed = "<tool_call>  WrItE_FiLe  <arg_key>path</arg_key><arg_value>a.txt</arg_value></tool_call>";
+    const mixed_deltas = try streamed(a, tools, &.{mixed});
+    try std.testing.expectEqualStrings("{\"path\":\"a.txt\"}", try joined(a, mixed_deltas));
+}

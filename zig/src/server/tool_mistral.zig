@@ -9,6 +9,58 @@ const Allocator = std.mem.Allocator;
 pub const open = "[TOOL_CALLS]";
 const args_tag = "[ARGS]";
 const id_tag = "[CALL_ID]";
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+const hex_digits = "0123456789abcdef";
+
+fn findJsonEscape(s: []const u8, start: usize) usize {
+    var i = start;
+    while (s.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        const hit = (blk == @as(SimdVec, @splat('"'))) |
+            (blk == @as(SimdVec, @splat('\\'))) |
+            (blk < @as(SimdVec, @splat(0x20)));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
+        if (ch == '"' or ch == '\\' or ch < 0x20) return i;
+    }
+    return s.len;
+}
+
+fn findSingleBreak(text: []const u8, start: usize, saw_id: bool) ?usize {
+    var i = start;
+    if (saw_id) {
+        while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+            const blk: SimdVec = text[i..][0..simd_lanes].*;
+            const hit = (blk == @as(SimdVec, @splat('['))) | (blk == @as(SimdVec, @splat('\n')));
+            const bits: u16 = @bitCast(hit);
+            if (bits != 0) return i + @ctz(bits);
+        }
+        while (i < text.len) : (i += 1) {
+            if (text[i] == '[' or text[i] == '\n') return i;
+        }
+        return null;
+    }
+    while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const hit = (blk == @as(SimdVec, @splat('['))) |
+            (blk == @as(SimdVec, @splat('('))) |
+            (blk == @as(SimdVec, @splat('{'))) |
+            (blk == @as(SimdVec, @splat('\n')));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < text.len) : (i += 1) {
+        switch (text[i]) {
+            '[', '(', '{', '\n' => return i,
+            else => {},
+        }
+    }
+    return null;
+}
 
 fn skipSpaces(text: []const u8, start: usize) usize {
     var i = start;
@@ -75,19 +127,24 @@ fn scanJson(a: Allocator, text: []const u8, start: usize) Allocator.Error!JsonSc
 }
 
 fn appendJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
-    try out.append(a, '"');
-    for (s) |ch| switch (ch) {
-        '"' => try out.appendSlice(a, "\\\""),
-        '\\' => try out.appendSlice(a, "\\\\"),
-        '\n' => try out.appendSlice(a, "\\n"),
-        '\r' => try out.appendSlice(a, "\\r"),
-        '\t' => try out.appendSlice(a, "\\t"),
-        else => if (ch < 0x20) {
-            var buf: [6]u8 = undefined;
-            const esc = std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{ch}) catch unreachable;
-            try out.appendSlice(a, esc);
-        } else try out.append(a, ch),
-    };
+    try out.ensureUnusedCapacity(a, s.len + 2);
+    out.appendAssumeCapacity('"');
+    var i: usize = 0;
+    while (i < s.len) {
+        const next = findJsonEscape(s, i);
+        if (next > i) try out.appendSlice(a, s[i..next]);
+        if (next == s.len) break;
+        const ch = s[next];
+        switch (ch) {
+            '"' => try out.appendSlice(a, "\\\""),
+            '\\' => try out.appendSlice(a, "\\\\"),
+            '\n' => try out.appendSlice(a, "\\n"),
+            '\r' => try out.appendSlice(a, "\\r"),
+            '\t' => try out.appendSlice(a, "\\t"),
+            else => try out.appendSlice(a, &.{ '\\', 'u', '0', '0', hex_digits[ch >> 4], hex_digits[ch & 0xf] }),
+        }
+        i = next + 1;
+    }
     try out.append(a, '"');
 }
 
@@ -107,7 +164,8 @@ const ScanResult = union(enum) {
 fn scanSingle(a: Allocator, text: []const u8, body_start: usize, finished: bool) Allocator.Error!ScanResult {
     var i = body_start;
     var saw_id = false;
-    while (i < text.len) : (i += 1) {
+    while (findSingleBreak(text, i, saw_id)) |hit| : (i += 1) {
+        i = hit;
         if (std.mem.startsWith(u8, text[i..], open)) return .{ .skip = i };
         if (std.mem.startsWith(u8, text[i..], id_tag)) {
             saw_id = true;
@@ -210,6 +268,7 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
                         }
                     }
                     if (all_offered) {
+                        if (!rewrote) try out.ensureTotalCapacity(a, text.len + 64);
                         try out.appendSlice(a, try bare_args.rewrite(a, text[pos..at], tools, true));
                         for (val.array) |item| {
                             const raw_n = item.object.get("name").?.string;
@@ -247,6 +306,7 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
             },
             .parsed => |call| {
                 if (offeredTool(tools, call.name)) |resolved| {
+                    if (!rewrote) try out.ensureTotalCapacity(a, text.len + 64);
                     try out.appendSlice(a, try bare_args.rewrite(a, text[pos..at], tools, true));
                     try out.appendSlice(a, "<tool_call>{\"name\":");
                     try appendJsonString(a, &out, resolved);
@@ -376,4 +436,30 @@ test "tool_mistral: rejected markers do not hide bare calls" {
             try std.testing.expectEqualStrings(args, function.strField("arguments").?);
         }
     }
+}
+
+test "tool_mistral: SIMD scanSingle and appendJsonString match scalar oracle across 16B offsets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Verify appendJsonString byte parity across control chars, quotes, backslashes, and SIMD boundaries.
+    const raw = "0123456789abcdef\x00\x08\x0b\x1f\"\\\n\r\t0123456789abcdefXYZ";
+    var out: std.ArrayList(u8) = .empty;
+    try appendJsonString(a, &out, raw);
+    try std.testing.expectEqualStrings(
+        "\"0123456789abcdef\\u0000\\u0008\\u000b\\u001f\\\"\\\\\\n\\r\\t0123456789abcdefXYZ\"",
+        out.items,
+    );
+
+    // Long tool name and long CALL_ID spanning >32B SIMD chunks with decoy '[' characters.
+    const long_name = "long_offered_tool_name_past_thirty_two_bytes";
+    const tools = (try json.parse(a, "[{\"name\":\"" ++ long_name ++ "\"}]")).ok.array;
+    const with_id = "[TOOL_CALLS]" ++ long_name ++ "[CALL_ID]id_0123456789abcdef_x(not_paren){not_brace}[ARGS]{\"ok\":true}";
+    const rew = try rewrite(a, with_id, tools, true);
+    const parsed = try @import("tool_parse.zig").parse(a, rew, tools, null);
+    try std.testing.expectEqual(@as(usize, 1), parsed.calls.?.len);
+    const func = parsed.calls.?[0].get("function").?;
+    try std.testing.expectEqualStrings(long_name, func.strField("name").?);
+    try std.testing.expectEqualStrings("{\"ok\":true}", func.strField("arguments").?);
 }
