@@ -41,11 +41,9 @@ For a cache-off control, use a separate process and port with
 place. The model returns OCR in `content`; its template's thinking
 variable does not make it a reasoning model.
 
-Structured JSON uses the existing optional grammar runtime. Build it
-with `zig build grammar -Dxgrammar=<xgrammar source> --prefix <prefix>`
-from the official xgrammar v0.2.8 source, and place
-`libtfgrammar.so` in `zig-out/native-hip/lib`, beside the executable's
-`bin` directory.
+Structured JSON uses the optional grammar runtime. Build it from xgrammar v0.2.8 with
+`zig build grammar -Dxgrammar=<xgrammar-dir> --prefix <prefix>`, using the same install prefix as the server.
+The build installs `libtfgrammar.so` in `<prefix>/native-hip/lib`, beside `native-hip/bin`.
 
 ## Requests and checks
 

@@ -1089,8 +1089,9 @@ its reply with whitespace inside an unfinished value.
 The native server enforces the same fields with the same grammars through `libtfgrammar`, a small C ABI over
 xgrammar v0.2.8's C++ library (`zig/src/grammar/tf_grammar.cc`). Release archives ship it in `lib/` beside `bin/` for
 macOS arm64, Linux x86_64 and Linux aarch64; from source, `zig build grammar -Dxgrammar=DIR` builds it from an xgrammar
-v0.2.8 checkout (`git clone --branch v0.2.8 --recurse-submodules https://github.com/mlc-ai/xgrammar`) into
-`zig-out/native/lib` on macOS, Linux and Windows. The server looks in `../lib` beside its binary, then beside
+v0.2.8 checkout (`git clone --branch v0.2.8 --recurse-submodules https://github.com/mlc-ai/xgrammar`) and installs it
+under `native/lib`, `native-hip/lib`, `native-cpu/lib`, and `xpu/lib` on macOS, Linux and Windows. If you set
+`--prefix` for the server, use the same prefix for grammar. The server looks in `../lib` beside its binary, then beside
 it, then on the loader's path, and loads it at the first structured request; without it, everything else serves and a
 structured request gets HTTP 400. The native engines listed below expose token grammar support; other engines
 refuse structured requests. Drafting stays on: the drafts the head holds on the GPU come
