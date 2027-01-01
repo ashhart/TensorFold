@@ -40,8 +40,7 @@ pub const Source = struct {
     ops: kern.Ops,
     files: std.ArrayList(Mapped) = .empty,
     slots: [slot_count]dio.Buffer = undefined,
-    pinned: [slot_count]?cuda.HostBuffer = @splat(null), // a discrete card's slots, page-locked: copies run at the link's speed
-    copied: [slot_count]?cuda.Event = @splat(null), // a page-locked slot's last copy: its next read waits for that, not the stream
+    pinned: [slot_count]?cuda.copy_source.Buffer = @splat(null), // discrete card slots, page-locked for direct async DMA
     pending: [slot_count]?Pending = @splat(null),
     in_flight: usize = 0,
     ring: if (has_ring) ?linux.IoUring else ?void = null, // null where io_uring is unavailable: each read then runs on its own thread
@@ -49,7 +48,7 @@ pub const Source = struct {
     asked: [slot_count]u64 = @splat(0), // the order reads were asked in: copies follow it without a ring
     next: u64 = 0,
 
-    /// Page-aligned slots; on a discrete card page-locked, each with an event its copies record.
+    /// Page-aligned slots; on a discrete card page-locked via copy_source.Buffer for zero-bounce direct DMA.
     pub fn init(gpa: std.mem.Allocator, ops: kern.Ops) !Source {
         var s: Source = .{ .gpa = gpa, .ops = ops };
         var made: usize = 0;
@@ -59,15 +58,11 @@ pub const Source = struct {
                 s.slots[made] = try gpa.alignedAlloc(u8, .fromByteUnits(dio.alignment), slot_bytes);
                 continue;
             }
-            var h = try cuda.HostBuffer.alloc(ops.k.d, slot_bytes);
+            var h = try cuda.copy_source.Buffer.alloc(ops.k.d, slot_bytes);
             if (@intFromPtr(h.bytes.ptr) % dio.alignment != 0) {
                 h.free();
                 return error.UnalignedPinnedSlot;
             }
-            s.copied[made] = cuda.Event.init(ops.k.d, false) catch |err| {
-                h.free();
-                return err;
-            };
             s.pinned[made] = h;
             s.slots[made] = @alignCast(h.bytes);
         }
@@ -94,18 +89,14 @@ pub const Source = struct {
     }
 
     fn freeSlots(s: *Source, made: usize) void {
-        for (s.slots[0..made], s.pinned[0..made], s.copied[0..made]) |b, *p, *e| {
-            if (e.*) |*x| {
-                x.synchronize() catch {};
-                x.deinit();
-            }
+        for (s.slots[0..made], s.pinned[0..made]) |b, *p| {
             if (p.*) |*h| h.free() else s.gpa.free(b);
         }
     }
 
     /// Slot k's last copy has read it, so new bytes can land there.
     fn settle(s: *Source, k: usize) !void {
-        if (s.copied[k]) |e| try e.synchronize();
+        if (s.pinned[k]) |*h| try h.wait();
     }
 
     /// Every file of `ck`, opened for direct reads beside its mapping (copies from the mapping crawl on GB10).
@@ -218,11 +209,13 @@ pub const Source = struct {
         }
     }
 
-    /// Page-locked slots record their copy event; pageable slots wait for the driver to stage their bytes.
+    /// Page-locked slots DMA directly without a temporary bounce; pageable slots stage and sync.
     fn finish(s: *Source, k: usize, p: Pending, got: []u8) !void {
         if (got.len == 0) return;
+        if (s.pinned[k]) |*h| {
+            return h.copyTo(.{ .d = s.ops.k.d, .ptr = p.dst, .len = got.len, .borrowed = true }, 0, got, s.ops.s);
+        }
         try cuda.copy_source.enqueue(s.ops.k.d, p.dst, got, s.ops.s);
-        if (s.copied[k]) |e| return e.record(s.ops.s);
         try s.ops.s.synchronize();
     }
 

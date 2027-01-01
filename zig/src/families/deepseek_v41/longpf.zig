@@ -60,32 +60,50 @@ pub const State = struct {
     lazy: ?Lazy = null,
     /// uint32 0, 2, 4, ...: the merge's gather rows (a split's first K slots are every other K-slot row)
     even: ?cuda.DeviceBuffer = null,
-    even_host: std.ArrayList(u32) = .empty,
+    even_stage: ?cuda.copy_source.Buffer = null,
+    even_len: usize = 0,
     /// int32 [1]: a row block's first position (the attention's POS)
     pos: ?cuda.DeviceBuffer = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+        _ = gpa;
+        if (s.even_stage) |*st| st.free();
         if (s.lazy) |*z| if (z.buf) |*b| b.free();
         if (s.even) |*b| b.free();
         if (s.pos) |*b| b.free();
-        s.even_host.deinit(gpa);
     }
 
-    /// The gather rows for `n` (row, split) pairs, grown on the compute stream (the host copy stays alive).
-    fn evenRows(s: *State, gpa: std.mem.Allocator, r: *run.Runner, n: usize) !u64 {
-        if (s.even_host.items.len < n) {
-            const want = std.math.ceilPowerOfTwo(usize, n) catch n;
-            const old = s.even_host.items.len;
-            try s.even_host.resize(gpa, want);
-            for (s.even_host.items[old..], old..) |*v, i| v.* = @intCast(2 * i);
-            if (s.even) |*b| b.free();
+    /// The gather rows for `n` (row, split) pairs, grown safely via persistent pinned staging on the compute stream.
+    fn evenRows(s: *State, r: *run.Runner, n: usize) !u64 {
+        const need = @max(n, 1);
+        if (s.even != null and s.even_len >= need) return s.even.?.ptr;
+        const want = if (s.even_len < need) (std.math.ceilPowerOfTwo(usize, need) catch need) else s.even_len;
+        const bytes = try std.math.mul(usize, 4, want);
+        if (s.even != null) {
+            try r.stream.synchronize();
+            var old = s.even.?;
             s.even = null;
+            s.even_len = 0;
+            old.free();
         }
-        if (s.even == null) {
-            s.even = try cuda.DeviceBuffer.alloc(r.d, 4 * s.even_host.items.len);
-            try cuda.copy_source.enqueue(r.d, s.even.?.ptr, std.mem.sliceAsBytes(s.even_host.items), r.stream);
+        if (s.even_stage) |*st| {
+            if (st.bytes.len < bytes) {
+                st.free();
+                s.even_stage = null;
+            } else {
+                try st.wait();
+            }
         }
-        return s.even.?.ptr;
+        if (s.even_stage == null) s.even_stage = try cuda.copy_source.Buffer.alloc(r.d, bytes);
+        const st = &s.even_stage.?;
+        const vals = std.mem.bytesAsSlice(u32, st.bytes[0..bytes]);
+        for (vals, 0..) |*v, i| v.* = @intCast(2 * i);
+        const dev = try cuda.DeviceBuffer.alloc(r.d, bytes);
+        s.even = dev;
+        s.even_len = 0;
+        try st.copyTo(dev, 0, st.bytes[0..bytes], r.stream);
+        s.even_len = want;
+        return dev.ptr;
     }
 };
 
@@ -95,6 +113,7 @@ fn addr(r: *run.Runner, x: calls.Arg) !u64 {
 
 /// glue.stream_merge(buf int64 [R, ns, 2 K], out int32 [R, K], K, keys int64 [R, ns K]): stream_topk.merge.
 pub fn merge(s: *State, gpa: std.mem.Allocator, r: *run.Runner, c: *const calls.Call) !void {
+    _ = gpa;
     const x = c.args;
     if (x.len != 4) return error.BadGlue;
     const buf = x[0].arg.t;
@@ -106,7 +125,7 @@ pub fn merge(s: *State, gpa: std.mem.Allocator, r: *run.Runner, c: *const calls.
     const ops = r.kernels.others(r.stream);
     if (ns == 1) return ops.topPositions(try addr(r, x[0].arg), cap, R, k, k, try addr(r, x[1].arg));
     const keys = try addr(r, x[3].arg);
-    try ops.kvGather(try addr(r, x[0].arg), @intCast(8 * k), try s.evenRows(gpa, r, R * ns), @intCast(R * ns), keys);
+    try ops.kvGather(try addr(r, x[0].arg), @intCast(8 * k), try s.evenRows(r, R * ns), @intCast(R * ns), keys);
     return ops.topPositions(keys, ns * k, R, ns * k, k, try addr(r, x[1].arg));
 }
 
@@ -219,8 +238,10 @@ fn guardBlocks(gpa: std.mem.Allocator, r: *run.Runner, k: anytype, c: *const cal
 
 fn attendBlocks(s: *State, gpa: std.mem.Allocator, r: *run.Runner, k: anytype, start: u64, c: *const calls.Call) !void {
     if (s.pos == null) {
-        s.pos = try cuda.DeviceBuffer.alloc(r.d, 256);
-        try r.external(pos_role, s.pos.?.ptr);
+        var pos = try cuda.DeviceBuffer.alloc(r.d, 256);
+        errdefer pos.free();
+        try r.external(pos_role, pos.ptr);
+        s.pos = pos;
     }
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -231,4 +252,158 @@ fn attendBlocks(s: *State, gpa: std.mem.Allocator, r: *run.Runner, k: anytype, s
         const sub = try blockCall(arena.allocator(), c, b.a, b.b);
         try r.issue(&sub);
     }
+}
+
+test "dsv41 longpf evenRows drains stream before freeing previous table and preserves safety on errors" {
+    const abi = cuda.abi;
+    const t = std.testing;
+    const Fake = struct {
+        var next_dev: abi.DevicePtr = 0x1000;
+        var dev_allocs: usize = 0;
+        var dev_frees: usize = 0;
+        var host_allocs: usize = 0;
+        var host_frees: usize = 0;
+        var stream_syncs: usize = 0;
+        var sync_before_free: usize = 0;
+        var last_sync_before_free: usize = 0;
+        var fail_sync: bool = false;
+        var fail_record: bool = false;
+        var host_slots: [8]?[]align(16) u8 = @splat(null);
+        var last_words: [32]u32 = @splat(0);
+        var last_len: usize = 0;
+
+        fn reset() void {
+            next_dev = 0x1000;
+            dev_allocs = 0;
+            dev_frees = 0;
+            host_allocs = 0;
+            host_frees = 0;
+            stream_syncs = 0;
+            sync_before_free = 0;
+            last_sync_before_free = 0;
+            fail_sync = false;
+            fail_record = false;
+            host_slots = @splat(null);
+            last_words = @splat(0);
+            last_len = 0;
+        }
+        fn devAlloc(out: *abi.DevicePtr, _: usize) callconv(.c) abi.Result {
+            out.* = next_dev;
+            next_dev += 0x1000;
+            dev_allocs += 1;
+            return abi.success;
+        }
+        fn devFree(_: abi.DevicePtr) callconv(.c) abi.Result {
+            dev_frees += 1;
+            if (stream_syncs > last_sync_before_free) {
+                sync_before_free += 1;
+                last_sync_before_free = stream_syncs;
+            }
+            return abi.success;
+        }
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) abi.Result {
+            for (&host_slots) |*slot| if (slot.* == null) {
+                const b = t.allocator.alignedAlloc(u8, .@"16", len) catch return abi.error_not_ready;
+                slot.* = b;
+                host_allocs += 1;
+                out.* = b.ptr;
+                return abi.success;
+            };
+            return abi.error_not_ready;
+        }
+        fn hostFree(ptr: ?*anyopaque) callconv(.c) abi.Result {
+            for (&host_slots) |*slot| if (slot.*) |b| if (@intFromPtr(b.ptr) == @intFromPtr(ptr)) {
+                t.allocator.free(b);
+                slot.* = null;
+                host_frees += 1;
+                return abi.success;
+            };
+            return abi.error_not_ready;
+        }
+        fn h2dAsync(_: abi.DevicePtr, src: ?*const anyopaque, len: usize, _: abi.Stream) callconv(.c) abi.Result {
+            const bytes = @as([*]const u8, @ptrCast(src.?))[0..len];
+            last_len = len / 4;
+            @memcpy(std.mem.sliceAsBytes(last_words[0..last_len]), bytes);
+            return abi.success;
+        }
+        fn streamSync(_: abi.Stream) callconv(.c) abi.Result {
+            if (fail_sync) return abi.error_not_ready;
+            stream_syncs += 1;
+            return abi.success;
+        }
+        fn eventCreate(out: *abi.Event, _: c_uint) callconv(.c) abi.Result {
+            out.* = @ptrFromInt(0x5000);
+            return abi.success;
+        }
+        fn eventRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+            return if (fail_record) abi.error_not_ready else abi.success;
+        }
+        fn eventDone(_: abi.Event) callconv(.c) abi.Result {
+            return abi.success;
+        }
+    };
+
+    const before_retained = cuda.copy_source.retained();
+    Fake.reset();
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemAlloc_v2 = Fake.devAlloc;
+    d.api.cuMemFree_v2 = Fake.devFree;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuMemcpyHtoDAsync_v2 = Fake.h2dAsync;
+    d.api.cuStreamSynchronize = Fake.streamSync;
+    d.api.cuEventCreate = Fake.eventCreate;
+    d.api.cuEventRecord = Fake.eventRecord;
+    d.api.cuEventQuery = Fake.eventDone;
+    d.api.cuEventSynchronize = Fake.eventDone;
+    d.api.cuEventDestroy_v2 = Fake.eventDone;
+
+    var r: run.Runner = .{
+        .gpa = t.allocator,
+        .d = &d,
+        .stream = cuda.Stream.borrowed(&d, @ptrFromInt(0x3333)),
+        .kernels = undefined,
+        .triton = undefined,
+        .weights = undefined,
+    };
+    defer r.deinit();
+
+    {
+        var s: State = .{};
+        defer s.deinit(t.allocator);
+
+        const p0 = try s.evenRows(&r, 6);
+        try t.expectEqual(@as(usize, 8), Fake.last_len);
+        try t.expectEqualSlices(u32, &.{ 0, 2, 4, 6, 8, 10, 12, 14 }, Fake.last_words[0..8]);
+        try t.expectEqual(@as(usize, 0), Fake.stream_syncs);
+        try t.expectEqual(p0, try s.evenRows(&r, 8));
+        try t.expectEqual(@as(usize, 1), Fake.dev_allocs);
+
+        // Failed stream sync on growth must keep the previous device buffer alive.
+        Fake.fail_sync = true;
+        try t.expectError(error.NotReady, s.evenRows(&r, 12));
+        try t.expectEqual(@as(usize, 0), Fake.dev_frees);
+        try t.expect(s.even != null);
+        Fake.fail_sync = false;
+
+        // Growth drains the stream before freeing the previous table and uploads exact even indices.
+        const p1 = try s.evenRows(&r, 12);
+        try t.expect(p1 != p0);
+        try t.expectEqual(@as(usize, 1), Fake.dev_frees);
+        try t.expectEqual(@as(usize, 1), Fake.sync_before_free);
+        try t.expectEqual(@as(usize, 16), Fake.last_len);
+        try t.expectEqual(@as(u32, 30), Fake.last_words[15]);
+
+        // Failed event record after H2D keeps the new device buffer owned until deinit drains the stream.
+        Fake.fail_record = true;
+        try t.expectError(error.NotReady, s.evenRows(&r, 20));
+        Fake.fail_record = false;
+        try t.expect(s.even != null);
+        try t.expectEqual(@as(usize, 0), s.even_len);
+        try t.expectEqual(@as(usize, 2), Fake.dev_frees);
+    }
+    try t.expectEqual(@as(usize, 3), Fake.dev_frees);
+    try t.expectEqual(@as(usize, 3), Fake.sync_before_free);
+    try t.expectEqual(Fake.host_allocs, Fake.host_frees);
+    try t.expectEqual(before_retained, cuda.copy_source.retained());
 }

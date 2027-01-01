@@ -14,10 +14,14 @@ const gap = 13; // device bytes left between two tensors' copies, so a stray byt
 /// A driver whose copies land at once in `device` (`base` is its byte 0), logged in order with the waits between.
 const Fake = struct {
     const base: abi.DevicePtr = 1 << 40;
-    var d: cuda.Driver = undefined;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
     var device: []u8 = &.{};
     var calls: std.ArrayList(Call) = .empty;
-    var hosts: std.ArrayList([]align(16) u8) = .empty;
+    var hosts: std.ArrayList([]align(dio.alignment) u8) = .empty;
+    var host_allocs: usize = 0;
+    var pinned_copies: usize = 0;
+    var event_records: usize = 0;
+    var event_syncs: usize = 0;
     var stray: usize = 0; // copies outside `device`
     const Call = union(enum) { copy: struct { dst: abi.DevicePtr, len: usize }, wait };
 
@@ -26,11 +30,12 @@ const Fake = struct {
         return abi.success;
     }
     fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) abi.Result {
-        const b = t.allocator.alignedAlloc(u8, .@"16", len) catch return abi.error_not_ready;
+        const b = t.allocator.alignedAlloc(u8, .fromByteUnits(dio.alignment), len) catch return abi.error_not_ready;
         hosts.append(t.allocator, b) catch {
             t.allocator.free(b);
             return abi.error_not_ready;
         };
+        host_allocs += 1;
         out.* = b.ptr;
         return abi.success;
     }
@@ -42,11 +47,20 @@ const Fake = struct {
         };
         return abi.error_not_ready;
     }
+    fn inPinned(src: ?*const anyopaque, len: usize) bool {
+        const p = @intFromPtr(src.?);
+        for (hosts.items) |b| {
+            const lo = @intFromPtr(b.ptr);
+            if (p >= lo and p - lo <= b.len and len <= b.len - (p - lo)) return true;
+        }
+        return false;
+    }
     fn copy(dst: abi.DevicePtr, src: ?*const anyopaque, len: usize, _: abi.Stream) callconv(.c) abi.Result {
         if (dst < base or dst - base > device.len or len > device.len - (dst - base)) {
             stray += 1;
             return abi.success;
         }
+        if (inPinned(src, len)) pinned_copies += 1;
         @memcpy(device[@intCast(dst - base)..][0..len], @as([*]const u8, @ptrCast(src.?))[0..len]);
         return log(.{ .copy = .{ .dst = dst, .len = len } });
     }
@@ -61,6 +75,11 @@ const Fake = struct {
         return abi.success;
     }
     fn eventRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+        event_records += 1;
+        return abi.success;
+    }
+    fn eventSync(_: abi.Event) callconv(.c) abi.Result {
+        event_syncs += 1;
         return abi.success;
     }
     fn eventDone(_: abi.Event) callconv(.c) abi.Result {
@@ -70,8 +89,12 @@ const Fake = struct {
     /// The driver over `bytes` of device memory, nothing logged yet.
     fn init(bytes: []u8) *const cuda.Driver {
         device = bytes;
+        host_allocs = 0;
+        pinned_copies = 0;
+        event_records = 0;
+        event_syncs = 0;
         stray = 0;
-        d = undefined;
+        d = .{ .lib = undefined, .api = undefined };
         d.api.cuMemHostAlloc = hostAlloc;
         d.api.cuMemFreeHost = hostFree;
         d.api.cuMemcpyHtoDAsync_v2 = copy;
@@ -80,7 +103,7 @@ const Fake = struct {
         d.api.cuEventCreate = eventCreate;
         d.api.cuEventRecord = eventRecord;
         d.api.cuEventQuery = eventDone;
-        d.api.cuEventSynchronize = eventDone;
+        d.api.cuEventSynchronize = eventSync;
         d.api.cuEventDestroy_v2 = eventDone;
         return &d;
     }
@@ -309,4 +332,60 @@ test "nemotron checkpoint reads: a tensor past a shortened shard's end fails wit
     }
     if (linux and !direct(&s)) std.debug.print("nemotron checkpoint reads: shortened shard through O_DIRECT skipped, the file system refused it\n", .{});
     try t.expect(!wrong);
+}
+
+test "nemotron checkpoint reads: discrete pinned slots DMA directly without temporary bounce or stream sync" {
+    const gpa = t.allocator;
+    const io = t.io;
+    const before_retained = cuda.copy_source.retained();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const names = [_][]const u8{ "d0", "d1", "d2", "d3", "d4", "d5" };
+    const lens = [_]usize{ 13, 4095, 4097, 8193, 12345, 777 };
+    const image = try shard(gpa, &names, &lens);
+    defer gpa.free(image);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = image });
+    var path: [64]u8 = undefined;
+    var ck = try core.Checkpoint.openModel(gpa, io, try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}", .{tmp.sub_path}));
+    defer ck.close();
+    var total: usize = gap;
+    for (lens) |n| total += n + gap;
+    const device = try gpa.alloc(u8, total);
+    defer gpa.free(device);
+    @memset(device, 0xee);
+    defer Fake.deinit();
+    var k: kern.Kernels = undefined;
+    k.d = Fake.init(device);
+    k.discrete = true;
+    {
+        var s = try source.Source.init(gpa, .{ .k = &k, .s = cuda.Stream.borrowed(k.d, @ptrFromInt(0x2000)) });
+        defer s.deinit();
+        try s.add(&ck);
+        try usePath(&s, false);
+        var at: usize = gap;
+        for (names) |name| {
+            const x = find(&ck, name);
+            try s.upload(Fake.base + at, x.bytes);
+            at += x.bytes.len + gap;
+        }
+        try s.flush();
+        try t.expectEqual(@as(usize, 0), s.in_flight);
+        try t.expectEqual(@as(usize, 0), Fake.stray);
+        try t.expectEqual(@as(usize, source.slot_count), Fake.host_allocs);
+        try t.expectEqual(@as(usize, names.len), Fake.pinned_copies);
+        try t.expectEqual(@as(usize, names.len), Fake.calls.items.len);
+        for (Fake.calls.items) |c| try t.expect(c == .copy);
+        try t.expectEqual(@as(usize, names.len), Fake.event_records);
+        try t.expect(Fake.event_syncs >= names.len - source.slot_count);
+        at = 0;
+        for (names) |name| {
+            const x = find(&ck, name);
+            try t.expect(std.mem.allEqual(u8, device[at..][0..gap], 0xee));
+            try t.expectEqualSlices(u8, x.bytes, device[at + gap ..][0..x.bytes.len]);
+            at += gap + x.bytes.len;
+        }
+        try t.expect(std.mem.allEqual(u8, device[at..], 0xee));
+    }
+    try t.expectEqual(@as(usize, 0), Fake.hosts.items.len);
+    try t.expectEqual(before_retained, cuda.copy_source.retained());
 }
