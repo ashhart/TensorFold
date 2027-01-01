@@ -49,6 +49,22 @@ pub fn reserve(r: *depth.Rule, who: depth.Who, held: Wait, priced: u32, most: us
     return @intCast(@min(most, r.k.draft_slack));
 }
 
+/// What the last grants let streams hold where no shared price picks the drafts; a hold that does not pay waits on.
+pub fn budgets(r: *depth.Rule, whos: []depth.Who, probe: depth.Probe, top: i64, sampled: bool, out: []i64, streams: usize, bucket: u8) !void {
+    const n = if (r.k.hold_costs.len > 0 and r.k.keep_probes and r.plain_guard) whos.len else 0;
+    const found = try r.gpa.alloc(struct { wait: Wait, asked: i64 = 0 }, n);
+    defer r.gpa.free(found);
+    for (found, whos[0..n]) |*f, w| f.* = .{ .wait = .of(w) };
+    for (whos, out) |*w, *d| d.* = @min(try r.headDepth(w, null, probe), top);
+    depth.Rule.capPass(out, r.batch_rows);
+    if (r.k.hold_costs.len == 0) return;
+    for (found, out[0..n]) |*f, d| f.asked = d;
+    try r.payHoldsForAt(whos, sampled, out, streams, bucket);
+    for (found, whos[0..n], out[0..n]) |f, w, *d| {
+        if (d.* <= 0) d.* = reserve(r, w, f.wait, 0, @intCast(f.asked));
+    }
+}
+
 fn spare(plans: []const Plan, counts: []const u32, rows: u64) usize {
     var left: usize = @intCast(rows);
     for (plans, counts) |p, c| left -|= 1 + (if (p.kind == .forced) p.count() else @as(usize, c));

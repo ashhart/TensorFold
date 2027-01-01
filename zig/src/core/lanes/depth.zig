@@ -382,13 +382,12 @@ pub const Rule = struct {
             for (whos, out) |*w, *o| o.* = @min(try r.headDepth(w, null, probe), top);
             return;
         }
+        if (r.node_probabilities and r.granted_depth) return @import("kept_probes.zig").budgets(r, whos, probe, top, sampled, out, total_streams, bucket);
         if (r.node_probabilities) {
             for (whos, out) |*w, *o| {
                 const inner = @min(try r.headDepth(w, null, probe), top);
-                o.* = if (r.granted_depth) inner else try r.headDepth(w, @min(inner, @as(i64, w.granted orelse r.most_drafts) + r.k.draft_slack), probe);
+                o.* = try r.headDepth(w, @min(inner, @as(i64, w.granted orelse r.most_drafts) + r.k.draft_slack), probe);
             }
-            if (r.granted_depth) capPass(out, r.batch_rows);
-            if (r.granted_depth and r.k.hold_costs.len > 0) try r.payHoldsForAt(whos, sampled, out, total_streams, bucket);
             return;
         }
         const most = try r.gpa.alloc(i64, whos.len);

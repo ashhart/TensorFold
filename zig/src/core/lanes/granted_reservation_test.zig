@@ -557,3 +557,38 @@ test "keep_probes: a hold that pays again starts the wait over, and a turned-dow
     try one.chain(0, &.{}, 0.9);
     try t.expectEqualSlices(usize, &.{8}, try asks(&one, 12, 1, &got));
 }
+
+test "keep_probes: reservations priced without the shared allocator ask again after the same wait" {
+    const Case = struct { keep: bool = true, rows: u32 = 32, granted: u32 = 3, breaks: bool = false, want: i64 = 2, rounds: []const usize = &.{ 8, 24, 56, 120 } };
+    const cases = [_]Case{
+        .{},
+        .{ .rows = 2, .want = 1 }, // the round's rows bind
+        .{ .granted = 1, .want = 1 }, // the grant's own depth binds
+        .{ .breaks = true, .rounds = &.{ 17, 28, 44, 76 } }, // forced tokens in rounds 6 to 14, and a hold that pays in round 20
+        .{ .keep = false, .rounds = &.{} },
+    };
+    for (cases) |c| {
+        var s: Setup = .{};
+        try s.init(.{ .batch_rows = c.rows, .plain_guard = true, .hold_ms = 1000, .keep_probes = c.keep }, 2);
+        defer s.deinit();
+        var whos: [2]lanes.depth.Who = undefined;
+        for (0..2) |i| {
+            s.history(i, c.granted, c.granted == 1, 0.9 * @as(f64, @floatFromInt(c.granted)));
+            whos[i] = win.who(&s.streams[i]);
+        }
+        var got: [128]usize = undefined;
+        var k: usize = 0;
+        for (1..129) |round| {
+            for (&whos) |*w| w.forced = c.breaks and round > 5 and round < 15;
+            s.holds[0].ms = if (c.breaks and round == 20) 1 else 1000;
+            try s.e.rule.budgetsForAt(&whos, win.probe(&s.e), false, s.out[0..2], 2, 0);
+            try t.expectEqual(s.out[0], s.out[1]);
+            if (s.holds[0].ms == 1) try t.expectEqual(4, s.out[0]);
+            if (s.out[0] == 0 or s.holds[0].ms == 1) continue;
+            try t.expectEqual(c.want, s.out[0]);
+            got[k] = round;
+            k += 1;
+        }
+        try t.expectEqualSlices(usize, c.rounds, got[0..k]);
+    }
+}
