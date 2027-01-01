@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const cfg = @import("dflash2_config.zig");
+const df2_graphs = @import("dflash2_graphs.zig");
 const kernels = @import("kernels.zig");
 
 const Driver = cuda.Driver;
@@ -51,6 +52,7 @@ pub const Scratch = struct {
     h_seq: HostBuffer,
     h_probs: HostBuffer,
     h_tree_parents: HostBuffer,
+    graphs: *df2_graphs.Cache,
 
     pub fn init(d: *const Driver, c: *const cfg.Config, head_vocab: u32) !Scratch {
         const n: usize = c.block;
@@ -130,6 +132,9 @@ pub const Scratch = struct {
         s.h_probs = try HostBuffer.alloc(d, @max(dm * 4, 16));
         errdefer s.h_probs.free();
         s.h_tree_parents = try HostBuffer.alloc(d, @max(n * 4, 16));
+        errdefer s.h_tree_parents.free();
+        s.graphs = try std.heap.c_allocator.create(df2_graphs.Cache);
+        s.graphs.* = .{};
         return s;
     }
 
@@ -138,6 +143,8 @@ pub const Scratch = struct {
     }
 
     pub fn deinit(s: *Scratch) void {
+        s.graphs.deinit();
+        std.heap.c_allocator.destroy(s.graphs);
         s.h_tree_parents.free();
         s.h_probs.free();
         s.h_seq.free();

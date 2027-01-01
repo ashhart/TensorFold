@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const Config = @import("../config.zig").Config;
 const kernels = @import("kernels.zig");
+const l2_persist = @import("l2_persist.zig");
 
 const Driver = cuda.Driver;
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -44,6 +45,18 @@ fn subBuf(d: *const Driver, slab: DeviceBuffer, off: *usize, sz: usize) DeviceBu
     return .{ .d = d, .ptr = ptr, .len = sz, .borrowed = true };
 }
 
+/// Contiguous byte span of all GDP `S` and `conv` recurrent buffers placed at the front of `State.slab`.
+pub fn gdpHotBytes(c: Config, slots: u32, world: u32) usize {
+    const n: usize = slots;
+    const H_num: usize = c.gdp_heads / world;
+    const dk: usize = c.gdp_qk_dim;
+    const dv: usize = c.gdp_v_dim;
+    const head_ch: usize = dk + c.gdp_householder * (dk + dv);
+    const s_bytes = n * H_num * dv * dk * 4;
+    const conv_bytes = n * H_num * (c.gdp_conv - 1) * head_ch * 2;
+    return c.num_gdp * (align256(s_bytes) + align256(conv_bytes));
+}
+
 pub const State = struct {
     gpa: std.mem.Allocator,
     d: *const Driver,
@@ -52,6 +65,8 @@ pub const State = struct {
     local_gdp_heads: u32 = 24,
     limits: Limits,
     slab: DeviceBuffer,
+    gdp_hot_ptr: u64 = 0,
+    gdp_hot_bytes: usize = 0,
     gdp: []GdpArena,
     dsa: []DsaArena,
     mtp_dsa: ?DsaArena = null,
@@ -97,15 +112,15 @@ pub const State = struct {
         @memset(streams, .{});
 
         var off: usize = 0;
+        for (gdp) |*g| g.S = subBuf(d, slab, &off, s_bytes);
+        for (gdp) |*g| g.conv = subBuf(d, slab, &off, conv_bytes);
+        const gdp_hot_bytes = off;
+        const gdp_hot_ptr = if (gdp_hot_bytes > 0) slab.ptr else 0;
         for (gdp) |*g| {
-            g.* = .{
-                .S = subBuf(d, slab, &off, s_bytes),
-                .conv = subBuf(d, slab, &off, conv_bytes),
-                .log_g = subBuf(d, slab, &off, lg_bytes),
-                .log_k = subBuf(d, slab, &off, lk_bytes),
-                .log_u = subBuf(d, slab, &off, lu_bytes),
-                .log_x = subBuf(d, slab, &off, lx_bytes),
-            };
+            g.log_g = subBuf(d, slab, &off, lg_bytes);
+            g.log_k = subBuf(d, slab, &off, lk_bytes);
+            g.log_u = subBuf(d, slab, &off, lu_bytes);
+            g.log_x = subBuf(d, slab, &off, lx_bytes);
         }
         for (dsa) |*da| {
             da.* = .{
@@ -126,6 +141,8 @@ pub const State = struct {
             .local_gdp_heads = local_h,
             .limits = limits,
             .slab = slab,
+            .gdp_hot_ptr = gdp_hot_ptr,
+            .gdp_hot_bytes = gdp_hot_bytes,
             .gdp = gdp,
             .dsa = dsa,
             .mtp_dsa = mtp_dsa,
@@ -199,6 +216,21 @@ pub const State = struct {
         return packed_path;
     }
 
+    /// Pin the contiguous GDP recurrent state (`S` + `conv`) into persisting L2 on large-L2 GPUs (e.g. RTX PRO 6000).
+    pub fn pinGdpL2(s: *const State, stream: cuda.Stream) l2_persist.Result {
+        const r = l2_persist.apply(s.d, stream, s.gdp_hot_ptr, s.gdp_hot_bytes);
+        if (r.outcome == .applied) {
+            const p = r.plan.?;
+            std.log.info("nemochonk_cuda: pinned {d:.1} MiB GDP state in persisting L2 (persist={d:.1} MiB, hit_ratio={d:.2}, L2={d:.0} MiB)", .{
+                @as(f64, @floatFromInt(p.window_bytes)) / (1024.0 * 1024.0),
+                @as(f64, @floatFromInt(p.persist_bytes)) / (1024.0 * 1024.0),
+                p.hit_ratio,
+                @as(f64, @floatFromInt(r.l2_bytes)) / (1024.0 * 1024.0),
+            });
+        }
+        return r;
+    }
+
     pub fn deinit(s: *State) void {
         s.slab.free();
         s.gpa.free(s.streams);
@@ -206,3 +238,12 @@ pub const State = struct {
         s.gpa.free(s.gdp);
     }
 };
+
+test "state: contiguous GDP hot state span matches Chonk95 S + conv footprint" {
+    const t = std.testing;
+    const c = Config{};
+    const one_slot = gdpHotBytes(c, 1, 1);
+    try t.expectEqual(@as(usize, 28_409_856), one_slot);
+    try t.expectEqual(one_slot * 2, gdpHotBytes(c, 2, 1));
+    try t.expectEqual(one_slot / 2, gdpHotBytes(c, 1, 2));
+}
