@@ -1,6 +1,8 @@
 //! LFM2 config.json: an `lfm2_vl` text_config and vision_config, or a plain `lfm2` one, refused with every reason.
 
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadLfm2Config);
 const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 const rope_config = @import("rope_config");
@@ -211,8 +213,7 @@ fn known(kinds: Value) bool {
 }
 
 fn object(v: ?Value) ?Object {
-    const x = v orelse return null;
-    return if (x == .object) x.object else null;
+    return read.object(v orelse return null) catch null;
 }
 
 /// Python's truth of a JSON value.
@@ -252,17 +253,11 @@ fn size(v: ?Value) !usize {
 }
 
 fn float(v: ?Value) !f64 {
-    return switch (v orelse return error.BadLfm2Config) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadLfm2Config,
-    };
+    return read.float(v orelse return error.BadLfm2Config);
 }
 
 fn token(v: ?Value) !u32 {
-    const x = v orelse return error.BadLfm2Config;
-    if (x != .integer) return error.BadLfm2Config;
-    return std.math.cast(u32, x.integer) orelse error.BadLfm2Config;
+    return read.intValue(u32, v orelse return error.BadLfm2Config, .{ .min = 0, .max = std.math.maxInt(u32) });
 }
 
 /// Python's `str` of a JSON scalar.
