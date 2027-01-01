@@ -25,3 +25,4 @@ pub const inkling2_small_dspark_pre_m5 = owner.inkling2_small_dspark_pre_m5;
 pub const vision = owner.vision;
 pub const inkling2_dflash2 = owner.inkling2_dflash2;
 pub const sample = owner.sample;
+pub const inkling2_semiar = owner.inkling2_semiar;

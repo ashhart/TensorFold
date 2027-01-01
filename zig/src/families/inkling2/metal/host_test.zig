@@ -27,6 +27,12 @@ test {
     _ = @import("dense_test.zig");
     _ = @import("dflash2_weights.zig");
     _ = @import("dflash2_kernels.zig");
+    _ = @import("semiar_kernels.zig");
+    _ = @import("semiar_kernels_test.zig");
+    _ = @import("semiar.zig");
+    _ = @import("semiar_batch.zig");
+    _ = @import("semiar_ingest.zig");
+    _ = @import("semiar_round.zig");
     _ = @import("dflash2_state.zig");
     _ = @import("dflash2_state_splice.zig");
     _ = @import("dflash2_probs.zig");

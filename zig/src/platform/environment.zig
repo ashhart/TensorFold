@@ -196,7 +196,7 @@ const stock_rules = @import("environment_wo_fast_rules.zig").rules ++ [_]Rule{
     .{ .name = "TF_Q27_PHASE_TRACE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs drafted-round GPU/host timestamps; default 0)" },
     .{ .name = "TF_Q27_DFLASH_ADAPTIVE_BLOCK", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 lets a lone Qwen3.8-27B stream's DFlash2 block take 8 or 16 rows from its landed depth; default 0)" },
     .{ .name = "TF_Q27_DFLASH_ABSORB_BATCH", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1; 0 runs each stream's DFlash2 absorb separately)" },
-    .{ .name = "TF_Q27_STACK_ROWS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 batches mixed-stack prompt rows; default 0)" },
+    .{ .name = "TF_Q27_STACK_ROWS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 batches mixed-stack prompt rows; default 1)" },
     .{ .name = "TF_Q27_FIVE_BYTES", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 uses 5-bit byte-code prompt products; default 0)" },
     .{ .name = "TF_HEAD_GEOMETRY", .scope = .metal, .kind = .size, .forms = "a whole nonnegative native-size geometry count" },
     .{ .name = "TF_PROMPT_ROWS", .scope = .metal, .kind = .prompt, .forms = "a multiple of 16 from 128 to 2048 for native serving" },

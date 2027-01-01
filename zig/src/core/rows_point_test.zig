@@ -144,7 +144,7 @@ test "durable point: an async worker save keeps its ticket when starts change" {
     defer x.close();
     var gate: fixture.Gate = .{};
     x.r.file_io = gate.io();
-    defer gate.release.store(true, .release);
+    defer x.leave(&gate); // the gate is in this frame: its writer leaves before the frame does
     x.r.second_sight = .{ .configured = true, .enabled = true };
     const tokens = fixture.prompt(5);
     const a_starts = [_]u32{ 100, 300 };
@@ -164,6 +164,27 @@ test "durable point: an async worker save keeps its ticket when starts change" {
     const again = keepStarts(x, &tokens, 700, &b_starts).?;
     try t.expect(again.ok and again.ticket != null);
     try t.expect(std.mem.eql(u8, &again.ticket.?, &queued.ticket.?));
+}
+
+test "durable point: a gated writer leaves a test that returns with files still to stage" {
+    const x = try Fixture.keyed("point-gate-early", .off, false, 1 << 20, 0, 1, true);
+    defer x.close();
+    var gate: fixture.Gate = .{};
+    x.r.file_io = gate.io();
+    x.r.second_sight = .{ .configured = true, .enabled = true };
+    const tokens = fixture.prompt(5);
+    const starts = [_]u32{ 100, 300 };
+    {
+        defer x.leave(&gate);
+        _ = keepStarts(x, &tokens, 700, &starts); // first sight is refused
+        try t.expect(keepStarts(x, &tokens, 700, &starts).?.ticket != null);
+        try t.expect(rows.write.stepBudget(x.r, 0));
+        try t.expect(x.r.sliced.active != null); // one file is staged, the others are not
+        try fixture.Gate.wait(&gate.entered);
+    }
+    try t.expect(gate.left.load(.acquire));
+    try t.expect(x.r.sliced.active == null and x.r.worker.?.pending() == 0);
+    try t.expectEqual(@as(u64, 1), x.r.sliced.abandoned);
 }
 
 test "durable point: a published point is ticketed before second sight or cadence gates" {

@@ -92,6 +92,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         },
     }) });
     b.step("vulkan-tfq6-probe-build", "Build the model-free device probe for validated TFP6 SPIR-V assets").dependOn(&b.addInstallArtifact(tfq6_probe, .{}).step);
+    @import("vulkan_nvfp4.zig").steps(b, target, optimize, test_step, ctx.vulkan, o);
     const moe_probe = b.addExecutable(.{ .name = "tf-vulkan-moe-probe", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/qwen4_vulkan_moe_probe.zig"),
         .target = target,
@@ -103,6 +104,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         },
     }) });
     b.step("vulkan-moe-probe-build", "Build the Qwen4 Ultra Vulkan MoE launch probe for issue 3622").dependOn(&b.addInstallArtifact(moe_probe, .{}).step);
+    @import("vulkan_shared_probe.zig").steps(b, target, optimize, ctx.vulkan, o);
+    @import("vulkan_subgroup_probe.zig").steps(b, target, optimize, ctx.vulkan, o);
 
     vulkan_stages.probeSteps(&ctx);
     vulkan_stages.stage1(&ctx);

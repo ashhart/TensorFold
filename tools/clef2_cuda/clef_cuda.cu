@@ -348,7 +348,7 @@ extern "C" int clef_environment(Model* m,Environment* e) noexcept{
         e->minor=p.minor;
         e->sms=p.multiProcessorCount;
         e->l2=p.l2CacheSize;
-        std::snprintf(e->device,sizeof(e->device),"%s",p.name);
+        std::snprintf(e->device,sizeof(e->device),"%.*s",int(sizeof(e->device)-1),p.name);
     });
 }
 extern "C" void clef_clear(Model* m) noexcept{if(m)m->clear();}

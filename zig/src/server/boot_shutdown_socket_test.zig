@@ -1,6 +1,8 @@
 const std = @import("std");
 const boot = @import("core").boot_progress;
 const early = @import("early_health.zig");
+const startup_listener = @import("serve_listener.zig");
+const Listener = @import("listener.zig").Listener;
 const signals = @import("stop_signals.zig");
 const t = std.testing;
 
@@ -10,10 +12,16 @@ const Fixture = struct {
     cancelled: bool = false,
 
     fn run(f: *Fixture, phase: boot.Phase, sig: std.c.SIG) !u8 {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
         var env: std.process.Environ.Map = .init(t.allocator);
         defer env.deinit();
-        const e = (try early.begin(t.allocator, t.io, .{ .model = "m", .early_health = true, .unix_socket = f.endpoint }, &env, null)).?;
-        defer early.finish(t.allocator, e);
+        const args: @import("cli.zig").Args = .{ .model = "m", .early_health = true, .unix_socket = f.endpoint };
+        return startup_listener.withListener(t.allocator, arena.allocator(), t.io, args, &env, load, .{ f, phase, sig });
+    }
+
+    fn load(f: *Fixture, phase: boot.Phase, sig: std.c.SIG, _: ?*startup_listener.Authorized, _: *?Listener, early_listener: ?*early.Early) !u8 {
+        const e = early_listener orelse return error.EarlyHealthNotStarted;
         defer {
             e.join();
             f.joined = e.thread == null;
@@ -29,6 +37,7 @@ const Fixture = struct {
 };
 
 test "boot progress socket: startup signals join the listener and remove the Unix path before restart" {
+    if (comptime @import("sys").windows) return error.SkipZigTest;
     defer signals.reset();
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

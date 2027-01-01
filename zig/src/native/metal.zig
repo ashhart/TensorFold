@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const qwen27 = @import("qwen27_served.zig");
 const q27_eng = @import("qwen27_engine.zig");
 const q27_witness = @import("qwen27_witness.zig");
+const glm_witness = @import("glm_witness.zig");
 const flashnext = @import("flashnext_host.zig");
 const glm = @import("glm_host.zig");
 const glm_dsa = @import("glm_dsa_host.zig");
@@ -429,11 +430,16 @@ fn openGlm(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]co
         return null;
     };
     const learn = spill.glm(o);
-    const h = glm.open(gpa, io, o.dir, @intCast(window), o.speed_up, o.lanes, o.lanes_fixed, o.prompt_cache_gib, o.decode_share, learn, o.vision, drafter, o.drafter_name orelse drafter, o.drafter_bits) catch |e| {
+    const witness = try glm_witness.begin(gpa, io, o);
+    defer glm_witness.release(witness);
+    const h = glm.open(gpa, io, o.dir, @intCast(window), o.speed_up, o.lanes, o.lanes_fixed, o.prompt_cache_gib, o.decode_share, learn, o.vision, drafter, o.drafter_name orelse drafter, o.drafter_bits, o.drafts) catch |e| {
         if (e == error.BadResidency) problem.* = mtl.residency_policy.invalid_flag else if (e == error.BadResidencyRequest) problem.* = mtl.residency_policy.invalid_request_only else if (e == error.LearnConversationsOnPair) problem.* = "--learn-conversations keeps states on one Mac only: serve GLM-5.3-Flash without --speed-up, or without the flag" else if (e == error.BadLoadLimit) problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 70% of RAM" else problem.* = if (linkProblem(e)) |link| try std.fmt.allocPrint(a, "the native GLM-5.3-Flash engine cannot load {s}: {s}", .{ o.dir, link }) else try std.fmt.allocPrint(a, "the native GLM-5.3-Flash engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
-    return .{ .engine = h.engine(), .close = glm.close, .ctx = h };
+    return glm_witness.serve(gpa, h, glm.close, witness) catch |err| {
+        glm.close(h);
+        return err;
+    };
 }
 /// GLM-5.3 (EXLR8) serves on one Mac that fits it, or splits over the pair --speed-up names (rank 0 serves).
 fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {

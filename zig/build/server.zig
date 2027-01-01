@@ -207,6 +207,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-chat-render-host", "POST /v1/chat/completions/render: the chat route's prompt ids, refusals and key gate, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "chat render:", "auth scopes:" } })).step);
     b.step("test-muse-glimmer-schema-host", "Muse Glimmer chat templates get a json response_format; HfText and the chat route, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"muse_schema_test."} })).step);
     b.step("test-recipient-grammar-host", "Muse replies under response_format: the grammar the engine gets and the reply read back, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "recipient grammar:", "recipient replies:", "recipient cut:", "structure field:" } })).step);
+    b.step("test-tool-grammar-xml-host", "XML tool parameter schema sanitization and style isolation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "tool_grammar.", "tool_grammar_xml_schema." } })).step);
     b.step("test-handoff-transport-host", "HTTP handoff transport admission through the real lane host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"completion_prompt_test."} })).step);
     const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
     media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);
@@ -365,7 +366,7 @@ pub fn plain(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, 
 }
 
 /// The CPU-only fake server and the engine-less CLI into zig-out/server/ (zig build server-cpu), for build.sh.
-pub fn cpuArtefacts(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options: *std.Build.Step.Options) void {
+pub fn cpuArtefacts(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options: *std.Build.Step.Options, all: *std.Build.Step) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     // the fake server: the server module with no native engines, so addTo takes the plain drama prompt
     const server_mod = plain(b, "zig/src/server/root.zig", target, optimize, lanes);
@@ -406,4 +407,13 @@ pub fn cpuArtefacts(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const step = b.step("server-cpu", "The CPU-only fake server and engine-less CLI into zig-out/server");
     step.dependOn(&server_install.step);
     step.dependOn(&cli_install.step);
+
+    const python = if (target.result.os.tag == .windows) "python" else "python3";
+    const prebind = b.addSystemCommand(&.{ python, "-B", "-S" });
+    prebind.addFileArg(b.path("zig/tests/server/serve_prebind_check.py"));
+    prebind.addArtifactArg(exe);
+    prebind.has_side_effects = true;
+    const prebind_step = b.step("test-serve-prebind-cli-host", "Occupied-port startup through the real serve CLI without a model");
+    prebind_step.dependOn(&prebind.step);
+    all.dependOn(prebind_step);
 }

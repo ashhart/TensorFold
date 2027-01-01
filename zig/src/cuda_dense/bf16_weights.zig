@@ -15,7 +15,7 @@ pub const Buffers = struct {
         b.list.deinit(a);
     }
 
-    fn alloc(b: *Buffers, a: Allocator, d: *const cuda.Driver, len: usize) !Buffer {
+    pub fn alloc(b: *Buffers, a: Allocator, d: *const cuda.Driver, len: usize) !Buffer {
         try b.list.ensureUnusedCapacity(a, 1);
         const buf = try Buffer.alloc(d, len);
         b.list.appendAssumeCapacity(buf);
@@ -43,6 +43,7 @@ pub const Loader = struct {
     s: cuda.Stream,
     pack: *const cuda.modelopt.Packer,
     stage: Buffer,
+    round: ?*const @import("nvfp4_draft.zig").Rounder = null, // lane() packs NVFP4 instead
 
     /// Contiguous BF16 tensors copied in order, for embeddings, norms and fused biases.
     pub fn raw(l: Loader, tensors: []const Tensor) !u64 {
@@ -61,6 +62,7 @@ pub const Loader = struct {
             n += t.shape[0];
         }
         try upload(l.stage, tensors);
+        if (l.round) |r| return r.lane(l, n, k);
         const b = try l.buffers.alloc(l.a, l.s.d, cuda.modelopt.padded(n) * k * 2);
         try l.pack.bf16Lane(l.s, l.stage.ptr, b.ptr, n, k);
         try l.s.synchronize(); // the next projection reuses the upload buffer
@@ -69,6 +71,7 @@ pub const Loader = struct {
 
     /// `lane` over parts with common input width k; `host` holds one expanded part at a time.
     pub fn parts(l: Loader, ps: []const Part, k: usize, host: []u16) !cuda.qmmf.Weight {
+        std.debug.assert(l.round == null); // only lane() rounds
         var n: usize = 0;
         var at: usize = 0;
         for (ps) |p| {

@@ -8,6 +8,7 @@ const host = @import("dsv41");
 const er = host.engram_rows;
 const Pack = host.pack.Pack;
 const LayerReader = @import("engram_safetensors_layers.zig").LayerReader;
+const plan = @import("engram_read_plan.zig");
 
 pub const min_cache_slots: u32 = 64;
 pub const max_cache_slots: u32 = 1 << 24;
@@ -24,11 +25,12 @@ pub const coalesce_s_bytes: usize = @as(usize, @intCast(coalesce_max_rows)) * 8;
 comptime {
     std.debug.assert(er.values == 256);
     std.debug.assert(er.row_bytes == 264);
+    std.debug.assert(coalesce_max_rows == plan.max_run_rows);
 }
 
 pub const OpenedShard = struct { fd: posix.fd_t, file_size: u64, data_start: u64 };
 pub const SeenEntry = struct { key: i64, gen: u32, first: u32 };
-pub const Job = struct { li: u8, dim: u16, slot: u32, gen: u32, raw_id: i64, out_ptr: ?[*]u16, err_flag: ?*std.atomic.Value(bool) };
+pub const Job = struct { li: u8, dim: u16, slot: u32, gen: u32, raw_id: i64, out_ptr: ?[*]u16, err_flag: ?*std.atomic.Value(bool), ticket: u64 = 0 };
 pub const Ring = struct { jobs: []Job = &.{}, mask: usize = 0, head: usize = 0, tail: usize = 0, count: usize = 0, seq: u64 = 0 };
 
 pub fn resolveCacheBits(requested: u32, num_rows: u64) u6 {
@@ -299,65 +301,114 @@ pub fn tryCacheHit(lut: *const [65536]u16, stripes: []c.pthread_mutex_t, lr: *La
     return hit;
 }
 
-/// Executes a sorted batch of jobs, coalescing nearby misses (within 16 KiB) into one positional pread.
+pub fn jobCanceled(tickets: ?*plan.PrefetchTickets, jb: Job, done_gen: u32) bool {
+    if (jb.out_ptr != null) return false;
+    if (jb.ticket != 0) return if (tickets) |tk| tk.isCanceled(jb.ticket) else false;
+    return jb.gen <= done_gen;
+}
+
+/// Executes a sorted batch of jobs, coalescing nearby misses (within 16 KiB) with single-flight dedup.
 pub fn executeCoalescedBatch(
     lut: *const [65536]u16,
     layers: []LayerReader,
     stripes: []c.pthread_mutex_t,
     pread_calls: *std.atomic.Value(u64),
+    tickets: ?*plan.PrefetchTickets,
+    inflight: ?*plan.InFlightTable,
     jobs: []const Job,
 ) void {
+    const WaitItem = struct { job: Job, epoch: u64 };
     var w_span: [coalesce_w_bytes]u8 = undefined;
     var s_span: [coalesce_s_bytes]u8 = undefined;
     var active: [coalesce_max_rows]Job = undefined;
+    var epochs: [coalesce_max_rows]u64 = undefined;
+    var waited: [coalesce_max_rows]WaitItem = undefined;
     var i: usize = 0;
     while (i < jobs.len) {
         const first = jobs[i];
         const lr = &layers[first.li];
         const done_gen = lr.done_gen.load(.monotonic);
-        if ((first.out_ptr == null and first.gen <= done_gen) or tryCacheHit(lut, stripes, lr, first)) {
+        if (jobCanceled(tickets, first, done_gen) or tryCacheHit(lut, stripes, lr, first)) {
             i += 1;
             continue;
         }
-        const uid0: u64 = @intCast(first.raw_id);
-        var max_uid: u64 = uid0;
-        active[0] = first;
-        var n_act: usize = 1;
-        var j = i + 1;
-        while (j < jobs.len and n_act < active.len) : (j += 1) {
+        var n_act: usize = 0;
+        var n_wait: usize = 0;
+        var uid0: u64 = 0;
+        var max_uid: u64 = 0;
+        var j = i;
+        while (j < jobs.len and (n_act + n_wait) < active.len) : (j += 1) {
             const jb = jobs[j];
             if (jb.li != first.li) break;
-            if (jb.out_ptr == null and jb.gen <= done_gen) continue;
+            if (jobCanceled(tickets, jb, done_gen)) continue;
             const uid: u64 = @intCast(jb.raw_id);
-            if (uid < uid0 or uid - uid0 >= coalesce_max_rows) break;
+            if (n_act > 0 and (uid < uid0 or uid - uid0 >= coalesce_max_rows)) break;
             if (tryCacheHit(lut, stripes, lr, jb)) continue;
+            const dup_local = for (active[0..n_act]) |prev| {
+                if (prev.raw_id == jb.raw_id) break true;
+            } else false;
+            if (!dup_local) if (inflight) |tbl| switch (tbl.claim(jb.li, jb.raw_id)) {
+                .owner => |ep| {
+                    if (n_act == 0) {
+                        uid0 = uid;
+                        max_uid = uid;
+                    } else if (uid > max_uid) max_uid = uid;
+                    active[n_act] = jb;
+                    epochs[n_act] = ep;
+                    n_act += 1;
+                    continue;
+                },
+                .wait_ready => |ep| {
+                    waited[n_wait] = .{ .job = jb, .epoch = ep };
+                    n_wait += 1;
+                    continue;
+                },
+                .bypass => {},
+            };
+            if (n_act == 0) {
+                uid0 = uid;
+                max_uid = uid;
+            } else if (uid > max_uid) max_uid = uid;
             active[n_act] = jb;
+            epochs[n_act] = 0;
             n_act += 1;
-            if (uid > max_uid) max_uid = uid;
         }
         i = j;
-        const span_rows: usize = @intCast(max_uid - uid0 + 1);
-        _ = pread_calls.fetchAdd(1, .monotonic);
-        const w_ok = preadExact(lr.w_fd, w_span[0 .. span_rows * er.values], lr.w_start + uid0 * er.values);
-        const s_ok = w_ok and (lr.scales.len > 0 or preadExact(lr.s_fd, s_span[0 .. span_rows * 8], lr.s_start + uid0 * 8));
-        if (!s_ok) {
-            for (active[0..n_act]) |jb| if (jb.err_flag) |ef| ef.store(true, .release);
-            continue;
+        if (n_act > 0) {
+            const span_rows: usize = @intCast(max_uid - uid0 + 1);
+            _ = pread_calls.fetchAdd(1, .monotonic);
+            const w_ok = preadExact(lr.w_fd, w_span[0 .. span_rows * er.values], lr.w_start + uid0 * er.values);
+            const s_ok = w_ok and (lr.scales.len > 0 or preadExact(lr.s_fd, s_span[0 .. span_rows * 8], lr.s_start + uid0 * 8));
+            if (s_ok) {
+                for (active[0..n_act]) |jb| {
+                    const uid: u64 = @intCast(jb.raw_id);
+                    const rel: usize = @intCast(uid - uid0);
+                    const wp = w_span[rel * er.values ..][0..er.values];
+                    const sp = if (lr.scales.len > 0) lr.scales[@as(usize, @intCast(uid)) * 8 ..][0..8] else s_span[rel * 8 ..][0..8];
+                    if (jb.out_ptr) |dst| dequantRow(lut, wp.ptr, sp.ptr, jb.dim, dst);
+                    const stp = &stripes[jb.slot & (stripes.len - 1)];
+                    _ = c.pthread_mutex_lock(stp);
+                    const dst_row = lr.packed_rows[@as(usize, jb.slot) * er.row_bytes ..][0..er.row_bytes];
+                    @memcpy(dst_row[0..er.values], wp);
+                    @memcpy(dst_row[er.values..er.row_bytes], sp);
+                    @atomicStore(i64, &lr.keys[jb.slot], jb.raw_id, .release);
+                    _ = c.pthread_mutex_unlock(stp);
+                }
+            } else {
+                for (active[0..n_act]) |jb| if (jb.err_flag) |ef| ef.store(true, .release);
+            }
+            if (inflight) |tbl| for (active[0..n_act], epochs[0..n_act]) |jb, ep| if (ep != 0) tbl.finish(jb.li, jb.raw_id, ep, s_ok);
         }
-        for (active[0..n_act]) |jb| {
-            const uid: u64 = @intCast(jb.raw_id);
-            const rel: usize = @intCast(uid - uid0);
-            const wp = w_span[rel * er.values ..][0..er.values];
-            const sp = if (lr.scales.len > 0) lr.scales[@as(usize, @intCast(uid)) * 8 ..][0..8] else s_span[rel * 8 ..][0..8];
-            if (jb.out_ptr) |dst| dequantRow(lut, wp.ptr, sp.ptr, jb.dim, dst);
-            const stp = &stripes[jb.slot & (stripes.len - 1)];
-            _ = c.pthread_mutex_lock(stp);
-            const dst_row = lr.packed_rows[@as(usize, jb.slot) * er.row_bytes ..][0..er.row_bytes];
-            @memcpy(dst_row[0..er.values], wp);
-            @memcpy(dst_row[er.values..er.row_bytes], sp);
-            @atomicStore(i64, &lr.keys[jb.slot], jb.raw_id, .release);
-            _ = c.pthread_mutex_unlock(stp);
-        }
+        if (inflight) |tbl| for (waited[0..n_wait]) |wi| {
+            const ok = tbl.waitDone(wi.job.li, wi.job.raw_id, wi.epoch);
+            if (ok and tryCacheHit(lut, stripes, lr, wi.job)) continue;
+            if (!ok) {
+                if (wi.job.err_flag) |ef| ef.store(true, .release);
+                continue;
+            }
+            const one = [1]Job{wi.job};
+            executeCoalescedBatch(lut, layers, stripes, pread_calls, tickets, null, &one);
+        };
     }
 }
 

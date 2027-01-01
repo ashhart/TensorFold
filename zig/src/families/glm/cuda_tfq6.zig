@@ -1,9 +1,11 @@
 //! Routed experts from TFQ v6 shards (moe_LNN.tffp6) beside a ModelOpt checkpoint, each cut by width to the rank.
 const std = @import("std");
 const cuda = @import("cuda");
+const core = @import("core");
 const cfg = @import("config.zig");
 const shard = @import("cuda_shard.zig");
 const prefill_rows = @import("cuda_state.zig").prefill_rows;
+const tfq6 = cuda.tfq3_format.tfq6;
 
 /// A rank's widest expert, the model's width, and the experts a row takes.
 pub const Shape = struct { width: usize, dims: usize, topk: usize };
@@ -42,6 +44,40 @@ fn shardOf(gpa: std.mem.Allocator, from: Source, i: u32, layers: u32) !?[]u8 {
     return if (i == layers) null else error.MissingTfq6Shard;
 }
 
+/// A shard's file: each tensor's words read past the page cache, unless TF_LOAD_DIRECT=0.
+const Words = struct {
+    f: core.direct_io.File,
+    at: u64, // the file's first weight
+
+    fn open(gpa: std.mem.Allocator, path: []const u8, at: u64) !Words {
+        const name = try gpa.dupeSentinel(u8, path, 0);
+        defer gpa.free(name);
+        return .{ .f = try (if (core.direct_io.enabled()) core.direct_io.File.open(name) else core.direct_io.File.openBuffered(name)), .at = at };
+    }
+
+    pub fn room(_: Words, bytes: usize) usize {
+        return bytes + 2 * core.direct_io.alignment;
+    }
+
+    pub fn words(w: Words, buf: core.direct_io.Buffer, m: *align(1) const tfq6.Tfp6TensorMeta) ![]const u8 {
+        return w.f.read(buf, w.at + m.word_off * 4, @intCast(m.word_count * 4));
+    }
+};
+
+/// The shard at `path` cut to the rank's width: `readers` threads read its words, a map gives the rest.
+pub fn upload(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, path: []const u8, c: *const cfg.Config, cut: shard.Span, readers: usize) !cuda.tfq6.OwnedMoeLayer {
+    var f = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    const len = std.math.cast(usize, (try f.stat(io)).size) orelse return error.InvalidTfq6Shard;
+    if (len == 0) return error.InvalidTfq6Shard; // a map of no bytes fails without a name
+    var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
+    defer map.destroy(io);
+    const p = try tfq6.validateTfp6Layout(map.memory); // each tensor's words are checked as they are read
+    var words = try Words.open(gpa, path, p.header.off_weights);
+    defer words.f.close();
+    return cuda.tfq6.moe_width.uploadFrom(gpa, d, path, p, words, readers, @intCast(c.experts), c.hidden, c.moe_inter, @intCast(cut.lo), @intCast(cut.len()));
+}
+
 /// Layer `i`'s experts at the rank's width `cut`; null without a source, or for an MTP layer that keeps its own.
 pub fn load(L: anytype, i: u32, cut: shard.Span) !?cuda.tfq6.MoeLayer {
     const from: Source = L.tfq6 orelse return null;
@@ -51,13 +87,7 @@ pub fn load(L: anytype, i: u32, cut: shard.Span) !?cuda.tfq6.MoeLayer {
         return e;
     }) orelse return null;
     defer L.gpa.free(path);
-    var f = try std.Io.Dir.cwd().openFile(from.io, path, .{});
-    defer f.close(from.io);
-    const len = std.math.cast(usize, (try f.stat(from.io)).size) orelse return error.InvalidTfq6Shard;
-    if (len == 0) return error.InvalidTfq6Shard; // a map of no bytes fails without a name
-    var map = try std.Io.File.MemoryMap.create(from.io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
-    defer map.destroy(from.io);
-    const own = try cuda.tfq6.moe_width.upload(L.gpa, L.d, path, map.memory, @intCast(c.experts), c.hidden, c.moe_inter, @intCast(cut.lo), @intCast(cut.len()));
+    const own = try upload(L.gpa, from.io, L.d, path, c, cut, try @import("cuda_load_pack.zig").setting());
     const layer = own.layer;
     var kept: usize = 0;
     var parts = [_]?cuda.DeviceBuffer{ own.words, own.scales, own.metas, own.su_sv };
@@ -79,6 +109,32 @@ test "GLM TFQ6: a prompt launch quantizes its inputs once at every rank's width"
             for ([_]usize{ 17, 64, 512, prefill_rows, cuda.tfq6.moe_rt.default_batch_slots / topk }) |take| try std.testing.expectEqual(plan.MoeDispatchKind.a8_32_pre, plan.planMoeDispatch(l, take, topk, moeFloats(at) * 4, true, true).kind);
         }
     };
+}
+
+test "GLM TFQ6: a tensor's words come from its place in the file, wherever that starts, and a file that ends early is refused" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bytes: [5 * core.direct_io.alignment + 4]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(6);
+    prng.random().bytes(&bytes);
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L03.tffp6", .data = &bytes });
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/moe_L03.tffp6", .{tmp.sub_path});
+    var w = try Words.open(gpa, path, core.direct_io.alignment);
+    defer w.f.close();
+    var m = std.mem.zeroes(tfq6.Tfp6TensorMeta);
+    for ([_][2]u64{ .{ 0, 1 }, .{ 7, 1024 }, .{ 1023, 2 }, .{ 1, 4 * core.direct_io.alignment / 4 } }) |at| {
+        m.word_off = at[0];
+        m.word_count = at[1];
+        const n: usize = @intCast(m.word_count * 4);
+        const room = try gpa.alignedAlloc(u8, .fromByteUnits(core.direct_io.alignment), w.room(n));
+        defer gpa.free(room);
+        try std.testing.expectEqualSlices(u8, bytes[@intCast(w.at + m.word_off * 4)..][0..n], try w.words(room, &m));
+        m.word_off = (bytes.len - w.at) / 4 - m.word_count + 1; // one word past the end
+        try std.testing.expectError(error.EndOfFile, w.words(room, &m));
+    }
 }
 
 test "GLM TFQ6: shards are found by the first MoE layer, and a body layer without one is refused by name" {

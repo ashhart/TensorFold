@@ -373,3 +373,20 @@ pub fn plainLinear(o: Ops, x: u64, w: u64, out: u64, m: usize, n: usize, k: usiz
     const gy: u32 = @intCast((m + 15) / 16);
     try o.go(fun, .{ gx, gy, 1 }, 128, 0, null, &a);
 }
+
+/// Opt-in full-vocabulary DSpark Markov greedy top-1 partial scan (TF_DSV41_DRAFT_FULL_MARKOV=1).
+pub fn dsMarkovTop1Part(o: Ops, base_row: u64, w1: u64, w2: u64, prev: u32, local_v: usize, vocab_lo: u32, rank: usize, parts: usize, part_val: u64, part_id: u64) !void {
+    const f = o.f.ds_markov_full orelse return error.Unsupported;
+    if (local_v == 0 or rank == 0 or parts == 0) return error.Shape;
+    var a: cuda.Args = .{};
+    a.add(base_row);
+    a.add(w1);
+    a.add(w2);
+    a.add(@as(c_int, @intCast(prev)));
+    a.add(@as(c_int, @intCast(local_v)));
+    a.add(@as(c_int, @intCast(vocab_lo)));
+    a.add(@as(c_int, @intCast(rank)));
+    a.add(part_val);
+    a.add(part_id);
+    try o.go(f, .{ parts, 1, 1 }, 256, 0, null, &a);
+}

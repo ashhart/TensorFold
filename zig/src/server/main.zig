@@ -8,6 +8,7 @@ const hub = @import("hub.zig");
 const drafter = @import("drafter.zig");
 const engines = @import("engines.zig");
 const serve = @import("serve.zig");
+const serve_listener = @import("serve_listener.zig");
 const hf_text = @import("hf_text.zig");
 const witness = @import("witness.zig");
 const confidential = @import("confidential.zig");
@@ -52,7 +53,7 @@ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--early-h
     " [--compact-at COMPACT_AT] [--compact-keep COMPACT_KEEP]" ++
     " [--compact-memory COMPACT_MEMORY] [--precog-dir DIR] [--slide] [--slide-graph SLIDE_GRAPH] [--slide-drift-gate] [--slide-forget] [--parallel PARALLEL]" ++
     " [--cortheon] [--execution-witness] [--usage-spec] [--myelin] [--myelin-cache-dir DIR] [--myelin-no-cache] [--myelin-day0] [--allow-myelin-install]" ++
-    " [--no-pull] [--no-update-check] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
+    " [--no-pull] [--no-update-check] [--oom-score-adj N] [--backend {auto,mlx,cuda}] [--device DEVICE]" ++
     " [--segments SEGMENTS] model\n";
 const not_lanes = "--recall drafts from a record in the lane engine's rounds, " ++
     "which this model's engine does not run: serve it without --recall, --recall-dir, " ++
@@ -200,25 +201,40 @@ pub fn main(init: std.process.Init) !u8 {
             if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], probe_dir, args, null, null)) |rc| return rc;
         }
     }
-    if (@import("early_health.zig").enabled(args))
-        return @import("startup_stop.zig").run(io, serveModel, .{ init, gpa, argv, args, started, discovery, probing });
-    return serveModel(init, gpa, argv, args, started, discovery, probing);
+    const managed_startup = (args.early_health or args.unix_socket != null) and @import("early_health.zig").servesSocket(args, init.environ_map);
+    if (managed_startup)
+        return @import("startup_stop.zig").run(io, serveModel, .{ init, gpa, argv, args, started, discovery, probing, managed_startup });
+    return serveModel(init, gpa, argv, args, started, discovery, probing, managed_startup);
 }
 
-fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]const u8, initial_args: cli.Args, started: i96, discovery: @import("core").startup_receipt.Span, probing: @import("profile").boot_profile.Span) !u8 {
-    const io = init.io;
-    const a = init.arena.allocator();
-    var args = initial_args;
-    // taken once, before the load: serving keeps the parent recorded now, so an exit during the load stops it
-    const inherited = if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) orelse return 2 else null;
-    const early = try @import("early_health.zig").begin(gpa, io, args, init.environ_map, inherited);
-    defer @import("early_health.zig").finish(gpa, early);
-    if (early != null) try @import("startup_stop.zig").check();
-    api.prompt_cache.status.named.store(args.dashboard, .monotonic); // before any store keeps a state
-    if (witness.refusal(args, witness.keysNamed(a, args, init.environ_map.get("TENSORFOLD_API_KEY") orelse ""))) |why| {
+fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]const u8, initial_args: cli.Args, started: i96, discovery: @import("core").startup_receipt.Span, probing: @import("profile").boot_profile.Span, managed_startup: bool) !u8 {
+    if (@import("early_health.zig").servesSocket(initial_args, init.environ_map)) {
+        serve.validateEnvironment() catch return 1;
+    } else if (witness.refusal(initial_args, witness.keysNamed(init.arena.allocator(), initial_args, init.environ_map.get("TENSORFOLD_API_KEY") orelse ""))) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
         return 2;
     }
+    return serve_listener.withListener(gpa, init.arena.allocator(), init.io, initial_args, init.environ_map, loadModel, .{ init, gpa, argv, initial_args, started, discovery, probing, managed_startup });
+}
+
+fn loadModel(
+    init: std.process.Init,
+    gpa: std.mem.Allocator,
+    argv: []const [:0]const u8,
+    initial_args: cli.Args,
+    started: i96,
+    discovery: @import("core").startup_receipt.Span,
+    probing: @import("profile").boot_profile.Span,
+    managed_startup: bool,
+    authorized: ?*serve_listener.Authorized,
+    held_listener: *?@import("listener.zig").Listener,
+    early: ?*@import("early_health.zig").Early,
+) !u8 {
+    const io = init.io;
+    const a = init.arena.allocator();
+    var args = initial_args;
+    if (managed_startup) try @import("startup_stop.zig").check();
+    api.prompt_cache.status.named.store(args.dashboard, .monotonic); // before any store keeps a state
     if (args.vision) for (@import("core").picture.runtime.warnings(io, a)) |warning| {
         if (warning) |message| log.line("warning: {s}", .{message});
     };
@@ -256,9 +272,9 @@ fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]
         log.line("tfimage verified: {s} (id {s})", .{ tfimage_mount.?.model_name, id_hex[0..16] });
         dir = tfimage_mount.?.serve_path;
     }
-    if (early != null) try @import("startup_stop.zig").check();
+    if (managed_startup) try @import("startup_stop.zig").check();
     if (!engines.servesFamily("deepseek_v41")) {
-        if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], dir, args, early, inherited)) |rc| return rc;
+        if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], dir, args, early, held_listener)) |rc| return rc;
     }
     // before its text: it has none
     if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line);
@@ -294,10 +310,8 @@ fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]
     };
     defer if (held) |h| h.release();
     if (!readonly_single and held == null) log.line("{s}", .{unheld});
-    // a stage ring's follower too; a bad TF_STAGE_RANK reads 0 here and rank 0's open refuses it by name
-    const stage_follower = (@import("sys").environment.read(u32, "TF_STAGE_RANK", 0) catch 0) > 0;
-    // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
-    if (args.rank > 0 or stage_follower) {
+    // Followers run rank 0's steps without serving HTTP or loading tokenizer text.
+    if (@import("early_health.zig").isFollower(args, init.environ_map)) {
         if (!try engines.follow(a, gpa, io, dir, model_type, args, &problem)) return fail(problem);
         return 0;
     }
@@ -318,7 +332,7 @@ fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]
     defer if (witness_text) |w| w.deinit();
     // --allow-switch: backend's own ledger before the model loads: the per-domain baseline a close must return to
     const owned_baseline: ?api.Owned = if (args.switching()) if (engines.owned) |read| read() else null else null;
-    if (early != null) try @import("startup_stop.zig").check();
+    if (managed_startup) try @import("startup_stop.zig").check();
     @import("boot_tracking.zig").loading(a, io, dir);
     const up = startup.both(io, loadText, .{ gpa, io, dir, args.chat_template, text_arena.allocator(), &text_problem }, openEngine, .{ a, gpa, io, dir, model_type, &args, draft.automatic, &problem }) catch |e| {
         if (text_problem.len > 0) return fail(text_problem);
@@ -333,7 +347,7 @@ fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]
     defer if (record) |r| r.close(); // after the engine below has stopped reading it
     var closer: Closer = .{ .opened = up.engine };
     defer closer.deinit();
-    if (early != null) try @import("startup_stop.zig").check();
+    if (managed_startup) try @import("startup_stop.zig").check();
     if (early) |e| _ = e.state.transition(.warming_up);
     _ = @import("core").startup_receipt.span(.server_setup);
     log.line("chat template: {s}", .{up.text.renderer()});
@@ -360,7 +374,7 @@ fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]
             myelin_contributions.firstRun(init, args.confidential);
     }
     fit_forget.announce(a, .{ .served = served, .model_type = model_type, .backend = backend, .sizing = sizing, .context = args.context, .info = info, .sampling = default_sampling, .eos = up.text.eos.len, .no_drafts = args.no_drafts });
-    return serve.run(gpa, io, args, .{
+    const setup: serve.Setup = .{
         .engine = up.engine.engine,
         .stop = .{ .ctx = &closer, .close = Closer.close, .halt = Closer.halt },
         .text = up.text.text(),
@@ -380,15 +394,19 @@ fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]
         .tool_id_key = if (tool_ids) |*key| key else null,
         .witness_binary = witness_binary,
         .witness_text = witness_text,
-        .listener = if (early) |e| e.listener else inherited,
+        .listener = held_listener.*,
+        .authorized = authorized,
         .early = early,
+        .managed_startup = managed_startup,
         .family_ok = engines.servesFamily,
         .owned_baseline = owned_baseline,
         .plan_make = engines.plan,
         .owned = engines.owned,
         .released_open = engines.released,
         .text_identity = startup.switchIdentity(args.switching(), up.text, a),
-    });
+    };
+    held_listener.* = null;
+    return serve.run(gpa, io, args, setup);
 }
 
 /// --vision without --vision-video-tokens: with no video library, floor, so no stream sets rows aside for videos.
@@ -473,7 +491,7 @@ fn maybeHandoffDsv41(
     probe_dir: []const u8,
     args: cli.Args,
     early: ?*@import("early_health.zig").Early,
-    inherited: ?@import("listener.zig").Listener,
+    held_listener: ?*?@import("listener.zig").Listener,
 ) !?u8 {
     const flagged = args.experimental != null; // the child reads --experimental itself
     const self_exe = std.process.executablePathAlloc(io, a) catch null;
@@ -486,8 +504,18 @@ fn maybeHandoffDsv41(
             } else {
                 log.line("deepseek_v41: handing off to {s}", .{exe_path});
             }
-            if (early) |e| e.release();
-            if (inherited) |l| l.keepAcrossExec();
+            if (early) |e| {
+                e.release();
+                e.listener.keepAcrossExec();
+            }
+            if (held_listener) |slot| if (slot.*) |listener| {
+                if (listener.inherited) {
+                    listener.keepAcrossExec();
+                } else {
+                    listener.close();
+                    slot.* = null;
+                }
+            };
             return checkpoint_cli.dsv41_handoff.exec(a, io, exe_path, user_args, environ, flagged) catch |err|
                 fail(try std.fmt.allocPrint(a, "could not hand off deepseek_v41 serve to {s} ({s})", .{ exe_path, @errorName(err) }));
         },

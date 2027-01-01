@@ -251,6 +251,22 @@ pub fn quantBlock(root: std.json.ObjectMap) ?std.json.ObjectMap {
     return null;
 }
 
+/// EXL3's block cuts at 128 columns; FITQ 2.0 runs on the EXL3 kernels' packed (mul1) layout and its own loader.
+pub fn quantFlags(c: *Config, q: ?std.json.ObjectMap) void {
+    const b = q orelse return;
+    if (b.get("quant_method")) |m| if (m == .string and std.mem.eql(u8, m.string, "exl3")) {
+        c.head_unit = 128;
+        c.exl3 = true;
+        if (b.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
+    };
+    if (isFitq(b)) {
+        c.head_unit = 128;
+        c.exl3 = true;
+        c.exl3_mul1 = true;
+        c.fitq = true;
+    }
+}
+
 /// text_config with GLM-5.3-Flash's widths (strict bfloat16 activations for CUDA/DSA and generic callers).
 pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     return parseWithPolicy(gpa, json, false);
@@ -276,11 +292,7 @@ fn parseWithPolicy(gpa: std.mem.Allocator, json: []const u8, allow_f32: bool) !C
     c.layers = try u32Field(t, "num_hidden_layers");
     c.run = c.layers;
     c.vocab = try u32Field(t, "vocab_size");
-    if (quantBlock(root)) |q| if (q.get("quant_method")) |m| if (m == .string and std.mem.eql(u8, m.string, "exl3")) {
-        c.head_unit = 128;
-        c.exl3 = true;
-        if (q.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
-    };
+    quantFlags(&c, quantBlock(root));
     c.eps = @floatCast(try float(t, "rms_norm_eps"));
     c.dense_layers = try u32Field(t, "first_k_dense_replace");
     c.dense_inter = try u32Field(t, "intermediate_size");

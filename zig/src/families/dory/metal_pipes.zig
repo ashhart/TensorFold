@@ -46,6 +46,8 @@ pub const Fp8HeadPipes = union(enum) {
     }
 
     pub fn load(device: mtl.Device) !Fp8HeadPipes {
+        // TF_METAL_FP8_NAX41 is read before any library is built, so a malformed value is refused with nothing to free.
+        const nax41 = try @import("sys").metal_fp8_nax41.read();
         const use_nax = device.tensorUnits();
         const source = if (use_nax) ink_exl3_src.fp8_matmul_nax else ks.dory_fp8_pre_m5;
         const lib = try mtl.Library.fromSource(device, source, mtl.CompileOptions.mlx());
@@ -81,14 +83,14 @@ pub const Fp8HeadPipes = union(enum) {
                 hm += 1;
             }
             const red = try mtl.Pipeline.init(device, head_lib, "tf_dory_fp8_head_reduce_argmax", false);
-            const gemm41 = loadOptionalArray(5, device, lib, .{
+            const gemm41 = if (!nax41) null else loadOptionalArray(5, device, lib, .{
                 "tf_ink2_fp8_gemm_nax41_r8",
                 "tf_ink2_fp8_gemm_nax41_r16",
                 "tf_ink2_fp8_gemm_nax41_r32",
                 "tf_ink2_fp8_gemm_nax41_r64",
                 "tf_ink2_fp8_gemm_nax41_pf64",
             }, .{ 32, 32, 32, 64, 128 });
-            const head41 = loadOptionalArray(4, device, head_lib, ks.dory_fp8_head_nax41.names, ks.dory_fp8_head_nax41.threads);
+            const head41 = if (!nax41) null else loadOptionalArray(4, device, head_lib, ks.dory_fp8_head_nax41.names, ks.dory_fp8_head_nax41.threads);
             return .{ .nax = .{ .gemm = gemm, .head = head, .reduce_argmax = red, .gemm_nax41 = gemm41, .head_nax41 = head41 } };
         }
         const names = [_][:0]const u8{

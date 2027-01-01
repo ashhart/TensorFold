@@ -1,6 +1,8 @@
 //! The mlx_tf Qwen4 core: the host core's files plus the Metal expert stores native Metal serving reads.
 const host = @import("qwen4_core_host.zig");
 pub const safetensors = host.safetensors;
+pub const fsr = host.fsr;
+pub const digest_cache = host.digest_cache;
 pub const checkpoint = host.checkpoint;
 pub const Checkpoint = host.Checkpoint;
 pub const quant = host.quant;

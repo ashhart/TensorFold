@@ -38,7 +38,7 @@ pub fn Sizing(comptime L: type, comptime utq: type) type {
         pub fn maxDenseK(cp: *const utq.plan.CheckpointPlan) !usize {
             var k_max: usize = 0;
             for (cp.trellis.values()) |e| {
-                if (e.kind == .embedding or e.experts > 1) continue;
+                if (e.kind == .embedding or e.experts > 1 or utq.plan.isExcludedNonText(e.prefix)) continue;
                 k_max = @max(k_max, try std.math.mul(usize, e.n_cb, utq.format.tile_cols));
             }
             return k_max;

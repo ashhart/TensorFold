@@ -1,7 +1,9 @@
-//! Reads a cataloged NVFP4 expert from the checkpoint's own files, past the OS file cache (Darwin).
+//! Reads a cataloged NVFP4 expert from the checkpoint's own files, past the OS file cache (Darwin, Linux and Android).
 const std = @import("std");
-const fsr = @import("core").fsr;
+const core = @import("core");
+const fsr = core.fsr;
 const catalog = @import("expert_catalog.zig");
+const Key = core.digest_cache.Key;
 
 /// A reader for `fsr.arena`: the shards in the catalog's order, then one virtual file of its split runs.
 pub const Source = struct {
@@ -13,6 +15,27 @@ pub const Source = struct {
     const queue = 64;
     /// Experts the read-ahead worker takes at a time.
     pub const ahead_batch = 4;
+
+    /// Its own descriptors of `shards`; refused unless each path is the checkpoint's file at its opened length.
+    pub fn open(a: std.mem.Allocator, shards: []const core.safetensors.File, splits: []const catalog.Split) !Source {
+        if (comptime !fsr.file.supported) return error.FsrNeedsMacOS;
+        const files = try a.alloc(fsr.file.File, shards.len);
+        errdefer a.free(files);
+        var opened: usize = 0;
+        errdefer for (files[0..opened]) |f| f.close();
+        for (shards, files) |*shard, *f| {
+            const before = try Key.ofHandle(shard.file.handle);
+            f.* = try .open(shard.path);
+            opened += 1;
+            const size = if (shard.lazy) |lazy| lazy.size else shard.map.memory.len;
+            try requireSame(before, size, f.*);
+        }
+        return .{ .files = files, .splits = splits };
+    }
+    pub fn close(s: Source, a: std.mem.Allocator) void {
+        for (s.files) |f| f.close();
+        a.free(s.files);
+    }
 
     pub fn fileSize(s: Source, which: usize) !u64 {
         if (which == s.files.len) {
@@ -59,3 +82,8 @@ pub const Source = struct {
         while (at < n) : (at += queue) try fsr.io_macos.readManyWide(queue, s.files, reads[at..@min(n, at + queue)], stats);
     }
 };
+
+/// Refuses `f` unless it is `size` bytes long and the file `before` was taken from, not written since.
+pub fn requireSame(before: Key, size: u64, f: fsr.file.File) !void {
+    if (f.size != size or !before.equal(try Key.ofHandle(f.fd))) return error.CheckpointChanged;
+}

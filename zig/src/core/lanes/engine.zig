@@ -435,7 +435,7 @@ pub const Engine = struct {
     pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !u32 {
         var w = win.who(s);
         var d = try @import("entropy_depth.zig").governHead(e, s, &w, budget);
-        if (budget == null and !try @import("block_pay.zig").payAlone(e, s, d, 1 + e.arriving.*)) d = 0;
+        if (budget == null and !try @import("block_pay.zig").payAlone(e, s, w.draft_room, d, 1 + e.arriving.*)) d = 0;
         const request: be.DraftRequest = .{ .stream = s, .follow = follow, .rows = path, .start = start, .position = s.cache_len + 1, .depth = d };
         if (!e.late.put(e.backend.defer_lone_draft and e.alone, request)) try e.askDrafts(&.{request});
         return d;

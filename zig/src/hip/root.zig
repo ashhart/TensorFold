@@ -9,6 +9,7 @@ pub const memory = @import("memory.zig");
 pub const mapped_host = @import("mapped_host.zig");
 pub const DeviceBuffer = memory.DeviceBuffer;
 pub const HostBuffer = memory.HostBuffer;
+pub const RegisteredHost = @import("registered_host.zig").RegisteredHost;
 pub const HostStage = @import("host_stage.zig").HostStage;
 pub const usage = memory.usage;
 /// Reserved address ranges whose pages map physical allocations (paged caches).
@@ -102,6 +103,7 @@ test {
     _ = @import("vote.zig");
     _ = @import("comm/loopback.zig");
     _ = @import("tuning/search.zig");
+    _ = @import("registered_host.zig");
     _ = @import("kernel_tests/affine/cells.zig");
     _ = nvfp4_wmma;
     _ = mg_prefill;

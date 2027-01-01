@@ -8,6 +8,7 @@ const memory = @import("memory.zig");
 const cuda_hc = @import("../hc_cuda.zig");
 const cuda_weights = @import("weights.zig");
 const cuda_rows = @import("../rows_cuda.zig");
+const core = @import("core");
 
 const Config = config.Config;
 const Stream = cuda.Stream;
@@ -64,8 +65,17 @@ pub const Embed = struct {
 
     pub fn load(d: *const cuda.Driver, t: names.Top, c: Config) !Embed {
         if (c.hc_mult != streams or c.hidden % 8 != 0) return error.UnsupportedShapes;
-        if (t.embed.dtype != .bf16 or t.embed.dim(0) != c.vocab or t.embed.dim(1) != c.hidden) return error.UnexpectedTensor;
-        return .{ .vocab = c.vocab, .hidden = c.hidden, .w = try DeviceBuffer.fromHost(d, t.embed.bytes) };
+        return switch (t.embed) {
+            .bf16 => |w| blk: {
+                if (w.dtype != .bf16 or w.dim(0) != c.vocab or w.dim(1) != c.hidden) return error.UnexpectedTensor;
+                break :blk .{ .vocab = c.vocab, .hidden = c.hidden, .w = try DeviceBuffer.fromHost(d, w.bytes) };
+            },
+            .affine => |aff| blk: {
+                if (aff.group != 64 or aff.words.dim(0) != c.vocab or aff.scales.dim(1) * 64 != c.hidden) return error.UnexpectedTensor;
+                break :blk .{ .vocab = c.vocab, .hidden = c.hidden, .w = try uploadAffineBf16(d, aff, 0, c.vocab, c.hidden) };
+            },
+            .fp8 => error.UnsupportedQuantization,
+        };
     }
 
     pub fn deinit(e: *Embed) void {
@@ -124,7 +134,10 @@ pub const Top = struct {
         if (c.hc_mult != streams or c.hidden % 64 != 0) return error.UnsupportedShapes;
         const share = try partition.vocab(c, at.rank, at.world);
         if (t.norm.dtype != .bf16 or t.norm.dim(0) != c.hidden) return error.UnexpectedTensor;
-        if ((t.head.dtype != .bf16 and t.head.dtype != .f32) or t.head.dim(0) != c.vocab or t.head.dim(1) != c.hidden) return error.UnexpectedTensor;
+        switch (t.head) {
+            .tensor => |h| if ((h.dtype != .bf16 and h.dtype != .f32) or h.dim(0) != c.vocab or h.dim(1) != c.hidden) return error.UnexpectedTensor,
+            .affine => |aff| if (aff.group != 64 or aff.words.dim(0) != c.vocab or aff.scales.dim(1) * 64 != c.hidden) return error.UnexpectedTensor,
+        }
         var hc_fn = try DeviceBuffer.fromHost(d, t.hc_head.fn_.bytes);
         errdefer hc_fn.free();
         var hc_base = try DeviceBuffer.fromHost(d, t.hc_head.base.bytes);
@@ -134,10 +147,13 @@ pub const Top = struct {
         var norm = try DeviceBuffer.fromHost(d, t.norm.bytes);
         errdefer norm.free();
         const row_bytes = c.hidden * 2;
-        var lm_head = if (t.head.dtype == .bf16)
-            try DeviceBuffer.fromHost(d, t.head.bytes[share.lo * row_bytes ..][0 .. share.len * row_bytes])
-        else
-            try narrowed(d, t.head.bytes[share.lo * row_bytes * 2 ..][0 .. share.len * row_bytes * 2]);
+        var lm_head = switch (t.head) {
+            .tensor => |h| if (h.dtype == .bf16)
+                try DeviceBuffer.fromHost(d, h.bytes[share.lo * row_bytes ..][0 .. share.len * row_bytes])
+            else
+                try narrowed(d, h.bytes[share.lo * row_bytes * 2 ..][0 .. share.len * row_bytes * 2]),
+            .affine => |aff| try uploadAffineBf16(d, aff, share.lo, share.len, c.hidden),
+        };
         errdefer lm_head.free();
         const rows = try cuda_rows.Rows.load(d);
         return .{
@@ -209,6 +225,33 @@ test "narrowExact returns a widened bf16 and refuses an fp32 with low bits" {
     try std.testing.expectEqual(@as(u16, 0x3F80), try narrowExact(0x3F80_0000));
     try std.testing.expectEqual(@as(u16, 0xBF00), try narrowExact(0xBF00_0000));
     try std.testing.expectError(error.LossyHead, narrowExact(0x3F80_0001));
+}
+
+/// Dequantizes rows `[row_lo .. row_lo + row_len)` of an MLX affine g64 matrix into a BF16 device buffer.
+fn uploadAffineBf16(d: *const cuda.Driver, aff: core.quant.mlx.Host, row_lo: usize, row_len: usize, hidden: usize) !DeviceBuffer {
+    var out = try DeviceBuffer.alloc(d, row_len * hidden * 2);
+    errdefer out.free();
+    var chunk: [16384]u16 = undefined;
+    var filled: usize = 0;
+    var uploaded: usize = 0;
+    for (0..row_len) |i| {
+        var col: usize = 0;
+        while (col < hidden) {
+            const room = (chunk.len - filled) & ~@as(usize, 63);
+            if (room == 0) {
+                try out.upload(uploaded * 2, std.mem.sliceAsBytes(chunk[0..filled]));
+                uploaded += filled;
+                filled = 0;
+                continue;
+            }
+            const take = @min(room, hidden - col);
+            names.dequantAffineRow(aff, row_lo + i, col, take, chunk[filled..][0..take]);
+            filled += take;
+            col += take;
+        }
+    }
+    if (filled > 0) try out.upload(uploaded * 2, std.mem.sliceAsBytes(chunk[0..filled]));
+    return out;
 }
 
 /// An fp32 head (an NVFP4 build's) as bf16 on the device; refused unless every value is a bf16 widened (exact).

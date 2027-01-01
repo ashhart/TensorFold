@@ -195,8 +195,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 8);
     step.dependOn(&shared.step);
     b.step("test-qwen4-frames-default-host", "Default frame constructor and host allocation identity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 frames: default"} })).step);
-    const mapped_step = b.step("test-qwen4-admission-host", "Real Metal plans reserve mapped lexical RAM and preserve explicit capacities");
-    mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:" } })).step);
+    const mapped_step = b.step("test-qwen4-admission-host", "Real Metal plans reserve mapped lexical RAM, preserve explicit capacities and charge the bounded expert pool");
+    mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:", "Qwen4 NVFP4 pool admission:" } })).step);
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_inventory_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = inventory })).step);
     const utq_overlap_step = b.step("test-qwen4-utq-overlap-host", "UTQ routed overlap unwind across 512-borrow command-buffer rollover");

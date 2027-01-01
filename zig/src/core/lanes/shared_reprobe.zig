@@ -19,11 +19,13 @@ pub const Track = struct {
     requested: u64 = 0, // re-probes asked of the head
     held: u64 = 0, // re-probes the head proposed (a verify found drafts held)
     verified: u64 = 0, // re-probes a verify kept rows of
+    landed: bool = false, // a draft of the stream's own head was kept
 
     /// A verified head draft: feedback. `enough` priced grants in a row that kept what they priced end the backoff.
     pub fn observed(t: *Track, expected: f64, accepted: i64, enough: u64) void {
         t.idle = 0;
         t.peers = 0;
+        t.landed = t.landed or accepted > 0;
         if (t.probed) {
             t.probed = false;
             return;
@@ -56,7 +58,7 @@ fn capacity(e: *Engine, s: *Stream) u32 {
 fn eligible(e: *Engine, p: win.Plan) bool {
     const s = p.stream;
     return s.drafts and !s.finished and !s.paused and s.force.items.len == 0 and s.draftRoom() > 1 and
-        p.kind != .copy and !p.context_copy and e.cfg.most_drafts > 0 and capacity(e, s) > 0;
+        p.kind != .copy and !p.context_copy and e.cfg.most_drafts > 0 and capacity(e, s) > 0 and @import("block_pay.zig").worthwhile(e, s, s.draftRoom());
 }
 
 /// After a shared round's budgets: count each eligible head stream's run, ask one re-probe, refuse a lost stream.

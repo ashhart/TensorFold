@@ -353,6 +353,8 @@ __device__ __forceinline__ uint64_t roce_part(const RoceArgs &a, uint64_t shard,
 
 // Present in images whose RoceArgs carry ``chunk`` (roce.zig refuses TF_TP_ROCE_CHUNKED_KB without it); never launched.
 extern "C" __global__ void tp_roce_chunk_abi() {}
+// Present in images that chunk a gather with no lens too (``nbytes`` past the slot): --encrypt-link refuses others.
+extern "C" __global__ void tp_roce_fixed_chunk_abi() {}
 
 extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
     __shared__ uint32_t s_head[2];  // poison, seq
@@ -379,10 +381,12 @@ extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
     const uint32_t seq = s_head[1];
     const uint64_t slot = seq & 1u;
     const bool var = a.mode == kGather && a.lens != nullptr;
-    const uint64_t off = var ? a.chunk : 0u;
-    const uint64_t mine = var ? roce_part(a, roce_shard(a, a.rank), off) : a.nbytes;
-    const uint64_t theirs = var ? roce_part(a, roce_shard(a, 1u - a.rank), off) : a.nbytes;
-    const uint64_t padded = var ? (mine < 16u ? 16u : (mine + 15u) & ~uint64_t(15u)) : (a.nbytes + 15u) & ~uint64_t(15u);
+    // a gather with no lens past the slot: every shard is nbytes, moved a slot at a time from ``chunk``
+    const bool big = a.mode == kGather && a.lens == nullptr && a.nbytes > a.slot_bytes;
+    const uint64_t off = var || big ? a.chunk : 0u;
+    const uint64_t mine = var || big ? roce_part(a, roce_shard(a, a.rank), off) : a.nbytes;
+    const uint64_t theirs = var || big ? roce_part(a, roce_shard(a, 1u - a.rank), off) : a.nbytes;
+    const uint64_t padded = var ? (mine < 16u ? 16u : (mine + 15u) & ~uint64_t(15u)) : (mine + 15u) & ~uint64_t(15u);
     if (off != 0u && mine == 0u && theirs == 0u) {
         return;  // nothing past this offset on either rank: no op, the epoch stays (both ranks skip alike)
     }
@@ -394,7 +398,7 @@ extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
     }
 
     // 1. stage this block's share into the send slot; the last block to finish rings the doorbell
-    copy_any<false>(fast, a.send_slots + slot * a.slot_bytes, a.in + off, var ? roce_span(a, mine) : a.nbytes, index,
+    copy_any<false>(fast, a.send_slots + slot * a.slot_bytes, a.in + off, var ? roce_span(a, mine) : mine, index,
                     stride);
     __syncthreads();
     if (tid == 0 && fast) {
@@ -421,7 +425,7 @@ extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
     }
     if (a.mode == kGather) {
         copy_any<false>(fast, a.out + static_cast<uint64_t>(a.rank) * a.nbytes + off, a.in + off,
-                        var ? roce_span(a, mine) : a.nbytes, index, stride);
+                        var ? roce_span(a, mine) : mine, index, stride);
     }
 
     // 2. every HCA's flag for this slot; fast: poller k of HCA h is thread 32 k + h, started k x stagger ns late
@@ -460,7 +464,7 @@ extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
         switch (a.mode) {
             case kGather:
                 copy_any<true>(fast, a.out + static_cast<uint64_t>(1u - a.rank) * a.nbytes + off, inbox,
-                               var ? roce_span(a, theirs) : a.nbytes, index, stride);
+                               var ? roce_span(a, theirs) : theirs, index, stride);
                 break;
             case kExchange:
                 copy_any<true>(fast, a.out, inbox, a.nbytes, index, stride);

@@ -5,7 +5,7 @@ const Allocator = std.mem.Allocator;
 /// PWV3's active header, affine coefficients and LUTs, already read by both backends' finite-value checks.
 pub const tfq3_table_bytes = 10816;
 
-/// Prompt-file bytes, config/index bytes and stamps of every indexed or top-level safetensors shard.
+/// Prompt-file, config and index bytes, and stamps of every indexed shard and top-level safetensors or TFQ file.
 const prompt_files = [_][]const u8{ "tokenizer.json", "tokenizer_config.json", "tokenizer.model", "chat_template.jinja", "chat_template.json" };
 
 /// The tokenizer's and template's bytes: missing optional files leave no entry.
@@ -74,10 +74,13 @@ fn checkpointMode(h: anytype, a: Allocator, io: std.Io, dir: []const u8, root: ?
         if (names.items.len == 0) return error.NoSafetensors;
     } else {
         try names.appendSlice(scratch, indexed.keys());
+        // .tffp6: a verified key's one backend, Flash Next on Metal, reads none and records no digest of one.
+        const suffixes = [_][]const u8{ ".safetensors", ".tffpw" } ++ if (verified) .{} else .{".tffp6"};
         var it = d.iterate();
         while (try it.next(io)) |e| {
-            if (std.mem.endsWith(u8, e.name, ".safetensors") or std.mem.endsWith(u8, e.name, ".tffpw"))
-                try names.append(scratch, try scratch.dupe(u8, e.name));
+            for (suffixes) |suffix| {
+                if (std.mem.endsWith(u8, e.name, suffix)) try names.append(scratch, try scratch.dupe(u8, e.name));
+            }
             if (std.mem.endsWith(u8, e.name, ".tffpw")) tfq3_records = true;
         }
     }
@@ -98,6 +101,7 @@ fn checkpointMode(h: anytype, a: Allocator, io: std.Io, dir: []const u8, root: ?
         if (i > 0 and std.mem.eql(u8, name, names.items[i - 1])) continue;
         const info = d.statFile(io, name, .{}) catch |e|
             return if (e == error.FileNotFound and indexed.contains(name)) error.IndexedShardMissing else e;
+        if (info.kind != .file and std.mem.endsWith(u8, name, ".tffp6")) return error.IdentityShardNotAFile; // opening a pipe waits
         const stamp = [4]i128{ info.size, info.inode, info.mtime.nanoseconds, info.ctime.nanoseconds };
         h.update(name);
         if (!verified) h.update(std.mem.sliceAsBytes(&stamp));

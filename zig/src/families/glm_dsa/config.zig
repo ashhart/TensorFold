@@ -2,6 +2,7 @@
 const std = @import("std");
 const fields = @import("config_fields");
 const cf = fields.Family(error.BadConfig);
+pub const mlx_q4g64 = @import("mlx_q4g64.zig");
 
 pub const max_layers = 96;
 const exlr8_manifest = "manifests/exlr8-manifest-home.json";
@@ -23,20 +24,20 @@ fn splitShardKind(name: []const u8) ?SplitTfq {
     return kind;
 }
 
-/// Recognize split TFQ checkpoint directories without reading weights or changing EXLR8 admission.
-pub fn checkpointRefusal(io: std.Io, path: []const u8) ?[]const u8 {
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return null;
+/// Classify a glm_moe_dsa checkpoint directory without reading weight shards; EXLR8 always outranks other formats.
+pub fn checkpointFormat(io: std.Io, path: []const u8) mlx_q4g64.CheckpointFormat {
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return .unknown;
     defer dir.close(io);
     const manifest: ?std.Io.File.Stat = dir.statFile(io, exlr8_manifest, .{}) catch |err| switch (err) {
         error.FileNotFound => null,
-        else => return null,
+        else => return .unknown,
     };
-    if (manifest != null) return null;
+    if (manifest != null) return .exlr8;
 
     var has_v5 = false;
     var has_v6 = false;
     var entries = dir.iterate();
-    while (entries.next(io) catch return null) |entry| {
+    while (entries.next(io) catch return .unknown) |entry| {
         const kind = splitShardKind(entry.name) orelse continue;
         const stat = dir.statFile(io, entry.name, .{}) catch continue;
         if (stat.kind != .file) continue;
@@ -45,11 +46,28 @@ pub fn checkpointRefusal(io: std.Io, path: []const u8) ?[]const u8 {
             .v6 => has_v6 = true,
         }
     }
-    if (has_v6) return "GLM-5.3 TFQ v6 (.tffp6) checkpoints are not supported on Metal. " ++
-        "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).";
-    if (has_v5) return "GLM-5.3 TFQ (.tffp5) checkpoints are not supported on Metal. " ++
-        "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).";
-    return null;
+    if (has_v6) return .split_tfq_v6;
+    if (has_v5) return .split_tfq_v5;
+    return switch (mlx_q4g64.detectInDir(io, dir)) {
+        .mlx_q4g64 => .mlx_q4g64,
+        .mlx_other => .mlx_other,
+        .none => .unknown,
+    };
+}
+
+/// Recognize unsupported GLM-5.3 checkpoint packs without reading weights or changing EXLR8 admission.
+pub fn checkpointRefusal(io: std.Io, path: []const u8) ?[]const u8 {
+    return switch (checkpointFormat(io, path)) {
+        .exlr8, .unknown => null,
+        .split_tfq_v6 => "GLM-5.3 TFQ v6 (.tffp6) checkpoints are not supported on Metal. " ++
+            "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).",
+        .split_tfq_v5 => "GLM-5.3 TFQ (.tffp5) checkpoints are not supported on Metal. " ++
+            "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).",
+        .mlx_q4g64 => "GLM-5.3 MLX affine 4-bit/64 (mlx-q4g64) checkpoints are not yet supported on Metal. " ++
+            "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).",
+        .mlx_other => "GLM-5.3 MLX quantized checkpoints are not supported on Metal. " ++
+            "Use the GLM-5.3 EXLR8 pack (kindlingai/glm-5.3-exlr8-k2-k3-k4).",
+    };
 }
 
 /// The Metal owner's early refusal for an unsupported GLM-5.3 pack: other families and EXLR8 packs pass.
@@ -409,4 +427,54 @@ test "glm_moe_dsa config refuses non-object roots, wrong JSON types and wrapped 
     const w3 = try std.mem.replaceOwned(u8, gpa, w2, "\"full\", \"shared\"", types.items);
     defer gpa.free(w3);
     try std.testing.expectError(error.BadConfig, parse(gpa, w3));
+}
+
+test "GLM-5.3 Metal checkpoint: MLX affine 4-bit/64 gets a named refusal while EXLR8 and non-MLX configs pass" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+
+    // MLX 4-bit/64 config gets a named refusal for glm_moe_dsa only.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"glm_moe_dsa\",\"quantization\":{\"bits\":4,\"group_size\":64,\"mode\":\"affine\"}}" });
+    try t.expectEqual(mlx_q4g64.CheckpointFormat.mlx_q4g64, checkpointFormat(t.io, path));
+    const why4 = checkpointRefusal(t.io, path) orelse return error.ExpectedMlxRefusal;
+    try t.expectStringStartsWith(why4, "GLM-5.3 MLX affine 4-bit/64 (mlx-q4g64) checkpoints are not yet supported on Metal");
+    try t.expect(unsupportedCheckpoint(t.io, "glm_moe_dsa", path) != null);
+    try t.expect(unsupportedCheckpoint(t.io, "qwen4", path) == null);
+
+    // Other MLX bit widths get the generic MLX refusal.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"glm_moe_dsa\",\"quantization\":{\"bits\":8,\"group_size\":64}}" });
+    try t.expectEqual(mlx_q4g64.CheckpointFormat.mlx_other, checkpointFormat(t.io, path));
+    const why8 = checkpointRefusal(t.io, path) orelse return error.ExpectedMlxRefusal;
+    try t.expectStringStartsWith(why8, "GLM-5.3 MLX quantized checkpoints are not supported on Metal");
+
+    // A mixed-width pack (8-bit head under 4-bit/64 defaults) gets the generic refusal, never the mlx-q4g64 one.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"glm_moe_dsa\",\"quantization\":{\"group_size\":64,\"bits\":4,\"lm_head\":{\"group_size\":64,\"bits\":8}}}" });
+    try t.expectEqual(mlx_q4g64.CheckpointFormat.mlx_other, checkpointFormat(t.io, path));
+    const mixed = checkpointRefusal(t.io, path) orelse return error.ExpectedMlxRefusal;
+    try t.expectStringStartsWith(mixed, "GLM-5.3 MLX quantized checkpoints are not supported on Metal");
+    try t.expect(std.mem.indexOf(u8, mixed, "mlx-q4g64") == null);
+
+    // A uniform 4-bit/64 head override and a `false` exclusion keep the mlx-q4g64 refusal.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"glm_moe_dsa\",\"quantization\":{\"group_size\":64,\"bits\":4,\"lm_head\":{\"group_size\":64,\"bits\":4},\"model.embed_tokens\":false}}" });
+    try t.expectEqual(mlx_q4g64.CheckpointFormat.mlx_q4g64, checkpointFormat(t.io, path));
+    try t.expectStringStartsWith(checkpointRefusal(t.io, path).?, "GLM-5.3 MLX affine 4-bit/64 (mlx-q4g64)");
+
+    // Non-MLX quantization_config (e.g. EXL3) is not refused as MLX.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"glm_moe_dsa\",\"quantization_config\":{\"quant_method\":\"exl3\",\"bits\":4,\"group_size\":64}}" });
+    try t.expectEqual(mlx_q4g64.CheckpointFormat.unknown, checkpointFormat(t.io, path));
+    try t.expect(checkpointRefusal(t.io, path) == null);
+
+    // EXLR8 manifest always outranks config.json MLX metadata.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"glm_moe_dsa\",\"quantization\":{\"bits\":4,\"group_size\":64}}" });
+    try tmp.dir.createDirPath(t.io, "manifests");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = exlr8_manifest, .data = "{}" });
+    try t.expectEqual(mlx_q4g64.CheckpointFormat.exlr8, checkpointFormat(t.io, path));
+    try t.expect(checkpointRefusal(t.io, path) == null);
+}
+
+test {
+    _ = mlx_q4g64;
 }

@@ -151,7 +151,10 @@ float64/strided FP32 oracle with three planted controls (dropped NaN in rotation
 accumulation), plus 0-ULP row-invariance checks across dense (`rows`/`wide`), int8-gs64, BF16, uniform and per-expert
 routed MoE (`rows`/`wide`, mixed-codebook K=2..5 across cb0/cb1/cb2), packed multi-output, and fused hyper-connection
 kernels over 23 tensors and 32 expert slices, with all 23 UTQ pipelines checked under Gate 5 for M1-M5 threadgroup and
-thread limits.
+thread limits. `metal_utq_pe_perf_gpu.zig` covers specialized and generic per-expert codebook dispatch across all 15
+core pairs. It checks that skipping padded dot products for groups of one to three rows matches the narrow kernels
+bit-for-bit on SwiGLU and down outputs, matches the chunked FP32 reference bit-for-bit on down and within the exp
+tolerance on SwiGLU, with four rows as the unchanged-path baseline.
 CUDA: the RMS norm rows (16-byte form and the fp32-out tree), the bf16 residual's norm tails (MLX's rounded rows and
 the once-rounded ones, each checked on its residual and its output, with four controls each dropping a rounding point), Nemotron's router logits (and their 128-row tiles,
 bit-equal to them) and top-k, the latent top-k's decode form (bit-equal to `tf_super_topk`), the latent combine and

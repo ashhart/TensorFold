@@ -146,7 +146,11 @@ pub const Tower = struct {
     }
 
     fn loadWeights(t: *Tower, gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
-        var ck = try core.Checkpoint.openModelPrefix(gpa, io, dir, "vit.");
+        const is_fitq2 = try core.fitq.v2.isDir(io, dir);
+        var ck = if (is_fitq2)
+            try core.fitq.v2.openCheckpoint(core.Checkpoint, gpa, io, dir, .{ .verify_payload = false })
+        else
+            try core.Checkpoint.openModelPrefix(gpa, io, dir, "vit.");
         defer core.checkpoint.cache.close(&ck);
         const h = t.c.hidden;
         const inter = t.c.intermediate;
@@ -198,7 +202,7 @@ pub const Tower = struct {
         t.proj2_w = try t.put((try ck.expect("vit.perceive.proj.2.weight", .bf16, &.{ out_h, m, 1, 1 })).bytes);
         t.proj2_b = try t.put((try ck.expect("vit.perceive.proj.2.bias", .bf16, &.{out_h})).bytes);
         t.image_newline = try t.put((try ck.expect("vit.perceive.image_newline", .bf16, &.{out_h})).bytes);
-        if (ck.unused() != 0) return error.UnusedVisionTensors;
+        if (!is_fitq2 and ck.unused() != 0) return error.UnusedVisionTensors;
     }
 
     /// Encodes `grids` (`pixels` flat across images) into `out` (`bf16 [sum((gh/2)*(gw/2+1)), 3072]`).

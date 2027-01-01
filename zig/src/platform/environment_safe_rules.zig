@@ -62,6 +62,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_HY4_LAYERS", .scope = .cuda, .kind = .size, .forms = "a whole layer count for Hy4-flash (unset: all layers)" },
     .{ .name = "TF_HY4_DFLY", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (built-in 5-layer DFly2 speculative drafting on Hy4-flash CUDA; default 1)" },
     .{ .name = "TF_HY4_DFLY_FP8_HEAD", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 packs DFly2's draft-only lm_head as 1x64 FP8G while verification keeps bf16; default 1)" },
+    .{ .name = "TF_HY4_DFLY_FP8_LAYERS", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps DFly2.1 draft layers in stored bf16; 1 packs BF16 DFly2.1 draft-layer projections as 1x64 FP8G while verification keeps bf16)" },
     .{ .name = "TF_HY4_DFLY_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (CUDA Graph replay for DFly2 draft steps on Hy4-flash CUDA; default 1)" },
     .{ .name = "TF_HY4_SWA_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (CUDA Graph replay for sliding-window decode layers on Hy4-flash CUDA; default 1)" },
     .{ .name = "TF_HY4_SHARD_REP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 shards replicated qkv_a and latent_down decode rows across ranks; default 1)" },
@@ -94,6 +95,7 @@ pub const rules = [_]Rule{
     .{ .name = "XPU_HOST_CACHE", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 keeps prompt-cache snapshots in host RAM, not VRAM; default 0)" },
     .{ .name = "XPU_HOST_CACHE_FAST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 uses parallel double-buffered async DMA for host-RAM prompt-cache snapshots; default 0)" },
     .{ .name = "XPU_CTRL_FAST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next's radix QSA select and fast router/MoE control kernels; default 0)" },
+    .{ .name = "XPU_L0_REPLAY", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 replays recorded Level Zero command lists for single-card 1..16-row Flash Next passes; default 0)" },
     .{ .name = "XPU_TP_SPIN", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next TP=2 AllReduces of up to 48 rows on the event-free peer-store spin kernel; default 0)" },
     .{ .name = "XPU_TP_HC_FUSE", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 fuses Flash Next TP=2 spin AllReduce with 4-stream HC writeback and RMSNorm; requires XPU_TP_SPIN=1 and tp 2; default 0)" },
     .{ .name = "XPU_GDN_CHUNK", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next Gated DeltaNet prefill of 64 rows or more on chunked-WY DPAS3 and 128-GRF front/norm kernels; default 0)" },
@@ -185,7 +187,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .scope = .cuda, .kind = .path, .trim = " \t\r\n", .forms = "inclusive layer range FIRST:LAST for Muse-Glimmer control vector (default 1:51)" },
     .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables Metal 4 NAX GQA=16 multi-row tree/linear Split-K attention for Muse-Glimmer EXL3; non-exact; refused before M5 or on non-EXL3)" },
     .{ .name = "TF_Q35_DFLASH_DIRECT_ABSORB", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
-} ++ @import("environment_metal_idle_hold_rules.zig").rules ++ @import("environment_diffusion_rules.zig").rules;
+} ++ @import("environment_metal_idle_hold_rules.zig").rules ++ @import("environment_diffusion_rules.zig").rules ++
+    @import("environment_metal_fp8_nax41_rules.zig").rules;
 
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
     return Cases(Case).all;
@@ -218,7 +221,7 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_MUSE_GLIMMER_CVEC_LAYERS", .raw = "1:51", .n = 0 },
             .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .raw = "0", .n = 0 },
             .{ .name = "TF_MUSE_GLIMMER_NAX_TREE_ATTN", .raw = "1", .n = 1 },
-        };
+        } ++ @import("environment_metal_fp8_nax41_valid.zig").cases(Case);
     };
 }
 
@@ -232,4 +235,5 @@ test "environment: Ling rank and world reject out-of-range values" {
 
 test {
     _ = @import("environment_message_starts_test.zig");
+    _ = @import("environment_metal_fp8_nax41_rules.zig");
 }

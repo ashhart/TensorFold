@@ -40,6 +40,7 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addImport("dsv41_kernels", dk);
     const tp = @import("tp.zig").module(b, target, optimize, cuda);
     m.addImport("tp", tp);
+    m.addImport("tp_kernel", @import("tp.zig").mailboxModule(b)); // --encrypt-link's RoCE kernels (-Dtp-nvcc)
     m.addImport("fabric", b.createModule(.{
         .root_source_file = b.path("zig/src/fabric/fabric.zig"),
         .target = target,
@@ -124,6 +125,7 @@ pub fn steps(b: *std.Build) void {
     controls.addOption(bool, "controls", true);
     consumers.addOptions("contract_options", controls);
     for ([_][]const u8{ "glm_kv_ranks", "glm_kvt", "glm_kvt_read" }) |n| consumers.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("compile-{s}", .{n}), "SYNTHETIC-COMPILE-ONLY") });
+    consumers.addAnonymousImport("fatbin_hy4_fitq2", .{ .root_source_file = b.addWriteFiles().add("compile-hy4_fitq2", "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_h3", .{ .root_source_file = b.addWriteFiles().add("compile-h3", "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_clef_cuda", .{ .root_source_file = b.addWriteFiles().add("compile-clef", "SYNTHETIC-COMPILE-ONLY") });
     for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "thor_vl1_mask", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_dsa_topk_par", "nc_head_screen", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| consumers.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("compile-{s}", .{n}), "SYNTHETIC-COMPILE-ONLY") });

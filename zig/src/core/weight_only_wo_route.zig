@@ -10,6 +10,7 @@ pub const Policy = struct {
     affine_tiled: bool = true,
     affine_sg: bool = false,
     affine_sg64: bool = false,
+    affine_deepk_4r: bool = false,
     /// TF_WO_SPLIT appends weight_only_split.metal on its own.
     split: bool = false,
     /// Only a set FAST parent compiles the four TF_WO_* sources and creates their pipelines.
@@ -29,6 +30,7 @@ pub fn read(environment: anytype) !Policy {
         .affine_tiled = try env.value(bool, "TF_WO_MLX8_TILED", environment.get("TF_WO_MLX8_TILED"), true),
         .affine_sg = try env.value(bool, "TF_WO_MLX8_SG", environment.get("TF_WO_MLX8_SG"), false),
         .affine_sg64 = try env.value(bool, "TF_WO_MLX8_SG64", environment.get("TF_WO_MLX8_SG64"), false),
+        .affine_deepk_4r = try env.value(bool, "TF_WO_MLX8_DEEPK_4R", environment.get("TF_WO_MLX8_DEEPK_4R"), false),
         .split = try env.value(bool, "TF_WO_SPLIT", environment.get("TF_WO_SPLIT"), false),
     };
     // The split kernels keep the default's bits; an active SG setting's kernels do not.
@@ -50,12 +52,14 @@ pub const Kind = enum {
     mlx8_gemv_wide,
     mlx8_gemv_deepk,
     mlx8_gemm_wide_4r,
+    mlx8_gemm_deepk_4r,
     mlx8_gemm_sg,
     mlx8_gemm_sg32,
     mlx8_gemm_sg64,
     mlx4_gemv_wide,
     mlx4_gemv_deepk,
     mlx4_gemm_wide_4r,
+    mlx4_gemm_deepk_4r,
     mlx4_gemm_sg,
     mlx4_gemm_sg32,
     mlx4_gemm_sg64,
@@ -77,7 +81,7 @@ pub fn symbol(kind: Kind) [:0]const u8 {
 /// The threadgroup size the kernel is dispatched with, which its pipeline must allow.
 pub fn threads(kind: Kind) usize {
     return switch (kind) {
-        .bf16_gemv_deepk, .bf16_gemm_deepk_4r, .mlx8_gemv_deepk, .mlx4_gemv_deepk, .mlx8_gemm_sg64, .mlx4_gemm_sg64, .split, .tile, .tile_parts, .parts_sum => 256,
+        .bf16_gemv_deepk, .bf16_gemm_deepk_4r, .mlx8_gemv_deepk, .mlx8_gemm_deepk_4r, .mlx4_gemv_deepk, .mlx4_gemm_deepk_4r, .mlx8_gemm_sg64, .mlx4_gemm_sg64, .split, .tile, .tile_parts, .parts_sum => 256,
         else => 128,
     };
 }
@@ -92,6 +96,7 @@ pub fn wanted(policy: Policy, kind: Kind) bool {
         .bf16_gemm_sg, .bf16_gemm_sg32 => bf16 and policy.bf16_sg,
         .mlx8_gemv_wide, .mlx8_gemv_deepk, .mlx4_gemv_wide, .mlx4_gemv_deepk => affine,
         .mlx8_gemm_wide_4r, .mlx4_gemm_wide_4r => affine and policy.affine_tiled,
+        .mlx8_gemm_deepk_4r, .mlx4_gemm_deepk_4r => affine and policy.affine_tiled and policy.affine_deepk_4r,
         .mlx8_gemm_sg, .mlx8_gemm_sg32, .mlx4_gemm_sg, .mlx4_gemm_sg32 => affine and policy.affine_sg,
         .mlx8_gemm_sg64, .mlx4_gemm_sg64 => affine and policy.affine_sg and policy.affine_sg64,
         .split, .tile, .tile_parts, .parts_sum => policy.split,
@@ -143,6 +148,10 @@ pub fn pick(policy: Policy, have: Have, p: anytype, w_even: bool, scales_even: b
         if (rows >= 64 and policy.affine_sg64 and have.contains(sg64)) return at(sg64, up(n, 64), up(rows, 64));
         if (rows >= 32 and have.contains(sg32)) return at(sg32, up(n, 64), up(rows, 32));
         if (have.contains(sg)) return at(sg, up(n, 64), up(rows, 16));
+    }
+    const deepk_4r: Kind = if (four) .mlx4_gemm_deepk_4r else .mlx8_gemm_deepk_4r;
+    if (rows > 1 and deep and policy.affine_tiled and policy.affine_deepk_4r and n >= 64 and have.contains(deepk_4r)) {
+        return at(deepk_4r, n, up(rows, 4));
     }
     const wide_4r: Kind = if (four) .mlx4_gemm_wide_4r else .mlx8_gemm_wide_4r;
     const wide: Kind = if (four) .mlx4_gemv_wide else .mlx8_gemv_wide;

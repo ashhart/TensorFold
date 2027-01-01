@@ -25,6 +25,8 @@ test {
     _ = @import("aot_needs_test.zig");
     _ = @import("kx_early_test.zig");
     _ = @import("grammar_gpu_test.zig");
+    _ = @import("dspark_full_markov_test.zig");
+    std.testing.refAllDecls(@import("dspark_full_markov.zig"));
 }
 
 test {

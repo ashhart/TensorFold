@@ -47,6 +47,8 @@ pub const Options = struct {
     df2_async: bool = false,
     /// XPU_CTRL_FAST=1: radix QSA select and the fast router/MoE control kernels; off by default.
     ctrl_fast: bool = false,
+    /// XPU_L0_REPLAY=1: recorded command lists for stock MLX-Q4 BF16 KV; off by default.
+    l0_replay: bool = false,
     /// XPU_TP_SPIN=1: TP=2 decode and verify AllReduces on the event-free peer-store spin kernel; off by default.
     tp_spin: bool = false,
     /// XPU_TP_HC_FUSE=1: fuse TP=2 spin AllReduce with HC writeback and RMSNorm (needs XPU_TP_SPIN=1).
@@ -81,7 +83,7 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
-        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast, o.tp_sp_hc);
+        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast, o.tp_sp_hc, o.l0_replay);
         try host_cache.configureFast(runner, o.host_cache_fast);
         if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed, o.df2_shortlist, o.df2_tp_topk, o.df2_async) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
@@ -545,6 +547,7 @@ test {
     _ = @import("xpu_gdn_exact_test.zig");
     _ = @import("xpu_gdn_chunk_test.zig");
     _ = @import("xpu_ctrl_fast_test.zig");
+    _ = @import("xpu_graph_test.zig");
     _ = @import("xpu_q4fast_test.zig");
     _ = @import("xpu_prefill_test.zig");
     _ = @import("xpu_arena.zig");

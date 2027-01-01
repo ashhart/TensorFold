@@ -7,6 +7,18 @@ const kolibri1Module = @import("kolibri.zig").module;
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, build_options: *std.Build.Step.Options, windows_port: *std.Build.Step, step: *std.Build.Step, server_steps: bool, test_optimize: std.builtin.OptimizeMode) struct { *std.Build.Module, *std.Build.Module } {
     // the HTTP server's unit tests (zig/src/server/root.zig), which the macOS build runs, on Linux hosts too
     b.step("test-qwen35-probe-cache-host", "Actual startup probe cache identity parity, misses and verify controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"probe cache:"} })).step);
+    {
+        // Only this builds engines.zig's linkRefusal test, over the engine-less `none` module.
+        const no_engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/none.zig"), .target = host, .optimize = test_optimize, .imports = &.{.{ .name = "engine_api", .module = native_modules.api }} });
+        const link_refusal_tests = b.createModule(.{
+            .root_source_file = b.path("zig/src/server/engines.zig"),
+            .target = host,
+            .optimize = test_optimize,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "native_engines", .module = no_engines } },
+        });
+        b.step("test-encrypt-link-refusal-host", "--encrypt-link refused by a backend that does not seal its ranks' traffic").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = link_refusal_tests, .filters = &.{"engines: --encrypt-link"} })).step);
+    }
     const feedback = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"the decode feedback switch"} }));
     if (b.top_level_steps.get("test-cuda-decode-feedback-host")) |top| top.step.dependOn(&feedback.step);
     const nanbeige = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{ "Nanbeige4.3-3B on CUDA:", "keep others:" } }));

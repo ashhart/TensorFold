@@ -229,6 +229,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_WO_BF16_FAST` | release, tool, test | other |
 | `TF_WO_BF16_SG` | release, tool, test | other |
 | `TF_WO_BF16_TILED` | release, tool, test | other |
+| `TF_WO_MLX8_DEEPK_4R` | release, tool, test | other |
 | `TF_WO_MLX8_FAST` | release, tool, test | other |
 | `TF_WO_MLX8_SG` | release, tool, test | other |
 | `TF_WO_MLX8_SG64` | release, tool, test | other |
@@ -295,6 +296,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `XPU_HOST_CACHE_FAST` | tool, test | other |
 | `XPU_KV8` | tool, test | other |
 | `XPU_KV_INT8` | tool, test | other |
+| `XPU_L0_REPLAY` | tool, test | other |
 | `XPU_MTP` | tool, test | other |
 | `XPU_MTP_CONF` | tool, test | other |
 | `XPU_MTP_DEPTH` | tool, test | other |

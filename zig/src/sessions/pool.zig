@@ -64,6 +64,13 @@ pub const Origin = struct {
     pages: u32,
 };
 
+/// A RAM entry whose full pages [0, pages) a slot adopted; gen pins the exact RAM publication.
+pub const Parent = struct {
+    key: [16]u8,
+    pages: u32,
+    gen: u64,
+};
+
 /// One slot's page table: logical page i -> physical page; the device tables follow through the dirty range.
 pub const Slot = struct {
     pool: *Pool,
@@ -82,6 +89,8 @@ pub const Slot = struct {
     dirty_hi: u32 = 0,
     /// the file the leading pages came from (truncation shortens it, release clears it)
     origin: ?Origin = null,
+    /// the RAM entry whose full pages this slot adopted (truncation shortens it, release clears it)
+    parent: ?Parent = null,
 
     pub fn mapped(s: *const Slot) []const u32 {
         return s.pages[0..s.len];
@@ -197,8 +206,9 @@ pub const Slot = struct {
     /// Lets go of the pages past position keep (rows nothing reads again); returns how many.
     pub fn truncate(s: *Slot, keep: u64) Error!u32 {
         const p = s.pool;
-        // positions >= keep get written again: a page holding one no longer equals the origin file's
+        // positions >= keep get written again: a page holding one no longer equals the origin or parent entry's
         if (s.origin) |*o| o.pages = @min(o.pages, @as(u32, @intCast(keep / p.page)));
+        if (s.parent) |*o| o.pages = @min(o.pages, @as(u32, @intCast(keep / p.page)));
         const k = pagesFor(keep, p.page);
         if (k >= s.len) return 0;
         var before: [max_world]u32 = undefined;
@@ -249,6 +259,7 @@ pub const Slot = struct {
         s.reserve(null);
         s.over = 0;
         s.origin = null;
+        s.parent = null;
         return s.truncate(0);
     }
 };

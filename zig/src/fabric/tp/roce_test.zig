@@ -8,6 +8,8 @@ const bootstrap = @import("bootstrap.zig");
 const sock = @import("sock.zig");
 const reference = @import("reference.zig");
 const Bootstrap = bootstrap.Bootstrap;
+const auth = @import("sys").rank_auth;
+const config = @import("config.zig");
 
 const Run = struct {
     port: u16,
@@ -27,6 +29,10 @@ const Run = struct {
     chunked: bool = false,
     /// The shm wire's stripes (2: the verbs wire's split over two HCAs).
     stripes: u32 = 1,
+    /// --encrypt-link: a keyed group, every slot sealed.
+    encrypt: bool = false,
+    /// Rank 0 alters the last sealed byte of this post on its way.
+    corrupt: ?u32 = null,
     /// Each rank's shm posts as the tap saw them: how many, and how many left their slot or the region.
     taps: [2]Tap = .{ .{}, .{} },
 };
@@ -36,10 +42,19 @@ const Tap = struct {
     posts: u32 = 0,
     outside: u32 = 0,
     tap: shm.PostTap = undefined,
+    /// The rank's sealed region and the post to alter in it.
+    local: []u8 = &.{},
+    corrupt: ?u32 = null,
+    /// Posts whose plain bytes showed in the sealed region.
+    plain_seen: u32 = 0,
 
     fn seen(ctx: *anyopaque, l: guard.Layout, slot: u32, padded: u32, s: []const guard.Stripe) void {
         const t: *Tap = @ptrCast(@alignCast(ctx));
         t.posts += 1;
+        if (t.corrupt) |k| if (k == t.posts) {
+            const x = s[s.len - 1];
+            t.local[x.local + x.len - 1] ^= 1;
+        };
         var sum: u64 = 0;
         for (s) |x| {
             sum += x.len;
@@ -56,14 +71,17 @@ fn rank(run: *Run, me: u32, lfd: sock.Fd) void {
 }
 
 fn body(run: *Run, me: u32, lfd: sock.Fd) ?anyerror {
-    var b = (if (me == 0) Bootstrap.acceptOn(lfd, 2, 5 * std.time.ns_per_s) else Bootstrap.open(.{ .world = 2, .rank = 1, .link_port = run.port, .connect_timeout_ns = 5 * std.time.ns_per_s })) catch |e| return e;
+    const key: auth.Secret = if (run.encrypt) auth.Secret.fromBytes("a fictional group key of 32 bytes!!") catch |e| return e else .none;
+    var b = (if (me == 0) Bootstrap.acceptWith(lfd, 2, 5 * std.time.ns_per_s, key) else Bootstrap.open(.{ .world = 2, .rank = 1, .link_port = run.port, .connect_timeout_ns = 5 * std.time.ns_per_s, .secret = key })) catch |e| return e;
     defer b.close();
     var spec: [1]rv.HcaSpec = .{.{}};
     if (run.wire == .verbs) _ = rv.parseSpecs(run.devs[me], @ptrCast(&spec)) catch |e| return e;
     const mine = &run.taps[me];
     mine.tap = .{ .ctx = mine, .seen = Tap.seen };
-    const r = roce.Roce.init(null, &b, "", .{ .wire = run.wire, .hcas = if (run.wire == .verbs) &spec else &.{}, .max_bytes = run.max_bytes, .timeout_ns = run.timeout_ns, .shm_stripes = run.stripes, .tap = &mine.tap }) catch |e| return e;
+    const r = roce.Roce.init(null, &b, "", .{ .wire = run.wire, .hcas = if (run.wire == .verbs) &spec else &.{}, .max_bytes = run.max_bytes, .timeout_ns = run.timeout_ns, .shm_stripes = run.stripes, .tap = &mine.tap, .encrypt = run.encrypt }) catch |e| return e;
     defer r.deinit();
+    mine.local = r.sealed;
+    if (me == 0) mine.corrupt = run.corrupt;
     var abort_thread: ?std.Thread = null;
     defer if (abort_thread) |t| t.join();
     var in: [64 * 1024]u8 = undefined;
@@ -148,6 +166,32 @@ test "chunked gathers over the shm wire: strides up to four slots in slot-sized 
     }
 }
 
+test "--encrypt-link over the shm wire: 2,000 gathers of every size up to two segments, striped, bit for bit" {
+    var run: Run = .{ .port = 0, .wire = .shm, .ops = 2000, .var_lens = true, .stripes = 2, .encrypt = true, .max_bytes = 64 * 1024 };
+    try twoRanks(&run);
+    for (run.errs) |e| if (e) |err| return err;
+    try std.testing.expectEqual([2]u32{ 2000, 2000 }, run.done);
+    for (run.taps) |t| {
+        try std.testing.expectEqual(@as(u32, 2000), t.posts);
+        try std.testing.expectEqual(@as(u32, 0), t.outside);
+    }
+}
+
+test "--encrypt-link chunked gathers over the shm wire: four slots a shard, sealed one op at a time" {
+    var run: Run = .{ .port = 0, .wire = .shm, .ops = 2000, .chunked = true, .stripes = 2, .encrypt = true };
+    try twoRanks(&run);
+    for (run.errs) |e| if (e) |err| return err;
+    try std.testing.expectEqual([2]u32{ 2000, 2000 }, run.done);
+}
+
+test "--encrypt-link security: a sealed byte altered on the wire aborts the receiving rank before its GPU flag" {
+    var run: Run = .{ .port = 0, .wire = .shm, .ops = 50, .stripes = 2, .encrypt = true, .corrupt = 20, .timeout_ns = 500 * std.time.ns_per_ms };
+    try twoRanks(&run);
+    try std.testing.expectEqual(@as(?anyerror, error.Aborted), run.errs[1]);
+    try std.testing.expectEqual(@as(u32, 19), run.done[1]);
+    try std.testing.expect(run.errs[0] != null);
+}
+
 test "a peer that stops makes the waiting rank time out, and abort ends a wait at once" {
     var run: Run = .{ .port = 0, .wire = .shm, .ops = 50, .stop_after = 20, .timeout_ns = 100 * std.time.ns_per_ms };
     try twoRanks(&run);
@@ -170,4 +214,30 @@ test "the RoCE protocol over verbs (TF_TP_ROCE_TEST_HCA=dev0,dev1: soft-RoCE or 
     try twoRanks(&run);
     for (run.errs) |e| if (e) |err| return err;
     try std.testing.expectEqual([2]u32{ 2000, 2000 }, run.done);
+}
+
+test "--encrypt-link forces the sealed path, refuses what it cannot seal, and both ranks must ask for it" {
+    const t = std.testing;
+    const key = try auth.Secret.fromBytes("a fictional group key of 32 bytes!!");
+    const asked: config.Config = .{ .encrypt_link = true, .secret = key, .failfast = false };
+    // `hardware: true` stands in for an AES CPU, so the sealed path is tested on `-Dfixed-cpu` shards too.
+    const c = try asked.sealedLink(true, false, true);
+    try t.expectEqual(config.Backend.roce, c.backend);
+    try t.expectEqual(config.Fallback.@"error", c.roce_fallback);
+    try t.expectEqual(@as(usize, std.math.maxInt(usize)), c.roce_chunked_bytes);
+    try t.expect(c.failfast and c.encrypt_link);
+    var other = asked;
+    other.world = 4;
+    try t.expectError(error.BadSetting, other.sealedLink(true, false, true));
+    other = asked;
+    other.secret = .none;
+    other.own_key = true;
+    try t.expectError(error.BadSetting, other.sealedLink(true, false, true));
+    try t.expectError(error.BadSetting, asked.sealedLink(false, false, true));
+    try t.expectError(error.BadSetting, asked.sealedLink(true, true, true));
+    // hardware=false refuses even when every other fact is satisfied: a build without AES never seals the link.
+    try t.expectError(error.BadSetting, asked.sealedLink(true, false, false));
+    var plain = asked;
+    plain.encrypt_link = false;
+    try t.expect(!std.mem.eql(u8, &asked.digest(), &plain.digest()));
 }

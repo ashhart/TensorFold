@@ -198,6 +198,8 @@ pub const Pipelines = struct {
     }
     pub fn loadWith(device: mtl.Device, enable_prefill: bool) !Pipelines {
         const use_nax = device.tensorUnits();
+        // TF_METAL_FP8_NAX41 is read before any library is built, so a malformed value is refused with nothing to free.
+        const use_nax41 = (try @import("sys").metal_fp8_nax41.read()) and use_nax;
         const source = if (use_nax) src.fp8_matmul_nax else src.fp8_matmul;
         var lib = try mtl.Library.fromSource(device, source, mtl.CompileOptions.mlx());
         errdefer lib.deinit();
@@ -289,7 +291,7 @@ pub const Pipelines = struct {
                 if (pipe.maxThreads() < need) return error.Inkling2GlueThreads;
             }
             wo_conv = wo_arr;
-            if (enable_prefill) prefill = try fp8_prefill.Pipelines.load(device, lib);
+            if (enable_prefill) prefill = try fp8_prefill.Pipelines.load(device, lib, use_nax41);
         }
 
         var logits_pipes: [4]mtl.Pipeline = undefined;
@@ -301,7 +303,7 @@ pub const Pipelines = struct {
             if (pipe.maxThreads() < need) return error.Inkling2GlueThreads;
         }
 
-        const nax41 = if (use_nax) fp8_nax41.Pipelines.loadOptional(device, lib) else null;
+        const nax41 = if (use_nax41) fp8_nax41.Pipelines.loadOptional(device, lib) else null;
         return .{
             .use_nax = use_nax,
             .lib = lib,

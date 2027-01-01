@@ -60,7 +60,9 @@ const entries = [_]Entry{
     .{ .name = "mx8.gemm", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
     .{ .name = "mx8.gemm_gated", .symbol = "_ZN4clef3mx84gemmILb1ELi256ELb0EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 190 },
     .{ .name = "full_attn.flash", .symbol = "_ZN4clef9full_attn10flash_impl12flash_kernelILi8ELi32ELb0EEEvPK13__nv_bfloat16S5_S5_S5_PKhPS3_iiii", .threads = 256, .regs = 254 },
-    .{ .name = "delta.fused_chunks", .symbol = "_ZN4clef18fused_delta_detail6chunksILb0EEEvPK13__nv_bfloat16S4_S4_S4_S4_S4_S4_PS2_ii", .threads = 256, .regs = 246 },
+    .{ .name = "delta.fused_chunks", .symbol = "_ZN4clef18fused_delta_detail6chunksILi1EEEvPK13__nv_bfloat16S4_S4_S4_S4_S4_S4_PS2_Phii", .threads = 256, .regs = 255 },
+    .{ .name = "delta.fused_chunks_p2", .symbol = "_ZN4clef18fused_delta_detail6chunksILi2EEEvPK13__nv_bfloat16S4_S4_S4_S4_S4_S4_PS2_Phii", .threads = 256, .regs = 255 },
+    .{ .name = "delta.fused_chunks_p4", .symbol = "_ZN4clef18fused_delta_detail6chunksILi4EEEvPK13__nv_bfloat16S4_S4_S4_S4_S4_S4_PS2_Phii", .threads = 256, .regs = 255 },
     .{ .name = "mx8.quantize4", .symbol = "_ZN4clef3mx89quantize4EPK13__nv_bfloat16PhS4_iib", .threads = 256, .regs = 27 },
     .{ .name = "mx8.gemm_w4", .symbol = "_ZN4clef3mx84gemmILb0ELi256ELb1EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 192 },
     .{ .name = "mx8.gemm_gated_w4", .symbol = "_ZN4clef3mx84gemmILb1ELi256ELb1EEEvPKhS3_PKiNS0_6MatrixEPK4int4S5_iiPhSA_P13__nv_bfloat16", .threads = 256, .regs = 192 },
@@ -91,10 +93,12 @@ fn bound(name: []const u8) u32 {
 }
 
 /// Other launches whose loaders raise the shared-memory limit, with the __launch_bounds__ they declare.
-const Wide = struct { name: []const u8, dynamic: u32, bound: u32 };
+const Wide = struct { name: []const u8, dynamic: u32, bound: u32, cluster: u32 = 1 };
 const wide = [_]Wide{
     .{ .name = "full_attn.flash", .dynamic = 98580, .bound = 256 },
-    .{ .name = "delta.fused_chunks", .dynamic = 99584, .bound = 256 },
+    .{ .name = "delta.fused_chunks", .dynamic = 99840, .bound = 256, .cluster = 3 },
+    .{ .name = "delta.fused_chunks_p2", .dynamic = 99840, .bound = 256, .cluster = 6 },
+    .{ .name = "delta.fused_chunks_p4", .dynamic = 91648, .bound = 256, .cluster = 12 },
     .{ .name = "mix_fast.down_bf16_32", .dynamic = 71680, .bound = 256 },
     .{ .name = "mix_fast.down_bf16_64", .dynamic = 75776, .bound = 512 },
     .{ .name = "mix_fast.down_f32_32", .dynamic = 71680, .bound = 256 },
@@ -112,6 +116,12 @@ fn launchBound(name: []const u8) u32 {
     return bound(name);
 }
 
+/// CTAs a cluster, for launches that take one.
+fn launchCluster(name: []const u8) u32 {
+    for (wide) |w| if (std.mem.eql(u8, w.name, name)) return w.cluster;
+    return 1;
+}
+
 pub const records = blk: {
     @setEvalBranchQuota(100_000);
     var result: [entries.len]registry.CudaRecord = undefined;
@@ -121,7 +131,7 @@ pub const records = blk: {
             if (target.sm == 121) usage[j] = .{ .regs = e.regs, .static = e.static, .bound = launchBound(e.name) };
         }
         result[i] = .{
-            .launch = .{ .name = "clef_cuda " ++ e.name, .symbol = e.symbol, .image = "clef_cuda", .threads = e.threads, .dynamic = launchDynamic(e.name), .opt_in = launchDynamic(e.name) > 48 * 1024, .min_sm = 121, .max_sm = 121 },
+            .launch = .{ .name = "clef_cuda " ++ e.name, .symbol = e.symbol, .image = "clef_cuda", .threads = e.threads, .dynamic = launchDynamic(e.name), .opt_in = launchDynamic(e.name) > 48 * 1024, .cluster = launchCluster(e.name), .min_sm = 121, .max_sm = 121 },
             .usage = usage,
             .later_pending = true,
         };

@@ -37,10 +37,11 @@ pub fn mrope(rope: std.json.ObjectMap, rotary: usize) Error!Mrope {
     var sum: usize = 0;
     for (list.array.items, &m.section) |item, *x| {
         if (item != .integer or item.integer < 0) return error.InvalidRotary;
-        x.* = @intCast(item.integer);
-        sum += x.*;
+        x.* = std.math.cast(usize, item.integer) orelse return error.InvalidRotary;
+        sum = std.math.add(usize, sum, x.*) catch return error.InvalidRotary;
     }
-    if (sum * 2 != rotary) return error.InvalidRotary;
+    const doubled = std.math.mul(usize, sum, 2) catch return error.InvalidRotary;
+    if (doubled != rotary) return error.InvalidRotary;
     return m;
 }
 
@@ -205,6 +206,8 @@ test "mrope: three sections filling half the rotary width, interleaved; max_posi
     try std.testing.expectError(error.InvalidRotary, mrope(try parsed(a, "{\"mrope_section\":[11,11,11]}"), 64));
     try std.testing.expectError(error.InvalidRotary, mrope(try parsed(a, "{\"mrope_section\":[32,32]}"), 64));
     try std.testing.expectError(error.InvalidRotary, mrope(try parsed(a, "{\"mrope_interleaved\":false}"), 64));
+    try std.testing.expectError(error.InvalidRotary, mrope(try parsed(a, "{\"mrope_section\":[9223372036854775807,9223372036854775807,9223372036854775807]}"), 64));
+    try std.testing.expectError(error.InvalidRotary, mrope(try parsed(a, "{\"mrope_section\":[9223372036854775807,1,0]}"), 64));
     try std.testing.expectEqual(@as(usize, 262144), try maxPosition(try parsed(a, "{}")));
     try std.testing.expectEqual(@as(usize, 32768), try maxPosition(try parsed(a, "{\"max_position_embeddings\":32768}")));
     try std.testing.expectError(error.InvalidConfig, maxPosition(try parsed(a, "{\"max_position_embeddings\":0}")));

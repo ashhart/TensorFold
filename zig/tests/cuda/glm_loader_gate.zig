@@ -22,6 +22,8 @@ const Plan = struct {
     a: std.mem.Allocator,
     gpa: std.mem.Allocator, // a packed upload's expected bytes, freed once compared
     ck: *core.Checkpoint,
+    io: std.Io,
+    dir: []const u8,
     cuts: std.ArrayList(Cut) = .empty,
 
     fn rows(p: *Plan, comptime fmt: []const u8, args: anytype, lo: usize, hi: usize, to: DType) !void {
@@ -212,6 +214,8 @@ fn moe(p: *Plan, c: *const Config, s: glm.shard.Share, i: u32, what: []const u8)
         try p.whole(at ++ "gate.weight", .{i}, .bf16);
     } else if (eql(what, "bias")) {
         try p.whole(at ++ "gate.e_score_correction_bias", .{i}, .f32);
+    } else if (std.mem.startsWith(u8, what, "tfq6.")) {
+        return .{ .made = try @import("glm_loader_tfq6.zig").made(p, c, s, i, what["tfq6.".len..]) };
     } else if (eql(what, "experts.up") or eql(what, "experts.down")) {
         return expertsMade(p, c, s, i, eql(what, "experts.up"));
     } else if (eql(what, "experts.up_scale") or eql(what, "experts.down_scale")) {
@@ -453,7 +457,7 @@ fn rankGate(gpu: check.Gpu, a: std.mem.Allocator, ck: *core.Checkpoint, c: *cons
     var bytes: usize = 0;
     var left: std.ArrayList([2][]const u8) = .empty;
     for (w.named.items) |n| {
-        var p: Plan = .{ .a = a, .gpa = gpu.gpa, .ck = ck };
+        var p: Plan = .{ .a = a, .gpa = gpu.gpa, .ck = ck, .io = gpu.io, .dir = dir };
         const how = plan(&p, c, s, n.name) catch |e| {
             std.debug.print("FAIL TP={d} rank {d} {s}: {t}\n", .{ world, rank, n.name, e });
             bad += 1;
@@ -525,7 +529,8 @@ pub fn run(gpu: check.Gpu, dir: []const u8) !void {
     defer arena.deinit();
     const a = arena.allocator();
     const text = try std.Io.Dir.cwd().readFileAlloc(gpu.io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 24));
-    const c = try glm.config.parse(a, text);
+    var c = try glm.config.parse(a, text);
+    if (glm.tfq6.has(gpu.gpa, gpu.io, dir, &c)) c.enableTfqAlign(); // as the engine cuts beside TFQ v6 shards
     var m = try glm.forward.Modules.load(gpu.d, gpu.ctx, try glm.experts.wantsBlock32(a, text), false, false, null);
     defer m.deinit();
     var stream = try cuda.Stream.init(gpu.d, false);

@@ -32,6 +32,7 @@ pub const ops = @import("ops.zig");
 pub const ops_q4 = @import("ops_q4.zig");
 pub const tfq6_a8 = @import("tfq6_a8.zig");
 pub const qwen4_dense = @import("qwen4_dense.zig");
+pub const qwen4_nvfp4 = @import("qwen4_nvfp4.zig");
 pub const tile = @import("tile.zig");
 pub const norm_mlp = @import("norm_mlp.zig");
 pub const attention = @import("attention.zig");
@@ -49,6 +50,9 @@ test {
     std.testing.refAllDecls(tfq6_a8.Ops);
     std.testing.refAllDecls(qwen4_dense.Projection);
     _ = qwen4_dense;
+    std.testing.refAllDecls(qwen4_nvfp4.Experts);
+    _ = qwen4_nvfp4;
+    _ = qwen4_nvfp4.abi;
     _ = @import("tfq6_abi.zig");
     _ = @import("hazard.zig");
     _ = @import("commands_test.zig");

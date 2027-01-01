@@ -7,7 +7,7 @@ const formats = @import("cuda_formats.zig");
 const X = cuda.experts.Nvfp4Experts;
 const Y = cuda.experts32.Nvfp4b32Experts;
 
-/// Packers when TF_GLM_LOAD_PACK is unset.
+/// Threads when TF_GLM_LOAD_PACK is unset: an NVFP4 layer's packers, a TFQ v6 one's readers (cuda_tfq6).
 pub const default_packers = 8;
 pub const max_packers = 16;
 
@@ -67,6 +67,14 @@ pub const Staging = struct {
 pub fn packers(value: ?[]const u8) !usize {
     const n = std.fmt.parseInt(usize, value orelse return default_packers, 10) catch return error.BadSetting;
     return if (n >= 1 and n <= max_packers) n else error.BadSetting;
+}
+
+/// This process's TF_GLM_LOAD_PACK as a thread count; a bad value is named and refused.
+pub fn setting() !usize {
+    return packers(@import("cuda_ranks.zig").environment("TF_GLM_LOAD_PACK")) catch |err| {
+        std.log.err("TF_GLM_LOAD_PACK: 1 to {d} threads", .{max_packers});
+        return err;
+    };
 }
 
 /// Each expert's gate, up and down (`pending`, read on the loader's thread) decoded and packed into `out`.

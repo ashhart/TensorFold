@@ -18,6 +18,7 @@ const ph = @import("phases.zig");
 const rowtab = @import("rowtab.zig");
 const slots_device = @import("dspark_slots_device.zig");
 const slots_ingest = @import("dspark_slots_ingest.zig");
+const full_mk = @import("dspark_full_markov.zig");
 
 pub const Error = error{ Slots, NotAPrefix, CandidateWidth, Unbound };
 
@@ -54,6 +55,8 @@ pub const SlotPass = struct {
     digest: u64 = 0,
     /// TF_DSV41_DRAFT_GRAPHS (dspark_dev.zig): candidates on the device, each pass size graphed; null: the host step
     dev: ?*dsd.Dev = null,
+    /// TF_DSV41_DRAFT_FULL_MARKOV=1: opt-in full-vocabulary Markov chain before top-k selection (default off).
+    full_markov: full_mk.State = .{},
     /// the group being issued: its first row in the round (the device step's region)
     cur_at: usize = 0,
     /// the group being issued: its slot count (its program)
@@ -203,8 +206,11 @@ pub const SlotPass = struct {
         x.programs = try a.alloc([]const calls.Call, group);
         const so = slotOptions(f);
         for (x.programs, 1..) |*pg, k| pg.* = try emit.emitPassSlots(a, f.cfg, f.widths, so, @intCast(n), @intCast(k), nslots);
+        x.full_markov.enabled = one.full_markov.enabled;
         const mode = try dsd.modeFromEnv();
-        if (mode != .host) {
+        if (x.full_markov.enabled) {
+            if (mode != .host and !quiet) std.log.scoped(.dsv41).warn("slot drafts: TF_DSV41_DRAFT_FULL_MARKOV=1 bypasses top-64 TF_DSV41_DRAFT_GRAPHS shortlist", .{});
+        } else if (mode != .host) {
             const r = f.runner;
             if (r.kernels.others(r.stream).f.ds_cands == null) {
                 if (!quiet) std.log.scoped(.dsv41).warn("draft graphs: TF_DSV41_DRAFT_GRAPHS set, but the glue fatbin has no ds_cands kernel: the host step", .{});
@@ -300,6 +306,7 @@ pub const SlotPass = struct {
             if (x.dstats.device_starts + x.dstats.device_dropped > 0) std.log.scoped(.dsv41).info("slot drafts: {d} speculative rounds started from the device pick, {d} unused", .{ x.dstats.device_starts, x.dstats.device_dropped });
             d.deinit();
         }
+        x.full_markov.deinit(gpa);
         if (x.send) |*b| b.free();
         if (x.gathered) |*b| b.free();
         inline for (.{ "valid", "h64", "h32", "cand", "cval", "hid", "logits", "hid16", "packed_", "all", "ids" }) |name| gpa.free(@field(x, name));
@@ -416,6 +423,10 @@ pub const SlotPass = struct {
             for (idx, 0..) |i, j| {
                 const a = asks[i];
                 const o = out[i];
+                if (x.full_markov.enabled) {
+                    try x.full_markov.finishSlot(x.gpa, scratch.allocator(), x.f, x.f.runner, x.one.markov, x.one.conf != null, j * n, c, a.anchor, a.params, if (x.one.conf != null) x.hid[j * n * D ..][0 .. n * D] else null, o.drafts, o.conf, o.cand, o.base);
+                    continue;
+                }
                 const cd = x.cand[j * n * c ..][0 .. n * c];
                 const cv = x.cval[j * n * c ..][0 .. n * c];
                 try dspark.chain(scratch.allocator(), x.one.markov, cd, cv, c, a.anchor, a.params, if (x.one.conf != null) x.hid[j * n * D ..][0 .. n * D] else null, o.drafts, o.conf);

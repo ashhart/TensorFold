@@ -133,6 +133,7 @@ pub const usage =
     \\  ernie5_5-tfq6             TFQ v6 routed experts at ERNIE 5.5's widths through launchMoe with SiTU: one call, steps of 4 and of 1, and each half of the experts alone, byte for byte, at A16 and A8
     \\  tfq6-a8-staged            batched A8 MoE kernels' staged loop, X in it or ahead, byte for byte the former loop: rates 1-12, su or none, fp32/bf16, 1-40 rows
     \\  tfq6-project              dense TFQ6 at 6 bits under A8: 1 to 8 rows in one launch bit-equal to one-row launches; full GLM's o_proj cut by heads, the ranks summed
+    \\  nemotron-tfq6 [SHARDS PLAIN]  Mamba and attention matrices in BF16, FP8 and TFQ v6: rows bit-equal to one-row launches, times; with folders, every matrix cut_mixers.py cut into PLAIN against its shard
     \\  tfq6-expert-rows          TFQ6 routed experts for a window: grouped, planned, one-launch and split gate/up rows bit-equal to one-row launches, controls red
     \\  ernie-tfq6-a8-tile        TFQ6 BF16-act prompt tiles: exact stages, three controls and single-rank times
     \\  tfq6-rows-contract        TFQ6 dense decode, A16 and 6-bit A8: each row bit-equal to its single-row launch, gates 1-4, a control of each and a bf16 sum red
@@ -294,7 +295,7 @@ pub const usage =
     \\  kolibri-greedy MODEL PROMPTS N OUT  Kolibri-1 greedy from each prompt (JSON id lists): ids and top-2 margins
     \\  kolibri-logits MODEL IDS OUT [PROMPTS]  Kolibri-1's teacher-forced fp32 logits of 2,048 prompt rows; each prompt's last
     \\  glm-synth <dir> [fp8pb|local|mxfp8|mxfp8-wide|tfq6]  a synthetic GLM-5.3-Flash checkpoint (2 layers, 16 experts) and its dc.json for the lane checks
-    \\  glm-tfq6-width <ckpt>    TFQ v6 experts cut by width at TP 1, 2 and 3, the ranks summed against the whole layer
+    \\  glm-tfq6-width <ckpt> [layers]  TFQ v6 experts cut by width at TP 1, 2 and 3 against the whole layer, and layers' loads
     \\  glm-twin-check <ckpt> <ckpt>  the same prompts through two checkpoints of the same values in two formats: how far the logits stand apart
     \\  glm-loader-gate <ckpt>   every rank's uploads at TP 1, 2 and 3 against the checkpoint cut on the host, byte for byte
     \\  glm-fp8g-shares          block-FP8 TP shares packed as GLM's loader packs them, on the lane, against FP64 of the cut

@@ -182,7 +182,7 @@ fn eosIds(v: std.json.Value, c: *Config) Error!void {
     switch (v) {
         .integer => |i| {
             if (i < 0 or i >= c.vocab or c.eos_count == c.eos.len) return error.BadRicursiveEos;
-            c.eos[c.eos_count] = @intCast(i);
+            c.eos[c.eos_count] = std.math.cast(u32, i) orelse return error.BadRicursiveEos;
             c.eos_count += 1;
         },
         .array => |a| for (a.items) |x| try eosIds(x, c),
@@ -281,7 +281,11 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
     if (try size(root, "head_dim") != head_dim) return error.UnsupportedRicursiveGeometry;
     if (c.layers > max_layers or c.heads % c.kv_heads != 0 or c.group() > max_group) return error.UnsupportedRicursiveGeometry;
     // the tensor-unit GEMM steps k by 256s; the row kernels read eight values a lane over 256
-    if (c.hidden % 256 != 0 or c.intermediate % 256 != 0 or c.queryWidth() % 256 != 0) return error.UnsupportedRicursiveGeometry;
+    const q_width = std.math.mul(usize, c.heads, head_dim) catch return error.UnsupportedRicursiveGeometry;
+    const kv2 = std.math.mul(usize, 2, c.kv_heads) catch return error.UnsupportedRicursiveGeometry;
+    const qkv_heads = std.math.add(usize, c.heads, kv2) catch return error.UnsupportedRicursiveGeometry;
+    _ = std.math.mul(usize, qkv_heads, head_dim) catch return error.UnsupportedRicursiveGeometry;
+    if (c.hidden % 256 != 0 or c.intermediate % 256 != 0 or q_width % 256 != 0) return error.UnsupportedRicursiveGeometry;
     if (!(c.eps > 0) or !(c.theta > 0) or !(c.embed_scale > 0) or !(c.clamp > 0)) return error.BadRicursiveConfig;
     try layerKinds(root, &c);
     c.context = @min(try size(root, "max_position_embeddings"), max_context);
@@ -387,4 +391,18 @@ test "ricursive config: another layer pattern with the release's geometry is not
     const both = try std.mem.replaceOwned(u8, gpa, types, "\"hybrid_layer_pattern\": [\n    1,", "\"hybrid_layer_pattern\": [\n    0,");
     defer gpa.free(both);
     try std.testing.expectError(error.UnqualifiedRicursiveCheckpoint, (try parse(gpa, both)).qualification());
+}
+
+test "ricursive config: out-of-range u32 eos_token_id and overflowing query width refuse cleanly" {
+    const gpa = std.testing.allocator;
+    const big_vocab = try std.mem.replaceOwned(u8, gpa, fixture, "\"vocab_size\": 100352", "\"vocab_size\": 5000000000");
+    defer gpa.free(big_vocab);
+    const big_eos = try std.mem.replaceOwned(u8, gpa, big_vocab, "100265", "4294967296");
+    defer gpa.free(big_eos);
+    try std.testing.expectError(error.BadRicursiveEos, parse(gpa, big_eos));
+    const big_q = try std.mem.replaceOwned(u8, gpa, fixture, "\"num_attention_heads\": 80", "\"num_attention_heads\": 200000000000000000");
+    defer gpa.free(big_q);
+    const big_kv = try std.mem.replaceOwned(u8, gpa, big_q, "\"num_key_value_heads\": 8", "\"num_key_value_heads\": 200000000000000000");
+    defer gpa.free(big_kv);
+    try std.testing.expectError(error.UnsupportedRicursiveGeometry, parse(gpa, big_kv));
 }

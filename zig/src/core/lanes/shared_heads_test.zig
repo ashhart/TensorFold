@@ -227,3 +227,45 @@ test "drafter shared prices: long contexts and filling prompts raise what a roun
         }
     }
 }
+
+test "drafter shared prices: a stream too near its limit for a whole block asks for one only once a first draft landed" {
+    const costs = [_]@import("config.zig").Cost{ .{ .width = 1, .ms = 57.8 }, .{ .width = 64, .ms = 67.3 } };
+    const holds = [_]@import("hold_price.zig").HoldCost{.{ .streams = 1, .depth = 7, .ms = 7.5 }};
+    const shared = @import("shared_drafts.zig");
+    for ([_]u32{ 4, 0 }) |most| {
+        const m: lanes.Model = .{ .exact_width = 16, .hidden_rows = true, .batch_rows = 64, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 7, .fixed_draft_block = true, .plain_guard = false, .allocate_shared_drafts = true, .shared_costs = &costs, .hold_costs = &holds, .shared_most = most };
+        var cfg = try lanes.Config.init(a, m, 16, 7);
+        defer cfg.deinit(a);
+        var target: lanes.fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var e = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+        defer e.deinit();
+        const win = @import("windows.zig");
+        for ([_]struct { left: u32, tried: i64 = 0, kept: i64 = 0, drafts: bool }{
+            .{ .left = 8, .drafts = true }, // a whole block fits
+            .{ .left = 7, .drafts = false },
+            .{ .left = 7, .tried = 7, .drafts = false }, // one tried, none landed
+            .{ .left = 7, .tried = 1, .kept = 1, .drafts = true },
+        }) |c| {
+            var streams: [4]lanes.Stream = undefined;
+            var plans: [4]win.Plan = undefined;
+            for (&streams, &plans, 0..) |*s, *p, i| {
+                s.* = try lanes.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = &.{ 1, 2, @intCast(3 + i) }, .max_new = c.left });
+                if (c.tried > 0) try e.rule.observeDepth(win.who(s), c.tried, c.kept);
+                shared.markTrimmed(win.who(s), 1, 7); // a cut grant is no landed draft
+                p.* = .{ .stream = s, .position = 0, .kind = .none };
+            }
+            defer for (&streams) |*s| s.deinit(a);
+            var out: [4]i64 = undefined;
+            try shared.budgets(&e, &plans, &.{ 0, 1, 2, 3 }, &out);
+            for (out) |d| try t.expectEqual(c.drafts or most == 0, d > 0); // shared_most 0: another drafter's rules
+        }
+        e.arriving = &@as(usize, 2);
+        for ([_]u32{ 9, 8 }) |new| { // the first token takes one of the room before a stream's first block
+            var s = try lanes.Stream.init(a, .{ .id = "e", .prompt = &.{ 1, 2, 7 }, .max_new = new });
+            defer s.deinit(a);
+            try t.expectEqual(new == 9 or most == 0, try @import("open.zig").firstDepth(&e, &s, .head) > 0);
+        }
+    }
+}

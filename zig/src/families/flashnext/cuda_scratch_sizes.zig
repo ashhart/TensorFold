@@ -141,7 +141,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const state = @import("cuda_batch_state.zig").NS(S);
             const pairs = cap * z.slots;
             const nblk = (pairs + cuda.grouped.small - 1) / cuda.grouped.small;
-            const items = (pairs + wt.tile - 1) / wt.tile + wt.experts_n + 1;
+            const items = cuda.tfq3_groups.planItems(pairs, wt.experts_n);
             var n: usize = 0;
             n += cap * 4 + (cap + 1) * 16;
             n += cap * streams * 4 + cap * wt.wide * 2 * 2 + cap * state.pss_n * 4 + cap * (wt.low + 4) * 2 + hcPartBytes(cap, z.keep_rows);

@@ -43,7 +43,7 @@ pub const Probe = struct {
     }
 
     pub fn kernel(p: *Probe) g.Kernel {
-        return .{ .ctx = p, .vt = &g.hooks(Probe), .control = if (p.precision_bad) .sums else if (p.bad) .shapes else null, .spec = .{
+        return .{ .ctx = p, .vt = comptime &g.hooks(Probe), .control = if (p.precision_bad) .sums else if (p.bad) .shapes else null, .spec = .{
             .name = p.name,
             .accum = .f32,
             .out = .bf16,

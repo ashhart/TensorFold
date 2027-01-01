@@ -250,6 +250,8 @@ test "persistence identity: verified Flash Next copies share keys while unknown 
     try cache.remember(a, io, path, try digest_cache.Key.of(f, io), pack.hashBytes(&bytes));
     const before = try disk.scopedVerifiedWithCache(a, io, first, 7, root);
     try t.expectEqual(before, try disk.scopedVerifiedWithCache(a, io, first, 7, root));
+    try original.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp6", .data = "HIP's" }); // beside them, no digest
+    try t.expectEqual(before, try disk.scopedVerifiedWithCache(a, io, first, 7, root));
     try t.expectError(error.UnverifiedPersistence, disk.scopedVerifiedWithCache(a, io, second, 7, root));
     const copied = try copy.dir.openFile(io, "model.safetensors", .{});
     defer copied.close(io);

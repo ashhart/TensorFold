@@ -8,31 +8,118 @@ const Text = config.Text;
 const Tensor = core.checkpoint.Tensor;
 const Checkpoint = core.checkpoint.Checkpoint;
 const fp8 = core.quant.fp8;
+const bfr = core.bf16_round;
 
 /// A ModelOpt NVFP4 build's MLP tensors; everything else maps as the FP8 release's does.
 pub const nvfp4 = @import("fp8_weights_nvfp4.zig");
 pub const Stored = nvfp4.Stored;
 
-/// A projection [n, k] as stored: bf16 alone, or e4m3 codes with bf16 scale_inv [ceil(n/128), ceil(k/128)].
+/// A projection [n, k] as stored: bf16, block-FP8 e4m3, or MLX affine (4/6/8-bit g64).
 pub const Proj = union(enum) {
     bf16: Tensor,
     fp8: fp8.Host,
+    affine: core.quant.mlx.Host,
 
     pub fn rows(p: Proj) usize {
         return switch (p) {
             .bf16 => |t| t.dim(0),
             .fp8 => |f| f.weight.dim(0),
+            .affine => |a| a.words.dim(0),
+        };
+    }
+
+    pub fn cols(p: Proj) usize {
+        return switch (p) {
+            .bf16 => |t| t.dim(1),
+            .fp8 => |f| f.weight.dim(1),
+            .affine => |a| a.scales.dim(1) * a.group,
         };
     }
 };
+
+/// Top-level `lm_head` projection: bf16/f32 tensor, or MLX affine g64.
+pub const HeadProj = union(enum) {
+    tensor: Tensor,
+    affine: core.quant.mlx.Host,
+};
+
+/// Unpacks one MLX affine group (`group` values starting at column `col0`) of a packed U32 row into fp32.
+pub fn unpackAffineGroup(words_row: []const u8, bits: u8, col0: usize, group: usize, scale_bf16: u16, bias_bf16: u16, out: []f32) void {
+    const s = bfr.value(scale_bf16);
+    const b = bfr.value(bias_bf16);
+    const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
+    for (0..group) |i| {
+        const bit = (col0 + i) * bits;
+        const wi = bit / 32;
+        const sh: u5 = @intCast(bit % 32);
+        var w = std.mem.readInt(u32, words_row[wi * 4 ..][0..4], .little) >> sh;
+        if (@as(usize, sh) + bits > 32) {
+            w |= std.mem.readInt(u32, words_row[(wi + 1) * 4 ..][0..4], .little) << @intCast(32 - @as(usize, sh));
+        }
+        const q: f32 = @floatFromInt(w & mask);
+        out[i] = @mulAdd(f32, q, s, b);
+    }
+}
+
+/// Dequantizes row `r` columns `[col_lo .. col_lo + col_len)` of an MLX affine g64 matrix into BF16 words.
+pub fn dequantAffineRow(aff: core.quant.mlx.Host, r: usize, col_lo: usize, col_len: usize, out_bf16: []u16) void {
+    std.debug.assert(aff.group == 64 and col_lo % 64 == 0 and col_len % 64 == 0 and out_bf16.len == col_len);
+    const ng_all = aff.scales.dim(1);
+    const row_w_bytes = aff.words.dim(1) * 4;
+    const w_row = aff.words.bytes[r * row_w_bytes ..][0..row_w_bytes];
+    const g0 = col_lo / 64;
+    const ng = col_len / 64;
+    var vals: [64]f32 = undefined;
+    for (0..ng) |gi| {
+        const sg = r * ng_all + g0 + gi;
+        const s16 = std.mem.readInt(u16, aff.scales.bytes[sg * 2 ..][0..2], .little);
+        const b16 = std.mem.readInt(u16, aff.biases.bytes[sg * 2 ..][0..2], .little);
+        unpackAffineGroup(w_row, aff.bits, (g0 + gi) * 64, 64, s16, b16, &vals);
+        for (0..64) |j| out_bf16[gi * 64 + j] = bfr.bits(vals[j]);
+    }
+}
+
+/// Reads an MLX affine triple (`prefix.{weight,scales,biases}`) with logical shape `[n, k]` and `group`.
+pub fn readAffine(ck: *Checkpoint, prefix: []const u8, n: usize, k: usize, group: u16) !core.quant.mlx.Host {
+    if (k == 0 or k % group != 0) return error.UnsupportedQuantization;
+    var buf: [224]u8 = undefined;
+    const wname = try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix});
+    const w = try ck.get(wname);
+    if (w.dtype != .u32 or w.rank != 2 or w.dim(0) != n) return error.UnexpectedTensor;
+    const bits_u = (w.dim(1) * 32) / k;
+    if ((bits_u != 4 and bits_u != 6 and bits_u != 8) or w.dim(1) != k * bits_u / 32) return error.UnsupportedQuantization;
+    const sname = try std.fmt.bufPrint(&buf, "{s}.scales", .{prefix});
+    const scales = try ck.expect(sname, .bf16, &.{ n, k / group });
+    const bname = try std.fmt.bufPrint(&buf, "{s}.biases", .{prefix});
+    const biases = try ck.expect(bname, .bf16, &.{ n, k / group });
+    return .{ .words = w, .scales = scales, .biases = biases, .bits = @intCast(bits_u), .group = group };
+}
+
+/// Reads projection `prefix` `[n, k]` as stored: bf16, block-FP8 e4m3, or MLX affine g64.
+pub fn readProj(ck: *Checkpoint, prefix: []const u8, n: usize, k: usize) !Proj {
+    var buf: [224]u8 = undefined;
+    const wname = try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix});
+    const w = try ck.get(wname);
+    return switch (w.dtype) {
+        .bf16 => blk: {
+            const sname = try std.fmt.bufPrint(&buf, "{s}.weight_scale_inv", .{prefix});
+            if (ck.has(sname)) return error.UnexpectedTensor;
+            const wname2 = try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix});
+            break :blk .{ .bf16 = try ck.expect(wname2, .bf16, &.{ n, k }) };
+        },
+        .f8_e4m3 => .{ .fp8 = try fp8.read(ck, prefix, n, k, .bf16, null) },
+        .u32 => .{ .affine = try readAffine(ck, prefix, n, k, 64) },
+        else => error.UnsupportedQuantization,
+    };
+}
 
 /// One iHC site: fn [2*hc, hc*hidden] fp32, base [2*hc] fp32, scale [2] fp32 (pre, post).
 pub const Hc = struct { fn_: Tensor, base: Tensor, scale: Tensor };
 
 pub const Indexer = struct {
-    query: Tensor,
-    head_weights: Tensor,
-    token_key: Tensor,
+    query: Proj,
+    head_weights: Proj,
+    token_key: Proj,
     token_key_norm: Tensor,
     values: Tensor,
     gates: Tensor,
@@ -41,12 +128,12 @@ pub const Indexer = struct {
 };
 
 pub const Attn = struct {
-    q_a: Tensor,
+    q_a: Proj,
     q_a_norm: Tensor,
     q_b: Proj,
-    kv_a: Tensor,
+    kv_a: Proj,
     kv_a_norm: Tensor,
-    kv_b: Tensor,
+    kv_b: Proj,
     gate: Proj,
     o: Proj,
     post_norm: Tensor,
@@ -54,13 +141,13 @@ pub const Attn = struct {
     indexer: ?Indexer,
 };
 
-pub const Dense = struct { gate: Tensor, up: Tensor, down: Tensor, post_norm: Tensor };
+pub const Dense = struct { gate: Proj, up: Proj, down: Proj, post_norm: Tensor };
 
 pub const Moe = struct {
     router: Tensor,
     bias: Tensor,
-    latent_down: Tensor,
-    latent_up: Tensor,
+    latent_down: Proj,
+    latent_up: Proj,
     gate_up: Tensor,
     gate_up_s: Tensor,
     down: Tensor,
@@ -71,21 +158,35 @@ pub const Moe = struct {
 pub const Bf16Moe = struct {
     router: Tensor,
     bias: Tensor,
-    latent_down: Tensor,
-    latent_up: Tensor,
+    latent_down: Proj,
+    latent_up: Proj,
     gate_up: Tensor,
     down: Tensor,
     shared: Dense,
 };
 
+pub const QuantMoe = struct {
+    router: Tensor,
+    bias: Tensor,
+    latent_down: Proj,
+    latent_up: Proj,
+    shared: Dense,
+    ck: *Checkpoint,
+    layer: usize,
+    experts: usize,
+    width: usize,
+    latent: usize,
+};
+
 pub const Engram = struct {
-    table: Tensor, // bf16 [rows, 96]; an NVFP4 build's e4m3 rows
-    table_scale: ?Tensor = null, // an NVFP4 build's bf16 scale_inv a row
+    table: Tensor, // bf16 [rows, 96], NVFP4 e4m3 [rows, 96], or MLX affine u32 [rows, 96*bits/32]
+    table_scale: ?Tensor = null, // NVFP4 bf16 [rows] or MLX affine bf16 [rows, 3]
+    table_bias: ?Tensor = null, // MLX affine bf16 [rows, 3]
     map: Tensor,
     head_norms: [engram.columns]Tensor,
-    value: Tensor,
+    value: Proj,
     value_bias: Tensor,
-    keys: [4]Tensor,
+    keys: [4]Proj,
     key_biases: [4]Tensor,
     norm_keys: [4]Tensor,
     norm_queries: [4]Tensor,
@@ -99,12 +200,12 @@ pub const Layer = struct {
     hc_attn: Hc,
     hc_mlp: Hc,
     attn: Attn,
-    mlp: union(enum) { dense: Dense, moe: Moe, moe_bf16: Bf16Moe, dense4: nvfp4.Ffn, moe4: nvfp4.Moe },
+    mlp: union(enum) { dense: Dense, moe: Moe, moe_bf16: Bf16Moe, moe_exl3: QuantMoe, moe_fitq2: QuantMoe, dense4: nvfp4.Ffn, moe4: nvfp4.Moe },
     engram: ?Engram,
 };
 
-/// The tensors outside the decoder layers; `head` bf16, or an NVFP4 build's fp32 (bf16 values widened).
-pub const Top = struct { embed: Tensor, norm: Tensor, head: Tensor, hc_head: Hc };
+/// The tensors outside the decoder layers; `embed`/`head` bf16, NVFP4 fp32 head, or MLX affine g64.
+pub const Top = struct { embed: Proj, norm: Tensor, head: HeadProj, hc_head: Hc };
 
 pub const Map = struct {
     gpa: std.mem.Allocator,
@@ -144,22 +245,16 @@ const Names = struct {
         return self.t(if (stored.dtype == .bf16) .bf16 else .f32, shape, fmt, args);
     }
 
-    /// Read `module` [n, k] in whichever format its tensors store: bf16 alone, or e4m3 with bf16 scale_inv.
+    /// Read `module` [n, k] in whichever format its tensors store: bf16, block-FP8 e4m3, or MLX affine g64.
     fn proj(self: *Names, n: usize, k: usize, comptime module: []const u8) !Proj {
-        const w = try self.ck.get(try self.name(module ++ ".weight", .{}));
-        switch (w.dtype) {
-            .bf16 => {
-                if (self.ck.has(try self.name(module ++ ".weight_scale_inv", .{}))) return error.UnexpectedTensor;
-                return .{ .bf16 = try self.bf(&.{ n, k }, module ++ ".weight", .{}) };
-            },
-            .f8_e4m3 => {
-                const prefix = try self.name(module, .{});
-                var own: [192]u8 = undefined;
-                @memcpy(own[0..prefix.len], prefix);
-                return .{ .fp8 = try fp8.read(self.ck, own[0..prefix.len], n, k, .bf16, null) };
-            },
-            else => return error.UnsupportedQuantization,
-        }
+        return self.projFmt(n, k, module, .{});
+    }
+
+    fn projFmt(self: *Names, n: usize, k: usize, comptime fmt: []const u8, args: anytype) !Proj {
+        const prefix = try self.name(fmt, args);
+        var own: [192]u8 = undefined;
+        @memcpy(own[0..prefix.len], prefix);
+        return readProj(self.ck, own[0..prefix.len], n, k);
     }
 
     fn hc(self: *Names, text: Text, comptime site: []const u8) !Hc {
@@ -178,12 +273,12 @@ fn attn(nm: *Names, text: Text) !Attn {
     const d: usize = text.hidden_size;
     const p = "self_attn.";
     return .{
-        .q_a = try nm.bf(&.{ text.q_lora_rank, d }, p ++ "q_a_proj.weight", .{}),
+        .q_a = try nm.proj(text.q_lora_rank, d, p ++ "q_a_proj"),
         .q_a_norm = try nm.bf(&.{text.q_lora_rank}, p ++ "q_a_layernorm.weight", .{}),
         .q_b = try nm.proj(h.queryRows(), text.q_lora_rank, p ++ "q_b_proj"),
-        .kv_a = try nm.bf(&.{ @as(usize, text.kv_lora_rank) + h.rotary, d }, p ++ "kv_a_proj_with_mqa.weight", .{}),
+        .kv_a = try nm.proj(@as(usize, text.kv_lora_rank) + h.rotary, d, p ++ "kv_a_proj_with_mqa"),
         .kv_a_norm = try nm.bf(&.{text.kv_lora_rank}, p ++ "kv_a_layernorm.weight", .{}),
-        .kv_b = try nm.bf(&.{ h.kvRows(), text.kv_lora_rank }, p ++ "kv_b_proj.weight", .{}),
+        .kv_b = try nm.proj(h.kvRows(), text.kv_lora_rank, p ++ "kv_b_proj"),
         .gate = try nm.proj(@as(usize, h.heads) * h.value, d, p ++ "linear_gate"),
         .o = try nm.proj(d, @as(usize, h.heads) * h.value, p ++ "o_proj"),
         .post_norm = try nm.bf(&.{d}, p ++ "post_proj_norm.weight", .{}),
@@ -197,9 +292,9 @@ fn indexer(nm: *Names, text: Text) !Indexer {
     const n: usize = text.compressed_indexer_head_dim;
     const d: usize = text.hidden_size;
     return .{
-        .query = try nm.bf(&.{ @as(usize, text.compressed_indexer_num_attention_heads) * n, text.q_lora_rank }, p ++ "query_projection.weight", .{}),
-        .head_weights = try nm.bf(&.{ text.compressed_indexer_num_attention_heads, d }, p ++ "head_weight_projection.weight", .{}),
-        .token_key = try nm.bf(&.{ n, d }, p ++ "token_key_projection.weight", .{}),
+        .query = try nm.proj(@as(usize, text.compressed_indexer_num_attention_heads) * n, text.q_lora_rank, p ++ "query_projection"),
+        .head_weights = try nm.proj(text.compressed_indexer_num_attention_heads, d, p ++ "head_weight_projection"),
+        .token_key = try nm.proj(n, d, p ++ "token_key_projection"),
         .token_key_norm = try nm.bf(&.{n}, p ++ "token_key_norm.weight", .{}),
         .values = try nm.f32s(&.{ n, n }, p ++ "key_value_projection.weight", .{}),
         .gates = try nm.f32s(&.{ n, n }, p ++ "key_gate_projection.weight", .{}),
@@ -217,16 +312,16 @@ fn moe(nm: *Names, text: Text) !Moe {
     return .{
         .router = try nm.bf(&.{ e, d }, "mlp.gate.weight", .{}),
         .bias = try nm.f32s(&.{e}, "mlp.gate.e_score_correction_bias", .{}),
-        .latent_down = try nm.bf(&.{ l, d }, "mlp.routed_expert_down_proj.weight", .{}),
-        .latent_up = try nm.bf(&.{ d, l }, "mlp.routed_expert_up_proj.weight", .{}),
+        .latent_down = try nm.proj(l, d, "mlp.routed_expert_down_proj"),
+        .latent_up = try nm.proj(d, l, "mlp.routed_expert_up_proj"),
         .gate_up = try nm.t(.f8_e4m3, &.{ e, 2 * w, l }, "mlp.experts.gate_up_proj", .{}),
         .gate_up_s = try nm.bf(&.{ e, fp8.blocks(2 * w), fp8.blocks(l) }, "mlp.experts.gate_up_proj_scale_inv", .{}),
         .down = try nm.t(.f8_e4m3, &.{ e, l, w }, "mlp.experts.down_proj", .{}),
         .down_s = try nm.bf(&.{ e, fp8.blocks(l), fp8.blocks(w) }, "mlp.experts.down_proj_scale_inv", .{}),
         .shared = .{
-            .gate = try nm.bf(&.{ shared_w, d }, "mlp.shared_experts.gate_proj.weight", .{}),
-            .up = try nm.bf(&.{ shared_w, d }, "mlp.shared_experts.up_proj.weight", .{}),
-            .down = try nm.bf(&.{ d, shared_w }, "mlp.shared_experts.down_proj.weight", .{}),
+            .gate = try nm.proj(shared_w, d, "mlp.shared_experts.gate_proj"),
+            .up = try nm.proj(shared_w, d, "mlp.shared_experts.up_proj"),
+            .down = try nm.proj(d, shared_w, "mlp.shared_experts.down_proj"),
             .post_norm = try nm.bf(&.{d}, "mlp.combine_output_norm.weight", .{}),
         },
     };
@@ -241,16 +336,41 @@ fn moeBf16(nm: *Names, text: Text) !Bf16Moe {
     return .{
         .router = try nm.bf(&.{ e, d }, "mlp.gate.weight", .{}),
         .bias = try nm.f32s(&.{e}, "mlp.gate.e_score_correction_bias", .{}),
-        .latent_down = try nm.bf(&.{ l, d }, "mlp.routed_expert_down_proj.weight", .{}),
-        .latent_up = try nm.bf(&.{ d, l }, "mlp.routed_expert_up_proj.weight", .{}),
+        .latent_down = try nm.proj(l, d, "mlp.routed_expert_down_proj"),
+        .latent_up = try nm.proj(d, l, "mlp.routed_expert_up_proj"),
         .gate_up = try nm.bf(&.{ e, 2 * w, l }, "mlp.experts.gate_up_proj", .{}),
         .down = try nm.bf(&.{ e, l, w }, "mlp.experts.down_proj", .{}),
         .shared = .{
-            .gate = try nm.bf(&.{ shared_w, d }, "mlp.shared_experts.gate_proj.weight", .{}),
-            .up = try nm.bf(&.{ shared_w, d }, "mlp.shared_experts.up_proj.weight", .{}),
-            .down = try nm.bf(&.{ d, shared_w }, "mlp.shared_experts.down_proj.weight", .{}),
+            .gate = try nm.proj(shared_w, d, "mlp.shared_experts.gate_proj"),
+            .up = try nm.proj(shared_w, d, "mlp.shared_experts.up_proj"),
+            .down = try nm.proj(d, shared_w, "mlp.shared_experts.down_proj"),
             .post_norm = try nm.bf(&.{d}, "mlp.combine_output_norm.weight", .{}),
         },
+    };
+}
+
+fn moeQuant(nm: *Names, text: Text) !QuantMoe {
+    const e: usize = text.n_routed_experts;
+    const w: usize = text.moe_intermediate_size;
+    const l: usize = text.routed_expert_hidden_size;
+    const d: usize = text.hidden_size;
+    const shared_w: usize = @as(usize, text.moe_intermediate_size) * text.n_shared_experts;
+    return .{
+        .router = try nm.bf(&.{ e, d }, "mlp.gate.weight", .{}),
+        .bias = try nm.f32s(&.{e}, "mlp.gate.e_score_correction_bias", .{}),
+        .latent_down = try nm.proj(l, d, "mlp.routed_expert_down_proj"),
+        .latent_up = try nm.proj(d, l, "mlp.routed_expert_up_proj"),
+        .shared = .{
+            .gate = try nm.proj(shared_w, d, "mlp.shared_experts.gate_proj"),
+            .up = try nm.proj(shared_w, d, "mlp.shared_experts.up_proj"),
+            .down = try nm.proj(d, shared_w, "mlp.shared_experts.down_proj"),
+            .post_norm = try nm.bf(&.{d}, "mlp.combine_output_norm.weight", .{}),
+        },
+        .ck = nm.ck,
+        .layer = nm.i,
+        .experts = e,
+        .width = w,
+        .latent = l,
     };
 }
 
@@ -263,8 +383,22 @@ fn engramTensors(nm: *Names, text: Text, number: u32, stored: Stored) !Engram {
     const rows = try text.engramRows(number);
     var g: Engram = undefined;
     g.table_scale = null;
+    g.table_bias = null;
     switch (stored) {
-        .fp8, .radix41, .bf16 => g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{}),
+        .fp8, .radix41, .bf16, .exl3, .fitq2 => {
+            const tw = try nm.ck.get(try nm.name(p ++ "multi_head_embedding.embedding.weight", .{}));
+            if (tw.dtype == .u32) {
+                const prefix = try nm.name(p ++ "multi_head_embedding.embedding", .{});
+                var own: [192]u8 = undefined;
+                @memcpy(own[0..prefix.len], prefix);
+                const aff = try readAffine(nm.ck, own[0..prefix.len], rows, head_dim, 32);
+                g.table = aff.words;
+                g.table_scale = aff.scales;
+                g.table_bias = aff.biases;
+            } else {
+                g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{});
+            }
+        },
         .nvfp4 => {
             g.table = try nm.t(.f8_e4m3, &.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{});
             g.table_scale = try nm.bf(&.{rows}, p ++ "multi_head_embedding.embedding.weight_scale_inv", .{});
@@ -272,10 +406,10 @@ fn engramTensors(nm: *Names, text: Text, number: u32, stored: Stored) !Engram {
     }
     g.map = try nm.t(.i32, &.{text.engram_lookup_table_size}, p ++ "lookup_table", .{});
     for (&g.head_norms, 0..) |*n, h| n.* = try nm.bf(&.{head_dim}, p ++ "lookup_per_head_norms.{d}.weight", .{h});
-    g.value = try nm.bf(&.{ d, k }, p ++ "value_proj.weight", .{});
+    g.value = try nm.proj(d, k, p ++ "value_proj");
     g.value_bias = try nm.bf(&.{d}, p ++ "value_proj.bias", .{});
     for (0..4) |s| {
-        g.keys[s] = try nm.bf(&.{ d, k }, p ++ "key_projs.{d}.weight", .{s});
+        g.keys[s] = try nm.projFmt(d, k, p ++ "key_projs.{d}", .{s});
         g.key_biases[s] = try nm.bf(&.{d}, p ++ "key_projs.{d}.bias", .{s});
         g.norm_keys[s] = try nm.bf(&.{d}, p ++ "norm_key.{d}.weight", .{s});
         g.norm_queries[s] = try nm.bf(&.{d}, p ++ "norm_query.{d}.weight", .{s});
@@ -308,11 +442,11 @@ pub fn layerAs(ck: *Checkpoint, text: Text, i: usize, stored: Stored) !Layer {
             .{ .dense4 = try nvfp4.dense(ck, text, i) }
         else
             .{ .moe4 = try nvfp4.moe(ck, text, i) }) else if (text.mlp_layer_types[i] == .dense) .{ .dense = .{
-            .gate = try nm.bf(&.{ text.intermediate_size, d }, "mlp.gate_proj.weight", .{}),
-            .up = try nm.bf(&.{ text.intermediate_size, d }, "mlp.up_proj.weight", .{}),
-            .down = try nm.bf(&.{ d, text.intermediate_size }, "mlp.down_proj.weight", .{}),
+            .gate = try nm.proj(text.intermediate_size, d, "mlp.gate_proj"),
+            .up = try nm.proj(text.intermediate_size, d, "mlp.up_proj"),
+            .down = try nm.proj(d, text.intermediate_size, "mlp.down_proj"),
             .post_norm = try nm.bf(&.{d}, "mlp.post_fc2_norm.weight", .{}),
-        } } else if (stored == .bf16) .{ .moe_bf16 = try moeBf16(&nm, text) } else .{ .moe = try moe(&nm, text) },
+        } } else if (stored == .bf16) .{ .moe_bf16 = try moeBf16(&nm, text) } else if (stored == .exl3) .{ .moe_exl3 = try moeQuant(&nm, text) } else if (stored == .fitq2) .{ .moe_fitq2 = try moeQuant(&nm, text) } else .{ .moe = try moe(&nm, text) },
         .engram = if (has_engram) try engramTensors(&nm, text, one_based, stored) else null,
     };
 }
@@ -326,10 +460,17 @@ pub fn top(ck: *Checkpoint, text: Text) !Top {
 pub fn topAs(ck: *Checkpoint, text: Text, stored: Stored) !Top {
     const m: usize = text.hc_mult;
     const d: usize = text.hidden_size;
+    const embed = try readProj(ck, "model.embed_tokens", text.vocab_size, d);
+    if (embed == .fp8) return error.UnsupportedQuantization;
+    const head_w = try ck.get("lm_head.weight");
+    const head: HeadProj = if (head_w.dtype == .u32)
+        .{ .affine = try readAffine(ck, "lm_head", text.vocab_size, d, 64) }
+    else
+        .{ .tensor = try ck.expect("lm_head.weight", if (stored == .nvfp4) .f32 else .bf16, &.{ text.vocab_size, d }) };
     return .{
-        .embed = try ck.expect("model.embed_tokens.weight", .bf16, &.{ text.vocab_size, d }),
+        .embed = embed,
         .norm = try ck.expect("model.norm.weight", .bf16, &.{d}),
-        .head = try ck.expect("lm_head.weight", if (stored == .nvfp4) .f32 else .bf16, &.{ text.vocab_size, d }),
+        .head = head,
         .hc_head = .{
             .fn_ = try ck.expect("model.hc_head.hc_head_fn", .f32, &.{ m, m * d }),
             .base = try ck.expect("model.hc_head.hc_head_base", .f32, &.{m}),
@@ -358,14 +499,37 @@ pub fn checkStored(ck: *Checkpoint, text: Text, stored: Stored) !void {
             const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.weight", .{first});
             if (!ck.has(name)) return error.UnsupportedQuantization;
         },
+        .exl3 => {
+            const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.trellis", .{first});
+            if (!ck.has(name)) return error.UnsupportedQuantization;
+        },
+        .fitq2 => {
+            const idx = ck.fitq orelse return error.UnsupportedQuantization;
+            const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.weight", .{first});
+            if (idx.find(name) == null) return error.UnsupportedQuantization;
+        },
     }
 }
 
+pub const LoadedFormats = struct {
+    fp4: bool = false,
+    bf16: bool = false,
+    exl3: bool = false,
+    fitq2: bool = false,
+};
+
 /// The build's MLP storage, verified against loaded kernels (`fp4_loaded`, `bf16_loaded`) and tensors.
 pub fn storedFor(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ck: *Checkpoint, text: Text, fp4_loaded: bool, bf16_loaded: bool) !Stored {
+    return storedForEx(gpa, io, dir, ck, text, .{ .fp4 = fp4_loaded, .bf16 = bf16_loaded });
+}
+
+/// Extended `storedFor` covering EXL3 and FITQ 2.0 routed expert formats.
+pub fn storedForEx(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ck: *Checkpoint, text: Text, loaded: LoadedFormats) !Stored {
     const stored = try Stored.read(gpa, io, dir);
-    if ((stored == .nvfp4 or stored == .radix41) and !fp4_loaded) return error.FormatNotLoaded;
-    if (stored == .bf16 and !bf16_loaded) return error.FormatNotLoaded;
+    if ((stored == .nvfp4 or stored == .radix41) and !loaded.fp4) return error.FormatNotLoaded;
+    if (stored == .bf16 and !loaded.bf16) return error.FormatNotLoaded;
+    if (stored == .exl3 and !loaded.exl3) return error.FormatNotLoaded;
+    if (stored == .fitq2 and !loaded.fitq2) return error.FormatNotLoaded;
     try checkStored(ck, text, stored);
     return stored;
 }

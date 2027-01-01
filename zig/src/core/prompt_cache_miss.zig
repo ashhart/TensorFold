@@ -44,23 +44,34 @@ pub const Ring = struct {
     written: u32 = 0,
     records: [slots]Record = @splat(.{}),
 
-    pub fn keyOf(tokens: []const u32) u64 {
-        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(tokens));
+    pub fn keyOf(salt: ?u64, tokens: []const u32) u64 {
+        var h = std.hash.Wyhash.init(0);
+        h.update(std.mem.asBytes(&@as(u8, @intFromBool(salt != null))));
+        if (salt) |value| h.update(std.mem.asBytes(&value));
+        h.update(std.mem.sliceAsBytes(tokens));
+        return h.final();
     }
 
-    pub fn note(r: *Ring, tokens: []const u32, at: u32, cause: Reason) void {
+    pub fn note(r: *Ring, salt: ?u64, tokens: []const u32, at: u32, cause: Reason) void {
         if (tokens.len == 0) return;
         r.written += 1;
-        r.records[r.next] = .{ .key = keyOf(tokens), .at = at, .len = @intCast(tokens.len), .cause = cause, .seq = r.written };
+        r.records[r.next] = .{ .key = keyOf(salt, tokens), .at = at, .len = @intCast(tokens.len), .cause = cause, .seq = r.written };
         r.next = (r.next + 1) % slots;
     }
 
-    /// The longest record this prompt's path would have matched, or null.
-    pub fn held(r: *const Ring, prompt: []const u32) ?Record {
+    /// Zero all removal records so confidential sessions retain no prefix hashes.
+    pub fn wipe(r: *Ring) void {
+        std.crypto.secureZero(u8, std.mem.asBytes(&r.records));
+        r.next = 0;
+        r.written = 0;
+    }
+
+    /// The longest record this prompt's path and salt would have matched, or null.
+    pub fn held(r: *const Ring, salt: ?u64, prompt: []const u32) ?Record {
         var best: ?Record = null;
         for (r.records) |rec| {
             if (rec.key == 0 or rec.len > prompt.len) continue;
-            if (keyOf(prompt[0..rec.len]) != rec.key) continue;
+            if (keyOf(salt, prompt[0..rec.len]) != rec.key) continue;
             if (best == null or rec.len > best.?.len or (rec.len == best.?.len and rec.seq > best.?.seq)) best = rec;
         }
         return best;
@@ -87,6 +98,7 @@ pub fn derive(s: *const pc.Store, prompt: []const u32, starts: []const u32, span
     var kept: u32 = 0;
     var request: u32 = 0;
     for (s.by_position.items) |e| { // longest first, as find walks them
+        if (e.salt != s.salt) continue;
         if (e.expired) {
             const common = @min(e.tokens.len, prompt.len);
             if (common == 0) continue;
@@ -139,7 +151,7 @@ pub fn derive(s: *const pc.Store, prompt: []const u32, starts: []const u32, span
         // this state passes every check, so find() would have returned it (or a longer one did)
         if (cause == null and e.at > n) n = e.at;
     }
-    if (cause == null) if (s.ring.held(prompt)) |rec| {
+    if (cause == null) if (s.ring.held(s.salt, prompt)) |rec| {
         if (rec.at > resumed) { // a removed state is a miss only when it resumed further than this lookup
             cause = rec.cause;
             n = rec.at;
@@ -162,4 +174,23 @@ pub fn derive(s: *const pc.Store, prompt: []const u32, starts: []const u32, span
 fn lastUserStart(starts: []const u32, prompt_len: usize) u32 {
     if (starts.len == 0) return @intCast(prompt_len);
     return starts[starts.len - 1];
+}
+
+/// Reconcile a refused restore into lookup miss, counters, and why (including when confidential_keep disables rings).
+pub fn applyRestoreFailure(s: *pc.Store, l: *pc.Lookup, failed_at: u32) void {
+    if (l.miss) |*m| {
+        if (m.reason != .restore_failed) {
+            if (m.reason != .none and s.miss_counts[@backingInt(m.reason)] > 0) s.miss_counts[@backingInt(m.reason)] -= 1;
+            s.miss_counts[@backingInt(Reason.restore_failed)] += 1;
+            m.reason = .restore_failed;
+        }
+        if (failed_at > m.shared_len) {
+            m.shared_len = failed_at;
+            m.lost = m.shared_len -| m.resumed_len;
+        }
+    }
+    if (failed_at > l.why.resumed) {
+        if (l.why.reason != .restore_failed) l.why.reason = .restore_failed;
+        if (failed_at > l.why.shared) l.why.shared = failed_at;
+    }
 }

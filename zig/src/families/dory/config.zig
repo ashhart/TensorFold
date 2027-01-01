@@ -320,7 +320,9 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, why: *Why) !Config 
         .quant = try quantOf(o, why),
     };
     c.gate_init = if (o.get("attention_output_gate_logit_scale_init")) |g| (if (g == .null) @sqrt(@as(f64, @floatFromInt(c.hidden))) else try number(o, "attention_output_gate_logit_scale_init", why)) else @sqrt(@as(f64, @floatFromInt(c.hidden)));
-    if (c.sublayers > max_sublayers or c.input + c.recurrent + c.output != c.sublayers) {
+    const sum_in_rec = std.math.add(usize, c.input, c.recurrent) catch null;
+    const sum_all = if (sum_in_rec) |v| std.math.add(usize, v, c.output) catch null else null;
+    if (c.sublayers > max_sublayers or sum_all == null or sum_all.? != c.sublayers) {
         why.set("{d} sublayers against {d} input, {d} recurrent and {d} output (at most {d})", .{ c.sublayers, c.input, c.recurrent, c.output, max_sublayers });
         return error.BadConfig;
     }
@@ -360,8 +362,12 @@ pub fn checkShapes(c: Config, why: *Why) !void {
         why.set("head dim {d}, {d} query heads over {d} key heads: this engine takes head dim 256 and up to 16 query heads a key head", .{ c.head_dim, c.heads, c.kv_heads });
         return error.UnsupportedShapes;
     }
-    for ([_]usize{ c.hidden, c.intermediate, c.qDim() }) |w| if (w % 64 != 0 or w > max_width) {
-        why.set("hidden {d}, intermediate {d}, attention {d}: the rows kernels take multiples of 64 up to {d}", .{ c.hidden, c.intermediate, c.qDim(), max_width });
+    const q_dim = std.math.mul(usize, c.heads, c.head_dim) catch {
+        why.set("attention width overflows for {d} query heads and head dim {d}", .{ c.heads, c.head_dim });
+        return error.UnsupportedShapes;
+    };
+    for ([_]usize{ c.hidden, c.intermediate, q_dim }) |w| if (w % 64 != 0 or w > max_width) {
+        why.set("hidden {d}, intermediate {d}, attention {d}: the rows kernels take multiples of 64 up to {d}", .{ c.hidden, c.intermediate, q_dim, max_width });
         return error.UnsupportedShapes;
     };
     if (c.window < 2) {
@@ -553,4 +559,17 @@ test "the MXFP8 quantization_config parses to mxfp8; group 16, 4-bit and other c
     const int4 = try std.mem.replaceOwned(u8, testing.allocator, mx, "mxfp8-quantized", "int4-quantized");
     defer testing.allocator.free(int4);
     try refused(int4, error.UnsupportedQuantization, "mxfp8");
+}
+
+test "dory config: overflowing sublayer sum and query width refuse cleanly" {
+    const t = try pinnedText(testing.allocator);
+    defer testing.allocator.free(t);
+    const sum_bad = try std.mem.replaceOwned(u8, testing.allocator, t, "\"n_input_layers\": 16, \"n_recurrent_layers\": 40, \"n_output_layers\": 16", "\"n_input_layers\": 9223372036854775807, \"n_recurrent_layers\": 9223372036854775807, \"n_output_layers\": 9223372036854775807");
+    defer testing.allocator.free(sum_bad);
+    try refused(sum_bad, error.BadConfig, "sublayers");
+    var why: Why = .{};
+    var wide = try parse(testing.allocator, t, &why);
+    wide.heads = 100000000000000000;
+    wide.kv_heads = 100000000000000000;
+    try testing.expectError(error.UnsupportedShapes, checkShapes(wide, &why));
 }

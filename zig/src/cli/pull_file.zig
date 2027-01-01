@@ -3,6 +3,7 @@ const std = @import("std");
 const platform = @import("sys");
 const hub = @import("hub.zig");
 const route = @import("pull_route.zig");
+const cancellation = @import("pull_cancel.zig");
 const Allocator = std.mem.Allocator;
 const Auth = @import("pull_auth.zig").Auth;
 
@@ -107,13 +108,11 @@ pub fn downloadRetrying(a: Allocator, io: std.Io, client: *std.http.Client, auth
     var attempt: u32 = 1;
     var resumes: u32 = 0;
     while (true) : (attempt += 1) {
-        try @import("pull_cancel.zig").check(io);
+        try cancellation.check(io);
         const stalls = route.stalls();
         if (download(a, io, client, auth, out, url, blobs_dir, e)) |name| return name else |err| {
-            if (err == error.HubCredentialBody) {
-                std.Io.Dir.cwd().deleteFile(io, try partialPath(a, blobs_dir, e)) catch {};
-                return err;
-            }
+            if (err == error.HubCredentialBody) std.Io.Dir.cwd().deleteFile(io, try partialPath(a, blobs_dir, e)) catch {};
+            if (err == error.HubCredentialBody or err == error.Canceled) return err;
             if (err == error.SymlinkEscape or err == error.HubMissingDigest or err == error.SnapshotPath) return err;
             if (route.stalls() != stalls) { // no bytes within the stall timeout: resume from the .incomplete bytes now
                 resumes += 1;
@@ -222,7 +221,10 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
             offset += bytes.len;
         }
         r.toss(left.len);
-        _ = got catch |err| if (err == error.EndOfStream) break else return error.ReadFailed;
+        _ = got catch |err| switch (err) {
+            error.EndOfStream => break,
+            error.ReadFailed => return if (cancellation.requested()) error.Canceled else error.ReadFailed,
+        };
     }
     const total = offset;
     if (total != e.size) return error.SizeMismatch;
@@ -585,13 +587,12 @@ pub fn parseHex(comptime n: usize, text: []const u8) ?[n]u8 {
     _ = std.fmt.hexToBytes(&out, text) catch return null;
     return out;
 }
-
 pub fn readCapped(a: Allocator, reader: anytype, limit: usize) ![]u8 {
     var body: std.ArrayList(u8) = .empty;
     errdefer body.deinit(a);
     var chunk: [16 << 10]u8 = undefined;
     while (true) {
-        const n = reader.readSliceShort(&chunk) catch return error.HubUnreachable;
+        const n = reader.readSliceShort(&chunk) catch return if (cancellation.requested()) error.Canceled else error.HubUnreachable;
         if (n == 0) return body.toOwnedSlice(a);
         if (n > limit -| body.items.len) return error.HubTooLarge;
         try body.appendSlice(a, chunk[0..n]);

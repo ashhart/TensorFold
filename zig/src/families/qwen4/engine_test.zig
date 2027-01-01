@@ -20,8 +20,12 @@ pub const B = struct {
     mapped_bytes: usize = 0,
     maps: usize = 0,
     reads: usize = 0, // host reads: each waits for queued device work on a real backend
+    longest: u64 = std.math.maxInt(u64), // the most bytes one buffer of the device holds
     pub fn allocationBytes(n: usize) !u64 {
         return n;
+    }
+    pub fn longestBuffer(b: *const B) u64 {
+        return b.longest;
     }
     pub fn allocate(b: *B, n: usize) !Buffer {
         if (b.fail_alloc == b.allocs + 1) return error.PlantedAllocation;

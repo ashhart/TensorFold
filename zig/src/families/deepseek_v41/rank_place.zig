@@ -8,11 +8,12 @@ pub const Place = struct {
     rank: u32,
     master: ?[]const u8 = null,
     port: u16,
+    encrypt_link: bool = false,
 
     /// The place serve's flags name (--tp, --rank or --confidential, one rank); null: the TF_TP_* settings as before.
     pub fn of(o: api.Open) ?Place {
-        if (!o.given.tp and !o.given.rank and !o.confidential) return null; // the transport's own default is two ranks
-        return .{ .world = o.tp, .rank = o.rank, .master = if (o.master.len > 0) o.master else null, .port = o.master_port };
+        if (!o.given.tp and !o.given.rank and !o.confidential and !o.encrypt_link) return null; // the transport's own default is two ranks
+        return .{ .world = o.tp, .rank = o.rank, .master = if (o.master.len > 0) o.master else null, .port = o.master_port, .encrypt_link = o.encrypt_link };
     }
 
     /// --master without --tp or --rank: the TF_TP_* place would drop it, so it is refused by name.
@@ -24,6 +25,7 @@ pub const Place = struct {
     pub fn config(p: Place) !tp.Config {
         var c = try tp.Config.fromEnvFor(p.world, p.rank);
         if (p.master) |m| c.master = m;
+        c.encrypt_link = p.encrypt_link;
         if (@import("sys").environment.Process.get(.{}, "TF_TP_PORT") == null) {
             if (p.port < 1 or p.port > 65535 - 8) return error.BadSetting;
             c.port = p.port;
@@ -32,6 +34,15 @@ pub const Place = struct {
         return c;
     }
 };
+
+/// TF_TP_KERNEL_IMAGE's RoCE kernels; unset: none, or under --encrypt-link the built-in ones (no TF_* there).
+pub fn kernelImage(a: std.mem.Allocator, io: std.Io, encrypt_link: bool, staged: bool) ![]const u8 {
+    // their own links are not sealed
+    if (encrypt_link and staged) return error.EncryptLinkPipelineStage;
+    if (@import("sys").environment.Process.get(.{}, "TF_TP_KERNEL_IMAGE")) |p|
+        return std.Io.Dir.cwd().readFileAllocOptions(io, p, a, .limited(1 << 26), .@"16", null);
+    return if (encrypt_link) @import("tp_kernel").mailbox else &.{};
+}
 
 test "DeepSeek rank place: serve's rank flags name it, and without them the TF_TP_* settings do" {
     const env = @import("sys").environment.Process{};
@@ -55,6 +66,10 @@ test "DeepSeek rank place: serve's rank flags name it, and without them the TF_T
     const confidential = Place.of(.{ .dir = "d", .model_type = "deepseek_v41", .confidential = true }).?;
     try std.testing.expectEqual(@as(u32, 1), (try confidential.config()).world);
     try std.testing.expectEqual(@as(u32, 0), (try confidential.config()).rank);
+    // --encrypt-link reaches the transport, and alone places one rank, which the transport then refuses
+    const sealed = Place.of(.{ .dir = "d", .model_type = "deepseek_v41", .encrypt_link = true }).?;
+    try std.testing.expect((try sealed.config()).encrypt_link);
+    try std.testing.expectEqual(@as(u32, 1), (try sealed.config()).world);
     // a rank outside the world is refused by the transport's own check
     try std.testing.expectError(error.BadSetting, (Place{ .world = 1, .rank = 1, .port = 29551 }).config());
     // --master alone would be dropped for the TF_TP_* place: refused by name, and taken with --tp

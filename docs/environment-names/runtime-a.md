@@ -146,6 +146,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_TP` | release, tool, test | loads |
 | `TF_FLASHNEXT_TP_HOST_NAP` | release, tool, test | other |
 | `TF_FLASHNEXT_TP_SHARED_DRAWS` | release, tool, test | other |
+| `TF_FLASHNEXT_TP_SHARED_MTP` | release, tool, test | other |
 | `TF_FLASHNEXT_VERIFY_HOST_LOGITS` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_AHEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_WARM_ASYNC` | release, tool, test | other |
@@ -263,6 +264,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_HY4_COPIES` | release, tool, test | other |
 | `TF_HY4_DFLY` | release, tool, test | other |
 | `TF_HY4_DFLY_FP8_HEAD` | release, tool, test | other |
+| `TF_HY4_DFLY_FP8_LAYERS` | release, tool, test | other |
 | `TF_HY4_DFLY_GRAPH` | release, tool, test | other |
 | `TF_HY4_DRAFT_BITS` | release, tool, test | other |
 | `TF_HY4_ENGRAM` | release, tool, test | other |
@@ -342,6 +344,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_METAL4` | release, tool, test | other |
 | `TF_METAL4_SPIN_US` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
+| `TF_METAL_FP8_NAX41` | release, tool, test | other |
 | `TF_METAL_IDLE_RESIDENCY_HOLD` | release, tool, test | other |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |

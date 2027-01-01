@@ -12,6 +12,8 @@ pub const Views = struct {
     /// This file's own count of mappings made; `clock` points here until a checkpoint shares one count among its files.
     ticks: u64 = 0,
     clock: *u64 = undefined,
+    /// The file's length when it was opened, as a whole map's own length is.
+    size: usize = 0,
 
     /// Per-tensor maps go through POSIX mmap; a Windows build refuses the lazy open by name.
     pub const supported = builtin.os.tag != .windows;

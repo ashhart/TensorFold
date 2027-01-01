@@ -5,6 +5,14 @@ const std = @import("std");
 /// Rows per wide MoE chunk group (matches `dense.Shape.wide.rows()`).
 pub const wide_rows: usize = 16;
 
+/// Bitmask of `pairBit` indices supported by compiled Metal shaders.
+pub const supported_pair_mask: u32 = 0x0000_7FFF;
+
+/// Returns true iff `(bpw_x2, cb)` is supported by compiled Metal shaders.
+pub fn supportedRateCodebook(comptime utq: type, bpw_x2: u8, cb: utq.CodebookId) bool {
+    return utq.luts.core15RateCodebook(bpw_x2, cb);
+}
+
 /// Exact C-ABI per-expert descriptor matching `UtqExpertDesc` in `utq_moe.metal`.
 pub const ExpertDesc = extern struct {
     word_off: u64,
@@ -91,7 +99,7 @@ pub fn planBytes(comptime utq: type, a: std.mem.Allocator, io: std.Io, dir: []co
         var needs_realign = false;
         var cursor: usize = 0;
         for (vals) |e| {
-            if (e.kind == .embedding or !std.mem.eql(u8, e.shard_rel, rel)) continue;
+            if (e.kind == .embedding or utq.plan.isExcludedNonText(e.prefix) or !std.mem.eql(u8, e.shard_rel, rel)) continue;
             const ds = std.math.cast(usize, e.data_start) orelse return error.Overflow;
             if (data_start) |prev| {
                 if (prev != ds) return error.InvalidDataOffsets;

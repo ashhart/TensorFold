@@ -45,14 +45,12 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/cpu_weights.zig", "core/csa2_prune", "core/cta_raster",
     "core/cuda_vmm_sleep_cuda.zig", "core/cuda_vmm_sleep_fake.zig", "core/decode_graph",
     "core/decode_os", "core/dense_ref.zig", "core/derive",
-    "core/digest_throughput.zig", "core/draft_tree_budget", "core/eaq_container.zig",
+    "core/digest_throughput.zig", "core/draft_tree_budget",
     "core/embed_ref.zig", "core/entropy_weight.zig", "core/entropy_weight_metal.zig",
     "core/env_seam", "core/exl3_core_exports.zig", "core/exl3_fast_baseline.zig",
     "core/exl3_fast_prompt_pairs.zig", "core/exl3_fast_test_support.zig", "core/exl3_nax_int8.zig",
     "core/exl3_ngram_k4_golden.zig", "core/exlr8_contract_exports.zig", "core/exlr8_dump.zig",
     "core/exlr8_metal.zig", "core/exlr8_native_vectors.zig", "core/exlr8_v4_vectors.zig",
-    "core/expert_strip.zig", "core/expert_strip_accounting.zig", "core/expert_strip_plan.zig",
-    "core/expert_strip_queue.zig", "core/expert_strip_reader.zig", "core/expert_strip_types.zig",
     "core/fluid", "core/fused_epilogue.zig", "core/gdn_prep_ref.zig",
     "core/gguf_repack_ref.zig", "core/gguf_row_projection.zig", "core/graph_tp",
     "core/gumbel_verify", "core/hetero_tp_plan", "core/idle_residency_hold.zig",
@@ -68,7 +66,7 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/scope", "core/shared_kv.zig", "core/shared_kv_digest.zig",
     "core/sioq_loader.zig", "core/sioq_v098_c12.zig", "core/sioq_v098_hi.zig",
     "core/sioq_v098_reader.zig", "core/sioq_v098_tier_sizes.zig", "core/sioq_v098_types.zig",
-    "core/sioq_v098_validate.zig", "core/stream_load", "core/stream_load_files.zig",
+    "core/sioq_v098_validate.zig",
     "core/suffix_drafter", "core/tfq5_moe_group_emu.zig", "core/tier_hud",
     "core/tier_residency", "core/tp_reduce", "core/tune_runner.zig",
     "core/tune_select.zig", "core/ue8m0_codec", "core/verify_seal",
@@ -77,7 +75,7 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/w4a8_nax.zig", "core/warm_pool", "core/weight_only_cuda.zig",
     "core/weight_only_metal.zig", "core/weight_readout", "core/workspace_draft",
     "core/wsp_metal.zig", "core/wsp_metal_contract.zig", "core/wsp_readout.zig",
-    "core/y4m.zig", "core/zero_trust", "formats/tfimage",
+    "core/y4m.zig", "core/zero_trust",
 })
 
 

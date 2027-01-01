@@ -263,9 +263,9 @@ pub fn validateDSpark(
 /// The drafter a folder's config.json names; DSpark is everything else, as the loaders' fallback always was.
 pub const Kind = enum { dflash2, semiar, dspark };
 
-/// The refusal every engine gives a Semi-AR drafter until one serves the architecture.
+/// The Metal implementation borrows the NVFP4 target's BF16 tables.
 pub fn semiARProblem(a: std.mem.Allocator) ![]const u8 {
-    return std.fmt.allocPrint(a, "--drafter: no native Inkling 2 Mini engine serves {s} drafters yet ({s})", .{ semiar.architecture, @errorName(error.SemiARArchitectureUnsupported) });
+    return std.fmt.allocPrint(a, "--drafter: {s} requires an NVFP4 Inkling 2 Mini target on Metal ({s})", .{ semiar.architecture, @errorName(error.SemiARArchitectureUnsupported) });
 }
 
 /// Says which drafter `dir`'s config.json names, read once, before an engine forks on DFlash2 or DSpark.

@@ -220,3 +220,7 @@ test "Qwen4 packed experts select the routed graph and refuse different router s
     try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, altered, &problem));
     try std.testing.expectEqualStrings("norm_topk_prob", problem.name());
 }
+
+test "Qwen4 admission: ple_embed_dim exceeding u32 refuses by name" {
+    try changed("ple_embed_dim", .{ .integer = 4294967296 }, "ple_embed_dim");
+}

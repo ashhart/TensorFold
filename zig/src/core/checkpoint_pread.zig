@@ -87,11 +87,11 @@ pub fn openLazy(comptime Ck: type, gpa: std.mem.Allocator, io: Io, dir: []const 
     var ck: Ck = .{ .gpa = gpa, .io = io };
     errdefer ck.close();
     try ck.files.ensureTotalCapacityPrecise(gpa, plan.paths.len);
-    for (plan.paths) |p| {
-        ck.files.appendAssumeCapacity(try st.File.openLazyPrefixes(gpa, io, p, prefixes));
-        // one count of mappings for the whole checkpoint, kept by its first file
-        ck.files.items[ck.files.items.len - 1].lazy.?.clock = ck.files.items[0].lazy.?.clock;
-    }
+    try @import("checkpoint_open_shards.zig").openAll(gpa, io, plan.paths, prefixes, .lazy, &ck.files);
+    // one count of mappings for the whole checkpoint, kept by its first file
+    if (ck.files.items.len > 1) for (ck.files.items[1..]) |*f| {
+        f.lazy.?.clock = ck.files.items[0].lazy.?.clock;
+    };
     try plan.bind(ck.files.items, prefixes);
     try @import("checkpoint_entropy.zig").attach(&ck, 0);
     return ck;

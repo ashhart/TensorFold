@@ -1,4 +1,18 @@
+const std_root = @import("std");
 const flashnext_geom = @import("cuda_shape.zig");
+
+pub const tp_shared_mtp = "TF_FLASHNEXT_TP_SHARED_MTP";
+/// The switch read once a process: 0 unread, 1 off, 2 on (tests store 1 or 2 here).
+pub var tp_shared_mtp_state = std_root.atomic.Value(u8).init(0);
+
+/// TF_FLASHNEXT_TP_SHARED_MTP=1: at CUDA TP=2 with multiple lanes, retain Flash Next's untimed shared MTP policy.
+pub fn tpSharedMtp() bool {
+    const seen = tp_shared_mtp_state.load(.monotonic);
+    if (seen != 0) return seen == 2;
+    const on = @import("sys").environment.read(bool, tp_shared_mtp, false) catch false;
+    tp_shared_mtp_state.store(if (on) 2 else 1, .monotonic);
+    return on;
+}
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
@@ -82,9 +96,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
         }
 
-        /// Keep Flash Next's served node-chance policy only when the single-rank MTP sweep was deliberately off.
+        /// Keep Flash Next's served node-chance policy at 1 rank (or 2 ranks when TF_FLASHNEXT_TP_SHARED_MTP=1).
         pub fn sharedMtp(m: *lanes.Model, requested: bool, ranks: usize) void {
-            if (!std.meta.eql(S, flashnext_geom.flashnext) or requested or ranks != 1) return;
+            const ranks_ok = ranks == 1 or (ranks == 2 and tpSharedMtp());
+            if (!std.meta.eql(S, flashnext_geom.flashnext) or requested or !ranks_ok) return;
             if (!m.mtp or !m.draft_probabilities or m.shared_costs.len != 0) return;
             m.shared_heads = true;
             m.shared_price_policy = .flashnext_cuda_mtp;

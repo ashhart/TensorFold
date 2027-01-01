@@ -264,6 +264,23 @@ struct UtqExpertDesc {
     uint lut;
 };
 
+// Hoist the 5 common routed codebook descriptors out of the tile loop; keep all others on the generic path.
+template <typename X>
+static inline float utq_pe_chunk(const device uint* row, const device char* lut, UtqCode code,
+                                uint lane, uint n_cb, X x, uint sg) {
+    if (code.bpw_x2 == 5u && code.cb_shift == 25u && code.lut_off == 0u)
+        return utq_chunk_sum(UtqTrellis(row, lut, UtqCode{5u, 25u, 0u}, lane), n_cb, x, sg);
+    if (code.bpw_x2 == 6u && code.cb_shift == 25u && code.lut_off == 0u)
+        return utq_chunk_sum(UtqTrellis(row, lut, UtqCode{6u, 25u, 0u}, lane), n_cb, x, sg);
+    if (code.bpw_x2 == 7u && code.cb_shift == 25u && code.lut_off == 0u)
+        return utq_chunk_sum(UtqTrellis(row, lut, UtqCode{7u, 25u, 0u}, lane), n_cb, x, sg);
+    if (code.bpw_x2 == 8u && code.cb_shift == 22u && code.lut_off == 640u)
+        return utq_chunk_sum(UtqTrellis(row, lut, UtqCode{8u, 22u, 640u}, lane), n_cb, x, sg);
+    if (code.bpw_x2 == 9u && code.cb_shift == 22u && code.lut_off == 640u)
+        return utq_chunk_sum(UtqTrellis(row, lut, UtqCode{9u, 22u, 640u}, lane), n_cb, x, sg);
+    return utq_chunk_sum(UtqTrellis(row, lut, code, lane), n_cb, x, sg);
+}
+
 // Narrow rows with per-expert `(word_off, bpw_x2, codebook)` tables for gate and up.
 [[max_total_threads_per_threadgroup(512)]]
 kernel void utq_moe_gate_up_pe_rows(
@@ -298,10 +315,8 @@ kernel void utq_moe_gate_up_pe_rows(
     const ulong ut = eu.word_off + ulong(tg.x) * n_cb * 4u * cu.bpw_x2;
     threadgroup float gate[16][32];
     threadgroup float up[16][32];
-    const UtqTrellis gw(gate_words + gt, lut_i8, cg, lane);
-    const UtqTrellis uw(up_words + ut, lut_i8, cu, lane);
-    gate[sg][lane] = utq_chunk_sum(gw, n_cb, (threadgroup const bfloat*)xr, sg);
-    up[sg][lane] = utq_chunk_sum(uw, n_cb, (threadgroup const bfloat*)xr, sg);
+    gate[sg][lane] = utq_pe_chunk(gate_words + gt, lut_i8, cg, lane, n_cb, (threadgroup const bfloat*)xr, sg);
+    up[sg][lane] = utq_pe_chunk(up_words + ut, lut_i8, cu, lane, n_cb, (threadgroup const bfloat*)xr, sg);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint r = tg.x * 32u + lane;
     if (sg == 0u && r < a.inter) {
@@ -339,13 +354,25 @@ kernel void utq_moe_down_pe_rows(
     const UtqCode c = utq_code(uint(ed.bpw_x2), uint(ed.shift), ed.lut);
     const ulong dt = ed.word_off + ulong(tg.x) * n_cb * 4u * c.bpw_x2;
     threadgroup float part[16][32];
-    const UtqTrellis w(words + dt, lut_i8, c, lane);
-    part[sg][lane] = utq_chunk_sum(w, n_cb, (threadgroup const bfloat*)xr, sg);
+    part[sg][lane] = utq_pe_chunk(words + dt, lut_i8, c, lane, n_cb, (threadgroup const bfloat*)xr, sg);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint r = tg.x * 32u + lane;
     if (sg == 0u && r < a.hidden) {
         const float sum = utq_fold(part, lane);
         out[ulong(pair) * a.hidden + r] = bfloat((sum * scales[ulong(e) * n_rt * 32u + r]) * UTQ_INV_128);
+    }
+}
+
+// Empty lanes in a partial expert group contribute no output. Keep each live row's existing chunk order.
+static inline void utq_fold_expert(
+    thread const UtqTrellis& weights, uint n_cb, thread const UtqPairs& rows,
+    uint live, threadgroup float* sum, UtqGroup g
+) {
+    switch (live) {
+        case 1: return utq_fold_rows<1>(weights, n_cb, rows, sum, g);
+        case 2: return utq_fold_rows<2>(weights, n_cb, rows, sum, g);
+        case 3: return utq_fold_rows<3>(weights, n_cb, rows, sum, g);
+        default: return utq_fold_live(weights, n_cb, rows, live, sum, g);
     }
 }
 
@@ -382,8 +409,8 @@ kernel void utq_moe_gate_up_pe_wide(
     const ulong gt = eg.word_off + ulong(tg.x) * n_cb * 4u * cg.bpw_x2;
     const ulong ut = eu.word_off + ulong(tg.x) * n_cb * 4u * cu.bpw_x2;
     const UtqPairs rows{x_rot, order + ch.y, a.k_pad, a.top_k, ch.z};
-    utq_fold_live(UtqTrellis(gate_words + gt, lut_i8, cg, lane), n_cb, rows, ch.z, gate, g);
-    utq_fold_live(UtqTrellis(up_words + ut, lut_i8, cu, lane), n_cb, rows, ch.z, up, g);
+    utq_fold_expert(UtqTrellis(gate_words + gt, lut_i8, cg, lane), n_cb, rows, ch.z, gate, g);
+    utq_fold_expert(UtqTrellis(up_words + ut, lut_i8, cu, lane), n_cb, rows, ch.z, up, g);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint r = tg.x * 32u + lane;
     if (r >= a.inter) return;
@@ -421,7 +448,7 @@ kernel void utq_moe_down_pe_wide(
     const UtqCode c = utq_code(uint(ed.bpw_x2), uint(ed.shift), ed.lut);
     const ulong dt = ed.word_off + ulong(tg.x) * n_cb * 4u * c.bpw_x2;
     const UtqPairs rows{a_rot, order + ch.y, a.inter_pad, 1u, ch.z};
-    utq_fold_live(UtqTrellis(words + dt, lut_i8, c, lane), n_cb, rows, ch.z, sum, g);
+    utq_fold_expert(UtqTrellis(words + dt, lut_i8, c, lane), n_cb, rows, ch.z, sum, g);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint r = tg.x * 32u + lane;
     if (r >= a.hidden) return;

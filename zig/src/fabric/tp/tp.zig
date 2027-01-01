@@ -26,6 +26,7 @@ pub const RoceLink = @import("roce_link.zig").Link;
 pub const roce_verbs = @import("roce_verbs.zig");
 pub const roce_pick = @import("roce_pick.zig");
 pub const planlink = @import("planlink.zig");
+pub const link_seal = @import("link_seal.zig");
 pub const Verbs = @import("verbs").Verbs;
 
 pub const Collective = collective.Collective;
@@ -51,7 +52,10 @@ pub const Session = struct {
     /// Brings this rank up in place; `kernel_image` is mailbox.cu's fatbin, empty sends those backends to NCCL.
     pub fn open(s: *Session, d: *const cuda.Driver, requested: Config, kernel_image: []const u8) !void {
         var cfg = requested.resolved();
-        if (try cuda.peer_fabric_policy.forceHost()) cfg.backend = .nccl;
+        const force_host = try cuda.peer_fabric_policy.forceHost();
+        if (cfg.encrypt_link) {
+            cfg = try cfg.sealedLink(kernel_image.len > 0, force_host, link_seal.hardware);
+        } else if (force_host) cfg.backend = .nccl;
         var b = try Bootstrap.open(cfg);
         defer b.close();
         try b.agree(&cfg.digest(), "settings (TF_TP_WORLD, TF_COMM_BACKEND, TF_TP_MAILBOX_MAX_KB, TF_TP_ROCE_RELAY_MAX_KB, TF_TP_ROCE_CHUNKED_KB, TF_TP_FAILFAST, TF_TP_ROCE_WIRE / _FALLBACK, TF_GRAPH_CACHE)");
@@ -91,6 +95,7 @@ pub const Session = struct {
             s.fate.?.onFail(.{ .ctx = s, .call = abortHook });
             try s.fate.?.start();
         }
+        if (cfg.encrypt_link) log.info("[tensorfold] tp: --encrypt-link: every gather crosses RoCE sealed with AES-256-GCM, under a key made at this start", .{});
         log.info("[tensorfold] tp: rank {d} of {d} up ({t}, NCCL {d}, fail-fast {s}, roce fast {s}: {d} poller(s), stagger {d} ns)", .{ cfg.rank, cfg.world, s.comm().kind(), v, if (cfg.failfast) "on" else "off", if (cfg.roce_fast & 1 != 0) "on" else "off", (cfg.roce_fast >> 8) & 0xff, cfg.roce_fast >> 16 });
     }
 
@@ -100,7 +105,7 @@ pub const Session = struct {
         var specs: [roce_verbs.max_hcas]roce_verbs.HcaSpec = undefined;
         var n_specs: usize = 0;
         if (cfg.roce_wire == .verbs) n_specs = try roce_pick.resolve(cfg, b, &specs);
-        const opts: roce.Options = .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n_specs], .traffic_class = cfg.roce_tc, .cpu = roce_cpu, .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks };
+        const opts: roce.Options = .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n_specs], .traffic_class = cfg.roce_tc, .cpu = roce_cpu, .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks, .encrypt = cfg.encrypt_link };
         const r = roce.Roce.init(d, b, image, opts) catch |e| return s.roceFallback(e);
         s.roce = r;
         if (cfg.roce_chunked_bytes > 0 and !r.chunk_abi) {
@@ -109,7 +114,7 @@ pub const Session = struct {
             s.roce = null;
             return error.ChunkAbiMissing;
         }
-        s.route = .{ .small = .{ .roce = r }, .nccl = &s.nccl, .max_bytes = cfg.mailbox_max_bytes, .chunked_bytes = cfg.roce_chunked_bytes };
+        s.route = .{ .small = .{ .roce = r }, .nccl = &s.nccl, .max_bytes = cfg.mailbox_max_bytes, .chunked_bytes = cfg.roce_chunked_bytes, .sealed = cfg.encrypt_link };
         try @import("peer_probe.zig").verify(s, d);
         const good = probe(s, d) catch false;
         var blobs: [bootstrap.max_ranks][]const u8 = undefined;
@@ -225,6 +230,7 @@ test {
     _ = roce_pick;
     _ = @import("roce_pick_relay_test.zig");
     _ = planlink;
+    _ = link_seal;
     _ = @import("roce_guard.zig");
     _ = @import("roce_multi_guard.zig");
     _ = @import("roce_multi_pairs.zig");

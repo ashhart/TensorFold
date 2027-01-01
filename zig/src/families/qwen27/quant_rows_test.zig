@@ -126,7 +126,7 @@ test "a 300-row prompt pass through a 4/5-bit stack equals its rows one at a tim
     }
 }
 
-test "decoded rows of a 4/5-bit stack take one product a lane member and equal their rows one at a time" {
+test "decoded and prompt rows of a 4/5-bit stack take one product a lane member and equal their rows one at a time" {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     var r = try Rig.init();
@@ -146,11 +146,13 @@ test "decoded rows of a 4/5-bit stack take one product a lane member and equal t
     for (runs) |run| if (run.linear.raw == null) {
         widest = @max(widest, run.linear.n);
     };
+    r.kern.stack_rows = false;
     try expectCallEqual(r.device, &r.kern, stack, stack, 17, true);
-    try std.testing.expect(r.kern.stage == null); // prompt rows stay on their switch
+    try std.testing.expect(r.kern.stage == null); // a launch a prompt row
+    r.kern.stack_rows = true;
     for ([_]u32{ 1, 2, 3, 16, 17, 48, 49, 128, 300 }) |count| {
-        try expectCallEqual(r.device, &r.kern, stack, stack, count, false);
-        const staged = if (count > 2) quant_runs.decoded_rows * widest * 2 else 0;
+        for ([_]bool{ false, true }) |prompt| try expectCallEqual(r.device, &r.kern, stack, stack, count, prompt);
+        const staged = if (count > 2) quant_runs.staged_rows * widest * 2 else 0;
         try std.testing.expectEqual(staged, r.kern.stage_bytes); // 0 where a chip keeps every member raw
     }
 }

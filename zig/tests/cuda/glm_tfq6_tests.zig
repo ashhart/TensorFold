@@ -1,4 +1,4 @@
-//! GLM's TFQ v6 experts: `glm-synth`'s shard, and `glm-tfq6-width`: the ranks' width cuts summed against the whole.
+//! GLM's TFQ v6 experts: `glm-synth`'s shard, and `glm-tfq6-width`: the ranks' cuts against the whole, and their loads.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -7,13 +7,13 @@ const fmt = cuda.tfq3_format.tfq6;
 
 const page = 16384;
 
-/// A layer's shard: `experts` of gate and up [inter, dims] and down [dims, inter], random words at 2.5 to 4 bits.
+/// A layer's A8 shard: `experts` of gate and up [inter, dims] and down [dims, inter], random words at 2.5 to 4 bits.
 pub fn write(gpa: std.mem.Allocator, io: std.Io, path: []const u8, experts: usize, dims: usize, inter: usize, rng: std.Random) !void {
     const n = experts * 3;
     const blocks = dims / 128 * (inter / 128);
     const meta_end = std.mem.alignForward(usize, 64 + n * @sizeOf(fmt.Tfp6TensorMeta), page);
     const susv_at = meta_end + std.mem.alignForward(usize, n * blocks * 2, page);
-    const words_at = susv_at + std.mem.alignForward(usize, experts * (2 * dims + inter) * 2, page);
+    const words_at = susv_at + std.mem.alignForward(usize, n * (dims + inter) * 2, page);
     var words: usize = 0;
     for (0..n) |t| words += blocks * 256 * rate(t);
     const out = try gpa.alloc(u8, std.mem.alignForward(usize, words_at + words * 4, page));
@@ -31,7 +31,8 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, path: []const u8, experts: usiz
         .total_scale_halfs = n * blocks,
         .total_weight_words = words,
     }));
-    var su: usize = 0;
+    var half_at: usize = 0;
+    var gate_su: usize = 0;
     var at: usize = 0;
     for (0..n) |t| {
         const down = t % 3 == 2;
@@ -47,18 +48,23 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, path: []const u8, experts: usiz
         m.orig_r = m.r;
         m.orig_c = m.c;
         m.rate_x2 = @intCast(rate(t));
-        m.flags = 1; // S_u, no S_v
+        const signed = t / 3 % 2 == 1; // odd experts have an S_v
+        const shared = t % 3 == 1 and t / 3 % 4 > 1; // half the experts share gate's S_u with up
+        m.flags = fmt.flag_has_su | fmt.flag_a8_hadamard | (if (signed) fmt.flag_has_sv else 0);
         m.sc_off = @intCast(t * blocks);
-        m.su_off = @intCast(su);
-        m.sv_off = fmt.no_vec;
+        m.su_off = @intCast(if (shared) gate_su else half_at);
+        if (t % 3 == 0) gate_su = half_at;
+        const su = half_at;
+        if (!shared) half_at += c;
+        m.sv_off = if (signed) @intCast(half_at) else fmt.no_vec;
+        if (signed) half_at += r;
         m.snr_db = 20;
         m.word_off = at;
         m.word_count = count;
         m.weight_xxh64 = std.hash.XxHash64.hash(0, w);
         @memcpy(out[64 + t * @sizeOf(fmt.Tfp6TensorMeta) ..][0..@sizeOf(fmt.Tfp6TensorMeta)], std.mem.asBytes(&m));
         for (0..blocks) |b| half(out[meta_end + (t * blocks + b) * 2 ..][0..2], 0.001 + 0.002 * rng.float(f32));
-        for (0..c) |k| half(out[susv_at + (su + k) * 2 ..][0..2], 0.5 + rng.float(f32));
-        su += c;
+        for (su..half_at) |k| half(out[susv_at + k * 2 ..][0..2], 0.5 + rng.float(f32));
         at += count;
     }
     _ = try fmt.validateTfp6Shard(out);
@@ -151,13 +157,13 @@ fn chunkCheck(gpu: Gpu, c: anytype, path: []const u8, bytes: []const u8, rng: st
     check.pass("GLM TFQ v6 experts: one launch gives two or four launches' bytes at 513, 520, 528, 600 and {d} rows, whole and at a third of the width, bf16 inputs and A8", .{most});
 }
 
-pub fn widthCheck(gpu: Gpu, checkpoint: []const u8) !void {
+pub fn widthCheck(gpu: Gpu, checkpoint: []const u8, layers: u32) !void {
     const glm = @import("glm_cuda");
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const text = try std.Io.Dir.cwd().readFileAlloc(gpu.io, try std.fs.path.join(a, &.{ checkpoint, "config.json" }), a, .limited(1 << 24));
-    var c = try glm.config.parse(a, text);
+    var c = try glm.config_dsa.of(a, text);
     try check.expect(glm.tfq6.has(a, gpu.io, checkpoint, &c), "no TFQ v6 shard in {s}", .{checkpoint});
     c.enableTfqAlign();
     const i = c.dense_layers;
@@ -201,4 +207,63 @@ pub fn widthCheck(gpu: Gpu, checkpoint: []const u8) !void {
     if (failed) return error.TestFailed;
     check.pass("GLM TFQ v6 experts: TP=1 is the whole upload's bytes, TP=2 and 3 sum to it, at 1, 8 and 600 rows", .{});
     try chunkCheck(gpu, &c, path, bytes, prng.random());
+    try loadCheck(gpu, &c, checkpoint, layers);
+}
+
+fn since(gpu: Gpu, t0: i96) f64 {
+    return @as(f64, @floatFromInt(std.Io.Clock.awake.now(gpu.io).toNanoseconds() - t0)) / 1e9;
+}
+
+/// A layer's four buffers read back.
+fn held(a: std.mem.Allocator, own: *const cuda.tfq6.OwnedMoeLayer) ![4][]u8 {
+    var out: [4][]u8 = undefined;
+    for (&out, [_]?cuda.DeviceBuffer{ own.words, own.scales, own.metas, own.su_sv }) |*o, buffer| {
+        o.* = try a.alloc(u8, if (buffer) |b| b.len else 0);
+        if (buffer) |b| try b.download(0, o.*);
+    }
+    return out;
+}
+
+/// The first shards, `most` at most, each cut to a rank of three by 1, 8 and 16 threads: a map's bytes, and times.
+fn loadCheck(gpu: Gpu, c: anytype, checkpoint: []const u8, most: u32) !void {
+    const glm = @import("glm_cuda");
+    const layers = @min(most, c.layers - c.dense_layers);
+    try check.expect(layers > 0, "no layer to load", .{});
+    for (c.dense_layers..c.dense_layers + layers) |i| {
+        var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const path = try cuda.tfq6.findMoeShard(a, gpu.io, checkpoint, i) orelse return error.MissingTfq6Shard;
+        const cut = try (try glm.shard.Share.of(c, i % 3, 3)).moeAt(c, i);
+        const other = try (try glm.shard.Share.of(c, (i + 1) % 3, 3)).moeAt(c, i);
+        const f = try std.Io.Dir.cwd().openFile(gpu.io, path, .{});
+        defer f.close(gpu.io);
+        const len: usize = @intCast((try f.stat(gpu.io)).size);
+        _ = std.os.linux.fadvise(f.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED); // the map reads from the disk too
+        var t0 = std.Io.Clock.awake.now(gpu.io).toNanoseconds();
+        var map = try std.Io.File.MemoryMap.create(gpu.io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
+        defer map.destroy(gpu.io);
+        var whole = try cuda.tfq6.moe_width.upload(gpu.gpa, gpu.d, path, map.memory, @intCast(c.experts), c.hidden, c.moe_inter, @intCast(cut.lo), @intCast(cut.len()));
+        const mapped = since(gpu, t0);
+        const want = held(a, &whole) catch |e| {
+            whole.free();
+            return e;
+        };
+        whole.free();
+        var s: [3]f64 = undefined;
+        for ([_]usize{ 1, 8, 16 }, &s) |threads, *took| {
+            t0 = std.Io.Clock.awake.now(gpu.io).toNanoseconds();
+            var own = try glm.tfq6.upload(gpu.gpa, gpu.io, gpu.d, path, c, cut, threads);
+            took.* = since(gpu, t0);
+            defer own.free();
+            for (want, try held(a, &own), 0..) |w, got, part| try check.expect(std.mem.eql(u8, w, got), "layer {d}, {d} threads: buffer {d} is not the map's bytes", .{ i, threads, part });
+        }
+        var wrong = try glm.tfq6.upload(gpu.gpa, gpu.io, gpu.d, path, c, other, 16);
+        defer wrong.free();
+        try check.expect(!std.mem.eql(u8, want[0], (try held(a, &wrong))[0]), "layer {d}: another rank's words are the same", .{i});
+        var sum = std.hash.XxHash64.init(0); // two builds' bytes compared by it
+        for (want) |w| sum.update(w);
+        std.debug.print("tfq6 load: layer {d}, {d:.2} GiB, {d} wide from {d}, bytes {x:0>16}: map {d:.2} s, file by 1, 8, 16 threads {d:.2} {d:.2} {d:.2} s\n", .{ i, @as(f64, @floatFromInt(len)) / (1 << 30), cut.len(), cut.lo, sum.final(), mapped, s[0], s[1], s[2] });
+    }
+    check.pass("GLM TFQ v6 load: {d} layers' bytes from the file by 1, 8 and 16 threads are the map's", .{layers});
 }

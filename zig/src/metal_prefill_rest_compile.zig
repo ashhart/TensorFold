@@ -67,3 +67,11 @@ export fn kimiPrefillCompile(b: *@import("kimi").backend.Metal, s: *lanes.Stream
     b.backend().prefill(s) catch return false;
     return true;
 }
+
+export fn qwen3MetalEmbedCompile(e: *tf.qwen3_metal.Engine, window: usize, tokens: [*]const u32, tok_len: usize, ends: [*]const u32, end_len: usize, out: [*]f32, out_len: usize) bool {
+    _ = e.scratchBytes(window) catch return false;
+    e.size(window) catch return false;
+    e.run(tokens[0..tok_len], 0, ends[0..end_len], out[0..out_len]) catch return false;
+    e.deinit();
+    return true;
+}

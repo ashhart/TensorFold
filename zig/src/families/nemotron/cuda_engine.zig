@@ -155,7 +155,9 @@ pub const Engine = struct {
         var load_cache = @import("core").checkpoint.cache.Load.begin(io, e.c.world > 1);
         defer load_cache.deinit();
         if (e.c.rank > 0) return error.RankServesExperts; // ranks past 0 run cuda_worker.serve, not an engine
-        e.c.ck = try @import("cuda_latent_ck.zig").wanted(ctx, e.c, opts.precision);
+        const wanted = @import("cuda_latent_ck.zig").wanted;
+        try @import("cuda_tfq6.zig").admits(io, model_dir, opts.precision, try wanted(ctx, e.c, null));
+        e.c.ck = try wanted(ctx, e.c, opts.precision);
         e.c.shared_bf16 = try @import("cuda_shared_bf16.zig").stored(gpa, io, model_dir, e.c);
         if (e.c.world > 1 and opts.segments > 1) return error.SegmentsNeedOneRank; // one stream keeps the jobs in order
         if (opts.segments < 1 or opts.segments > segs.MAX) return error.BadSegments;
@@ -206,6 +208,7 @@ pub const Engine = struct {
             return error.ContextUnsupported;
         }) else chunks;
         // ops() reads e.b, made below; the loader uploads and packs and runs no lane matmul
+        try @import("cuda_tfq6.zig").prepare(&e.k, io, model_dir, &e.c, e.segments);
         const load_ops = e.loadOps();
         e.w = weights.load(gpa, io, load_ops, model_dir, e.c, mtp, &e.load_pending) catch |err| {
             if (e.load_pending != null) {
@@ -217,6 +220,7 @@ pub const Engine = struct {
         };
         e.load_has_weights = true;
         errdefer if (!keep_owner) e.w.deinit();
+        if (e.k.tfq6) |*k| try @import("cuda_tfq6.zig").reserve(k, &e.w);
         if (opts.vision) |limits| {
             var problem: []const u8 = "";
             e.vision = (@import("cuda_vision.zig").Vision.init(gpa, io, ctx.d, model_dir, limits, &problem) catch |err| {

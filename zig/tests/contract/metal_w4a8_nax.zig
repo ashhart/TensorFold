@@ -142,7 +142,7 @@ pub const Suite = struct {
             s.probes[s.made] = try Probe.init(a, device, queue, kind, bad);
             s.made += 1;
             const p = &s.probes[s.made - 1];
-            try kernels.append(a, .{ .spec = p.spec(), .ctx = p, .vt = &g.hooks(Probe), .control = if (bad) .repeat else null });
+            try kernels.append(a, .{ .spec = p.spec(), .ctx = p, .vt = comptime &g.hooks(Probe), .control = if (bad) .repeat else null });
         };
         return s;
     }

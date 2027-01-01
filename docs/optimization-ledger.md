@@ -45,6 +45,9 @@ Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. 
 Qwen4 CUDA can save a GDN layer's three convolution taps across all rows with one launch. GB10 byte checks passed.
 Served throughput and full model exactness remain pending.
 
+Qwen4 Metal can hold ModelOpt NVFP4 routed experts within `expert_cache_bytes`, reading missing ones past the OS file
+cache through `core/fsr`; tokens and logits do not depend on the limit. See [the recipe](recipes/qwen4-35b-a3b-metal-nvfp4.md).
+
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)
 
 Inkling 2, Spark2.5, Llama and Ricursive Metal have prepared one-row BF16 output sharing. OUT=4 is the default;
@@ -82,7 +85,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 10. FP4/FP8 decode | yes | yes | yes | no (affine) | yes |
 | 11. Fused proj. | done [#1783] | done¹ | done¹ | done [#1783] | done [#1783] |
 | 12. Add + norm | done H[#2099] | no (bound <1 %) | yes | done¹ | done [#796] |
-| 13. MoE grouped | done [#605] | done [#1351] M[#2784] | done [#864]; paired C prompt experiment; routed TFQ3 C prefill open | no (dense) | done [#558] |
+| 13. MoE grouped | done [#605] | done [#1351] M[#2784]; C TFQ3 [#5602] | done [#864]; paired C prompt experiment; routed TFQ3 C prefill open | no (dense) | done [#558] |
 | 14. CUDA graphs | done¹ | done [#1786] | done [#2279] (opt-in) | done [#1174] | done [#615] |
 | 15. MTP | done [#1562]; dense C done [#3582] | done [#1925] | done [#1585]; wide C done [#2257] | done [#1385] | done [#997] |
 | 16. DFlash(2) | done [#1465] | yes | done C[#979] (prompt taps only), open M[#3152] | done C¹ M[#879] | yes |
@@ -240,7 +243,9 @@ never reads, both bit for bit. An opt-in fast tier, outside the exact receipts, 
 MXFP4 and full attention as one flash kernel. `TF_CLEF_FAST_DELTA=1` runs the gated delta-net in one launch a layer
 and `TF_CLEF_FAST_MIX=1` each hyper-connection mix in two fused passes. At `--tp 2|4` one record runs on two or four
 GB10s, bit for bit, the fast tier included. With the opt-in `TF_CLEF_FAST_TOKEN_SPLIT=1` the fast tier splits by
-tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens.
+tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens. The delta-net launch spreads each value
+head over up to four CTAs and fills all 48 SMs of a GB10, with the bytes of the one-CTA launch
+([receipt](receipts/clef2-delta-all-sm/README.md)).
 
 | Optimization | q27 | lfm2 | llama | step5 |
 | --- | --- | --- | --- | --- |
@@ -1004,3 +1009,4 @@ below; these are estimates for planning a port, not results.
 [#8043]: https://github.com/ashhart/TensorFold/pull/8043
 [#10581]: https://github.com/ashhart/TensorFold/pull/10581
 [#12117]: https://github.com/ashhart/TensorFold/issues/12117
+[#5602]: https://github.com/ashhart/TensorFold/pull/5602

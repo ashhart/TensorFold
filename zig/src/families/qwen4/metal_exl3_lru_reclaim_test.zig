@@ -405,3 +405,42 @@ test "Qwen4 EXL3 LRU reclamation: failed teardown, partial init, and Experts.dei
         try t.expect(!isMapped(p0));
     }
 }
+
+test "Qwen4 EXL3 LRU reclamation: suspend and resume drain first, and leave a resident or absent cache alone" {
+    const ops = @import("metal_gpu_pool.zig");
+    const Backend = struct {
+        device: u8 = 7,
+        drains: usize = 0,
+        pub fn drain(b: *@This()) !void {
+            b.drains += 1;
+        }
+    };
+    const Cache = struct {
+        streaming: bool,
+        suspended: bool = false,
+        pub fn isStreaming(c: *const @This()) bool {
+            return c.streaming;
+        }
+        pub fn suspendCache(c: *@This(), b: *Backend) !void {
+            try std.testing.expectEqual(1, b.drains);
+            c.suspended = true;
+        }
+        pub fn resumeCache(c: *@This(), device: u8, b: *Backend) !void {
+            try std.testing.expectEqual(b.device, device);
+            try std.testing.expectEqual(2, b.drains);
+            c.suspended = false;
+        }
+    };
+    for ([_]?bool{ null, false, true }) |streaming| {
+        var b: Backend = .{};
+        var g: struct { exl3: ?Cache, backend: *Backend } = .{ .exl3 = if (streaming) |s| .{ .streaming = s } else null, .backend = &b };
+        try ops.suspendExl3Lru(&g);
+        if (g.exl3) |cache| try std.testing.expectEqual(streaming.?, cache.suspended);
+        try ops.resumeExl3Lru(&g);
+        if (g.exl3) |cache| try std.testing.expect(!cache.suspended);
+        try std.testing.expectEqual(@as(usize, if (streaming orelse false) 2 else 0), b.drains);
+    }
+    var none: struct { exl3: ?void = {} } = .{};
+    try ops.suspendExl3Lru(&none);
+    try ops.resumeExl3Lru(&none);
+}

@@ -58,6 +58,7 @@ const Case = struct {
 /// The test Io, counting the files opened through it by name, the lengths asked and the maps made.
 const Count = struct {
     vtable: Io.VTable = undefined,
+    lock: std.atomic.Value(bool) = .init(false),
     config: usize = 0,
     index: usize = 0,
     shards: usize = 0,
@@ -66,42 +67,66 @@ const Count = struct {
     /// Written over the index as the first shard opens, as a save landing in the middle of an open would.
     replace: ?struct { dir: Io.Dir, text: []const u8 } = null,
 
-    /// `c` counts until `counting` is null again.
+    /// `c` counts across the calling and shard-opener threads until `stop` clears `counting`.
     fn start(c: *Count) Io {
         c.vtable = t.io.vtable.*;
         c.vtable.dirOpenFile = openFile;
         c.vtable.fileLength = fileLength;
         c.vtable.fileMemoryMapCreate = mapCreate;
-        counting = c;
+        counting.store(c, .release);
         return .{ .userdata = t.io.userdata, .vtable = &c.vtable };
     }
 
+    fn stop(_: *Count) void {
+        counting.store(null, .release);
+    }
+
+    fn acquire(c: *Count) void {
+        while (c.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+    }
+
+    fn release(c: *Count) void {
+        c.lock.store(false, .release);
+    }
+
     fn openFile(ctx: ?*anyopaque, dir: Io.Dir, path: []const u8, options: Io.Dir.OpenFileOptions) Io.File.OpenError!Io.File {
-        const c = counting.?;
+        const c = counting.load(.acquire).?;
         const name = std.fs.path.basename(path);
+        var replace_now: @TypeOf(c.replace) = null;
+        c.acquire();
         if (std.mem.eql(u8, name, "config.json")) c.config += 1;
         if (std.mem.eql(u8, name, index_name)) c.index += 1;
         if (std.mem.endsWith(u8, name, ".safetensors")) {
             c.shards += 1;
             if (c.replace) |r| {
                 c.replace = null;
-                r.dir.writeFile(t.io, .{ .sub_path = index_name, .data = r.text }) catch @panic("the index was not replaced");
+                replace_now = r;
             }
+        }
+        c.release();
+        if (replace_now) |r| {
+            r.dir.writeFile(t.io, .{ .sub_path = index_name, .data = r.text }) catch @panic("the index was not replaced");
         }
         return t.io.vtable.dirOpenFile(ctx, dir, path, options);
     }
 
     fn fileLength(ctx: ?*anyopaque, file: Io.File) Io.File.LengthError!u64 {
-        counting.?.lengths += 1;
+        const c = counting.load(.acquire).?;
+        c.acquire();
+        c.lengths += 1;
+        c.release();
         return t.io.vtable.fileLength(ctx, file);
     }
 
     fn mapCreate(ctx: ?*anyopaque, file: Io.File, options: Io.File.MemoryMap.CreateOptions) Io.File.MemoryMap.CreateError!Io.File.MemoryMap {
-        counting.?.maps += 1;
+        const c = counting.load(.acquire).?;
+        c.acquire();
+        c.maps += 1;
+        c.release();
         return t.io.vtable.fileMemoryMapCreate(ctx, file, options);
     }
 };
-threadlocal var counting: ?*Count = null;
+var counting: std.atomic.Value(?*Count) = .init(null);
 
 /// The ways a folder opens: each shard mapped, only names under "a" indexed, or no shard mapped whole.
 const Open = enum { whole, prefix, lazy };
@@ -121,7 +146,7 @@ test "checkpoint admission: an open reads the index once and opens, measures and
     for (opens) |how| {
         var count: Count = .{};
         const io = count.start();
-        defer counting = null;
+        defer count.stop();
         var ck = try open(how, t.allocator, io, c.dir);
         defer ck.close();
         try t.expectEqual(@as(usize, 1), count.index);
@@ -138,7 +163,7 @@ test "checkpoint admission: shards bind to the index that listed them, whatever 
         defer c.deinit();
         var count: Count = .{ .replace = .{ .dir = c.tmp.dir, .text = "[]" } };
         const io = count.start();
-        defer counting = null;
+        defer count.stop();
         var ck = try open(how, t.allocator, io, c.dir);
         defer ck.close();
         try t.expectEqualStrings("aaaa", (try ck.get("a")).bytes);
@@ -183,7 +208,7 @@ test "checkpoint admission: a fit prices each file and names the checkpoint from
     const a = c.arena.allocator();
     var count: Count = .{};
     const io = count.start();
-    defer counting = null;
+    defer count.stop();
     var problem: fit.Problem = undefined;
     const meta = (try fit.read(a, io, c.dir, &problem)).?;
     try t.expectEqual(@as(usize, 1), count.config);
@@ -224,7 +249,7 @@ test "checkpoint admission: a loader identity stamps the shards of the one index
         if (!has_index) try c.tmp.dir.deleteFile(t.io, index_name);
         var count: Count = .{};
         const io = count.start();
-        defer counting = null;
+        defer count.stop();
         var fed: Fed = .{ .a = a };
         try disk.forLoader(&fed, t.allocator, io, c.dir);
         try t.expectEqual(@as(usize, 1), count.index);
@@ -249,7 +274,7 @@ test "checkpoint admission: a bound open checks every path once before its load 
     defer c.deinit();
     var count: Count = .{};
     const io = count.start();
-    defer counting = null;
+    defer count.stop();
     var bound = try identity.Bound.stamp(t.allocator, io, c.dir);
     defer bound.deinit();
     const stamped = .{ .index = count.index, .shards = count.shards };
