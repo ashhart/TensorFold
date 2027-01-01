@@ -127,6 +127,8 @@ pub fn prepareRank0(
 
     var sm = try SeqMedia.allocate(gpa, d, ids.len, plan.enc_feat_rows, c.out_hidden, 0);
     errdefer sm.deinit();
+    var waiter: cuda.host_wait.Waiter = .{};
+    defer waiter.deinit();
     sm.delta = try vcfg.layout(ids.len, plan.runs[0..plan.count], sm.src_host, sm.pos3_host);
     try checkLayoutTokens(c, ids, sm.src_host);
     shiftSkippedSrc(sm.src_host, plan.skip_feat_rows);
@@ -141,7 +143,7 @@ pub fn prepareRank0(
     if (idx_freqs != 0) {
         try cuda_index.ropeTable(rope_table_fn, s, sm.mrope_cs.ptr, 0, ids.len, idx_freqs, sm.pos3.ptr, ids.len, 10, 10, false);
     }
-    try s.synchronize();
+    try waiter.synchronize(s);
 
     if (tp_sess) |ts| {
         try ts.send(&.{
@@ -155,7 +157,7 @@ pub fn prepareRank0(
         try ts.broadcastFrom0(s, sm.features.ptr, plan.enc_feat_rows * c.out_hidden * 2);
         try ts.broadcastFrom0(s, sm.src_idx.ptr, ids.len * 4);
         try ts.broadcastFrom0(s, sm.pos3.ptr, 3 * ids.len * 4);
-        try s.synchronize();
+        try waiter.synchronize(s);
         try ts.check();
     }
     return sm;
@@ -176,16 +178,18 @@ pub fn receiveFollower(
 ) !SeqMedia {
     var sm = try SeqMedia.allocate(gpa, d, prompt_len, feat_rows, out_hidden, delta);
     errdefer sm.deinit();
+    var waiter: cuda.host_wait.Waiter = .{};
+    defer waiter.deinit();
     try ts.broadcastFrom0(s, sm.features.ptr, feat_rows * out_hidden * 2);
     try ts.broadcastFrom0(s, sm.src_idx.ptr, prompt_len * 4);
     try ts.broadcastFrom0(s, sm.pos3.ptr, 3 * prompt_len * 4);
-    try s.synchronize();
+    try waiter.synchronize(s);
     try ts.check();
     try sm.src_idx.download(0, std.mem.sliceAsBytes(sm.src_host));
     try sm.pos3.download(0, std.mem.sliceAsBytes(sm.pos3_host));
     if (idx_freqs != 0) {
         try cuda_index.ropeTable(rope_table_fn, s, sm.mrope_cs.ptr, 0, prompt_len, idx_freqs, sm.pos3.ptr, prompt_len, 10, 10, false);
-        try s.synchronize();
+        try waiter.synchronize(s);
     }
     return sm;
 }
@@ -275,4 +279,52 @@ test "cuda_media partial resume selects compact feature rows from validated pict
         if (row >= 0) value.* = rows[@intCast(row)];
     }
     try t.expectEqualSlices(u16, &.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 31, 43, 59 }, &selected);
+}
+
+test "cuda_media waiter teardown drains pending WFE marker strictly before stream destroy" {
+    const t = std.testing;
+    const Fake = struct {
+        var mem: [64]u8 align(16) = @splat(0);
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var syncs: usize = 0;
+        var freed: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &mem;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            freed += 1;
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return 0;
+        }
+        fn destroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            destroyed = true;
+            return 0;
+        }
+    };
+    Fake.destroyed = false;
+    Fake.sync_after_destroy = 0;
+    Fake.syncs = 0;
+    Fake.freed = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuStreamDestroy_v2 = Fake.destroy;
+    {
+        var s: Stream = .{ .d = &d, .handle = @ptrFromInt(0xa1) };
+        defer s.deinit();
+        var waiter: cuda.host_wait.Waiter = .{};
+        defer waiter.deinit();
+        waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+        waiter.pending = s;
+    }
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+    try t.expectEqual(@as(usize, 2), Fake.syncs);
+    try t.expectEqual(@as(usize, 1), Fake.freed);
 }
