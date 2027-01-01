@@ -1,0 +1,1244 @@
+{
+ "unit": "aggregate tokens a second, one value a server, in launch order; the servers took turns N T D D T N",
+ "arms": {
+  "N": "this commit, no --drafter (it can copy drafts from the context)",
+  "T": "main, --drafter in BF16",
+  "D": "this commit, --drafter in NVFP4"
+ },
+ "cells": {
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 1 stream; temperature 0": {
+   "N": [
+    22.8,
+    22.8
+   ],
+   "T": [
+    41.5,
+    42.1
+   ],
+   "D": [
+    43.8,
+    44.0
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 1 stream; temperature 0.8": {
+   "N": [
+    21.8,
+    21.9
+   ],
+   "T": [
+    36.3,
+    36.4
+   ],
+   "D": [
+    38.3,
+    38.3
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 2 streams; temperature 0": {
+   "N": [
+    37.5,
+    37.6
+   ],
+   "T": [
+    102.9,
+    104.5
+   ],
+   "D": [
+    111.7,
+    112.3
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 2 streams; temperature 0.8": {
+   "N": [
+    37.0,
+    37.1
+   ],
+   "T": [
+    92.9,
+    94.0
+   ],
+   "D": [
+    108.2,
+    108.5
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 3 streams; temperature 0": {
+   "N": [
+    50.5,
+    50.4
+   ],
+   "T": [
+    105.8,
+    105.5
+   ],
+   "D": [
+    126.4,
+    127.1
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 3 streams; temperature 0.8": {
+   "N": [
+    50.0,
+    50.2
+   ],
+   "T": [
+    121.7,
+    122.2
+   ],
+   "D": [
+    132.8,
+    132.8
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 4 streams; temperature 0": {
+   "N": [
+    66.7,
+    66.7
+   ],
+   "T": [
+    94.0,
+    97.6
+   ],
+   "D": [
+    112.3,
+    112.9
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 4 streams; temperature 0.8": {
+   "N": [
+    65.4,
+    65.8
+   ],
+   "T": [
+    95.2,
+    93.5
+   ],
+   "D": [
+    110.2,
+    110.7
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 5 streams; temperature 0": {
+   "N": [
+    82.7,
+    82.8
+   ],
+   "T": [
+    90.6,
+    91.0
+   ],
+   "D": [
+    133.2,
+    134.8
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 5 streams; temperature 0.8": {
+   "N": [
+    81.3,
+    81.6
+   ],
+   "T": [
+    100.8,
+    100.7
+   ],
+   "D": [
+    124.2,
+    124.4
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 6 streams; temperature 0": {
+   "N": [
+    97.6,
+    97.8
+   ],
+   "T": [
+    101.1,
+    100.3
+   ],
+   "D": [
+    107.7,
+    109.9
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 6 streams; temperature 0.8": {
+   "N": [
+    96.4,
+    96.6
+   ],
+   "T": [
+    102.3,
+    102.1
+   ],
+   "D": [
+    121.5,
+    121.5
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 7 streams; temperature 0": {
+   "N": [
+    111.3,
+    111.5
+   ],
+   "T": [
+    113.4,
+    114.3
+   ],
+   "D": [
+    116.3,
+    115.9
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 7 streams; temperature 0.8": {
+   "N": [
+    110.3,
+    110.5
+   ],
+   "T": [
+    111.8,
+    111.8
+   ],
+   "D": [
+    113.1,
+    113.2
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 8 streams; temperature 0": {
+   "N": [
+    126.1,
+    126.4
+   ],
+   "T": [
+    125.6,
+    125.7
+   ],
+   "D": [
+    129.7,
+    129.8
+   ]
+  },
+  "replies held to 384 tokens, `tools/bench_prompts.json`; 8 streams; temperature 0.8": {
+   "N": [
+    124.9,
+    125.3
+   ],
+   "T": [
+    126.0,
+    126.1
+   ],
+   "D": [
+    128.4,
+    131.4
+   ]
+  },
+  "64-token replies, the same prompts; 1 stream; temperature 0": {
+   "N": [
+    17.0,
+    17.0
+   ],
+   "T": [
+    44.2,
+    44.0
+   ],
+   "D": [
+    47.0,
+    47.1
+   ]
+  },
+  "64-token replies, the same prompts; 1 stream; temperature 0.8": {
+   "N": [
+    17.0,
+    16.9
+   ],
+   "T": [
+    41.8,
+    41.8
+   ],
+   "D": [
+    44.7,
+    44.7
+   ]
+  },
+  "64-token replies, the same prompts; 2 streams; temperature 0": {
+   "N": [
+    33.3,
+    33.1
+   ],
+   "T": [
+    88.9,
+    88.9
+   ],
+   "D": [
+    93.3,
+    94.2
+   ]
+  },
+  "64-token replies, the same prompts; 2 streams; temperature 0.8": {
+   "N": [
+    33.1,
+    33.0
+   ],
+   "T": [
+    84.5,
+    84.4
+   ],
+   "D": [
+    92.8,
+    93.9
+   ]
+  },
+  "64-token replies, the same prompts; 4 streams; temperature 0": {
+   "N": [
+    64.0,
+    63.9
+   ],
+   "T": [
+    95.8,
+    96.4
+   ],
+   "D": [
+    105.7,
+    107.3
+   ]
+  },
+  "64-token replies, the same prompts; 4 streams; temperature 0.8": {
+   "N": [
+    63.4,
+    63.3
+   ],
+   "T": [
+    113.6,
+    113.3
+   ],
+   "D": [
+    125.3,
+    126.2
+   ]
+  },
+  "64-token replies, the same prompts; 6 streams; temperature 0": {
+   "N": [
+    92.1,
+    92.0
+   ],
+   "T": [
+    91.6,
+    91.2
+   ],
+   "D": [
+    90.7,
+    92.4
+   ]
+  },
+  "64-token replies, the same prompts; 6 streams; temperature 0.8": {
+   "N": [
+    91.1,
+    91.0
+   ],
+   "T": [
+    90.6,
+    90.5
+   ],
+   "D": [
+    90.6,
+    92.0
+   ]
+  },
+  "64-token replies, the same prompts; 8 streams; temperature 0": {
+   "N": [
+    118.1,
+    117.8
+   ],
+   "T": [
+    117.4,
+    117.0
+   ],
+   "D": [
+    117.3,
+    117.5
+   ]
+  },
+  "64-token replies, the same prompts; 8 streams; temperature 0.8": {
+   "N": [
+    116.6,
+    116.3
+   ],
+   "T": [
+    115.7,
+    115.5
+   ],
+   "D": [
+    115.9,
+    115.8
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 1 stream; temperature 0": {
+   "N": [
+    17.2,
+    17.1
+   ],
+   "T": [
+    19.7,
+    19.8
+   ],
+   "D": [
+    21.4,
+    21.4
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 1 stream; temperature 0.8": {
+   "N": [
+    17.1,
+    17.1
+   ],
+   "T": [
+    19.3,
+    19.3
+   ],
+   "D": [
+    20.6,
+    20.6
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 2 streams; temperature 0": {
+   "N": [
+    34.0,
+    34.0
+   ],
+   "T": [
+    36.1,
+    35.2
+   ],
+   "D": [
+    40.8,
+    41.0
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 2 streams; temperature 0.8": {
+   "N": [
+    33.9,
+    34.0
+   ],
+   "T": [
+    36.1,
+    36.1
+   ],
+   "D": [
+    37.6,
+    37.6
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 4 streams; temperature 0": {
+   "N": [
+    65.3,
+    65.3
+   ],
+   "T": [
+    66.6,
+    66.4
+   ],
+   "D": [
+    68.7,
+    69.1
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 4 streams; temperature 0.8": {
+   "N": [
+    65.0,
+    65.1
+   ],
+   "T": [
+    66.0,
+    66.1
+   ],
+   "D": [
+    69.0,
+    68.8
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 5 streams; temperature 0": {
+   "N": [
+    80.9,
+    81.0
+   ],
+   "T": [
+    79.7,
+    80.0
+   ],
+   "D": [
+    82.9,
+    83.3
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 5 streams; temperature 0.8": {
+   "N": [
+    80.5,
+    80.4
+   ],
+   "T": [
+    80.9,
+    81.0
+   ],
+   "D": [
+    83.8,
+    83.1
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 6 streams; temperature 0": {
+   "N": [
+    96.3,
+    96.3
+   ],
+   "T": [
+    95.7,
+    95.5
+   ],
+   "D": [
+    95.7,
+    95.7
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 6 streams; temperature 0.8": {
+   "N": [
+    95.7,
+    95.7
+   ],
+   "T": [
+    95.7,
+    95.6
+   ],
+   "D": [
+    96.7,
+    96.5
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 7 streams; temperature 0": {
+   "N": [
+    111.2,
+    111.3
+   ],
+   "T": [
+    110.9,
+    110.7
+   ],
+   "D": [
+    110.4,
+    110.5
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 7 streams; temperature 0.8": {
+   "N": [
+    110.5,
+    110.4
+   ],
+   "T": [
+    110.3,
+    110.6
+   ],
+   "D": [
+    110.5,
+    110.7
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 8 streams; temperature 0": {
+   "N": [
+    125.9,
+    126.1
+   ],
+   "T": [
+    124.5,
+    125.3
+   ],
+   "D": [
+    124.9,
+    125.1
+   ]
+  },
+  "creative writing, English and Japanese, 256 tokens; 8 streams; temperature 0.8": {
+   "N": [
+    125.1,
+    125.0
+   ],
+   "T": [
+    124.8,
+    125.1
+   ],
+   "D": [
+    124.8,
+    125.1
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0": {
+   "N": [
+    18.0,
+    18.0
+   ],
+   "T": [
+    24.2,
+    24.4
+   ],
+   "D": [
+    25.3,
+    25.4
+   ]
+  },
+  "creative writing, 64 tokens; 1 stream; temperature 0.8": {
+   "N": [
+    18.6,
+    18.6
+   ],
+   "T": [
+    25.8,
+    25.9
+   ],
+   "D": [
+    27.6,
+    27.7
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0": {
+   "N": [
+    35.1,
+    35.2
+   ],
+   "T": [
+    41.5,
+    41.7
+   ],
+   "D": [
+    46.0,
+    46.4
+   ]
+  },
+  "creative writing, 64 tokens; 2 streams; temperature 0.8": {
+   "N": [
+    36.2,
+    36.3
+   ],
+   "T": [
+    44.5,
+    44.4
+   ],
+   "D": [
+    47.1,
+    47.5
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0": {
+   "N": [
+    63.4,
+    63.3
+   ],
+   "T": [
+    71.0,
+    72.6
+   ],
+   "D": [
+    75.5,
+    76.2
+   ]
+  },
+  "creative writing, 64 tokens; 4 streams; temperature 0.8": {
+   "N": [
+    63.0,
+    63.1
+   ],
+   "T": [
+    65.5,
+    65.6
+   ],
+   "D": [
+    75.2,
+    75.9
+   ]
+  },
+  "creative writing, 64 tokens; 6 streams; temperature 0": {
+   "N": [
+    91.4,
+    91.4
+   ],
+   "T": [
+    91.1,
+    90.8
+   ],
+   "D": [
+    91.2,
+    91.5
+   ]
+  },
+  "creative writing, 64 tokens; 6 streams; temperature 0.8": {
+   "N": [
+    90.6,
+    90.7
+   ],
+   "T": [
+    88.0,
+    87.3
+   ],
+   "D": [
+    87.2,
+    87.7
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0": {
+   "N": [
+    116.8,
+    117.0
+   ],
+   "T": [
+    116.2,
+    116.1
+   ],
+   "D": [
+    115.7,
+    116.0
+   ]
+  },
+  "creative writing, 64 tokens; 8 streams; temperature 0.8": {
+   "N": [
+    115.7,
+    115.9
+   ],
+   "T": [
+    115.5,
+    115.1
+   ],
+   "D": [
+    115.3,
+    115.2
+   ]
+  },
+  "random characters on request, 64 tokens; 2 streams; temperature 0": {
+   "N": [
+    33.1,
+    33.1
+   ],
+   "T": [
+    44.9,
+    44.7
+   ],
+   "D": [
+    51.0,
+    51.3
+   ]
+  },
+  "random characters on request, 64 tokens; 2 streams; temperature 0.8": {
+   "N": [
+    33.0,
+    33.0
+   ],
+   "T": [
+    50.0,
+    50.5
+   ],
+   "D": [
+    54.0,
+    54.5
+   ]
+  },
+  "random characters on request, 64 tokens; 4 streams; temperature 0": {
+   "N": [
+    63.6,
+    63.6
+   ],
+   "T": [
+    74.5,
+    74.8
+   ],
+   "D": [
+    83.7,
+    84.7
+   ]
+  },
+  "random characters on request, 64 tokens; 4 streams; temperature 0.8": {
+   "N": [
+    63.2,
+    63.2
+   ],
+   "T": [
+    78.2,
+    78.7
+   ],
+   "D": [
+    84.0,
+    84.9
+   ]
+  },
+  "random characters on request, 64 tokens; 6 streams; temperature 0": {
+   "N": [
+    91.6,
+    91.6
+   ],
+   "T": [
+    91.1,
+    90.9
+   ],
+   "D": [
+    90.2,
+    90.9
+   ]
+  },
+  "random characters on request, 64 tokens; 6 streams; temperature 0.8": {
+   "N": [
+    90.8,
+    90.8
+   ],
+   "T": [
+    90.4,
+    90.5
+   ],
+   "D": [
+    89.4,
+    90.3
+   ]
+  },
+  "random characters on request, 64 tokens; 8 streams; temperature 0": {
+   "N": [
+    117.5,
+    117.4
+   ],
+   "T": [
+    116.8,
+    116.4
+   ],
+   "D": [
+    116.8,
+    117.1
+   ]
+  },
+  "random characters on request, 64 tokens; 8 streams; temperature 0.8": {
+   "N": [
+    116.2,
+    116.2
+   ],
+   "T": [
+    115.5,
+    115.5
+   ],
+   "D": [
+    115.5,
+    115.2
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 2 streams; temperature 0": {
+   "N": [
+    22.8,
+    22.8
+   ],
+   "T": [
+    30.9,
+    32.0
+   ],
+   "D": [
+    33.3,
+    33.3
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 2 streams; temperature 0.8": {
+   "N": [
+    22.7,
+    22.7
+   ],
+   "T": [
+    29.5,
+    29.6
+   ],
+   "D": [
+    32.2,
+    32.6
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 4 streams; temperature 0": {
+   "N": [
+    29.5,
+    29.6
+   ],
+   "T": [
+    29.8,
+    29.8
+   ],
+   "D": [
+    30.6,
+    30.2
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 4 streams; temperature 0.8": {
+   "N": [
+    29.5,
+    29.5
+   ],
+   "T": [
+    29.7,
+    29.7
+   ],
+   "D": [
+    31.1,
+    30.3
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 6 streams; temperature 0": {
+   "N": [
+    32.7,
+    33.0
+   ],
+   "T": [
+    32.8,
+    32.8
+   ],
+   "D": [
+    32.6,
+    32.6
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 6 streams; temperature 0.8": {
+   "N": [
+    32.7,
+    32.7
+   ],
+   "T": [
+    32.8,
+    32.9
+   ],
+   "D": [
+    32.8,
+    33.0
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 8 streams; temperature 0": {
+   "N": [
+    34.6,
+    34.4
+   ],
+   "T": [
+    34.5,
+    35.0
+   ],
+   "D": [
+    34.6,
+    34.6
+   ]
+  },
+  "prompts of about 3,700 tokens, 128-token replies; 8 streams; temperature 0.8": {
+   "N": [
+    34.5,
+    34.6
+   ],
+   "T": [
+    34.4,
+    34.7
+   ],
+   "D": [
+    34.3,
+    34.2
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 2 streams; temperature 0": {
+   "N": [
+    23.8,
+    23.9
+   ],
+   "T": [
+    26.1,
+    26.5
+   ],
+   "D": [
+    28.3,
+    28.4
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 2 streams; temperature 0.8": {
+   "N": [
+    23.4,
+    23.4
+   ],
+   "T": [
+    24.9,
+    24.4
+   ],
+   "D": [
+    25.0,
+    25.8
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 4 streams; temperature 0": {
+   "N": [
+    29.5,
+    29.4
+   ],
+   "T": [
+    29.4,
+    29.5
+   ],
+   "D": [
+    29.0,
+    29.3
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 4 streams; temperature 0.8": {
+   "N": [
+    29.6,
+    29.4
+   ],
+   "T": [
+    29.0,
+    29.3
+   ],
+   "D": [
+    29.9,
+    30.1
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 6 streams; temperature 0": {
+   "N": [
+    32.5,
+    32.9
+   ],
+   "T": [
+    33.1,
+    32.9
+   ],
+   "D": [
+    32.9,
+    32.8
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 6 streams; temperature 0.8": {
+   "N": [
+    32.4,
+    32.7
+   ],
+   "T": [
+    32.8,
+    32.9
+   ],
+   "D": [
+    32.8,
+    32.5
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 8 streams; temperature 0": {
+   "N": [
+    34.7,
+    34.8
+   ],
+   "T": [
+    34.8,
+    34.6
+   ],
+   "D": [
+    34.9,
+    34.5
+   ]
+  },
+  "long prompts that end in a request for creative writing, 128 tokens; 8 streams; temperature 0.8": {
+   "N": [
+    34.7,
+    34.7
+   ],
+   "T": [
+    34.2,
+    34.3
+   ],
+   "D": [
+    34.3,
+    34.1
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 1 stream; temperature 0": {
+   "N": [
+    82.8,
+    82.9
+   ],
+   "T": [
+    110.7,
+    110.2
+   ],
+   "D": [
+    114.7,
+    114.5
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 1 stream; temperature 0.8": {
+   "N": [
+    82.4,
+    82.4
+   ],
+   "T": [
+    113.1,
+    112.8
+   ],
+   "D": [
+    117.6,
+    117.4
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 4 streams; temperature 0": {
+   "N": [
+    268.4,
+    268.6
+   ],
+   "T": [
+    296.6,
+    296.4
+   ],
+   "D": [
+    299.2,
+    298.3
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 4 streams; temperature 0.8": {
+   "N": [
+    266.3,
+    266.5
+   ],
+   "T": [
+    299.5,
+    296.3
+   ],
+   "D": [
+    306.4,
+    306.9
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 6 streams; temperature 0": {
+   "N": [
+    362.5,
+    362.2
+   ],
+   "T": [
+    362.1,
+    361.1
+   ],
+   "D": [
+    366.0,
+    361.1
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 6 streams; temperature 0.8": {
+   "N": [
+    358.9,
+    359.4
+   ],
+   "T": [
+    358.6,
+    359.8
+   ],
+   "D": [
+    362.7,
+    363.8
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 8 streams; temperature 0": {
+   "N": [
+    438.7,
+    438.8
+   ],
+   "T": [
+    434.4,
+    432.9
+   ],
+   "D": [
+    438.1,
+    434.8
+   ]
+  },
+  "prompts that ask for a text back, 320 tokens; 8 streams; temperature 0.8": {
+   "N": [
+    433.5,
+    434.0
+   ],
+   "T": [
+    428.9,
+    432.6
+   ],
+   "D": [
+    432.8,
+    429.1
+   ]
+  }
+ },
+ "replies": 3024,
+ "requests_with_two_token_lists": 0,
+ "start": {
+  "T": {
+   "block_ms": [
+    12.03,
+    11.84,
+    11.74,
+    11.9,
+    11.81,
+    11.86,
+    11.82,
+    11.87,
+    11.81,
+    12.16,
+    11.84,
+    11.93,
+    11.72,
+    11.83,
+    11.77,
+    11.89
+   ],
+   "streams_that_may_draft": [
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "model_gib": [
+    "9.87"
+   ]
+  },
+  "D": {
+   "block_ms": [
+    7.57,
+    7.48,
+    7.78,
+    7.55,
+    7.55,
+    7.43,
+    7.53,
+    7.7,
+    7.57,
+    7.56,
+    7.56,
+    7.47,
+    7.52,
+    7.46,
+    7.74,
+    7.46
+   ],
+   "streams_that_may_draft": [
+    6,
+    6,
+    6,
+    6,
+    6,
+    7,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6,
+    7,
+    6,
+    7
+   ],
+   "model_gib": [
+    "8.82"
+   ]
+  }
+ }
+}

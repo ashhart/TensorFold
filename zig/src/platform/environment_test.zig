@@ -526,12 +526,12 @@ test "environment: each stage ring setting is refused by name past its rank boun
     try t.expectError(error.InvalidEnvironment, e.parse("TF_STAGE_PEERS", peers[0 .. 65 * 4 - 1]));
 }
 
-test "environment: Qwen27 stack rows is a separate strict default-off opt-in" {
+test "environment: Qwen27 stack rows is a separate strict switch, on by default" {
     const name = "TF_Q27_STACK_ROWS";
-    try t.expect(!try e.value(bool, name, null, false));
-    try t.expect(!try e.value(bool, name, "0", false));
-    try t.expect(try e.value(bool, name, "1", false));
-    try t.expectError(error.InvalidEnvironment, e.value(bool, name, "true", false));
+    try t.expect(try e.value(bool, name, null, true));
+    try t.expect(!try e.value(bool, name, "0", true));
+    try t.expect(try e.value(bool, name, "1", true));
+    try t.expectError(error.InvalidEnvironment, e.value(bool, name, "true", true));
 }
 
 test "environment: the CPU engine's settings are refused only by a build that serves the CPU engine" {

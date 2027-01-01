@@ -45,6 +45,8 @@ fn startupLine(text: []const u8) void {
 pub const backends: []const []const u8 = &.{"cuda"};
 /// --tp, --rank, --master, --master-port and --rank-secret: the ranks named on the command line (rankPlace)
 pub const serves: []const []const u8 = &.{"--tp"};
+/// --encrypt-link: this engine's collectives have a sealed path (server/engines.zig refuses it elsewhere).
+pub const encrypts_link = true;
 pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{ "exl3", "fp8" }, .raw_text = false }};
 
 pub fn chip(_: Allocator) ?[]const u8 {
@@ -79,6 +81,10 @@ pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 fn startable(a: Allocator, o: api.Open, problem: *[]const u8) !?[]const u8 {
     if (try o.slideRefusal(a, "CUDA")) |why| {
         problem.* = why;
+        return null;
+    }
+    if (o.vision != null) {
+        problem.* = "DeepSeek-V4.1 CUDA serves text only; --vision is not supported on CUDA yet";
         return null;
     }
     if (Place.refusal(o)) |why| {

@@ -466,3 +466,55 @@ test "mapped host kernel probe: rejects counting stream, foreign owner, tiny buf
     try std.testing.expect(std.mem.indexOf(u8, mapped_host.kv_host_refusal, "kv=device") != null);
     try std.testing.expect(std.mem.indexOf(u8, mapped_host.kv_host_refusal, "kernel read/write probe failed") != null);
 }
+
+test "probeRegistered verifies read-only GPU visibility of a registered host mapping" {
+    const RegMock = struct {
+        var host_data: [64]u8 align(64) = @splat(0);
+        var dev_buf: [64]u8 align(64) = @splat(0);
+        var fail_copy: bool = false;
+        var corrupt: bool = false;
+        const alias: usize = 0x40000;
+        fn devAlloc(out: *abi.DevicePtr, _: usize) callconv(.c) abi.Result {
+            out.* = &dev_buf;
+            return 0;
+        }
+        fn devFree(_: abi.DevicePtr) callconv(.c) abi.Result {
+            return 0;
+        }
+        fn dtoD(dst: abi.DevicePtr, src: abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            if (fail_copy or @intFromPtr(src) != alias or @intFromPtr(dst) != @intFromPtr(&dev_buf)) return 700;
+            @memcpy(dev_buf[0..n], host_data[0..n]);
+            return 0;
+        }
+        fn dtoH(dst: [*]u8, src: abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            if (@intFromPtr(src) != @intFromPtr(&dev_buf)) return 700;
+            @memcpy(dst[0..n], dev_buf[0..n]);
+            if (corrupt) dst[n - 1] ^= 1;
+            return 0;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            return 0;
+        }
+    };
+    for (&RegMock.host_data, 0..) |*b, i| b.* = @truncate(i *% 17 +% 3);
+    var r: runtime.Runtime = undefined;
+    r.api.hipMalloc = RegMock.devAlloc;
+    r.api.hipFree = RegMock.devFree;
+    r.api.hipMemcpyDtoD = RegMock.dtoD;
+    r.api.hipMemcpyDtoH = RegMock.dtoH;
+    r.api.hipStreamSynchronize = RegMock.sync;
+    const reg: @import("registered_host.zig").RegisteredHost = .{
+        .r = &r,
+        .host_ptr = &RegMock.host_data,
+        .len = RegMock.host_data.len,
+        .dev_base = RegMock.alias,
+    };
+    RegMock.fail_copy = false;
+    RegMock.corrupt = false;
+    try mapped_host.probeRegistered(reg);
+    RegMock.corrupt = true;
+    try std.testing.expectError(error.Invalid, mapped_host.probeRegistered(reg));
+    RegMock.corrupt = false;
+    RegMock.fail_copy = true;
+    try std.testing.expectError(error.HipFailed, mapped_host.probeRegistered(reg));
+}

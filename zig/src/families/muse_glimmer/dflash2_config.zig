@@ -92,13 +92,18 @@ pub const DConfig = struct {
         const ids = (if (df) |d| d.get("target_layer_ids") else null) orelse top.get("target_layer_ids") orelse return error.MissingTapIds;
         if (ids != .array or ids.array.items.len == 0 or ids.array.items.len > c.taps.len) return error.BadTapIds;
         for (ids.array.items, 0..) |v, i| {
-            if (v != .integer or v.integer < 0) return error.BadTapIds;
-            c.taps[i] = @intCast(v.integer);
+            if (v != .integer) return error.BadTapIds;
+            c.taps[i] = std.math.cast(u32, v.integer) orelse return error.BadTapIds;
             c.ntaps += 1;
         }
+        if (c.layers == 0 or c.hidden == 0 or c.intermediate == 0 or c.n_heads == 0 or c.n_kv == 0 or c.vocab == 0 or c.conv_k == 0 or c.conv_g == 0) return error.UnsupportedDrafterGeometry;
         if (c.head_dim != 128 or c.sel_rank != 256 or c.sel_top_k != 16) return error.UnsupportedDrafterGeometry;
         if (c.block_size < 2 or c.block_size > 16) return error.UnsupportedDrafterBlock;
         if (c.hidden % c.conv_g != 0) return error.UnsupportedDrafterGeometry;
+        _ = std.math.mul(u32, c.n_heads, c.head_dim) catch return error.UnsupportedDrafterGeometry;
+        _ = std.math.mul(u32, c.n_kv, c.head_dim) catch return error.UnsupportedDrafterGeometry;
+        const conv_rows = std.math.mul(u32, c.conv_k, c.convGroups()) catch return error.UnsupportedDrafterGeometry;
+        _ = std.math.mul(u32, 2, conv_rows) catch return error.UnsupportedDrafterGeometry;
         if (c.vocab > topk_chunks * 256 * topk_k) return error.UnsupportedDrafterVocab;
         return c;
     }

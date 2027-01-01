@@ -1,5 +1,7 @@
 //! Mistral-Multimodal-Embed-1B (mistral_contrastive) config and HF processor schemas.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.InvalidConfig);
 
 pub const Transform = enum { keep_ratio, squash, center_crop };
 pub const max_image_size: u32 = 4096;
@@ -59,16 +61,21 @@ pub const Spec = struct {
     }
 
     pub fn validate(s: Spec) !void {
+        const text_w = std.math.mul(u32, s.text_heads, s.text_head_dim) catch return error.UnsupportedMistralContrastiveGeometry;
+        const vis_w = std.math.mul(u32, s.vision_heads, s.vision_head_dim) catch return error.UnsupportedMistralContrastiveGeometry;
         if (s.num_channels != 3 or s.patch_size != 14 or s.spatial_merge_size != 2 or
             s.text_head_dim != 128 or s.vision_head_dim != 128 or
             s.text_heads == 0 or s.vision_heads == 0 or
-            s.text_dim != s.text_heads * s.text_head_dim or
-            s.vision_dim != s.vision_heads * s.vision_head_dim or
+            s.text_dim != text_w or s.vision_dim != vis_w or
             s.text_vocab_size == 0 or s.text_layers == 0 or s.vision_layers == 0 or
             s.text_intermediate == 0 or s.vision_intermediate == 0 or s.projection_dim == 0)
             return error.UnsupportedMistralContrastiveGeometry;
-        if (s.temporal_layers > 0 and (s.temporal_heads != s.vision_heads or s.temporalIntermediate() == 0))
-            return error.UnsupportedMistralContrastiveGeometry;
+        if (s.temporal_layers > 0) {
+            if (!std.math.isFinite(s.temporal_mlp_ratio) or s.temporal_mlp_ratio <= 0) return error.UnsupportedMistralContrastiveGeometry;
+            const ti = @as(f64, @floatFromInt(s.vision_dim)) * @as(f64, s.temporal_mlp_ratio);
+            if (!std.math.isFinite(ti) or ti < 1.0 or ti > @as(f64, @floatFromInt(std.math.maxInt(u32)))) return error.UnsupportedMistralContrastiveGeometry;
+            if (s.temporal_heads != s.vision_heads or s.temporalIntermediate() == 0) return error.UnsupportedMistralContrastiveGeometry;
+        }
         if (!std.math.isFinite(s.temporal_norm_eps) or s.temporal_norm_eps <= 0) return error.UnsupportedMistralContrastiveGeometry;
         const p = s.processor;
         const unit = s.gridUnit();
@@ -84,25 +91,20 @@ pub const Spec = struct {
 };
 
 fn positiveU32(v: std.json.Value) !u32 {
-    return switch (v) {
-        .integer => |n| if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else error.InvalidConfig,
-        else => error.InvalidConfig,
-    };
+    var p: config_fields.Problem = .{};
+    return config_fields.int(u32, v, config_fields.positive_u32, .{ .source = "", .key = "" }, &p) catch error.InvalidConfig;
 }
 
 fn getU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) !u32 {
-    const v = obj.get(key) orelse return fallback;
-    if (v == .integer and v.integer == 0 and std.mem.eql(u8, key, "temporal_num_hidden_layers")) return 0;
-    return positiveU32(v);
+    const range: config_fields.Ints = if (std.mem.eql(u8, key, "temporal_num_hidden_layers"))
+        .{ .min = 0, .max = std.math.maxInt(u32) }
+    else
+        config_fields.positive_u32;
+    return cf.optInt(u32, obj, key, .refused, range, fallback);
 }
 
 fn getF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) !f32 {
-    const v = obj.get(key) orelse return fallback;
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |n| @floatFromInt(n),
-        else => error.InvalidConfig,
-    };
+    return cf.optFloat32(obj, key, .refused, fallback);
 }
 
 fn parseTransform(obj: std.json.ObjectMap, key: []const u8, fallback: Transform) !Transform {
@@ -156,7 +158,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Spec {
     const o = doc.value.object;
     const mt = o.get("model_type") orelse return error.InvalidConfig;
     if (mt != .string or !std.mem.eql(u8, mt.string, "mistral_contrastive")) return error.UnsupportedModelType;
-    const ln_pre = if (o.get("ln_pre")) |v| (if (v == .bool) v.bool else return error.InvalidConfig) else true;
+    const ln_pre = try cf.optFlag(o, "ln_pre", .refused, true);
     const s: Spec = .{
         .eos_token_id = try getU32(o, "eos_token_id", 2),
         .ln_pre = ln_pre,
@@ -274,4 +276,11 @@ test "mistral_contrastive dynamic heads and temporal epsilon survive rebase" {
     try std.testing.expectEqual(@as(f32, 1e-6), s.temporal_norm_eps);
     try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"text_dim\":1024,\"text_num_attention_heads\":14}"));
     try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"temporal_norm_eps\":0}"));
+}
+
+test "mistral_contrastive: overflowing head width and negative or huge temporal_mlp_ratio refuse cleanly" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"text_num_attention_heads\":100000000}"));
+    try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"temporal_mlp_ratio\":-1.0}"));
+    try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"temporal_mlp_ratio\":1e20}"));
 }

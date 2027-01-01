@@ -50,6 +50,7 @@ pub const utq = h.utq;
 pub const utq_metal = @import("src/metal/utq/utq.zig");
 pub const utq_metal_layout = h.utq_metal_layout;
 pub const fsr = h.fsr;
+pub const digest_cache = h.digest_cache;
 comptime { // every host core decl must be re-exported here, or the device gate builds a different family
     for (@typeInfo(h).@"struct".decl_names) |name| if (!@hasDecl(@This(), name)) @compileError("qwen4_core_device.zig lacks host core decl " ++ name);
 }

@@ -112,7 +112,7 @@ pub const Drafted = struct {
         m.shared_heads = target.shared_heads and d.shared_heads;
         m.draft_probabilities = false;
         m.head_trees = d.trees;
-        m.copy_first = d.copy_first;
+        m.copy_first, m.lone_chances = .{ d.copy_first, d.lone_chances and x.drafter.vtable.chances != null };
         m.shared_most, m.hold_costs, m.hold_row_ms, m.verify_row_ms = .{ d.shared_most, d.hold_costs, d.hold_row_ms, d.verify_row_ms };
         m.absorb_ms = if (d.lazy_rows > 0) d.absorb_ms else 0;
         if (d.chances and x.drafter.vtable.chances != null) {

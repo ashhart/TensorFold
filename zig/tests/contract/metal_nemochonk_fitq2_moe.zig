@@ -1,4 +1,4 @@
-//! NemoChonk FITQ 2.0 prefill routed-MoE probe over the FP16 NAX hybrid chain.
+//! NemoChonk FITQ 2.0 prefill routed-MoE probe over the exact NAX chain.
 const std = @import("std");
 const metal = @import("metal");
 const contract = @import("contract");
@@ -12,7 +12,6 @@ const rig_ = @import("rig.zig");
 
 const kf = nc.kf;
 const kex = nc.kex;
-const k16m = nc.k16m;
 const Desc = @import("tensorfold").fitq2_moe_metal.ExpertDesc;
 
 pub const base = "nemochonk fitq2 ";
@@ -54,7 +53,6 @@ pub const MoeProbe = struct {
     dn_buf: ?metal.Buffer = null,
     mw: kf.MoeW = undefined,
     es: kex.ExactScratch = undefined,
-    layout: k16m.Layout = undefined,
 
     fn clear(p: *MoeProbe) void {
         if (p.have_dec) {
@@ -135,16 +133,12 @@ pub const MoeProbe = struct {
         };
         p.out_ref = try p.rig.output(@as(usize, pairs) * p.latent * 2);
         p.es = try common.exactScratch(&p.rig);
-        p.layout = k16m.layout(p.es, p.rows, p.topk, p.inter, p.latent);
-        return k16m.canMoe(&p.shared.moe, &p.mw, p.rows, p.topk, p.es);
+        return true;
     }
 
     pub fn run(p: *MoeProbe) !void {
         const pass = p.rig.begin();
-        const e = pass.e;
-        k16m.bucketOnly(&p.shared.exact, e, &p.mw, p.layout, common.ref(p.tids_ref), p.topk, p.es);
-        k16m.splitOnly(&p.shared.moe, e, &p.mw, p.layout, p.topk);
-        k16m.moeChunk(&p.shared.fp16, &p.shared.moe, &p.shared.exact, e, &p.mw, common.ref(p.x_ref), common.ref(p.tids_ref), common.ref(p.out_ref), p.rows, p.topk, p.clamp_scale, p.es);
+        p.shared.exact.moeChunk(pass.e, &p.mw, common.ref(p.x_ref), common.ref(p.tids_ref), common.ref(p.out_ref), p.rows, p.topk, p.clamp_scale, 5, p.es);
         try p.rig.finish(pass);
     }
 

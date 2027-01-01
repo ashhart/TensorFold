@@ -254,7 +254,7 @@ pub fn eosIds(v: std.json.Value, c: *Config) Error!void {
     switch (v) {
         .integer => |i| {
             if (i < 0 or i >= c.vocab or c.eos_count == c.eos.len) return error.BadLlamaEos;
-            c.eos[c.eos_count] = @intCast(i);
+            c.eos[c.eos_count] = std.math.cast(u32, i) orelse return error.BadLlamaEos;
             c.eos_count += 1;
         },
         .array => |a| for (a.items) |x| try eosIds(x, c),
@@ -306,7 +306,8 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
     if (try integerOr(root, "head_dim", @intCast(c.hidden / c.heads)) != head_dim) return error.UnsupportedLlamaGeometry;
     if (c.heads % c.kv_heads != 0 or c.group() > max_group) return error.UnsupportedLlamaGeometry;
     // the tensor-unit GEMM steps k by 256s; the row kernels read eight values a lane over 256 (o's k: a query row)
-    if (c.hidden % 256 != 0 or c.intermediate % 256 != 0 or c.queryWidth() % 256 != 0 or c.layers > max_layers) return error.UnsupportedLlamaGeometry;
+    const q_width = std.math.mul(usize, c.heads, head_dim) catch return error.UnsupportedLlamaGeometry;
+    if (c.hidden % 256 != 0 or c.intermediate % 256 != 0 or q_width % 256 != 0 or c.layers > max_layers) return error.UnsupportedLlamaGeometry;
     if (!(c.eps > 0) or !(c.theta > 0)) return error.BadLlamaConfig;
     c.llama3 = try rotary(root);
     const context = try integer(root, "max_position_embeddings");
@@ -505,4 +506,18 @@ test "RoPE's inverse frequencies: 1 at the first pair, falling to theta^-(1 - 1/
     try std.testing.expectEqual(@as(f32, 1), f[0]);
     try std.testing.expect(f[1] < 1 and f[63] > 0 and f[63] < f[62]);
     try std.testing.expectApproxEqRel(@as(f32, @floatCast(std.math.pow(f64, 120000000.0, -126.0 / 128.0))), f[63], 1e-6);
+}
+
+test "llama config: out-of-range u32 eos_token_id and overflowing query width refuse cleanly" {
+    const gpa = std.testing.allocator;
+    const big_v = try std.mem.replaceOwned(u8, gpa, fixture, "\"vocab_size\": 166912", "\"vocab_size\": 5000000000");
+    defer gpa.free(big_v);
+    const big_e = try std.mem.replaceOwned(u8, gpa, big_v, "\"eos_token_id\": 166101", "\"eos_token_id\": 4294967296");
+    defer gpa.free(big_e);
+    try std.testing.expectError(error.BadLlamaEos, parse(gpa, big_e));
+    const big_q = try std.mem.replaceOwned(u8, gpa, fixture, "\"num_attention_heads\": 56", "\"num_attention_heads\": 200000000000000000");
+    defer gpa.free(big_q);
+    const big_kv = try std.mem.replaceOwned(u8, gpa, big_q, "\"num_key_value_heads\": 8", "\"num_key_value_heads\": 200000000000000000");
+    defer gpa.free(big_kv);
+    try std.testing.expectError(error.UnsupportedLlamaGeometry, parse(gpa, big_kv));
 }

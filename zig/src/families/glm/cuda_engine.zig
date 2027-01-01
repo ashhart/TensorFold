@@ -13,7 +13,6 @@ const repetition_device = @import("cuda_repetition_device.zig");
 const prompt_lp = @import("cuda_prompt_logprobs.zig");
 const heat = @import("heat");
 const modelopt = @import("core").modelopt;
-const exl3 = @import("cuda_exl3.zig");
 const images_mod = @import("cuda_images.zig");
 const tile = @import("cuda_tile.zig");
 const mm_mod = @import("cuda_mm.zig");
@@ -143,7 +142,7 @@ pub const Engine = struct {
         const text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
         const is_tfq3 = @import("cuda_tfq3.zig").isTfq3(gpa, io, checkpoint);
         var why: modelopt.Why = .{};
-        @import("cuda_admit.zig").admit(gpa, text, is_tfq3, &why) catch |err| {
+        @import("cuda_admit.zig").admitIn(gpa, io, checkpoint, text, is_tfq3, &why) catch |err| {
             std.log.err("{s}: {s}", .{ cfg_path, why.text() });
             return err;
         };
@@ -185,7 +184,7 @@ pub const Engine = struct {
         const spans = try gpa.alloc(shard.Span, held.total); // every share's vocabulary rows
         errdefer gpa.free(spans);
         for (spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&c, q, held.total)).vocab;
-        const block32 = if (is_tfq3 or exl3.isExl3(gpa, text) or @import("cuda_admit.zig").plain(gpa, text)) null else try @import("cuda_experts.zig").wantsBlock32(gpa, text);
+        const block32 = if (@import("cuda_admit.zig").modelOpt(gpa, text, is_tfq3)) try @import("cuda_experts.zig").wantsBlock32(gpa, text) else null;
         var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) .{ .width = share.moeMost(&c), .dims = c.hidden, .topk = c.topk } else null);
         errdefer m.deinit();
         if (c.oproj) try @import("cuda_oproj.zig").reserve(&m.tfq6.?, share.mla.len() * c.v_dim, c.hidden);
@@ -199,7 +198,9 @@ pub const Engine = struct {
         const layers = try a.alloc(u32, if (o.settings.layers > 0) o.settings.layers else c.layers);
         for (layers, 0..) |*l, i| l.* = @intCast(i);
         try @import("cuda_loop.zig").refused(&c, layers.len, &o);
-        e.* = .{ .gpa = gpa, .io = io, .heat_gate = .{ .bands = o.settings.heat, .root = @import("cuda_engine_prof.zig").heatRoot() }, .shared_buf = undefined, .d = d, .c = c, .share = share, .spans = spans, .lib = lib, .comm = comm, .group = null, .mesh = place, .backend = backend, .collective = backend.collective(), .checkpoint_digest = checkpoint_digest, .settings = o.settings, .m = m, .stream = stream, .pieces = pieces, .w = undefined, .capacity = o.capacity, .bp = undefined, .bd = undefined, .pairs = undefined, .smp = undefined, .prompt_out = undefined, .mtp = o.mtp and (c.mtp > 0 or o.drafter), .has_drafter = o.drafter, .graphs = if (o.settings.graphs) .{} else null, .snap_drafter = @import("cuda_drafter_snap.zig").enabled(rank, world, @import("cuda_env.zig").requestStarts()) };
+        const mtp_load = @import("cuda_mtp_load.zig").mode(&c, is_tfq3, o.mtp, o.drafter);
+        if (o.mtp and c.mtp > 0 and mtp_load == .none and rank == 0) std.log.info("glm: a mul1 (FITQ) checkpoint's MTP layer is not loaded; no MTP drafts", .{});
+        e.* = .{ .gpa = gpa, .io = io, .heat_gate = .{ .bands = o.settings.heat, .root = @import("cuda_engine_prof.zig").heatRoot() }, .shared_buf = undefined, .d = d, .c = c, .share = share, .spans = spans, .lib = lib, .comm = comm, .group = null, .mesh = place, .backend = backend, .collective = backend.collective(), .checkpoint_digest = checkpoint_digest, .settings = o.settings, .m = m, .stream = stream, .pieces = pieces, .w = undefined, .capacity = o.capacity, .bp = undefined, .bd = undefined, .pairs = undefined, .smp = undefined, .prompt_out = undefined, .mtp = mtp_load != .none, .has_drafter = o.drafter, .graphs = if (o.settings.graphs) .{} else null, .snap_drafter = @import("cuda_drafter_snap.zig").enabled(rank, world, @import("cuda_env.zig").requestStarts()) };
         // The engine copy owns mutable mul1 scratch before weights.load can reserve or grow it.
         m.mul1 = null;
         errdefer if (e.m.mul1) |*r| r.deinit();
@@ -211,7 +212,6 @@ pub const Engine = struct {
         if (has_packs and !o.settings.tiled) return error.PackedNeedsGlmMm;
         if (held.count > 1) try held_shares.refused(&o, o.drafter, o.vision != null or has_packs);
         const tiler: tile.Tiler = .{ .gpa = gpa, .mk = &e.m.mm, .s = stream, .d = d, .enabled = o.settings.tiled, .dense = o.settings.dense_bits, .head = o.settings.head_bits, .packs = &e.packs };
-        const mtp_load: weights.MtpLoad = if (!e.mtp) .none else if (o.drafter) .draft_only else .full;
         e.w = try @import("cuda_load_owner.zig").finish(try weights.load(gpa, io, d, stream, e.m.tools(), checkpoint, c, share, layers, mtp_load), tiler, tile.Tiler.apply);
         errdefer e.w.deinit();
         errdefer {

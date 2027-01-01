@@ -1,9 +1,9 @@
 //! Every expert read through the arena equals its tensors' bytes, whole or cut by a shard boundary.
 const std = @import("std");
-const builtin = @import("builtin");
 const core = @import("core");
 const catalog = @import("expert_catalog.zig");
-const Source = @import("expert_source.zig").Source;
+const source = @import("expert_source.zig");
+const Source = source.Source;
 const fixture = @import("reader_fixture.zig");
 const moe = @import("moe_geometry.zig");
 const fsr = core.fsr;
@@ -74,6 +74,10 @@ pub const Opened = struct {
         o.ck.close();
         o.tmp.cleanup();
     }
+    /// Skips the calling test where the shards' file system has no direct reads.
+    pub fn needDirect(o: *const Opened) !void {
+        for (o.ck.files.items) |shard| try fsr.direct_test_support.needDirect(shard.path);
+    }
 };
 
 /// Every expert through an arena of `slots` slots, half of them read ahead: compared with the checkpoint's tensors.
@@ -119,12 +123,13 @@ fn compare(ck: *core.Checkpoint, cat: *const catalog.Catalog, prefix: []const u8
 }
 
 test "Qwen4 NVFP4 expert source: whole, reordered and shard-cut experts read back as their tensors' exact bytes" {
-    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    if (comptime !fsr.file.supported) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     for ([_]Shape{ .{}, .{ .reorder = true }, .{ .cut = 1 }, .{ .cut = 2, .reorder = true } }, [_]usize{ 0, 2, 2, 4 }) |shape, splits| {
         var o = try Opened.init(arena.allocator(), shape);
         defer o.deinit();
+        try o.needDirect();
         var cat = try catalog.open(t.allocator, o.ck.files.items, "model.", layers, experts);
         defer cat.deinit();
         try t.expectEqual(splits, cat.splits.len);
@@ -145,11 +150,12 @@ test "Qwen4 NVFP4 expert catalog: missing, repeated and uneven tensors, and scal
 }
 
 test "Qwen4 NVFP4 expert source: a request inside a split run reads its part, and one past it is refused" {
-    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    if (comptime !fsr.file.supported) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     var o = try Opened.init(arena.allocator(), .{ .cut = 1 });
     defer o.deinit();
+    try o.needDirect();
     var cat = try catalog.open(t.allocator, o.ck.files.items, "model.", layers, experts);
     defer cat.deinit();
     const s = try Source.open(t.allocator, o.ck.files.items, cat.splits);
@@ -168,13 +174,14 @@ test "Qwen4 NVFP4 expert source: a request inside a split run reads its part, an
 }
 
 test "Qwen4 NVFP4 expert source: a shard resized after the arena opens is refused for whole and split experts" {
-    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    if (comptime !fsr.file.supported) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     // expert 1 is split over both shards; 0 is whole in the first and 2 in the second
     for ([_]usize{ 0, 1 }, [_]i64{ 1, -1 }, [_]usize{ 0, 2 }) |shard, by, whole| {
         var o = try Opened.init(arena.allocator(), .{ .cut = 1 });
         defer o.deinit();
+        try o.needDirect();
         var cat = try catalog.open(t.allocator, o.ck.files.items, "model.", layers, experts);
         defer cat.deinit();
         const s = try Source.open(t.allocator, o.ck.files.items, cat.splits);
@@ -193,8 +200,46 @@ test "Qwen4 NVFP4 expert source: a shard resized after the arena opens is refuse
     }
 }
 
+test "Qwen4 NVFP4 expert source: a shard replaced by its copy, or rewritten while it opens with its old mtime, is refused" {
+    if (comptime !fsr.file.supported) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    for ([_]enum { none, rewrite, copy }{ .none, .rewrite, .copy }) |change| {
+        var o = try Opened.init(arena.allocator(), .{});
+        defer o.deinit();
+        try o.needDirect();
+        const shard = &o.ck.files.items[1];
+        const name = std.fs.path.basename(shard.path);
+        const before = try core.digest_cache.Key.ofHandle(shard.file.handle);
+        const was = try shard.file.stat(io);
+        switch (change) {
+            .none => {},
+            .rewrite => {
+                // Linux stamps files from a clock whose ticks are up to 10 ms apart
+                try std.Io.sleep(io, .fromMilliseconds(30), .awake);
+                const file = try o.tmp.dir.openFile(io, name, .{ .mode = .read_write });
+                defer file.close(io);
+                try file.writePositionalAll(io, "x", was.size - 1);
+                try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = was.mtime } });
+            },
+            .copy => {
+                try o.tmp.dir.writeFile(io, .{ .sub_path = "next", .data = try o.tmp.dir.readFileAlloc(io, name, arena.allocator(), .unlimited) });
+                try o.tmp.dir.rename("next", o.tmp.dir, name, io);
+            },
+        }
+        const f = try fsr.file.File.open(shard.path);
+        defer f.close();
+        const refused = error.CheckpointChanged;
+        if (change == .none) try source.requireSame(before, was.size, f) else try t.expectError(refused, source.requireSame(before, was.size, f));
+        try t.expectError(refused, source.requireSame(before, was.size + 1, f));
+        // Not detected: a rewrite that ended before this open and kept the inode and the length.
+        const opened = Source.open(t.allocator, o.ck.files.items, &.{});
+        if (change == .copy) try t.expectError(refused, opened) else (try opened).close(t.allocator);
+    }
+}
+
 test "Qwen4 NVFP4 expert source: every expert of the checkpoint in TF_QWEN4_NVFP4_REAL equals its tensors' bytes" {
-    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    if (comptime !fsr.file.supported) return error.SkipZigTest;
     const dir = @import("sys").getenv("TF_QWEN4_NVFP4_REAL") orelse return error.SkipZigTest;
     var ck = try core.Checkpoint.openModelLazy(t.allocator, io, dir);
     defer ck.close();

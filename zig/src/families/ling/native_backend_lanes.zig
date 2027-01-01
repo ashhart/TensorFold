@@ -6,6 +6,7 @@ const be = lanes.backend;
 const State = @import("native_state.zig").State;
 const round = @import("native_round.zig");
 const backend_mod = @import("native_backend.zig");
+const llada3_spec = @import("native_llada3_spec.zig");
 
 const Metal = backend_mod.Metal;
 const Slot = backend_mod.Slot;
@@ -168,19 +169,7 @@ fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
 }
 
 fn draw(m: *Metal, s: *lanes.Stream, logits_: []const u16, pos: u64, mask: []const u32) !u32 {
-    for (logits_, m.values, 0..) |bits, *out, i| {
-        out.* = @bitCast(@as(u32, bits) << 16);
-        if (mask.len > 0 and !lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-    }
-    if (s.sampling) |sample| if (sample.temperature > 0)
-        return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-    return greedy(m.values);
-}
-
-fn answer(m: *Metal, token: u32) !u64 {
-    m.next = try std.math.add(u64, m.next, 1);
-    m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
-    return m.next;
+    return lanes.gpu_full.sampleGreedyHost(u16, m.a, logits_, m.values, s.sampling, null, pos, mask);
 }
 
 fn first(ptr: *anyopaque, s: *lanes.Stream, pos: u64) !u64 {
@@ -191,7 +180,7 @@ fn firstMasked(ptr: *anyopaque, s: *lanes.Stream, pos: u64, mask: []const u32) !
     const m = self(ptr);
     const slot = try m.find(s);
     if (pos != m.state.streams[slot].pos) return error.LingPosition;
-    return answer(m, try draw(m, s, m.logits(slot), pos, mask));
+    return m.answers.push(try draw(m, s, m.logits(slot), pos, mask));
 }
 
 fn writeSampleRow(m: *Metal, row: usize, sample: lanes.Sampling, pos: u64) void {
@@ -219,20 +208,17 @@ fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64 {
         writeSampleRow(m, 0, s.sampling.?, pos);
         try m.runModeSampled(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, .all, &.{.{ .first = 0, .count = 1 }}, 0);
         m.state.advance(slot, 1, true, 1);
-        return answer(m, m.scratch.tokens.slice(u32, 1)[0]);
+        return m.answers.push(m.scratch.tokens.slice(u32, 1)[0]);
     }
     try m.run(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token});
     m.state.advance(slot, 1, true, 1);
-    if (is_greedy) return answer(m, m.scratch.tokens.slice(u32, 1)[0]);
+    if (is_greedy) return m.answers.push(m.scratch.tokens.slice(u32, 1)[0]);
     storeLast(m, slot, 0);
-    return answer(m, try draw(m, s, m.logits(slot), pos, &.{}));
+    return m.answers.push(try draw(m, s, m.logits(slot), pos, &.{}));
 }
 
 fn read(ptr: *anyopaque, handle: u64) !u32 {
-    const m = self(ptr);
-    const value = m.answers[handle % m.answers.len];
-    if (handle == 0 or value.handle != handle) return error.LingStaleDraw;
-    return value.token;
+    return self(ptr).answers.read(handle) orelse error.LingStaleDraw;
 }
 
 fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
@@ -322,8 +308,13 @@ fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32)
     }
 }
 
+fn readFromMetal(m: *Metal, handle: u64) !u32 {
+    return m.answers.read(handle) orelse error.LingStaleDraw;
+}
+
 fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
     const m = self(ptr);
+    if (m.hasLlada3SelfSpec()) return llada3_spec.draft(m, requests, readFromMetal);
     if (!m.hasMtp()) {
         for (requests) |r| if (r.depth != 0) return error.LingNoDraftHead;
         return;
@@ -466,16 +457,6 @@ fn release(ptr: *anyopaque, s: *lanes.Stream) void {
     m.state.reset(slot);
     const saved_taps = m.slots[slot].taps;
     m.slots[slot] = .{ .taps = saved_taps, .taps_end = 0 };
-}
-
-fn greedy(values: []const f32) u32 {
-    var best: f32 = -std.math.inf(f32);
-    var id: u32 = 0;
-    for (values, 0..) |v, i| if (v > best) {
-        best = v;
-        id = @intCast(i);
-    };
-    return id;
 }
 
 fn windowPosition(state: *State, slot: u32, record: Slot, kept: u32) void {

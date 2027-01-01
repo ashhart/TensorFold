@@ -11,7 +11,7 @@ const weights = @import("weights.zig");
 const vision_mod = @import("cuda_vision.zig");
 
 pub const model_type = "bailing_hybrid";
-pub const cuda_also_model_types: []const []const u8 = &.{"bailing_moe_v3_vl"};
+pub const cuda_also_model_types: []const []const u8 = &.{ "bailing_moe_v3_vl", "llada3_moe", "llada3_moe_vl" };
 pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3", "fitq" };
 pub const takes_drafter = true;
 pub const default_context: i64 = 8192;

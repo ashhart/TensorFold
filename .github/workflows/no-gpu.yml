@@ -461,8 +461,8 @@ jobs:
       - name: zig build dev-tools
         run: zig build dev-tools -Doptimize=Debug  # compile and link only: Debug builds about 30% faster
       # The CPU engine's tests and its tensorfold-native on macOS, as the zig and zig-windows jobs run them.
-      - name: zig build test-cpu native-cpu
-        run: zig build test-cpu native-cpu
+      - name: zig build test-cpu test-hip-headers native-cpu
+        run: zig build test-cpu test-hip-headers native-cpu
       # Server security and HTTP framing on macOS (Debug and ReleaseFast) so macOS-only hangs fail CI.
       - name: zig build test-server-security (Debug + ReleaseFast)
         run: |

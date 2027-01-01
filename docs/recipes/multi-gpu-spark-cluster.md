@@ -213,11 +213,17 @@ For DeepSeek-V4.1 TFQ packs on 1× and 3× GB10 (`tensorfold-dsv41` / `tf-dsv41 
 
 ### Step D: 4× GB10 switchless ring (`--tp 4`)
 
-When four GB10 hosts are cabled as a switchless ring (each linked only to its previous and next neighbour without a switch), set the ring NCCL options and `TF_GLM_PREFILL_REDUCE=gather` on all four ranks (see [glm-5.3-flash-cuda.md](glm-5.3-flash-cuda.md#more-ranks)):
+When four GB10 hosts are cabled as a switchless ring (each linked only to its previous and next neighbour without a switch), set `TF_CUDA_PEER_RING=1`, the ring NCCL options and `TF_GLM_PREFILL_REDUCE=gather` on all four ranks (see [glm-5.3-flash-cuda.md](glm-5.3-flash-cuda.md#more-ranks)):
 
 ```sh
 # Common environment on all four GB10 ring hosts
+# Startup tests every pair of ranks; on a ring, test with collectives only (point to point can't reach every rank):
+export TF_CUDA_PEER_RING=1
 export TF_GLM_PREFILL_REDUCE=gather
+# gather's graph for this rank, and each port its own device: see "More ranks" in glm-5.3-flash-cuda.md
+export NCCL_GRAPH_FILE=/path/to/this-ranks-graph.xml NCCL_IB_MERGE_NICS=0
+# Or, for cold prompts in about a fifth less time (NCCL 2.30.7), in place of those two settings on every rank:
+# export TF_GLM_PREFILL_REDUCE=bi; unset NCCL_GRAPH_FILE NCCL_IB_MERGE_NICS
 export NCCL_CUMEM_ENABLE=1
 export NCCL_RUNTIME_CONNECT=1
 export NCCL_ALGO=Ring
@@ -283,5 +289,6 @@ See [multi-rank-receipts.md](../multi-rank-receipts.md) for full multi-rank meas
   - Verify the control port (`--master-port`) and liveness port (`--master-port + 1`) are open between hosts on the cluster interface.
   - Set `NCCL_SOCKET_IFNAME` and `NCCL_IB_HCA` explicitly to the link interface, and run with `NCCL_DEBUG=INFO` to inspect the selected NIC and NCCL version.
   - On a 4× GB10 switchless ring with per-link IPv4 subnets, ensure NCCL is **2.30.7 or newer** (`LD_LIBRARY_PATH=/path/to/nccl/lib`) and set `NCCL_IB_SUBNET_AWARE_ROUTING=1`, `NCCL_IB_SUBNET_PREFIX_LEN=24`, `NCCL_CUMEM_ENABLE=1`, `NCCL_RUNTIME_CONNECT=1`, `NCCL_ALGO=Ring`, and `TF_GLM_PREFILL_REDUCE=gather`.
+  - `PeerFabricCopy` or `PeerFabricTimeout` in any rank's log at startup on such a ring (the other ranks may only say that another rank's process ended): set `TF_CUDA_PEER_RING=1` on all four ranks, so the startup test leaves out point-to-point sends, which can't reach every rank there.
 - **`--pp` above 1 refused:** Pipeline stages are not served yet (`--pp 1` is required); use tensor parallelism (`--tp`).
 - **Thermal throttling or shutdown during long prompts on GB10:** Add `taskset -c 0-4,10-14` and `TF_HEAT_HIGH=92 TF_HEAT_LOW=88`, and check `heat_wait_s` in the server logs.

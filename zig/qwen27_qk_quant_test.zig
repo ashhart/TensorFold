@@ -36,11 +36,10 @@ test "qwen27 quant: qk's one-row options reuse the shared pipeline when off and 
     try t.expectEqual(libraries + 2, r.libraries);
 }
 
-test "qwen27 quant: the decoded rows' stage is allocated once, at the bytes startup charges with prompt staging off" {
+test "qwen27 quant: prompt and decoded rows take one stage, at the bytes startup charges" {
     var r: mtl.Record = .{};
     var k = quant.Kernels{ .allocator = a, .device = r.device(), .staged = 6144 };
     defer k.deinit();
-    try t.expect(!k.stack_rows);
     const c = @import("src/families/qwen27/config.zig").Config{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 248320, .heads = 24, .kv_heads = 4, .head_dim = 256, .k_heads = 16, .v_heads = 48, .dk = 128, .dv = 128, .conv_kernel = 4, .eps = 1e-6, .rope_dims = 64, .rope_theta = 1e7 };
     const ref: quant.Ref = .{ .buffer = r.virtual() };
     for ([_]u32{ 1024, 6144 }) |n| { // k_proj's columns, then in_proj_z's
@@ -48,15 +47,19 @@ test "qwen27 quant: the decoded rows' stage is allocated once, at the bytes star
         const runs = [_]projection.Run{.{ .linear = member, .first = 0 }};
         var stack = member;
         stack.runs = &runs;
-        try k.quant(r.encoder(), stack, ref, .{ .ref = ref, .stride = 3 }, ref, ref, 3);
-        try t.expectEqual(memory.quantStageBytesFor(c, 512, false, false, k.staged), k.stage_bytes);
+        for ([_]struct { bool, u32 }{ .{ false, 3 }, .{ true, 3 }, .{ true, 2048 } }) |x| {
+            k.prompt = x[0];
+            r.count = 0;
+            try k.quant(r.encoder(), stack, ref, .{ .ref = ref, .stride = x[1] }, ref, ref, x[1]);
+            try t.expectEqual(memory.quantStageBytes(c, 512, false, k.staged), k.stage_bytes);
+        }
     }
 }
 
-test "qwen27 quant: three or more decoded rows of a mixed stack share products of at most 128 rows" {
-    for ([_]u32{ 1, 2, 3, 128, 300 }) |rows| {
+test "qwen27 quant: three or more rows of a mixed stack share products of at most 128 rows" {
+    for ([_]bool{ false, true }) |prompt| for ([_]u32{ 1, 2, 3, 128, 129, 300 }) |rows| {
         var r: mtl.Record = .{};
-        var k = quant.Kernels{ .allocator = a, .device = r.device() };
+        var k = quant.Kernels{ .allocator = a, .device = r.device(), .prompt = prompt };
         defer k.deinit();
         const member = projection.Linear{ .words = .{ .buffer = r.virtual() }, .pairs = .{ .buffer = r.virtual() }, .n = 128, .k = 5120, .tile = 32, .slices = 1, .bits = 5 };
         const runs = [_]projection.Run{ .{ .linear = member, .first = 0 }, .{ .linear = member, .first = 128 } };
@@ -84,5 +87,5 @@ test "qwen27 quant: three or more decoded rows of a mixed stack share products o
         try t.expectEqual(2 * blocks, placed);
         try t.expectEqual(@as(usize, 2 * rows), lane_rows);
         try t.expectEqual(if (blocks > 0) @as(usize, 128 * 128 * 2) else 0, k.stage_bytes);
-    }
+    };
 }

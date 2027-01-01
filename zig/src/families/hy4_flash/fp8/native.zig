@@ -6,7 +6,9 @@ const lanes = @import("lanes");
 const api = @import("engine_api");
 const kv = core.kv_pool;
 const config = @import("config.zig");
+const engram_pack = @import("engram_pack.zig");
 const memory = @import("memory.zig");
+const fitq2 = @import("fitq2.zig");
 const fwd = @import("model.zig");
 const knobs = @import("knobs.zig");
 const be = @import("backend.zig");
@@ -17,7 +19,7 @@ const cvis = @import("vision.zig");
 const kp = core.kv_prompts;
 
 pub const model_type = "hy_v4_flash";
-pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "modelopt-nvfp4" };
+pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "modelopt-nvfp4", "exl3", "fitq2" };
 pub const default_context: i64 = 32768;
 pub const default_image_tokens: u32 = 4224;
 pub const max_segments: u32 = 1;
@@ -85,6 +87,107 @@ pub fn admit(sm: u32, world: usize, rank: usize) !void {
     if (rank >= world) return error.BadRank;
 }
 
+pub fn fitqCodeHalves(code: []const u8) ?usize {
+    if (std.mem.eql(u8, code, "plain8")) return 16;
+    const c = core.fitq.v2.codes.Code.parse(code) orelse return null;
+    return (@as(usize, c.spec().quarter_bits) + 1) / 2;
+}
+
+fn fitqRecordHalves(r: core.fitq.Record) ?usize {
+    return switch (r.kind) {
+        .@"packed" => if (r.code2) |c| (@as(usize, c.spec().quarter_bits) + 1) / 2 else null,
+        .plain8 => 16,
+        else => null,
+    };
+}
+
+fn maxFitqHalvesFromRecords(records: []const core.fitq.Record) ?usize {
+    var expert_max: ?usize = null;
+    var all_max: ?usize = null;
+    for (records) |r| {
+        const halves = fitqRecordHalves(r) orelse continue;
+        all_max = if (all_max) |m| @max(m, halves) else halves;
+        if (std.mem.indexOf(u8, r.name, "experts") != null) {
+            expert_max = if (expert_max) |m| @max(m, halves) else halves;
+        }
+    }
+    return expert_max orelse all_max;
+}
+
+/// Worst-case routed-expert bit-width (in half-bits) from a FITQ 2.0 manifest; counts `plain8` as 16 halves.
+pub fn manifestExpertHalves(gpa: std.mem.Allocator, bytes: []const u8) ?usize {
+    var parsed = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return null;
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    const tv = parsed.value.object.get("tensors") orelse return null;
+    if (tv != .object) return null;
+    var expert_max: ?usize = null;
+    var all_max: ?usize = null;
+    var it = tv.object.iterator();
+    while (it.next()) |entry| {
+        const val = entry.value_ptr.*;
+        if (val != .object) continue;
+        const kind_v = val.object.get("kind") orelse continue;
+        if (kind_v != .string) continue;
+        const halves: usize = if (std.mem.eql(u8, kind_v.string, "plain8"))
+            16
+        else if (std.mem.eql(u8, kind_v.string, "packed")) blk: {
+            const code_v = val.object.get("code") orelse continue;
+            if (code_v != .string) continue;
+            break :blk fitqCodeHalves(code_v.string) orelse continue;
+        } else continue;
+        all_max = if (all_max) |m| @max(m, halves) else halves;
+        if (std.mem.indexOf(u8, entry.key_ptr.*, "experts") != null) {
+            expert_max = if (expert_max) |m| @max(m, halves) else halves;
+        }
+    }
+    return expert_max orelse all_max;
+}
+
+fn readConfigHalves(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ?usize {
+    const cfg_path = std.fs.path.join(gpa, &.{ dir, "config.json" }) catch return null;
+    defer gpa.free(cfg_path);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(64 << 20)) catch return null;
+    defer gpa.free(text);
+    var parsed = std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch return null;
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    const top = parsed.value.object;
+    const tv = top.get("text_config");
+    const qv = (if (tv) |v| (if (v == .object) v.object.get("quantization_config") else null) else null) orelse top.get("quantization_config");
+    if (qv == null or qv.? != .object) return null;
+    const bv = qv.?.object.get("bits") orelse return null;
+    const b: f64 = switch (bv) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        else => return null,
+    };
+    const h = @round(b * 2.0);
+    if (h < 2.0 or h > 16.0) return null;
+    return @intFromFloat(h);
+}
+
+pub fn readExpertHalves(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, stored: memory.Stored) usize {
+    if (stored != .exl3 and stored != .fitq2) return 6;
+    if (stored == .fitq2) {
+        if (core.fitq.v2.readHeader(gpa, io, dir, null)) |hdr_val| {
+            var hdr = hdr_val;
+            defer hdr.deinit();
+            if (maxFitqHalvesFromRecords(hdr.head.records)) |h| return h;
+        } else |_| {}
+        const mpath = std.fs.path.join(gpa, &.{ dir, core.fitq.v2.manifest_filename }) catch null;
+        if (mpath) |p| {
+            defer gpa.free(p);
+            if (std.Io.Dir.cwd().readFileAlloc(io, p, gpa, .limited(64 << 20))) |bytes| {
+                defer gpa.free(bytes);
+                if (manifestExpertHalves(gpa, bytes)) |h| return h;
+            } else |_| {}
+        }
+    }
+    if (readConfigHalves(gpa, io, dir)) |h| return h;
+    return 6;
+}
+
 /// Rank-sliced GPU weight bytes (W8A16: `74.80 GiB` @ TP=2, `38.40 GiB` @ TP=4; resident Engram adds `15.37 GiB`).
 pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, _: bool) !u64 {
     if (world != 1 and world != 2 and world != 4) return error.Hy4UnsupportedWorld;
@@ -92,9 +195,31 @@ pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8,
     var c = config.Config.read(gpa, io, dir) catch return 0;
     c.layers = knobs.parseLayersLimit(c.layers) catch c.layers;
     const stored = memory.Stored.read(gpa, io, dir) catch return 0;
-    const w_bytes: u64 = memory.weightBytes(c, rank, world, .packed_, stored) catch return 0;
+    const w_bytes: u64 = blk: {
+        if (stored == .fitq2) {
+            if (core.fitq.v2.readHeader(gpa, io, dir, null)) |hdr_val| {
+                var hdr = hdr_val;
+                defer hdr.deinit();
+                if (fitq2.localRoutedBytes(hdr.index(), c.dense[0..c.layers], c.experts, c.expert_width, c.latent, rank, world)) |routed| {
+                    break :blk memory.weightBytesRouted(c, rank, world, .packed_, stored, routed) catch return 0;
+                } else |_| {}
+                const halves = maxFitqHalvesFromRecords(hdr.head.records) orelse (readConfigHalves(gpa, io, dir) orelse 6);
+                break :blk memory.weightBytesQuant(c, rank, world, .packed_, stored, halves) catch return 0;
+            } else |_| {}
+        }
+        const halves = readExpertHalves(gpa, io, dir, stored);
+        break :blk memory.weightBytesQuant(c, rank, world, .packed_, stored, halves) catch return 0;
+    };
     const mode = knobs.parseEngramMode() catch .nvme;
-    const e_bytes: u64 = if (mode == .resident) (memory.engramTableBytes(c, rank, world, if (c.engram_fp8_embedding) .packed_ else .stored) catch 0) else 0;
+    const e_bytes: u64 = if (mode == .resident) blk: {
+        if (engram_pack.locateAffineTable(gpa, io, dir, c.engram_ids[0] - 1)) |loc| {
+            var owned = loc;
+            defer owned.deinit(gpa);
+            const per_row: usize = c.engram_dim * @as(usize, owned.bits) / 8 + 12;
+            break :blk memory.engramTableRowBytes(c, rank, world, per_row) catch 0;
+        } else |_| {}
+        break :blk memory.engramTableBytes(c, rank, world, if (c.engram_fp8_embedding) .packed_ else .stored) catch 0;
+    } else 0;
     return w_bytes + e_bytes;
 }
 
@@ -338,4 +463,50 @@ test "a vision refusal's explanation names the field and the supported value" {
     try t.expectEqualStrings("--vision: vision_config.vision_full_attention must be false", explain(null, error.Hy4VisionFullAttention).?);
     // the ViT-size message keeps its own error
     try t.expectEqualStrings("--vision: this checkpoint's vision_config differs from Hy4-flash's 27-layer 1152-wide ViT", explain(null, error.UnsupportedHy4Vision).?);
+}
+
+test "fitqCodeHalves and readExpertHalves size mixed-code FITQ 2.0 manifests conservatively" {
+    const t = std.testing;
+    const cases = [_]struct { code: []const u8, want: ?usize }{
+        .{ .code = "fq0p5", .want = 1 },
+        .{ .code = "fq0p75", .want = 2 },
+        .{ .code = "fq1", .want = 2 },
+        .{ .code = "fq1p25", .want = 3 },
+        .{ .code = "fq1p5", .want = 3 },
+        .{ .code = "fq1p75", .want = 4 },
+        .{ .code = "fq2", .want = 4 },
+        .{ .code = "fq2p5", .want = 5 },
+        .{ .code = "fq3", .want = 6 },
+        .{ .code = "fq3p5", .want = 7 },
+        .{ .code = "fq4", .want = 8 },
+        .{ .code = "fq4p5", .want = 9 },
+        .{ .code = "fq5", .want = 10 },
+        .{ .code = "fq5p5", .want = 11 },
+        .{ .code = "fq6", .want = 12 },
+        .{ .code = "plain8", .want = 16 },
+        .{ .code = "t3", .want = null },
+        .{ .code = "unknown", .want = null },
+    };
+    for (cases) |c| try t.expectEqual(c.want, fitqCodeHalves(c.code));
+
+    // Repo mixed16 fixture has fq0p5..fq6 plus plain8: max is 16 halves (not first code fq2 = 4).
+    try t.expectEqual(@as(usize, 16), readExpertHalves(t.allocator, t.io, "zig/tests/fixtures/fitq2_golden/mixed16", .fitq2));
+
+    // Packed-only mixed manifest takes widest code (fq6 = 12), not first (fq2 = 4).
+    const packed_mix =
+        \\{"tensors":{"a":{"kind":"packed","code":"fq2"},"b":{"kind":"packed","code":"fq6"},"s":{"kind":"signs"}}}
+    ;
+    try t.expectEqual(@as(?usize, 12), manifestExpertHalves(t.allocator, packed_mix));
+
+    // When routed experts are present, take max across routed experts (ignoring non-expert plain8 head).
+    const routed_mix =
+        \\{"tensors":{"lm_head":{"kind":"plain8"},"model.layers.1.mlp.experts.0.w":{"kind":"packed","code":"fq2p5"},"model.layers.1.mlp.experts.1.w":{"kind":"packed","code":"fq3p5"}}}
+    ;
+    try t.expectEqual(@as(?usize, 7), manifestExpertHalves(t.allocator, routed_mix));
+
+    // Routed expert stored as plain8 still counts as 16 halves.
+    const routed_plain8 =
+        \\{"tensors":{"model.layers.1.mlp.experts.0.w":{"kind":"packed","code":"fq2"},"model.layers.1.mlp.experts.1.w":{"kind":"plain8"}}}
+    ;
+    try t.expectEqual(@as(?usize, 16), manifestExpertHalves(t.allocator, routed_plain8));
 }

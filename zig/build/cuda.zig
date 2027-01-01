@@ -39,7 +39,7 @@ fn familyWith(b: *std.Build, target: std.Build.ResolvedTarget, core_opt: std.bui
     // Transcribe's audio encoder, which the nemotron family's audio rows come from
     const nemo_audio = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemo_audio/nemo_audio.zig"), .target = target, .optimize = fam_opt, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
     nemotron.addImport("nemo_audio", nemo_audio);
-    nemotron.addImport("living", living);
+    @import("cuda_dense.zig").attach(b, nemotron, target, fam_opt, cuda, core, lanes);
     const qwen35 = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda.zig"), .target = target, .optimize = fam_opt, .link_libc = true });
     qwen35.addImport("living", living);
     qwen35.addImport("nemotron", nemotron);
@@ -155,7 +155,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("ernie5_5_cuda.zig").compile(b, runner, target, optimize);
     b.step("test-ernie5_5-cuda-host", "ERNIE 5.5's model folder, its synthetic fixture and the host pack, no GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ernie })).step);
     runner.addImport("ling_cuda", engines_build.lingCuda(b, target, optimize, cuda, mods.core, mods.lanes, runner.import_table.get("glm_cuda").?, mods.qwen_vision));
-    for ([_][]const u8{ "ling_glue", "ling_act", "glm_kv_ranks", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill" }) |n| if (cuda.import_table.get(b.fmt("fatbin_{s}", .{n}))) |img| runner.addImport(b.fmt("fatbin_{s}", .{n}), img) else runner.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
+    for ([_][]const u8{ "ling_glue", "ling_act", "glm_kv_ranks", "hy4_fitq2", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill" }) |n| if (cuda.import_table.get(b.fmt("fatbin_{s}", .{n}))) |img| runner.addImport(b.fmt("fatbin_{s}", .{n}), img) else runner.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
     runner.addImport("gemma4_cuda", @import("gemma4_cuda.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
     runner.addImport("spark25", @import("spark25.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
     // the served family and its engine, for the dots runner

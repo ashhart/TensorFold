@@ -368,3 +368,71 @@ test "videos_generations_test. deleting a running job hides it at once and frees
     try t.expectEqual(@as(usize, 0), stats.active);
     try t.expectEqual(@as(usize, 0), stats.bytes);
 }
+
+test "videos_generations_test. side_align refuses unaligned width and height at HTTP admission" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stub: h.Stub = .{ .caps = blk: {
+        var c = h.host_caps;
+        c.max_width = 1280;
+        c.max_height = 768;
+        c.side_align = 32;
+        break :blk c;
+    } };
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    const bad_w = try h.ask(srv, null, h.create_route, "{\"model\":\"m\",\"prompt\":\"x\",\"width\":500,\"height\":288,\"frames\":9,\"fps\":24}", a);
+    try t.expectEqual(@as(u16, 400), bad_w.code());
+    try h.refusal(bad_w, "width must be a multiple of 32 from 32 to 1280", a);
+    const bad_h = try h.ask(srv, null, h.create_route, "{\"model\":\"m\",\"prompt\":\"x\",\"width\":512,\"height\":300,\"frames\":9,\"fps\":24}", a);
+    try t.expectEqual(@as(u16, 400), bad_h.code());
+    try h.refusal(bad_h, "height must be a multiple of 32 from 32 to 768", a);
+    const ok = try h.ask(srv, null, h.create_route, "{\"model\":\"m\",\"prompt\":\"x\",\"width\":512,\"height\":288,\"frames\":9,\"fps\":24}", a);
+    try t.expectEqual(@as(u16, 202), ok.code());
+    h.waitIdle(srv);
+}
+
+test "videos_generations_test. /v1/models surfaces video side_align and bounds in capabilities.limits.video" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stub: h.Stub = .{ .caps = .{
+        .max_width = 1280,
+        .max_height = 768,
+        .side_align = 32,
+        .min_frames = 9,
+        .max_frames = 257,
+        .frame_stride = 8,
+        .frame_offset = 1,
+        .min_fps = 1.0,
+        .max_fps = 60.0,
+        .max_pixel_frames = 1280 * 768 * 257,
+        .max_prompt_tokens = 1023,
+        .max_negative_tokens = 0,
+    } };
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    const reply = try h.ask(srv, null, "GET /v1/models", "", a);
+    try t.expectEqual(@as(u16, 200), reply.code());
+    const entry = (try reply.value(a)).get("data").?.array[0];
+    const video = entry.get("capabilities").?.get("limits").?.get("video").?;
+    try t.expectEqual(@as(i64, 32), video.get("side_align").?.int64().?);
+    try t.expectEqual(@as(i64, 1280), video.get("max_width").?.int64().?);
+    try t.expectEqual(@as(i64, 768), video.get("max_height").?.int64().?);
+    try t.expectEqual(@as(i64, 9), video.get("min_frames").?.int64().?);
+    try t.expectEqual(@as(i64, 257), video.get("max_frames").?.int64().?);
+    try t.expectEqual(@as(i64, 8), video.get("frame_stride").?.int64().?);
+    try t.expectEqual(@as(i64, 1), video.get("frame_offset").?.int64().?);
+    try t.expectEqual(@as(i64, 1023), video.get("max_prompt_tokens").?.int64().?);
+    try t.expectEqual(@as(i64, 0), video.get("max_negative_tokens").?.int64().?);
+    try t.expect(!video.get("image_to_video").?.bool);
+
+    var plain: h.Stub = .{ .caps = null };
+    const text_only = try h.start(&plain, h.defaults());
+    defer text_only.deinit();
+    const plain_reply = try h.ask(text_only, null, "GET /v1/models", "", a);
+    try t.expectEqual(@as(u16, 200), plain_reply.code());
+    const plain_limits = (try plain_reply.value(a)).get("data").?.array[0].get("capabilities").?.get("limits").?;
+    try t.expect(plain_limits.get("video") == null);
+}

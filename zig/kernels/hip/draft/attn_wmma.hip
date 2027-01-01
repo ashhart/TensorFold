@@ -104,7 +104,7 @@ __device__ __forceinline__ void draft_bf16_wlds_dec(const DraftBf16Args& a) {
     constexpr int WPT = (WP + THR - 1) / THR;
     constexpr int NK = BK / 16;
     static_assert(BN_TILES % WN == 0 && BK % 64 == 0);
-    __shared__ alignas(16) uint16_t ws[2][BN * BK];
+    alignas(16) __shared__ uint16_t ws[2][BN * BK];
 
     int bx, by;
     tf::rocm::w12_band(bx, by);

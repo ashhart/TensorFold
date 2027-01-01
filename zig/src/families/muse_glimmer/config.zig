@@ -1,5 +1,7 @@
 //! Muse Glimmer 1.5 checkpoint configuration parser and validator.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadNumber);
 
 pub const max_layers = 128;
 
@@ -90,8 +92,11 @@ pub const Config = struct {
 
         if (c.layers == 0 or c.layers > max_layers) return error.TooManyLayers;
         if (c.head_dim != 128) return error.UnsupportedHeadDim;
+        if (c.hidden == 0 or c.intermediate == 0 or c.vocab == 0) return error.BadGeometry;
         if (c.hidden % 8 != 0 or c.intermediate % 8 != 0 or c.n_heads == 0 or c.n_kv == 0) return error.BadGeometry;
         if (c.n_heads % 4 != 0 or c.n_heads % c.n_kv != 0) return error.BadGeometry;
+        _ = std.math.mul(u32, c.n_heads, c.head_dim) catch return error.BadGeometry;
+        _ = std.math.mul(u32, c.n_kv, c.head_dim) catch return error.BadGeometry;
         if (c.quant == .exl3) {
             if (c.hidden % 128 != 0 or c.intermediate % 128 != 0 or c.qDim() % 128 != 0 or c.kvDim() % 128 != 0) {
                 return error.BadGeometry;
@@ -196,21 +201,15 @@ fn pushEos(c: *Config, id: u32) void {
 }
 
 fn str(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
-    const v = obj.get(key) orelse return null;
-    return if (v == .string) v.string else null;
+    return cf.optString(obj, key);
 }
 
 fn boolean(obj: std.json.ObjectMap, key: []const u8) bool {
-    const v = obj.get(key) orelse return false;
-    return if (v == .bool) v.bool else false;
+    return cf.optFlag(obj, key, .absent, false) catch false;
 }
 
 fn optU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .integer => |n| std.math.cast(u32, n),
-        else => null,
-    };
+    return cf.maybeInt(u32, obj, key, .absent, .{ .min = 0, .max = std.math.maxInt(u32) }) catch null;
 }
 
 fn needU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
@@ -218,16 +217,11 @@ fn needU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
 }
 
 fn numF32(v: std.json.Value) !f32 {
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |n| @floatFromInt(n),
-        else => error.BadNumber,
-    };
+    return cf.float32(v);
 }
 
 fn optF32(obj: std.json.ObjectMap, key: []const u8) ?f32 {
-    const v = obj.get(key) orelse return null;
-    return numF32(v) catch null;
+    return cf.maybeFloat32(obj, key, .absent) catch null;
 }
 
 test "Config.parse reads Muse Glimmer 1.5 30B config" {
@@ -255,4 +249,35 @@ test "Config.parse reads Muse Glimmer 1.5 30B config" {
     // ids outside u32 are skipped like negative ones, never cast
     const odd = try Config.parse(std.testing.allocator, sample, "{\"eos_token_id\": [-1, 4294967296, 200008]}");
     try std.testing.expectEqualSlices(u32, &.{ 200001, 200008 }, odd.eos[0..odd.eos_len]);
+}
+
+test "Config.parse refuses overflowing head counts and zero dimensions without panicking" {
+    const exl3_over =
+        \\{"model_type": "muse_glimmer", "quantization_config": {"quant_method": "exl3"}, "text_config": {
+        \\  "attention_bias": false, "tie_word_embeddings": false, "hidden_activation": "silu",
+        \\  "num_hidden_layers": 1, "hidden_size": 128, "intermediate_size": 128,
+        \\  "num_attention_heads": 4294967292, "num_key_value_heads": 4, "head_dim": 128,
+        \\  "vocab_size": 1024, "max_position_embeddings": 1024,
+        \\  "layer_types": ["full_attention"]
+        \\}}
+    ;
+    try std.testing.expectError(error.BadGeometry, Config.parse(std.testing.allocator, exl3_over, null));
+    const kv_over =
+        \\{"model_type": "muse_glimmer", "text_config": {
+        \\  "num_hidden_layers": 1, "hidden_size": 128, "intermediate_size": 128,
+        \\  "num_attention_heads": 4294967292, "num_key_value_heads": 4294967292, "head_dim": 128,
+        \\  "vocab_size": 1024, "max_position_embeddings": 1024,
+        \\  "layer_types": ["full_attention"]
+        \\}}
+    ;
+    try std.testing.expectError(error.BadGeometry, Config.parse(std.testing.allocator, kv_over, null));
+    const zero_hidden =
+        \\{"model_type": "muse_glimmer", "text_config": {
+        \\  "num_hidden_layers": 1, "hidden_size": 0, "intermediate_size": 128,
+        \\  "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 128,
+        \\  "vocab_size": 1024, "max_position_embeddings": 1024,
+        \\  "layer_types": ["full_attention"]
+        \\}}
+    ;
+    try std.testing.expectError(error.BadGeometry, Config.parse(std.testing.allocator, zero_hidden, null));
 }

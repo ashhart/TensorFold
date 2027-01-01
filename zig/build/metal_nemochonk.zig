@@ -48,8 +48,6 @@ pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
         "fitq2_exact_bridge_moe_rot.metal",
         "fitq2_exact_bridge_nax.metal",
         "fitq2_exact_bridge_nax_fast.metal",
-        "fitq2_fp16_nax_dense.metal",
-        "fitq2_fp16_nax_moe.metal",
     }) |name| {
         const fq2e_cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal" });
         fq2e_cc.addArgs(&fq2e_flags);

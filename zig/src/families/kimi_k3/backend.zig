@@ -25,8 +25,7 @@ pub const Metal = struct {
     last: mtl.Buffer,
     resident: mtl.ResidencySet,
     values: []f32,
-    answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
-    next: u64 = 0,
+    answers: lanes.gpu_full.AnswerRing = .{},
     healthy: std.atomic.Value(bool) = .init(true),
     /// A drafter's tap planes (`openTaps`); null allocates nothing and leaves every round as it was.
     taps: ?forward.Taps = null,
@@ -195,18 +194,7 @@ pub const Metal = struct {
     }
 
     fn draw(m: *Metal, s: *lanes.Stream, logits_: []const u16, pos: u64, mask: []const u32) !u32 {
-        for (logits_, m.values, 0..) |bits, *out, i| {
-            out.* = @bitCast(@as(u32, bits) << 16);
-            if (mask.len > 0 and !lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-        }
-        if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-        return greedy(m.values);
-    }
-    fn answer(m: *Metal, token: u32) !u64 {
-        m.next = try std.math.add(u64, m.next, 1);
-        m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
-        return m.next;
+        return lanes.gpu_full.sampleGreedyHost(u16, m.a, logits_, m.values, s.sampling, null, pos, mask);
     }
     fn first(ptr: *anyopaque, s: *lanes.Stream, pos: u64) !u64 {
         return firstMasked(ptr, s, pos, &.{});
@@ -215,7 +203,7 @@ pub const Metal = struct {
         const m = self(ptr);
         const slot = try m.find(s);
         if (pos != m.state.streams[slot].pos) return error.KimiPosition;
-        return m.answer(try m.draw(s, m.logits(slot), pos, mask));
+        return m.answers.push(try m.draw(s, m.logits(slot), pos, mask));
     }
     fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64 {
         const m = self(ptr);
@@ -228,13 +216,10 @@ pub const Metal = struct {
         try m.run(&.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token});
         m.storeLast(slot, 0);
         m.state.advance(slot, 1, true, 1);
-        return m.answer(try m.draw(s, m.logits(slot), pos, &.{}));
+        return m.answers.push(try m.draw(s, m.logits(slot), pos, &.{}));
     }
     fn read(ptr: *anyopaque, handle: u64) !u32 {
-        const m = self(ptr);
-        const value = m.answers[handle % m.answers.len];
-        if (handle == 0 or value.handle != handle) return error.KimiStaleDraw;
-        return value.token;
+        return self(ptr).answers.read(handle) orelse error.KimiStaleDraw;
     }
 
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
@@ -304,15 +289,7 @@ pub const Metal = struct {
 };
 
 // Match k3_argmax: ignore NaNs, start at -infinity, and keep the lower id on a tie.
-fn greedy(values: []const f32) u32 {
-    var best: f32 = -std.math.inf(f32);
-    var id: u32 = 0;
-    for (values, 0..) |v, i| if (v > best) {
-        best = v;
-        id = @intCast(i);
-    };
-    return id;
-}
+const greedy = lanes.gpu_full.greedy;
 
 test "Kimi host greedy follows the GPU's NaN, infinity and lower-id tie rule" {
     const nan = std.math.nan(f32);

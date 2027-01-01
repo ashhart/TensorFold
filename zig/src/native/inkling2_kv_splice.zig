@@ -5,9 +5,9 @@ const backend = @import("../families/inkling2/metal/backend.zig");
 const Rules = api.prompt_cache.Rules;
 const VTable = api.prompt_cache.Snapshots.VTable;
 
-/// DSpark cannot splice, and the backend refuses only after the store evicted room for the copy.
-pub fn on(env_on: bool, is_dspark: bool) bool {
-    return env_on and !is_dspark;
+/// Refuse before the store evicts room for a copy that lacks DSpark or Semi-AR state.
+pub fn on(env_on: bool, needs_snapshot: bool) bool {
+    return env_on and !needs_snapshot;
 }
 
 pub fn rules(grid: u32, kv_splice: bool, kv_splice_zero: bool) Rules {

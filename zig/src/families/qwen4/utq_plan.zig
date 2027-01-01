@@ -29,9 +29,10 @@ pub const Error = error{
     InvalidSharedGateShape,
     MissingMoeExpertWeight,
     InvalidMoeShape,
-    UntiedGateUpRate,
     MissingLmHead,
     InvalidLmHeadShape,
+    PaddedShapeUnsupported,
+    UnsupportedGpuRate,
     Overflow,
 };
 
@@ -55,11 +56,12 @@ pub const EmbedSource = enum {
     utq_trellis,
 };
 
-/// Per-layer MoE routing and expert role binding keeping `gate`/`up` rate-tied and `down` independent.
+/// Per-layer MoE routing and expert role binding with independent gate, up, and down rates.
 pub const MoeLayerRole = struct {
     layer_idx: usize,
     has_shared_gate: bool,
-    gate_up_rate: utq.plan.RateLayout,
+    gate_rate: utq.plan.RateLayout,
+    up_rate: utq.plan.RateLayout,
     down_rate: utq.plan.RateLayout,
     gate_up_signs_shared: bool,
     router_data_off: u64,
@@ -85,12 +87,6 @@ pub const Qwen4Admission = struct {
         self.* = undefined;
     }
 };
-
-fn isNonTextTensor(canon: []const u8) bool {
-    return std.mem.startsWith(u8, canon, "visual.") or
-        std.mem.startsWith(u8, canon, "vision_tower.") or
-        std.mem.startsWith(u8, canon, "mtp.");
-}
 
 fn isCompetingSuffix(name: []const u8) bool {
     return std.mem.endsWith(u8, name, ".fitq") or
@@ -170,7 +166,9 @@ fn resolveEmbedSource(cp: *const utq.plan.CheckpointPlan, shape: ModelShape) Err
 
 fn validateLmHead(cp: *const utq.plan.CheckpointPlan, shape: ModelShape) Error!bool {
     if (cp.getTrellis("lm_head")) |te| {
-        if (te.is_moe or te.orig_n != shape.vocab or te.orig_k != shape.hidden) return error.InvalidLmHeadShape;
+        if (te.kind != .dense or te.rate != .uniform or te.is_moe or te.orig_n != shape.vocab or te.orig_k != shape.hidden) {
+            return error.InvalidLmHeadShape;
+        }
         return true;
     }
     if (cp.getPassthrough("lm_head")) |pe| {
@@ -220,7 +218,6 @@ fn validateMoeLayer(cp: *const utq.plan.CheckpointPlan, shape: ModelShape, layer
     if (gate.orig_n != shape.intermediate or gate.orig_k != shape.hidden) return error.InvalidMoeShape;
     if (up.orig_n != shape.intermediate or up.orig_k != shape.hidden) return error.InvalidMoeShape;
     if (down.orig_n != shape.hidden or down.orig_k != shape.intermediate) return error.InvalidMoeShape;
-    if (!gate.rate.eql(up.rate)) return error.UntiedGateUpRate;
 
     const signs_shared = std.mem.eql(u8, gate.signs_name, up.signs_name) or
         (up.signs_alias != null and std.mem.eql(u8, up.signs_alias.?, gate.signs_name)) or
@@ -229,12 +226,22 @@ fn validateMoeLayer(cp: *const utq.plan.CheckpointPlan, shape: ModelShape, layer
     return .{
         .layer_idx = layer,
         .has_shared_gate = has_shared,
-        .gate_up_rate = gate.rate,
+        .gate_rate = gate.rate,
+        .up_rate = up.rate,
         .down_rate = down.rate,
         .gate_up_signs_shared = signs_shared,
         .router_data_off = router.data_off,
         .shared_gate_data_off = shared_off,
     };
+}
+
+/// Returns true iff every rate in `rate` belongs to the core-15 GPU kernel set.
+fn rateFitsCore15(rate: utq.plan.RateLayout) bool {
+    const mask: u32 = switch (rate) {
+        .uniform => |u| @as(u32, 1) << (utq.plan.pairBit(u.codebook, u.bpw_x2) orelse return false),
+        .per_expert => |pe| pe.pair_mask,
+    };
+    return (mask & ~utq.feature_checks.core15_pair_mask) == 0;
 }
 
 /// Validates Qwen4 roles, exact dimensions, and computes overflow-checked pre-allocation budgets.
@@ -278,10 +285,16 @@ pub fn admitQwen4(
 
     for (cp.trellis.keys(), cp.trellis.values()) |key, te| {
         const bytes = te.uniquePackedBytes() catch return error.Overflow;
-        if (isNonTextTensor(key)) {
+        if (utq.plan.isExcludedNonText(key)) {
             excluded_bytes = std.math.add(u64, excluded_bytes, bytes) catch return error.Overflow;
         } else {
-            gpu_weight_bytes = std.math.add(u64, gpu_weight_bytes, bytes) catch return error.Overflow;
+            if (te.orig_n != te.nPad() or te.orig_k != te.kPad()) return error.PaddedShapeUnsupported;
+            if (te.kind == .embedding) {
+                host_mapped_bytes = std.math.add(u64, host_mapped_bytes, bytes) catch return error.Overflow;
+            } else {
+                if (!rateFitsCore15(te.rate)) return error.UnsupportedGpuRate;
+                gpu_weight_bytes = std.math.add(u64, gpu_weight_bytes, bytes) catch return error.Overflow;
+            }
         }
     }
 
@@ -290,11 +303,10 @@ pub fn admitQwen4(
     while (ait.next()) |kv| {
         const at = kv.value_ptr.*;
         const ab = try auxBytes(at);
-        const canon = utq.plan.canonicalPrefix(kv.key_ptr.*);
         if (at.kind == .nf4_mtp_gs64) {
             mtp_count += 1;
             excluded_bytes = std.math.add(u64, excluded_bytes, ab) catch return error.Overflow;
-        } else if (isNonTextTensor(canon)) {
+        } else if (utq.plan.isExcludedNonText(kv.key_ptr.*)) {
             excluded_bytes = std.math.add(u64, excluded_bytes, ab) catch return error.Overflow;
         } else if (at.kind == .nf4_ple_gs64) {
             host_mapped_bytes = std.math.add(u64, host_mapped_bytes, ab) catch return error.Overflow;
@@ -304,17 +316,15 @@ pub fn admitQwen4(
     }
 
     for (cp.passthrough.keys(), cp.passthrough.values()) |key, pe| {
-        if (isNonTextTensor(key)) {
+        if (utq.plan.isExcludedNonText(key)) {
             excluded_bytes = std.math.add(u64, excluded_bytes, pe.bytes) catch return error.Overflow;
         } else {
             gpu_weight_bytes = std.math.add(u64, gpu_weight_bytes, pe.bytes) catch return error.Overflow;
         }
     }
 
-    const embed_mat_bytes: u64 = if (embed_src == .utq_trellis and shape.ple_count > 0)
-        std.math.mul(u64, std.math.mul(u64, shape.vocab, shape.hidden) catch return error.Overflow, 2) catch return error.Overflow
-    else
-        0;
+    // Trellis embed_tokens rows are decoded on the host per lookup and never materialized on GPU.
+    const embed_mat_bytes: u64 = 0;
 
     const row_w = std.math.mul(u64, max_batch_rows, shape.hidden) catch return error.Overflow;
     const rot_bytes = std.math.mul(u64, row_w, 2) catch return error.Overflow;

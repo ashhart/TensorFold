@@ -215,7 +215,7 @@ fn bad(r: *Rows, name: Name, ext: []const u8, err: anyerror) anyerror {
     return err;
 }
 
-/// State `i`'s own file still on disk with its trailer, checked before kept states go to make room for reading it.
+/// State `i`'s own file, trailer, and family header checked before kept RAM states go to make room for reading it.
 fn present(r: *Rows, i: usize) !void {
     const st = r.states.items[i];
     var buf: [1200]u8 = undefined;
@@ -223,14 +223,32 @@ fn present(r: *Rows, i: usize) !void {
     var o = file.open(p, .state, st.name) catch |err| return bad(r, st.name, ".st", err);
     defer o.close();
     if (o.trailer.block != r.keying.block or o.trailer.at != st.at) return bad(r, st.name, ".st", error.RowsRead);
+    if (r.img.header) |h| @import("rows_header.zig").check(r.dir, st.name, st.at, h) catch |err| {
+        return if (headerCorrupt(err)) bad(r, st.name, ".st", err) else err;
+    };
+}
+
+/// Record a failed cold disk recall for miss/why diagnostics when no longer state resumed.
+fn noteDiskRestoreFailed(s: *pc.Store, prompt: []const u32, spans: []const modes.Span, at: u32) void {
+    if (s.confidential_keep) return;
+    const n = @as(usize, at) + s.rules.lookahead;
+    if (at == 0 or n > prompt.len) return;
+    s.ring.note(s.salt, prompt[0..n], at, .restore_failed);
+    const why = @import("prompt_cache_why.zig");
+    s.gone.note(prompt[0..n], at, why.queryKey(s, prompt[0..n], at, spans), .restore_failed);
 }
 
 /// A disk state reaching further than `have`, read back into a new RAM entry where that costs less than prefilling.
 pub fn recall(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry) ?*pc.Entry {
     if (s.disk) |r| if (r.eviction != null) return @import("prompt_cache_eviction_spill.zig").recall(s, prompt, born, starts, spans, have);
     var before: ?u32 = null;
-    return attempt(s, prompt, born, starts, spans, have, &before) catch
+    const out = attempt(s, prompt, born, starts, spans, have, &before) catch
         (attempt(s, prompt, born, starts, spans, have, &before) catch have); // two failed reads: still the RAM state
+    if (before) |failed_at| {
+        const resumed: u32 = if (out) |e| e.at else 0;
+        if (failed_at > resumed) noteDiskRestoreFailed(s, prompt, spans, failed_at);
+    }
+    return out;
 }
 
 fn failed(before: *?u32, at: u32, err: anyerror, have: ?*pc.Entry) anyerror {

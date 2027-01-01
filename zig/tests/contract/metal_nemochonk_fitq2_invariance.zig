@@ -1,4 +1,4 @@
-//! NemoChonk FITQ 2.0 row and chunk invariance: exact decode, FP16 NAX dense, and BF16 gate.
+//! NemoChonk FITQ 2.0 row and chunk invariance: exact decode, NAX dense, and BF16 gate.
 const std = @import("std");
 const metal = @import("metal");
 const nc = @import("nc_fitq2");
@@ -9,8 +9,6 @@ const mref = @import("metal_nemochonk_fitq2_moe_ref.zig");
 const Desc = @import("tensorfold").fitq2_moe_metal.ExpertDesc;
 
 const kf = nc.kf;
-const k16 = nc.k16;
-const k16m = nc.k16m;
 
 fn runExact(a: std.mem.Allocator, shared: *common.Shared, fx: *const ref.PackedDense, x: []const u16, rows: u32, out: []u8) !void {
     var rig = rig_.Rig{ .a = a, .device = shared.device, .queue = shared.queue };
@@ -62,8 +60,8 @@ fn runPrefill(a: std.mem.Allocator, shared: *common.Shared, fx: *const ref.Packe
         .rot_out = fx.rot_out,
     };
     const pass = rig.begin();
-    const px = k16.prepX(&shared.fp16, pass.e, common.ref(xr), rows, fx.k, fx.k, false, 0.0, es);
-    _ = k16.densePrepared(&shared.fp16, pass.e, px, w, common.ref(yr), rows, fx.n, 0, false, es);
+    shared.exact.resetInd(pass.e, es);
+    shared.exact.dense(pass.e, common.ref(xr), w, common.ref(yr), rows, fx.k, fx.n, 0, false, 0.0, 5, es);
     try rig.finish(pass);
     @memcpy(out, yr.buf.contents()[yr.off..][0..out.len]);
 }
@@ -74,10 +72,8 @@ fn runGate(a: std.mem.Allocator, shared: *common.Shared, w: []const u16, x: []co
     const wr = try rig.input(std.mem.sliceAsBytes(w));
     const xr = try rig.input(std.mem.sliceAsBytes(x));
     const yr = try rig.output(out.len);
-    const es = try common.exactScratch(&rig);
     const pass = rig.begin();
-    const px = k16.prepX(&shared.fp16, pass.e, common.ref(xr), rows, k, k, false, 0.0, es);
-    _ = k16.gatePrepared(&shared.fp16, pass.e, px, common.ref(wr), common.ref(yr), rows, n, k, n, es);
+    shared.exact.bf16DenseExact(pass.e, common.ref(xr), common.ref(wr), common.ref(yr), 0, true, rows, k, n, k, n);
     try rig.finish(pass);
     @memcpy(out, yr.buf.contents()[yr.off..][0..out.len]);
 }
@@ -223,7 +219,6 @@ fn runMoeChunk(a: std.mem.Allocator, shared: *common.Shared, mf: *const mref.Moe
     descs(gu_buf, dn_buf, mf, wr.off, sr.off);
     const outr = try rig.output(out.len);
     const es = try common.exactScratch(&rig);
-    const layout = k16m.layout(es, rows, topk, mf.inter, mf.latent);
     const mw: kf.MoeW = .{
         .w_slab0 = wr.buf,
         .w_slab1 = wr.buf,
@@ -236,11 +231,8 @@ fn runMoeChunk(a: std.mem.Allocator, shared: *common.Shared, mf: *const mref.Moe
         .experts = mf.experts,
         .code = 9,
     };
-    if (!k16m.canMoe(&shared.moe, &mw, rows, topk, es)) return error.CannotRunMoeChunk;
     const pass = rig.begin();
-    k16m.bucketOnly(&shared.exact, pass.e, &mw, layout, common.ref(tr), topk, es);
-    k16m.splitOnly(&shared.moe, pass.e, &mw, layout, topk);
-    k16m.moeChunk(&shared.fp16, &shared.moe, &shared.exact, pass.e, &mw, common.ref(xr), common.ref(tr), common.ref(outr), rows, topk, 16.0, es);
+    shared.exact.moeChunk(pass.e, &mw, common.ref(xr), common.ref(tr), common.ref(outr), rows, topk, 16.0, 5, es);
     try rig.finish(pass);
     @memcpy(out, outr.buf.contents()[outr.off..][0..out.len]);
 }

@@ -1,4 +1,4 @@
-//! Nanbeige4.3-3B DFlash2 acceptance by tap map: published vs planted wrong-pass and block-input maps.
+//! Nanbeige4.3-3B DFlash2 acceptance: the published tap map vs planted wrong-pass and block-input maps, and 4 bits.
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -21,6 +21,8 @@ const Case = struct { ids: []const u32, prompt_tokens: ?usize = null };
 const Sum = struct { each: std.ArrayList(u8) = .empty };
 /// Consecutive blocks overlap (block t's drafts are block t+1's targets): the noise comes from means of this many.
 const batch = 8;
+/// Of every 20 drafts accepted with the published matrices, the rounded ones must keep this many, over every block.
+const rounded_keep = 19;
 
 /// Every step's post-block residual of each row the stream runs, kept on the host ([row][step][hidden] bf16).
 const Capture = struct {
@@ -54,8 +56,14 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     var all: [steps]u32 = undefined;
     for (&all, 0..) |*l, i| l.* = @intCast(i);
     try d.setTaps(&all);
-    const x = try family.Drafter.init(a, gpu.io, d, args[1]);
+    const x = try family.Drafter.init(a, gpu.io, d, args[1], 0);
     defer x.deinit();
+    const q = try family.Drafter.init(a, gpu.io, d, args[1], 4);
+    defer q.deinit();
+    for ([_]@TypeOf(x){ x, q }, [_]cuda.qmmf.Mode{ .bf16, .fp4 }) |dr, mode| try holds(dr, mode);
+    try rounded(a, q);
+    var four: Sum = .{};
+    defer four.each.deinit(a);
     var sums: [maps.len]Sum = @splat(.{});
     defer for (&sums) |*m| m.each.deinit(a);
     for (args[2..]) |path| {
@@ -73,6 +81,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
         for (maps, 0..) |m, i| {
             try score(a, gpu, x, cap.rows.items, steps, hidden, m.layers, tokens.items, prefix, &sums[i]);
         }
+        try score(a, gpu, q, cap.rows.items, steps, hidden, maps[0].layers, tokens.items, prefix, &four);
     }
     const base = sums[0].each.items;
     const blocks = base.len;
@@ -92,12 +101,102 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     std.debug.print(say, .{ mean(base), maps.len - 1 - missed, maps.len - 1 });
     if (blocks < 4 * batch or mean(base) < 1.0) return error.AcceptanceFloor;
     if (missed > 0) return error.PlantMissed;
+    if (four.each.items.len != blocks) return error.RoundedAcceptance;
+    const kept = mean(four.each.items) / mean(base);
+    const loss = paired(base, four.each.items);
+    std.debug.print("--drafter-bits 4: {d:.3} accepted a block, {d:.4} of BF16's; loss {d:.3} a block, standard error {d:.3}\n", .{ mean(four.each.items), kept, loss.mean, loss.se });
+    if (20 * drafts(four.each.items) < rounded_keep * drafts(base)) return error.RoundedAcceptance;
+}
+
+/// The drafter declares its form and holds it: the selector's projection in BF16, every other matrix as `mode`.
+fn holds(x: anytype, mode: cuda.qmmf.Mode) !void {
+    const want: df.operators.Mode = if (mode == .bf16) .bf16_reference else .prepared_q4_reference;
+    if (x.inner.preparation.mode != want or x.ops.mode != want) return error.DraftForm;
+    var it = x.ops.bound.iterator();
+    while (it.next()) |e| switch (e.value_ptr.*) {
+        .lane => |w| if (w.mode != if (e.key_ptr.* == @intFromPtr(x.graph.hidden_projection.bytes.ptr)) .bf16 else mode) return error.DraftForm,
+        else => {},
+    };
+    for (x.ops.fused.items) |w| if (w.mode != mode) return error.DraftForm;
+}
+
+/// Every rounded matrix of the draft, and one of edge values: on the device the host rule's bytes.
+fn rounded(a: std.mem.Allocator, x: anytype) !void {
+    const g = &x.graph;
+    const Tensor = @TypeOf(g.fusion);
+    var made: std.ArrayList([2]?Tensor) = .empty; // a weight's tensors in its row order
+    defer made.deinit(a);
+    try made.append(a, .{ g.fusion, null });
+    for (g.layers) |ly| {
+        const at = ly.attention;
+        for ([_]Tensor{ at.q, at.k, at.v, at.o, ly.mlp.down, ly.attention_conv.projection, ly.mlp_conv.projection }) |t| try made.append(a, .{ t, null });
+        try made.append(a, .{ ly.mlp.gate, ly.mlp.up });
+    }
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    for (made.items) |part| {
+        defer _ = arena.reset(.retain_capacity);
+        const first = part[0].?;
+        var rows: std.ArrayList(u8) = .empty;
+        for (part) |t| if (t) |v| try rows.appendSlice(arena.allocator(), v.bytes);
+        const w = switch (x.ops.bound.get(@intFromPtr(first.bytes.ptr)) orelse return error.RoundedWeights) {
+            .lane => |w| w,
+            .gate => |i| x.ops.fused.items[i],
+            else => return error.RoundedWeights,
+        };
+        try same(arena.allocator(), x.b.d, w, rows.items, first.shape[1]);
+    }
+    // a step of exactly 1: ties, both zeros, a negative rounded to zero; then scales down through e4m3's subnormals
+    var edge: [2 * 64]f32 = @splat(0);
+    @memcpy(edge[0..12], &[_]f32{ 6, -6, 0.25, -0.75, 2.5, 5, 5.5, -0.0, -0.2, 0.2, 1.25, -1.75 });
+    for (edge[32..], 0..) |*v, i| v.* = std.math.ldexp(@as(f32, if (i % 3 == 0) -1.4375 else 1.0625), -@as(i32, @intCast(4 + i / 6)));
+    var bits: [edge.len]u16 = undefined;
+    for (&bits, edge) |*b, v| b.* = @intCast(@as(u32, @bitCast(v)) >> 16);
+    var buffers: dense.bf16_weights.Buffers = .{};
+    defer buffers.deinit(a);
+    var stage = try cuda.DeviceBuffer.alloc(x.b.d, 1024);
+    defer stage.free();
+    var pack = try cuda.modelopt.Packer.load(x.b.d);
+    defer pack.unload();
+    var rounder = try dense.nvfp4_draft.Rounder.load(x.b.d);
+    defer rounder.unload();
+    const l: dense.bf16_weights.Loader = .{ .a = a, .buffers = &buffers, .s = x.b.e.s, .pack = &pack, .stage = stage };
+    defer l.settle();
+    try stage.upload(0, std.mem.sliceAsBytes(&bits));
+    const w = try rounder.lane(l, 2, 64);
+    try same(arena.allocator(), x.b.d, w, std.mem.sliceAsBytes(&bits), 64);
+    std.debug.print("--drafter-bits 4: {d} matrices hold the host rule's bytes\n", .{made.items.len + 1});
+}
+
+/// `w` on the device against the host rule over the BF16 rows it was made of.
+fn same(a: std.mem.Allocator, d: *const cuda.Driver, w: cuda.qmmf.Weight, rows: []const u8, k: usize) !void {
+    const n = rows.len / 2 / k;
+    if (w.mode != .fp4 or w.k != k or w.n != n or w.npad != cuda.nvfp4.padded(n) or w.codes == 0 or w.scales == 0) return error.RoundedWeights;
+    const wide = try a.alloc(u16, n * k);
+    @memcpy(std.mem.sliceAsBytes(wide), rows);
+    const codes = try a.alloc(u8, n * k / 2);
+    const scales = try a.alloc(u8, n * k / 16);
+    if (w.scale != dense.nvfp4_draft.reference(wide, codes, scales)) return error.RoundedWeights;
+    const words = try a.alloc(u32, @as(usize, w.npad) * k / 8);
+    cuda.nvfp4.packWords(words, codes, n, k);
+    const tiles = try a.alloc(u8, @as(usize, w.npad) * k / 16);
+    cuda.nvfp4.packScales(tiles, scales, n, k);
+    for ([_]u64{ w.codes, w.scales }, [_][]const u8{ std.mem.sliceAsBytes(words), tiles }) |ptr, want| {
+        const got = try a.alloc(u8, want.len);
+        const b: cuda.DeviceBuffer = .{ .d = d, .ptr = ptr, .len = got.len, .borrowed = true };
+        try b.download(0, got);
+        if (!std.mem.eql(u8, want, got)) return error.RoundedWeights;
+    }
+}
+
+fn drafts(xs: []const u8) u64 {
+    var n: u64 = 0;
+    for (xs) |v| n += v;
+    return n;
 }
 
 fn mean(xs: []const u8) f64 {
-    var n: f64 = 0;
-    for (xs) |v| n += @floatFromInt(v);
-    return if (xs.len == 0) 0 else n / @as(f64, @floatFromInt(xs.len));
+    return if (xs.len == 0) 0 else @as(f64, @floatFromInt(drafts(xs))) / @as(f64, @floatFromInt(xs.len));
 }
 
 /// The mean of base - plant a block, and its standard error from the means of `batch`-block runs.
@@ -155,7 +254,7 @@ fn score(a: std.mem.Allocator, gpu: check.Gpu, x: anytype, rows: []const u16, n_
     defer dev.free();
     try dev.upload(0, std.mem.sliceAsBytes(host));
     const ops = x.ops.ops();
-    const prep: df.operators.Preparation = .{ .mode = .bf16_reference };
+    const prep = x.inner.preparation;
     var ctx: df.operators.Context = .{ .cache = try x.ops.reset(0), .begin = 0, .end = 0 };
     var t: usize = prefix - 1;
     while (t + 1 + c.depth() < tokens.len and t + 1 < total) : (t += 1) {
@@ -170,7 +269,8 @@ fn score(a: std.mem.Allocator, gpu: check.Gpu, x: anytype, rows: []const u16, n_
         }
         var lattice = try df.execution.forwardBlock(ops, g, prep, ctx, tokens[t + 1], c.block);
         defer lattice.deinit();
-        var tree = try df.selector.propose(a, g, lattice, tokens[t + 1], t + 2, .{ .nodes = c.depth(), .children = 1 });
+        // a chain with the edges at the drafter's own weight
+        var tree = try df.selector.propose(a, g, lattice, tokens[t + 1], t + 2, .{ .nodes = c.depth(), .children = 1, .edge = 1 });
         defer tree.deinit();
         var k: usize = 0;
         while (k < tree.tokens.len and tree.parents[k] == @as(i32, @intCast(k)) - 1 and tree.tokens[k] == tokens[t + 2 + k]) k += 1;

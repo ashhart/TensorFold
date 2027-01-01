@@ -78,7 +78,7 @@ pub fn draftedRows(pass: u32) usize {
 /// The landing calibrator: sixteen bins of own log-probability, each a Beta(2p, 2(1-p)) count of landings.
 pub const Calibration = struct {
     /// The upper edges of the first fifteen bins, in own log-probability lost.
-    pub const cuts = [_]f64{
+    pub const cuts = [_]f32{
         0.010, 0.030, 0.062, 0.105, 0.174, 0.274, 0.415, 0.598,
         0.850, 1.150, 1.500, 1.900, 2.400, 3.000, 4.000,
     };
@@ -89,7 +89,7 @@ pub const Calibration = struct {
     /// The bin of an own log-probability, by the loss it carries; anything that is not a number lands in the last.
     pub fn bin(own: f64) usize {
         if (!std.math.isFinite(own)) return abi.calibration_bins - 1;
-        const loss = @max(@as(f64, 0), -own);
+        const loss: f32 = @floatCast(@max(@as(f64, 0), -own));
         for (cuts, 0..) |cut, i| if (loss < cut) return i;
         return abi.calibration_bins - 1;
     }
@@ -123,22 +123,25 @@ pub const Calibration = struct {
 
 /// The product of the rows' chances, each at most 1: 0 once one is, and -1 when one is not a number.
 pub fn reach(chances: []const f32) f64 {
-    var product: f64 = 1.0;
+    var product: f32 = 1.0;
     for (chances) |row| {
         if (!std.math.isFinite(row)) return -1.0;
-        if (!(row > 0)) return 0.0;
-        product *= @min(@as(f64, row), 1.0);
+        product *= std.math.clamp(row, 0, 1);
     }
     return product;
 }
 
 /// The same product with each row's chance replaced by the calibrator's estimate at its own log-probability.
 pub fn calibratedReach(chances: []const f32, sampled: bool, cal: *const Calibration) f64 {
-    var product: f64 = 1.0;
+    var product: f32 = 1.0;
     for (chances) |row| {
         if (!std.math.isFinite(row)) return -1.0;
-        const clamped: f64 = std.math.clamp(@as(f64, row), 0.0, 1.0);
-        product *= cal.chance(sampled, if (clamped > 0) @log(clamped) else -20.0);
+        const clamped = std.math.clamp(row, 0, 1);
+        const own: f32 = if (clamped > 0) @log(clamped) else -20;
+        const count = cal.counts[@intFromBool(sampled)][Calibration.bin(own)];
+        const landed: f32 = @floatCast(count[1]);
+        const observed: f32 = @floatCast(count[0]);
+        product *= (landed + 2 * @exp(own)) / (observed + 2);
     }
     return product;
 }
@@ -146,7 +149,8 @@ pub fn calibratedReach(chances: []const f32, sampled: bool, cal: *const Calibrat
 /// Whether a pass earns the next: the stream's budget holds one, and the reach so far clears this pass's threshold.
 pub fn continues(p: Policy, pass: u32, streams: usize, depth: u32, gate: f64) bool {
     if (@as(usize, pass) + 2 > p.effectiveBlocks(streams, depth) or !(gate >= 0)) return false;
-    return gate >= if (pass == 0) p.tau1 else p.tau2;
+    const threshold: f32 = @floatCast(if (pass == 0) p.tau1 else p.tau2);
+    return @as(f32, @floatCast(gate)) >= threshold;
 }
 
 /// Rows a proposal offers the verifier: the leading ones whose cumulative reach clears `floor`; every row at 0.

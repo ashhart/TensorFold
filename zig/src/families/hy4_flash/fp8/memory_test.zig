@@ -103,3 +103,14 @@ test "worlds the split refuses: three ranks, zero, five, or a width off the bloc
     try testing.expect(std.mem.indexOf(u8, why.text(), "routed expert width 1408") != null);
     try part.check(c, 1, &why);
 }
+
+test "single-rank 2.5 bpw EXL3/FITQ2 + 4-bit resident Engram fits one 128 GB Spark budget" {
+    const c = try release();
+    const w3 = try memory.weightBytes(c, 0, 1, .packed_, .exl3);
+    const w25 = try memory.weightBytesQuant(c, 0, 1, .packed_, .exl3, 5);
+    try testing.expectEqual(w3, try memory.weightBytesQuant(c, 0, 1, .packed_, .fitq2, 6));
+    try testing.expect(w3 - w25 > 8 * GiB and w3 - w25 < 9 * GiB);
+    const eng4 = try memory.engramTableRowBytes(c, 0, 1, c.engram_dim * 4 / 8 + 12);
+    try testing.expect(eng4 > 36 * GiB and eng4 < 37 * GiB);
+    try testing.expect(w25 + eng4 < 97 * GiB);
+}

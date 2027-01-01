@@ -158,7 +158,7 @@ pub const Engine = struct {
             .mlp_gate = try e.allocBuf(rows * inter * elem),
             .mlp_up = try e.allocBuf(rows * inter * elem),
             .mlp_act = try e.allocBuf(rows * inter * elem),
-            .logits = try e.allocBuf(logit_buf_rows * cfg.vocab * @sizeOf(f32)),
+            .logits = try e.allocBuf(if (cfg.tp.rank == 0) logit_buf_rows * cfg.vocab * @sizeOf(f32) else 0),
             .pick_tokens = try e.allocBuf(logit_rows * @sizeOf(u32)),
             .pick_nonfinite = try e.allocBuf(logit_rows * @sizeOf(u32)),
         };
@@ -258,7 +258,15 @@ pub const Engine = struct {
         }
         if (total_rows > e.max_batch_rows) return error.BadWindow;
         if (emit_count > e.max_logit_rows or emit_from > total_rows or emit_count > total_rows - emit_from) return error.BadWindow;
+        const write_taps = options.write_taps and e.drafter != null and total_rows <= e.drafter.?.max_ctx_rows;
+        const taps: []const u32 = if (e.drafter) |dr| dr.c.taps[0..dr.c.ntaps] else &.{};
+        if (options.kv_only_final_layer and (e.active_tree or !prefill_plan.shouldSkipFinalLayerPostKv(false, emit_count, chains.len == 1, cfg.layers, write_taps, taps, false))) return error.BadWindow;
+        if (e.nv.tp) |t| return nv_fwd.stepped(e, t, chains, total_rows, emit_from, emit_count, options);
+        return e.pass(chains, total_rows, emit_from, emit_count, options);
+    }
 
+    /// The pass forwardChains checked (at --tp, after rank 0's step): ids and positions up, then the layers.
+    pub fn pass(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, options: prefill_plan.ForwardOptions) !void {
         const host_ids = e.host_ids[0..total_rows];
         const host_pos = e.host_pos[0..total_rows];
         var cursor: usize = 0;
@@ -274,16 +282,6 @@ pub const Engine = struct {
 
         const write_taps = options.write_taps and e.drafter != null and total_rows <= e.drafter.?.max_ctx_rows;
         const kv_only_final_layer = options.kv_only_final_layer;
-        const taps: []const u32 = if (e.drafter) |dr| dr.c.taps[0..dr.c.ntaps] else &.{};
-        if (kv_only_final_layer and (e.active_tree or !prefill_plan.shouldSkipFinalLayerPostKv(
-            false,
-            emit_count,
-            chains.len == 1,
-            cfg.layers,
-            write_taps,
-            taps,
-            false,
-        ))) return error.BadWindow;
         if (e.use_graphs and chains.len == 1 and total_rows <= 16 and e.active_vis == null) {
             const Ctx = struct { eng: *Engine, slot: usize, rows: usize, ef: usize, ec: usize, taps: bool, kv_only: bool };
             const ctx: Ctx = .{ .eng = e, .slot = chains[0].slot, .rows = total_rows, .ef = emit_from, .ec = emit_count, .taps = write_taps, .kv_only = kv_only_final_layer };
@@ -364,6 +362,7 @@ pub const Engine = struct {
     /// Execute one combined DFlash-2 draft + 16-row target verify round in a single CUDA Graph (1 sync/round!).
     pub fn speculativeRound(e: *Engine, slot: usize, pos0: u64, anchor_tok: u32, out_drafts: []u32, out_picks: []Pick) !usize {
         const dr = e.drafter orelse return error.NoDraftHead;
+        if (e.nv.tp != null) return error.BadWindow; // no step tells --tp's other ranks of it
         const B: usize = dr.c.block_size;
         const B1: usize = B - 1;
         if (out_drafts.len < B1 or out_picks.len < B) return error.BadWindow;
@@ -437,7 +436,7 @@ pub const Engine = struct {
 
     /// Nodes a lone NVFP4 stream's draft walk may grow when `d` drafts are asked for (0: draft the chain instead).
     pub fn treeNodes(e: *const Engine, pos0: u64, d: usize, most: usize) usize {
-        if (e.tree_ops == null or e.w.nvfp4 == null) return 0;
+        if (e.tree_ops == null or e.w.nvfp4 == null or e.nv.tp != null) return 0; // --tp's ranks replay chains
         // The NVFP4 lane runs a 16-row tile for any narrower window, so the walk fills it where rows and context allow.
         const room: usize = @intCast(@min(@as(u64, e.nv.rows), @as(u64, e.kv.plan.context) -| pos0) -| 1);
         const nodes = @min(most, room);
@@ -447,7 +446,7 @@ pub const Engine = struct {
     /// Execute one 16-node DFlash-2 tree verify pass (graph-captured, 0-ULP bit-exact to serial).
     pub fn forwardTree(e: *Engine, slot: usize, base_pos: u64, tokens: []const u32, parents: []const i32) !void {
         const n = tokens.len;
-        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or (e.w.q4 == null and e.w.exl3 == null and (e.w.nvfp4 == null or n > e.max_logit_rows))) return error.BadWindow;
+        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or e.nv.tp != null or (e.w.q4 == null and e.w.exl3 == null and (e.w.nvfp4 == null or n > e.max_logit_rows))) return error.BadWindow;
         if (base_pos + @as(u64, n) > @as(u64, e.kv.plan.context)) return error.PastContext;
         for (tokens) |tok| if (tok >= e.w.config.vocab) return error.InvalidConfig;
         try tree_mod.buildTreeMeta(base_pos, parents, e.host_pos[0..n], e.host_tree_masks[0..n]);

@@ -74,7 +74,8 @@ pub const Scratch = struct {
     gdp_chunk_ok: bool = false,
     gdp_commit_nokept: bool = false,
     gdp_chunk_slot: u32 = 0,
-    force_seq_gdp: bool = false,
+    // Chunked GDP is not chunk-invariant; use the sequential recurrence.
+    force_seq_gdp: bool = true,
     force_rp4_moe: bool = false,
     force_scalar_dsa: bool = false,
     is_tree: bool = false,
@@ -287,7 +288,7 @@ pub const Scratch = struct {
             .{ "tree_parents", 16 * 4 },
             .{ "tree_anc_mask", 16 * 8 },
             .{ "tree_accept_ids", 16 * 4 },
-            .{ "tree_ix_mrows", 16 * @sizeOf(kernels.DsaRow) },
+            .{ "tree_ix_mrows", 32 * @sizeOf(kernels.DsaRow) },
             .{ "mtp_tree_h_idx", 64 * 4 },
             .{ "mtp_tree_anc", 48 * 8 },
             .{ "mtp_tree_state", 8192 },
@@ -431,7 +432,7 @@ pub const Scratch = struct {
         s.gdp_chunk_ok = false;
         s.gdp_commit_nokept = false;
         s.gdp_chunk_slot = 0;
-        s.force_seq_gdp = false;
+        s.force_seq_gdp = true;
         s.force_rp4_moe = false;
         s.force_scalar_dsa = false;
         s.bucket_stride = b_stride;

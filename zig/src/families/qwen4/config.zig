@@ -242,8 +242,8 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         .tie_embeddings = tied,
         .quant = try q.parse(root, text, p),
     };
-    // Only UTQ names its n-gram table format here; its CheckpointPlan checks the tables against it.
-    if (text.get("ple_embedding_dtype")) |v| if (v != .null and (c.quant.mode != .utq or !f.word(v, "nf4_gs64"))) return p.reject("ple_embedding_dtype");
+    // Only UTQ names its n-gram table format here; weights.zig checks the shards against it.
+    if (text.get("ple_embedding_dtype")) |v| if (v != .null and (c.quant.mode != .utq or (!f.word(v, "nf4_gs64") and !f.word(v, "float8_e4m3fn") and !f.word(v, "bfloat16")))) return p.reject("ple_embedding_dtype");
     if (c.layers > max_layers) return p.reject("num_hidden_layers");
     if (nh % nkv != 0) return p.reject("num_key_value_heads");
     if (c.value_heads % c.key_heads != 0) return p.reject("linear_num_value_heads");
@@ -306,6 +306,7 @@ fn lexicalChecks(c: *const Config, p: *Problem) !void {
     if (c.ngram > 16) return p.reject("ngram_size");
     if (c.ngram_heads > 16) return p.reject("heads_per_ngram");
     if (c.ngram_vocab > std.math.maxInt(u32)) return p.reject("ngram_vocab_size_base");
+    if (c.ple_dim > std.math.maxInt(u32)) return p.reject("ple_embed_dim");
     if (c.ngram_parts > 65536 or c.ngram_divisor > 65536) return p.reject("ngram_vocab_size_base");
     const ng = std.math.mul(usize, c.ngram - 1, c.ngram_heads) catch return p.reject("heads_per_ngram");
     if (c.ple_dim % ng != 0) return p.reject("ple_embed_dim");

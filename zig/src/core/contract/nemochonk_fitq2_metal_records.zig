@@ -61,6 +61,7 @@ pub const records = [_]M{
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_dense_nax_i8_fq5_128x64_s5", .threads = 256, .tg_memory = 16, .reserved = 256, .offline = false },
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_dense_nax_i8_fq6_128x64_s4", .threads = 256, .tg_memory = 16, .reserved = 256, .offline = false },
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_dense_nax_i8_fq6_128x64_s5", .threads = 256, .tg_memory = 16, .reserved = 256, .offline = false },
+
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_dense_nax_i8_pair1", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_dense_nax_i8_pair2_fq5", .threads = 256, .tg_memory = 16, .reserved = 256, .offline = false },
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_dense_nax_i8_pair2_fq6", .threads = 256, .tg_memory = 16, .reserved = 256, .offline = false },
@@ -70,21 +71,6 @@ pub const records = [_]M{
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_moe_nax_fast_32_s5", .threads = 128, .tg_memory = 16400, .reserved = 128, .offline = false },
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_moe_nax_fast_64_s4", .threads = 256, .tg_memory = 16400, .reserved = 256, .offline = false },
     .{ .name = "nemochonk fitq2 exact_nax_fast nc_fq2e_moe_nax_fast_64_s5", .threads = 256, .tg_memory = 16400, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_bf16_to_fp16_scaled", .threads = 256, .tg_memory = 80, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_fp16_unpack_w12_rot", .threads = 512, .tg_memory = 2048, .reserved = 512, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_fp16_unpack_w14_rot", .threads = 512, .tg_memory = 2048, .reserved = 512, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_fp16_unpack_w12_raw", .threads = 512, .tg_memory = 2048, .reserved = 512, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_fp16_unpack_w14_raw", .threads = 512, .tg_memory = 2048, .reserved = 512, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_dense_fp16_nax_128x128", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_fp16_rot128_out", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_dense nc_fq2_bf16_gate_to_fp16_scaled", .threads = 256, .tg_memory = 80, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_moe nc_fq2_moe_gather_fp16", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_moe nc_fq2_moe_split_fp16", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_moe nc_fq2_moe_prep_fp16", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_moe nc_fq2_moe_hot_128x128", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_moe nc_fq2_moe_otf_128", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_moe nc_fq2_moe_otf_dn256", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
-    .{ .name = "nemochonk fitq2 fp16_moe nc_fq2_moe_gu_to_dn_fp16", .threads = 128, .tg_memory = 14400, .reserved = 128, .offline = false },
 };
 
 test "every NemoChonk FITQ 2.0 launch is one pipeline the contract knows" {

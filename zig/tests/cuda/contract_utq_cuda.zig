@@ -453,6 +453,7 @@ pub const DenseRowInvCase = struct {
 };
 
 pub const Suite = struct {
+    accel: ?@import("contract_utq_batch_cuda.zig").AccelCases = null,
     kernels: uc.Kernels,
     hc_mod: cuda.Module,
     proj_mod: cuda.Module,
@@ -489,6 +490,8 @@ pub const Suite = struct {
         errdefer lut_buf.free();
         try lut_buf.upload(0, utq.luts.canonical_blob);
         self.* = .{ .kernels = kernels, .hc_mod = hc_mod, .proj_mod = proj_mod, .lut_buf = lut_buf, .stream = stream };
+        try self.kernels.loadDecodeAccelerators();
+        const sm120 = (try gpu.d.currentCapability()) == 120;
         const q4_route = try self.hc_mod.function("q4_route_ranked");
         const q4_mix = try self.hc_mod.function("q4_mix_exl3");
         const utq_mix = try self.kernels.mod.function("utq_qwen4_mix");
@@ -566,6 +569,13 @@ pub const Suite = struct {
         inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "pe_decode", "pe_prefill", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
             for (&@field(self, f)) |*case| try out.append(a, case.kernel());
         }
+        if (sm120) {
+            const f = self.kernels.fast;
+            if (self.kernels.mixed_lookup == null or f.batch2 == null or f.batch4 == null or f.batch8 == null)
+                return error.MissingKernelSymbol;
+            self.accel = .{};
+            try self.accel.?.append(a, out, rig, &self.kernels, self.lut_buf.ptr);
+        }
         return self;
     }
 
@@ -574,6 +584,7 @@ pub const Suite = struct {
         inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "pe_decode", "pe_prefill", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
             for (&@field(self, f)) |*case| case.deinit();
         }
+        if (self.accel) |*cases| cases.deinit();
         self.lut_buf.free();
         self.proj_mod.unload();
         self.hc_mod.unload();

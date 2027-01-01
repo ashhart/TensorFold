@@ -15,6 +15,7 @@ pub const lanes = @import("lanes.zig");
 pub const native = @import("native.zig");
 pub const tp = @import("tp.zig");
 pub const dspark = @import("cuda_dspark.zig");
+pub const llada3_spec = @import("cuda_llada3_spec.zig");
 pub const dspark_config = @import("native_dspark_config.zig");
 pub const dspark_weights = @import("cuda_dspark_weights.zig");
 pub const vision = @import("cuda_vision.zig");
@@ -33,6 +34,7 @@ pub fn limits(c: *const Config, i: u32) Limits {
 
 test {
     _ = @import("config_test.zig");
+    _ = @import("llada3_test.zig");
     _ = @import("tp.zig");
     _ = @import("state.zig");
     _ = @import("engine.zig");
@@ -52,6 +54,7 @@ test {
     std.testing.refAllDecls(engine.Engine); // the engine, its lane backend and its server hooks too
     std.testing.refAllDecls(lanes.Lanes);
     std.testing.refAllDecls(dspark.Drafter);
+    std.testing.refAllDecls(llada3_spec.SelfSpec);
     std.testing.refAllDecls(dspark_weights);
     std.testing.refAllDecls(vision.Images);
     std.testing.refAllDecls(fitq2);
@@ -144,4 +147,144 @@ test "the prompt carry's overlap check: b.ol at its smallest, and the output row
     try std.testing.expect(x.carryOverlaps(ol, ol + carry - 1, rows, heads));
     try std.testing.expect(!x.carryOverlaps(ol, ol - vn_bytes, rows, heads));
     try std.testing.expect(x.carryOverlaps(ol, ol - vn_bytes + 1, rows, heads));
+}
+
+test "LLaDA3 CUDA TP=2 cut and Ops.maskVocab fail-closed host refusal bounds" {
+    const t = std.testing;
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, @embedFile("fixtures/config_llada3.json"), &why);
+    const r2 = try weights.cuts.rankConfig(c, 2, &why);
+    try t.expectEqual(@as(u32, 2560), r2.hidden);
+    try t.expectEqual(@as(u32, 16), r2.kda_heads);
+    try t.expectEqual(@as(u32, 16), r2.mla_heads);
+    try t.expectEqual(@as(u32, 3072), r2.dense_inter);
+    try t.expectEqual(@as(u32, 384), r2.moe_inter);
+    try t.expectEqual(@as(u32, 384), r2.shared_inter);
+    try t.expect(r2.is_llada3 and r2.hasVocabMask());
+
+    fake_driver.reset(null, @import("cuda").abi.success);
+    defer _ = fake_driver.sweep();
+    const d = fake_driver.driver();
+    const m = graph.Modules{
+        .mods = undefined,
+        .glue = undefined,
+        .ling = undefined,
+        .kda = undefined,
+        .lane = undefined,
+        .prompt = undefined,
+        .router = undefined,
+        .copy_rows = undefined,
+        .add_i32 = undefined,
+        .add = undefined,
+        .combine = undefined,
+        .pattn = undefined,
+        .csa_update_keys = undefined,
+        .csa_score = undefined,
+        .csa_topk_expand = undefined,
+        .dspark_kv_write = undefined,
+        .dspark_mla_attn = undefined,
+        .dspark_mla_merge = undefined,
+        .dspark_markov_top1 = undefined,
+        .dspark_pick_merge = undefined,
+        .dspark_conf = undefined,
+        .mrope = undefined,
+        .splice_rows = undefined,
+        .fq2_rot_in = undefined,
+        .fq2_pack = undefined,
+        .fq2_gu_c7 = undefined,
+        .fq2_gu_any = undefined,
+        .fq2_gu_epi = undefined,
+        .fq2_dn_c7 = undefined,
+        .fq2_dn_any = undefined,
+        .fq2_dn_epi = undefined,
+        .fq2_combine = undefined,
+        .rmsnorm_2560 = .{ .d = &d, .handle = @ptrFromInt(0x100) },
+        .mask_vocab = .{ .d = &d, .handle = @ptrFromInt(0x200) },
+        .bikda = .{ .d = &d, .handle = @ptrFromInt(0x300) },
+        .llada3_shortlist = .{ .d = &d, .handle = @ptrFromInt(0x400) },
+        .fp8_experts = undefined,
+        .bf16_experts = undefined,
+        .x3 = undefined,
+    };
+    const o: graph.Ops = .{ .m = &m, .s = .{ .d = &d, .handle = @ptrFromInt(0x20) }, .prompt = false, .part = 0 };
+    try t.expectError(error.BadVocabMask, o.maskVocab(0x1000, 1, 157184, 157185, 156894));
+    try t.expectError(error.BadVocabMask, o.maskVocab(0x1000, 1, 157184, 157179, 157184));
+    try o.maskVocab(0x1000, 0, 157184, 157179, 156894);
+    try o.maskVocab(0x1000, 1, 157184, 157184, null);
+    try t.expectError(error.BadBikdaArgs, o.bikda(0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1e-6, -5.0, 8, 1));
+    try t.expectError(error.BadBikdaArgs, o.bikda(4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1e-6, -5.0, 0, 1));
+    try t.expectError(error.BadBikdaArgs, o.bikda(4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1e-6, -5.0, 17, 1));
+    try t.expectError(error.BadBikdaArgs, o.bikda(4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1e-6, -5.0, 8, 1));
+    try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 0, 157184));
+    try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 1, 256));
+    try t.expectError(error.BadVocabMask, o.llada3Shortlist(1, 2, 3, 1, 600));
+    try t.expectEqual(@as(u64, 0), fake_driver.count());
+}
+
+test "LLaDA3 CUDA SelfSpec admission checks vocab invariant and HostScratch never leaks on OOM" {
+    const t = std.testing;
+    const corr = @import("llada3_correction.zig");
+    var kda_layer: weights.Layer = undefined;
+    kda_layer.mixer = .{ .kda = undefined };
+    kda_layer.mixer.kda.conv_right = 0x1000;
+    var layers = [_]weights.Layer{kda_layer};
+
+    var w: weights.Weights = undefined;
+    w.layers = &layers;
+    w.config = std.mem.zeroes(Config);
+    w.config.is_llada3 = true;
+    w.config.has_soldiff = true;
+    w.config.llada3_block_size = 2;
+    w.config.llada3_mask_token = 10;
+    w.config.vocab = 512;
+    try t.expect(llada3_spec.SelfSpec.hasWeights(&w));
+
+    // Unsupported shortlist vocab shapes (< 512 or not a multiple of 256) must be refused at admission.
+    w.config.vocab = 256;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+    w.config.vocab = 600;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+    const d = fake_driver.driver();
+    fake_driver.reset(null, 0);
+    try t.expectError(error.NoDraftHead, llada3_spec.SelfSpec.init(t.allocator, &d, undefined, undefined, undefined, undefined, &w));
+    try t.expectEqual(@as(u64, 0), fake_driver.count());
+
+    // Missing conv_right or mask_token >= vocab also refuses admission.
+    w.config.vocab = 512;
+    w.config.llada3_mask_token = 512;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+    w.config.llada3_mask_token = 10;
+    layers[0].mixer.kda.conv_right = 0;
+    try t.expect(!llada3_spec.SelfSpec.hasWeights(&w));
+
+    // Single-allocation HostScratch handles allocation failure with zero leaks and disjoint 32B-aligned slices.
+    const checkOom = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var hs = try llada3_spec.HostScratch.init(a, 64);
+            defer hs.deinit(a);
+            try t.expectEqual(corr.max_drafts * corr.pool_size, hs.sl_ids.len);
+            try t.expectEqual(corr.max_drafts * 64, hs.hidden.len);
+            try t.expectEqual(@as(usize, 0), @intFromPtr(hs.buf.ptr) % 32);
+            const spans = [_]struct { lo: usize, hi: usize }{
+                .{ .lo = @intFromPtr(hs.sl_ids.ptr), .hi = @intFromPtr(hs.sl_ids.ptr) + std.mem.sliceAsBytes(hs.sl_ids).len },
+                .{ .lo = @intFromPtr(hs.sl_lp.ptr), .hi = @intFromPtr(hs.sl_lp.ptr) + std.mem.sliceAsBytes(hs.sl_lp).len },
+                .{ .lo = @intFromPtr(hs.hidden.ptr), .hi = @intFromPtr(hs.hidden.ptr) + std.mem.sliceAsBytes(hs.hidden).len },
+                .{ .lo = @intFromPtr(hs.emb.ptr), .hi = @intFromPtr(hs.emb.ptr) + std.mem.sliceAsBytes(hs.emb).len },
+                .{ .lo = @intFromPtr(hs.ctx_in.ptr), .hi = @intFromPtr(hs.ctx_in.ptr) + std.mem.sliceAsBytes(hs.ctx_in).len },
+                .{ .lo = @intFromPtr(hs.tok_in.ptr), .hi = @intFromPtr(hs.tok_in.ptr) + std.mem.sliceAsBytes(hs.tok_in).len },
+                .{ .lo = @intFromPtr(hs.key_in.ptr), .hi = @intFromPtr(hs.key_in.ptr) + std.mem.sliceAsBytes(hs.key_in).len },
+                .{ .lo = @intFromPtr(hs.tok_norms.ptr), .hi = @intFromPtr(hs.tok_norms.ptr) + std.mem.sliceAsBytes(hs.tok_norms).len },
+                .{ .lo = @intFromPtr(hs.ctx_bf.ptr), .hi = @intFromPtr(hs.ctx_bf.ptr) + std.mem.sliceAsBytes(hs.ctx_bf).len },
+                .{ .lo = @intFromPtr(hs.tok_bf.ptr), .hi = @intFromPtr(hs.tok_bf.ptr) + std.mem.sliceAsBytes(hs.tok_bf).len },
+                .{ .lo = @intFromPtr(hs.gate_bf.ptr), .hi = @intFromPtr(hs.gate_bf.ptr) + std.mem.sliceAsBytes(hs.gate_bf).len },
+                .{ .lo = @intFromPtr(hs.ctx_f32.ptr), .hi = @intFromPtr(hs.ctx_f32.ptr) + std.mem.sliceAsBytes(hs.ctx_f32).len },
+                .{ .lo = @intFromPtr(hs.tok_f32.ptr), .hi = @intFromPtr(hs.tok_f32.ptr) + std.mem.sliceAsBytes(hs.tok_f32).len },
+                .{ .lo = @intFromPtr(hs.gate_f32.ptr), .hi = @intFromPtr(hs.gate_f32.ptr) + std.mem.sliceAsBytes(hs.gate_f32).len },
+                .{ .lo = @intFromPtr(hs.key_bf.ptr), .hi = @intFromPtr(hs.key_bf.ptr) + std.mem.sliceAsBytes(hs.key_bf).len },
+            };
+            for (0..spans.len - 1) |i| try t.expect(spans[i].hi <= spans[i + 1].lo);
+            try t.expect(spans[spans.len - 1].hi <= @intFromPtr(hs.buf.ptr) + hs.buf.len);
+        }
+    }.run;
+    try t.checkAllAllocationFailures(t.allocator, checkOom, .{});
 }

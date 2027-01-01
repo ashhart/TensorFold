@@ -51,10 +51,6 @@ pub fn fitq2Source(a: std.mem.Allocator, name: []const u8) !struct { unit: @impo
         .exact_nax
     else if (std.mem.eql(u8, tag, "exact_nax_fast"))
         .exact_nax_fast
-    else if (std.mem.eql(u8, tag, "fp16_dense"))
-        .fp16_dense
-    else if (std.mem.eql(u8, tag, "fp16_moe"))
-        .fp16_moe
     else
         return error.UnknownFITQ2Unit;
     return .{ .unit = unit, .body = try src.standalone(a, unit) };
@@ -124,6 +120,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const m = @import("inkling2_metal");
         const here = if (device.tensorUnits()) m.inkling2_dspark else m.inkling2_dspark_pre_m5;
         return .{ .decl = d, .function = fun, .here = here, .pre_m5 = m.inkling2_dspark_pre_m5 };
+    }
+    if (std.mem.startsWith(u8, d.name, "metal inkling2 semiar ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const body = @import("inkling2_metal").inkling2_semiar;
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body, .math_functions = .precise };
     }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 ")) {
         if (!assemble) return @as(Launch, undefined);

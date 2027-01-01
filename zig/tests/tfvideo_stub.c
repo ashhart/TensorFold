@@ -51,7 +51,18 @@ typedef struct {
     int width, height, fps_num, fps_den, container, quality;
 } EncOptions;
 
+typedef struct {
+    int width, height, fps_num, fps_den, container, quality;
+    int sample_rate, channels, audio_bitrate;
+} EncAvOptions;
+
 int tf_video_enc_open(void **out, const EncOptions *opts) {
+    (void)opts;
+    if (out) *out = NULL;
+    return -2;
+}
+
+int tf_video_enc_open_av(void **out, const EncAvOptions *opts) {
     (void)opts;
     if (out) *out = NULL;
     return -2;
@@ -61,6 +72,13 @@ int tf_video_enc_frame(void *handle, const uint8_t *rgb, size_t len) {
     (void)handle;
     (void)rgb;
     (void)len;
+    return -4;
+}
+
+int tf_video_enc_audio_f32(void *handle, const float *interleaved, size_t num_frames) {
+    (void)handle;
+    (void)interleaved;
+    (void)num_frames;
     return -4;
 }
 

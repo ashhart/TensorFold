@@ -47,6 +47,7 @@ const Fixture = struct {
 };
 
 test "boot progress integration: serve run retains a pending stop through listener handoff" {
+    if (comptime @import("sys").windows) return error.SkipZigTest;
     const log_level = t.log_level;
     t.log_level = .err;
     defer t.log_level = log_level;

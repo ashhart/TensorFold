@@ -1,0 +1,47 @@
+#version 460
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+// Verifies linear subgroup lane order, 32-lane xor butterfly reduction, lane-0 broadcast,
+// and 32-lane span indexed shuffle across workgroup sizes (32, 128, 256, 512).
+#ifndef LOCAL_X
+#define LOCAL_X 64
+#endif
+
+layout(local_size_x = LOCAL_X) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Input { float v[]; } in_data;
+layout(set = 0, binding = 1, std430) writeonly buffer Output { uint v[]; } out_data;
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint wg = gl_WorkGroupID.x;
+    uint idx = wg * uint(LOCAL_X) + lid;
+
+    precise float val = in_data.v[idx];
+    for (uint stride = 16u; stride > 0u; stride >>= 1u) {
+        precise float pair = val + subgroupShuffleXor(val, stride);
+        val = pair;
+    }
+
+    uint span_base = gl_SubgroupInvocationID & ~31u;
+    float bcast0 = subgroupShuffle(val, 0u);
+    float span_bcast = subgroupShuffle(val, span_base);
+#ifdef CONTROL_WRONG_ORDER
+    uint reported_inv = gl_SubgroupInvocationID ^ 1u;
+    uint peer_lid = subgroupShuffle(lid, span_base + (((lid ^ 1u) + 13u) & 31u));
+#else
+    uint reported_inv = gl_SubgroupInvocationID;
+    uint peer_lid = subgroupShuffle(lid, span_base + ((lid + 13u) & 31u));
+#endif
+
+    uint base = idx * 8u;
+    out_data.v[base + 0u] = gl_SubgroupSize;
+    out_data.v[base + 1u] = gl_SubgroupID;
+    out_data.v[base + 2u] = reported_inv;
+    out_data.v[base + 3u] = gl_NumSubgroups;
+    out_data.v[base + 4u] = floatBitsToUint(val);
+    out_data.v[base + 5u] = floatBitsToUint(bcast0);
+    out_data.v[base + 6u] = floatBitsToUint(span_bcast);
+    out_data.v[base + 7u] = peer_lid;
+}

@@ -71,7 +71,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/test_allocator.zig").checks(b);
     @import("zig/build/shared_filtered_tests.zig").checks(b);
     const selected_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
-    @import("zig/build/weight_readout_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/decode_graph_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/verify_seal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
@@ -96,14 +95,12 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/mega_dispatch_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tfdelta_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tier_hud_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/hetero_tp_plan_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cta_raster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tp_reduce_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/stream_load_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/shm_prefix_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefix_tree_cow_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/fluid_bootcard_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/model_check_host.zig").steps(b, selected_optimize orelse .debug);
@@ -181,7 +178,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/geglu_erf_host.zig").steps(b, test_step);
     @import("zig/build/metal_idle_residency_hold_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
-    @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);
     @import("zig/build/batch_invariance_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
@@ -295,6 +291,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cosmos3_host.zig").tests(b, target, test_step);
     @import("zig/build/flashnext_loop_host.zig").tests(b, target, test_step);
     @import("zig/build/inkling2_host.zig").tests(b, target, test_step);
+    @import("zig/build/metal_fp8_nax41_host.zig").tests(b, target, selected_optimize orelse .debug, test_step);
     @import("zig/build/inkling2_kv8_host.zig").tests(b, target, test_step);
     @import("zig/build/forced_paths.zig").hosts(b, test_step, target, optimize);
     @import("zig/build/ernie5_5_host.zig").tests(b, target, test_step);
@@ -336,6 +333,7 @@ pub fn build(b: *std.Build) void {
     // MOSS-Image's schedule against torch's, host computations on every platform
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/schedule.zig"), .target = target }) })).step);
     @import("zig/build/diffusion_host.zig").steps(b, test_step);
+    @import("zig/build/ltx2_host.zig").steps(b, test_step);
     @import("zig/build/metal_cost_host.zig").compile(b, draft_ids);
     if (b.graph.host.result.os.tag != .macos) {
         const admission_target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
@@ -534,7 +532,7 @@ pub fn build(b: *std.Build) void {
     contract_build.hostTests(b, gemma4_contract_host, selected_optimize orelse .Debug);
     @import("zig/build/startup_states_timing.zig").step(b);
     // the CPU-only fake server and engine-less CLI (zig build server-cpu), behind zig/tests/server/build.sh
-    @import("zig/build/server.zig").cpuArtefacts(b, b.graph.host, optimize, build_options);
+    @import("zig/build/server.zig").cpuArtefacts(b, b.graph.host, optimize, build_options, test_step);
     @import("zig/build/mcdma_pair.zig").add(b, target);
     @import("zig/build/cache_index_timing.zig").step(b);
     @import("zig/build/host_draw_timing.zig").step(b);
@@ -550,7 +548,7 @@ pub fn build(b: *std.Build) void {
     myelin_opt.steps(b, optimize, test_step);
     @import("zig/build/mem_governor_host.zig").wire(b);
     @import("zig/build/ane_cache_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/boot_progress.zig").steps(b);
+    @import("zig/build/boot_progress.zig").steps(b, test_step);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);

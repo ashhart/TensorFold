@@ -36,7 +36,13 @@ const EncFns = struct {
     close: *const fn (*anyopaque) callconv(.c) void,
 };
 
-/// tf_video_enc_options in tf_video.c: six ints in C's order.
+/// Optional AV encoder symbols; older libtfvideo builds lacking audio muxing keep video-only working.
+const AudioEncFns = struct {
+    open_av: *const fn (*?*anyopaque, *const EncAvOptionsBlob) callconv(.c) c_int,
+    audio_f32: *const fn (*anyopaque, ?[*]const f32, usize) callconv(.c) c_int,
+};
+
+/// tf_video_enc_options in tf_video_enc.h: six ints in C's order.
 const EncOptionsBlob = extern struct {
     width: c_int,
     height: c_int,
@@ -44,6 +50,19 @@ const EncOptionsBlob = extern struct {
     fps_den: c_int,
     container: c_int,
     quality: c_int,
+};
+
+/// tf_video_enc_av_options in tf_video_enc.h: video options plus audio rate, channels, bitrate.
+const EncAvOptionsBlob = extern struct {
+    width: c_int,
+    height: c_int,
+    fps_num: c_int,
+    fps_den: c_int,
+    container: c_int,
+    quality: c_int,
+    sample_rate: c_int,
+    channels: c_int,
+    audio_bitrate: c_int,
 };
 
 /// Beside the server (zig-out/native/lib, where `zig build video` installs it), then the loader's own search path.
@@ -60,6 +79,8 @@ var lib: ?DecoderLib = null;
 var library: ?@import("sys").DynLib = null;
 var enc_fns: ?EncFns = null;
 var enc_missing = false;
+var audio_enc_fns: ?AudioEncFns = null;
+var audio_enc_missing = false;
 var lib_failed = false;
 var lib_mutex: std.atomic.Mutex = .unlocked;
 
@@ -115,6 +136,26 @@ fn encFns() EncError!EncFns {
     return f;
 }
 
+/// Optional AV symbols, looked up lazily so older libtfvideo libraries still serve video-only encode.
+fn audioEncFns() EncError!AudioEncFns {
+    _ = try encFns();
+    while (!lib_mutex.tryLock()) std.atomic.spinLoopHint();
+    defer lib_mutex.unlock();
+    if (audio_enc_fns) |f| return f;
+    if (audio_enc_missing) return error.EncoderUnavailable;
+    const dl: *@import("sys").DynLib = if (library) |*l| l else return error.EncoderUnavailable;
+    var f: AudioEncFns = undefined;
+    const info = @typeInfo(AudioEncFns).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| {
+        @field(f, name) = dl.lookup(T, "tf_video_enc_" ++ name) orelse {
+            audio_enc_missing = true;
+            return error.EncoderUnavailable;
+        };
+    }
+    audio_enc_fns = f;
+    return f;
+}
+
 /// The FFmpeg release the loaded library was built against, or null when it can't be loaded.
 pub fn version() ?[]const u8 {
     const loaded = load() orelse return null;
@@ -142,6 +183,17 @@ const BoundedFns = struct {
 pub fn boundedAvailable() bool {
     const loaded = load() orelse return false;
     return loaded.bounded != null;
+}
+
+/// Returns whether `libtfvideo` is loaded and exposes the audio-video MP4 encoder symbols.
+pub fn audioEncoderAvailable() bool {
+    _ = audioEncFns() catch return false;
+    return true;
+}
+
+/// Checks that `libtfvideo` is loaded and exposes the audio-video MP4 encoder symbols.
+pub fn requireAudioEncoder() EncError!void {
+    _ = try audioEncFns();
 }
 
 pub const Error = error{ NoLibrary, NoBoundedDecoder, Invalid, NoStream, NoDecoder, OutOfMemory, Decode, Short, Stopped, VideoWorkLimit, VideoTiming };
@@ -246,6 +298,14 @@ pub const EncoderOptions = struct {
     quality: u8 = 0,
 };
 
+/// PCM float32 audio stream parameters for `Encoder.openWithAudio` (MP4 + built-in AAC).
+pub const AudioOptions = struct {
+    sample_rate: u32 = 48000,
+    channels: u8 = 2,
+    /// 0 uses the encoder default (192 kbps stereo, 128 kbps mono).
+    bitrate: u32 = 0,
+};
+
 /// `EncoderUnavailable` means the loaded libtfvideo predates the encoder symbols; decode is untouched either way.
 pub const EncError = error{
     NoLibrary,
@@ -294,13 +354,34 @@ fn validate(options: EncoderOptions) EncError!EncOptionsBlob {
     };
 }
 
+fn validateAv(options: EncoderOptions, audio: AudioOptions) EncError!EncAvOptionsBlob {
+    const base = try validate(options);
+    if (options.container != .mp4) return error.Invalid;
+    if (audio.sample_rate < 8000 or audio.sample_rate > 96000) return error.Invalid;
+    if (audio.channels < 1 or audio.channels > 2) return error.Invalid;
+    if (audio.bitrate > 512000) return error.Invalid;
+    return .{
+        .width = base.width,
+        .height = base.height,
+        .fps_num = base.fps_num,
+        .fps_den = base.fps_den,
+        .container = base.container,
+        .quality = base.quality,
+        .sample_rate = @intCast(audio.sample_rate),
+        .channels = audio.channels,
+        .audio_bitrate = @intCast(audio.bitrate),
+    };
+}
+
 /// One streaming RGB24 encoder: `open`, `writeRgb24Frame` per frame, `finish` once, `freeOutput`, then `deinit`.
 pub const Encoder = struct {
     handle: *anyopaque,
     fns: EncFns,
+    audio_fns: ?AudioEncFns = null,
     width: usize,
     height: usize,
     bytes: usize,
+    audio_channels: usize = 0,
     closed: bool = false,
 
     pub fn open(options: EncoderOptions) EncError!Encoder {
@@ -319,11 +400,42 @@ pub const Encoder = struct {
         };
     }
 
+    /// Opens an MP4 encoder with both RGB24 video and interleaved float32 AAC audio streams.
+    pub fn openWithAudio(options: EncoderOptions, audio: AudioOptions) EncError!Encoder {
+        const blob = try validateAv(options, audio);
+        const bytes = try frameBytes(options.width, options.height);
+        const f = try encFns();
+        const af = try audioEncFns();
+        var handle: ?*anyopaque = null;
+        const rc = af.open_av(&handle, &blob);
+        if (rc != 0) return encErr(rc);
+        return .{
+            .handle = handle.?,
+            .fns = f,
+            .audio_fns = af,
+            .width = options.width,
+            .height = options.height,
+            .bytes = bytes,
+            .audio_channels = audio.channels,
+        };
+    }
+
     /// One packed RGB24 frame: exactly width * height * 3 bytes, refused before reaching the library.
     pub fn writeRgb24Frame(e: *Encoder, rgb: []const u8) EncError!void {
         if (e.closed) return error.State;
         if (rgb.len != e.bytes) return error.Size;
         const rc = e.fns.frame(e.handle, rgb.ptr, rgb.len);
+        if (rc != 0) return encErr(rc);
+    }
+
+    /// Writes interleaved float32 audio samples (`frames * channels` floats) to an AV encoder.
+    pub fn writeAudioF32(e: *Encoder, interleaved: []const f32) EncError!void {
+        if (e.closed) return error.State;
+        const af = e.audio_fns orelse return error.State;
+        if (e.audio_channels == 0 or interleaved.len % e.audio_channels != 0) return error.Size;
+        const num_frames = interleaved.len / e.audio_channels;
+        if (num_frames == 0) return;
+        const rc = af.audio_f32(e.handle, interleaved.ptr, num_frames);
         if (rc != 0) return encErr(rc);
     }
 

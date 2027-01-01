@@ -47,9 +47,10 @@ pub fn qwen3Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
 pub fn qwen3HostTest(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = m }));
     b.step("test-qwen3-cuda-host", "Qwen3 CUDA host tests: config, folder head, prompt lane and reranker labels (no GPU)").dependOn(&run.step);
-    const bias_host = b.step("test-qwen3-bias-host", "Qwen3 Metal bias refusal and shared config on Linux");
+    const bias_host = b.step("test-qwen3-bias-host", "Qwen3 Metal bias refusal, single-layer KV and shared config on Linux");
     for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
-        const root = b.createModule(.{ .root_source_file = b.path("zig/qwen3_bias_host.zig"), .target = b.graph.host, .optimize = mode });
+        const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        const root = b.createModule(.{ .root_source_file = b.path("zig/qwen3_bias_host.zig"), .target = b.graph.host, .optimize = mode, .imports = &.{.{ .name = "metal", .module = metal }} });
         bias_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen3"} })).step);
     }
     all.dependOn(bias_host);
@@ -115,7 +116,8 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const canon = canonModule(b, target, optimize);
     const qwen4 = @import("qwen4.zig").module(b, target, optimize, core);
     @import("qwen_contract.zig").q4wide(b, qwen4, cuda);
-    const dense = @import("cuda_dense.zig").module(b, target, optimize, cuda, core, lanes, qwen4.import_table.get("qwen27_dflash").?);
+    const dense = nemotron.import_table.get("cuda_dense").?; // family()'s: a file belongs to one module of a build
+    qwen4.addImport("qwen27_dflash", dense.import_table.get("dflash").?);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);
     // the hand-off's producer (#1594 step 2b) and the cluster commands share this one module (one file, one module)
@@ -172,6 +174,35 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     mod.addImport("moss_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } }));
     mod.addImport("ideogram46", b.createModule(.{ .root_source_file = b.path("zig/src/families/ideogram46/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod }, .{ .name = "diffusion_cuda", .module = diff_mod } } }));
     mod.addImport("qwen_image", b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen_image/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tok_mod }, .{ .name = "diffusion_cuda", .module = diff_mod } } }));
+    const tfvideo_shim = b.createModule(.{
+        .root_source_file = b.addWriteFiles().add("tfvideo_shim.zig",
+            \\const tv = @import("engine_api").tfvideo;
+            \\pub const Encoder = tv.Encoder;
+            \\pub const EncoderOptions = tv.EncoderOptions;
+            \\pub const AudioOptions = tv.AudioOptions;
+            \\pub const Container = tv.Container;
+            \\pub const EncError = tv.EncError;
+            \\pub const Video = tv.Video;
+            \\pub const version = tv.version;
+            \\
+        ),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "engine_api", .module = api }},
+    });
+    mod.addImport("ltx2_cuda", b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ltx2/cuda_pipeline.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda },
+            .{ .name = "core", .module = core },
+            .{ .name = "tokenizer", .module = tok_mod },
+            .{ .name = "tfvideo", .module = tfvideo_shim },
+            .{ .name = "diffusion_cuda", .module = diff_mod },
+        },
+    }));
     mod.addImport("tokenizer", core.import_table.get("tokenizer").?);
     mod.addImport("fabric", fabric);
     return .{ .api = api, .engines = mod, .canon = canon, .verbs = verbs, .fabric = fabric };

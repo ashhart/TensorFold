@@ -177,6 +177,27 @@ pub const Sink = struct {
     }
 };
 
+/// The output rows of an [n, k] projection a rank packs, over every input: [row0, row0 + rows) (null: all).
+pub const Cut = struct { row0: usize = 0, rows: ?usize = null };
+
+/// Rank `tp.rank`'s cut of module `which` (ModuleNames.suffixes order) at --tp: its heads, MLP or hidden rows.
+pub fn cutOf(full: *const Config, tp: cfg_mod.Tp, which: usize) Cut {
+    if (tp.world == 1) return .{};
+    const w: usize = tp.world;
+    const r: usize = tp.rank;
+    const q = full.heads * full.head_dim / w;
+    const i = full.intermediate / w;
+    const h = full.hidden / w;
+    const kv_rows = @max(1, full.kv_heads / w) * full.head_dim;
+    const kv0 = tp.kvHead0(full.kv_heads) * full.head_dim;
+    return switch (which) {
+        0, 3 => .{ .row0 = r * q, .rows = q },
+        1, 2 => .{ .row0 = kv0, .rows = kv_rows },
+        5, 6 => .{ .row0 = r * i, .rows = i },
+        else => .{ .row0 = r * h, .rows = h }, // o and down
+    };
+}
+
 /// Packs NVFP4 projections strip by strip through one reusable staging buffer.
 pub const Stage = struct {
     ops: *const Ops,
@@ -194,31 +215,37 @@ pub const Stage = struct {
         st.* = undefined;
     }
 
-    /// `module` read as NVFP4 [n, k] (input_scale, if stored, read and unused: activations stay BF16) and packed.
-    pub fn load(st: *Stage, sink: Sink, ck: *core.Checkpoint, module: []const u8, n: usize, k: usize) !Proj {
-        if (k == 0 or k > st.max_k or k % cfg_mod.nvfp4_lane_inputs != 0) return error.InvalidShape;
+    /// `module` read as NVFP4 [n, k], `cut` packed (input_scale, if stored, is unused: activations stay BF16).
+    pub fn load(st: *Stage, sink: Sink, ck: *core.Checkpoint, module: []const u8, n: usize, k: usize, cut: Cut) !Proj {
+        const rows = cut.rows orelse n;
+        if (k == 0 or k > st.max_k or k % cfg_mod.nvfp4_lane_inputs != 0 or cut.row0 + rows > n) return error.InvalidShape;
         const p = try part.read(ck, module, .{ .kind = .nvfp4, .n = n, .k = k, .positive = true });
         const blocks = p.blocks orelse return error.UnexpectedTensor;
-        const npad = cuda.nvfp4.padded(n);
+        const npad = cuda.nvfp4.padded(rows);
         const words = try sink.alloc(npad * (k / 2));
         const tiles = try sink.alloc(npad * (k / cfg_mod.nvfp4_group_size));
         const cb = k / 2;
         const sb = k / cfg_mod.nvfp4_group_size;
         var r0: usize = 0;
-        while (r0 < n) : (r0 += strip_rows) {
-            const take = @min(strip_rows, n - r0);
-            try st.buf.upload(0, p.weight.bytes[r0 * cb ..][0 .. take * cb]);
-            try st.buf.upload(take * cb, blocks.bytes[r0 * sb ..][0 .. take * sb]);
+        while (r0 < rows) : (r0 += strip_rows) {
+            const take = @min(strip_rows, rows - r0);
+            try st.buf.upload(0, p.weight.bytes[(cut.row0 + r0) * cb ..][0 .. take * cb]);
+            try st.buf.upload(take * cb, blocks.bytes[(cut.row0 + r0) * sb ..][0 .. take * sb]);
             const tile = (r0 / 64) * (k / 64);
             try st.ops.pack.fp4Lane(st.s, st.buf.ptr, st.buf.ptr + take * cb, words + tile * 2048, tiles + tile * 256, take, k);
             try st.s.synchronize();
         }
-        return .{ .nvfp4 = cuda.nvfp4.weight(words, tiles, p.scale, n, k) };
+        return .{ .nvfp4 = try sliced(cuda.nvfp4.weight(words, tiles, p.scale, rows, k), n) };
     }
 };
 
+/// `w`, output rows of an [n, k] projection, on that projection's K slices: each row sums as it does on one GPU.
+pub fn sliced(w: cuda.qmmf.Weight, n: usize) !cuda.qmmf.Weight {
+    return if (w.n == n) w else cuda.qmmf.pinned(w, cuda.qmmf.splitK(n, w.k));
+}
+
 /// Load the NVFP4 text weights: raw embed table, final norm, packed lm_head, then each layer's norms and projections.
-pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, cfg: *const Config, ck: *core.Checkpoint) !Nvfp4Weights {
+pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, cfg: *const Config, tp: cfg_mod.Tp, ck: *core.Checkpoint) !Nvfp4Weights {
     var w: Nvfp4Weights = .{ .gpa = gpa };
     errdefer w.deinit();
     const sink: Sink = .{ .gpa = gpa, .d = d, .buffers = &w.buffers, .bytes = &w.device_bytes };
@@ -234,7 +261,10 @@ pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: 
     w.embed = .{ .codes = try sink.upload(ep.weight.bytes), .scales = try sink.upload(blocks.bytes), .scale2 = ep.scale };
     w.final_norm = try sink.upload((try ck.expect(try std.fmt.bufPrint(&nb, "{s}norm.weight", .{pfx}), .bf16, &.{h})).bytes);
     const hm = names.next().?;
-    w.lm_head = try stage.load(sink, ck, hm.name(&names.buf), hm.n, hm.k);
+    // the lm_head lives on rank 0, which alone emits logits and drafts; the others mark its tensors read
+    if (tp.rank == 0) w.lm_head = try stage.load(sink, ck, hm.name(&names.buf), hm.n, hm.k, .{}) else {
+        _ = try part.read(ck, hm.name(&names.buf), .{ .kind = .nvfp4, .n = hm.n, .k = hm.k, .positive = true });
+    }
     w.layers = try gpa.alloc(Layer, cfg.layers);
     @memset(w.layers, .{});
     for (w.layers, 0..) |*ly, li| {
@@ -246,7 +276,7 @@ pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: 
         const projs = [_]*Proj{ &ly.q_proj, &ly.k_proj, &ly.v_proj, &ly.gate_proj, &ly.o_proj, &ly.mlp_gate_proj, &ly.mlp_up_proj, &ly.mlp_down_proj };
         for (projs) |dst| {
             const m = names.next().?;
-            dst.* = try stage.load(sink, ck, m.name(&names.buf), m.n, m.k);
+            dst.* = try stage.load(sink, ck, m.name(&names.buf), m.n, m.k, cutOf(cfg, tp, m.which));
         }
     }
     return w;

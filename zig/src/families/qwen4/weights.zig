@@ -362,9 +362,9 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
     if (w.utq_checkpoint) {
         if (utq_serve.isPacked(map, name)) {
             if (map.contains(try std.fmt.bufPrint(&b, "{s}.weight", .{name}))) return p.reject(name);
-            return utq_serve.validatePackedHeader(map, name, 0, n, k, p);
+            return utq_serve.validatePackedHeader(map, name, 0, n, k, w.role == .embedding, p);
         }
-        if (utq_serve.isInt8Gs64(map, name)) return utq_serve.validateInt8Header(map, name, n, k, p);
+        if (w.role == .matrix and utq_serve.isInt8Gs64(map, name)) return utq_serve.validateInt8Header(map, name, n, k, p);
     }
     if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(map, name))) {
         if (w.role == .embedding) return p.reject(name);
@@ -429,7 +429,7 @@ pub fn admitLayoutK(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, m
     for (map.keys()) |name| if (!sink.used.contains(name) and !unread(c, ns, name)) return p.reject(name);
     return sink.stats;
 }
-fn packedPleOf(c: *const cfg.Config, ns: Namespace, map: st.Header, p: *cfg.Problem) !PackedPle {
+pub fn packedPleOf(c: *const cfg.Config, ns: Namespace, map: st.Header, p: *cfg.Problem) !PackedPle {
     if (c.experts == 0) return .scaled_fp8;
     var found: ?PackedPle = null;
     for (c.ple[0..c.layers], 0..) |enabled, layer| {
@@ -448,6 +448,14 @@ fn packedPleOf(c: *const cfg.Config, ns: Namespace, map: st.Header, p: *cfg.Prob
         if (found) |previous| if (packed_ple != previous) return p.reject(trellis_name);
         found = packed_ple;
     }
+    const want: ?PackedPle = if (c.text.get("ple_embedding_dtype")) |v| blk: {
+        if (v == .null) break :blk null;
+        if (v == .string and std.mem.eql(u8, v.string, "nf4_gs64")) break :blk .utq_nf4_gs64;
+        if (v == .string and std.mem.eql(u8, v.string, "float8_e4m3fn")) break :blk .scaled_fp8;
+        if (v == .string and std.mem.eql(u8, v.string, "bfloat16")) break :blk .bf16;
+        return p.reject("ple_embedding_dtype");
+    } else null;
+    if (want) |w| if (found) |got| if (got != w) return p.reject("ple_embedding_dtype");
     return found orelse .scaled_fp8;
 }
 /// What the reference text model never reads: the vision tower beside it and the MTP draft layers.
@@ -474,12 +482,12 @@ const HeaderSink = struct {
     }
     pub fn take(s: *@This(), name: []const u8, w: Want) !void {
         try headers(name, w, s.map, s.p);
-        if (w.utq_checkpoint and w.role == .matrix) {
+        if (w.utq_checkpoint and (w.role == .matrix or w.role == .embedding)) {
             if (utq_serve.isPacked(s.map, name)) {
                 s.stats.matrices += 1;
-                return utq_serve.markPacked(s, name, 0, w.shape.dims[0], w.shape.dims[1]);
+                return utq_serve.markPacked(s, name, 0, w.shape.dims[0], w.shape.dims[1], w.role == .embedding);
             }
-            if (utq_serve.isInt8Gs64(s.map, name)) {
+            if (w.role == .matrix and utq_serve.isInt8Gs64(s.map, name)) {
                 s.stats.matrices += 1;
                 return utq_serve.markInt8(s, name, w.shape.dims[0], w.shape.dims[1]);
             }
@@ -502,7 +510,7 @@ const HeaderSink = struct {
         if (w.role != .matrix and w.role != .embedding) return s.mark(name);
         s.stats.matrices += 1;
         var keybuf: [320]u8 = undefined;
-        const index = s.map.getIndex(try std.fmt.bufPrint(&keybuf, "{s}.weight", .{name})).?;
+        const index = s.map.getIndex(try std.fmt.bufPrint(&keybuf, "{s}.weight", .{name})) orelse return s.p.reject(name);
         const stored = s.map.keys()[index];
         try s.projections.put(s.a, stored[0 .. stored.len - 7], {});
         var b: [320]u8 = undefined;

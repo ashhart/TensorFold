@@ -39,7 +39,7 @@ On CUDA a ModelOpt folder may also hold its Mamba and attention matrices as TFQ 
 and run as stored in place of the safetensors' own. Such a folder is another checkpoint: its answers are its own, and
 without the shards nothing changes. It runs on one GPU, without `--segments` and without `--precision`, whose `full`
 means BF16 rows into every layer. A folder that lacks one of the matrices, or also holds expert shards
-(`moe_L*.tffp6`), is refused.
+(`moe_L*.tffp6`), is refused, and so is Super VL's on Blackwell, which runs in NVIDIA's own FP4 and FP8 math there.
 [`cut_mixers.py`](../receipts/nemotron-mixers-tfq6/cut_mixers.py) cuts the matrices out of the same revision's BF16
 weights for TFQ's converter; the engine checks names, sizes and the shards' own checksums, not where they came from.
 
@@ -259,6 +259,31 @@ with 4,096 reply tokens takes 13 pages (45.5 MiB) instead of a whole window. A r
 until a stream ends. The attention kernels read the pages through a table at a fixed device address, so the graphs
 keep their addresses. The startup line shows the pool. `TF_KV_PAGES=0` gives every stream a window again;
 `TF_KV_PAGES=all` puts every stream on pages (for checks).
+
+## A DFlash2 drafter on CUDA
+
+A Nemotron checkpoint without an MTP head can draft with a DFlash2 model made for it. `--drafter` takes a folder, or a
+repo id in the Hugging Face cache, whose `config.json` names `DFlash2DraftModel`:
+
+```bash
+tensorfold-native serve third-intelligence/edama-petit-0.1-31b-a3b-nvfp4 --parallel 8 \
+    --drafter Bizuayeu/edama-petit-0.1-31b-a3b-DFlash2-BF16
+```
+
+- The target is a ModelOpt checkpoint with BF16 embeddings. The drafter borrows its embeddings and output head.
+- Each stream keeps its own ring of the layers the drafter reads and its own draft caches. Each stream's block of
+  drafts is built on its own, also when streams share a round.
+- Drafts copied from the context stay on. A stream with a copy ahead asks for no block.
+- The server times a block, an absorbed row and the verify windows while it starts, and a round asks for blocks only
+  where a stream's drafts have landed often enough to pay. A stream alone asks while its last blocks saved more time
+  than they took, and verifies the drafts whose own scores say they will pay; after blocks that did not, it rests and
+  tries one again every 8 to 128 rounds. Tokens are those of `"draft": false`.
+- The drafter loads in BF16, as stored: `--drafter-bits 0` and `4` do the same here.
+- These are refused by name: a drafter whose width, vocabulary or layer count is not the target's, a config field the
+  server does not know, a checkpoint in another format or with an MTP head of its own, and `--segments`, `--mtp-drafts`
+  or `--mtp-confidence` beside such a drafter.
+
+Without `--drafter` nothing changes. Bolt keeps LiLiCorr.
 
 ## Native HIP on a Strix Halo iGPU
 

@@ -315,31 +315,10 @@ pub fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64
     return m.answer(try draw(m, s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
 }
 
-pub fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
-    const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
-    if (is_greedy and mask.len == 0) {
-        if (gpu_argmax) |tok| return tok;
-        return greedy(logits_f32);
-    }
-    @memcpy(m.values, logits_f32);
-    if (mask.len > 0) {
-        for (m.values, 0..) |*out, i| {
-            if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-        }
-    }
-    if (s.sampling) |sample| if (sample.temperature > 0)
-        return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-    return greedy(m.values);
-}
+pub const greedy = lanes.gpu_full.greedy;
 
-pub fn greedy(values: []const f32) u32 {
-    var best: f32 = -std.math.inf(f32);
-    var id: u32 = 0;
-    for (values, 0..) |v, i| if (v > best) {
-        best = v;
-        id = @intCast(i);
-    };
-    return id;
+pub fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
+    return lanes.gpu_full.sampleGreedyHost(f32, m.a, logits_f32, m.values, s.sampling, gpu_argmax, pos, mask);
 }
 
 pub fn windowPosition(state: *State, slot: u32, record: Slot, kept: u32) void {

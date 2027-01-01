@@ -10,6 +10,7 @@ const tfq6_pack = @import("tfq6_pack.zig");
 const tfq6_kernels = @import("native_kernels_tfq6.zig");
 const exl3_mod = @import("native_exl3.zig");
 const fitq2_mod = @import("native_fitq2.zig");
+const llada3_spec = @import("native_llada3_spec.zig");
 
 const Config = config.Config;
 const Reader = io_mod.Reader;
@@ -26,10 +27,14 @@ pub const KdaWeights = struct {
     conv_q: mtl.Buffer,
     conv_k: mtl.Buffer,
     conv_v: mtl.Buffer,
+    conv_q_r: ?mtl.Buffer = null,
+    conv_k_r: ?mtl.Buffer = null,
+    conv_v_r: ?mtl.Buffer = null,
     A_log: mtl.Buffer,
     dt_bias: mtl.Buffer,
     o_norm: mtl.Buffer,
     ptrs: kernels.KdaWeights,
+    bikda_ptrs: ?kernels.BikdaWeights = null,
 };
 
 pub const IndexerWeights = struct {
@@ -142,6 +147,7 @@ pub const Graph = struct {
     zero_bias: mtl.Buffer,
     layers: []Layer,
     mtp: ?Mtp = null,
+    llada3_corr: ?llada3_spec.CorrWeights = null,
     remote_moe: ?*rdma_moe.Client = null,
     fitq2_store: ?*fitq2_mod.Store = null,
     owned: std.ArrayList(mtl.Buffer) = .empty,
@@ -196,6 +202,22 @@ pub const Graph = struct {
                 const alog = try io_mod.loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.A_log", .{li}), c.kda_heads);
                 const dt = try io_mod.loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.dt_bias", .{li}), W);
                 const on = try io_mod.loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.o_norm.weight", .{li}), c.kda_dim);
+                const rq_name = try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.q_conv1d_right.weight", .{li});
+                const has_r = c.has_soldiff and r.contains(rq_name);
+                const cqr: ?mtl.Buffer = if (has_r) try io_mod.loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.q_conv1d_right.weight", .{li}), @as(usize, W) * 3) else null;
+                const ckr: ?mtl.Buffer = if (has_r) try io_mod.loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.k_conv1d_right.weight", .{li}), @as(usize, W) * 3) else null;
+                const cvr: ?mtl.Buffer = if (has_r) try io_mod.loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.v_conv1d_right.weight", .{li}), @as(usize, W) * 3) else null;
+                const bikda_ptrs: ?kernels.BikdaWeights = if (has_r) .{
+                    .conv_q = cq.gpuAddress(),
+                    .conv_k = ck.gpuAddress(),
+                    .conv_v = cv.gpuAddress(),
+                    .conv_q_r = cqr.?.gpuAddress(),
+                    .conv_k_r = ckr.?.gpuAddress(),
+                    .conv_v_r = cvr.?.gpuAddress(),
+                    .A_log = alog.gpuAddress(),
+                    .dt_bias = dt.gpuAddress(),
+                    .o_norm = on.gpuAddress(),
+                } else null;
                 break :blk .{ .kda = .{
                     .qkv = qkv,
                     .f = f,
@@ -205,10 +227,14 @@ pub const Graph = struct {
                     .conv_q = cq,
                     .conv_k = ck,
                     .conv_v = cv,
+                    .conv_q_r = cqr,
+                    .conv_k_r = ckr,
+                    .conv_v_r = cvr,
                     .A_log = alog,
                     .dt_bias = dt,
                     .o_norm = on,
                     .ptrs = .{ .conv_q = cq.gpuAddress(), .conv_k = ck.gpuAddress(), .conv_v = cv.gpuAddress(), .A_log = alog.gpuAddress(), .dt_bias = dt.gpuAddress(), .o_norm = on.gpuAddress() },
+                    .bikda_ptrs = bikda_ptrs,
                 } };
             },
             .mla => blk: {
@@ -382,6 +408,8 @@ pub const Graph = struct {
             std.log.info("ling: loaded native MTP layer {d}", .{mi});
         }
         const routed_format = routed_seen orelse defaultRoutedFormat(c.quant);
+        var llada3_corr = try llada3_spec.loadCorrWeights(&owned, gpa, device, queue, k, &r, &c);
+        errdefer if (llada3_corr) |*cw| cw.deinit(gpa);
 
         return .{
             .gpa = gpa,
@@ -395,11 +423,20 @@ pub const Graph = struct {
             .zero_bias = zero_bias,
             .layers = layers,
             .mtp = mtp,
+            .llada3_corr = llada3_corr,
             .fitq2_store = fq2_store,
             .owned = owned,
             .tfq6 = pack,
             .tfq6_pipes = pipes,
         };
+    }
+
+    pub fn hasLlada3SelfSpec(g: *const Graph) bool {
+        if (!llada3_spec.admitsConfig(&g.c)) return false;
+        for (g.layers) |*w| {
+            if (w.attn == .kda and w.attn.kda.bikda_ptrs == null) return false;
+        }
+        return true;
     }
 
     pub fn hasTfq6(g: *const Graph) bool {
@@ -461,6 +498,7 @@ pub const Graph = struct {
     }
 
     pub fn deinit(g: *Graph) void {
+        if (g.llada3_corr) |*cw| cw.deinit(g.gpa);
         if (g.remote_moe) |rc| rc.deinit();
         if (g.fitq2_store) |s| s.deinit();
         for (g.owned.items) |b| b.deinit();

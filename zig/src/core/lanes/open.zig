@@ -194,7 +194,7 @@ pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
         who.first_costs = &e.cfg.opening_costs;
     who.draft_room -= 1; // the first token, committed right after this depth is read, takes one of the room
     const d = try @import("entropy_depth.zig").governFirst(e, s, &who, reach == .head and e.cfg.node_probabilities);
-    if (!try @import("block_pay.zig").payAlone(e, s, d, e.live.items.len + @max(1, e.arriving.*))) return 0;
+    if (!try @import("block_pay.zig").payAlone(e, s, who.draft_room, d, e.live.items.len + @max(1, e.arriving.*))) return 0;
     return d;
 }
 

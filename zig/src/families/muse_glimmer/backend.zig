@@ -56,8 +56,7 @@ pub const Metal = struct {
     resident: ?mtl.ResidencySet,
     values: []f32,
     pending_commit: ?backend_tree.PendingCommit = null,
-    answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
-    next: u64 = 0,
+    answers: lanes.gpu_full.AnswerRing = .{},
     healthy: std.atomic.Value(bool) = .init(true),
     /// IORegistry GPU core count (0 when unknown) that sizes each target pass's command buffers.
     gpu_cores: u32 = 0,
@@ -382,36 +381,10 @@ pub const Metal = struct {
         m.slots[slot].last_argmax = m.scratch.tokens.slice(u32, row + 1)[row];
     }
 
-    fn answer(m: *Metal, token: u32) !u64 {
-        m.next = try std.math.add(u64, m.next, 1);
-        m.answers[m.next % m.answers.len] = .{ .handle = m.next, .token = token };
-        return m.next;
-    }
-
-    fn greedy(values: []const f32) u32 {
-        var best: f32 = -std.math.inf(f32);
-        var id: u32 = 0;
-        for (values, 0..) |v, i| if (v > best) {
-            best = v;
-            id = @intCast(i);
-        };
-        return id;
-    }
-
     pub fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
-        if (backend_tree.isGreedySampling(s.sampling)) {
-            if (mask.len == 0) return gpu_argmax orelse greedy(logits_f32);
-            if (backend_tree.canSingleGpuDraw(m.model.c.vocab, s.sampling, true))
-                return backend_tree.drawSingleGpu(m, logits_f32, mask);
-        }
-        const values = if (mask.len == 0) logits_f32 else masked: {
-            for (m.values, logits_f32, 0..) |*out, logit, i|
-                out.* = if (lanes.grammar.allows(mask, i)) logit else -std.math.inf(f32);
-            break :masked m.values;
-        };
-        if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, values, sample, @intCast(pos), null);
-        return greedy(values);
+        if (backend_tree.isGreedySampling(s.sampling) and mask.len > 0 and backend_tree.canSingleGpuDraw(m.model.c.vocab, s.sampling, true))
+            return backend_tree.drawSingleGpu(m, logits_f32, mask);
+        return lanes.gpu_full.sampleGreedyHost(f32, m.a, logits_f32, m.values, s.sampling, gpu_argmax, pos, mask);
     }
 
     fn prefill(ptr: *anyopaque, s: *lanes.Stream) !void {
@@ -483,7 +456,7 @@ pub const Metal = struct {
         const m = fromPtr(ptr);
         const slot = try m.find(s);
         if (pos != m.state.streams[slot].pos) return error.MuseGlimmerPosition;
-        return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, mask));
+        return m.answers.push(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, mask));
     }
 
     fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64 {
@@ -497,13 +470,11 @@ pub const Metal = struct {
         try m.runTarget(&.{.{ .slot = slot, .rows = 1 }}, &.{token}, 1, null);
         m.storeLast(slot, 0);
         m.state.advance(slot, 1);
-        return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
+        return m.answers.push(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
     }
 
     pub fn readHandle(m: *Metal, handle: u64) !u32 {
-        const value = m.answers[handle % m.answers.len];
-        if (handle == 0 or value.handle != handle) return error.MuseGlimmerStaleDraw;
-        return value.token;
+        return m.answers.read(handle) orelse error.MuseGlimmerStaleDraw;
     }
 
     fn read(ptr: *anyopaque, handle: u64) !u32 {

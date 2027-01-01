@@ -43,6 +43,11 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
         try s.fragments("vision-image", "moss_image", ks.moss_image);
         try s.fragments("vision-image", "moss_image_decoder", ks.moss_image_decoder);
     }
+    try s.raw("ltx2", "gemma4_te", ks.ltx2.gemma4_te);
+    try s.raw("ltx2", "dit", ks.ltx2.dit);
+    try s.fragments("ltx2", "attn", ks.ltx2.attn);
+    try s.raw("ltx2", "vae3d", ks.ltx2.vae3d);
+    try s.raw("ltx2", "audio", ks.ltx2.audio);
     try @import("lfm2.zig").add(s, device);
     try s.rawFrom("lfm3", "base-attention", &.{ ks.lfm3, ks.lfm3_attention }, ks.lfm3 ++ "\n" ++ ks.lfm3_attention);
     try s.raw("lfm3", "image", ks.lfm3_image_rows);
@@ -70,6 +75,7 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
     try s.raw("ling", "moe_fp8_nax", ling.moe_fp8_nax);
     try s.raw("ling", "moe_exl3_nax", ling.moe_exl3_nax);
     try s.raw("ling", "moe_fitq2", ling.moe_fitq2);
+    try s.raw("ling", "bikda", ling.bikda);
     try s.raw("ling", "dspark", ling.dspark);
     try s.rawFrom("ling", "ling_kda", &.{ling.ling_kda}, try ling_rt.withKimiCommon(s.a, ling.ling_kda));
     try s.rawFrom("ling", "tfq6_dense", &.{ling.tfq6_dense}, ling_rt.tfq6_dense);
@@ -77,6 +83,7 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
     if (s.units) {
         try s.raw("ling", "bf16_nax", ling.bf16_nax);
         try s.raw("ling", "mla_nax_proj", ling.mla_nax_proj);
+        try s.raw("ling", "moe_bf16_nax", ling.moe_bf16_nax);
     }
     try s.raw("ling", "lfm3", ks.lfm3);
 }

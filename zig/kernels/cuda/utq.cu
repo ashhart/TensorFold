@@ -345,3 +345,24 @@ extern "C" __global__ void __launch_bounds__(128) utq_qwen4_mix(
     const float value = __bfloat162float(__float2bfloat16(sum)) + __bfloat162float(gated);
     out[index] = __float2bfloat16(value);
 }
+
+// Mixed-rate grid: two adjacent 32-row tiles share one staged codebook with independent four-warp sums.
+#include "utq_mixed_lookup.cuh"
+extern "C" __global__ void __launch_bounds__(256) utq_mixed_lookup_64(
+    const uint32_t* words, const float* scales, const __nv_bfloat16* x,
+    const uint32_t* ids, float* dst, const int8_t* small_lut, const int8_t* large_lut,
+    int n, int k, int slots, int split, const uint8_t* pairs, const uint64_t* offsets) {
+    utq::mixed_lookup(words, scales, x, ids, dst, small_lut, large_lut, n, k, slots, split, pairs, offsets);
+}
+
+#include "utq_dense_batch.cuh"
+#define UTQ_BATCH(B,W) \
+extern "C" __global__ void __launch_bounds__(32*W) utq_batch_b##B##_w##W( \
+    UtqFusedDenseDesc d, const uint16_t* x, const uint32_t* signs, float* part, \
+    uint16_t* y, const int8_t* lut, int sk) { \
+    utq::dense_batch<B,W>(d, x, signs, part, y, lut, sk); \
+}
+UTQ_BATCH(2,4)
+UTQ_BATCH(4,4)
+UTQ_BATCH(8,8)
+#undef UTQ_BATCH

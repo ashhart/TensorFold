@@ -1,4 +1,4 @@
-//! NemoChonk FITQ 2.0 dense and gate probes: exact bridge decode and FP16 NAX prefill.
+//! NemoChonk FITQ 2.0 dense and gate probes: exact bridge decode and NAX prefill.
 const std = @import("std");
 const contract = @import("contract");
 const g = contract.gates;
@@ -9,7 +9,6 @@ const ref = @import("metal_nemochonk_fitq2_ref.zig");
 
 const kf = nc.kf;
 const kex = nc.kex;
-const k16 = nc.k16;
 
 pub const Kind = enum { exact, prefill, gate };
 
@@ -28,9 +27,7 @@ pub const variants = [_]Variant{
     .{ .name = base ++ "exact dense fq5 rotated", .kind = .exact, .code = 12, .rot_in = 128, .rot_out = 128 },
     .{ .name = base ++ "exact dense fq6 raw", .kind = .exact, .code = 14, .rot_in = 0, .rot_out = 0 },
     .{ .name = base ++ "exact dense fq6 rotated", .kind = .exact, .code = 14, .rot_in = 128, .rot_out = 128 },
-    .{ .name = base ++ "prefill dense fq5 raw", .kind = .prefill, .code = 12, .rot_in = 0, .rot_out = 0 },
     .{ .name = base ++ "prefill dense fq5 rotated", .kind = .prefill, .code = 12, .rot_in = 128, .rot_out = 128 },
-    .{ .name = base ++ "prefill dense fq6 raw", .kind = .prefill, .code = 14, .rot_in = 0, .rot_out = 0 },
     .{ .name = base ++ "prefill dense fq6 rotated", .kind = .prefill, .code = 14, .rot_in = 128, .rot_out = 128 },
     .{ .name = base ++ "prefill gate", .kind = .gate },
 };
@@ -174,12 +171,11 @@ pub const DenseProbe = struct {
                 p.shared.exact.dense(pass.e, common.ref(p.x), p.w, common.ref(p.out), p.rows, p.k, p.n, 0, true, 0.0, 5, p.es);
             },
             .prefill => {
-                const px = k16.prepX(&p.shared.fp16, pass.e, common.ref(p.x), p.rows, p.k, p.k, false, 0.0, p.es);
-                _ = k16.densePrepared(&p.shared.fp16, pass.e, px, p.w, common.ref(p.out), p.rows, p.n, 0, false, p.es);
+                p.shared.exact.resetInd(pass.e, p.es);
+                p.shared.exact.dense(pass.e, common.ref(p.x), p.w, common.ref(p.out), p.rows, p.k, p.n, 0, false, 0.0, 5, p.es);
             },
             .gate => {
-                const px = k16.prepX(&p.shared.fp16, pass.e, common.ref(p.x), p.rows, p.k, p.k, false, 0.0, p.es);
-                _ = k16.gatePrepared(&p.shared.fp16, pass.e, px, common.ref(p.gw), common.ref(p.out), p.rows, p.n, p.k, p.n, p.es);
+                p.shared.exact.bf16DenseExact(pass.e, common.ref(p.x), common.ref(p.gw), common.ref(p.out), 0, true, p.rows, p.k, p.n, p.k, p.n);
             },
         }
         try p.rig.finish(pass);

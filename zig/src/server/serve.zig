@@ -9,6 +9,7 @@ const log = @import("log.zig");
 const sampling_display = @import("serve_sampling.zig");
 const live = @import("live.zig");
 const listener_mod = @import("listener.zig");
+const serve_listener = @import("serve_listener.zig");
 const model_text = @import("model_text.zig");
 const server_mod = @import("server.zig");
 const idle_unload = @import("idle_unload.zig");
@@ -27,6 +28,7 @@ pub const stopName = signals.stopName;
 /// What a server needs besides its flags.
 pub const Setup = struct {
     early: ?*@import("early_health.zig").Early = null,
+    managed_startup: bool = false,
     engine: api.Engine,
     text: model_text.Text,
     served: []const u8,
@@ -59,8 +61,10 @@ pub const Setup = struct {
     /// --execution-witness: the binary `main` opened and the text stamps it took before the load (null: unknown).
     witness_binary: ?@import("witness_parts.zig").Binary = null,
     witness_text: ?*const @import("witness_parts.zig").Text = null,
-    /// --listen-fd socket taken before loading, with its recorded parent; null: `run` takes it.
+    /// Owned by run on entry. Early health hands off its own listener after server initialization.
     listener: ?listener_mod.Listener = null,
+    /// The auth store and address validated before the model load; null for direct callers.
+    authorized: ?*serve_listener.Authorized = null,
     /// A model switch the caller built (`--allow-switch` tests read its state); null: `run` builds one.
     switch_state: ?*@import("model_switch.zig").Switch = null,
     /// The build's family limit for a switch's candidate (`engines.servesFamily`); null: the open decides.
@@ -99,15 +103,25 @@ pub fn validateEnvironment() !void {
 }
 /// Serves until a stop signal; the process exit status.
 pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
+    return runWithAccept(gpa, io, args, s, startAccept);
+}
+
+fn startAccept(srv: *server_mod.Server, listener: listener_mod.Listener, stop: *const std.atomic.Value(bool)) !std.Thread {
+    return std.Thread.spawn(.{}, server_mod.Server.serve, .{ srv, listener, stop });
+}
+
+fn runWithAccept(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup, comptime start: anytype) u8 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
+    var owned_listener = if (s.early == null) s.listener else null;
+    defer if (owned_listener) |listener| listener.close();
     const a = arena.allocator();
     // Every entry point refuses and hardens before a settings check, key file or log line can expose a value.
     if (@import("confidential.zig").enforce(a, args, s.environ) catch return 1) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
         return 2;
     }
-    validateEnvironment() catch return 1;
+    if (s.authorized == null) validateEnvironment() catch return 1;
     log.setJson(args.log_json);
     if (args.confidential) {
         if (args.confidential_keep_seconds > 0)
@@ -115,34 +129,19 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         else
             log.line("--confidential: prompt cache and checkpoint states are off", .{});
     }
-    signals.prepare(s.early != null);
-    var problem: []const u8 = "";
-    if (@import("listen_fd.zig").keyRefusal(args, env(s, "TENSORFOLD_API_KEY") orelse "")) |why| {
-        std.debug.print("tensorfold: {s}\n", .{why});
-        return 2;
-    }
-    var store = auth.Store.init(gpa, args.api_key, env(s, "TENSORFOLD_API_KEY") orelse "", args.api_key_file, args.metrics_open, &problem) catch {
-        std.debug.print("tensorfold: {s}\n", .{if (problem.len > 0) problem else "API key file cannot be opened safely"});
-        return 1;
+    const managed_startup = s.managed_startup or s.early != null;
+    signals.prepare(managed_startup);
+    var own_auth: serve_listener.Authorized = undefined;
+    const authorized = s.authorized orelse blk: {
+        const held = if (s.early) |e| e.listener else s.listener;
+        own_auth = switch (serve_listener.authorize(gpa, a, io, args, s.environ, held, s.allow_open_network_fixture)) {
+            .ready => |ready| ready,
+            .failed => |code| return code,
+        };
+        break :blk &own_auth;
     };
-    defer store.deinit();
-    if (env(s, "TENSORFOLD_ROUTER_CALLER_KEY")) |key| store.trustRouterKey(key); // serve --router: router_caller.zig
-    if (witness.refusal(args, store.enabled())) |why| {
-        std.debug.print("tensorfold: {s}\n", .{why});
-        return 2;
-    }
-    const local_sock = s.listener != null or args.listen_fd != null or args.unix_socket != null;
-    const resolved_ip = if (local_sock) null else resolveHost(io, args.host, args.port);
-    const auth_decision = auth.loopback_policy.evaluateValidated(.{ .host = args.host, .port = args.port, .key_store_enabled = store.enabled(), .require_api_key = args.require_api_key, .local_socket = local_sock, .resolved_ip = resolved_ip });
-    if (auth_decision == .refuse) {
-        if (s.allow_open_network_fixture and auth_decision.refuse == .non_loopback_requires_key) {
-            log.line("warning: non-loopback server has no API key; requests are open", .{});
-        } else {
-            const msg = auth.loopback_policy.formatRefusal(a, args.host, auth_decision.refuse) catch "non-loopback server requires an API key";
-            std.debug.print("tensorfold: {s}\n", .{msg});
-            return 2;
-        }
-    }
+    defer if (s.authorized == null) own_auth.keys.deinit();
+    const store = &authorized.keys;
     var ids: std.ArrayList([]const u8) = .empty;
     for ([_][]const []const u8{ &.{s.served}, args.alias }) |group| for (group) |raw| {
         const id = std.mem.trim(u8, raw, " \t\r\n");
@@ -262,7 +261,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .environ = s.environ,
         .tool_id_key = s.tool_id_key,
     };
-    const srv = server_mod.Server.init(gpa, io, s.engine, s.text, config, if (store.enabled()) &store else null) catch |err| {
+    const srv = server_mod.Server.init(gpa, io, s.engine, s.text, config, if (store.enabled()) store else null) catch |err| {
         if (err == error.InvalidVisionMarkers)
             std.debug.print("tensorfold: --vision requires added-token markers; image and video input cannot be served safely with this tokenizer\n", .{})
         else if (err == error.HandoverPlatform)
@@ -309,11 +308,18 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (args.check_request) |path| return @import("request_check.zig").run(srv, a, io, path); // no socket
     if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
     if (@import("serve_limits.zig").raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
-    const lis = (if (s.listener) |held| held else if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) else if (args.unix_socket) |path| openUnix(a, path) else openTcpAddress(args.host, resolved_ip.?)) orelse return 1;
+    if (s.early == null and owned_listener == null) owned_listener = serve_listener.open(a, args, authorized.address) orelse return 1;
+    if (owned_listener) |*listener| if (!serve_listener.activate(args.host, listener)) return 1;
+    const lis = if (s.early) |e| e.listener else owned_listener.?;
     installSignals(store.enabled());
     const port = lis.port();
     platform.optional_libraries.warnMissing(.grammar, a, io, platform);
     if (args.vision_pdf) @import("pdf.zig").logStartup(a, io);
+    if (managed_startup) @import("startup_stop.zig").serving.store(true, .release);
+    if (s.early) |e| {
+        e.handoff();
+        owned_listener = lis;
+    }
     if (s.on_listen) |f| f(port);
     const window = srv.info.context_window;
     if (srv.info.startup.len > 0) log.line("{s}", .{srv.info.startup});
@@ -340,8 +346,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     } else {
         log.line("serving {s} at http://{s}:{d}/v1 (sampling: {s}{s}; drafts: {f}; context: {s}; loaded in {d:.1}s)", .{ s.served, args.host, port, sampling, instruct, drafts, context, loaded });
     }
-    if (auth_decision == .allow) {
-        if (auth.loopback_policy.formatBannerLine(a, args.host, port, local_sock, auth_decision.allow)) |banner| log.line("{s}", .{banner}) else |_| {}
+    if (authorized.decision == .allow) {
+        if (auth.loopback_policy.formatBannerLine(a, args.host, port, authorized.local_socket, authorized.decision.allow)) |banner| log.line("{s}", .{banner}) else |_| {}
     }
     // /v1/models
     log.line("{f}", .{@import("request_limits.zig").Limits.of(srv.info, srv.config.default_max_tokens, srv.video_decoder)});
@@ -366,11 +372,11 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (drawing) ticker.start();
     // the listener stays open through the drain: new requests get 503 + Retry-After, /health "draining"
     var accept_stop: std.atomic.Value(bool) = .init(false);
-    if (s.early) |e| {
-        @import("startup_stop.zig").serving.store(true, .release);
-        e.handoff();
-    }
-    const accept = std.Thread.spawn(.{}, server_mod.Server.serve, .{ srv, lis, &accept_stop }) catch return @import("early_health.zig").spawnFailed(s.early, lis);
+    const accept = start(srv, lis, &accept_stop) catch {
+        if (s.early) |e| _ = e.state.fail(.startup_failed);
+        if (drawing) ticker.finish();
+        return 1;
+    };
     if (s.early) |e| _ = e.state.transition(.ready);
     @import("startup_receipt.zig").ready(port);
     if (srv.witness) |w| w.start(srv); // hashing starts after ready, on its own thread, never on the startup path
@@ -385,6 +391,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     accept_stop.store(true, .release);
     accept.join();
     lis.close();
+    owned_listener = null;
     if (drawing) ticker.finish();
     if (srv.idle_manager) |m| idle_unload.stopTimer(m);
     // a model switch still running owns the engine: wait for it, then drain only what it left resident
@@ -403,24 +410,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     return 0;
 }
 
-/// Opens a TCP listener directly on a pre-resolved `address` (no second DNS lookup).
-pub fn openTcpAddress(host: []const u8, address: std.Io.net.IpAddress) ?listener_mod.Listener {
-    return listener_mod.Listener.open(address) catch |e| {
-        std.debug.print("tensorfold: cannot listen on {s}:{d} ({s})\n", .{ host, address.getPort(), @errorName(e) });
-        return null;
-    };
-}
-fn openUnix(a: std.mem.Allocator, path: []const u8) ?listener_mod.Listener {
-    const owned = a.dupeSentinel(u8, path, 0) catch return null;
-    return listener_mod.Listener.openUnix(owned) catch |e| {
-        switch (e) {
-            error.PathExists => std.debug.print("tensorfold: --unix-socket {s} already exists; if no server is using it, remove it\n", .{path}),
-            error.ParentWritableByOthers => std.debug.print("tensorfold: --unix-socket {s}: other users can write to its directory; choose one only you can write to\n", .{path}),
-            else => std.debug.print("tensorfold: cannot listen on --unix-socket {s} ({s})\n", .{ path, @errorName(e) }),
-        }
-        return null;
-    };
-}
+pub const openTcpAddress = serve_listener.openTcpAddress;
 /// Give current work `drain_s` to finish while new work gets 503; a second signal cuts the drain short.
 fn drain(srv: *server_mod.Server, io: std.Io, stop: ?EngineStop, drain_s: f64) void {
     // a running switch sees this before any teardown and aborts with the model resident
@@ -459,13 +449,7 @@ fn seconds(raw: ?[]const u8, default: f64) ?f64 {
     const limit = @as(f64, @floatFromInt(std.math.maxInt(i64))) / std.time.ns_per_s;
     return if (std.math.isFinite(x) and x >= 0 and x < limit) x else null;
 }
-/// ``--host`` as an address: an IP literal, else a name the resolver knows (localhost pinned to 127.0.0.1).
-pub fn resolveHost(io: std.Io, host: []const u8, port: u16) ?std.Io.net.IpAddress {
-    const clean = auth.loopback_policy.unwrapBracketedHost(host);
-    if (std.Io.net.IpAddress.parse(clean, port)) |ip| return ip else |_| {}
-    if (std.ascii.eqlIgnoreCase(clean, "localhost")) return .{ .ip4 = .loopback(port) };
-    return std.Io.net.IpAddress.resolve(io, clean, port) catch null;
-}
+pub const resolveHost = serve_listener.resolveHost;
 /// The live ticker's status reader: the CURRENT engine (the idle unload and a model switch swap engines).
 fn readCurrentStatus(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
     const srv: *server_mod.Server = @ptrCast(@alignCast(ctx));
@@ -496,6 +480,36 @@ fn closeIdle(srv: *server_mod.Server, stop: ?EngineStop) bool {
     srv.load.detach(false); // the engine stops writing to the ledger before it closes
     if (stop) |st| st.close(st.ctx);
     return true;
+}
+
+test "serve reservation: fallback Unix socket is removed when starting accept fails" {
+    if (comptime platform.windows) return error.SkipZigTest;
+    const t = std.testing;
+    const Fixture = struct {
+        var attempted = false;
+
+        fn reject(_: *server_mod.Server, listener: listener_mod.Listener, _: *const std.atomic.Value(bool)) !std.Thread {
+            try t.expect(listener.unix_path != null);
+            attempted = true;
+            return error.SystemResources;
+        }
+    };
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [80]u8 = undefined;
+    const endpoint = try std.fmt.bufPrintSentinel(&path, ".zig-cache/tmp/{s}/fallback.sock", .{tmp.sub_path}, 0);
+    const health = @import("health_test.zig");
+    var engine: health.Idle = .{};
+    var text: health.Bytes = .{};
+    Fixture.attempted = false;
+    defer signals.reset();
+    try t.expectEqual(@as(u8, 1), runWithAccept(t.allocator, t.io, .{ .unix_socket = endpoint }, .{
+        .engine = engine.engine(),
+        .text = text.text(),
+        .served = "prebind-test",
+    }, Fixture.reject));
+    try t.expect(Fixture.attempted);
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "fallback.sock", .{}));
 }
 test "Failure boundaries: engine close waits for handlers and connections to leave" {
     const Count = struct {

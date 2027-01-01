@@ -18,16 +18,20 @@ pub fn Store(comptime utq: type) type {
             return (try std.math.add(u64, size, 15)) & ~@as(u64, 15);
         }
 
+        fn skipEntry(entry: utq.plan.TrellisEntry) bool {
+            return entry.kind == .embedding or utq.plan.isExcludedNonText(entry.prefix);
+        }
+
         /// Checked CUDA device bytes for LUT, unique per-shard sign planes, weights, scales, and per-expert tables.
         pub fn deviceBytes(cp: *const utq.plan.CheckpointPlan) !usize {
             var bytes: u64 = utq.luts.canonical_blob.len;
             const vals = cp.trellis.values();
             for (vals, 0..) |entry, i| {
-                if (entry.kind == .embedding) continue;
+                if (skipEntry(entry)) continue;
                 bytes = try std.math.add(u64, bytes, entry.words_bytes);
                 bytes = try std.math.add(u64, bytes, entry.scales_bytes);
                 const seen_signs = for (vals[0..i]) |prev| {
-                    if (prev.kind == .embedding) continue;
+                    if (skipEntry(prev)) continue;
                     if (std.mem.eql(u8, prev.shard_rel, entry.shard_rel) and std.mem.eql(u8, prev.signs_name, entry.signs_name)) break true;
                 } else false;
                 if (!seen_signs) bytes = try std.math.add(u64, bytes, entry.signs_bytes);
@@ -38,7 +42,7 @@ pub fn Store(comptime utq: type) type {
 
         fn nonEmbeddingCount(cp: *const utq.plan.CheckpointPlan) usize {
             var count: usize = 0;
-            for (cp.trellis.values()) |t| if (t.kind != .embedding) {
+            for (cp.trellis.values()) |t| if (!skipEntry(t)) {
                 count += 1;
             };
             return count;
@@ -99,7 +103,7 @@ pub fn Store(comptime utq: type) type {
             defer signs.deinit(a);
             const mem = self.arena.allocator();
             for (cp.trellis.values()) |t| {
-                if (t.kind == .embedding) continue;
+                if (skipEntry(t)) continue;
                 if (!std.mem.eql(u8, rel, t.shard_rel)) continue;
                 const rate = try t.expertPair(0);
                 const bit = uc.pairIndex(rate.codebook, rate.bpw_x2) orelse return error.InvalidRateCodebook;

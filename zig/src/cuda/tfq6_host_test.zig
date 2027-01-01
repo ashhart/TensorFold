@@ -296,7 +296,7 @@ test "CUDA TFQ v6: MoE width cuts keep gate and up rows exactly, and down's rank
         try tfq6.matvecRef(p.weights[@intCast(fm.down_word_off)..][0..dn_w], p.scales[fm.down_sc_off..][0..gu_s], dims, inter, fm.down_rate_x2, p.su_sv[fm.down_su_off..][0..inter], p.su_sv[fm.down_sv_off..][0..dims], &h, a8, &down);
         var sum: [dims]f64 = @splat(0.0);
         for (cut) |s| {
-            var c = try width.compact(gpa, p, experts, dims, inter, s.lo, s.len);
+            var c = try width.compact(gpa, p, width.Held{ .shard = p }, 1, experts, dims, inter, s.lo, s.len);
             defer c.deinit(gpa);
             const cw = std.mem.bytesAsSlice(u32, c.words);
             const cs = std.mem.bytesAsSlice(u16, c.scales);
@@ -318,7 +318,56 @@ test "CUDA TFQ v6: MoE width cuts keep gate and up rows exactly, and down's rank
     };
     // off the 128 grid, past the width, or empty: refused
     for ([_]Span{ .{ .lo = 64, .len = 128 }, .{ .lo = 256, .len = 256 }, .{ .lo = 0, .len = 0 }, .{ .lo = 0, .len = 192 } }) |s|
-        try std.testing.expectError(error.InvalidTfq6Geometry, width.compact(gpa, p, experts, dims, inter, s.lo, s.len));
+        try std.testing.expectError(error.InvalidTfq6Geometry, width.compact(gpa, p, width.Held{ .shard = p }, 1, experts, dims, inter, s.lo, s.len));
+}
+
+test "CUDA TFQ v6: a width cut reads each tensor once, on one thread or many, and refuses words that changed" {
+    const gpa = std.testing.allocator;
+    const width = @import("tfq6_moe_width.zig");
+    const raw = try buildTestMoeShard(gpa, 5, 256, 384, true, true, 0xC4);
+    defer gpa.free(raw);
+    const p = try tfq6.validateTfp6Shard(raw);
+    const Counted = struct {
+        shard: tfq6.Tfp6Shard,
+        seen: *[15]std.atomic.Value(u32),
+        lost: usize = 15, // a tensor whose read fails
+
+        pub fn room(_: @This(), bytes: usize) usize {
+            return bytes + 1;
+        }
+
+        pub fn words(c: @This(), buf: []align(std.heap.page_size_min) u8, m: *align(1) const tfq6.Tfp6TensorMeta) ![]const u8 {
+            for (c.shard.metas, c.seen, 0..) |*other, *n, i| if (other == m) {
+                _ = n.fetchAdd(1, .monotonic);
+                if (i == c.lost) return error.ReadFailed;
+            };
+            const from = std.mem.sliceAsBytes(c.shard.tensorWords(m));
+            @memset(buf, 0xAA); // no reader's room is another's
+            @memcpy(buf[1..][0..from.len], from);
+            return buf[1..][0..from.len];
+        }
+    };
+    var one = try width.compact(gpa, p, width.Held{ .shard = p }, 1, 5, 256, 384, 128, 256);
+    defer one.deinit(gpa);
+    for ([_]usize{ 0, 1, 3, 8, 99 }) |readers| {
+        var seen: [15]std.atomic.Value(u32) = @splat(.init(0));
+        var many = try width.compact(gpa, p, Counted{ .shard = p, .seen = &seen }, readers, 5, 256, 384, 128, 256);
+        defer many.deinit(gpa);
+        try std.testing.expectEqualSlices(u8, one.words, many.words);
+        try std.testing.expectEqualSlices(u8, one.scales, many.scales);
+        try std.testing.expectEqualSlices(u8, one.su_sv, many.su_sv);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(one.metas), std.mem.sliceAsBytes(many.metas));
+        for (&seen) |*n| try std.testing.expectEqual(@as(u32, 1), n.load(.monotonic));
+        for (0..15) |lost| try std.testing.expectError(error.ReadFailed, width.compact(gpa, p, Counted{ .shard = p, .seen = &seen, .lost = lost }, readers, 5, 256, 384, 128, 256));
+    }
+    // a changed byte in any tensor, in the rank's cut or out of it, and in those of an expert the layer does not take
+    for (p.metas) |*m| for ([_]u64{ 0, m.word_count * 4 - 1 }) |b| {
+        const at: usize = @intCast(p.header.off_weights + m.word_off * 4 + b);
+        raw[at] ^= 1;
+        defer raw[at] ^= 1;
+        for ([_]usize{ 1, 8 }) |readers| for ([_]u32{ 4, 5 }) |experts|
+            try std.testing.expectError(error.Tfq6ChecksumMismatch, width.compact(gpa, p, width.Held{ .shard = p }, readers, experts, 256, 384, 128, 256));
+    };
 }
 
 test "CUDA TFQ v6: MoE bucketing geometry, maxTiles bound, and EP-in-TP sentinel permutation" {
@@ -513,4 +562,5 @@ test {
     _ = @import("tfq6_smem_dedup_test.zig");
     _ = @import("tfq6_moe_tile_test.zig");
     _ = @import("tfq6_project.zig");
+    _ = @import("tfq6_splitk_test.zig");
 }

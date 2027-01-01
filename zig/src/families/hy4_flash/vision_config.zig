@@ -1,5 +1,7 @@
 //! Hy4-flash vision config, image preprocessing, 128x128 bilinear position taps, and 3D M-RoPE layout.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadVisionConfig);
 const core = @import("core");
 
 const picture = core.picture;
@@ -325,33 +327,20 @@ fn readOptFile(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const 
 }
 
 fn optUsize(o: std.json.ObjectMap, k: []const u8, d: usize) !usize {
-    const v = o.get(k) orelse return d;
-    if (v != .integer or v.integer <= 0) return error.BadVisionConfig;
-    return @intCast(v.integer);
+    return cf.optInt(usize, o, k, .refused, .{ .min = 1 }, d);
 }
 
 fn optFloat(o: std.json.ObjectMap, k: []const u8, d: f64) !f64 {
-    const v = o.get(k) orelse return d;
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => error.BadVisionConfig,
-    };
+    return cf.optFloat(o, k, .refused, d);
 }
 
 fn optToken(o: std.json.ObjectMap, k: []const u8, d: u32) !u32 {
-    const v = o.get(k) orelse return d;
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.BadVisionConfig;
-    return @intCast(v.integer);
+    return cf.optInt(u32, o, k, .refused, .{ .min = 0, .max = std.math.maxInt(u32) }, d);
 }
 
 fn parseVec3(v: std.json.Value) ![3]f32 {
     if (v != .array or v.array.items.len != 3) return error.BadVisionConfig;
     var out: [3]f32 = undefined;
-    for (v.array.items, 0..) |x, i| out[i] = switch (x) {
-        .float => |f| @floatCast(f),
-        .integer => |n| @floatFromInt(n),
-        else => return error.BadVisionConfig,
-    };
+    for (v.array.items, 0..) |x, i| out[i] = try cf.float32(x);
     return out;
 }

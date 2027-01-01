@@ -103,3 +103,56 @@ test "field layer: string, object, requiredFlag, and Family error mapping" {
     try t.expectError(error.BadDemoConfig, Fam.int(u32, obj, "name", f.positive_u32));
     try t.expectError(error.BadDemoConfig, Fam.object(.{ .integer = 1 }));
 }
+
+test "field layer: Family maybeInt, maybeFloat, and maybeFlag" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const raw =
+        \\{"n":5,"big":4294967296,"x":2.5,"b":true,"none":null,"s":"hi"}
+    ;
+    const obj = try doc(arena.allocator(), raw);
+    const Fam = f.Family(error.BadDemoConfig);
+    const u32_range: f.Ints = .{ .min = 0, .max = std.math.maxInt(u32) };
+
+    try t.expectEqual(@as(?u32, null), try Fam.maybeInt(u32, obj, "absent", .refused, u32_range));
+    try t.expectEqual(@as(?u32, null), try Fam.maybeInt(u32, obj, "none", .absent, u32_range));
+    try t.expectError(error.BadDemoConfig, Fam.maybeInt(u32, obj, "none", .refused, u32_range));
+    try t.expectEqual(@as(?u32, 5), try Fam.maybeInt(u32, obj, "n", .refused, u32_range));
+    try t.expectError(error.BadDemoConfig, Fam.maybeInt(u32, obj, "big", .refused, u32_range));
+    try t.expectError(error.BadDemoConfig, Fam.maybeInt(u32, obj, "s", .refused, u32_range));
+
+    try t.expectEqual(@as(?f64, null), try Fam.maybeFloat(obj, "absent", .refused));
+    try t.expectEqual(@as(?f64, null), try Fam.maybeFloat(obj, "none", .absent));
+    try t.expectError(error.BadDemoConfig, Fam.maybeFloat(obj, "none", .refused));
+    try t.expectEqual(@as(?f64, 2.5), try Fam.maybeFloat(obj, "x", .refused));
+    try t.expectError(error.BadDemoConfig, Fam.maybeFloat(obj, "s", .refused));
+
+    try t.expectEqual(@as(?bool, null), try Fam.maybeFlag(obj, "absent", .refused));
+    try t.expectEqual(@as(?bool, null), try Fam.maybeFlag(obj, "none", .absent));
+    try t.expectError(error.BadDemoConfig, Fam.maybeFlag(obj, "none", .refused));
+    try t.expectEqual(@as(?bool, true), try Fam.maybeFlag(obj, "b", .refused));
+    try t.expectError(error.BadDemoConfig, Fam.maybeFlag(obj, "n", .refused));
+}
+
+test "field layer: direct integer-to-f32 avoids f64 double rounding" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const raw =
+        \\{"w":18014399583223809,"x":2.5,"none":null,"s":"hi"}
+    ;
+    const obj = try doc(arena.allocator(), raw);
+    const Fam = f.Family(error.BadDemoConfig);
+    const direct = try Fam.float32(obj.get("w").?);
+    const via_f64: f32 = @floatCast(try Fam.float(obj.get("w").?));
+
+    try t.expectEqual(@as(u32, 0x5a800001), @as(u32, @bitCast(direct)));
+    try t.expectEqual(@as(u32, 0x5a800000), @as(u32, @bitCast(via_f64)));
+    try t.expectEqual(@as(u32, 0x5a800001), @as(u32, @bitCast((try Fam.maybeFloat32(obj, "w", .refused)).?)));
+    try t.expectEqual(@as(u32, 0x5a800001), @as(u32, @bitCast(try Fam.optFloat32(obj, "w", .refused, 0.0))));
+    try t.expectEqual(@as(?f32, null), try Fam.maybeFloat32(obj, "absent", .refused));
+    try t.expectEqual(@as(?f32, null), try Fam.maybeFloat32(obj, "none", .absent));
+    try t.expectError(error.BadDemoConfig, Fam.maybeFloat32(obj, "none", .refused));
+    try t.expectEqual(@as(?f32, 2.5), try Fam.maybeFloat32(obj, "x", .refused));
+    try t.expectEqual(@as(f32, 1.5), try Fam.optFloat32(obj, "absent", .refused, 1.5));
+    try t.expectError(error.BadDemoConfig, Fam.maybeFloat32(obj, "s", .refused));
+}

@@ -8,7 +8,6 @@ pub const weights = @import("weights.zig");
 pub const layer_fitq2 = @import("layer_fitq2.zig");
 pub const layer_fitq2_conc = @import("layer_fitq2_concurrent.zig");
 pub const kernels_fitq2_exact = @import("kernels_fitq2_exact.zig");
-pub const kernels_fitq2_fp16_moe = @import("kernels_fitq2_fp16_moe.zig");
 pub const weights_fitq2 = @import("weights_fitq2.zig");
 pub const moe_compact = @import("weights_moe_compact.zig");
 pub const graph = @import("graph.zig");

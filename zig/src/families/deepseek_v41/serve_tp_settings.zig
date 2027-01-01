@@ -6,6 +6,7 @@ const environment = @import("sys").environment;
 /// Preserve the existing digest with default choices; explicit off and aliases resolve like the served readers.
 pub fn append(a: std.mem.Allocator, previous: []const u8, get: pk.Get) ![]const u8 {
     const branches = try environment.value(bool, "TF_DSV41_BRANCHES", get("TF_DSV41_BRANCHES"), false);
+    const draft_full_markov = try environment.value(bool, "TF_DSV41_DRAFT_FULL_MARKOV", get("TF_DSV41_DRAFT_FULL_MARKOV"), false);
     const Entry = struct { name: []const u8, value: i64, default: i64 = 0 };
     const entries = [_]Entry{
         .{ .name = "TF_DSV41_PF_4K", .value = if (get("TF_DSV41_PF_4K") != null) @intFromBool(try pk.pf4k(get)) else -1, .default = -1 },
@@ -23,6 +24,7 @@ pub fn append(a: std.mem.Allocator, previous: []const u8, get: pk.Get) ![]const 
         .{ .name = "TF_DSV41_CUDA_FUSE_DEC", .value = @intFromBool(try pk.cudaFuseDec(get)) },
         .{ .name = "TF_DSV41_INDEX_BOUND", .value = @intFromBool(try pk.indexBound(get)) },
         .{ .name = "TF_DSV41_MHC_PFDEC", .value = try pk.mhcPfRows(get) },
+        .{ .name = "TF_DSV41_DRAFT_FULL_MARKOV", .value = @intFromBool(draft_full_markov) },
     };
     var out: std.Io.Writer.Allocating = .init(a);
     errdefer out.deinit();

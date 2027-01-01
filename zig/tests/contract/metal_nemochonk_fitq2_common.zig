@@ -6,8 +6,6 @@ const nc = @import("nc_fitq2");
 
 pub const kf = nc.kf;
 pub const kex = nc.kex;
-pub const k16 = nc.k16;
-pub const k16m = nc.k16m;
 pub const Ref = nc.abi.Ref;
 
 pub fn ref(r: rig.Ref) Ref {
@@ -19,21 +17,13 @@ pub const Shared = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     exact: kex.ExactPipelines,
-    fp16: k16.Fp16Pipelines,
-    moe: k16m.MoeFp16Pipelines,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, lib: mtl.Library) !Shared {
-        var exact = try kex.ExactPipelines.init(device, lib);
-        errdefer exact.deinit();
-        var fp16 = try k16.Fp16Pipelines.init(device, lib);
-        errdefer fp16.deinit();
-        const moe = try k16m.MoeFp16Pipelines.init(device, lib);
-        return .{ .a = a, .device = device, .queue = queue, .exact = exact, .fp16 = fp16, .moe = moe };
+        const exact = try kex.ExactPipelines.init(device, lib);
+        return .{ .a = a, .device = device, .queue = queue, .exact = exact };
     }
 
     pub fn deinit(s: *Shared) void {
-        s.moe.deinit();
-        s.fp16.deinit();
         s.exact.deinit();
     }
 
@@ -46,7 +36,7 @@ fn scr(r: *rig.Rig, len: usize) !Ref {
     return ref(try r.scratch(len));
 }
 
-/// Generous guarded working memory for the exact and FP16 pipelines on small contract shapes.
+/// Generous guarded working memory for the exact pipelines on small contract shapes.
 pub fn exactScratch(r: *rig.Rig) !kex.ExactScratch {
     return .{
         .x_fb = try scr(r, 1 << 20),

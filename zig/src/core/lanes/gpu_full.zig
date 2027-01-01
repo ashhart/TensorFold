@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const Sampling = @import("sampling.zig").Sampling;
 const rule = @import("gpu_rule.zig");
 const select = @import("gpu_select.zig");
+const grammar = @import("grammar.zig");
 
 /// Tokens this far (in logits / T) below the row's max never win the race: its noise spans under 19.5.
 pub const never: f32 = 24.0;
@@ -150,3 +151,90 @@ pub fn race(logits: []const f32, p: Plan, seed: u64, position: u32, ids: ?[]cons
     const pick = @min(bi, logits.len - 1);
     return if (ids) |map| map[pick] else @intCast(pick);
 }
+
+/// Sampling when `s` is set with positive temperature; null selects greedy decoding.
+pub fn activeSampling(s: ?Sampling) ?Sampling {
+    const t = s orelse return null;
+    return if (t.temperature > 0) t else null;
+}
+
+/// GPU-style greedy argmax over f32 logits: ignores NaNs, starts at -inf, keeps the lower id on ties.
+pub fn greedy(values: []const f32) u32 {
+    var best: f32 = -std.math.inf(f32);
+    var id: u32 = 0;
+    for (values, 0..) |v, i| if (v > best) {
+        best = v;
+        id = @intCast(i);
+    };
+    return id;
+}
+
+fn bf16ToF32(bits: u16) f32 {
+    return @bitCast(@as(u32, bits) << 16);
+}
+
+fn firstLargest(comptime T: type, logits: []const T, mask: []const u32) u32 {
+    var best: ?usize = null;
+    var best_v: f32 = 0;
+    for (logits, 0..) |w, id| {
+        if (mask.len > 0 and !grammar.allows(mask, id)) continue;
+        const v: f32 = if (T == u16) bf16ToF32(w) else w;
+        if (best == null or v > best_v) {
+            best = id;
+            best_v = v;
+        }
+    }
+    return @intCast(best orelse 0);
+}
+
+fn copyMasked(comptime T: type, logits: []const T, values: []f32, mask: []const u32) void {
+    for (logits, values, 0..) |w, *v, id| {
+        const raw: f32 = if (T == u16) bf16ToF32(w) else w;
+        v.* = if (mask.len > 0 and !grammar.allows(mask, id)) -std.math.inf(f32) else raw;
+    }
+}
+
+/// Host draw matching `gpu_rule`/`gpu_full.draw`, or first-largest masked argmax when greedy.
+pub fn drawHost(comptime T: type, gpa: Allocator, logits: []const T, values: []f32, s: ?Sampling, position: u64, mask: []const u32) !u32 {
+    const t = activeSampling(s) orelse return firstLargest(T, logits, mask);
+    copyMasked(T, logits, values, mask);
+    return draw(gpa, values, t, @intCast(position), null);
+}
+
+/// Host draw matching `gpu_full.sample`, or first-largest masked argmax when greedy.
+pub fn sampleHost(comptime T: type, gpa: Allocator, logits: []const T, values: []f32, s: ?Sampling, position: u64, mask: []const u32) !u32 {
+    const t = activeSampling(s) orelse return firstLargest(T, logits, mask);
+    copyMasked(T, logits, values, mask);
+    return sample(gpa, values, t, @intCast(position), null);
+}
+
+/// Host draw matching `gpu_full.sample`, or `gpu_argmax` / `greedy` when greedy.
+pub fn sampleGreedyHost(comptime T: type, gpa: Allocator, logits: []const T, values: []f32, s: ?Sampling, gpu_argmax: ?u32, position: u64, mask: []const u32) !u32 {
+    const t = activeSampling(s);
+    if (t == null and mask.len == 0) {
+        if (gpu_argmax) |tok| return tok;
+        if (T == f32) return greedy(logits);
+    }
+    copyMasked(T, logits, values, mask);
+    if (t) |st| return sample(gpa, values, st, @intCast(position), null);
+    return greedy(values);
+}
+
+/// Fixed ring mapping monotonic draw handles (`>= 1`) to drawn token IDs.
+pub const AnswerRing = struct {
+    pub const Entry = struct { handle: u64 = 0, token: u32 = 0 };
+    entries: [4096]Entry = @splat(.{}),
+    next: u64 = 0,
+
+    pub fn push(r: *AnswerRing, token: u32) error{Overflow}!u64 {
+        r.next = try std.math.add(u64, r.next, 1);
+        r.entries[r.next % r.entries.len] = .{ .handle = r.next, .token = token };
+        return r.next;
+    }
+
+    pub fn read(r: *const AnswerRing, handle: u64) ?u32 {
+        const value = r.entries[handle % r.entries.len];
+        if (handle == 0 or value.handle != handle) return null;
+        return value.token;
+    }
+};

@@ -270,3 +270,316 @@ test "nemochonk metal determinism: nc_dsa_kv_ix_write uses disjoint threadgroup 
     ;
     try std.testing.expect(hasThreadgroupReductionWarHazard(buggy));
 }
+
+fn f32Ord(v: f32) u32 {
+    if (std.math.isNan(v)) return 0;
+    const fb: u32 = @bitCast(v);
+    return if ((fb & 0x80000000) != 0) ~fb else (fb ^ 0x80000000);
+}
+
+fn selectJointTopk(scores: []const f32, topk: usize, out: []u32) usize {
+    const n = scores.len;
+    if (n <= topk) {
+        for (0..n) |i| out[i] = @intCast(i);
+        return n;
+    }
+    var idx_buf: [2064]u32 = undefined;
+    for (0..n) |i| idx_buf[i] = @intCast(i);
+    const Ctx = struct {
+        sc: []const f32,
+        pub fn lessThan(ctx: @This(), a: u32, b: u32) bool {
+            const oa = f32Ord(ctx.sc[a]);
+            const ob = f32Ord(ctx.sc[b]);
+            if (oa != ob) return oa > ob;
+            return a < b;
+        }
+    };
+    std.sort.pdq(u32, idx_buf[0..n], Ctx{ .sc = scores }, Ctx.lessThan);
+    @memcpy(out[0..topk], idx_buf[0..topk]);
+    std.sort.pdq(u32, out[0..topk], {}, std.sort.asc(u32));
+    return topk;
+}
+
+fn simMqaScalar(q: f32, keys: []const f32, vals: []const f32, idxs: []const u32) u16 {
+    var m: f32 = -std.math.inf(f32);
+    var l: f32 = 0.0;
+    var acc: f32 = 0.0;
+    for (idxs) |k| {
+        const s = q * keys[k];
+        const nm = @max(m, s);
+        const e_old = if (m == -std.math.inf(f32)) 0.0 else @exp(m - nm);
+        const e_new = @exp(s - nm);
+        l = @mulAdd(f32, l, e_old, e_new);
+        m = nm;
+        acc = @mulAdd(f32, acc, e_old, e_new * vals[k]);
+    }
+    const out_f = acc * (if (l > 0.0) 1.0 / l else 0.0);
+    const u: u32 = @bitCast(out_f);
+    return @truncate((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
+}
+
+test "nemochonk metal determinism: tree DSA ranks prefix and live ancestors jointly from pos 2048" {
+    const lt = read(root ++ "src/families/nemochonk/layer_tree.zig");
+    const dt = read(root ++ "kernels/metal/nemochonk/dsa_tree.metal");
+    const kd = read(root ++ "src/families/nemochonk/kernels_dsa.zig");
+
+    // Sparse activation must trigger from max_active_len > topk (pos >= 2048), never prefix_len > topk.
+    try std.testing.expectEqual(@as(usize, 0), count(lt, "prefix_len > c.dsa_topk"));
+    try std.testing.expectEqual(@as(usize, 2), count(lt, "max_active_len > c.dsa_topk"));
+    try std.testing.expectEqual(@as(usize, 2), count(lt, "scores_stride: u32 = (max_active_len + 15) & ~@as(u32, 15)"));
+    try std.testing.expectEqual(@as(usize, 2), count(lt, "treeIxScores("));
+    try std.testing.expectEqual(@as(usize, 2), count(lt, "dsaIxTopk(e, sc.ref(\"ix_scores\"), joint_mrows, sc.ref(\"topk_idx\"), max_active_len"));
+    try std.testing.expectEqual(@as(usize, 2), count(lt, "dsaIxTopkSingle(e, sc.ref(\"ix_scores\"), joint_mrows, sc.ref(\"topk_idx\"), ia)"));
+
+    // Tree indexer kernel computes exact BF16 LayerNorm + ReLU weighted dot matching serial decode.
+    const tix = body(dt, "void nc_dsa_tree_ix_scores(");
+    try std.testing.expect(overlaps(tix, "rsqrt(var + 1e-6f)"));
+    try std.testing.expect(overlaps(tix, "dst_row[a.prefix_len + m] = total;"));
+    try std.testing.expect(overlaps(tix, "joint_mrows[r] = {a.slot, (active_len > 0u) ? (active_len - 1u) : 0u};"));
+
+    // Tree MQA split must attend min(active_len, topk) keys, never n_pref + live_count.
+    const split = body(dt, "void nc_dsa_tree_mqa_split(");
+    try std.testing.expect(!overlaps(split, "n_pref + live_count"));
+    try std.testing.expect(!overlaps(split, "a.prefix_len > a.topk"));
+    try std.testing.expect(overlaps(split, "const bool sparse = (a.use_sparse != 0u && active_len > a.topk);"));
+    try std.testing.expect(overlaps(split, "const uint n_keys = sparse ? a.topk : active_len;"));
+    try std.testing.expect(overlaps(split, "(key_pos < a.prefix_len)"));
+    try std.testing.expect(overlaps(split, "s_live[key_pos - a.prefix_len]"));
+    try std.testing.expect(overlaps(kd, "nc_dsa_tree_ix_scores"));
+    // NAX skips c_end <= topk, so 16-row tree prefix dispatches at prefix_len <= topk must avoid NAX.
+    const nax = read(root ++ "kernels/metal/nemochonk/dsa_nax.metal");
+    try std.testing.expect(overlaps(body(nax, "nc_dsa_ix_scores_nax("), "max_cend <= a.topk"));
+    const ix_fn = function(kd, "pub fn ixScores(");
+    try std.testing.expect(overlaps(ix_fn, "single_slot and a.rows >= 16 and active_len > a.topk"));
+}
+
+/// Two-stage tree simulator: poisoned prefix buffer, optional prefix write, live anc_mask write, joint top-k.
+fn simTreeJointMqa(
+    prefix_scores: []const f32,
+    prefix_k: []const f32,
+    prefix_v: []const f32,
+    anc_mask: u64,
+    live_scores: []const f32,
+    live_k: []const f32,
+    live_v: []const f32,
+    topk: usize,
+    skip_prefix_write: bool,
+    out_idx: []u32,
+) struct { n: usize, bf16: u16 } {
+    var joint_scores: [2064]f32 = @splat(0.0); // stale buffer catches skipped prefix writes
+    const plen = prefix_scores.len;
+    if (!skip_prefix_write) {
+        @memcpy(joint_scores[0..plen], prefix_scores);
+    }
+    var m: usize = 0;
+    var phys_live: [64]usize = undefined;
+    for (0..64) |b| {
+        if ((anc_mask & (@as(u64, 1) << @intCast(b))) != 0) {
+            joint_scores[plen + m] = live_scores[m];
+            phys_live[m] = b;
+            m += 1;
+        }
+    }
+    const active_len = plen + m;
+    const n = selectJointTopk(joint_scores[0..active_len], topk, out_idx);
+    // Physical gather: key_pos < prefix_len reads prefix KV; else reads live ancestor slot.
+    var max_l: f32 = -std.math.inf(f32);
+    var den: f32 = 0.0;
+    var num: f32 = 0.0;
+    for (out_idx[0..n]) |pos| {
+        const k = if (pos < plen) prefix_k[pos] else live_k[pos - plen];
+        const v = if (pos < plen) prefix_v[pos] else live_v[pos - plen];
+        _ = phys_live[if (pos < plen) 0 else pos - plen];
+        const nm = @max(max_l, k);
+        const e_old = if (max_l == -std.math.inf(f32)) 0.0 else @exp(max_l - nm);
+        const e_new = @exp(k - nm);
+        den = @mulAdd(f32, den, e_old, e_new);
+        max_l = nm;
+        num = @mulAdd(f32, num, e_old, e_new * v);
+    }
+    const out_f = num * (if (den > 0.0) 1.0 / den else 0.0);
+    const u: u32 = @bitCast(out_f);
+    return .{ .n = n, .bf16 = @truncate((u + 0x7FFF + ((u >> 16) & 1)) >> 16) };
+}
+
+test "nemochonk metal determinism: tree DSA joint top-2048 matches serial decode bit-for-bit across pos 2047..2051" {
+    const topk: usize = 2048;
+    const Case = struct { prefix_len: usize, anc_mask: u64, anc_scores: []const f32, expect_sparse: bool };
+    const cases = [_]Case{
+        // pos=2047: 2048 keys total -> dense on both serial and tree.
+        .{ .prefix_len = 2047, .anc_mask = 0b1, .anc_scores = &.{0.1}, .expect_sparse = false },
+        // pos=2048 (prefix=2047, depth=1): 2049 keys -> sparse joint top-2048 drops low-scoring ancestor.
+        .{ .prefix_len = 2047, .anc_mask = 0b11, .anc_scores = &.{ 9.0, -5.0 }, .expect_sparse = true },
+        // pos=2048 (prefix=2048, root): 2049 keys -> sparse joint top-2048 drops low-scoring root vs old 2049-key bug.
+        .{ .prefix_len = 2048, .anc_mask = 0b1, .anc_scores = &.{-5.0}, .expect_sparse = true },
+        // pos=2051 (prefix=2048, non-contiguous depth-3 branch 0,2,3,6): 2052 keys with exact tie broken by index.
+        .{ .prefix_len = 2048, .anc_mask = 0b1001101, .anc_scores = &.{ 2.0, -5.0, 9.0, 0.5 }, .expect_sparse = true },
+    };
+
+    var scores_buf: [2064]f32 = undefined;
+    var keys_buf: [2064]f32 = undefined;
+    var vals_buf: [2064]f32 = undefined;
+    var serial_idx: [2064]u32 = undefined;
+    var tree_idx: [2064]u32 = undefined;
+    var buggy_idx: [2064]u32 = undefined;
+
+    for (cases) |tc| {
+        const live_count: usize = @popCount(tc.anc_mask);
+        const active_len = tc.prefix_len + live_count;
+        try std.testing.expectEqual(tc.anc_scores.len, live_count);
+
+        // Build deterministic prefix scores/keys/values; prefix[0] has tie score 0.5, prefix[1..2047] >= 1.0.
+        for (0..tc.prefix_len) |i| {
+            scores_buf[i] = if (i == 0) 0.5 else 1.0 + @as(f32, @floatFromInt(i % 17)) * 0.1;
+            keys_buf[i] = 0.25;
+            vals_buf[i] = 1.0;
+        }
+        for (0..live_count) |m| {
+            scores_buf[tc.prefix_len + m] = tc.anc_scores[m];
+            keys_buf[tc.prefix_len + m] = 1.5;
+            vals_buf[tc.prefix_len + m] = -20.0; // strong value contrast so any excess key changes BF16 output
+        }
+
+        // Serial decode: joint top-2048 over [0..active_len-1].
+        const n_serial = selectJointTopk(scores_buf[0..active_len], topk, &serial_idx);
+        try std.testing.expectEqual(@min(active_len, topk), n_serial);
+        try std.testing.expectEqual(tc.expect_sparse, active_len > topk);
+
+        // Independent two-stage tree decode: prefix write + anc_mask live write + physical gather.
+        const bf_serial = simMqaScalar(1.0, keys_buf[0..active_len], vals_buf[0..active_len], serial_idx[0..n_serial]);
+        const tree = simTreeJointMqa(
+            scores_buf[0..tc.prefix_len],
+            keys_buf[0..tc.prefix_len],
+            vals_buf[0..tc.prefix_len],
+            tc.anc_mask,
+            tc.anc_scores,
+            keys_buf[tc.prefix_len..active_len],
+            vals_buf[tc.prefix_len..active_len],
+            topk,
+            false,
+            &tree_idx,
+        );
+        try std.testing.expectEqual(n_serial, tree.n);
+        try std.testing.expectEqualSlices(u32, serial_idx[0..n_serial], tree_idx[0..tree.n]);
+        try std.testing.expectEqual(bf_serial, tree.bf16);
+
+        // Contrast against the legacy buggy policy (rank prefix only when prefix_len > topk, then append all live).
+        if (tc.expect_sparse) {
+            const n_pref = if (tc.prefix_len > topk) selectJointTopk(scores_buf[0..tc.prefix_len], topk, &buggy_idx) else blk: {
+                for (0..tc.prefix_len) |i| buggy_idx[i] = @intCast(i);
+                break :blk tc.prefix_len;
+            };
+            for (0..live_count) |m| buggy_idx[n_pref + m] = @intCast(tc.prefix_len + m);
+            const n_buggy = n_pref + live_count;
+            try std.testing.expect(n_buggy > topk);
+            const bf_buggy = simMqaScalar(1.0, keys_buf[0..active_len], vals_buf[0..active_len], buggy_idx[0..n_buggy]);
+            try std.testing.expect(bf_buggy != bf_serial);
+        }
+    }
+}
+
+test "nemochonk metal determinism: 16-row NAX prefix<=2048 guard and exact tie at the 2048th cutoff" {
+    const topk: usize = 2048;
+    const prefix_len: usize = 2048;
+    const anc_mask: u64 = 0b101; // 2 live ancestors -> active_len = 2050
+    var scores: [2050]f32 = undefined;
+    var keys: [2050]f32 = undefined;
+    var vals: [2050]f32 = undefined;
+    // 2047 keys exceed 0.5 (prefix[1..2047]); prefix[0] and live[0] (2048) tie at 0.5 for slot 2048.
+    scores[0] = 0.5;
+    keys[0] = 0.25;
+    vals[0] = 1.0;
+    for (1..prefix_len) |i| {
+        scores[i] = 1.0 + @as(f32, @floatFromInt(i % 17)) * 0.1;
+        keys[i] = 0.25;
+        vals[i] = 1.0;
+    }
+    scores[2048] = 0.5; // exact tie at the 2048th slot -> must lose to lower index 0
+    scores[2049] = -5.0;
+    for (2048..2050) |i| {
+        keys[i] = 1.5;
+        vals[i] = -20.0;
+    }
+
+    var serial_idx: [2050]u32 = undefined;
+    var tree_idx: [2050]u32 = undefined;
+    var stale_idx: [2050]u32 = undefined;
+    const n_serial = selectJointTopk(&scores, topk, &serial_idx);
+    try std.testing.expectEqual(topk, n_serial);
+    try std.testing.expectEqual(@as(u32, 0), serial_idx[0]);
+    try std.testing.expectEqual(@as(u32, 2047), serial_idx[topk - 1]);
+    const bf_serial = simMqaScalar(1.0, &keys, &vals, serial_idx[0..n_serial]);
+
+    // Fixed 16-row dispatch avoids NAX at prefix_len == 2048, writing prefix scores before joint top-k.
+    const fixed = simTreeJointMqa(scores[0..prefix_len], keys[0..prefix_len], vals[0..prefix_len], anc_mask, scores[2048..2050], keys[2048..2050], vals[2048..2050], topk, false, &tree_idx);
+    try std.testing.expectEqual(topk, fixed.n);
+    try std.testing.expectEqualSlices(u32, serial_idx[0..n_serial], tree_idx[0..fixed.n]);
+    try std.testing.expectEqual(bf_serial, fixed.bf16);
+
+    // Unguarded NAX skips prefix writes at prefix_len <= topk, so stale 0.0 lets live[0]=0.5 evict prefix[0].
+    const stale = simTreeJointMqa(scores[0..prefix_len], keys[0..prefix_len], vals[0..prefix_len], anc_mask, scores[2048..2050], keys[2048..2050], vals[2048..2050], topk, true, &stale_idx);
+    try std.testing.expect(stale.bf16 != bf_serial);
+}
+
+test "nemochonk metal determinism: NAX DSA indexer and sparse MQA use dynamic heads and 2D head-tile offsets" {
+    const nax = read(root ++ "kernels/metal/nemochonk/dsa_nax.metal");
+    const prefill = read("zig/src/families/nemochonk/kernels_prefill.zig");
+
+    // Indexer NAX scoring must not hardcode Nano-95B 4-head constants or weight scale.
+    try std.testing.expect(overlaps(nax, "constant constexpr uint IDX_HEADS_MAX = 8u;"));
+    try std.testing.expect(!overlaps(nax, "IDX_HEADS = 4"));
+    try std.testing.expect(!overlaps(nax, "IDX_W_SCALE"));
+    try std.testing.expect(!overlaps(nax, "0.04419417382415922f"));
+
+    const ix = body(nax, "void nc_dsa_ix_scores_nax(");
+    try std.testing.expect(overlaps(ix, "const uint ih = a.ix_heads;"));
+    try std.testing.expect(overlaps(ix, "if (r0 >= a.rows || ih == 0u || ih > IDX_HEADS_MAX) return;"));
+    try std.testing.expect(overlaps(ix, "threadgroup float sm_w[64][IDX_HEADS_MAX];"));
+    try std.testing.expect(!overlaps(ix, "sm_w[64][4]"));
+    try std.testing.expect(overlaps(ix, "device const bfloat* wr = w_ix + ulong(r) * ih;"));
+    try std.testing.expect(overlaps(ix, "for (uint h = 0u; h < ih; ++h) sm_w[tid][h] = float(wr[h]) * a.ix_w_scale;"));
+    try std.testing.expect(overlaps(ix, "ulong(a.row_base + r0) * (ulong(ih) * IDX_DIM)"));
+    try std.testing.expect(overlaps(ix, "dextents<int32_t, 2>(int(ih * IDX_DIM), int(q_rem))"));
+    try std.testing.expect(overlaps(ix, "for (uint h = 0u; h < ih; ++h) {"));
+
+    // Sparse NAX MQA must accept the 2D (row, head_tile) grid and offset Q and output by h_base and a.n_heads.
+    const sp = body(nax, "void nc_dsa_mqa_nax_sparse(");
+    try std.testing.expect(overlaps(sp, "uint2 tg [[threadgroup_position_in_grid]],"));
+    try std.testing.expect(!overlaps(sp, "uint r [[threadgroup_position_in_grid]],"));
+    try std.testing.expect(overlaps(sp, "const uint r = tg.x;"));
+    try std.testing.expect(overlaps(sp, "const uint h_base = tg.y * N_HEADS;"));
+    try std.testing.expect(overlaps(sp, "if (r >= a.rows || h_base >= a.n_heads) return;"));
+    try std.testing.expect(overlaps(sp, "qkv + ulong(r) * a.qkv_stride + h_base * HEAD_DIM"));
+    try std.testing.expect(overlaps(sp, "out + ulong(r) * (a.n_heads * HEAD_DIM) + h_base * HEAD_DIM"));
+    try std.testing.expect(!overlaps(sp, "out + ulong(r) * (N_HEADS * HEAD_DIM);"));
+    // Scope the 2D launch assertion strictly to the dsa_mqa_nax_sparse branch (not the scalar fallback below it).
+    const fn_direct = function(prefill, "pub fn dsaMqaDirect(");
+    const sparse_start = at(fn_direct, "if (k.dsa_mqa_nax_sparse) |p| {");
+    const sparse_end = sparse_start + at(fn_direct[sparse_start..], "return;\n");
+    const sparse_branch = fn_direct[sparse_start..sparse_end];
+    try std.testing.expect(overlaps(sparse_branch, "e.setPipeline(p);"));
+    try std.testing.expect(overlaps(sparse_branch, "e.dispatchGroups(mtl.Size.of(a.rows, (a.n_heads + 15) / 16, 1), mtl.Size.of(256, 1, 1));"));
+}
+
+test "nemochonk metal determinism: partial MQA head tiles use bounded scalar loads and stores" {
+    const prefill = read("zig/src/families/nemochonk/kernels_prefill.zig");
+    const direct = function(prefill, "pub fn dsaMqaDirect(");
+    const full_tiles = "if (a.rows >= 32 and a.n_heads % 16 == 0) {";
+    const start = std.mem.indexOf(u8, direct, full_tiles) orelse return error.TestUnexpectedResult;
+    const branches = direct[start + full_tiles.len ..];
+    const end = at(branches, "\n    }\n");
+    for ([_][]const u8{ "if (k.dsa_mqa_nax_sparse)", "if (k.dsa_mqa_nax)" }) |pipeline| {
+        try std.testing.expectEqual(@as(usize, 1), count(direct, pipeline));
+        try std.testing.expect(overlaps(branches[0..end], pipeline));
+    }
+    const fallback = branches[end..];
+    try std.testing.expect(overlaps(fallback, "e.setPipeline(k.dsa_mqa_direct);"));
+    try std.testing.expect(overlaps(fallback, "mtl.Size.of(a.rows, (a.n_heads + 15) / 16, 1)"));
+
+    const scalar = body(read(root ++ "kernels/metal/nemochonk/dsa.metal"), "void nc_dsa_mqa_direct(");
+    try std.testing.expect(overlaps(scalar, "const bool valid0 = h0 < a.n_heads, valid1 = h1 < a.n_heads;"));
+    try std.testing.expect(overlaps(scalar, "q0[i] = valid0 ? float(q_base[h0 * HEAD_DIM + d]) * MQA_SCALE : 0.0f;"));
+    try std.testing.expect(overlaps(scalar, "q1[i] = valid1 ? float(q_base[h1 * HEAD_DIM + d]) * MQA_SCALE : 0.0f;"));
+    try std.testing.expect(overlaps(scalar, "if (valid0) y_row[h0 * HEAD_DIM + d] = bfloat(acc0[i] * inv0);"));
+    try std.testing.expect(overlaps(scalar, "if (valid1) y_row[h1 * HEAD_DIM + d] = bfloat(acc1[i] * inv1);"));
+}

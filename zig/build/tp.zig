@@ -127,6 +127,11 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     b.step("test-rank-auth-host", "The rank links' key proof over loopback: ranks, strangers, replays and key files").dependOn(&rank_auth_tests.step);
     const rank_seal = b.createModule(.{ .root_source_file = b.path("zig/src/platform/rank_seal.zig"), .target = host, .optimize = .debug, .link_libc = true });
     b.step("test-rank-seal-host", "Rank record encryption, tamper refusal and key files without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rank_seal })).step);
+    const link_seal = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/tp/link_seal.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    const link_seal_tests = b.addRunArtifact(b.addTest(.{ .root_module = link_seal }));
+    b.step("test-link-seal-host", "--encrypt-link's sealed slots: round trip, tamper and replay refusal, nonces, lengths").dependOn(&link_seal_tests.step);
+    tp_step.dependOn(&link_seal_tests.step);
+    test_step.dependOn(&link_seal_tests.step);
     tp_step.dependOn(&rank_auth_tests.step);
     test_step.dependOn(&rank_auth_tests.step);
     tp_step.dependOn(cli_step);

@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "generated_at_utc": "2026-12-31T19:04:32Z",
+  "claim": "Specializing common UTQ per-expert codebooks and skipping padded rows in small Metal groups accelerates Qwen4 UTQ serving on Apple Silicon Metal 4 with bit-identical outputs",
+  "git": {
+    "base_sha": "746b3c9ccc509ee67ead2f93157187aa79324c84",
+    "head_sha": "333693d55a858b8a321f013af8417500a79cbfa3"
+  },
+  "environment": {
+    "chip": "apple-m5-ultra",
+    "os": "darwin",
+    "arch": "arm64",
+    "checkpoint_id": "swbiggart/Qwen4-35B-A3B-UTQ-3.92bpw-16G@e05050f1d124a7907b26663fcfa82a7b43cf4ef1",
+    "draft": false,
+    "base_binary_sha256": "851794546b185ddaf1c520c6173fbd6aa7215361b33d6647755b3efe4ecdd894",
+    "head_binary_sha256": "37ee4609dc9ba64c9521532ecc3252243768d29d3956095d12fb4d0c9d6c4cb1"
+  },
+  "control": {
+    "prompt_id": "prose_seeded",
+    "seed_a": 424242,
+    "seed_b": 989898,
+    "base_token_sha256": "c675aafa6c5d13368322c04795e18a0c16d543bbc3afc6f91e6a4d3fe36d381b",
+    "alt_token_sha256": "44688e94f7e294bd40dbccea5a0d24720956aad3604652dafd3e04c487572e40",
+    "diverged": true
+  },
+  "draft_check": null,
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "index": 0,
+      "arm": "base",
+      "agg_tok_s": 105.77
+    },
+    {
+      "index": 1,
+      "arm": "head",
+      "agg_tok_s": 110.565
+    },
+    {
+      "index": 2,
+      "arm": "head",
+      "agg_tok_s": 110.585
+    },
+    {
+      "index": 3,
+      "arm": "base",
+      "agg_tok_s": 107.726
+    }
+  ],
+  "summary": {
+    "mean_base_tok_s": 106.748,
+    "mean_head_tok_s": 110.575,
+    "gain_pct": 3.585,
+    "base_noise_pct": 1.849
+  },
+  "prompts": {
+    "prose_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 41,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e072623092f65ce3c706c4d2c34f8e5633f94419e2f9460185a69d284c952b3c",
+        "output_sha256": "f31475e78ee96522c36cd74444f7b2a86a7e66c84ba5f6b86da54a46041e3710",
+        "tok_s": 108.622,
+        "ttft_s": 0.0444
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 41,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e072623092f65ce3c706c4d2c34f8e5633f94419e2f9460185a69d284c952b3c",
+        "output_sha256": "f31475e78ee96522c36cd74444f7b2a86a7e66c84ba5f6b86da54a46041e3710",
+        "tok_s": 111.529,
+        "ttft_s": 0.0443
+      },
+      "token_equal": true
+    },
+    "code_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "cc3179741250811bc6503408b03afc5532e92c4bfef14c1b6031e42fff082be9",
+        "output_sha256": "f6d69f6a7f7ae043cf23c5b52755250e73dfa30ed288a1b813bb90503bfe2f1f",
+        "tok_s": 108.368,
+        "ttft_s": 0.0476
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "cc3179741250811bc6503408b03afc5532e92c4bfef14c1b6031e42fff082be9",
+        "output_sha256": "f6d69f6a7f7ae043cf23c5b52755250e73dfa30ed288a1b813bb90503bfe2f1f",
+        "tok_s": 111.067,
+        "ttft_s": 0.0473
+      },
+      "token_equal": true
+    },
+    "reasoning_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 59,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "fba6250be15ea549ea297a44e7802afbb3c00b03fc3cf0f3080fbb1bd0c5bd5d",
+        "output_sha256": "980bfd0d2fc27851f783f7d3b52074e3ff69924966032ca91a758fde4274cb67",
+        "tok_s": 108.574,
+        "ttft_s": 0.0545
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 59,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "fba6250be15ea549ea297a44e7802afbb3c00b03fc3cf0f3080fbb1bd0c5bd5d",
+        "output_sha256": "980bfd0d2fc27851f783f7d3b52074e3ff69924966032ca91a758fde4274cb67",
+        "tok_s": 111.696,
+        "ttft_s": 0.0541
+      },
+      "token_equal": true
+    },
+    "prose_seeded": {
+      "base": {
+        "tokens": 64,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "c675aafa6c5d13368322c04795e18a0c16d543bbc3afc6f91e6a4d3fe36d381b",
+        "output_sha256": "9c94e7881fd49240aab2d88e19defb796a5ca58bd8f7d29d459f0d451e1e3ad6",
+        "tok_s": 103.191,
+        "ttft_s": 0.0412
+      },
+      "head": {
+        "tokens": 64,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "c675aafa6c5d13368322c04795e18a0c16d543bbc3afc6f91e6a4d3fe36d381b",
+        "output_sha256": "9c94e7881fd49240aab2d88e19defb796a5ca58bd8f7d29d459f0d451e1e3ad6",
+        "tok_s": 105.761,
+        "ttft_s": 0.0404
+      },
+      "token_equal": true
+    },
+    "logprobs_long": {
+      "base": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      },
+      "head": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      }
+    }
+  },
+  "exactness_sha256": "3545d1127468a87004dec68fc709fdde36d78cd6cc91c2ddc9ef0b9361bb050f",
+  "receipt_sha256": "a47a4a4ef6a38c61827e192a77c1abc15c5d94156bab661ef7f61c6d0e83b829"
+}

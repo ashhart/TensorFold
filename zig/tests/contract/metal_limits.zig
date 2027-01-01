@@ -49,9 +49,7 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch, fp8_nax41: bool) boo
         return @import("metal_support.zig").tensor(tf.lfm2_moe.source.optionalAvailable(device), d.name);
     if (std.mem.startsWith(u8, d.name, "nemochonk fitq2 ")) {
         const tensor_only = std.mem.startsWith(u8, d.name, "nemochonk fitq2 exact_nax ") or
-            std.mem.startsWith(u8, d.name, "nemochonk fitq2 exact_nax_fast ") or
-            std.mem.startsWith(u8, d.name, "nemochonk fitq2 fp16_dense ") or
-            std.mem.startsWith(u8, d.name, "nemochonk fitq2 fp16_moe ");
+            std.mem.startsWith(u8, d.name, "nemochonk fitq2 exact_nax_fast ");
         return if (tensor_only) device.tensorUnits() else true;
     }
     if (std.mem.startsWith(u8, d.name, "metal dory ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);

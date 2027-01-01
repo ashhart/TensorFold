@@ -234,10 +234,10 @@ pub const Engine = struct {
         try e.late.flush(e, Engine.askDrafts);
         const priced = s.priced;
         s.priced = null;
-        const a = e.arena.allocator();
-        const round_ctx = ctx.ofStream(s);
+        const a, const round_ctx = .{ e.arena.allocator(), ctx.ofStream(s) };
         var plans = [_]Plan{try win.plan(e, s, copied)};
-        if (plans[0].kind == .head and (e.cfg.node_probabilities or e.trim != null or lone_costs.enabled(e, plans[0]))) try win.allocate(e, &plans);
+        const block = e.cfg.k.lone_chances and e.alone and plans[0].kind == .head; // its rows may all be priced away below
+        if (plans[0].kind == .head and (e.cfg.node_probabilities or block or e.trim != null or lone_costs.enabled(e, plans[0]))) try win.allocate(e, &plans);
         try win.constrain(e, &plans[0]);
         try @import("window_cut.zig").applyDraftBudgetWithEntropy(a, s, &plans[0], e.cfg.k.lane_depth == 0);
         const plan = plans[0];
@@ -246,10 +246,11 @@ pub const Engine = struct {
         const rows = windows[0].rows();
         var out = [_]be.Verified{.{ .sampled = try a.alloc(u32, rows), .drafts = try a.alloc(u32, rows - 1), .rows = if (s.logprobs != null) try a.alloc(LogRow, rows) else &.{} }};
         if (!try @import("outgrown.zig").one(e, s, plan, &windows, &out)) return .{ .rows = 0, .keep = 0, .got = &.{} };
-        const tokens = try win.tokens(e, windows[0], out[0]);
-        const parents = try win.rowParents(e, windows[0]);
+        const tokens, const parents = .{ try win.tokens(e, windows[0], out[0]), try win.rowParents(e, windows[0]) };
         const o = try e.conclude(s, plan, out[0].sampled, out[0].rows, tokens, parents, windows[0].positions);
-        if (e.cfg.priced_windows) @import("window_price.zig").observe(e, s, rows - 1, o.path.len -| 1, o.cut == null);
+        if (block) {
+            try @import("block_gain.zig").observe(e, s, plan, rows, o.path.len, o.cut == null);
+        } else if (e.cfg.priced_windows) @import("window_price.zig").observePlan(e, s, plan, rows, o.path.len, o.cut == null);
         if (o.path.len < rows or plan.parents != null or e.backend.keep_full_lone) try e.backend.keep(&windows, &.{o.path});
         const held_levels = s.held_levels;
         const timed_copy = e.cfg.family_mtp and s.drafts and @import("lone_copy.zig").records(e, s, plan.kind);
@@ -325,8 +326,7 @@ pub const Engine = struct {
                 e.accepted += kept;
                 s.drafted += rows - 1;
                 s.accepted += kept;
-                // the proposal's own rows: the grammar's drafts after them are neither the proposer's nor the head's
-                const own_end = if (p.grammar_from > 0) p.grammar_from else if (p.hint_from > 0) p.hint_from else rows;
+                const own_end = @import("window_cut.zig").ownRows(p, rows);
                 var own_kept: usize = 0;
                 for (path[1..]) |r| own_kept += @intFromBool(r < own_end);
                 const own: usize = own_end - 1;
@@ -435,7 +435,7 @@ pub const Engine = struct {
     pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !u32 {
         var w = win.who(s);
         var d = try @import("entropy_depth.zig").governHead(e, s, &w, budget);
-        if (budget == null and !try @import("block_pay.zig").payAlone(e, s, d, 1 + e.arriving.*)) d = 0;
+        if (budget == null and !try @import("block_pay.zig").payAlone(e, s, w.draft_room, d, 1 + e.arriving.*)) d = 0;
         const request: be.DraftRequest = .{ .stream = s, .follow = follow, .rows = path, .start = start, .position = s.cache_len + 1, .depth = d };
         if (!e.late.put(e.backend.defer_lone_draft and e.alone, request)) try e.askDrafts(&.{request});
         return d;

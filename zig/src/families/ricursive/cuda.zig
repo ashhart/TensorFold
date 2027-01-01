@@ -5,6 +5,7 @@ pub const prep = @import("cuda_prep.zig");
 pub const attn = @import("cuda_attn.zig");
 pub const dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_attn = @import("cuda_dflash2_attn.zig");
+pub const bf13 = @import("cuda_bf13.zig");
 pub const weights = @import("cuda_weights.zig");
 pub const model = @import("cuda_model.zig");
 pub const host = @import("cuda_host.zig");
@@ -23,6 +24,7 @@ test {
     _ = attn;
     _ = dflash2_kernels;
     _ = dflash2_attn;
+    _ = bf13;
     _ = weights;
     _ = model;
     _ = host;

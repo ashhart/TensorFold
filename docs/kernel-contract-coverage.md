@@ -151,7 +151,10 @@ float64/strided FP32 oracle with three planted controls (dropped NaN in rotation
 accumulation), plus 0-ULP row-invariance checks across dense (`rows`/`wide`), int8-gs64, BF16, uniform and per-expert
 routed MoE (`rows`/`wide`, mixed-codebook K=2..5 across cb0/cb1/cb2), packed multi-output, and fused hyper-connection
 kernels over 23 tensors and 32 expert slices, with all 23 UTQ pipelines checked under Gate 5 for M1-M5 threadgroup and
-thread limits.
+thread limits. `metal_utq_pe_perf_gpu.zig` covers specialized and generic per-expert codebook dispatch across all 15
+core pairs. It checks that skipping padded dot products for groups of one to three rows matches the narrow kernels
+bit-for-bit on SwiGLU and down outputs, matches the chunked FP32 reference bit-for-bit on down and within the exp
+tolerance on SwiGLU, with four rows as the unchanged-path baseline.
 CUDA: the RMS norm rows (16-byte form and the fp32-out tree), the bf16 residual's norm tails (MLX's rounded rows and
 the once-rounded ones, each checked on its residual and its output, with four controls each dropping a rounding point), Nemotron's router logits (and their 128-row tiles,
 bit-equal to them) and top-k, the latent top-k's decode form (bit-equal to `tf_super_topk`), the latent combine and
@@ -574,3 +577,10 @@ references (with FWHT-128 signs where rotated); `utq_route_ranked` bit-equal to 
 bit-equal to `q4_mix_exl3`; and multi-row decode/verify row-invariance across M = 1..16 (and slabbed verify widths up to
 M = 64) matching per-row M = 1 byte for byte. Every registration has a planted control with in-bounds inputs, red at
 `shapes`. Their five-SM launch records live in `utq_cuda_records.zig`.
+
+On SM120 the suite requires four additional decode symbols. It compares every split plane of
+`utq_mixed_lookup_64` with the per-pair launches for all ten three-rate masks over 8 to 128 routed slots.
+The control uses the first expert's stride for every routed expert. For CB2/R12, `utq_batch_b2_w4`,
+`utq_batch_b4_w4` and `utq_batch_b8_w8` must match single-row decode byte for byte at the eligible
+8- and 16-row shapes, including fused projections and shared gate/up SwiGLU. Each batch control
+copies input row 1 over row 0. Their five-SM nvcc 13.2 resource entries live in `utq_cuda_132.zig`.

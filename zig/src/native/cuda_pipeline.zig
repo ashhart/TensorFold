@@ -9,6 +9,7 @@ pub const ImageHost = enum {
     moss_image,
     ideogram46,
     qwen_image21,
+    ltx2,
 };
 
 /// What the checkpoint's index asks for: an image host, or the sentence refusing a registered/unregistered class.
@@ -26,6 +27,8 @@ pub fn detect(a: std.mem.Allocator, io: std.Io, dir: []const u8) Dispatch {
             .{ .image_host = .ideogram46 }
         else if (registry.isQwenImage21(p))
             .{ .image_host = .qwen_image21 }
+        else if (registry.isLtx2(p))
+            .{ .image_host = .ltx2 }
         else
             .{
                 .refusal = registry.notServed(a, p) catch "a registered Diffusers pipeline is not served by this build",

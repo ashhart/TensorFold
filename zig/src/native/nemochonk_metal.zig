@@ -423,7 +423,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const has_exl3 = h.graph.?.model.has_exl3;
     const has_fitq2 = h.graph.?.model.has_fitq2;
     const policy = if (has_fitq2)
-        "Mistral 5 native Metal (FITQ 2.0 lossless FP32 decode, exact BF16 KV)"
+        "Mistral 5 native Metal (FITQ 2.0 exact decode and prefill, exact BF16 KV)"
     else if (has_exl3)
         "Mistral 5 native Metal (4.0/3.0 bpw EXL3 dense+pruned MoE, exact BF16 KV)"
     else if (compact_experts)

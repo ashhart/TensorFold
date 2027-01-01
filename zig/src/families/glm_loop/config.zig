@@ -1,5 +1,7 @@
 //! GLM-5.4 (glm_loop / glm_loop_text) configuration parsing, loop layout, and MRoPE axis mapping.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadConfig);
 
 pub const max_physical_layers: usize = 96;
 pub const max_effective_layers: usize = 192;
@@ -206,18 +208,11 @@ pub const Error = error{
 };
 
 fn getU32(obj: std.json.ObjectMap, key: []const u8, default: u32) Error!u32 {
-    const v = obj.get(key) orelse return default;
-    if (v != .integer) return error.BadConfig;
-    return std.math.cast(u32, v.integer) orelse error.BadConfig;
+    return cf.optInt(u32, obj, key, .refused, .{ .min = 0, .max = std.math.maxInt(u32) }, default);
 }
 
 fn getF64(obj: std.json.ObjectMap, key: []const u8, default: f64) Error!f64 {
-    const v = obj.get(key) orelse return default;
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => error.BadConfig,
-    };
+    return cf.optFloat(obj, key, .refused, default);
 }
 
 fn parseQuant(root: std.json.ObjectMap, text: std.json.ObjectMap) Error!QuantKind {

@@ -6,6 +6,7 @@ const module = @import("module.zig");
 const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
+pub const reuse = @import("utq_reuse.zig");
 
 const Driver = driver.Driver;
 const Module = module.Module;
@@ -15,6 +16,7 @@ const Stream = stream_.Stream;
 pub fn Backend(comptime utq: type) type {
     return struct {
         pub const CodebookId = utq.CodebookId;
+        pub const mixed_supported_mask: u32 = reuse.mixedSupportedMask(utq);
 
         pub const ExpertTile = extern struct {
             expert: u32,
@@ -178,6 +180,7 @@ pub fn Backend(comptime utq: type) type {
             d: *const Driver,
             mod: Module,
             fast: FastOps,
+            mixed_lookup: ?Function = null,
             int8_gs64_bf16: Function,
             int8_gs64_splitk: Function,
             int8_gs64_splitk_reduce: Function,
@@ -261,6 +264,36 @@ pub fn Backend(comptime utq: type) type {
                 const total_warps = n_tokens * (pad_k >> 7);
                 const grid_x = (total_warps + 3) >> 2;
                 try launch_.launch(self.prep_dense_bf16, .{ .grid = .{ .x = grid_x }, .block = .{ .x = 128 } }, stream, &a);
+            }
+
+            pub fn loadDecodeAccelerators(self: *Kernels) !void {
+                if (try self.d.currentCapability() != 120) return;
+                self.mixed_lookup = try self.mod.optionalFunction("utq_mixed_lookup_64");
+                try self.fast.loadDenseReuse(self.mod);
+            }
+
+            pub fn tryMixedLookup(
+                self: *const Kernels,
+                stream: Stream,
+                w: MoeWeight,
+                x: u64,
+                ids: u64,
+                dst: u64,
+                slots: u32,
+                split: u32,
+            ) !bool {
+                const f = self.mixed_lookup orelse return false;
+                if (!reuse.mixed(w, ids, slots, split, mixed_supported_mask)) return false;
+                const base = w.lut_i8 - w.codebook.offset();
+                const small: u64 = base + CodebookId.gauss128_i8.offset();
+                const large: u64 = base + CodebookId.gauss1024_i8.offset();
+                var args: launch_.Args = .{};
+                inline for (.{ w.words, w.scales, x, ids, dst, small, large, w.n, w.k, slots, split, w.e_rate_cb, w.e_word_off }) |value| args.add(value);
+                try launch_.launch(f, .{
+                    .grid = .{ .x = w.n >> 6, .y = slots, .z = split },
+                    .block = .{ .x = 256 },
+                }, stream, &args);
+                return true;
             }
 
             pub fn launchDecodeSk(

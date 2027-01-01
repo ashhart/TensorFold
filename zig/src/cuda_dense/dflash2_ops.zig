@@ -4,8 +4,9 @@ const cuda = @import("cuda");
 const df = @import("dflash");
 const ck = @import("core").dflash_checkpoint;
 const bf16 = @import("bf16_weights.zig");
+const nvfp4 = @import("nvfp4_draft.zig");
 const mdl = @import("model.zig");
-const kern = @import("kernels.zig");
+const attend_ = @import("dflash2_attention.zig");
 
 const op = df.operators;
 const dw = df.weights;
@@ -22,8 +23,8 @@ const Heads = extern struct { n: u32, heads: u32, dim: u32, cap: u32, begin: u64
 const Topk = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
 /// The small per-call words: ids and positions i32, the attention table and length, RoPE's table, top-k.
 const at_ids = 0;
-const at_table = 512;
-const at_lens = 528;
+pub const at_table = 512;
+pub const at_lens = 528;
 const at_pos = 1024;
 const at_vals = 3072;
 const at_top = 4096;
@@ -39,8 +40,10 @@ pub fn ringRows(c: dcfg.Config) usize {
 const Rows = struct { ptr: u64, rows: usize, width: usize, stride: usize };
 const Bound = union(enum) { lane: Weight, gate: usize, up: usize, vector: u64, base: u64 };
 
+/// The target's loaded launches the adapter runs: the lane matmul, norms, embedding rows and lfm2.cu's gate|up SwiGLU.
+pub const Kernels = struct { lane: *const cuda.qmmf.Lane, norms: *const cuda.norms.Norms, embed: *const cuda.embed_rows.EmbedRows, silu_mul: cuda.Function };
 /// What the adapter reads of the target: its stream, kernels, embedding table, head and geometry.
-pub const Target = struct { d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, embed: u64, head: Weight, hidden: usize, vocab: usize };
+pub const Target = struct { d: *const cuda.Driver, s: cuda.Stream, k: Kernels, embed: u64, head: Weight, hidden: usize, vocab: usize };
 
 pub const Ops = struct {
     const Self = @This();
@@ -49,6 +52,7 @@ pub const Ops = struct {
     a: std.mem.Allocator,
     t: Target,
     c: dcfg.Config,
+    mode: op.Mode = .bf16_reference, // the matrices as published; .prepared_q4_reference: in NVFP4
     buffers: bf16.Buffers = .{},
     bound: std.AutoHashMapUnmanaged(usize, Bound) = .empty,
     fused: std.ArrayList(Weight) = .empty, // gate|up stacked: one projection, two views
@@ -73,12 +77,13 @@ pub const Ops = struct {
     turned: struct { positions: [absorb_rows]u64 = undefined, rows: usize = 0, dim: u32 = 0, theta: f64 = 0 } = .{},
 
     /// The draft's tensors on the device (matrices packed for the lane, norms as f32), its kernels and buffers.
-    pub fn init(a: std.mem.Allocator, t: Target, g: *const dw.Graph, streams: usize) !*Self {
+    pub fn init(a: std.mem.Allocator, t: Target, g: *const dw.Graph, streams: usize, mode: op.Mode) !*Self {
         const c = g.config;
         if (c.variant != .dflash2 or c.hidden != t.hidden or c.vocab != t.vocab or t.head.n != c.vocab or streams == 0) return error.DFlash2Target;
+        _ = try attend_.Split.of(c.heads, c.kv_heads);
         const o = try a.create(Self);
         errdefer a.destroy(o);
-        o.* = .{ .a = a, .t = t, .c = c, .caches = try a.alloc(Cache, streams), .cap = ringRows(c) };
+        o.* = .{ .a = a, .t = t, .c = c, .mode = mode, .caches = try a.alloc(Cache, streams), .cap = ringRows(c) };
         @memset(o.caches, .{});
         errdefer o.unwind();
         o.mod = try cuda.Module.load(t.d, cuda.kernels.qwen4_dflash2);
@@ -130,9 +135,13 @@ pub const Ops = struct {
         defer packer.unload();
         var stage = try Buffer.alloc(o.t.d, 2 * @as(usize, o.c.intermediate) * o.c.hidden * 2 + @as(usize, o.c.hidden) * o.c.tapWidth() * 2);
         defer stage.free();
-        const l: bf16.Loader = .{ .a = o.a, .buffers = &o.buffers, .s = o.t.s, .pack = &packer, .stage = stage };
+        var rounder: ?nvfp4.Rounder = if (o.mode == .prepared_q4_reference) try nvfp4.Rounder.load(o.t.d) else null;
+        defer if (rounder) |*r| r.unload();
+        var l: bf16.Loader = .{ .a = o.a, .buffers = &o.buffers, .s = o.t.s, .pack = &packer, .stage = stage };
         defer l.settle();
-        for ([_]dw.Tensor{ g.fusion, g.hidden_projection }) |t| try o.lane(l, t);
+        try o.lane(l, g.hidden_projection); // the selector's, 1.5 MiB: BF16 at any width, its sums are read back
+        if (rounder) |*r| l.round = r;
+        try o.lane(l, g.fusion);
         for ([_]dw.Tensor{ g.hidden_norm, g.norm }) |t| try o.vector(t);
         for (g.layers) |ly| {
             for ([_]dw.Tensor{ ly.attention.q, ly.attention.k, ly.attention.v, ly.attention.o, ly.mlp.down, ly.attention_conv.projection, ly.mlp_conv.projection }) |t| try o.lane(l, t);
@@ -206,7 +215,7 @@ pub const Ops = struct {
         return index + 1;
     }
 
-    fn cacheOf(o: *Self, handle: u64) !*Cache {
+    pub fn cacheOf(o: *Self, handle: u64) !*Cache {
         if (handle == 0 or handle > o.caches.len or !o.caches[handle - 1].open) return error.BadDraftContext;
         return &o.caches[handle - 1];
     }
@@ -235,14 +244,14 @@ pub const Ops = struct {
         return .{ .handle = o.views.items.len + 1, .rows = @intCast(r.rows), .width = @intCast(r.width), .stride = @intCast(r.stride), .dtype = .bf16 };
     }
 
-    fn take(o: *Self, rows: usize, width: usize) !Rows {
+    pub fn take(o: *Self, rows: usize, width: usize) !Rows {
         const bytes = std.mem.alignForward(usize, rows * width * 2, 256);
         if (o.used + bytes > scratch_bytes) return error.DFlash2Scratch;
         defer o.used += bytes;
         return .{ .ptr = o.scratch.ptr + o.used, .rows = rows, .width = width, .stride = width };
     }
 
-    fn put(o: *Self, at: usize, bytes: []const u8) !void {
+    pub fn put(o: *Self, at: usize, bytes: []const u8) !void {
         try mdl.put(o.t.d, o.t.s, o.small.ptr + at, bytes);
     }
 
@@ -279,7 +288,7 @@ pub const Ops = struct {
 
     fn project(p: *anyopaque, _: u64, x: op.View, w: ck.Tensor, mode: op.Mode) !op.View {
         const o = of(p);
-        if (mode != .bf16_reference) return error.DraftPreparationUnqualified;
+        if (mode != o.mode) return error.DraftPreparationUnqualified;
         const in = try o.get(x);
         const bound = try o.weight(w);
         switch (bound) {
@@ -381,7 +390,7 @@ pub const Ops = struct {
         return o.view(y);
     }
 
-    fn heads(o: *Self, src: u64, n: usize, h: u32, cap: usize, first: u64, dst: u64) !void {
+    pub fn heads(o: *Self, src: u64, n: usize, h: u32, cap: usize, first: u64, dst: u64) !void {
         var args: cuda.Args = .{};
         args.add(src);
         args.add(Heads{ .n = @intCast(n), .heads = h, .dim = o.c.head_dim, .cap = @intCast(cap), .begin = first });
@@ -394,34 +403,13 @@ pub const Ops = struct {
         const o = of(p);
         const c = o.c;
         if (s.streams.len != 0 or s.layer >= c.layers or s.mask != .all_slots) return error.BadDraftContext;
-        const x = try o.cacheOf(s.context.cache);
-        const window: u64 = c.layerWindow(s.layer);
-        const first = @max(s.context.begin, s.context.end -| (window - 1));
-        if (x.end != s.context.end or first < x.begin) return error.BadDraftContext;
         const q = try o.dense(s.query);
         const k = try o.dense(s.keys);
         const v = try o.dense(s.values);
         const rows = q.rows;
         if (c.head_dim != 128 or rows == 0 or rows > 16 or k.rows != rows or v.rows != rows) return error.DraftOperatorShape;
-        const kept: usize = @intCast(s.context.end - first);
-        const qh = try o.take(rows * c.heads, c.head_dim);
-        const kh = try o.take(rows * c.kv_heads, c.head_dim);
-        const vh = try o.take(rows * c.kv_heads, c.head_dim);
-        try o.heads(q.ptr, rows, c.heads, rows, 0, qh.ptr);
-        try o.heads(k.ptr, rows, c.kv_heads, rows, 0, kh.ptr);
-        try o.heads(v.ptr, rows, c.kv_heads, rows, 0, vh.ptr);
-        const half = o.cap * @as(usize, c.kvWidth()) * 2;
-        if (kept > 0) {
-            try o.heads(x.keys[s.layer].ptr, kept, c.kv_heads, o.cap, first, o.gather.ptr);
-            try o.heads(x.values[s.layer].ptr, kept, c.kv_heads, o.cap, first, o.gather.ptr + half);
-        }
-        const table = [2]u64{ o.gather.ptr, o.gather.ptr + half };
-        try o.put(at_table, std.mem.sliceAsBytes(&table));
-        try o.put(at_lens, std.mem.sliceAsBytes(&[1]i32{@intCast(kept)}));
         const y = try o.take(rows, c.qWidth());
-        // a full layer sees every kept row: its window reaches past the oldest from the block's last row
-        const reach: usize = if (c.full[s.layer]) kept + rows else @intCast(window - 1);
-        try o.attention.?.run(o.t.s, qh.ptr, kh.ptr, vh.ptr, o.small.ptr + at_table, o.small.ptr + at_lens, y.ptr, .{ .h = c.heads, .hk = c.kv_heads, .rows = rows, .block = rows, .window = reach, .scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim))), .causal = c.causal });
+        try attend_.attend(o, s.context, s.layer, rows, q.ptr, k.ptr, v.ptr, y.ptr);
         return o.view(y);
     }
 
@@ -433,7 +421,11 @@ pub const Ops = struct {
         const f = g.width;
         if (g.stride != 2 * f or u.stride != 2 * f or u.ptr != g.ptr + f * 2 or u.rows != g.rows) return error.DraftOperatorShape;
         const y = try o.take(g.rows, f);
-        try o.t.k.siluMul(o.t.s, g.ptr, y.ptr, g.rows, f);
+        var args: cuda.Args = .{};
+        args.add(g.ptr);
+        args.add(y.ptr);
+        args.add(@as(c_int, @intCast(f)));
+        try o.launch(o.t.k.silu_mul, @intCast(g.rows), @intCast((f + 255) / 256), 256, &args);
         return o.view(y);
     }
 

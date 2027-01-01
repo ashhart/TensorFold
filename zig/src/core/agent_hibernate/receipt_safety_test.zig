@@ -38,3 +38,51 @@ test "receipt: a new signing key file is 0600, reused on reload, and never read 
     defer t.allocator.free(linked);
     try t.expect(std.meta.isError(receipt.loadOrCreateKeyPair(t.allocator, io, linked)));
 }
+
+test "tfsnap thaw rejects oversized or inconsistent section lengths before allocating" {
+    const format = @import("format.zig");
+    const Sha256 = std.crypto.hash.sha2.Sha256;
+    const makeSnap = struct {
+        fn build(kv_layout: u8, kv_raw_len: u64, kv_pages: u32) [format.header_bytes + 32]u8 {
+            var buf: [format.header_bytes + 32]u8 = @splat(0);
+            buf[0..4].* = format.magic;
+            std.mem.writeInt(u16, buf[4..6], format.version, .little);
+            buf[8] = 0; // cpu_gguf_f32
+            buf[9] = kv_layout;
+            std.mem.writeInt(u64, buf[56..64], kv_raw_len, .little);
+            std.mem.writeInt(u32, buf[64..68], kv_pages, .little);
+            var digest: [32]u8 = undefined;
+            Sha256.hash(buf[0..format.header_bytes], &digest, .{});
+            buf[format.header_bytes..][0..32].* = digest;
+            return buf;
+        }
+    }.build;
+
+    var backing: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&backing);
+    const a = fba.allocator();
+
+    // Zero pages with 64 GiB kv_raw_len must reject before attempting any allocation.
+    const zero_pages = makeSnap(0, @as(u64, 1) << 36, 0);
+    try t.expectError(error.InvalidSnapshotHeader, format.thaw(a, &zero_pages, null, null));
+
+    // One page claiming 1 GiB raw_len on a 288-byte snapshot must reject before allocating.
+    fba.reset();
+    const huge_one_page = makeSnap(0, @as(u64, 1) << 30, 1);
+    try t.expectError(error.InvalidSnapshotHeader, format.thaw(a, &huge_one_page, null, null));
+
+    // Odd page count for f32_split16 must reject before allocating raw_len.
+    fba.reset();
+    const odd_split = makeSnap(2, 65536, 1);
+    try t.expectError(error.InvalidSnapshotHeader, format.thaw(a, &odd_split, null, null));
+
+    // Page count past max_pages must reject before allocating.
+    fba.reset();
+    const too_many_pages = makeSnap(0, 65536, @intCast(format.max_pages + 1));
+    try t.expectError(error.TooManySnapshotPages, format.thaw(a, &too_many_pages, null, null));
+
+    // 4 pages claiming 16 KiB on a 288-byte snapshot must fail TruncatedSnapshot before allocating.
+    fba.reset();
+    const truncated_pages = makeSnap(0, 16384, 4);
+    try t.expectError(error.TruncatedSnapshot, format.thaw(a, &truncated_pages, null, null));
+}

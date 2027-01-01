@@ -74,24 +74,31 @@ pub const Config = struct {
         if (target < 4 or target > std.math.maxInt(u32) or (temporal != 0 and target > patches / temporal)) return error.BadVideoConfig;
         if (patches > std.math.maxInt(u32)) return error.BadVideoConfig;
         _ = std.math.mul(usize, 3 * @max(temporal, 1), std.math.mul(usize, patch, patch) catch return error.BadVideoConfig) catch return error.BadVideoConfig;
+        const ffn_f = @as(f64, @floatFromInt(hidden)) * ratio;
+        if (!std.math.isFinite(ffn_f) or ffn_f < 1.0 or ffn_f > @as(f64, @floatFromInt(std.math.maxInt(u32)))) return error.BadConfig;
+        const prefix = std.math.add(usize, try size(v.get("num_cls_tokens")), try size(v.get("num_registers"))) catch return error.BadConfig;
+        if (prefix > std.math.maxInt(u32)) return error.BadConfig;
+        const min_patches = std.math.cast(u32, try size(field(pre, v, "min_num_patches"))) orelse return error.BadConfig;
+        const max_model_len: u32 = if (pre) |p| std.math.cast(u32, try size(p.get("max_model_len"))) orelse return error.BadConfig else 16384;
+        const image_token = std.math.cast(u32, try size(root.get("img_context_token_id"))) orelse return error.BadConfig;
         const c: Config = .{
             .hidden = hidden,
             .layers = layers,
             .heads = heads,
-            .ffn = @intFromFloat(@as(f64, @floatFromInt(hidden)) * ratio),
+            .ffn = @intFromFloat(ffn_f),
             .eps = @floatCast(eps),
             .patch = patch,
-            .prefix = try size(v.get("num_cls_tokens")) + try size(v.get("num_registers")),
+            .prefix = prefix,
             .side = try size(v.get("max_img_size")) / patch,
             .projector_hidden = try size(root.get("projector_hidden_size")),
             .text_hidden = try size(llm.get("hidden_size")),
             .final_norm = (if (llm.get("num_nextn_predict_layers")) |n| try size(n) else 0) > 0,
             .mean = try triple(root.get("norm_mean") orelse v.get("norm_mean")),
             .std = try triple(root.get("norm_std") orelse v.get("norm_std")),
-            .min_patches = @intCast(try size(field(pre, v, "min_num_patches"))),
-            .max_patches = @intCast(try size(field(pre, v, "max_num_patches"))),
-            .max_model_len = if (pre) |p| @intCast(try size(p.get("max_model_len"))) else 16384,
-            .image_token = @intCast(try size(root.get("img_context_token_id"))),
+            .min_patches = min_patches,
+            .max_patches = @intCast(patches),
+            .max_model_len = max_model_len,
+            .image_token = image_token,
             .video_temporal = temporal,
             .video_target_patches = @intCast(target),
         };
@@ -252,4 +259,39 @@ fn videoNumber(v: ?Value, default: usize) !usize {
     const x = v orelse return default;
     if (x != .integer or x.integer < 0) return error.BadVideoConfig;
     return std.math.cast(usize, x.integer) orelse error.BadVideoConfig;
+}
+
+test "radio config: overflowing ffn, prefix sum and u32 casts refuse cleanly" {
+    const a = std.testing.allocator;
+    const raw_base = @embedFile("fixtures/video_config.json");
+    const cases = [_]struct { section: []const u8, key: []const u8, val: []const u8 }{
+        .{ .section = "vision_config", .key = "hidden_size", .val = "9223372036854775807" },
+        .{ .section = "vision_config", .key = "num_cls_tokens", .val = "9223372036854775807" },
+        .{ .section = "vision_config", .key = "min_num_patches", .val = "4294967296" },
+        .{ .section = "root", .key = "img_context_token_id", .val = "4294967296" },
+    };
+    for (cases) |tc| {
+        var parsed = try std.json.parseFromSlice(Value, a, raw_base, .{});
+        defer parsed.deinit();
+        const v = try std.json.parseFromSlice(Value, a, tc.val, .{});
+        defer v.deinit();
+        const target = if (std.mem.eql(u8, tc.section, "root")) &parsed.value else parsed.value.object.getPtr(tc.section).?;
+        try target.object.put(parsed.arena.allocator(), tc.key, v.value);
+        if (std.mem.eql(u8, tc.key, "hidden_size")) {
+            const r = try std.json.parseFromSlice(Value, a, "64.0", .{});
+            defer r.deinit();
+            try target.object.put(parsed.arena.allocator(), "mlp_ratio", r.value);
+        }
+        if (std.mem.eql(u8, tc.key, "num_cls_tokens")) {
+            try target.object.put(parsed.arena.allocator(), "num_registers", v.value);
+        }
+        const bytes = try std.json.Stringify.valueAlloc(a, parsed.value, .{});
+        defer a.free(bytes);
+        var problem: []const u8 = "";
+        const got = Config.parse(a, bytes, null, &problem);
+        if (got) |_| {
+            if (problem.len > 0) a.free(problem);
+        } else |_| {}
+        try std.testing.expectError(error.BadConfig, got);
+    }
 }

@@ -256,6 +256,18 @@ pub const DsaTreeArgs = extern struct {
     n_heads: u32 = 16,
 };
 
+pub const DsaTreeIxArgs = extern struct {
+    rows: u32,
+    slot: u32,
+    prefix_len: u32,
+    qkv_stride: u32,
+    q_off: u32 = 0,
+    n_heads: u32 = 16,
+    ix_heads: u32 = 4,
+    scores_stride: u32 = 0,
+    ix_w_scale: f32 = 0.04419417382415922,
+};
+
 pub const TreePickArgs = extern struct {
     n_emit: u32 = 0,
     n_next: u32 = 0,

@@ -38,6 +38,7 @@ cd "ffmpeg-$version"
   --disable-avdevice --disable-avfilter --disable-swresample --disable-gpl --disable-nonfree \
   --enable-avcodec --enable-avformat --enable-swscale \
   --enable-decoder=h264,hevc,vp8,vp9,mpeg4 \
+  --enable-encoder=aac \
   --enable-parser=h264,hevc,vp8,vp9,mpeg4video \
   --enable-demuxer=mov,matroska \
   --enable-muxer=mov,mp4,matroska,webm \

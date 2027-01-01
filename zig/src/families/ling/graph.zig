@@ -45,6 +45,10 @@ pub const Modules = struct {
     fq2_dn_any: cuda.Function,
     fq2_dn_epi: cuda.Function,
     fq2_combine: cuda.Function,
+    rmsnorm_2560: cuda.Function,
+    mask_vocab: cuda.Function,
+    bikda: cuda.Function,
+    llada3_shortlist: cuda.Function,
     fp8_experts: cuda.experts.Fp8Experts,
     bf16_experts: cuda.experts.Bf16Experts,
     x3: *Exl3,
@@ -95,6 +99,10 @@ pub const Modules = struct {
         m.fq2_dn_any = try m.mods[4].function("tf_ling_fitq2_moe_dn_any");
         m.fq2_dn_epi = try m.mods[4].function("tf_ling_fitq2_moe_dn_epilogue");
         m.fq2_combine = try m.mods[4].function("tf_ling_fitq2_combine");
+        m.rmsnorm_2560 = try m.mods[4].function("tf_ling_rmsnorm_2560");
+        m.mask_vocab = try m.mods[4].function("tf_ling_mask_vocab");
+        m.bikda = try m.mods[4].function("tf_ling_bikda");
+        m.llada3_shortlist = try m.mods[4].function("tf_ling_llada3_shortlist");
         m.ling = try ops.Kernels.load(d);
         errdefer m.ling.unload();
         m.lane = try cuda.qmmf.Lane.load(d, @intCast(try ctx.attribute(.compute_capability_major)));
@@ -203,6 +211,48 @@ pub const Ops = struct {
         var a: cuda.Args = .{};
         inline for (.{ x, y, out, @as(i64, @intCast(n)) }) |v| a.add(v);
         try cuda.launch.launch(o.m.add, .{ .grid = .{ .x = cdiv(n, 256) }, .block = .{ .x = 256 } }, o.s, &a);
+    }
+
+    /// BF16 RMSNorm on width d: delegates 2560 to ling_glue's tf_ling_rmsnorm_2560, else glue.rmsnorm.
+    pub fn rmsnorm(o: Ops, x: u64, x_stride: usize, w: u64, out: u64, o_stride: usize, eps: f32, rows: usize, d: usize) !void {
+        if (d == 2560) {
+            if (rows == 0) return;
+            var a: cuda.Args = .{};
+            inline for (.{ x, @as(i64, @intCast(x_stride)), w, out, @as(i64, @intCast(o_stride)), eps }) |v| a.add(v);
+            return cuda.launch.launch(o.m.rmsnorm_2560, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, o.s, &a);
+        }
+        return glue.rmsnorm(o.set(), o.s, x, x_stride, w, out, o_stride, null, eps, rows, d);
+    }
+
+    /// Mask [valid_vocab, vocab) and optional mask_token to BF16 -inf (0xFF80) in logits [rows][vocab].
+    pub fn maskVocab(o: Ops, logits: u64, rows: usize, vocab: usize, valid_vocab: usize, mask_token: ?u32) !void {
+        if (rows == 0 or vocab == 0) return;
+        if (valid_vocab > vocab) return error.BadVocabMask;
+        if (mask_token) |mt| if (mt >= vocab) return error.BadVocabMask;
+        const tail = vocab - valid_vocab;
+        const has_mask: usize = if (mask_token != null) 1 else 0;
+        const n = tail + has_mask;
+        if (n == 0) return;
+        const mt_i64: i64 = if (mask_token) |mt| @intCast(mt) else -1;
+        var a: cuda.Args = .{};
+        inline for (.{ logits, @as(i64, @intCast(rows)), @as(i64, @intCast(vocab)), @as(i64, @intCast(valid_vocab)), mt_i64 }) |v| a.add(v);
+        try cuda.launch.launch(o.m.mask_vocab, .{ .grid = .{ .x = cdiv(n, 256), .y = @intCast(rows) }, .block = .{ .x = 256 } }, o.s, &a);
+    }
+
+    /// Read-only LLaDA3 2-pass BiKDA preview over `rows` (1..16) without mutating committed KDA state.
+    pub fn bikda(o: Ops, heads: usize, p: u64, p_stride: usize, b_off: usize, a_in: u64, a_stride: usize, g_in: u64, g_stride: usize, cs: u64, cw_l: u64, cw_r: u64, state_in: u64, a_log: u64, dt_bias: u64, norm_w: u64, eps: f32, lower: f32, rows: usize, out: u64) !void {
+        if (heads == 0 or rows == 0 or rows > 16 or cw_r == 0) return error.BadBikdaArgs;
+        var args: cuda.Args = .{};
+        inline for (.{ @as(c_int, @intCast(heads)), p, @as(c_int, @intCast(p_stride)), @as(c_int, @intCast(b_off)), a_in, @as(c_int, @intCast(a_stride)), g_in, @as(c_int, @intCast(g_stride)), cs, cw_l, cw_r, state_in, a_log, dt_bias, norm_w, eps, lower, @as(c_int, @intCast(rows)), out }) |v| args.add(v);
+        try cuda.launch.launch(o.m.bikda, .{ .grid = .{ .x = @intCast(heads) }, .block = .{ .x = 256 } }, o.s, &args);
+    }
+
+    /// LLaDA3 TVCE top-20 shortlist + full-vocab logsumexp over BF16 logits [rows][vocab].
+    pub fn llada3Shortlist(o: Ops, logits: u64, out_ids: u64, out_lp: u64, rows: usize, vocab: usize) !void {
+        if (rows == 0 or vocab < 512 or (vocab & 255) != 0) return error.BadVocabMask;
+        var args: cuda.Args = .{};
+        inline for (.{ logits, out_ids, out_lp, @as(i64, @intCast(rows)), @as(i64, @intCast(vocab)) }) |v| args.add(v);
+        try cuda.launch.launch(o.m.llada3_shortlist, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, o.s, &args);
     }
 
     /// The head-wise gate: v [rows][heads][dv] times bf16 sigmoid of g [rows][g_stride] column h (cuda.mla).

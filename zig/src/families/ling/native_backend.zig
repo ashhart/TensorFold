@@ -10,6 +10,7 @@ const round = @import("native_round.zig");
 const scratch_mod = @import("native_scratch.zig");
 const Kernels = @import("native_kernels.zig").Kernels;
 const lane_ops = @import("native_backend_lanes.zig");
+const llada3_spec = @import("native_llada3_spec.zig");
 
 pub const gpu_rows: u32 = 2048;
 pub const max_gpu_rows: u32 = 16384;
@@ -50,6 +51,14 @@ const bf16_window_costs = [_]lanes.config.Cost{
     .{ .width = 16, .ms = 102.0 },
 };
 
+const llada3_window_costs = [_]lanes.config.Cost{
+    .{ .width = 1, .ms = 20.0 },
+    .{ .width = 2, .ms = 22.0 },
+    .{ .width = 4, .ms = 26.0 },
+    .{ .width = 8, .ms = 33.0 },
+    .{ .width = 16, .ms = 46.0 },
+};
+
 pub fn configuredPrefillRows() u32 {
     return gpu_rows;
 }
@@ -82,6 +91,7 @@ pub const Metal = struct {
     verify_hidden: mtl.Buffer,
     mtp_hbuf: mtl.Buffer,
     mtp_hping: mtl.Buffer,
+    self_spec: ?*llada3_spec.SelfSpec = null,
     tap_layers: [8]u32 = @splat(0),
     tap_count: usize = 0,
     tap_pipe: ?mtl.Pipeline = null,
@@ -99,8 +109,7 @@ pub const Metal = struct {
     step_ev: mtl.Event,
     step_tick: u64 = 0,
     values: []f32,
-    answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
-    next: u64 = 0,
+    answers: lanes.gpu_full.AnswerRing = .{},
     healthy: std.atomic.Value(bool) = .init(true),
 
     pub fn init(a: std.mem.Allocator, graph: *Graph, device: mtl.Device, queue: mtl.Queue, k: *const Kernels, streams: u32, capacity: u32) !*Metal {
@@ -114,6 +123,8 @@ pub const Metal = struct {
         const c = graph.c;
         const eff_mtp: u32 = if (graph.mtp != null and mtp_drafts_req > 0) @min(mtp_drafts_req, window - 1) else 0;
         const use_mtp = eff_mtp > 0;
+        const use_ss = !use_mtp and graph.hasLlada3SelfSpec() and mtp_drafts_req > 0;
+        const eff_drafts: u32 = if (use_mtp) eff_mtp else if (use_ss) @min(mtp_drafts_req, @min(c.llada3_block_size - 1, window - 1)) else 0;
         var state = try State.init(a, device, c, .{ .slots = streams, .log_rows = window, .max_ctx = capacity, .has_mtp = use_mtp });
         errdefer state.deinit();
         // a TFQ6 pack's routed scratch grows with rows x topk: its rounds are capped at tfq6_rows
@@ -146,12 +157,15 @@ pub const Metal = struct {
         errdefer keepalive_buf.deinit();
         const values = try a.alloc(f32, c.vocab);
         errdefer a.free(values);
+        const self_spec: ?*llada3_spec.SelfSpec = if (use_ss) try llada3_spec.SelfSpec.init(a, device, &c) else null;
+        errdefer if (self_spec) |ss| ss.deinit();
 
         var buffers: std.ArrayList(mtl.Buffer) = .empty;
         defer buffers.deinit(a);
         try graph.buffers(&buffers, a);
         try state.buffers(&buffers, a);
         try scratch.buffers(&buffers, a);
+        if (self_spec) |ss| try ss.buffers(&buffers, a);
         try buffers.appendSlice(a, &.{ last, last_hidden, verify_hidden, mtp_hbuf, mtp_hping, keepalive_buf });
         const resident = try device.residencySet(buffers.items.len);
         errdefer resident.deinit();
@@ -170,7 +184,7 @@ pub const Metal = struct {
             .queue = queue,
             .k = k,
             .batch_rows = eff_batch,
-            .mtp_drafts = eff_mtp,
+            .mtp_drafts = eff_drafts,
             .state = state,
             .scratch = scratch,
             .slots = slots,
@@ -179,6 +193,7 @@ pub const Metal = struct {
             .verify_hidden = verify_hidden,
             .mtp_hbuf = mtp_hbuf,
             .mtp_hping = mtp_hping,
+            .self_spec = self_spec,
             .keepalive_queue = keepalive_queue,
             .keepalive_buf = keepalive_buf,
             .values = values,
@@ -199,6 +214,10 @@ pub const Metal = struct {
 
     pub fn hasMtp(m: *const Metal) bool {
         return m.graph.mtp != null and m.mtp_drafts > 0;
+    }
+
+    pub fn hasLlada3SelfSpec(m: *const Metal) bool {
+        return m.self_spec != null and m.mtp_drafts > 0 and m.graph.hasLlada3SelfSpec();
     }
 
     pub fn keepaliveTarget(m: *const Metal) mtl.keepalive.Target {
@@ -227,6 +246,7 @@ pub const Metal = struct {
         m.keepalive_buf.deinit();
         m.mtp_hping.deinit();
         m.mtp_hbuf.deinit();
+        if (m.self_spec) |ss| ss.deinit();
         m.verify_hidden.deinit();
         m.last_hidden.deinit();
         m.last.deinit();
@@ -239,6 +259,28 @@ pub const Metal = struct {
 
     pub fn facts(m: *const Metal) lanes.Model {
         const use_mtp = m.hasMtp();
+        if (m.hasLlada3SelfSpec()) {
+            return .{
+                .exact_width = window,
+                .hidden_rows = true,
+                .batch_rows = m.batch_rows,
+                .max_streams = @intCast(m.slots.len),
+                .streams_exact = !m.graph.hasTfq6(),
+                .copy_drafts = true,
+                .mtp = true,
+                .speculate = true,
+                .speculate_early = false,
+                .fixed_draft_block = true,
+                .drafts = m.mtp_drafts,
+                .draft_prior = llada3_spec.prior[0..@min(m.mtp_drafts, llada3_spec.prior.len)],
+                .mtp_step_ms = 2.8,
+                .draft_step_ms = 2.8,
+                .plain_guard = false,
+                .draft_streams = false,
+                .window_costs = &llada3_window_costs,
+                .lone_verify_costs = true,
+            };
+        }
         const step_ms: f64 = 1.6;
         return .{
             .exact_width = window,

@@ -442,6 +442,36 @@ test "Hy4-flash compiled libtfgrammar: real marker token IDs agree across whole 
     );
 }
 
+test "xgrammar: XML string parameters with minLength, maxLength, or unknown format stay bounded by their closing tag" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const l = try Lib.open(a);
+    defer l.f.close(l.h);
+    const prop_schemas = [_][]const u8{
+        "{\"type\":\"string\"}",
+        "{\"type\":\"string\",\"minLength\":1}",
+        "{\"type\":\"string\",\"maxLength\":200}",
+        "{\"type\":\"string\",\"format\":\"custom-id\"}",
+        "{\"anyOf\":[{\"type\":\"string\",\"minLength\":1},{\"type\":\"null\"}]}",
+    };
+    const xml_cases = [_]struct { style: tool_grammar.Style, ok: []const u8, past: []const u8 }{
+        .{ .style = .deepseek, .ok = dsml("f", param("x", true, "a<b")), .past = comptime dsml("f", param("x", true, "a")) ++ " extra" },
+        .{ .style = .xml, .ok = "<tool_call>\n<function=f>\n<parameter=x>\na<b\n</parameter>\n</function>\n</tool_call>", .past = "<tool_call>\n<function=f>\n<parameter=x>\na\n</parameter>\n</function>\n</tool_call> extra" },
+        .{ .style = .glm, .ok = "<tool_call>f<arg_key>x</arg_key><arg_value>a<b</arg_value></tool_call>", .past = "<tool_call>f<arg_key>x</arg_key><arg_value>a</arg_value></tool_call> extra" },
+    };
+    for (xml_cases) |c| for (prop_schemas) |ps| {
+        const raw = try std.fmt.allocPrint(a, "[{{\"type\":\"function\",\"function\":{{\"name\":\"f\",\"strict\":true,\"parameters\":{{\"type\":\"object\",\"properties\":{{\"x\":{s}}},\"required\":[\"x\"]}}}}}}]", .{ps});
+        const tools = (try json.parse(a, raw)).ok.array;
+        const text = try tool_grammar.build(a, c.style, tools, false);
+        var err: [512]u8 = undefined;
+        const g = l.f.compile(l.h, @backingInt(lanes.grammar.Kind.structural_tag), text.ptr, text.len, &err, err.len) orelse return error.Compile;
+        defer l.f.free(g);
+        try std.testing.expect(try l.admits(g, c.ok));
+        try std.testing.expect(!try l.admits(g, c.past));
+    };
+}
+
 test {
     _ = @import("recipient_grammar_xgrammar_test.zig");
     _ = @import("structural_tag_xgrammar_test.zig");

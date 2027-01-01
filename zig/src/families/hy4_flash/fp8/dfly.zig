@@ -103,6 +103,20 @@ pub const Weights = struct {
         return @import("sys").environment.read(bool, "TF_HY4_DFLY_FP8_LAYERS", false);
     }
 
+    fn quantizeGroup64(src_bf16: []const u8, src_base: usize, dst_raw: []u8, dst_base: usize) f32 {
+        var vals: [64]f32 = undefined;
+        var amax: f32 = 0.0;
+        for (0..64) |j| {
+            const v = bf16ToF32(src_bf16, src_base + j);
+            vals[j] = v;
+            const av = @abs(v);
+            if (av > amax) amax = av;
+        }
+        const inv: f32 = if (amax > 0.0) 448.0 / amax else 0.0;
+        for (0..64) |j| dst_raw[dst_base + j] = core.exlr8.codec.e4m3FromF32(vals[j] * inv);
+        return if (amax > 0.0) amax / 448.0 else 1.0;
+    }
+
     /// Quantizes BF16 `[n, k]` (`k % 64 == 0`) into 1x64 FP8G for DFly2 drafts; target verify uses BF16 `lm_head`.
     fn packBf16AsFp8g(gpa: std.mem.Allocator, store: *cuda_weights.Weights, bf16_bytes: []const u8, n: usize, k: usize) !qmmf.Weight {
         const npad = cuda.fp8.padded(n);
@@ -116,21 +130,7 @@ pub const Weights = struct {
             const t = r / 64;
             const c = r % 64;
             for (0..kg) |g| {
-                const base = r * k + g * 64;
-                var vals: [64]f32 = undefined;
-                var amax: f32 = 0.0;
-                for (0..64) |j| {
-                    const v = bf16ToF32(bf16_bytes, base + j);
-                    vals[j] = v;
-                    const av = @abs(v);
-                    if (av > amax) amax = av;
-                }
-                const sc: f32 = if (amax > 0.0) amax / 448.0 else 1.0;
-                const inv: f32 = if (amax > 0.0) 448.0 / amax else 0.0;
-                scales[(t * kg + g) * 64 + c] = sc;
-                for (0..64) |j| {
-                    raw[base + j] = core.exlr8.codec.e4m3FromF32(vals[j] * inv);
-                }
+                scales[(t * kg + g) * 64 + c] = quantizeGroup64(bf16_bytes, r * k + g * 64, raw, r * k + g * 64);
             }
         }
         const packed_codes = try gpa.alloc(u8, npad * k);
@@ -144,11 +144,11 @@ pub const Weights = struct {
     /// Validates that `parts` is non-empty and homogeneous; returns true when every part is BF16.
     pub fn layerPartsAreBf16(parts: []const cuda_weights.Part) !bool {
         if (parts.len == 0) return error.UnexpectedTensor;
-        const all_bf16 = parts[0].p == .bf16;
+        const tag = std.meta.activeTag(parts[0].p);
         for (parts[1..]) |q| {
-            if ((q.p == .bf16) != all_bf16) return error.UnexpectedTensor;
+            if (std.meta.activeTag(q.p) != tag) return error.UnexpectedTensor;
         }
-        return all_bf16;
+        return tag == .bf16;
     }
 
     /// Packs stacked BF16 `parts` sliced to `cols` into host 1x64 FP8G buffers; rejects mixed or OOB parts.
@@ -159,7 +159,7 @@ pub const Weights = struct {
         for (parts) |q| {
             const src_t = switch (q.p) {
                 .bf16 => |t| t,
-                .fp8 => return error.UnexpectedTensor,
+                else => return error.UnexpectedTensor,
             };
             if (src_t.dim(1) != width) return error.UnexpectedTensor;
             if (q.rows.len == 0 or q.rows.lo + q.rows.len > src_t.dim(0)) return error.SplitOutOfRange;
@@ -184,20 +184,7 @@ pub const Weights = struct {
                 const t = at / 64;
                 const c = at % 64;
                 for (0..kg) |g| {
-                    const src_base = src_r * width + cols.lo + g * 64;
-                    const dst_base = at * k + g * 64;
-                    var vals: [64]f32 = undefined;
-                    var amax: f32 = 0.0;
-                    for (0..64) |j| {
-                        const v = bf16ToF32(src_t.bytes, src_base + j);
-                        vals[j] = v;
-                        const av = @abs(v);
-                        if (av > amax) amax = av;
-                    }
-                    const sc: f32 = if (amax > 0.0) amax / 448.0 else 1.0;
-                    const inv: f32 = if (amax > 0.0) 448.0 / amax else 0.0;
-                    scales[(t * kg + g) * 64 + c] = sc;
-                    for (0..64) |j| raw[dst_base + j] = core.exlr8.codec.e4m3FromF32(vals[j] * inv);
+                    scales[(t * kg + g) * 64 + c] = quantizeGroup64(src_t.bytes, src_r * width + cols.lo + g * 64, raw, at * k + g * 64);
                 }
                 at += 1;
             }
@@ -232,6 +219,7 @@ pub const Weights = struct {
                 const h = try fp8.read(ck, prefix, n, k, .bf16, null);
                 break :blk .{ .fp8 = .{ .weight = h.weight, .scale_inv = h.scale_inv } };
             },
+            .u32 => .{ .affine = try names.readAffine(ck, prefix, n, k, 64) },
             else => error.UnsupportedQuantization,
         };
     }
@@ -349,17 +337,27 @@ pub const Weights = struct {
 
         var lm_head_fp8: ?qmmf.Weight = null;
         if (fp8_head) {
-            // bf16 as released; an NVFP4 build stores it fp32 (widened bf16), narrowed back exactly.
+            // bf16 as released; NVFP4 stores fp32; dense MLX affine checkpoints store U32 g64.
             const stored = try ck.get("lm_head.weight");
-            const head_t = try ck.expect("lm_head.weight", if (stored.dtype == .f32) .f32 else .bf16, &.{ c.vocab, hidden });
             const n = vsh.len * hidden;
-            if (head_t.dtype == .f32) {
+            if (stored.dtype == .u32) {
+                const aff = try names.readAffine(ck, "lm_head", c.vocab, hidden, 64);
                 const narrow = try gpa.alloc(u16, n);
                 defer gpa.free(narrow);
-                try cuda_head.narrowRows(head_t.bytes[vsh.lo * hidden * 4 ..][0 .. n * 4], narrow);
+                for (0..vsh.len) |ri| {
+                    names.dequantAffineRow(aff, vsh.lo + ri, 0, hidden, narrow[ri * hidden ..][0..hidden]);
+                }
                 lm_head_fp8 = try packBf16AsFp8g(gpa, &store, std.mem.sliceAsBytes(narrow), vsh.len, hidden);
             } else {
-                lm_head_fp8 = try packBf16AsFp8g(gpa, &store, head_t.bytes[vsh.lo * hidden * 2 ..][0 .. n * 2], vsh.len, hidden);
+                const head_t = try ck.expect("lm_head.weight", if (stored.dtype == .f32) .f32 else .bf16, &.{ c.vocab, hidden });
+                if (head_t.dtype == .f32) {
+                    const narrow = try gpa.alloc(u16, n);
+                    defer gpa.free(narrow);
+                    try cuda_head.narrowRows(head_t.bytes[vsh.lo * hidden * 4 ..][0 .. n * 4], narrow);
+                    lm_head_fp8 = try packBf16AsFp8g(gpa, &store, std.mem.sliceAsBytes(narrow), vsh.len, hidden);
+                } else {
+                    lm_head_fp8 = try packBf16AsFp8g(gpa, &store, head_t.bytes[vsh.lo * hidden * 2 ..][0 .. n * 2], vsh.len, hidden);
+                }
             }
         }
 

@@ -33,13 +33,27 @@ const gemma_quote = "<|\"|>";
 
 /// A same-family opener between `from` and `closer` claims that closer: the earlier opener never closed (#6031).
 pub fn openedBefore(text: []const u8, from: usize, closer: usize, opener: []const u8, ci: bool, strings: Strings, code: *reply_code.Scanner) ?usize {
+    return openedBeforeMeasured(text, from, closer, opener, ci, strings, code, null);
+}
+
+fn openedBeforeMeasured(text: []const u8, from: usize, closer: usize, opener: []const u8, ci: bool, strings: Strings, code: *reply_code.Scanner, ws_steps: ?*usize) ?usize {
     var i = from;
     while (i < closer and (text[i] == ' ' or text[i] == '\t' or text[i] == '\r' or text[i] == '\n')) i += 1;
     const json_led = strings == .json and i < closer and (text[i] == '{' or text[i] == '[');
     var quote: tool_json_close.Quote = .{};
+    var stray: ?usize = null;
     while (i < closer) : (i += 1) {
         const ch = text[i];
-        if (json_led and quote.read(ch)) continue;
+        if (json_led) {
+            const was_in_string = quote.in_string;
+            if (was_in_string and stray == null and !quote.escaped and ch == '<') {
+                if (if (ci) std.ascii.startsWithIgnoreCase(text[i..closer], opener) else std.mem.startsWith(u8, text[i..closer], opener)) stray = i;
+            }
+            const in_str = quote.read(ch);
+            // Only look past whitespace on an actual closing-quote transition with a saved candidate: O(n) total work.
+            if (was_in_string and !quote.in_string and stray != null and jsonStringClosed(text, i + 1, closer, ws_steps)) stray = null;
+            if (in_str) continue;
+        }
         if (ch != '<') continue;
         if (strings == .gemma and std.mem.startsWith(u8, text[i..], gemma_quote)) {
             // a string value is data, as the closer search read it: an opener inside it is its text
@@ -61,7 +75,16 @@ pub fn openedBefore(text: []const u8, from: usize, closer: usize, opener: []cons
         }
         if (if (ci) std.ascii.startsWithIgnoreCase(text[i..], opener) else std.mem.startsWith(u8, text[i..], opener)) return i;
     }
-    return null;
+    return if (closer < text.len and json_led and quote.in_string) stray else null;
+}
+
+/// Whether a closing JSON quote at `from - 1` is followed by a valid JSON separator before `limit`.
+fn jsonStringClosed(text: []const u8, from: usize, limit: usize, ws_steps: ?*usize) bool {
+    var j = from;
+    while (j < limit and (text[j] == ' ' or text[j] == '\t' or text[j] == '\r' or text[j] == '\n')) : (j += 1) {
+        if (ws_steps) |steps| steps.* += 1;
+    }
+    return j < limit and (text[j] == ',' or text[j] == ':' or text[j] == '}' or text[j] == ']');
 }
 
 /// The next `<name:tool_call>` before `closer`, as `envelopes` tests it, outside the JSON strings it closes past.
@@ -108,4 +131,60 @@ pub fn jsonLed(text: []const u8, at: usize) bool {
 pub fn nsJsonClose(a: std.mem.Allocator, text: []const u8, s: usize, j: usize) std.mem.Allocator.Error!?usize {
     var c: tool_json_close.Closer = .{ .at = j + 11, .tag = try std.mem.concat(a, u8, &.{ "</", text[s + 1 .. j + 11] }), .spans = false };
     return c.next(text, true);
+}
+
+test "openedBefore: JSON whitespace lookahead stays strictly linear on adversarial whitespace and quotes" {
+    const a = std.testing.allocator;
+    const pad_len: usize = 16_384;
+    const pad = try a.alloc(u8, pad_len);
+    defer a.free(pad);
+    @memset(pad, ' ');
+
+    // 1. Ordinary JSON with long whitespace run and no saved stray opener: zero lookahead steps.
+    {
+        const text = try std.mem.concat(a, u8, &.{ "{\"a\":\"x\"", pad, "}" });
+        defer a.free(text);
+        var code: reply_code.Scanner = .{};
+        var steps: usize = 0;
+        try std.testing.expectEqual(@as(?usize, null), openedBeforeMeasured(text, 0, text.len, "<tool_call>", true, .json, &code, &steps));
+        try std.testing.expectEqual(@as(usize, 0), steps);
+    }
+
+    // 2. Closed string containing literal opener followed by long whitespace before later unclosed string: one pass.
+    {
+        const text = try std.mem.concat(a, u8, &.{ "{\"a\":\"<tool_call>\"", pad, ",\"b\":\"unclosed}</tool_call>" });
+        defer a.free(text);
+        const closer_at = std.mem.indexOf(u8, text, "</tool_call>").?;
+        var code: reply_code.Scanner = .{};
+        var steps: usize = 0;
+        try std.testing.expectEqual(@as(?usize, null), openedBeforeMeasured(text, 0, closer_at, "<tool_call>", true, .json, &code, &steps));
+        try std.testing.expectEqual(pad_len, steps);
+    }
+
+    // 3. Repeated quoted openers separated by whitespace and quotes: total lookahead steps stay <= text.len.
+    {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(a);
+        try buf.appendSlice(a, "[");
+        for (0..256) |_| try buf.appendSlice(a, "{\"k\":\"<tool_call>\"                },");
+        try buf.appendSlice(a, "{\"b\":\"unclosed}</tool_call>");
+        const closer_at = std.mem.indexOf(u8, buf.items, "</tool_call>").?;
+        var code: reply_code.Scanner = .{};
+        var steps: usize = 0;
+        try std.testing.expectEqual(@as(?usize, null), openedBeforeMeasured(buf.items, 0, closer_at, "<tool_call>", true, .json, &code, &steps));
+        try std.testing.expect(steps <= buf.items.len);
+    }
+
+    // 4. Long whitespace before an unclosed string containing a real following call: still finds the call in O(n).
+    {
+        const tail = ",\"b\":\"unclosed}\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"ok\"}}</tool_call>";
+        const text = try std.mem.concat(a, u8, &.{ "{\"a\":\"x\"", pad, tail });
+        defer a.free(text);
+        const closer_at = std.mem.indexOf(u8, text, "</tool_call>").?;
+        const want = std.mem.indexOf(u8, text, "<tool_call>").?;
+        var code: reply_code.Scanner = .{};
+        var steps: usize = 0;
+        try std.testing.expectEqual(@as(?usize, want), openedBeforeMeasured(text, 0, closer_at, "<tool_call>", true, .json, &code, &steps));
+        try std.testing.expect(steps <= text.len);
+    }
 }

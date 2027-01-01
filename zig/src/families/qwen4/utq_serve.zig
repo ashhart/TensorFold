@@ -7,6 +7,13 @@ const st = core.safetensors;
 const quant = core.quant;
 const cfg = @import("config.zig");
 const utq_plan = @import("utq_plan.zig");
+pub const manifest_serve = @import("utq_manifest_serve.zig");
+pub const config = cfg;
+pub const native_admission = @import("native_admission.zig");
+pub const tfq_release = manifest_serve.tfq_release;
+pub const checkUtqGeometry = manifest_serve.checkUtqGeometry;
+pub const checkNativeGeometry = manifest_serve.checkNativeGeometry;
+pub const manifestServingStatus = manifest_serve.manifestServingStatus;
 
 /// Checked scratch buffer byte layout for one Qwen4 UTQ serving session.
 pub const ScratchLayout = struct {
@@ -34,22 +41,7 @@ pub fn hasManifest(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
 }
 
 /// Returns true iff `dir` is a Qwen4 / Qwen4 MoE checkpoint declaring UTQ (`quant_method == "utq"`).
-pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, model_type: []const u8) bool {
-    const is_q4 = std.mem.eql(u8, model_type, "qwen4_moe") or
-        std.mem.eql(u8, model_type, "qwen4_moe_text") or
-        std.mem.eql(u8, model_type, "qwen4_exp") or
-        std.mem.eql(u8, model_type, "qwen4") or
-        std.mem.eql(u8, model_type, "qwen4_text");
-    if (!is_q4) return false;
-    const cfg_path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
-    defer a.free(cfg_path);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20)) catch return false;
-    defer a.free(bytes);
-    var p: cfg.Problem = .{};
-    var c = cfg.parse(a, bytes, &p) catch return false;
-    defer c.deinit();
-    return c.quant.mode == .utq;
-}
+pub const matches = manifest_serve.matches;
 
 fn rejectErr(p: *cfg.Problem, prefix: []const u8, err: anyerror) error{UnsupportedQwen4} {
     var buf: [256]u8 = undefined;
@@ -57,19 +49,20 @@ fn rejectErr(p: *cfg.Problem, prefix: []const u8, err: anyerror) error{Unsupport
     return p.reject(msg);
 }
 
-/// Verifies `utq_config.json`, rejects competing markers, enforces complete packaging, and validates Qwen4 roles.
-pub fn verifyOpen(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !void {
+/// Verifies `utq_config.json`, rejects competing markers, enforces complete packaging, and returns the verified plan.
+pub fn verifyOpenPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !utq.plan.CheckpointPlan {
     if (c.experts == 0 or c.tie_embeddings) return p.reject("UTQ requires untied Qwen4 MoE weights");
     utq_plan.rejectCompetingMarkers(a, io, dir) catch return p.reject("UTQ refuses mixed quantization markers");
     var info = utq.manifest_info.inspectManifest(a, io, dir) catch |err| return rejectErr(p, "UTQ manifest refused", err);
     defer info.deinit();
     if (info.packaging_mode != .complete) return p.reject("UTQ requires packaging_mode=complete");
     if (info.unsupported_features.len > 0) return p.reject(info.unsupported_features[0]);
-    for (info.required_features) |feat| {
-        if (std.mem.eql(u8, feat, "embedding")) return p.reject("UTQ compressed embed_tokens is not supported yet");
+    const cfg_ple: ?[]const u8 = if (c.text.get("ple_embedding_dtype")) |v| (if (v == .string) v.string else null) else null;
+    if (info.ple_embedding_dtype) |mp| {
+        if (cfg_ple == null or !std.mem.eql(u8, mp, cfg_ple.?)) return p.reject("ple_embedding_dtype");
     }
     var cp = utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false }) catch |err| return rejectErr(p, "UTQ checkpoint plan failed", err);
-    defer cp.deinit();
+    errdefer cp.deinit();
     const shape: utq_plan.ModelShape = .{
         .layers = c.layers,
         .hidden = c.hidden,
@@ -83,7 +76,15 @@ pub fn verifyOpen(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const c
     };
     var adm = utq_plan.admitQwen4(a, io, dir, &cp, shape, 1, false) catch |err| return rejectErr(p, "UTQ Qwen4 admission failed", err);
     defer adm.deinit(a);
-    if (adm.embed_source != .bf16_passthrough) return p.reject("UTQ serving currently requires BF16 passthrough embed_tokens");
+    if (adm.embed_source != .bf16_passthrough and adm.embed_source != .utq_trellis)
+        return p.reject("UTQ serving requires BF16 passthrough or trellis embed_tokens");
+    return cp;
+}
+
+/// Verifies `utq_config.json`, rejects competing markers, enforces complete packaging, and validates Qwen4 roles.
+pub fn verifyOpen(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !void {
+    var cp = try verifyOpenPlan(a, io, dir, c, p);
+    cp.deinit();
 }
 
 pub fn isPacked(map: st.Header, name: []const u8) bool {
@@ -117,24 +118,35 @@ fn sameShape(e: st.Entry, dtype: st.DType, dims: []const usize) bool {
 }
 
 /// Validates a `utq.v1` trellis header (`trellis`, `scales`, optional `signs`) against expected `(e, n, k)`.
-pub fn validatePackedHeader(map: st.Header, name: []const u8, e: usize, n: usize, k: usize, p: *cfg.Problem) !void {
+pub fn validatePackedHeader(
+    map: st.Header,
+    name: []const u8,
+    e: usize,
+    n: usize,
+    k: usize,
+    allow_extended_rates: bool,
+    p: *cfg.Problem,
+) !void {
     var buf: [320]u8 = undefined;
     if (n == 0 or k == 0 or n % 32 != 0 or k % 128 != 0) return p.reject(name);
+    const extended = allow_extended_rates and e == 0;
+    const min_bpw: usize = if (extended) 2 else 3;
+    const max_bpw: usize = if (extended) 16 else 12;
     const uniform = map.get(try std.fmt.bufPrint(&buf, "{s}.trellis", .{name}));
     const flat = map.get(try std.fmt.bufPrint(&buf, "{s}.trellis_flat", .{name}));
     if (flat) |t| {
         const tiles = try std.math.mul(usize, n / 32, k / 8);
         const unit = try std.math.mul(usize, tiles, 4);
         if (e == 0 or uniform != null or !sameShape(t, .u32, &.{t.shape[0]}) or
-            t.shape[0] % unit != 0 or t.shape[0] / unit < try std.math.mul(usize, e, 3) or
-            t.shape[0] / unit > try std.math.mul(usize, e, 12))
+            t.shape[0] % unit != 0 or t.shape[0] / unit < try std.math.mul(usize, e, min_bpw) or
+            t.shape[0] / unit > try std.math.mul(usize, e, max_bpw))
             return p.reject(name);
     } else {
         const t = uniform orelse return p.reject(name);
         const d: usize = @intFromBool(e != 0);
         const nw = t.shape[d + 2];
         const dims = [_]usize{ e, n / 32, k / 8, nw };
-        if (nw < 12 or nw > 48 or nw % 4 != 0 or !sameShape(t, .u32, dims[1 - d ..])) return p.reject(name);
+        if (nw < min_bpw * 4 or nw > max_bpw * 4 or nw % 4 != 0 or !sameShape(t, .u32, dims[1 - d ..])) return p.reject(name);
     }
     for ([_][]const u8{ "expert_bpw_x2", "expert_codebook_id" }) |suffix| {
         const key = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, suffix });
@@ -168,8 +180,8 @@ pub fn validateInt8Header(map: st.Header, name: []const u8, n: usize, k: usize, 
 }
 
 /// Marks a packed UTQ trellis tensor (`trellis`, `scales`, optional `signs`) as admitted in `HeaderSink`.
-pub fn markPacked(s: anytype, name: []const u8, e: usize, n: usize, k: usize) !void {
-    try validatePackedHeader(s.map, name, e, n, k, s.p);
+pub fn markPacked(s: anytype, name: []const u8, e: usize, n: usize, k: usize, allow_extended_rates: bool) !void {
+    try validatePackedHeader(s.map, name, e, n, k, allow_extended_rates, s.p);
     var buf: [320]u8 = undefined;
     const flat = try std.fmt.bufPrint(&buf, "{s}.trellis_flat", .{name});
     if (s.map.contains(flat)) {
@@ -196,7 +208,7 @@ pub fn markExperts(s: anytype, c: *const cfg.Config, prefix: []const u8) !void {
     for (0..c.layers) |layer| {
         for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, 0..) |part, i| {
             const name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.mlp.experts.{s}", .{ prefix, layer, part });
-            try markPacked(s, name, c.experts, if (i == 2) c.hidden else c.intermediate, if (i == 2) c.intermediate else c.hidden);
+            try markPacked(s, name, c.experts, if (i == 2) c.hidden else c.intermediate, if (i == 2) c.intermediate else c.hidden, false);
         }
     }
 }
@@ -362,28 +374,86 @@ test "utq_serve: openBytes refuses unsupported backends and missing UtqWeights f
     try std.testing.expectEqualStrings("UTQ backend unavailable", p.name());
 }
 
-test "utq_serve: verifyOpen refuses non-BF16 embed_tokens storage fail-closed" {
+test "utq_serve: verifyOpen refuses int8_gs64 embed_tokens storage fail-closed" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    // Minimal shard with int8_gs64 embed_tokens (must be refused by verifyOpen).
-    const hdr = "{\"embed_tokens.weight\":{\"dtype\":\"I8\",\"shape\":[32,128],\"data_offsets\":[0,4096]}," ++
-        "\"embed_tokens.weight_scale\":{\"dtype\":\"F16\",\"shape\":[32,2],\"data_offsets\":[4096,4224]}," ++
-        "\"lm_head.weight\":{\"dtype\":\"BF16\",\"shape\":[32,128],\"data_offsets\":[4224,12416]}}";
-    var buf = try gpa.alloc(u8, 8 + hdr.len + 12416);
-    defer gpa.free(buf);
-    std.mem.writeInt(u64, buf[0..8], hdr.len, .little);
-    @memcpy(buf[8..][0..hdr.len], hdr);
-    @memset(buf[8 + hdr.len ..], 0);
-    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = buf });
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(buf, &digest, .{});
-    const sha = std.fmt.bytesToHex(digest, .lower);
-    const manifest = try std.fmt.allocPrint(gpa, "{{\"format\":\"utq.v1\",\"packaging_mode\":\"complete\",\"required_features\":[\"int8_gs64\"]," ++
-        "\"bit_order\":\"lsb_ring\",\"tile_shape\":\"32x8\",\"hadamard_block\":128,\"rot_out\":false,\"tail_bite\":true," ++
-        "\"signs_dtype\":\"packed_1bit_u32\",\"scales_dtype\":\"fp32\",\"lut_dtype\":\"int8\",\"lut_unit_scale\":0.0078125," ++
-        "\"model_fingerprint\":\"fp\",\"shards\":[{{\"file\":\"model.safetensors\",\"sha256\":\"{s}\",\"bytes\":{d}}}]}}", .{ sha, buf.len });
+
+    const moe_w: usize = 2 * 4 * 16 * 24 * 4;
+    const moe_s: usize = 2 * 128 * 4;
+    const g_bytes: usize = 16;
+    const o0: usize = 0;
+    const o1 = o0 + moe_w;
+    const o2 = o1 + moe_s;
+    const o3 = o2 + g_bytes;
+    const o4 = o3 + moe_w;
+    const o5 = o4 + moe_s;
+    const o6 = o5 + moe_w;
+    const o7 = o6 + moe_s;
+    const utq_total = o7 + g_bytes;
+    const utq_hdr = try std.fmt.allocPrint(
+        gpa,
+        "{{\"__metadata__\":{{\"format\":\"utq.v1\",\"mul_const\":\"0x6B859E4D\",\"bit_order\":\"lsb_ring\"," ++
+            "\"codebook_id\":\"0\",\"bpw_x2\":\"6\",\"min_reader_version\":\"1\"," ++
+            "\"required_features_json\":\"[\\\"lsb_ring\\\"]\"," ++
+            "\"kind_map_json\":\"{{\\\"model.layers.0.mlp.experts.gate_proj\\\":\\\"moe\\\"," ++
+            "\\\"model.layers.0.mlp.experts.up_proj\\\":\\\"moe\\\"," ++
+            "\\\"model.layers.0.mlp.experts.down_proj\\\":\\\"moe\\\"}}\"," ++
+            "\"signs_alias_json\":\"{{\\\"model.layers.0.mlp.experts.up_proj\\\":\\\"model.layers.0.mlp.experts.gate_proj.signs\\\"}}\"}}," ++
+            "\"model.layers.0.mlp.experts.gate_proj.trellis\":{{\"dtype\":\"U32\",\"shape\":[2,4,16,24],\"data_offsets\":[{d},{d}]}}," ++
+            "\"model.layers.0.mlp.experts.gate_proj.scales\":{{\"dtype\":\"F32\",\"shape\":[2,128],\"data_offsets\":[{d},{d}]}}," ++
+            "\"model.layers.0.mlp.experts.gate_proj.signs\":{{\"dtype\":\"U32\",\"shape\":[4],\"data_offsets\":[{d},{d}]}}," ++
+            "\"model.layers.0.mlp.experts.up_proj.trellis\":{{\"dtype\":\"U32\",\"shape\":[2,4,16,24],\"data_offsets\":[{d},{d}]}}," ++
+            "\"model.layers.0.mlp.experts.up_proj.scales\":{{\"dtype\":\"F32\",\"shape\":[2,128],\"data_offsets\":[{d},{d}]}}," ++
+            "\"model.layers.0.mlp.experts.down_proj.trellis\":{{\"dtype\":\"U32\",\"shape\":[2,4,16,24],\"data_offsets\":[{d},{d}]}}," ++
+            "\"model.layers.0.mlp.experts.down_proj.scales\":{{\"dtype\":\"F32\",\"shape\":[2,128],\"data_offsets\":[{d},{d}]}}," ++
+            "\"model.layers.0.mlp.experts.down_proj.signs\":{{\"dtype\":\"U32\",\"shape\":[4],\"data_offsets\":[{d},{d}]}}}}",
+        .{ o0, o1, o1, o2, o2, o3, o3, o4, o4, o5, o5, o6, o6, o7, o7, utq_total },
+    );
+    defer gpa.free(utq_hdr);
+    var utq_buf = try gpa.alloc(u8, 8 + utq_hdr.len + utq_total);
+    defer gpa.free(utq_buf);
+    std.mem.writeInt(u64, utq_buf[0..8], utq_hdr.len, .little);
+    @memcpy(utq_buf[8..][0..utq_hdr.len], utq_hdr);
+    @memset(utq_buf[8 + utq_hdr.len ..], 0);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model-utq.safetensors", .data = utq_buf });
+    var ud: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(utq_buf, &ud, .{});
+    const utq_sha = std.fmt.bytesToHex(ud, .lower);
+
+    const pt_hdr = "{\"__metadata__\":{\"utq_role\":\"passthrough\",\"required_features_json\":\"[\\\"int8_gs64\\\"]\"}," ++
+        "\"model.layers.0.mlp.gate.weight\":{\"dtype\":\"BF16\",\"shape\":[2,128],\"data_offsets\":[0,512]}," ++
+        "\"model.embed_tokens.weight\":{\"dtype\":\"I8\",\"shape\":[32,128],\"data_offsets\":[512,4608]}," ++
+        "\"model.embed_tokens.weight_scale\":{\"dtype\":\"F16\",\"shape\":[32,2],\"data_offsets\":[4608,4736]}," ++
+        "\"lm_head.weight\":{\"dtype\":\"BF16\",\"shape\":[32,128],\"data_offsets\":[4736,12928]}}";
+    var pt_buf = try gpa.alloc(u8, 8 + pt_hdr.len + 12928);
+    defer gpa.free(pt_buf);
+    std.mem.writeInt(u64, pt_buf[0..8], pt_hdr.len, .little);
+    @memcpy(pt_buf[8..][0..pt_hdr.len], pt_hdr);
+    @memset(pt_buf[8 + pt_hdr.len ..], 0);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model-pt.safetensors", .data = pt_buf });
+    var pd: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(pt_buf, &pd, .{});
+    const pt_sha = std.fmt.bytesToHex(pd, .lower);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"quantization_config\":{\"quant_method\":\"utq\",\"required_features\":[\"lsb_ring\",\"int8_gs64\"]}}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data = "{}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "LICENSE", .data = "Apache-2.0\n" });
+    const manifest = try std.fmt.allocPrint(
+        gpa,
+        "{{\"schema_version\":\"utq.v1\",\"min_reader_version\":1,\"mul_const\":\"0x6B859E4D\"," ++
+            "\"bit_order\":\"lsb_ring\",\"tile_shape\":\"32x8\",\"hadamard_block\":128,\"rot_out\":false," ++
+            "\"tail_bite\":true,\"signs_dtype\":\"packed_1bit_u32\",\"packaging_mode\":\"complete\"," ++
+            "\"required_features\":[\"lsb_ring\",\"int8_gs64\"],\"int8_gs64_tensors\":[\"model.embed_tokens.weight\"],\"passthrough_shards\":[\"model-pt.safetensors\"]," ++
+            "\"shard_sha256\":{{\"model-utq.safetensors\":\"{s}\",\"model-pt.safetensors\":\"{s}\"}}," ++
+            "\"tensors\":{{" ++
+            "\"model.layers.0.mlp.experts.gate_proj\":{{\"kind\":\"moe\",\"bpw_x2\":6,\"codebook_id\":0,\"shape\":[2,128,128],\"shard\":\"model-utq.safetensors\"}}," ++
+            "\"model.layers.0.mlp.experts.up_proj\":{{\"kind\":\"moe\",\"bpw_x2\":6,\"codebook_id\":0,\"shape\":[2,128,128],\"shard\":\"model-utq.safetensors\",\"signs_alias\":\"model.layers.0.mlp.experts.gate_proj.signs\"}}," ++
+            "\"model.layers.0.mlp.experts.down_proj\":{{\"kind\":\"moe\",\"bpw_x2\":6,\"codebook_id\":0,\"shape\":[2,128,128],\"shard\":\"model-utq.safetensors\"}}" ++
+            "}}}}",
+        .{ utq_sha, pt_sha },
+    );
     defer gpa.free(manifest);
     try tmp.dir.writeFile(io, .{ .sub_path = "utq_config.json", .data = manifest });
     const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
@@ -399,8 +469,10 @@ test "utq_serve: verifyOpen refuses non-BF16 embed_tokens storage fail-closed" {
     c.streams = 1;
     c.context = 256;
     c.tie_embeddings = false;
+    c.text = .empty;
     var p: cfg.Problem = .{};
     try std.testing.expectError(error.UnsupportedQwen4, verifyOpen(gpa, io, dir, &c, &p));
+    try std.testing.expectEqualStrings("UTQ serving requires BF16 passthrough or trellis embed_tokens", p.name());
 }
 
 test "utq_serve: validatePackedHeader enforces k/8 tiles and native_admission refuses without backend" {
@@ -411,12 +483,29 @@ test "utq_serve: validatePackedHeader enforces k/8 tiles and native_admission re
         "\"w.scales\":{\"dtype\":\"F32\",\"shape\":[64],\"data_offsets\":[2048,2304]}}";
     const ok_map = try st.parseHeader(a, ok_hdr, 2304);
     var p: cfg.Problem = .{};
-    try validatePackedHeader(ok_map, "w", 0, 64, 128, &p);
+    try validatePackedHeader(ok_map, "w", 0, 64, 128, false, &p);
     // Wrong k/8 dimension (15 instead of 16) must be refused.
     const bad_hdr = "{\"w.trellis\":{\"dtype\":\"U32\",\"shape\":[2,15,16],\"data_offsets\":[0,1920]}," ++
         "\"w.scales\":{\"dtype\":\"F32\",\"shape\":[64],\"data_offsets\":[1920,2176]}}";
     const bad_map = try st.parseHeader(a, bad_hdr, 2176);
-    try std.testing.expectError(error.UnsupportedQwen4, validatePackedHeader(bad_map, "w", 0, 64, 128, &p));
+    try std.testing.expectError(error.UnsupportedQwen4, validatePackedHeader(bad_map, "w", 0, 64, 128, false, &p));
+    for ([_]usize{ 8, 12, 48, 64 }) |nw| {
+        const w_bytes = 2 * 16 * nw * 4;
+        const h = try std.fmt.allocPrint(a, "{{\"w.trellis\":{{\"dtype\":\"U32\",\"shape\":[2,16,{d}],\"data_offsets\":[0,{d}]}},\"w.scales\":{{\"dtype\":\"F32\",\"shape\":[64],\"data_offsets\":[{d},{d}]}}}}", .{ nw, w_bytes, w_bytes, w_bytes + 256 });
+        const m = try st.parseHeader(a, h, w_bytes + 256);
+        try validatePackedHeader(m, "w", 0, 64, 128, true, &p);
+        if (nw == 12 or nw == 48) {
+            try validatePackedHeader(m, "w", 0, 64, 128, false, &p);
+        } else {
+            try std.testing.expectError(error.UnsupportedQwen4, validatePackedHeader(m, "w", 0, 64, 128, false, &p));
+        }
+    }
+    for ([_]usize{ 4, 68 }) |nw| {
+        const w_bytes = 2 * 16 * nw * 4;
+        const h = try std.fmt.allocPrint(a, "{{\"w.trellis\":{{\"dtype\":\"U32\",\"shape\":[2,16,{d}],\"data_offsets\":[0,{d}]}},\"w.scales\":{{\"dtype\":\"F32\",\"shape\":[64],\"data_offsets\":[{d},{d}]}}}}", .{ nw, w_bytes, w_bytes, w_bytes + 256 });
+        const m = try st.parseHeader(a, h, w_bytes + 256);
+        try std.testing.expectError(error.UnsupportedQwen4, validatePackedHeader(m, "w", 0, 64, 128, true, &p));
+    }
 
     // Admission refuses UTQ up front on every backend until a serving backend lands.
     const adm = @import("native_admission.zig");

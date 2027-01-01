@@ -117,6 +117,14 @@ pub const GroupProj = struct {
     ldo: usize,
 };
 
+/// Shape-only Split-K factor in `1..8` (never depends on `rows`): one K-sum order at any batch.
+pub fn pickSplitKShape(n: u32, k: u32) u32 {
+    if (n < 128 or k < 256) return 1;
+    const nbr: u32 = n >> 7;
+    if (nbr >= 128) return 1;
+    return @max(@as(u32, 1), @min(@as(u32, 8), @min((128 + nbr - 1) / nbr, k >> 7)));
+}
+
 /// Picks Split-K factor in `1..8` to saturate SMs on low-batch decode while bounding partials.
 pub fn pickSplitK(n: u32, k: u32, rows: usize) u32 {
     if (rows == 0 or rows > 4 or n < 128 or k < 256) return 1;
@@ -412,7 +420,7 @@ pub const Kernels = struct {
 
     /// A16 decode reading weights once for 2-8 rows, matching one-row bytes; rates 1-2 and mixed go row by row.
     pub fn matvecDecodeA16Rows(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, split_k_req: u32, in_f32: bool, out_f32: bool) !void {
-        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k, 1) else @min(split_k_req, w.k >> 7);
+        const split_k: u32 = if (split_k_req == 0) pickSplitKShape(w.n, w.k) else @min(split_k_req, w.k >> 7);
         if (rows <= 1 or w.prefersA8() or w.isMixed() or w.rate_x2 < 3) return k.matvecDecodeA16(stream, w, x, ldx, out, ldo, rows, split_k, in_f32, out_f32);
         if (w.n == 0 or w.k == 0 or (w.n % 128) != 0 or (w.k % 128) != 0 or ldx < w.effK() or ldo < w.effN()) return error.InvalidTfq6Geometry;
         const parts_ptr = try k.requirePartials(rows, w.n, split_k);
@@ -429,7 +437,7 @@ pub const Kernels = struct {
     pub fn matvecDecodeA8FromQuant(k: *const Kernels, stream: Stream, w: DenseWeight, x_i8: u64, x_sc: u64, out: u64, ldo: usize, rows: usize, split_k_req: u32, out_f32: bool) !void {
         if (!w.prefersA8()) return error.Tfq6A8FlagRequired;
         if (rows == 0 or w.n == 0 or w.k == 0 or (w.n % 128) != 0 or (w.k % 128) != 0 or ldo < w.effN()) return error.InvalidTfq6Geometry;
-        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k, rows) else @min(split_k_req, w.k >> 7);
+        const split_k: u32 = if (split_k_req == 0) pickSplitKShape(w.n, w.k) else @min(split_k_req, w.k >> 7);
         const parts_ptr = try k.requirePartials(rows, w.n, split_k);
         var a: launch_.Args = .{};
         a.add(w.words);

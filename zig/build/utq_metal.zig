@@ -124,7 +124,11 @@ pub fn wire(b: *std.Build, parent: *std.Build.Step, utq_mod: *std.Build.Module) 
         },
     });
     const store_step = b.step("test-utq-metal-store-gpu", "Run live Apple Silicon GPU tests for the UTQ Metal shard store and kernels");
-    for ([_][]const u8{ "zig/tests/contract/metal_utq_store_gpu.zig", "zig/tests/contract/metal_utq_kernels_gpu.zig" }) |path| {
+    for ([_][]const u8{
+        "zig/tests/contract/metal_utq_store_gpu.zig",
+        "zig/tests/contract/metal_utq_kernels_gpu.zig",
+        "zig/tests/contract/metal_utq_pe_perf_gpu.zig",
+    }) |path| {
         const mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = host,

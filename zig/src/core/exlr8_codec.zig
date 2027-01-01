@@ -52,9 +52,11 @@ pub fn scaleQuantized(value: f32, exponent: u8) f32 {
     const a = bits & 0x7fffffff;
     const sign = bits & 0x80000000;
     if (a == 0 or a >= 0x7f800000) return value;
+    if (a < 0x00800000) return std.math.ldexp(value, @as(i32, exponent) - 127);
     const e = @as(i32, @intCast(a >> 23)) + @as(i32, exponent) - 127;
     if (e >= 255) return @bitCast(sign | 0x7f800000);
     if (e > 0) return @bitCast(sign | (@as(u32, @intCast(e)) << 23) | (a & 0x7fffff));
+    if (e <= -23) return @bitCast(sign);
     return @bitCast(sign | (((a & 0x7fffff) | 0x800000) >> @as(u5, @intCast(1 - e))));
 }
 
@@ -251,4 +253,15 @@ test "a reconstruction of one sign-only block is the transform of T, divided by 
         const sign: f64 = if ((@popCount(i & 3) + @popCount(j & 5)) % 2 == 0) 1 else -1;
         try std.testing.expectEqual(sign * 2.0 / 128.0, w[i * 128 + j]);
     };
+}
+
+test "scaleQuantized flushes deep underflow exponents to signed zero without panicking" {
+    const tiny_pos = scaleQuantized(@as(f32, 0x1p-35), 0);
+    try std.testing.expectEqual(@as(u32, 0x00000000), @as(u32, @bitCast(tiny_pos)));
+    const tiny_neg = scaleQuantized(@as(f32, -0x1p-35), 0);
+    try std.testing.expectEqual(@as(u32, 0x80000000), @as(u32, @bitCast(tiny_neg)));
+    const subnormal: f32 = @bitCast(@as(u32, 1));
+    try std.testing.expectEqual(@as(u32, 0x00000000), @as(u32, @bitCast(scaleQuantized(subnormal, 0))));
+    // Normal in-range subnormal shift (e = -9 -> shift 10) remains exact.
+    try std.testing.expectEqual(@as(f32, 0x1p-136), scaleQuantized(e4m3Value(0x01), 0));
 }

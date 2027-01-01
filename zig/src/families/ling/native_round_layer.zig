@@ -145,7 +145,7 @@ pub fn linearProjRows(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
     k.rows(e, in, .{ .buf = w.bf16 }, out, f32_out, .{ .K = K, .N = N, .rows = rows_n, .x_stride = x_stride, .y_stride = y_stride });
 }
 
-fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, e: mtl.ComputeEncoder, li: u32, a: *const @import("native_graph.zig").MlaWeights, mla_cache_addr: u64, rows_n: u32, nseg: u32, mrows_ref: Ref, angles_ref: Ref) void {
+fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, e: mtl.ComputeEncoder, li: u32, a: *const @import("native_graph.zig").MlaWeights, mla_cache_addr: u64, rows_n: u32, nseg: u32, mrows_ref: Ref, mrows_attend_ref: Ref, angles_ref: Ref) void {
     const c = &g.c;
     const H = c.hidden;
     const xin = sc.ref("xin");
@@ -294,9 +294,9 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
             r0 += rc;
         }
     } else {
-        k.mlaAttend(e, sc.ref("q"), sc.ref("qlat"), mrows_ref, sc.ref("partial"), ma);
+        k.mlaAttend(e, sc.ref("q"), sc.ref("qlat"), mrows_attend_ref, sc.ref("partial"), ma);
         e.barrier();
-        k.mlaMerge(e, sc.ref("partial"), mrows_ref, sc.ref("olat"), ma);
+        k.mlaMerge(e, sc.ref("partial"), mrows_attend_ref, sc.ref("olat"), ma);
         e.barrier();
     }
 
@@ -307,6 +307,10 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
 }
 
 pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, e: mtl.ComputeEncoder, li: u32, w: *const Layer, mla_cache_addr: u64, rows_n: u32, nseg: u32, mrows_ref: Ref, angles_ref: Ref) void {
+    encodeLayerPreMoeOpts(k, g, sc, st, e, li, w, mla_cache_addr, rows_n, nseg, mrows_ref, mrows_ref, angles_ref, false);
+}
+
+fn encodeLayerPreMoeOpts(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, e: mtl.ComputeEncoder, li: u32, w: *const Layer, mla_cache_addr: u64, rows_n: u32, nseg: u32, mrows_ref: Ref, mrows_attend_ref: Ref, angles_ref: Ref, bidir: bool) void {
     const c = &g.c;
     const H = c.hidden;
     const xin = sc.ref("xin");
@@ -322,7 +326,9 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
             });
             e.barrier();
             const kda_a = kernels.KdaArgs{ .heads = c.kda_heads, .head0 = 0, .proj_stride = 3 * W, .gate_stride = W, .out_stride = W, .log_rows = st.limits.log_rows, .lower_bound = c.lower_bound, .eps = c.eps };
-            if (sc.kda_fast_prefill) {
+            if (bidir) {
+                k.bikdaPreview(e, sc.ref("proj"), sc.ref("f"), sc.ref("braw"), sc.ref("g2"), sc.ref("y"), sc.ref("kseg"), nseg, st.kdaState(li), a.bikda_ptrs.?, kda_a);
+            } else if (sc.kda_fast_prefill) {
                 k.kdaPrefill(e, sc.ref("proj"), sc.ref("f"), sc.ref("braw"), sc.ref("g2"), sc.ref("y"), sc.ref("kseg"), sc.work_sc, rows_n, st.kdaState(li), a.ptrs, kda_a);
             } else {
                 k.kdaDecodeVsplit(e, sc.ref("proj"), sc.ref("f"), sc.ref("braw"), sc.ref("g2"), sc.ref("y"), sc.ref("kseg"), sc.work_sc, rows_n, nseg, st.kdaState(li), a.ptrs, kda_a);
@@ -331,7 +337,7 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
             linearProjRows(k, g, sc, e, sc.ref("y"), a.o, sc.ref("delta"), rows_n, W, H, W, H, false);
             e.barrier();
         },
-        .mla => |*a| encodeMlaAttention(k, g, sc, st, e, li, a, mla_cache_addr, rows_n, nseg, mrows_ref, angles_ref),
+        .mla => |*a| encodeMlaAttention(k, g, sc, st, e, li, a, mla_cache_addr, rows_n, nseg, mrows_ref, mrows_attend_ref, angles_ref),
     }
 
     k.addRmsNorm(e, sc.ref("x"), sc.ref("delta"), .{ .buf = w.post_norm }, xin, rows_n, .{ .D = H, .x_stride = H, .y_stride = H, .eps = c.eps });
@@ -465,7 +471,7 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
                 },
                 .bf16 => |bf| {
                     e.useResource(bf.slab, mtl.ResourceUsage.read);
-                    k.bf16Moe(e, xin, .{ .buf = bf.desc }, sc.ref("tids"), sc.ref("tw"), sc.ref("bf16_act"), sc.ref("sh"), sc.ref("delta"), .{
+                    k.bf16Moe(e, xin, .{ .buf = bf.desc }, sc.ref("tids"), sc.ref("tw"), sc.ref("bf16_act"), sc.ref("sh"), sc.ref("delta"), sc.fp8ScratchRows(c, rows_n), .{
                         .rows = rows_n,
                         .hidden = H,
                         .inter = c.moe_inter,
@@ -498,6 +504,16 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
             }
             e.barrier();
         },
+    }
+}
+
+pub fn encodeLayerBidir(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, e: mtl.ComputeEncoder, li: u32, w: *const Layer, next_in_norm: ?mtl.Buffer, mla_cache_addr: u64, rows_n: u32, nseg: u32, mrows_ref: Ref, mrows_attend_ref: Ref, angles_ref: Ref) void {
+    encodeLayerPreMoeOpts(k, g, sc, st, e, li, w, mla_cache_addr, rows_n, nseg, mrows_ref, mrows_attend_ref, angles_ref, true);
+    encodeLayerLocalMoe(k, g, sc, e, li, w, rows_n, false);
+    if (next_in_norm) |next_w| {
+        const H = g.c.hidden;
+        k.addRmsNorm(e, sc.ref("x"), sc.ref("delta"), .{ .buf = next_w }, sc.ref("xin"), rows_n, .{ .D = H, .x_stride = H, .y_stride = H, .eps = g.c.eps });
+        e.barrier();
     }
 }
 

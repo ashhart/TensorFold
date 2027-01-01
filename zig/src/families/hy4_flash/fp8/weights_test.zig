@@ -197,3 +197,99 @@ test "bf16 fused experts: gate rows then up rows of gate_up_proj, down's inputs,
     bad.down = tensor(.bf16, &.{ e, l, full / 2 }, std.mem.sliceAsBytes(&dn)[0 .. e * l * full]);
     try testing.expectError(error.UnexpectedTensor, cw.hostBf16Experts(a, bad, .{ .lo = 0, .len = 32 }));
 }
+
+test "MLX affine 6-bit and 4-bit g64 widen bit-identically into BF16 lane tiles without FP8 requantization" {
+    const a = testing.allocator;
+    const n: usize = 64;
+    const k: usize = 128;
+    const row_words = k * 6 / 32; // 24 u32 words per row
+    var words: [n * row_words]u32 = @splat(0);
+    var scales: [n * 2]u16 = undefined;
+    var biases: [n * 2]u16 = undefined;
+    var expected_bf16: [n * k]u16 = undefined;
+    for (0..n) |r| {
+        for (0..2) |g| {
+            const s16: u16 = if (r == 0 and g == 0) 0x3F81 else core.bf16_round.bits(0.0625 * @as(f32, @floatFromInt(1 + (r + g) % 4)));
+            const b16: u16 = if (r == 0 and g == 0) 0x3C01 else core.bf16_round.bits(-1.5 + 0.25 * @as(f32, @floatFromInt(g)));
+            scales[r * 2 + g] = s16;
+            biases[r * 2 + g] = b16;
+            const sf = core.bf16_round.value(s16);
+            const bf = core.bf16_round.value(b16);
+            for (0..64) |j| {
+                const col = g * 64 + j;
+                const code: u32 = @intCast((r * 7 + col * 5) % 64);
+                const bit = col * 6;
+                const wi = r * row_words + bit / 32;
+                const sh: u5 = @intCast(bit % 32);
+                words[wi] |= code << sh;
+                if (@as(usize, sh) + 6 > 32) words[wi + 1] |= code >> @intCast(32 - @as(usize, sh));
+                expected_bf16[r * k + col] = core.bf16_round.bits(@mulAdd(f32, @floatFromInt(code), sf, bf));
+            }
+        }
+    }
+    const aff: core.quant.mlx.Host = .{
+        .words = tensor(.u32, &.{ n, row_words }, std.mem.sliceAsBytes(&words)),
+        .scales = tensor(.bf16, &.{ n, 2 }, std.mem.sliceAsBytes(&scales)),
+        .biases = tensor(.bf16, &.{ n, 2 }, std.mem.sliceAsBytes(&biases)),
+        .bits = 6,
+        .group = 64,
+    };
+    var row_bf16: [k]u16 = undefined;
+    names.dequantAffineRow(aff, 0, 0, k, &row_bf16);
+    try testing.expectEqualSlices(u16, expected_bf16[0..k], &row_bf16);
+    // Verify row 0 group 0 (s=0x3F81, b=0x3C01) genuinely exercises BF16 RNE vs truncation.
+    var rne_differs: usize = 0;
+    for (0..64) |col| {
+        const code: u32 = @intCast((col * 5) % 64);
+        const f = @mulAdd(f32, @floatFromInt(code), core.bf16_round.value(0x3F81), core.bf16_round.value(0x3C01));
+        const trunc: u16 = @truncate(@as(u32, @bitCast(f)) >> 16);
+        if (row_bf16[col] != trunc) rne_differs += 1;
+    }
+    try testing.expect(rne_differs > 0);
+    names.dequantAffineRow(aff, 3, 0, k, &row_bf16);
+    try testing.expectEqualSlices(u16, expected_bf16[3 * k ..][0..k], &row_bf16);
+
+    // Pack into BF16 lane tiles and verify 100% bit-exact match across all 8,192 values.
+    var packed_w = try cw.pack(a, &.{.{ .p = .{ .affine = aff }, .rows = .{ .lo = 0, .len = n } }}, .{ .lo = 0, .len = k });
+    defer packed_w.deinit(a);
+    try testing.expectEqual(cuda.qmmf.Mode.bf16, packed_w.mode);
+    try testing.expectEqual(@as(usize, 0), packed_w.scales.len);
+    try testing.expectEqual(n, packed_w.n);
+    try testing.expectEqual(k, packed_w.k);
+    const want = try a.alloc(u16, fp8.padded(n) * k);
+    defer a.free(want);
+    cuda.qmmf.packBf16(want, &expected_bf16, n, k);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want), packed_w.codes);
+
+    // Stacked 2-part 4-bit slice on cols [64..128) matches BF16 reference byte-for-byte.
+    const row_w4 = k * 4 / 32;
+    var w4: [n * row_w4]u32 = @splat(0);
+    var exp4: [n * 64]u16 = undefined;
+    for (0..n) |r| {
+        const sf = core.bf16_round.value(scales[r * 2 + 1]);
+        const bf = core.bf16_round.value(biases[r * 2 + 1]);
+        for (0..64) |j| {
+            const col = 64 + j;
+            const code: u32 = @intCast((r * 3 + col) % 16);
+            w4[r * row_w4 + col / 8] |= code << @intCast((col % 8) * 4);
+            exp4[r * 64 + j] = core.bf16_round.bits(@mulAdd(f32, @floatFromInt(code), sf, bf));
+        }
+    }
+    const aff4: core.quant.mlx.Host = .{
+        .words = tensor(.u32, &.{ n, row_w4 }, std.mem.sliceAsBytes(&w4)),
+        .scales = tensor(.bf16, &.{ n, 2 }, std.mem.sliceAsBytes(&scales)),
+        .biases = tensor(.bf16, &.{ n, 2 }, std.mem.sliceAsBytes(&biases)),
+        .bits = 4,
+        .group = 64,
+    };
+    var stacked = try cw.pack(a, &.{
+        .{ .p = .{ .affine = aff4 }, .rows = .{ .lo = 0, .len = 32 } },
+        .{ .p = .{ .affine = aff4 }, .rows = .{ .lo = 32, .len = 32 } },
+    }, .{ .lo = 64, .len = 64 });
+    defer stacked.deinit(a);
+    try testing.expectEqual(cuda.qmmf.Mode.bf16, stacked.mode);
+    const want4 = try a.alloc(u16, fp8.padded(n) * 64);
+    defer a.free(want4);
+    cuda.qmmf.packBf16(want4, &exp4, n, 64);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want4), stacked.codes);
+}

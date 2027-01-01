@@ -60,6 +60,10 @@ const glm_kv_ranks_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_glm_kv_ranks").*;
 };
 
+const hy4_fitq2_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_hy4_fitq2").*;
+};
+
 const nc_exl3_dense_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_exl3_dense").*;
 };
@@ -156,6 +160,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     inline for (.{ "tfq5", "tfq6" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "ergo")) return kk.ergo;
     inline for (.{ "hy4_route", "hy4_rows", "hy4_dfly2_glue" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    if (std.mem.eql(u8, name, "hy4_fitq2")) return &hy4_fitq2_image.bytes;
     if (std.mem.eql(u8, name, "fn_int4")) return kk.fn_int4;
     inline for (.{ "fitq_load", "fitq_rot", "fitq_dec", "fitq_pre", "fitq_fuse", "fitq_moe", "fitq_mix" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "utq")) return kk.utq;

@@ -61,6 +61,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("dots_mocr_cuda_records.zig").cuda ++
     @import("hy4_ihc_hc_records.zig").cuda ++
     @import("hy4_route_rows_records.zig").cuda ++
+    @import("hy4_fitq2_cuda_records.zig").cuda ++
     @import("hy4_mla_paged_records.zig").cuda ++
     @import("fitq_cuda_records.zig").cuda ++
     @import("muse_glimmer_nvfp4_records.zig").cuda ++
@@ -79,6 +80,7 @@ pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("flashnext_dflash2_cuda_records.zig").cuda_132 ++
     @import("nvfp4_fact_records.zig").cuda_132 ++
     @import("experts_bf16_records.zig").cuda_132 ++
+    @import("hy4_route_rows_records.zig").cuda_132 ++
     @import("pocket_records.zig").cuda_132 ++
     @import("minimax_cuda_records.zig").cuda_132 ++
     @import("inkling2_cuda_records.zig").cuda_132 ++
@@ -254,6 +256,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("inkling2_sample_metal_records.zig").records ++
     @import("inkling2_small_metal_records.zig").records ++
     @import("inkling2_small_dspark_metal_records.zig").records ++
+    @import("inkling2_semiar_metal_records.zig").records ++
     @import("flint_records.zig").records ++
     @import("hy4_records.zig").metal ++
     @import("uocr_records.zig").records ++
@@ -322,6 +325,7 @@ test {
     _ = @import("inkling2_exl3_units_metal_records.zig");
     _ = @import("inkling2_exl3_wave_metal_records.zig");
     _ = @import("inkling2_exl3_draft_metal_records.zig");
+    _ = @import("inkling2_semiar_metal_records.zig");
     _ = @import("inkling2_mma_metal_records.zig");
     _ = @import("inkling2_dense_metal_records.zig");
     _ = @import("inkling2_units_metal_records.zig");
@@ -342,6 +346,7 @@ test {
     _ = @import("ling_fp8_records.zig");
     _ = @import("qmmf_many_records.zig");
     _ = @import("hy4_route_rows_records.zig");
+    _ = @import("hy4_fitq2_cuda_records.zig");
     _ = @import("hy4_engram_fp8_records.zig");
     _ = @import("hy4_mla_paged_records.zig");
     _ = @import("hy4_index_paged_records.zig");

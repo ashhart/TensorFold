@@ -15,6 +15,7 @@ const dspark_host = @import("../families/inkling2/dspark_lanes.zig");
 const admit = @import("../families/inkling2/metal/admit.zig");
 const vision = @import("../families/inkling2/metal/vision.zig");
 const dflash2 = @import("../families/inkling2/metal/dflash2.zig");
+const semiar = @import("../families/inkling2/metal/semiar.zig");
 const dflash2_state = @import("../families/inkling2/metal/dflash2_state.zig");
 const drafter_meta = @import("../families/inkling2/drafter_metadata.zig");
 const snapshot = @import("../families/inkling2/metal/snapshot.zig");
@@ -23,59 +24,50 @@ const inkling2_disk = @import("inkling2_disk.zig");
 const AttachedDrafter = union(enum) {
     dspark: *dspark.Drafter,
     dflash2: *dflash2.Drafter,
+    semiar: *semiar.Drafter,
 
     fn deinit(a: AttachedDrafter) void {
         switch (a) {
-            .dspark => |d| d.deinit(),
-            .dflash2 => |d| d.deinit(),
+            inline else => |d| d.deinit(),
         }
     }
     fn kind(a: AttachedDrafter) []const u8 {
         return switch (a) {
             .dspark => "DSpark",
             .dflash2 => "DFlash2",
+            .semiar => "Semi-AR",
         };
     }
     fn fixedBytes(a: AttachedDrafter) u64 {
         return switch (a) {
             .dspark => |d| d.fixedBytes() + dspark.Drafter.scoreBytes(0, d.units.held()),
-            .dflash2 => |d| d.fixedBytes(),
+            inline .dflash2, .semiar => |d| d.fixedBytes(),
         };
     }
     fn streamFixed(a: AttachedDrafter) u64 {
         return switch (a) {
             .dspark => dspark_host.fit().fixed,
             .dflash2 => dflash2.streamBytes(),
+            .semiar => |d| d.streamBytes(),
         };
     }
     fn streamToken(a: AttachedDrafter) u64 {
-        return switch (a) {
-            .dspark => dspark_host.fit().lane,
-            .dflash2 => 0,
-        };
+        return if (a == .dspark) dspark_host.fit().lane else 0;
     }
     fn sharedToken(a: AttachedDrafter) u64 {
-        return switch (a) {
-            .dspark => |d| dspark.Drafter.scoreBytes(1, d.units.held()) - dspark.Drafter.scoreBytes(0, d.units.held()),
-            .dflash2 => 0,
-        };
+        if (a != .dspark) return 0;
+        const units = a.dspark.units.held();
+        return dspark.Drafter.scoreBytes(1, units) - dspark.Drafter.scoreBytes(0, units);
     }
     fn reservedBytes(a: AttachedDrafter, streams: u64, window: usize) u64 {
         return switch (a) {
             .dspark => |d| streams * dspark_host.laneBytes(window) + dspark.Drafter.scoreBytes(window, d.units.held()) - dspark.Drafter.scoreBytes(0, d.units.held()),
-            .dflash2 => streams * dflash2.streamBytes(),
+            .dflash2, .semiar => streams * a.streamFixed(),
         };
-    }
-    fn setContext(a: AttachedDrafter, window: u32) !void {
-        switch (a) {
-            .dspark => |d| try d.setContext(window),
-            .dflash2 => {},
-        }
     }
     fn iface(a: AttachedDrafter) lanes.drafter.Drafter {
         return switch (a) {
-            .dspark => |d| d.drafter(),
-            .dflash2 => |d| d.drafter(),
+            inline else => |d| d.drafter(),
         };
     }
 };
@@ -166,10 +158,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     const drafter_dir = drafterDirectory(o);
     const drafter_kind: ?drafter_meta.Kind = if (drafter_dir) |dir| drafter_meta.classify(gpa, io, dir) else null;
-    if (drafter_kind == .semiar) {
-        problem.* = try drafter_meta.semiARProblem(a);
+    const semi_options = if (drafter_kind == .semiar) semiar.Options.read() catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "--drafter: invalid Semi-AR settings ({s})", .{@errorName(err)});
         return null;
-    }
+    } else null;
     var admitted = @import("../families/inkling2/metal/admission.zig").admitDir(gpa, io, o.dir) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the native Inkling 2 Mini engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
@@ -187,11 +179,19 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     errdefer model.deinit();
     if (drafter_dir != null and model.config.quant != .modelopt_nvfp4) {
-        problem.* = "--drafter: Inkling 2 Mini DSpark and DFlash2 require an NVFP4 target checkpoint";
+        problem.* = "--drafter: Inkling 2 Mini requires an NVFP4 target checkpoint";
         model.deinit();
         return null;
     }
     const drafter: ?AttachedDrafter = if (drafter_dir) |dir| blk: {
+        if (semi_options) |opts| {
+            const sa = semiar.Drafter.init(gpa, io, model, o.dir, dir, opts, @intCast(@max(o.lanes, 1))) catch |err| {
+                problem.* = try std.fmt.allocPrint(a, "--drafter: Inkling 2 Mini Semi-AR cannot load {s} ({s})", .{ dir, @errorName(err) });
+                model.deinit();
+                return null;
+            };
+            break :blk .{ .semiar = sa };
+        }
         if (drafter_kind == .dflash2) {
             const df = dflash2.Drafter.initForTarget(gpa, io, model.device, model, o.dir, dir) catch |err| {
                 problem.* = try std.fmt.allocPrint(a, "--drafter: Inkling 2 Mini DFlash2 cannot load {s} ({s})", .{ dir, @errorName(err) });
@@ -239,7 +239,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
                 const min_need = contextStateBytes(min_window, requested_streams, draft_fixed, draft_token, draft_shared_token);
                 try ds.weights.enableDraftHeadQ4(model, min_need, base_budget);
             },
-            .dflash2 => {},
+            .dflash2, .semiar => {},
         }
     }
     const resident = model.residentBytes() + scratch + if (drafter) |d| d.fixedBytes() else 0;
@@ -261,11 +261,12 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = why;
         return null;
     }
-    const units = if (drafter) |d| switch (d) {
-        .dspark => |ds| ds.units.held(),
-        .dflash2 => false,
-    } else false;
-    const demand = admit.demandAt(resident, @intCast(window), drafter != null, units);
+    const is_dspark = drafter != null and drafter.? == .dspark;
+    const units = is_dspark and drafter.?.dspark.units.held();
+    var demand = admit.demandAt(resident, @intCast(window), is_dspark, units);
+    if (drafter) |d| if (d != .dspark) {
+        demand.stream += d.streamFixed();
+    };
     std.log.info("inkling2_loop: {d:.1} GiB for stream and prompt state, context up to {d} tokens; {d} streams ask {d:.2} GiB ({d:.2} GiB weights, dense layers and scratch, {d} x {d:.2} GiB a stream, {d:.2} GiB shared)", .{ inGib(budget), window, streams, inGib(demand.of(streams)), inGib(demand.fixed), streams, inGib(demand.stream), inGib(demand.shared) });
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
@@ -284,13 +285,17 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.warm = .{ .queue = model.queue };
     if (drafter) |d| {
         try h.metal.measure();
-        try d.setContext(@intCast(window));
         switch (d) {
             .dspark => |ds| {
+                try ds.setContext(@intCast(window));
                 try ds.warm(@intCast(streams));
                 h.metal.drafter = .{ .dspark = ds };
             },
             .dflash2 => |df| h.metal.drafter = .{ .dflash2 = df },
+            .semiar => |sa| {
+                try sa.warm(@intCast(streams));
+                h.metal.drafter = .{ .semiar = sa };
+            },
         }
         h.drafted = try lanes.drafted.Drafted.init(gpa, h.metal.backend(), d.iface());
         h.drafted.?.first_rows = true;
@@ -312,12 +317,12 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     }
     h.cache_cap = promptCacheCap(o.prompt_cache_gib, budget);
     if (h.cache_cap > 0) {
-        const is_dspark = if (drafter) |d| d == .dspark else false;
-        const kv_splice = kv.on(try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE", false), is_dspark);
+        const needs_snapshot = inkling2_disk.needsDrafterState(h.metal.drafter);
+        const kv_splice = kv.on(try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE", false), needs_snapshot);
         const kv_splice_zero = if (kv_splice) try @import("sys").environment.read(bool, "TF_INK2_KV_SPLICE_ZERO", false) else false;
         const disk_wanted = o.learn != null and o.learn_conversations;
-        const disk_on = inkling2_disk.on(disk_wanted, is_dspark);
-        if (disk_wanted and !disk_on) std.log.warn("inkling2_loop: --prompt-cache-disk is off with the DSpark drafter: disk states hold no drafter state; prompt cache stays in RAM", .{});
+        const disk_on = inkling2_disk.on(disk_wanted, needs_snapshot);
+        if (disk_wanted and !disk_on) std.log.warn("inkling2_loop: --prompt-cache-disk is off with the {s} drafter: disk states hold no drafter state; prompt cache stays in RAM", .{drafter.?.kind()});
         h.metal.shared_snapshots = disk_on;
         const rules = kv.rules(h.metal.prefill_rows, kv_splice, kv_splice_zero);
         lane_host.attachPromptCacheWithVtable(Host, h, gpa, budget - reserved, if (disk_on) inkling2_disk.vtable(kv_splice) else kv.vtable(kv_splice), rules);
@@ -400,21 +405,12 @@ test "Inkling native open publishes the exact admission refusal" {
     try std.testing.expectEqualStrings("inkling2_loop: learned disk states are not implemented; serve without --learn and --learn-conversations", problem);
 }
 
-test "Inkling native open refuses a Semi-AR drafter by name before it reads the target" {
-    const a = std.testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = @import("../families/inkling2/semiar_config_test.zig").public_header });
-    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    defer a.free(dir);
-    var problem: []const u8 = "not published";
-    const o: api.Open = .{ .dir = "unused", .model_type = "inkling2_loop", .drafter = dir };
-    // The refusal text lives in the arena; the engine's own allocator must come back empty.
-    try std.testing.expect((try open(arena.allocator(), a, std.testing.io, o, &problem)) == null);
-    try std.testing.expect(std.mem.indexOf(u8, problem, "SemiARBlockCausalDFlash2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, problem, "SemiARArchitectureUnsupported") != null);
+test "Inkling native admission charges a fixed BF16 Semi-AR lane even when the target window grows" {
+    var sa: semiar.Drafter = undefined;
+    const d: AttachedDrafter = .{ .semiar = &sa };
+    try std.testing.expectEqual(@as(u64, 42_458_432), d.streamFixed());
+    try std.testing.expectEqual(3 * d.streamFixed(), d.reservedBytes(3, 32768));
+    try std.testing.expectEqual(d.reservedBytes(3, 4096), d.reservedBytes(3, 32768));
 }
 
 test "Inkling native open refuses malformed TF_INKLING2_DRAFT_HEAD_Q4 before checkpoint access" {

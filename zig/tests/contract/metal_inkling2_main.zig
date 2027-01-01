@@ -27,6 +27,7 @@ pub const Suites = struct {
     dense: @import("metal_inkling2_dense.zig").Suite,
     tree: @import("metal_inkling2_tree.zig").Suite,
     dflash2: @import("metal_inkling2_dflash2.zig").Suite,
+    semiar: @import("metal_inkling2_semiar.zig").Suite,
     sample: @import("metal_inkling2_sample.zig").Suite,
     small: @import("metal_inkling2_small.zig").Suite,
     fp8: @import("metal_inkling2_fp8.zig").Suite,
@@ -59,6 +60,7 @@ pub const Suites = struct {
             .dense = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .tree = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dflash2 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .semiar = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .sample = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .small = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .fp8 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -89,6 +91,7 @@ pub const Suites = struct {
         try s.dense.collect(only);
         try s.tree.collect(only);
         try s.dflash2.collect(only);
+        try s.semiar.collect(only);
         try s.sample.collect(only);
         try s.small.collect(only);
         try s.fp8.collect(only);
@@ -120,6 +123,7 @@ pub const Suites = struct {
         s.dense.deinit();
         s.tree.deinit();
         s.dflash2.deinit();
+        s.semiar.deinit();
         s.sample.deinit();
         s.small.deinit();
         s.fp8.deinit();

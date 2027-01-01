@@ -9,7 +9,7 @@ pub fn find(s: *const pc.Store, prompt: []const u32, spans: []const modes.Span, 
     const resumed = from orelse return null;
     for (s.by_position.items) |e| {
         if (e.at <= resumed.at) break;
-        if (e.expired or e.shared or e.born == 0 or e.born > resumed.tokens.len or
+        if (e.expired or e.salt != s.salt or e.shared or e.born == 0 or e.born > resumed.tokens.len or
             !@import("cache_images.zig").matches(s, e)) continue;
         const at = std.mem.indexOfDiff(u32, e.tokens, prompt) orelse continue;
         if (at < e.born or at >= e.tokens.len or at >= prompt.len or

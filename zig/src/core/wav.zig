@@ -80,7 +80,9 @@ fn decodeSamples(comptime Sample: type, gpa: std.mem.Allocator, data: []const u8
 /// 16-bit PCM mono: round(clamp(x, -1, 1) * 32767) (the oracle's write_wav).
 pub fn encode16(gpa: std.mem.Allocator, samples: []const f32, rate: u32) ![]u8 {
     const n = samples.len;
-    const out = try gpa.alloc(u8, 44 + n * 2);
+    const pcm_bytes = std.math.mul(usize, n, 2) catch return error.OutOfMemory;
+    const total = std.math.add(usize, 44, pcm_bytes) catch return error.OutOfMemory;
+    const out = try gpa.alloc(u8, total);
     header(out[0..44], rate, n);
     for (samples, 0..) |s, i| {
         const v: i16 = @intFromFloat(@round(std.math.clamp(s, -1.0, 1.0) * 32767.0));
@@ -91,7 +93,7 @@ pub fn encode16(gpa: std.mem.Allocator, samples: []const f32, rate: u32) ![]u8 {
 
 /// A 16-bit mono header for n samples (streaming writers patch the sizes at the end; n = 0x7FFFFFF0 for unknown).
 pub fn header(h: *[44]u8, rate: u32, n: usize) void {
-    const data_len: u32 = @intCast(@min(n * 2, 0xFFFFFFF0));
+    const data_len: u32 = @intCast(@min(n *| 2, 0xFFFFFFF0));
     @memcpy(h[0..4], "RIFF");
     std.mem.writeInt(u32, h[4..8], data_len +% 36, .little);
     @memcpy(h[8..16], "WAVEfmt ");
@@ -99,7 +101,7 @@ pub fn header(h: *[44]u8, rate: u32, n: usize) void {
     std.mem.writeInt(u16, h[20..22], 1, .little);
     std.mem.writeInt(u16, h[22..24], 1, .little);
     std.mem.writeInt(u32, h[24..28], rate, .little);
-    std.mem.writeInt(u32, h[28..32], rate * 2, .little);
+    std.mem.writeInt(u32, h[28..32], rate *| 2, .little);
     std.mem.writeInt(u16, h[32..34], 2, .little);
     std.mem.writeInt(u16, h[34..36], 16, .little);
     @memcpy(h[36..40], "data");
@@ -174,4 +176,12 @@ test "WAV sample formats preserve downmix bits and discard partial frames" {
     try expectFixture(i32, 2, &.{ -2147483648, 0, 1073741824, 536870912, 7 }, &.{ -0.5, 0.375 });
     try expectFixture(f32, 3, &.{ 16777216.0, 1.0, -16777216.0, 0.75, -0.25, 1.0, 7 }, &.{ 0.0, 0.5 });
     try expectFixture(f32, 1, &.{ -0.0, 0.5 }, &.{ 0.0, 0.5 });
+}
+
+test "WAV header saturates byte rate and sample byte count on extreme inputs" {
+    var h: [44]u8 = undefined;
+    header(&h, 0x8000_0000, 1);
+    try std.testing.expectEqual(std.math.maxInt(u32), std.mem.readInt(u32, h[28..32], .little));
+    header(&h, 16000, std.math.maxInt(usize));
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFF0), std.mem.readInt(u32, h[40..44], .little));
 }

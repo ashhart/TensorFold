@@ -1,4 +1,4 @@
-//! NemoChonk FITQ 2.0 real GPU adversarial controls: repeat, immutable input, alias, non-finite, accumulator.
+//! NemoChonk FITQ 2.0 real GPU adversarial controls on the exact path.
 const std = @import("std");
 const metal = @import("metal");
 const contract = @import("contract");
@@ -7,9 +7,6 @@ const sources = @import("nemochonk_fitq2_sources");
 const common = @import("metal_nemochonk_fitq2_common.zig");
 const dense = @import("metal_nemochonk_fitq2_dense.zig");
 const rig_ = @import("rig.zig");
-const ref = @import("metal_nemochonk_fitq2_ref.zig");
-
-const k16 = nc.k16;
 
 fn replaceOnce(a: std.mem.Allocator, src: []const u8, needle: []const u8, repl: []const u8) ![]u8 {
     if (std.mem.count(u8, src, needle) != 1) return error.ControlAnchorMissing;
@@ -18,38 +15,52 @@ fn replaceOnce(a: std.mem.Allocator, src: []const u8, needle: []const u8, repl: 
     return out;
 }
 
-const Fault = enum { repeat, immutable, nonfinite, accumulator };
-
-fn compileFault(a: std.mem.Allocator, device: metal.Device, fault: Fault) !metal.Library {
-    const orig = try sources.standalone(a, .fp16_dense);
+fn faultedPipeline(
+    a: std.mem.Allocator,
+    device: metal.Device,
+    unit: sources.Unit,
+    needle: []const u8,
+    repl: []const u8,
+    name: []const u8,
+) !metal.Pipeline {
+    const orig = try sources.standalone(a, unit);
     defer a.free(orig);
-    const needle_store =
-        \\      if (a.out_f32 != 0u) reinterpret_cast<device float*>(Y)[di] = val;
-        \\      else reinterpret_cast<device bfloat*>(Y)[di] = bfloat(val);
-    ;
-    const mutated = switch (fault) {
-        .repeat => try replaceOnce(a, orig, needle_store,
-            \\      if (a.out_f32 != 0u) reinterpret_cast<device float*>(Y)[di] = val;
-            \\      else { const float prev = float(reinterpret_cast<device bfloat*>(Y)[di]); reinterpret_cast<device bfloat*>(Y)[di] = bfloat(val + (prev != 0.0f ? 1.0f : 0.0f)); }
-        ),
-        .nonfinite => try replaceOnce(a, orig, needle_store,
-            \\      if (a.out_f32 != 0u) reinterpret_cast<device float*>(Y)[di] = val;
-            \\      else { float flush = val; if (!(flush == flush) || (flush - flush) != 0.0f) flush = 0.0f; reinterpret_cast<device bfloat*>(Y)[di] = bfloat(flush); }
-        ),
-        .immutable => try replaceOnce(a, orig, "  if (row >= a.m) return;",
-            \\  if (row >= a.m) return;
-            \\  if (row == 0u && tid == 0u) reinterpret_cast<device uchar*>(const_cast<device uchar*>(src))[0] ^= 1u;
-        ),
-        .accumulator => try replaceOnce(a, orig, "  auto c = op.template get_destination_cooperative_tensor<decltype(tx), decltype(tw), float>();", "  auto c = op.template get_destination_cooperative_tensor<decltype(tx), decltype(tw), half>();"),
-    };
+    const mutated = try replaceOnce(a, orig, needle, repl);
     defer a.free(mutated);
     var opts = metal.CompileOptions.mlx();
     opts.language = metal.types.languageVersion(4, 0);
     opts.math_functions = .precise;
-    return metal.Library.fromSource(device, mutated, opts);
+    const lib = try metal.Library.fromSource(device, mutated, opts);
+    defer lib.deinit();
+    return metal.Pipeline.init(device, lib, name, false);
 }
 
 const control_variant = dense.Variant{ .name = "control", .kind = .prefill, .code = 12, .rot_in = 0, .rot_out = 0 };
+const store_needle =
+    \\  if (out_f32 != 0u) reinterpret_cast<device float*>(Y)[idx] = v;
+    \\  else reinterpret_cast<device bfloat*>(Y)[idx] = bfloat(v);
+;
+const store_repeat =
+    \\  if (out_f32 != 0u) reinterpret_cast<device float*>(Y)[idx] = v;
+    \\  else { const float prev = float(reinterpret_cast<device bfloat*>(Y)[idx]); reinterpret_cast<device bfloat*>(Y)[idx] = bfloat(v + (prev != 0.0f ? 1.0f : 0.0f)); }
+;
+const store_flush =
+    \\  if (out_f32 != 0u) reinterpret_cast<device float*>(Y)[idx] = v;
+    \\  else { float flush = v; if (!(flush == flush) || (flush - flush) != 0.0f) flush = 0.0f; reinterpret_cast<device bfloat*>(Y)[idx] = bfloat(flush); }
+;
+const rot_needle =
+    \\  if (kb >= (k >> 7u) || r >= a.m) return;
+    \\  const uint base = kb << 7u;
+    \\  const ulong srow = ulong(r) * a.src_stride + a.col_off;
+;
+const rot_immutable =
+    \\  if (kb >= (k >> 7u) || r >= a.m) return;
+    \\  if (kb == 0u && r == 0u && lane == 0u) reinterpret_cast<device uchar*>(const_cast<device bfloat*>(src))[0] ^= 1u;
+    \\  const uint base = kb << 7u;
+    \\  const ulong srow = ulong(r) * a.src_stride + a.col_off;
+;
+const accum_needle = "  const uint n_s = run_s5 ? 5u : (run_s4 ? 4u : 3u);";
+const accum_truncate = "  const uint n_s = 1u;";
 
 fn prepareProbe(p: *dense.DenseProbe, fill: contract.gates.Fill) !bool {
     return p.prepare(.{ .rows = 64, .n = 64, .k = 256 }, fill, 0x0c0f7a01);
@@ -73,12 +84,10 @@ pub fn run(a: std.mem.Allocator, shared: *common.Shared, only: ?[]const u8) !usi
     var missed: usize = 0;
 
     {
-        const lib = try compileFault(a, shared.device, .repeat);
-        defer lib.deinit();
-        var fp = try k16.Fp16Pipelines.init(shared.device, lib);
-        defer fp.deinit();
+        const pipe = try faultedPipeline(a, shared.device, .exact_nax_fast, store_needle, store_repeat, "nc_fq2e_dense_nax_i8_fq5_128x64_s5");
+        defer pipe.deinit();
         var sh = shared.*;
-        sh.fp16 = fp;
+        sh.exact.nax_i8_fq5_s5 = pipe;
         var p = dense.DenseProbe{ .a = a, .shared = &sh, .rig = .{ .a = a, .device = shared.device, .queue = shared.queue }, .v = control_variant };
         defer p.deinit();
         if (!try prepareProbe(&p, .random)) {
@@ -98,12 +107,10 @@ pub fn run(a: std.mem.Allocator, shared: *common.Shared, only: ?[]const u8) !usi
         }
     }
     {
-        const lib = try compileFault(a, shared.device, .immutable);
-        defer lib.deinit();
-        var fp = try k16.Fp16Pipelines.init(shared.device, lib);
-        defer fp.deinit();
+        const pipe = try faultedPipeline(a, shared.device, .exact_dense, rot_needle, rot_immutable, "nc_fq2e_rot128_f32");
+        defer pipe.deinit();
         var sh = shared.*;
-        sh.fp16 = fp;
+        sh.exact.rot128_f32 = pipe;
         var p = dense.DenseProbe{ .a = a, .shared = &sh, .rig = .{ .a = a, .device = shared.device, .queue = shared.queue }, .v = control_variant };
         defer p.deinit();
         if (!try prepareProbe(&p, .random)) {
@@ -121,12 +128,10 @@ pub fn run(a: std.mem.Allocator, shared: *common.Shared, only: ?[]const u8) !usi
         }
     }
     {
-        const lib = try compileFault(a, shared.device, .nonfinite);
-        defer lib.deinit();
-        var fp = try k16.Fp16Pipelines.init(shared.device, lib);
-        defer fp.deinit();
+        const pipe = try faultedPipeline(a, shared.device, .exact_dense, store_needle, store_flush, "nc_fq2e_dense_kulisch_fb");
+        defer pipe.deinit();
         var sh = shared.*;
-        sh.fp16 = fp;
+        sh.exact.dense_kulisch_fb = pipe;
         const faulted = try runProbe(a, &sh, .nonfinite);
         defer a.free(faulted);
         const baseline = try runProbe(a, shared, .nonfinite);
@@ -139,15 +144,13 @@ pub fn run(a: std.mem.Allocator, shared: *common.Shared, only: ?[]const u8) !usi
         }
     }
     {
-        const lib = try compileFault(a, shared.device, .accumulator);
-        defer lib.deinit();
-        var fp = try k16.Fp16Pipelines.init(shared.device, lib);
-        defer fp.deinit();
+        const pipe = try faultedPipeline(a, shared.device, .exact_nax_fast, accum_needle, accum_truncate, "nc_fq2e_dense_nax_i8_fq5_128x64_s5");
+        defer pipe.deinit();
         var sh = shared.*;
-        sh.fp16 = fp;
-        const faulted = try runProbe(a, &sh, .stress);
+        sh.exact.nax_i8_fq5_s5 = pipe;
+        const faulted = try runProbe(a, &sh, .random);
         defer a.free(faulted);
-        const baseline = try runProbe(a, shared, .stress);
+        const baseline = try runProbe(a, shared, .random);
         defer a.free(baseline);
         if (!sameBytes(faulted, baseline)) {
             std.debug.print("CONTROL nemochonk fitq2 accumulator: red as planted\n", .{});
@@ -157,25 +160,31 @@ pub fn run(a: std.mem.Allocator, shared: *common.Shared, only: ?[]const u8) !usi
         }
     }
     {
+        const pipe = try faultedPipeline(a, shared.device, .exact_dense, rot_needle, rot_immutable, "nc_fq2e_rot128_f32");
+        defer pipe.deinit();
         var rig = rig_.Rig{ .a = a, .device = shared.device, .queue = shared.queue };
         defer rig.deinit();
-        const h = try a.alloc(u16, 256);
-        defer a.free(h);
-        for (h) |*v| v.* = ref.bf16OfF32(0.5);
-        const x = try rig.input(std.mem.sliceAsBytes(h));
-        const invs = try rig.scratch(4);
+        const rows: u32 = 64;
+        const k: u32 = 256;
+        const h_x = try dense.fillX(a, rows, k, .random, 0x0c0f7a01);
+        defer a.free(h_x);
+        const x = try rig.input(std.mem.sliceAsBytes(h_x));
+        const y = try rig.output(@as(usize, rows) * k * 4);
+        const es = try common.exactScratch(&rig);
         const before = try a.dupe(u8, try rig.inputBytes());
         defer a.free(before);
         const pass = rig.begin();
-        const args = k16.XArgs{ .m = 1, .k = 256, .src_stride = 256, .src_f32 = 0, .clamp_scale = 0.0, .pad = 0 };
-        pass.e.setPipeline(shared.fp16.prep_x);
+        const args = nc.kex.ExactArgs{ .m = rows, .n = 0, .k = k, .code = 12, .slices = 5, .split_k = 1, .dst_stride = k, .col_off = 0, .src_stride = k, .has_si = 1, .flags = 1 };
+        pass.e.setPipeline(pipe);
         pass.e.setBuffer(x.buf, x.off, 0);
         pass.e.setBuffer(x.buf, x.off, 1);
-        pass.e.setBuffer(invs.buf, invs.off, 2);
+        pass.e.setBuffer(y.buf, y.off, 2);
         pass.e.setValue(args, 3);
-        pass.e.dispatchGroups(metal.Size.of(1, 1, 1), metal.Size.of(256, 1, 1));
+        pass.e.setBuffer(es.ind.buf, es.ind.off, 4);
+        pass.e.dispatchGroups(metal.Size.of(((k >> 7) + 3) / 4, rows, 1), metal.Size.of(128, 1, 1));
         try rig.finish(pass);
-        if (!sameBytes(before, try rig.inputBytes())) {
+        const after = try rig.inputBytes();
+        if (!sameBytes(before, after)) {
             std.debug.print("CONTROL nemochonk fitq2 alias: red as planted\n", .{});
         } else {
             missed += 1;

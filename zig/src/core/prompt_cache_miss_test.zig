@@ -201,7 +201,7 @@ test "miss reasons: a hit ignores an older, shorter removed prefix on the same p
     defer gpa.free(prompt);
     const p1 = try plan(arena.allocator(), &store, prompt);
     _ = f.pass(&store, prompt, p1); // a state at 8 resumes this prompt
-    store.ring.note(prompt[0..4], 4, .evicted); // an older, shorter removed prefix
+    store.ring.note(store.salt, prompt[0..4], 4, .evicted); // an older, shorter removed prefix
     const l = try store.lookup(arena.allocator(), prompt, 0, &.{}, &.{}, &.{});
     try std.testing.expectEqual(miss.Reason.none, l.miss.?.reason);
     try std.testing.expectEqual(@as(u32, 8), l.miss.?.resumed_len);
@@ -298,4 +298,74 @@ fn dbg(s: *pc.Store, tag: []const u8) void {
     std.debug.print("DBG {s}: entries={d} held={d} ring:", .{ tag, s.entries.items.len, s.held });
     for (s.ring.records) |rec| if (rec.key != 0) std.debug.print(" [{d}:{s}]", .{ rec.len, @tagName(rec.cause) });
     std.debug.print("\n", .{});
+}
+
+test "miss reasons: cache_salt isolates live entries, removal ring, and divergence diagnostics" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var f: fake.Fake = .{ .gpa = gpa };
+    var store = pc.Store.init(gpa, f.snapshots(), .{ .planned = true, .grid = 4, .tail = true, .min_prompt = 0, .min_gap = 2, .lookahead = 1 }, 1024);
+    defer store.deinit();
+    const tenant_a = tokens(12, 101);
+    defer gpa.free(tenant_a);
+    const tenant_b = tokens(12, 101);
+    defer gpa.free(tenant_b);
+    tenant_b[3] = 888;
+    // Tenant A keeps a state under salt 11.
+    store.salt = 11;
+    const p1 = try plan(arena.allocator(), &store, tenant_a);
+    _ = f.pass(&store, tenant_a, p1);
+    // Tenant B under salt 22 must see cold (not prompt_changed) and zero foreign token leakage.
+    store.salt = 22;
+    const l_b = try store.lookup(arena.allocator(), tenant_b, 0, &.{}, &.{}, &.{});
+    try std.testing.expectEqual(miss.Reason.cold, l_b.miss.?.reason);
+    try std.testing.expectEqual(@as(u32, 0), l_b.miss.?.kept);
+    try std.testing.expectEqual(@as(u32, 0), l_b.miss.?.shared_len);
+    // Even after tenant A is cleared into the removal ring, tenant B must still see cold, not cleared.
+    store.salt = 11;
+    store.clear();
+    store.salt = 22;
+    const l_b2 = try store.lookup(arena.allocator(), tenant_a, 0, &.{}, &.{}, &.{});
+    try std.testing.expectEqual(miss.Reason.cold, l_b2.miss.?.reason);
+    // Tenant A itself still sees cleared.
+    store.salt = 11;
+    const l_a = try store.lookup(arena.allocator(), tenant_a, 0, &.{}, &.{}, &.{});
+    try std.testing.expectEqual(miss.Reason.cleared, l_a.miss.?.reason);
+    // Divergence find must also isolate tenants when tenant B resumes its own shorter state.
+    store.salt = 11;
+    f.at = 8;
+    _ = store.keepBorn(tenant_a, 4, 8, null, &.{}, &.{});
+    store.salt = 22;
+    f.at = 4;
+    _ = store.keepBorn(tenant_b, 4, 4, null, &.{}, &.{});
+    const lb_res = try store.lookup(arena.allocator(), tenant_b, 0, &.{}, &.{}, &.{});
+    defer if (lb_res.entry) |e| store.release(e);
+    try std.testing.expect(@import("prompt_cache_divergence.zig").find(&store, tenant_b, &.{}, lb_res.entry) == null);
+}
+
+test "miss reasons: confidential_keep wipes ring, suppresses ring notes, and keeps restore_failed metrics exact" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var f: fake.Fake = .{ .gpa = gpa, .fail_restore = true };
+    var store = pc.Store.init(gpa, f.snapshots(), .{ .planned = true, .grid = 4, .tail = true, .min_prompt = 0, .min_gap = 2, .lookahead = 1 }, 1024);
+    defer store.deinit();
+    const prompt = tokens(12, 301);
+    defer gpa.free(prompt);
+    store.ring.note(store.salt, prompt[0..4], 4, .evicted);
+    store.confide();
+    for (store.ring.records) |rec| try std.testing.expectEqual(@as(u64, 0), rec.key);
+    const p1 = try plan(arena.allocator(), &store, prompt);
+    _ = f.pass(&store, prompt, p1);
+    // Failed restore under confidential_keep reports restore_failed in miss, why, and miss_counts.
+    const cold_before = store.miss_counts[@backingInt(miss.Reason.cold)];
+    const p2 = try plan(arena.allocator(), &store, prompt);
+    try std.testing.expectEqual(@as(u32, 0), p2.from);
+    try std.testing.expectEqual(miss.Reason.restore_failed, p2.miss.?.reason);
+    try std.testing.expectEqual(@as(u32, 8), p2.miss.?.shared_len);
+    try std.testing.expectEqual(@as(u32, 8), p2.miss.?.lost);
+    try std.testing.expectEqual(@import("prompt_cache_why.zig").Reason.restore_failed, p2.why.reason);
+    try std.testing.expectEqual(@as(u32, 8), p2.why.shared);
+    try std.testing.expectEqual(@as(u64, 1), store.miss_counts[@backingInt(miss.Reason.restore_failed)]);
+    try std.testing.expectEqual(cold_before, store.miss_counts[@backingInt(miss.Reason.cold)]);
+    for (store.ring.records) |rec| try std.testing.expectEqual(@as(u64, 0), rec.key);
 }

@@ -157,3 +157,54 @@ test "dsv41 engram safetensors: the radix job sort orders ids as a comparison so
         try t.expectEqualSlices(u16, &exp, &got);
     }
 }
+
+test "dsv41 engram safetensors: planned whole-prompt reads and per-request tickets stay bit-exact" {
+    const a = t.allocator;
+    const io = t.io;
+    var ck = t.tmpDir(.{});
+    defer ck.cleanup();
+    var packed_tmp = t.tmpDir(.{});
+    defer packed_tmp.cleanup();
+    try fx.writeTwoLayerCheckpoint(a, io, ck.dir);
+    const ck_dir = try ck.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(ck_dir);
+    try fx.packCheckpoint(a, io, ck_dir, packed_tmp.dir);
+    const packed_dir = try packed_tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(packed_dir);
+    var p = try pk.Pack.open(a, io, ck_dir);
+    defer p.deinit();
+    const layers = [_]u32{ 1, 14 };
+    const ref_rows = try er.Rows.open(a, packed_dir, 0, 1, &layers, 4096);
+    defer ref_rows.close();
+
+    // Whole-prompt planned read across two distant <=64-row runs with heavy repeats -> <= 2 preads, 0-ULP exact.
+    const st = try eng_st.SafetensorsRows.open(a, &p, &layers, .{ .cache_slots = 256, .workers = 0, .max_ram_scale_bytes = 1 << 20 });
+    defer st.deinit();
+    const prompt_ids = [_]i64{ 210, 15, 250, 70, 15, 210, 12, 200, 70, 260, 10, 250 };
+    var want: [prompt_ids.len * 256]u16 = undefined;
+    var got: [prompt_ids.len * 256]u16 = undefined;
+    try ref_rows.source().vtable.rows(ref_rows, 1, &prompt_ids, 256, &want);
+    try st.rowsPlanned(1, &prompt_ids, 256, &got);
+    try t.expectEqualSlices(u16, &want, &got);
+    try t.expectEqual(@as(u64, 2), st.pread_calls.load(.monotonic));
+
+    // Request B finishing rows() bumps done_gen, but Request A ticketed prefetch stays uncanceled and bit-exact.
+    const par = try eng_st.SafetensorsRows.open(a, &p, &layers, .{ .cache_slots = 256, .workers = 2, .max_ram_scale_bytes = 1 << 20 });
+    defer par.deinit();
+    const t_a = par.beginTicket();
+    defer par.endTicket(t_a);
+    const req_a = [_]i64{ 20, 21, 22, 23 };
+    const req_b = [_]i64{ 150, 151 };
+    try par.issueWithTicket(t_a, 1, &req_a);
+    var wb: [req_b.len * 256]u16 = undefined;
+    var gb: [req_b.len * 256]u16 = undefined;
+    try ref_rows.source().vtable.rows(ref_rows, 1, &req_b, 256, &wb);
+    try par.rows(1, &req_b, 256, &gb);
+    try t.expectEqualSlices(u16, &wb, &gb);
+    try t.expect(!par.tickets.isCanceled(t_a));
+    var wa: [req_a.len * 256]u16 = undefined;
+    var ga: [req_a.len * 256]u16 = undefined;
+    try ref_rows.source().vtable.rows(ref_rows, 1, &req_a, 256, &wa);
+    try par.rows(1, &req_a, 256, &ga);
+    try t.expectEqualSlices(u16, &wa, &ga);
+}

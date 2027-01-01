@@ -160,3 +160,89 @@ test "a uniform that rounds to 1.0 does not win the race from the tail" {
     const p = try full.plan(a, &logits, .{ .seed = 7, .temperature = 1.0, .top_k = 0, .top_p = 1.0 });
     try expect(full.race(&logits, p, 7, 66903620, null) < 1024);
 }
+
+test "activeSampling filters null, non-positive, and NaN temperatures" {
+    try expectEqual(@as(?Sampling, null), full.activeSampling(null));
+    try expectEqual(@as(?Sampling, null), full.activeSampling(.{ .seed = 0, .temperature = 0 }));
+    try expectEqual(@as(?Sampling, null), full.activeSampling(.{ .seed = 0, .temperature = -0.5 }));
+    try expectEqual(@as(?Sampling, null), full.activeSampling(.{ .seed = 0, .temperature = std.math.nan(f32) }));
+    const hot: Sampling = .{ .seed = 9, .temperature = 0.7, .top_k = 8 };
+    try expectEqual(hot, full.activeSampling(hot).?);
+}
+
+test "greedy ignores NaN, starts at -inf, and keeps the lower id on ties" {
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    try expectEqual(@as(u32, 1), full.greedy(&.{ nan, 4, 4, -inf }));
+    try expectEqual(@as(u32, 2), full.greedy(&.{ -inf, nan, inf, inf }));
+    try expectEqual(@as(u32, 0), full.greedy(&.{ -inf, nan, -inf }));
+    try expectEqual(@as(u32, 0), full.greedy(&.{ -0.0, 0.0 }));
+}
+
+test "drawHost and sampleHost preserve greedy masks and sampling parity" {
+    const f32_logits = [_]f32{ 1.0, 5.0, 3.0, 5.0 };
+    var u16_logits: [4]u16 = undefined;
+    for (f32_logits, &u16_logits) |v, *w| w.* = @truncate(@as(u32, @bitCast(v)) >> 16);
+    var scratch: [4]f32 = undefined;
+    const skip_1_and_3 = [_]u32{0b0101};
+    const empty_mask = [_]u32{0};
+
+    try expectEqual(@as(u32, 1), try full.drawHost(f32, a, &f32_logits, &scratch, null, 3, &.{}));
+    try expectEqual(@as(u32, 2), try full.drawHost(f32, a, &f32_logits, &scratch, null, 3, &skip_1_and_3));
+    try expectEqual(@as(u32, 0), try full.drawHost(f32, a, &f32_logits, &scratch, null, 3, &empty_mask));
+    try expectEqual(@as(u32, 2), try full.drawHost(u16, a, &u16_logits, &scratch, null, 3, &skip_1_and_3));
+    try expectEqual(@as(u32, 2), try full.sampleHost(u16, a, &u16_logits, &scratch, null, 3, &skip_1_and_3));
+
+    const s: Sampling = .{ .seed = 21, .temperature = 0.8, .top_k = 0, .top_p = 1.0 };
+    var masked_ref = f32_logits;
+    masked_ref[1] = -std.math.inf(f32);
+    masked_ref[3] = -std.math.inf(f32);
+    try expectEqual(try full.draw(a, &f32_logits, s, 7, null), try full.drawHost(f32, a, &f32_logits, &scratch, s, 7, &.{}));
+    try expectEqual(try full.draw(a, &masked_ref, s, 7, null), try full.drawHost(u16, a, &u16_logits, &scratch, s, 7, &skip_1_and_3));
+    try expectEqual(try full.sample(a, &masked_ref, s, 7, null), try full.sampleHost(u16, a, &u16_logits, &scratch, s, 7, &skip_1_and_3));
+}
+
+test "sampleGreedyHost honors gpu_argmax only when greedy and unmasked" {
+    const nan = std.math.nan(f32);
+    const f32_logits = [_]f32{ nan, 2.0, 6.0, 4.0 };
+    var u16_logits: [4]u16 = undefined;
+    for (f32_logits, &u16_logits) |v, *w| w.* = @truncate(@as(u32, @bitCast(v)) >> 16);
+    var scratch: [4]f32 = undefined;
+    const skip_2 = [_]u32{0b1011};
+
+    try expectEqual(@as(u32, 3), try full.sampleGreedyHost(f32, a, &f32_logits, &scratch, null, 3, 5, &.{}));
+    try expectEqual(@as(u32, 2), try full.sampleGreedyHost(f32, a, &f32_logits, &scratch, null, null, 5, &.{}));
+    try expectEqual(@as(u32, 3), try full.sampleGreedyHost(f32, a, &f32_logits, &scratch, null, 2, 5, &skip_2));
+    try expectEqual(@as(u32, 3), try full.sampleGreedyHost(u16, a, &u16_logits, &scratch, null, 2, 5, &skip_2));
+    try expectEqual(@as(u32, 2), try full.sampleGreedyHost(u16, a, &u16_logits, &scratch, null, null, 5, &.{}));
+
+    const s: Sampling = .{ .seed = 33, .temperature = 1.0, .top_k = 0, .top_p = 1.0 };
+    var masked_ref = f32_logits;
+    masked_ref[2] = -std.math.inf(f32);
+    try expectEqual(try full.sample(a, &masked_ref, s, 5, null), try full.sampleGreedyHost(f32, a, &f32_logits, &scratch, s, 0, 5, &skip_2));
+    try expectEqual(try full.sample(a, &masked_ref, s, 5, null), try full.sampleGreedyHost(u16, a, &u16_logits, &scratch, s, 0, 5, &skip_2));
+}
+
+test "AnswerRing assigns monotonic handles, evicts after wrap, and checks overflow" {
+    var ring: full.AnswerRing = .{};
+    try expectEqual(@as(?u32, null), ring.read(0));
+
+    const h1 = try ring.push(11);
+    const h2 = try ring.push(22);
+    try expectEqual(@as(u64, 1), h1);
+    try expectEqual(@as(u64, 2), h2);
+    try expectEqual(@as(?u32, null), ring.read(0));
+    try expectEqual(@as(?u32, 11), ring.read(h1));
+    try expectEqual(@as(?u32, 22), ring.read(h2));
+
+    var last: u64 = h2;
+    for (0..4095) |i| last = try ring.push(@intCast(100 + i));
+    try expectEqual(@as(u64, 4097), last);
+    try expectEqual(@as(?u32, null), ring.read(h1));
+    try expectEqual(@as(?u32, 22), ring.read(h2));
+    try expectEqual(@as(?u32, 100 + 4094), ring.read(last));
+
+    ring.next = std.math.maxInt(u64);
+    try std.testing.expectError(error.Overflow, ring.push(99));
+    try expectEqual(std.math.maxInt(u64), ring.next);
+}

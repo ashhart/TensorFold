@@ -7,8 +7,10 @@ pub const State = struct {
     offered: usize = 0,
     token_rate: f64 = 0,
     modeled_ms: f64 = 0,
+    selected_ms: std.ArrayList(f64) = .empty,
     fn deinit(s: *State, a: std.mem.Allocator) void {
         s.bins.deinit(a);
+        s.selected_ms.deinit(a);
     }
 };
 fn probability(p: f64) f64 {
@@ -23,6 +25,8 @@ pub fn probabilities(e: anytype, stream: anytype, raw: []const f64) ![]const f64
     while (s.bins.items.len < raw.len) try s.bins.append(e.gpa, .{});
     s.offered = raw.len;
     s.modeled_ms = 0;
+    s.selected_ms.clearRetainingCapacity();
+    try s.selected_ms.ensureTotalCapacity(e.gpa, raw.len + 1);
     const out = try e.arena.allocator().alloc(f64, raw.len);
     var previous: f64 = 1;
     var reach: f64 = 1;
@@ -46,10 +50,19 @@ pub fn tokenRate(e: anytype, stream: anytype, costs: *const Table) ?f64 {
     return @max(1 / plain, s.token_rate);
 }
 
-/// Save the selected verification price before a live observation changes its table.
+/// Save the selected verification prices before a live observation changes their table.
 pub fn selected(e: anytype, stream: anytype, count: usize, costs: *const Table) void {
     const s = e.priced_states.getPtr(stream) orelse return;
     s.modeled_ms = costs.get(@intCast(count + 1)) orelse 0;
+    s.selected_ms.clearRetainingCapacity();
+    const n = @min(count + 1, s.selected_ms.capacity);
+    for (0..n) |i| s.selected_ms.appendAssumeCapacity(costs.get(@intCast(i + 1)) orelse 0);
+}
+
+/// Observe only the stream's own rows in `plan`, excluding grammar-generated and hint rows.
+pub fn observePlan(e: anytype, stream: anytype, plan: anytype, rows: usize, path: usize, may_reject: bool) void {
+    const own = @import("window_cut.zig").ownRows(plan, rows);
+    observe(e, stream, own - 1, @min(own, path) -| 1, may_reject);
 }
 
 /// A conditional edge is observed only after its parent landed, and only within the actually verified prefix.
@@ -63,12 +76,14 @@ pub fn observe(e: anytype, stream: anytype, offered: usize, kept: usize, may_rej
         bin.landed = 0.95 * bin.landed + @as(f64, @floatFromInt(@intFromBool(j < accepted)));
         bin.observations += 1;
     }
-    if (s.modeled_ms > 0 and std.math.isFinite(s.modeled_ms)) {
-        const rate = @as(f64, @floatFromInt(accepted + 1)) / s.modeled_ms;
+    const ms = if (n < s.selected_ms.items.len) s.selected_ms.items[n] else s.modeled_ms;
+    if (ms > 0 and std.math.isFinite(ms)) {
+        const rate = @as(f64, @floatFromInt(accepted + 1)) / ms;
         s.token_rate = if (s.token_rate > 0) s.token_rate + 0.25 * (rate - s.token_rate) else rate;
     }
     s.offered = 0;
     s.modeled_ms = 0;
+    s.selected_ms.clearRetainingCapacity();
 }
 pub fn release(e: anytype, stream: anytype) void {
     if (e.priced_states.fetchRemove(stream)) |entry| {

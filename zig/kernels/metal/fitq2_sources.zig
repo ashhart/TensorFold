@@ -7,7 +7,7 @@ const dec_common = @embedFile("nemochonk/fitq2_exact_bridge_dec_common.h");
 const decode_h = @embedFile("core/fitq2_decode.h");
 const exact_math = @embedFile("core/fitq2_exact_math.h");
 
-pub const Unit = enum { bridge, exact_dense, exact_dec_enc, exact_dec_fast, exact_moe, exact_moe_rot, exact_nax, exact_nax_fast, fp16_dense, fp16_moe };
+pub const Unit = enum { bridge, exact_dense, exact_dec_enc, exact_dec_fast, exact_moe, exact_moe_rot, exact_nax, exact_nax_fast };
 
 pub fn standalone(a: std.mem.Allocator, unit: Unit) ![]u8 {
     const body = switch (unit) {
@@ -19,8 +19,6 @@ pub fn standalone(a: std.mem.Allocator, unit: Unit) ![]u8 {
         .exact_moe_rot => @embedFile("nemochonk/fitq2_exact_bridge_moe_rot.metal"),
         .exact_nax => @embedFile("nemochonk/fitq2_exact_bridge_nax.metal"),
         .exact_nax_fast => @embedFile("nemochonk/fitq2_exact_bridge_nax_fast.metal"),
-        .fp16_dense => @embedFile("nemochonk/fitq2_fp16_nax_dense.metal"),
-        .fp16_moe => @embedFile("nemochonk/fitq2_fp16_nax_moe.metal"),
     };
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);

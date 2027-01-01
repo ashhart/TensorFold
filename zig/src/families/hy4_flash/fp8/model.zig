@@ -249,6 +249,7 @@ pub const Model = struct {
             for (idx_w[0..loaded_layers]) |*iw| if (iw.*) |*v| v.deinit();
             for (layers[0..loaded_layers]) |*ly| ly.deinit();
         }
+        var stored_kind: names.Stored = .fp8;
         {
             const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
             defer gpa.free(cfg_path);
@@ -257,12 +258,19 @@ pub const Model = struct {
             const parsed_cfg = try std.json.parseFromSlice(struct { text_config: @import("../config.zig").Text }, gpa, cfg_bytes, .{ .ignore_unknown_fields = true });
             defer parsed_cfg.deinit();
             const text_cfg = parsed_cfg.value.text_config;
-            var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
+            const stored_hint = try names.Stored.read(gpa, io, dir);
+            var ck = if (stored_hint == .fitq2) try core.checkpoint.fitq_model.open(gpa, io, dir) else try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
             defer {
                 dropCheckpointCache(&ck);
                 ck.close();
             }
-            const stored = try names.storedFor(gpa, io, dir, &ck, text_cfg, k.layer.mlp.fp4x != null, k.layer.mlp.bf16x != null);
+            const stored = try names.storedForEx(gpa, io, dir, &ck, text_cfg, .{
+                .fp4 = k.layer.mlp.fp4x != null,
+                .bf16 = k.layer.mlp.bf16x != null,
+                .exl3 = k.layer.mlp.exl3x != null,
+                .fitq2 = k.layer.mlp.fq2 != null,
+            });
+            stored_kind = stored;
             head = try cuda_head.Head.load(d, try names.topAs(&ck, text_cfg, stored), c, opts.at);
             errdefer head.deinit();
             // TF_HY4_SHARD_REP=0 keeps qkv_a and latent_down whole on every rank (on: world 4 gains 0.96 ms a token)
@@ -282,7 +290,7 @@ pub const Model = struct {
                     n_eng += 1;
                 }
                 loaded_layers = l_idx + 1;
-                if (stored == .bf16 or loaded_layers % 4 == 0) dropCheckpointCache(&ck);
+                if (stored == .bf16 or stored == .exl3 or stored == .fitq2 or loaded_layers % 4 == 0) dropCheckpointCache(&ck);
             }
             if (c.dfly_layers != 0 and try cuda_dfly.Weights.enabled() and active == c.layers and c.hidden == cuda_dfly.hidden and cuda_dfly.Weights.present(&ck)) {
                 dfly_w = try cuda_dfly.Weights.load(gpa, d, &ck, c, opts.at);
@@ -315,7 +323,7 @@ pub const Model = struct {
         errdefer if (reader) |*r| r.close();
 
         const dev_before_sc = cuda.usage(false).device;
-        var layer_sc = try cuda_layer.Scratch.init(gpa, d, &k.layer.mlp.lane, c, opts.at.world, prompt_rows);
+        var layer_sc = try cuda_layer.Scratch.initStored(gpa, d, &k.layer.mlp.lane, c, opts.at.world, prompt_rows, stored_kind);
         errdefer layer_sc.deinit();
         var head_sc = try cuda_head.Scratch.init(d, c, max_batch);
         errdefer head_sc.deinit();

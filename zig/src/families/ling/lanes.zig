@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const engine = @import("engine.zig");
 const dc = @import("native_dspark_config.zig");
+const llada3_spec = @import("cuda_llada3_spec.zig");
 
 const be = lanes.backend;
 const Engine = engine.Engine;
@@ -22,13 +23,20 @@ const dspark_window_costs = [_]lanes.config.Cost{
     .{ .width = 4, .ms = 38.0 },
     .{ .width = 5, .ms = 39.0 },
 };
+const llada3_window_costs = [_]lanes.config.Cost{
+    .{ .width = 1, .ms = 20.0 },
+    .{ .width = 2, .ms = 22.0 },
+    .{ .width = 4, .ms = 26.0 },
+    .{ .width = 8, .ms = 33.0 },
+    .{ .width = 16, .ms = 46.0 },
+};
 
 /// A stream's place: its sequence's slot, the rows its last verify left uncommitted, held drafts, fill pos.
 const Lane = struct {
     slot: u32,
     pending_rows: ?usize = null,
-    held: [dc.max_block]u32 = undefined,
-    chances: [dc.max_block]f64 = undefined,
+    held: [max_rows]u32 = undefined,
+    chances: [max_rows]f64 = undefined,
     held_n: usize = 0,
     first: ?u64 = null,
     fill: ?usize = null, // a prompt pass going a chunk at a time: where its next chunk starts
@@ -88,13 +96,32 @@ pub const Lanes = struct {
         break :vt v;
     };
 
-    /// Round loop facts: exact windows of max_rows, optional DSpark drafter, multi-stream shared verify.
+    /// Round loop facts: exact windows of max_rows, optional DSpark or native LLaDA3 self-spec drafter.
     pub fn facts(self: *const Lanes) lanes.Model {
-        const ds = self.e.dspark;
-        const head = ds != null;
-        const depth: u32 = if (ds) |d| d.c.depth() else 0;
-        const has_conf = if (ds) |d| d.w.has_conf else false;
-        return modelFacts(head, depth, has_conf, self.mtp_confidence);
+        if (self.e.dspark) |ds| return modelFacts(true, ds.c.depth(), ds.w.has_conf, self.mtp_confidence);
+        if (self.e.hasLlada3SelfSpec()) {
+            const depth: u32 = @min(self.e.c.llada3_block_size - 1, max_rows - 1);
+            return .{
+                .exact_width = max_rows,
+                .gpu_tokens = false,
+                .mtp = true,
+                .speculate = true,
+                .speculate_early = false,
+                .fixed_draft_block = true,
+                .drafts = depth,
+                .draft_prior = llada3_spec.prior[0..@min(depth, llada3_spec.prior.len)],
+                .mtp_step_ms = 2.8,
+                .draft_step_ms = 2.8,
+                .plain_guard = false,
+                .draft_streams = false,
+                .window_costs = &llada3_window_costs,
+                .lone_verify_costs = true,
+                .hidden_rows = true,
+                .batch_rows = engine.shared_rows,
+                .max_streams = engine.max_shared,
+            };
+        }
+        return modelFacts(false, 0, false, self.mtp_confidence);
     }
 
     pub fn modelFacts(head: bool, depth: u32, has_conf: bool, mtp_confidence: ?f64) lanes.Model {
@@ -346,11 +373,13 @@ pub const Lanes = struct {
         };
     }
 
-    /// DSpark drafting: commit kept rows on each stream, then propose up to block drafts per stream.
+    /// DSpark or native LLaDA3 self-spec drafting: commit kept rows on each stream, then propose drafts.
     fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
         const self = of(ptr);
-        const ds = self.e.dspark orelse return error.NoDraftHead;
-        const max_depth: usize = ds.c.depth();
+        const use_ds = self.e.dspark != null;
+        const use_ss = !use_ds and self.e.hasLlada3SelfSpec();
+        if (!use_ds and !use_ss) return error.NoDraftHead;
+        const max_depth: usize = if (use_ds) self.e.dspark.?.c.depth() else @min(@as(usize, self.e.c.llada3_block_size - 1), max_rows - 1);
         for (requests) |r| {
             const l = try self.bind(r.stream, if (r.rows) |rows| rows.len else null);
             const anchor = self.e.pos();
@@ -365,9 +394,13 @@ pub const Lanes = struct {
                 l.held_n = 0;
                 continue;
             }
-            var confs: [dc.max_block]f32 = undefined;
-            try self.e.draft(pending, anchor, depth, l.held[0..depth], confs[0..depth], null);
-            for (0..depth) |i| l.chances[i] = confs[i];
+            if (use_ds) {
+                var confs: [dc.max_block]f32 = undefined;
+                try self.e.draft(pending, anchor, depth, l.held[0..depth], confs[0..depth], null);
+                for (0..depth) |i| l.chances[i] = confs[i];
+            } else {
+                try self.e.draftLlada3(pending, depth, l.held[0..depth]);
+            }
             l.held_n = depth;
         }
     }

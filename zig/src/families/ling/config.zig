@@ -94,6 +94,27 @@ pub const Config = struct {
     plain_text: [16384]u8, // modules_to_not_convert (FP8) or ignore / exclude_modules (ModelOpt), packed
     plain_ends: [512]u16, // plain_ends[i] ends entry i
     plain_n: u32,
+    is_llada3: bool = false,
+    llada3_block_size: u32 = 0,
+    llada3_mask_token: ?u32 = null,
+    llada3_valid_vocab: u32 = 0, // 0 means full vocab valid
+    has_soldiff: bool = false,
+    has_correction_head: bool = false,
+
+    /// True when output logits must mask invalid tail slots or mask_token_id to -inf.
+    pub fn hasVocabMask(c: *const Config) bool {
+        return c.is_llada3 and (c.llada3_mask_token != null or (c.llada3_valid_vocab > 0 and c.llada3_valid_vocab < c.vocab));
+    }
+
+    /// Number of valid leading vocab columns (vocab_size when unset).
+    pub fn effectiveValidVocab(c: *const Config) u32 {
+        return if (c.llada3_valid_vocab > 0 and c.llada3_valid_vocab <= c.vocab) c.llada3_valid_vocab else c.vocab;
+    }
+
+    /// True when 3D vision M-RoPE uses body-diagonal centered coordinates (Ling-3.3 and LLaDA3).
+    pub fn centeredMrope(c: *const Config) bool {
+        return c.hasCsaIndexer() or c.is_llada3;
+    }
 
     /// Layer i's mixer: the modeling's schedule for the backbone; the MTP layers are MLA (mtp_use_kda false).
     pub fn kind(c: *const Config, i: u32) Kind {
@@ -328,25 +349,30 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     else
         "";
     const root_type = text(root, "model_type") orelse "";
-    const is_text = std.mem.eql(u8, arch_name, "BailingMoeV3ForCausalLM") and std.mem.eql(u8, root_type, "bailing_hybrid");
-    const is_vl = std.mem.eql(u8, arch_name, "BailingMoeV3VLForConditionalGeneration") and std.mem.eql(u8, root_type, "bailing_moe_v3_vl");
-    if (!is_text and !is_vl) {
-        why.set("not a Ling-3.1/3.2 checkpoint: expected bailing_hybrid or bailing_moe_v3_vl", .{});
+    const is_bailing_text = std.mem.eql(u8, arch_name, "BailingMoeV3ForCausalLM") and std.mem.eql(u8, root_type, "bailing_hybrid");
+    const is_bailing_vl = std.mem.eql(u8, arch_name, "BailingMoeV3VLForConditionalGeneration") and std.mem.eql(u8, root_type, "bailing_moe_v3_vl");
+    const is_llada3_text = std.mem.eql(u8, arch_name, "LLaDA3MoeModelLM") and std.mem.eql(u8, root_type, "llada3_moe");
+    const is_llada3_vl = std.mem.eql(u8, arch_name, "LLaDA3MoeVLModelLM") and std.mem.eql(u8, root_type, "llada3_moe_vl");
+    const is_vl = is_bailing_vl or is_llada3_vl;
+    if (!is_bailing_text and !is_bailing_vl and !is_llada3_text and !is_llada3_vl) {
+        why.set("not a Ling-3.1/3.2 or LLaDA3 checkpoint: expected bailing_hybrid, bailing_moe_v3_vl, llada3_moe or llada3_moe_vl", .{});
         return error.NotLing;
     }
     const o = if (is_vl) blk: {
         const tc = root.get("text_config") orelse {
-            why.set("bailing_moe_v3_vl config missing text_config", .{});
+            why.set("{s} config missing text_config", .{root_type});
             return error.NotLing;
         };
-        if (tc != .object or !std.mem.eql(u8, text(tc.object, "model_type") orelse "", "bailing_hybrid")) {
-            why.set("bailing_moe_v3_vl text_config must have model_type bailing_hybrid", .{});
+        const want_tc: []const u8 = if (is_llada3_vl) "llada3_moe" else "bailing_hybrid";
+        if (tc != .object or !std.mem.eql(u8, text(tc.object, "model_type") orelse "", want_tc)) {
+            why.set("{s} text_config must have model_type {s}", .{ root_type, want_tc });
             return error.NotLing;
         }
         break :blk tc.object;
     } else root;
     const fallback: ?std.json.ObjectMap = if (is_vl) root else null;
     var c = std.mem.zeroes(Config);
+    c.is_llada3 = is_llada3_text or is_llada3_vl;
     c.hidden = try int(o, "hidden_size", why);
     c.layers = try int(o, "num_hidden_layers", why);
     c.vocab = try int(o, "vocab_size", why);
@@ -455,7 +481,6 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         why.set("rope_scaling: the engine's MLA has plain rope only", .{});
         return error.RopeScaling;
     };
-    try config_vl.mropeSection(o, &c, why);
     if (o.get("mrope_section")) |mv| if (mv == .array and mv.array.items.len == 3) {
         for (mv.array.items, 0..) |e, idx| c.mrope_section[idx] = @intCast(e.integer);
     };
@@ -510,6 +535,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     else
         false;
     try tokens(o, &c, why);
+    if (c.is_llada3) try config_vl.parseLlada3(root, o, &c, why);
     try geometry(o, &c, why);
     try quant_cfg.parse(o, fallback, &c, why);
     return c;
@@ -517,10 +543,10 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
 
 /// The widths the kernels are built for (cuda.zig's tests hold them to glm_kda, glm_glue and the latent cache).
 pub const fixed = .{ .kda_dim = 128, .conv = 4, .kv_lora = 512, .nope = 128, .v_dim = 128, .rope = 64, .block = 128 };
-/// glue.rmsnorm's instances for q_lora_rank (256 is Ling-3.0-tiny's); the hidden width takes the router's three.
+/// glue.rmsnorm's instances for q_lora_rank (256 is Ling-3.0-tiny's); the hidden width takes the router's slices.
 pub const q_lora_widths = [_]u32{ 256, 512, 1536, 4096 };
-/// The hidden width: the norms' 512, 1536 and 4096, which the router's slices (8 x 64 inputs) also divide.
-pub const norm_widths = [_]u32{ 512, 1536, 4096 };
+/// The hidden width: 512, 1536, 2560 (LLaDA3) and 4096, which the router's slices (8 x 64 inputs) divide.
+pub const norm_widths = [_]u32{ 512, 1536, 2560, 4096 };
 
 fn normWidth(w: u32) bool {
     return std.mem.indexOfScalar(u32, &norm_widths, w) != null;
@@ -555,7 +581,7 @@ fn geometry(o: std.json.ObjectMap, c: *const Config, why: *Why) !void {
     }
     // widths: the norms' instances, and every linear's inputs in whole 128-column blocks (FP8's, the lanes' 64)
     if (!normWidth(c.hidden)) {
-        why.set("hidden_size {d}: the norms and the router run at 512, 1536 or 4096", .{c.hidden});
+        why.set("hidden_size {d}: the norms and the router run at 512, 1536, 2560 or 4096", .{c.hidden});
         return error.Width;
     }
     const widths = [_]struct { []const u8, u32, bool }{

@@ -253,7 +253,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     nax_q8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 NAX q8:"} })).step);
     parent.dependOn(nax_q8);
     const backward = b.step("test-qwen4-qsa-backward-host", "Fixed-selection QSA adjoints against independent binary64 finite differences");
-    backward.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 QSA backward:"} })).step);
+    backward.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 QSA backward:", "Qwen4 living backward:" } })).step);
     const device_host = b.step("test-qwen4-device-host", "The full native device gate under numeric host instruments and refusal controls");
     device_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 device gate:"} })).step);
     const reference_step = b.step("test-qwen4-reference-host", "Qwen4 reference precision, rotary inputs and queued capture fault controls");
@@ -268,10 +268,26 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     parent.dependOn(step);
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     @import("qwen4_cuda_fitq_host.zig").steps(b, core, parent);
-    const utq_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_utq_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
-    const utq_tests = b.addRunArtifact(b.addTest(.{ .root_module = utq_host }));
-    b.step("test-qwen4-cuda-utq-host", "CUDA UTQ weight indexing and projection geometry without a GPU").dependOn(&utq_tests.step);
-    parent.dependOn(&utq_tests.step);
+    const utq_step = b.step("test-qwen4-cuda-utq-host", "CUDA UTQ weight indexing, geometry and dispatch without a GPU");
+    for ([_][]const u8{ "zig/qwen4_cuda_utq_host.zig", "zig/tests/cuda/utq_decode_dispatch.zig" }) |source| {
+        const utq_host = b.createModule(.{
+            .root_source_file = b.path(source),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } },
+        });
+        const utq_tests = b.addRunArtifact(b.addTest(.{ .root_module = utq_host }));
+        utq_step.dependOn(&utq_tests.step);
+        parent.dependOn(&utq_tests.step);
+    }
+    const utq_reuse_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cuda/utq_reuse.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) }));
+    utq_step.dependOn(&utq_reuse_tests.step);
+    parent.dependOn(&utq_reuse_tests.step);
     const admission_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_admission_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
     b.step("test-qwen4-cuda-admission-host", "Real TFQ release headers and named CUDA preflight refusals")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_host, .filters = &.{"Qwen4 CUDA TFQ admission:"} })).step);

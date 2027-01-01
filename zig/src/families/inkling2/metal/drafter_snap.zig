@@ -1,4 +1,6 @@
-//! Unified prompt-cache snapshot adapter for Inkling 2 Mini drafters (DSpark and DFlash 2).
+//! Prompt-cache snapshot adapter for Inkling 2 Mini drafters.
+const semiar = @import("semiar.zig");
+const semi_snap = @import("semiar_snap.zig");
 const mtl = @import("metal");
 const lanes = @import("lanes");
 const st = @import("state.zig");
@@ -11,11 +13,13 @@ const dflash2_state = @import("dflash2_state.zig");
 pub const Drafter = union(enum) {
     dspark: *dspark.Drafter,
     dflash2: *dflash2.Drafter,
+    semiar: *semiar.Drafter,
 
     pub fn snapBytes(d: Drafter, at: usize) u64 {
         return switch (d) {
             .dspark => dspark_state.Snap.bytes(at),
             .dflash2 => dflash2_state.Snap.bytes(at),
+            .semiar => semi_snap.bytes(at),
         };
     }
 
@@ -23,6 +27,7 @@ pub const Drafter = union(enum) {
         return switch (d) {
             .dspark => |ds| if (try ds.saveSnap(stream, at, tap, tap_gen)) |s| .{ .dspark = s } else null,
             .dflash2 => |df| if (try df.saveSnap(stream, at, tap, tap_gen)) |s| .{ .dflash2 = s } else null,
+            .semiar => |sa| if (try sa.saveSnap(stream, at, tap, tap_gen)) |s| .{ .semiar = s } else null,
         };
     }
 
@@ -31,31 +36,36 @@ pub const Drafter = union(enum) {
             .dspark => |ds| {
                 const s: ?*const dspark_state.Snap = if (snap) |dr| switch (dr.*) {
                     .dspark => |*x| x,
-                    .dflash2 => return error.DSparkSnapshotMissing,
+                    else => return error.DSparkSnapshotMissing,
                 } else null;
                 try ds.restoreSnap(stream, s, at);
             },
             .dflash2 => |df| {
                 const s: ?*const dflash2_state.Snap = if (snap) |dr| switch (dr.*) {
                     .dflash2 => |*x| x,
-                    .dspark => return error.DFlash2SnapshotMissing,
+                    else => return error.DFlash2SnapshotMissing,
                 } else null;
                 try df.restoreSnap(stream, s, at);
+            },
+            .semiar => |sa| {
+                const s = if (snap) |dr| switch (dr.*) {
+                    .semiar => |*x| x,
+                    else => return error.SemiARSnapshotMissing,
+                } else null;
+                try sa.restoreSnap(stream, s, at);
             },
         }
     }
 
     pub fn resetLane(d: Drafter, stream: *lanes.Stream) void {
         switch (d) {
-            .dspark => |ds| ds.resetLane(stream),
-            .dflash2 => |df| df.resetLane(stream),
+            inline else => |dep| dep.resetLane(stream),
         }
     }
 
     pub fn releasePreopened(d: Drafter, stream: *lanes.Stream) void {
         switch (d) {
-            .dspark => |ds| ds.releasePreopened(stream),
-            .dflash2 => |df| df.releasePreopened(stream),
+            inline else => |dep| dep.releasePreopened(stream),
         }
     }
 };
@@ -63,18 +73,17 @@ pub const Drafter = union(enum) {
 pub const Snap = union(enum) {
     dspark: dspark_state.Snap,
     dflash2: dflash2_state.Snap,
+    semiar: semi_snap.Snap,
 
     pub fn free(s: *Snap) void {
         switch (s.*) {
-            .dspark => |*ds| ds.free(),
-            .dflash2 => |*df| df.free(),
+            inline else => |*image| image.free(),
         }
     }
 
     pub fn setResident(s: *Snap, hook: ?mtl.ResidencySet.Follow) void {
         switch (s.*) {
-            .dspark => |*ds| ds.setResident(hook),
-            .dflash2 => |*df| df.setResident(hook),
+            inline else => |*image| image.setResident(hook),
         }
     }
 };

@@ -260,16 +260,32 @@ relay leaves it, so the unchanged glue folds the same four partials in the same 
 `ring`'s. Fingerprint value 4.
 
 On four GB10s cabled as a switchless ring, each linked only to its two neighbours, TP=4 starts and serves with
-`TF_GLM_PREFILL_REDUCE=gather` (#2569). Ring and split don't start there yet: their exchanges are NCCL
-point-to-point, and NCCL picks a receive's port by channel rather than by peer, so a receive can wait on the
-missing link (#1971). The ring also needs these NCCL settings at start (#1971):
+`TF_GLM_PREFILL_REDUCE=gather` (#2569) and with `bi` (#6674). `bi` reads cold prompts in about a fifth less time
+there, with the same tokens and nearly the same decode speed:
 
+| Cold prompt | `gather` | `bi` |
+|---|---|---|
+| 4,096 tokens | 2.13 s | 1.68 s |
+| 32,768 tokens | 17.75 s | 14.19 s |
+| 65,536 tokens | 35.77 s | 28.63 s |
+
+For `bi`, use NCCL 2.30.7 and leave both `NCCL_GRAPH_FILE` and `NCCL_IB_MERGE_NICS` unset on every rank. `ring` starts
+the same way. NCCL picks a point-to-point receive's device by channel, not by peer. By default a card's two ports are
+one device, which reaches both neighbours. With `NCCL_IB_MERGE_NICS=0` each port is its own device, and a receive can
+wait on the one that faces the other neighbour (#1971). Split doesn't start on this ring: it sends to every rank, and
+two pairs have no link.
+
+The ring also needs these settings at start, on every rank (#1971):
+
+- `TF_CUDA_PEER_RING=1` (#9775). The ranks test every pair at startup, first point to point and then with
+  collectives, and refuse to start when a test fails. On this ring the point-to-point tests can't pass; the switch
+  leaves them out and keeps the collective ones ([peer-fabric admission](../cuda-peer-fabric.md)).
 - `NCCL_CUMEM_ENABLE=1` and `NCCL_RUNTIME_CONNECT=1`. The engine sets both to `0` when they're unset. With cuMem
   off, NCCL connects its trees inside init, and a four-rank tree crosses the missing link. The engine turns cuMem
   off by default because NCCL's cuMem buffers wore out GB10's driver pool under load; the ring's runs reported no
   driver errors with it on.
-- `NCCL_ALGO=Ring`, and a graph for each rank that receives on the port toward the previous rank and sends toward
-  the next.
+- `NCCL_ALGO=Ring`. With `gather`, also `NCCL_IB_MERGE_NICS=0` and `NCCL_GRAPH_FILE`: a graph for each rank that
+  receives on the port toward the previous rank and sends toward the next.
 
 For switchless RoCE links on separate IPv4 subnets, use NCCL 2.30.7 or later: [subnet-aware
 routing](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/src/transport/net_ib/connect.cc#L61-L62)

@@ -401,11 +401,13 @@ pub fn main(init: std.process.Init) !void {
             try sc.load(&state, &.{.{ .slot = 0, .rows = chunk, .commit = true }}, ptoks[pos .. pos + chunk]);
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
+            queue.roundBegin("nemochonk prefill");
             const cb = queue.commandBuffer();
             const enc = cb.compute(.concurrent);
             nc.forward.encodeTarget(&model, &k, &state, &sc, enc, .{ .logits_rows = if (is_last) 1 else 0 });
             enc.end();
             try runCmd(cb);
+            queue.roundEnd();
             state.advance(0, chunk, true, chunk);
             pos += chunk;
         }

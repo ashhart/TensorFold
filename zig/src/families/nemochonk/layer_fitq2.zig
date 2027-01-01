@@ -4,8 +4,6 @@ const weights = @import("weights.zig");
 const wf2 = @import("weights_fitq2.zig");
 const kf = @import("kernels_fitq2.zig");
 const kf_ex = @import("kernels_fitq2_exact.zig");
-const kf16 = @import("kernels_fitq2_fp16_dense.zig");
-const kf16m = @import("kernels_fitq2_fp16_moe.zig");
 const kernels_abi = @import("kernels_abi.zig");
 const layer = @import("layer.zig");
 
@@ -21,7 +19,8 @@ fn holder(m: *const weights.Model) *const wf2.Holder {
 }
 
 fn denseMaybe(h: *const wf2.Holder, e: mtl.ComputeEncoder, ex: *const kf_ex.ExactPipelines, src: Ref, w: kf.DenseW, dst: Ref, rows: u32, src_stride: u32, y_stride: u32, col_off: u32, out_f32: bool, clamp_scale: f32, slices: u32, es: kf_ex.ExactScratch) void {
-    kf16.denseOrFallback(ex, &h.fp16, e, src, w, dst, rows, src_stride, y_stride, col_off, out_f32, clamp_scale, slices, es);
+    _ = h;
+    ex.dense(e, src, w, dst, rows, src_stride, y_stride, col_off, out_f32, clamp_scale, slices, es);
 }
 
 pub fn scratchRefs(x: Ctx) kf.ScratchRefs {
@@ -142,27 +141,6 @@ pub fn runGdp(m: *const weights.Model, x: Ctx, e: mtl.ComputeEncoder, gdp_idx: u
         const ch = @min(kf_ex.chunk_cap, rows - r0);
         const x_ch = sc.ref("x_mixer").at(@as(usize, r0) * H * 2);
         const y_ch = sc.ref("qkvg").at(@as(usize, r0) * qkvg_stride * 2);
-        if (kf16.canDense(&h.fp16, gw.wq, ch, es) and kf16.canDense(&h.fp16, gw.wk, ch, es) and
-            kf16.canDense(&h.fp16, gw.wv, ch, es) and kf16.canDense(&h.fp16, gw.wo_gate, ch, es))
-        {
-            const px = kf16.prepX(&h.fp16, e, x_ch, ch, H, H, false, 0.0, es);
-            const ops = [_]kf16.WaveOp{
-                .{ .w = gw.wq, .dst = y_ch, .y_stride = qkvg_stride, .col_off = q_off, .out_f32 = false },
-                .{ .w = gw.wk, .dst = y_ch, .y_stride = qkvg_stride, .col_off = k_off, .out_f32 = false },
-                .{ .w = gw.wv, .dst = y_ch, .y_stride = qkvg_stride, .col_off = v_off, .out_f32 = false },
-                .{ .w = gw.wo_gate, .dst = y_ch, .y_stride = qkvg_stride, .col_off = g_off, .out_f32 = false },
-            };
-            if (kf16.denseWave(&h.fp16, e, px, &ops, ch, es)) {
-                r0 += ch;
-                continue;
-            }
-            _ = kf16.densePrepared(&h.fp16, e, px, gw.wq, y_ch, ch, qkvg_stride, q_off, false, es);
-            _ = kf16.densePrepared(&h.fp16, e, px, gw.wk, y_ch, ch, qkvg_stride, k_off, false, es);
-            _ = kf16.densePrepared(&h.fp16, e, px, gw.wv, y_ch, ch, qkvg_stride, v_off, false, es);
-            _ = kf16.densePrepared(&h.fp16, e, px, gw.wo_gate, y_ch, ch, qkvg_stride, g_off, false, es);
-            r0 += ch;
-            continue;
-        }
         const for_dec = (ch <= kf_ex.max_decode_rows) or (ex.nax_fq5_s4 == null);
         ex.prepDense(e, x_ch, gw.wq.sign_in, ch, H, H, 0.0, sl, for_dec, es);
         if (for_dec) {
@@ -264,23 +242,6 @@ pub fn runDsa(
         const ch = @min(kf_ex.chunk_cap, rows - r0);
         const x_ch = sc.ref("x_mixer").at(@as(usize, r0) * H * 2);
         const y_ch = sc.ref("dsa_qkv").at(@as(usize, r0) * stride * 2);
-        if (kf16.canDense(&h.fp16, dw.wq, ch, es) and kf16.canDense(&h.fp16, dw.wk, ch, es) and kf16.canDense(&h.fp16, dw.wv, ch, es)) {
-            const px = kf16.prepX(&h.fp16, e, x_ch, ch, H, H, false, 0.0, es);
-            const ops = [_]kf16.WaveOp{
-                .{ .w = dw.wq, .dst = y_ch, .y_stride = stride, .col_off = q_off, .out_f32 = false },
-                .{ .w = dw.wk, .dst = y_ch, .y_stride = stride, .col_off = k_off, .out_f32 = false },
-                .{ .w = dw.wv, .dst = y_ch, .y_stride = stride, .col_off = v_off, .out_f32 = false },
-            };
-            if (kf16.denseWave(&h.fp16, e, px, &ops, ch, es)) {
-                r0 += ch;
-                continue;
-            }
-            _ = kf16.densePrepared(&h.fp16, e, px, dw.wq, y_ch, ch, stride, q_off, false, es);
-            _ = kf16.densePrepared(&h.fp16, e, px, dw.wk, y_ch, ch, stride, k_off, false, es);
-            _ = kf16.densePrepared(&h.fp16, e, px, dw.wv, y_ch, ch, stride, v_off, false, es);
-            r0 += ch;
-            continue;
-        }
         const for_dec = (ch <= kf_ex.max_decode_rows) or (ex.nax_fq5_s4 == null);
         ex.prepDense(e, x_ch, dw.wq.sign_in, ch, H, H, 0.0, sl, for_dec, es);
         if (for_dec) {
@@ -372,18 +333,7 @@ pub fn runMoe(m: *const weights.Model, x: Ctx, e: mtl.ComputeEncoder, moe_idx: u
 
     var r0: u32 = 0;
     while (r0 < rows) {
-        const rem = rows - r0;
-        var ch: u32 = @min(@as(u32, kf_ex.chunk_cap), rem);
-        if (rem >= 4096 and
-            kf16m.canMoe(&h.fp16_moe, &fm.routed, 4096, c.topk, es) and
-            kf16.canGate(&h.fp16, 4096, c.hidden, c.experts, es) and
-            kf16.canDense(&h.fp16, fm.down_proj, 4096, es) and
-            kf16.canDense(&h.fp16, fm.shared_w1, 4096, es) and
-            kf16.canDense(&h.fp16, fm.shared_w2, 4096, es) and
-            kf16.canDense(&h.fp16, fm.up_proj, 4096, es))
-        {
-            ch = 4096;
-        }
+        const ch = @min(@as(u32, kf_ex.chunk_cap), rows - r0);
         const xs_ch = sc.ref("x_shortcut").at(@as(usize, r0) * c.hidden * 2);
         const xf_ch = sc.ref("x_ffn").at(@as(usize, r0) * c.hidden * 2);
         const rl_ch = sc.ref("rlogits").at(@as(usize, r0) * c.experts * 4);
@@ -395,13 +345,7 @@ pub fn runMoe(m: *const weights.Model, x: Ctx, e: mtl.ComputeEncoder, moe_idx: u
         const ln_ch = sc.ref("lat_norm").at(@as(usize, r0) * c.latent * 2);
         const fo_ch = sc.ref("f_out").at(@as(usize, r0) * c.hidden * 2);
 
-        var px_short: ?kf16.XPrep = null;
-        if (kf16.canGate(&h.fp16, ch, c.hidden, c.experts, es) and kf16.canDense(&h.fp16, fm.down_proj, ch, es)) {
-            px_short = kf16.prepX(&h.fp16, e, xs_ch, ch, c.hidden, c.hidden, false, 0.0, es);
-            _ = kf16.gatePrepared(&h.fp16, e, px_short.?, mw.gate.w, rl_ch, ch, c.experts, c.hidden, c.experts, es);
-        } else {
-            ex.bf16DenseExact(e, xs_ch, mw.gate.w, rl_ch, 0, true, ch, c.hidden, c.experts, c.hidden, c.experts);
-        }
+        ex.bf16DenseExact(e, xs_ch, mw.gate.w, rl_ch, 0, true, ch, c.hidden, c.experts, c.hidden, c.experts);
         sync(e);
         x.k.routeTopk(e, rl_ch, mw.router_biases, tid_ch, tw_ch, ch, .{
             .experts = c.experts,
@@ -410,30 +354,10 @@ pub fn runMoe(m: *const weights.Model, x: Ctx, e: mtl.ComputeEncoder, moe_idx: u
             .bias_on_logits = @intFromBool(c.router_bias_on_logits),
         });
         sync(e);
-        const use_fp16_moe = kf16m.canMoe(&h.fp16_moe, &fm.routed, ch, c.topk, es) and
-            kf16.canDense(&h.fp16, fm.down_proj, ch, es) and
-            kf16.canDense(&h.fp16, fm.shared_w1, ch, es) and
-            kf16.canDense(&h.fp16, fm.shared_w2, ch, es);
-        var moe_l: kf16m.Layout = undefined;
-        if (use_fp16_moe) {
-            moe_l = kf16m.layout(es, ch, c.topk, fm.routed.inter, fm.routed.latent);
-            kf16m.bucketOnly(ex, e, &fm.routed, moe_l, tid_ch, c.topk, es);
-        }
-        if (px_short) |px| {
-            _ = kf16.densePrepared(&h.fp16, e, px, fm.down_proj, lat_ch, ch, c.latent, 0, false, es);
-        } else {
-            denseMaybe(h, e, ex, xs_ch, fm.down_proj, lat_ch, ch, c.hidden, c.latent, 0, false, 0.0, sl, es);
-        }
-        if (use_fp16_moe) {
-            sync(e);
-            kf16m.splitOnly(&h.fp16_moe, e, &fm.routed, moe_l, c.topk);
-        }
+        denseMaybe(h, e, ex, xs_ch, fm.down_proj, lat_ch, ch, c.hidden, c.latent, 0, false, 0.0, sl, es);
         denseMaybe(h, e, ex, xf_ch, fm.shared_w1, sh_ch, ch, c.hidden, c.moe_inter, 0, false, 0.0, sl, es);
         denseMaybe(h, e, ex, sh_ch, fm.shared_w2, so_ch, ch, c.moe_inter, c.hidden, 0, false, c.clamp_scale, sl, es);
-        if (use_fp16_moe)
-            kf16m.moeChunk(&h.fp16, &h.fp16_moe, ex, e, &fm.routed, lat_ch, tid_ch, sc.ref("xp_out"), ch, c.topk, c.clamp_scale, es)
-        else
-            ex.moeChunk(e, &fm.routed, lat_ch, tid_ch, sc.ref("xp_out"), ch, c.topk, c.clamp_scale, sl, es);
+        ex.moeChunk(e, &fm.routed, lat_ch, tid_ch, sc.ref("xp_out"), ch, c.topk, c.clamp_scale, sl, es);
         p.encodeCombineNorm(e, sc.ref("xp_out"), tw_ch, mw.expert_norm, ln_ch, ch, c.latent, c.topk, c.norm_eps);
         sync(e);
         denseMaybe(h, e, ex, ln_ch, fm.up_proj, fo_ch, ch, c.latent, c.hidden, 0, false, 0.0, sl, es);

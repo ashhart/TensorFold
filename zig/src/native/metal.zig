@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const qwen27 = @import("qwen27_served.zig");
 const q27_eng = @import("qwen27_engine.zig");
 const q27_witness = @import("qwen27_witness.zig");
+const glm_witness = @import("glm_witness.zig");
 const flashnext = @import("flashnext_host.zig");
 const glm = @import("glm_host.zig");
 const glm_dsa = @import("glm_dsa_host.zig");
@@ -113,7 +114,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         return null;
     }
     const q27_yarn_ok = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
-    const ling_yarn_ok = std.mem.eql(u8, o.model_type, "bailing_hybrid") or std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl");
+    const ling_yarn_ok = metal_families.routeOf(o.model_type) == .ling;
     if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok and !ling_yarn_ok)) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
@@ -134,6 +135,15 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (try @import("gguf_gpu_refusal.zig").refuseWith(tf.gguf, a, io, "Metal", o.dir, problem)) return null;
     if (@import("save_admission.zig").refused(io, o.dir, problem)) return null;
+    const pipe = @import("metal_pipeline.zig").detect(a, io, o.dir);
+    if (pipe.refusal) |why| {
+        problem.* = why;
+        return null;
+    }
+    switch (pipe.host) {
+        .ltx2 => return @import("ltx2_metal_host.zig").open(a, gpa, io, o, problem),
+        .none => {},
+    }
     if (tf.glm_dsa.config.unsupportedCheckpoint(io, o.model_type, o.dir)) |why| {
         problem.* = why;
         return null;
@@ -429,11 +439,16 @@ fn openGlm(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]co
         return null;
     };
     const learn = spill.glm(o);
-    const h = glm.open(gpa, io, o.dir, @intCast(window), o.speed_up, o.lanes, o.lanes_fixed, o.prompt_cache_gib, o.decode_share, learn, o.vision, drafter, o.drafter_name orelse drafter, o.drafter_bits) catch |e| {
+    const witness = try glm_witness.begin(gpa, io, o);
+    defer glm_witness.release(witness);
+    const h = glm.open(gpa, io, o.dir, @intCast(window), o.speed_up, o.lanes, o.lanes_fixed, o.prompt_cache_gib, o.decode_share, learn, o.vision, drafter, o.drafter_name orelse drafter, o.drafter_bits, o.drafts) catch |e| {
         if (e == error.BadResidency) problem.* = mtl.residency_policy.invalid_flag else if (e == error.BadResidencyRequest) problem.* = mtl.residency_policy.invalid_request_only else if (e == error.LearnConversationsOnPair) problem.* = "--learn-conversations keeps states on one Mac only: serve GLM-5.3-Flash without --speed-up, or without the flag" else if (e == error.BadLoadLimit) problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 70% of RAM" else problem.* = if (linkProblem(e)) |link| try std.fmt.allocPrint(a, "the native GLM-5.3-Flash engine cannot load {s}: {s}", .{ o.dir, link }) else try std.fmt.allocPrint(a, "the native GLM-5.3-Flash engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
-    return .{ .engine = h.engine(), .close = glm.close, .ctx = h };
+    return glm_witness.serve(gpa, h, glm.close, witness) catch |err| {
+        glm.close(h);
+        return err;
+    };
 }
 /// GLM-5.3 (EXLR8) serves on one Mac that fits it, or splits over the pair --speed-up names (rank 0 serves).
 fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
@@ -554,4 +569,8 @@ test "HC-Cascade Metal refusal: early and post-qwen4 families" {
 
 test "Day-0 opt-in: unclaimed models stay refused without --myelin-day0 and --myelin-day0 preserves flag gates" {
     try day0_metal.checkOptInAndGates(open, prompt_int8_refusal);
+}
+
+test {
+    _ = @import("ltx2_metal_host.zig");
 }

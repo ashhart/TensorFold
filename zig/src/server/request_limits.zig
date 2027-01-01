@@ -11,6 +11,7 @@ pub const Limits = struct {
     context_window: u32, // chat.zig's refusal: info.context_window, prompt plus reply tokens; 0: unknown, not checked
     default_output_tokens: i64, // a request without max_tokens (--max-tokens): a default, not a limit
     tool_choice_required: bool, // checkFeatures: tool_choice "required" or a named function needs .structures
+    video_gen: ?api.VideoInfo = null, // /v1/videos bounds when serving a video generation engine
 
     pub fn of(info: api.Info, default_max_tokens: i64, video_available: bool) Limits {
         const v = info.vision;
@@ -21,6 +22,7 @@ pub const Limits = struct {
             .context_window = info.context_window,
             .default_output_tokens = default_max_tokens,
             .tool_choice_required = info.capability(.structures),
+            .video_gen = info.video,
         };
     }
 
@@ -39,6 +41,25 @@ pub const Limits = struct {
         try o.put(a, "default_output_tokens", try json.intValue(a, l.default_output_tokens));
         try o.put(a, "tools", .{ .bool = true });
         try o.put(a, "tool_choice_required", .{ .bool = l.tool_choice_required });
+        if (l.video_gen) |vg| {
+            const v = try json.newObject(a);
+            try v.put(a, "max_width", try json.intValue(a, vg.max_width));
+            try v.put(a, "max_height", try json.intValue(a, vg.max_height));
+            try v.put(a, "side_align", try json.intValue(a, vg.side_align));
+            try v.put(a, "min_frames", try json.intValue(a, vg.min_frames));
+            try v.put(a, "max_frames", try json.intValue(a, vg.max_frames));
+            try v.put(a, "frame_stride", try json.intValue(a, vg.frame_stride));
+            try v.put(a, "frame_offset", try json.intValue(a, vg.frame_offset));
+            try v.put(a, "min_fps", .{ .float = vg.min_fps });
+            try v.put(a, "max_fps", .{ .float = vg.max_fps });
+            try v.put(a, "max_pixel_frames", try json.intValue(a, vg.max_pixel_frames));
+            try v.put(a, "max_prompt_tokens", try json.intValue(a, vg.max_prompt_tokens));
+            try v.put(a, "max_negative_tokens", try json.intValue(a, vg.max_negative_tokens));
+            try v.put(a, "image_to_video", .{ .bool = vg.image_to_video });
+            try v.put(a, "loras", .{ .bool = vg.loras });
+            try v.put(a, "progress", .{ .bool = vg.progress });
+            try o.put(a, "video", .{ .object = v });
+        }
         return .{ .object = o };
     }
 

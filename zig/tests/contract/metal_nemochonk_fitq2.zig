@@ -1,4 +1,4 @@
-//! Five-gate NemoChonk FITQ 2.0 contract suite: exact decode, FP16 NAX prefill, routed MoE, controls and invariance.
+//! Five-gate NemoChonk FITQ 2.0 contract suite: exact decode and prefill, routed MoE, controls and invariance.
 const std = @import("std");
 const metal = @import("metal");
 const contract = @import("contract");

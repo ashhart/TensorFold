@@ -6,8 +6,6 @@ const config = @import("config.zig");
 const weights = @import("weights.zig");
 const kf = @import("kernels_fitq2.zig");
 const kf_ex = @import("kernels_fitq2_exact.zig");
-const kf16 = @import("kernels_fitq2_fp16_dense.zig");
-const kf16m = @import("kernels_fitq2_fp16_moe.zig");
 const pack = @import("weights_pack.zig");
 
 const fitq2 = cb.fitq.v2;
@@ -28,6 +26,20 @@ pub const MoeFq2 = struct {
     routed: MoeW,
 };
 
+const HolderArrays = struct {
+    gdps: []GdpFq2,
+    dsas: []DsaFq2,
+    ffns: []DenseFfnFq2,
+    moes: []MoeFq2,
+
+    fn deinit(self: HolderArrays, gpa: std.mem.Allocator) void {
+        gpa.free(self.gdps);
+        gpa.free(self.dsas);
+        gpa.free(self.ffns);
+        gpa.free(self.moes);
+    }
+};
+
 pub const Holder = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -35,8 +47,6 @@ pub const Holder = struct {
     shard_bufs: []?mtl.Buffer,
     pipes: kf.Pipelines,
     exact: kf_ex.ExactPipelines,
-    fp16: kf16.Fp16Pipelines,
-    fp16_moe: kf16m.MoeFp16Pipelines,
     gdps: []GdpFq2,
     dsas: []DsaFq2,
     ffns: []DenseFfnFq2,
@@ -50,8 +60,6 @@ pub const Holder = struct {
     }
 
     pub fn deinit(h: *Holder) void {
-        h.fp16_moe.deinit();
-        h.fp16.deinit();
         h.exact.deinit();
         h.pipes.deinit();
         for (h.extra_bufs.items) |b| b.deinit();
@@ -193,6 +201,25 @@ fn align16(v: usize) usize {
     return (v + 15) & ~@as(usize, 15);
 }
 
+fn ownedExtra(h: *Holder, device: mtl.Device, len: usize, opts: usize) !mtl.Buffer {
+    const b = try device.buffer(@max(len, 16), opts);
+    errdefer b.deinit();
+    h.extra_bufs.appendAssumeCapacity(b);
+    return b;
+}
+
+fn checkExpertCode2(gr: *const Rec, dr: *const Rec, have_code: *bool, code_id: *u32) !void {
+    const grc = gr.code2 orelse return error.BadExpertShape;
+    const drc = dr.code2 orelse return error.BadExpertShape;
+    const gi = @backingInt(grc);
+    const di = @backingInt(drc);
+    if (gi != di) return error.ExpertCodeMismatch;
+    if (!have_code.*) {
+        code_id.* = gi;
+        have_code.* = true;
+    } else if (code_id.* != gi) return error.ExpertCodeMismatch;
+}
+
 fn loadMoeLayer(h: *Holder, device: mtl.Device, fs: u32, c: *const config.Config, inter: u32) !MoeW {
     var b: [160]u8 = undefined;
     const E: usize = c.experts;
@@ -210,14 +237,15 @@ fn loadMoeLayer(h: *Holder, device: mtl.Device, fs: u32, c: *const config.Config
     const dn_sins = try h.gpa.alloc(*const Rec, E);
     defer h.gpa.free(dn_sins);
 
-    var code_id: u32 = 9;
+    var have_code = false;
+    var code_id: u32 = 0;
     for (0..E) |ei| {
         const gn = try fmt(&b, "layers.{d}.experts.{d}.gate_up", .{ fs, ei });
         const gr = h.container.record(gn) orelse return error.MissingExpert;
         const dn = try fmt(&b, "layers.{d}.experts.{d}.down", .{ fs, ei });
         const dr = h.container.record(dn) orelse return error.MissingExpert;
-        if (gr.code2 == null or dr.code2 == null or gr.dim(0) != inter or gr.dim(1) != L or dr.dim(0) != L or dr.dim(1) != inter) return error.BadExpertShape;
-        code_id = @backingInt(gr.code2.?);
+        if (gr.dim(0) != inter or gr.dim(1) != L or dr.dim(0) != L or dr.dim(1) != inter) return error.BadExpertShape;
+        try checkExpertCode2(gr, dr, &have_code, &code_id);
         const sn = dr.sign_in orelse return error.MissingSignRecord;
         const sr = h.container.record(sn) orelse return error.MissingSignRecord;
         gu_recs[ei] = gr;
@@ -237,12 +265,10 @@ fn loadMoeLayer(h: *Holder, device: mtl.Device, fs: u32, c: *const config.Config
     const s0_i = sh0 orelse return error.MissingExpert;
     const s1_i = sh1 orelse s0_i;
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-    const s_slab = try device.buffer(@max(s_total, 256), opts);
-    try h.extra_bufs.append(h.gpa, s_slab);
-    const gu_buf = try device.buffer(E * @sizeOf(moe2.ExpertDesc), opts);
-    try h.extra_bufs.append(h.gpa, gu_buf);
-    const dn_buf = try device.buffer(E * @sizeOf(moe2.ExpertDesc), opts);
-    try h.extra_bufs.append(h.gpa, dn_buf);
+    try h.extra_bufs.ensureUnusedCapacity(h.gpa, 3);
+    const s_slab = try ownedExtra(h, device, @max(s_total, 256), opts);
+    const gu_buf = try ownedExtra(h, device, E * @sizeOf(moe2.ExpertDesc), opts);
+    const dn_buf = try ownedExtra(h, device, E * @sizeOf(moe2.ExpertDesc), opts);
 
     const s_dst = s_slab.contents();
     const gd = gu_buf.slice(moe2.ExpertDesc, E);
@@ -288,6 +314,42 @@ fn loadMoeLayer(h: *Holder, device: mtl.Device, fs: u32, c: *const config.Config
     };
 }
 
+fn initHolderArrays(gpa: std.mem.Allocator, c: config.Config) !HolderArrays {
+    const gdps = try gpa.alloc(GdpFq2, c.num_gdp);
+    errdefer gpa.free(gdps);
+    const dsas = try gpa.alloc(DsaFq2, c.num_dsa);
+    errdefer gpa.free(dsas);
+    const ffns = try gpa.alloc(DenseFfnFq2, c.num_dense_ffn);
+    errdefer gpa.free(ffns);
+    const moes = try gpa.alloc(MoeFq2, c.num_moe);
+    errdefer gpa.free(moes);
+    return .{ .gdps = gdps, .dsas = dsas, .ffns = ffns, .moes = moes };
+}
+
+fn initHolder(gpa: std.mem.Allocator, io: std.Io, container: fitq2.Container, shard_bufs: []?mtl.Buffer, device: mtl.Device, lib: mtl.Library, c: config.Config) !*Holder {
+    var pipes = try kf.Pipelines.init(device, lib);
+    errdefer pipes.deinit();
+    var exact = try kf_ex.ExactPipelines.init(device, lib);
+    errdefer exact.deinit();
+    const arrays = try initHolderArrays(gpa, c);
+    errdefer arrays.deinit(gpa);
+    const h = try gpa.create(Holder);
+    h.* = .{
+        .gpa = gpa,
+        .io = io,
+        .container = container,
+        .shard_bufs = shard_bufs,
+        .pipes = pipes,
+        .exact = exact,
+        .gdps = arrays.gdps,
+        .dsas = arrays.dsas,
+        .ffns = arrays.ffns,
+        .moes = arrays.moes,
+        .lm_head = undefined,
+    };
+    return h;
+}
+
 pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, device: mtl.Device, queue: mtl.Queue, lib: mtl.Library, c: config.Config, opts: weights.LoadOptions) !weights.Model {
     const t0 = std.Io.Clock.awake.now(io);
     var why: cb.fitq.Why = .{};
@@ -295,12 +357,17 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, device: mtl.Dev
         std.log.err("nemochonk fitq2 open failed: {s}", .{why.text()});
         return err;
     };
-    errdefer container.close(io);
+    var container_owned = true;
+    errdefer if (container_owned) container.close(io);
 
     const shard_bufs = try gpa.alloc(?mtl.Buffer, container.files.len);
     @memset(shard_bufs, null);
     var mapped_bytes: u64 = 0;
-    errdefer for (shard_bufs) |opt| if (opt) |b| b.deinit();
+    var shards_owned = true;
+    errdefer if (shards_owned) {
+        for (shard_bufs) |opt| if (opt) |b| b.deinit();
+        gpa.free(shard_bufs);
+    };
     for (container.head.shards, container.files, 0..) |sh, f, si| {
         if (std.mem.eql(u8, sh.group, "vision") and !opts.load_vision) continue;
         if (std.mem.eql(u8, sh.group, "mtp") and !opts.load_mtp) continue;
@@ -308,23 +375,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, device: mtl.Dev
         mapped_bytes += f.map.memory.len;
     }
 
-    const h = try gpa.create(Holder);
-    h.* = .{
-        .gpa = gpa,
-        .io = io,
-        .container = container,
-        .shard_bufs = shard_bufs,
-        .pipes = try kf.Pipelines.init(device, lib),
-        .exact = try kf_ex.ExactPipelines.init(device, lib),
-        .fp16 = try kf16.Fp16Pipelines.init(device, lib),
-        .fp16_moe = try kf16m.MoeFp16Pipelines.init(device, lib),
-        .gdps = try gpa.alloc(GdpFq2, c.num_gdp),
-        .dsas = try gpa.alloc(DsaFq2, c.num_dsa),
-        .ffns = try gpa.alloc(DenseFfnFq2, c.num_dense_ffn),
-        .moes = try gpa.alloc(MoeFq2, c.num_moe),
-        .lm_head = undefined,
-    };
-    errdefer h.deinit();
+    const h = try initHolder(gpa, io, container, shard_bufs, device, lib, c);
+    container_owned = false;
+    shards_owned = false;
+    var h_owned = true;
+    errdefer if (h_owned) h.deinit();
 
     var m = weights.Model{
         .gpa = gpa,
@@ -335,6 +390,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, device: mtl.Dev
         .has_fitq2 = true,
         .fitq2 = h,
     };
+    h_owned = false;
     errdefer m.deinit();
 
     var packer = pack.Packer{ .gpa = gpa, .device = device, .owned = &m.owned };
@@ -484,4 +540,34 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, device: mtl.Dev
         @as(f64, @floatFromInt(mapped_bytes)) / (1 << 30), @as(f64, @floatFromInt(extra_b)) / (1 << 30), @as(f64, @floatFromInt(owned_b)) / (1 << 30),
     });
     return m;
+}
+
+test "MoE expert code2 must agree inside and across experts" {
+    var gr = Rec{ .name = "g", .kind = .@"packed", .layer = 0, .role = "", .rank = 0, .shape = undefined, .code2 = .fq3p5 };
+    var dr = Rec{ .name = "d", .kind = .@"packed", .layer = 0, .role = "", .rank = 0, .shape = undefined, .code2 = .fq3p5 };
+    var have = false;
+    var code: u32 = 0;
+    try checkExpertCode2(&gr, &dr, &have, &code);
+    try std.testing.expect(have);
+    try std.testing.expectEqual(@backingInt(gr.code2.?), code);
+
+    dr.code2 = .fq5;
+    try std.testing.expectError(error.ExpertCodeMismatch, checkExpertCode2(&gr, &dr, &have, &code));
+    dr.code2 = .fq3p5;
+    var gr2 = gr;
+    var dr2 = dr;
+    gr2.code2 = .fq5;
+    dr2.code2 = .fq5;
+    try std.testing.expectError(error.ExpertCodeMismatch, checkExpertCode2(&gr2, &dr2, &have, &code));
+}
+
+test "Holder partial-init cleanup frees earlier arrays" {
+    var index: usize = 0;
+    while (index < 5) : (index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = index });
+        const c = config.Config{};
+        if (initHolderArrays(failing.allocator(), c)) |arrays| {
+            arrays.deinit(failing.allocator());
+        } else |_| {}
+    }
 }

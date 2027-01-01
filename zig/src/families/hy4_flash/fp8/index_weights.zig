@@ -55,12 +55,21 @@ pub const Weights = struct {
         w.q_lora = c.q_lora;
         w.hidden = c.hidden;
         w.eps = c.eps;
-        w.query = try mla_w.pack(d, gpa, .{ .bf16 = t.query }, heads * dim, c.q_lora, whole(heads * dim), whole(c.q_lora));
+        w.query = try mla_w.pack(d, gpa, t.query, heads * dim, c.q_lora, whole(heads * dim), whole(c.q_lora));
         errdefer w.query.deinit();
         w.query.w = try cuda.qmmf.pinned(w.query.w, 1);
-        w.token_key = try mla_w.pack(d, gpa, .{ .bf16 = t.token_key }, dim, c.hidden, whole(dim), whole(c.hidden));
+        w.token_key = try mla_w.pack(d, gpa, t.token_key, dim, c.hidden, whole(dim), whole(c.hidden));
         errdefer w.token_key.deinit();
-        w.head_weights = try DeviceBuffer.fromHost(d, t.head_weights.bytes);
+        w.head_weights = switch (t.head_weights) {
+            .bf16 => |hw| try DeviceBuffer.fromHost(d, hw.bytes),
+            .affine => |aff| blk: {
+                const buf = try gpa.alloc(u16, heads * c.hidden);
+                defer gpa.free(buf);
+                for (0..heads) |r| names.dequantAffineRow(aff, r, 0, c.hidden, buf[r * c.hidden ..][0..c.hidden]);
+                break :blk try DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(buf));
+            },
+            .fp8 => return error.UnsupportedQuantization,
+        };
         errdefer w.head_weights.free();
         const hs: [heads]f32 = @splat(head_weight_scale);
         w.head_scale = try DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(&hs));

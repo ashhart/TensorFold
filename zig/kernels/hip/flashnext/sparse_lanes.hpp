@@ -1,8 +1,9 @@
 #pragma once
 
+#include "../common/arch.hpp"
 #include "../ops/common.hpp"
 
-// sparse_parts with the same fp32 operations in the same order: 64-dim K LDS chunks, SMEM Q, direct batched V.
+// sparse_parts with the same fp32 operations in the same order: 64-dim K LDS chunks, wave-uniform Q, batched V.
 
 namespace {
 
@@ -92,6 +93,10 @@ __device__ __forceinline__ void lanes_accum_v8(float (&o)[kVHeads][8], const flo
     }
 }
 
+__device__ __forceinline__ uint4 lanes_load_k(const uint16_t* kp, int d0, bool valid) {
+    return valid ? *reinterpret_cast<const uint4*>(kp + d0) : make_uint4(0, 0, 0, 0);
+}
+
 // Block (g, r, p) as sparse_parts over a kKind cache (1 fp16, 2 bf16): a lane a key, kQHeads heads per wave.
 template <int kSparseGroup, int kKind, bool kTree = false>
 __device__ __forceinline__ void sparse_lanes(const float* __restrict__ q, const void* __restrict__ k, const void* __restrict__ v,
@@ -110,13 +115,22 @@ __device__ __forceinline__ void sparse_lanes(const float* __restrict__ q, const 
     constexpr int kU4PerRow = kLanesChunk / 8;
     constexpr int kRowsPerStep = kThreads / kU4PerRow;
     constexpr int kSteps = kSparseTile / kRowsPerStep;
+    constexpr bool kLanes8 = kSparseGroup == 8 && !kTree;
+    constexpr int kQUnroll = kLanes8 ? 4 : 2;
+    constexpr int kVUnroll = kLanes8 ? 4 : 1;
 
     __shared__ __attribute__((aligned(16))) uint16_t ks[kSparseTile][kLanesChunkPad];
     __shared__ __attribute__((aligned(16))) float ps[kSparseTile][kPsStride];
     __shared__ float fs[kPsStride], m_sh[kPsStride], l_sh[kPsStride];
     __shared__ long long koffs[kSparseTile];
 
-    const int g = blockIdx.x, r = blockIdx.y, part = blockIdx.z;
+    // Group four adjacent parts per row and KV head on full 64-row slices to reuse neighboring rows' keys.
+    constexpr int kRows = 64, kParts = 16, kRun = 4;
+    const bool grouped = kLanes8 && gridDim.x == 2 && gridDim.y == kRows && gridDim.z == kParts;
+    const int linear = (blockIdx.z * kRows + blockIdx.y) * 2 + blockIdx.x;
+    const int g = grouped ? linear / (kRows * kParts) : blockIdx.x;
+    const int r = grouped ? (linear / kRun) % kRows : blockIdx.y;
+    const int part = grouped ? (linear / (kRows * kRun) * kRun) % kParts + linear % kRun : blockIdx.z;
     const int group = heads / kv_heads;
     const int t = threadIdx.x, lane = t & 31, wave = t >> 5;
     const int n = count[r];
@@ -128,8 +142,8 @@ __device__ __forceinline__ void sparse_lanes(const float* __restrict__ q, const 
     const uint16_t* v16 = static_cast<const uint16_t*>(v) + head_base;
     const float* q_base = q + (static_cast<long long>(r) * heads + g * group) * dims;
 
-    // Uniform wave-invariant Q pointers let RDNA issue scalar s_load_b128 directly without qs LDS staging.
-    const int h0 = wave * kQHeads;
+    // Keep query-head bases scalar per wave32; on wave64 each 32-lane subwave owns distinct heads.
+    const int h0 = (kLanes8 ? tf::subwave_id(t) : wave) * kQHeads;
     const float* qp[kQHeads];
 #pragma unroll
     for (int a = 0; a < kQHeads; ++a) qp[a] = q_base + (h0 + a < group ? h0 + a : 0) * dims;
@@ -191,20 +205,25 @@ __device__ __forceinline__ void sparse_lanes(const float* __restrict__ q, const 
         for (int a = 0; a < kQHeads; ++a) sc[a] = 0.f;
 
         for (int d0 = 0; d0 < dims; d0 += kLanesChunk) {
-            if (d0 > 0) __syncthreads();
             const int dn = min(kLanesChunk, dims - d0);
             const bool c_ok = sub_c < dn;
+            // Fetch independent keys together. Only the LDS stores must wait for readers of the previous chunk.
+            uint4 next[kSteps];
+            if constexpr (kLanes8) {
+#pragma unroll
+                for (int s = 0; s < kSteps; ++s) next[s] = lanes_load_k(kp[s], d0, kvalid[s] && c_ok);
+            }
+            if (d0 > 0) __syncthreads();
 #pragma unroll
             for (int s = 0; s < kSteps; ++s) {
                 const int j = s * kRowsPerStep + sub_k;
-                const uint4 kv =
-                    (kvalid[s] && c_ok) ? *reinterpret_cast<const uint4*>(kp[s] + d0) : make_uint4(0, 0, 0, 0);
+                const uint4 kv = kLanes8 ? next[s] : lanes_load_k(kp[s], d0, kvalid[s] && c_ok);
                 // Row stride is 136 B (8-byte aligned on odd rows); split the 16-byte vector into two uint2 LDS stores.
                 *reinterpret_cast<uint2*>(&ks[j][sub_c]) = make_uint2(kv.x, kv.y);
                 *reinterpret_cast<uint2*>(&ks[j][sub_c + 4]) = make_uint2(kv.z, kv.w);
             }
             __syncthreads();
-#pragma unroll 2
+#pragma unroll kQUnroll
             for (int d = 0; d < dn; d += 4) {
                 const uint2 w = *reinterpret_cast<const uint2*>(&ks[lane][d]);
                 const float k0 = lanes_widen_lo<kKind>(w.x), k1 = lanes_widen_hi<kKind>(w.x);
@@ -259,6 +278,7 @@ __device__ __forceinline__ void sparse_lanes(const float* __restrict__ q, const 
             }
             using VecT = typename LanesVec<kVVec>::Type;
             int j = 0;
+#pragma unroll kVUnroll
             for (; j + 2 <= tn; j += 2) {
                 const long long off0 = use_koffs ? koffs[j] : static_cast<long long>(t0 + j) * dims;
                 const long long off1 = use_koffs ? koffs[j + 1] : static_cast<long long>(t0 + j + 1) * dims;

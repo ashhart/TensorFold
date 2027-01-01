@@ -13,6 +13,8 @@ const id_tag = "[CALL_ID]";
 // Cap speculative lookbehind without narrowing the final parser's grammar.
 const pending_id_bytes = 256;
 const pending_space_bytes = 32;
+/// Longest tool-name prefix the holdback tries (tool_loop_guard.zig's name cap), so long names stay linear.
+pub const pending_name_bytes = 256;
 
 fn skipSpaces(text: []const u8, start: usize) usize {
     var i = start;
@@ -162,10 +164,11 @@ pub fn pendingStart(text: []const u8, tools: []const Value) usize {
 
     for (tools) |tool| {
         const name = toolNameOf(tool) orelse continue;
-        var n = @min(name.len, head.len);
+        var n = @min(name.len, head.len, pending_name_bytes);
         while (n > 0) : (n -= 1) {
             const at = head.len - n;
             if (at > 0 and !isBoundary(head[at - 1])) continue;
+            if (@import("builtin").is_test) @import("tool_scan_work.zig").add(n);
             if (std.mem.eql(u8, head[at..], name[0..n])) {
                 start = @min(start, at);
                 break;

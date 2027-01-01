@@ -322,12 +322,12 @@ pub fn readPrefix(gpa: Allocator, bytes: []const u8) Error!Prefix {
     const hdr = info.header;
     const payload = bytes[0 .. bytes.len - 32];
     const tok_bytes = @as(usize, hdr.token_count) * 4;
-    if (header_bytes + tok_bytes > payload.len) return error.TruncatedSnapshot;
+    if (tok_bytes > payload.len - header_bytes) return error.TruncatedSnapshot;
     const tokens = try gpa.alloc(u32, hdr.token_count);
     errdefer gpa.free(tokens);
     for (tokens, 0..) |*tag, i| tag.* = std.mem.readInt(u32, payload[header_bytes + i * 4 ..][0..4], .little);
     const tool_at = header_bytes + tok_bytes;
-    if (tool_at + hdr.tool_json_len > payload.len) return error.TruncatedSnapshot;
+    if (hdr.tool_json_len > payload.len - tool_at) return error.TruncatedSnapshot;
     const tool = try gpa.dupe(u8, payload[tool_at .. tool_at + hdr.tool_json_len]);
     return .{ .gpa = gpa, .header = hdr, .file_sha256 = info.file_sha256, .tokens = tokens, .tool_state_json = tool };
 }
@@ -436,18 +436,19 @@ pub fn thaw(
     var cursor: usize = header_bytes;
 
     const tok_bytes = @as(usize, hdr.token_count) * 4;
-    if (cursor + tok_bytes > payload.len) return error.TruncatedSnapshot;
+    if (tok_bytes > payload.len - cursor) return error.TruncatedSnapshot;
     const tokens = try gpa.alloc(u32, hdr.token_count);
     errdefer gpa.free(tokens);
     for (tokens, 0..) |*t, i| t.* = std.mem.readInt(u32, payload[cursor + i * 4 ..][0..4], .little);
     cursor += tok_bytes;
 
-    if (cursor + hdr.tool_json_len > payload.len) return error.TruncatedSnapshot;
+    if (hdr.tool_json_len > payload.len - cursor) return error.TruncatedSnapshot;
     const tool_json = try gpa.dupe(u8, payload[cursor .. cursor + hdr.tool_json_len]);
     errdefer gpa.free(tool_json);
     cursor += hdr.tool_json_len;
 
-    const kv_bytes = try codec.decodeSection(gpa, payload, &cursor, hdr.kv_page_count, @intCast(hdr.kv_raw_len), hdr.kv_layout, 1);
+    const kv_raw_len = std.math.cast(usize, hdr.kv_raw_len) orelse return error.InvalidSnapshotHeader;
+    const kv_bytes = try codec.decodeSection(gpa, payload, &cursor, hdr.kv_page_count, kv_raw_len, hdr.kv_layout, 1);
     errdefer gpa.free(kv_bytes);
 
     const logits_bytes = try codec.decodeSection(gpa, payload, &cursor, hdr.logits_page_count, hdr.logits_raw_len, hdr.kv_layout, 2);
@@ -457,7 +458,7 @@ pub fn thaw(
     const recurrent_bytes = if (hdr.recurrent_page_count > 0)
         try codec.decodeSection(gpa, payload, &cursor, hdr.recurrent_page_count, hdr.recurrent_raw_len, rec_layout, 3)
     else blk: {
-        if (cursor + hdr.recurrent_raw_len > payload.len) return error.TruncatedSnapshot;
+        if (hdr.recurrent_raw_len > payload.len - cursor) return error.TruncatedSnapshot;
         const dup = try gpa.dupe(u8, payload[cursor .. cursor + hdr.recurrent_raw_len]);
         cursor += hdr.recurrent_raw_len;
         break :blk dup;
