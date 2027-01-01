@@ -59,3 +59,59 @@ test "hold pass: a lazy drafter's absorb pass joins the cheap pass's price, and 
     try t.expectEqualSlices(i64, &.{ 3, 3, 3, 3 }, &try roundAbsorbing(&cheap, 1));
     try t.expectEqualSlices(i64, &.{ 0, 0, 0, 0 }, &try roundAbsorbing(&cheap, 35));
 }
+
+test "hold pass: serial blocks value shared progress above the same gain concentrated in a few streams" {
+    const depth = @import("depth.zig");
+    const Table = @import("table.zig").Table;
+    var costs: Table = .{};
+    defer costs.deinit(a);
+    for (2..9) |n| try costs.put(a, @intCast(n), 10 + @as(f64, @floatFromInt(n)));
+    var r: depth.Rule = .{
+        .gpa = a,
+        .k = .{ .fixed_draft_block = true, .lone_chances = true, .hold_costs = &.{.{ .streams = 1, .depth = 1, .ms = 2 }} },
+        .prior = &.{0.7},
+        .most_drafts = 1,
+        .family_costs = &costs,
+        .shared_costs = &costs,
+        .mtp_step_ms = 2,
+        .plain_guard = true,
+        .node_probabilities = false,
+        .batch_rows = 8,
+    };
+    defer r.deinit();
+    var states: [4]?depth.State = @splat(null);
+    defer for (&states) |*st| if (st.*) |*s| s.deinit(a);
+    var who: [4]depth.Who = undefined;
+    for (&who, &states) |*w, *st| w.* = .{ .state = st, .draft_room = 10, .finished = false, .forced = false, .granted = 1 };
+    for ([_]bool{ false, true }) |measured| {
+        if (measured) try r.observeShared(4, 4, 22, false, 0, true, false);
+        for (&who) |*w| w.gain = 0.7;
+        var out = [_]i64{ 1, 1, 1, 1 };
+        try r.payHolds(&who, false, &out);
+        try t.expectEqualSlices(i64, &.{ 1, 1, 1, 1 }, &out);
+        for (&who) |*w| w.gain = 0.6;
+        try r.payHolds(&who, false, &out);
+        try t.expectEqualSlices(i64, &.{ 0, 0, 0, 0 }, &out);
+        out = .{ 1, 1, 1, 1 };
+        for (&who, [_]f64{ 0.9, 0.9, 0.9, 0.1 }) |*w, g| w.gain = g;
+        try r.payHolds(&who, false, &out);
+        try t.expectEqualSlices(i64, &.{ 0, 0, 0, 0 }, &out);
+        out = .{ 1, 0, 0, 0 };
+        try r.payHolds(&who, false, &out);
+        try t.expectEqualSlices(i64, &.{ 0, 0, 0, 0 }, &out);
+    }
+    var out = [_]i64{ 1, 0, 0, 0 };
+    who[0].gain = 0.35; // two streams: no charge and no margin, which this gain would not clear
+    try r.payHolds(who[0..2], false, out[0..2]);
+    try t.expectEqual(@as(i64, 1), out[0]);
+    who[0].gain = 0.9;
+    r.k.hold_costs = &.{.{ .streams = 1, .depth = 1, .ms = 0.1 }};
+    try r.payHolds(&who, false, &out);
+    try t.expectEqualSlices(i64, &.{ 1, 0, 0, 0 }, &out);
+    r.k.hold_costs = &.{.{ .streams = 1, .depth = 1, .ms = 2 }};
+    for ([_]bool{ true, false }) |batched| { // one batch for every block, or no lone_chances: no charge
+        r.k.lone_chances, r.batched_heads = .{ batched, batched };
+        try r.payHolds(&who, false, &out);
+        try t.expectEqualSlices(i64, &.{ 1, 0, 0, 0 }, &out);
+    }
+}
