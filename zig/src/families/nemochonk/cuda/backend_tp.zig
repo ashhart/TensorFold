@@ -336,9 +336,10 @@ pub const Sync = struct {
                     if (h.slot >= m.slots.len) return error.BadStepPayload;
                     try m.scratch.load(&m.state, &.{.{ .slot = h.slot, .rows = 1, .commit = true }}, &.{h.p0}, m.stream);
                     try m.graphs.runTargetDecode1(m.model, m.k, &m.state, &m.scratch, m.stream, h.p1 != 0, null, m.sync.tp);
+                    if (m.use_mtp) try m.scratch.queueHLastDownload(m.model.c.hidden, m.stream);
                     try m.stream.synchronize();
                     try m.sync.tp.check();
-                    if (m.use_mtp) try m.scratch.h_final.download(0, m.hLastBytes(h.slot));
+                    if (m.use_mtp) @memcpy(m.hLastBytes(h.slot), m.scratch.hLastSlice(m.model.c.hidden));
                     m.state.advance(h.slot, 1, true, 1);
                 },
                 .verify => {
@@ -375,16 +376,7 @@ pub const Sync = struct {
                     } else {
                         try m.scratch.load(&m.state, segments[0..nw], ids_slice, m.stream);
                     }
-                    if (nw == 1) {
-                        try m.graphs.runVerifySingle(m.model, m.k, &m.state, &m.scratch, m.stream, total, !any_needs_logits, null, m.sync.tp);
-                    } else {
-                        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{
-                            .logits_rows = total,
-                            .argmax_only = !any_needs_logits,
-                            .adaptive_topk = m.adaptive_topk,
-                            .tp = m.sync.tp,
-                        });
-                    }
+                    try m.graphs.runVerifySingle(m.model, m.k, &m.state, &m.scratch, m.stream, total, !any_needs_logits, null, m.sync.tp);
                     if (m.use_mtp) {
                         for (segments[0..nw]) |seg| {
                             const sl = seg.slot;
@@ -400,7 +392,6 @@ pub const Sync = struct {
                 .keep => {
                     if (h.p0 > 8) return error.BadStepPayload;
                     var off: usize = 0;
-                    var any_compacted = false;
                     for (0..h.p0) |_| {
                         if (off + 2 > msg.words.len) return error.BadStepPayload;
                         const sl = msg.words[off];
@@ -413,12 +404,8 @@ pub const Sync = struct {
                         m.state.streams[sl].pos = rec.start;
                         const packed_path = m.state.advancePath(sl, path);
                         try tree_draft.compactDsaPath(m.model, m.k, &m.state, m.stream, sl, rec.start, path, packed_path);
-                        for (path, 0..) |p, idx| if (p != idx) {
-                            any_compacted = true;
-                        };
                         m.slots[sl].verified = 0;
                     }
-                    if (any_compacted) try m.stream.synchronize();
                 },
                 .draft_chain => {
                     const from_h_last = (h.p1 & 2) != 0;

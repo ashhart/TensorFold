@@ -524,7 +524,7 @@ pub const Model = struct {
             m.head.draft_lm_head = built.head;
             m.head.draft_lut = built.lut;
         }
-        if (opts.build_head_screen and !m.head.lm_head_sharded and !m.has_exl3 and H % 256 == 0) {
+        if (shouldBuildHeadScreen(opts.build_head_screen, m.head.lm_head_sharded, H)) {
             m.head.head_screen = head_screen.packFromWeights(
                 &k.head_screen,
                 stream,
@@ -568,3 +568,8 @@ pub const Model = struct {
         m.gpa.free(m.blocks);
     }
 };
+
+/// Build the 0-ULP 4-bit shadow proxy whenever the unsharded LM head has aligned width (including EXL3 models).
+pub fn shouldBuildHeadScreen(build_head_screen: bool, lm_head_sharded: bool, hidden: u32) bool {
+    return build_head_screen and !lm_head_sharded and hidden != 0 and hidden % 256 == 0;
+}

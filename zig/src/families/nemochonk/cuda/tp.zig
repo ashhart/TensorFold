@@ -66,6 +66,16 @@ pub const TpGroup = struct {
         return tp.world > 1 and tp.group != null;
     }
 
+    pub fn usesRoce(tp: TpGroup) bool {
+        const g = tp.group orelse return false;
+        return g.fast != null or g.multi != null;
+    }
+
+    /// Allow concurrent routed-MoE stream overlap inside graph-captured steps (`rows <= 16`).
+    pub fn allowsGraphMoeOverlap(tp: TpGroup) bool {
+        return !tp.active() or tp.usesRoce();
+    }
+
     /// Deterministic rank-order sum of BF16 `buf[elems]` across ranks in-place.
     pub fn allReduceBf16(tp: TpGroup, k: anytype, s: Stream, buf: Ref, recv: Ref, recv_bytes: usize, elems: u32) !void {
         if (!tp.active() or elems == 0) return;
@@ -223,25 +233,37 @@ pub const StepHeader = extern struct {
 };
 
 pub const put_max_words: usize = 96 - 16;
+pub const inline_bytes: usize = 64 + put_max_words * 4;
+
+/// Control broadcast sizes for `n_words`: small steps ride inside one 384-byte envelope.
+pub fn linkBroadcastBytes(n_words: usize) [2]usize {
+    if (n_words <= put_max_words) return .{ inline_bytes, 0 };
+    return .{ inline_bytes, 64 + n_words * 4 };
+}
 
 pub const Link = struct {
     d: *const cuda.Driver,
     group: *cuda.tp_group.Group,
     stream: Stream,
     buf: cuda.DeviceBuffer,
+    h_ctrl: cuda.HostBuffer,
     words: []u32,
     gpa: std.mem.Allocator,
     asleep: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, group: *cuda.tp_group.Group, stream: Stream, max_words: usize) !Link {
-        var buf = try cuda.DeviceBuffer.alloc(d, 64 + max_words * 4);
+        const cap_words = @max(max_words, put_max_words);
+        var buf = try cuda.DeviceBuffer.alloc(d, 64 + cap_words * 4);
         errdefer buf.free();
-        const words = try gpa.alloc(u32, max_words);
-        return .{ .d = d, .group = group, .stream = stream, .buf = buf, .words = words, .gpa = gpa };
+        var h_ctrl = try cuda.HostBuffer.alloc(d, inline_bytes);
+        errdefer h_ctrl.free();
+        const words = try gpa.alloc(u32, cap_words);
+        return .{ .d = d, .group = group, .stream = stream, .buf = buf, .h_ctrl = h_ctrl, .words = words, .gpa = gpa };
     }
 
     pub fn deinit(l: *Link) void {
         l.gpa.free(l.words);
+        l.h_ctrl.free();
         l.buf.free();
     }
 
@@ -258,8 +280,9 @@ pub const Link = struct {
         }
         var hh = h;
         hh.n_words = @intCast(payload.len);
+        const sizes = linkBroadcastBytes(payload.len);
         if (payload.len <= put_max_words) {
-            var pw: kt.PutWords = undefined;
+            var pw: kt.PutWords = std.mem.zeroes(kt.PutWords);
             @memcpy(pw.w[0..16], std.mem.bytesAsSlice(u32, std.mem.asBytes(&hh)));
             if (payload.len > 0) @memcpy(pw.w[16..][0..payload.len], payload);
             var a = cuda.Args{};
@@ -267,26 +290,32 @@ pub const Link = struct {
             a.add(@as(u32, @intCast(16 + payload.len)));
             a.add(pw);
             try cuda.launch.launch(put, .{ .grid = .{ .x = 1 }, .block = .{ .x = 128 } }, l.stream, &a);
-        } else {
-            try l.buf.uploadAsync(0, std.mem.asBytes(&hh), l.stream.handle);
-            try l.buf.uploadAsync(64, std.mem.sliceAsBytes(payload), l.stream.handle);
+            try l.post(sizes[0]);
+            return;
         }
-        try l.post(64);
-        if (payload.len > 0) try l.post(64 + payload.len * 4);
-        if (payload.len > put_max_words) try l.stream.synchronize();
+        try l.buf.uploadAsync(0, std.mem.asBytes(&hh), l.stream.handle);
+        try l.buf.uploadAsync(64, std.mem.sliceAsBytes(payload), l.stream.handle);
+        try l.post(sizes[0]);
+        try l.post(sizes[1]);
+        try l.stream.synchronize();
     }
 
     pub fn receive(l: *Link) !struct { h: StepHeader, words: []const u32 } {
-        try l.post(64);
+        try l.post(inline_bytes);
+        try l.d.check(l.d.api.cuMemcpyDtoHAsync_v2(l.h_ctrl.bytes.ptr, l.buf.ptr, inline_bytes, l.stream.handle), "cuMemcpyDtoHAsync");
         try l.stream.synchronize();
-        var h: StepHeader = undefined;
-        try l.buf.download(0, std.mem.asBytes(&h));
+        const h = std.mem.bytesToValue(StepHeader, l.h_ctrl.bytes[0..64]);
         if (h.n_words > l.words.len) return error.TooManyStepWords;
-        if (h.n_words > 0) {
-            try l.post(64 + h.n_words * 4);
-            try l.stream.synchronize();
-            try l.buf.download(64, std.mem.sliceAsBytes(l.words[0..h.n_words]));
+        const sizes = linkBroadcastBytes(h.n_words);
+        if (sizes[1] == 0) {
+            if (h.n_words > 0) {
+                @memcpy(l.words[0..h.n_words], l.h_ctrl.slice(u32)[16 .. 16 + h.n_words]);
+            }
+            return .{ .h = h, .words = l.words[0..h.n_words] };
         }
+        try l.post(sizes[1]);
+        try l.stream.synchronize();
+        try l.buf.download(64, std.mem.sliceAsBytes(l.words[0..h.n_words]));
         return .{ .h = h, .words = l.words[0..h.n_words] };
     }
 };
@@ -294,6 +323,11 @@ pub const Link = struct {
 test "TP control ABI struct sizes match nc_tp.cu" {
     try std.testing.expectEqual(@as(usize, 64), @sizeOf(StepHeader));
     try std.testing.expectEqual(@as(usize, 384), @sizeOf(kt.PutWords));
+    try std.testing.expectEqual(@as(usize, 384), inline_bytes);
+    try std.testing.expectEqual([2]usize{ 384, 0 }, linkBroadcastBytes(0));
+    try std.testing.expectEqual([2]usize{ 384, 0 }, linkBroadcastBytes(48));
+    try std.testing.expectEqual([2]usize{ 384, 0 }, linkBroadcastBytes(put_max_words));
+    try std.testing.expectEqual([2]usize{ 384, 64 + (put_max_words + 1) * 4 }, linkBroadcastBytes(put_max_words + 1));
 }
 
 test "tp: vocabPartition and validateGeometry reject uneven TP=2 partitions and allow TP=1" {
@@ -375,4 +409,26 @@ test "tp: allGatherLogits rejects uneven local vocab before collective dispatch"
         error.UnsupportedTpGeometry,
         tp_grp.allGatherLogits(&dummy_k, dummy_stream, .{}, .{}, .{}, 2, 0, 262144),
     );
+}
+
+test "tp: allowsGraphMoeOverlap enables single-GPU and RoCE TP while guarding NCCL TP fallback" {
+    const t = std.testing;
+    const single = TpGroup{};
+    try t.expect(single.allowsGraphMoeOverlap());
+
+    var g: cuda.tp_group.Group = undefined;
+    g.fast = null;
+    g.multi = null;
+    const tp_nccl = TpGroup{ .rank = 0, .world = 2, .group = &g };
+    try t.expect(!tp_nccl.usesRoce());
+    try t.expect(!tp_nccl.allowsGraphMoeOverlap());
+
+    g.fast = @ptrFromInt(0x1000);
+    try t.expect(tp_nccl.usesRoce());
+    try t.expect(tp_nccl.allowsGraphMoeOverlap());
+
+    g.fast = null;
+    g.multi = @as(cuda.tp_group.Multi, undefined);
+    try t.expect(tp_nccl.usesRoce());
+    try t.expect(tp_nccl.allowsGraphMoeOverlap());
 }
