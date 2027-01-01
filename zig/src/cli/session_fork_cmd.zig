@@ -50,6 +50,44 @@ pub fn nextArg(args: []const []const u8, i: *usize) ?[]const u8 {
     i.* += 1;
     return args[i.*];
 }
+/// Absolute, symlink-resolved form of a destination path: cwd-joined, else parent realpath + basename.
+fn canonicalDestPath(a: Allocator, io: std.Io, path: []const u8) ![]u8 {
+    var cbuf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cbuf);
+    const abs = try std.fs.path.resolve(a, &.{ cbuf[0..cwd_len], path });
+    defer a.free(abs);
+    var rbuf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    if (std.Io.Dir.cwd().access(io, abs, .{})) |_| {
+        if (std.Io.Dir.cwd().realPathFile(io, abs, &rbuf)) |n| return a.dupe(u8, rbuf[0..n]) else |_| {}
+    } else |_| {}
+    const parent = std.fs.path.dirname(abs) orelse return a.dupe(u8, abs);
+    var pdir = std.Io.Dir.cwd().openDir(io, parent, .{}) catch return a.dupe(u8, abs);
+    defer pdir.close(io);
+    const pn = pdir.realPath(io, &rbuf) catch return a.dupe(u8, abs);
+    return std.fs.path.join(a, &.{ rbuf[0..pn], std.fs.path.basename(abs) });
+}
+/// True when two destination paths name the same file (relative, absolute, dotdot or symlink aliases).
+pub fn pathsSame(io: std.Io, x: []const u8, y: []const u8) bool {
+    if (std.mem.eql(u8, x, y)) return true;
+    const a = std.heap.page_allocator;
+    const cx = canonicalDestPath(a, io, x) catch return false;
+    defer a.free(cx);
+    const cy = canonicalDestPath(a, io, y) catch return false;
+    defer a.free(cy);
+    if (std.mem.eql(u8, cx, cy)) return true;
+    return sameFileIdentity(io, cx, cy);
+}
+
+fn sameFileIdentity(io: std.Io, x: []const u8, y: []const u8) bool {
+    const cwd = std.Io.Dir.cwd();
+    const fx = cwd.openFile(io, x, .{}) catch return false;
+    defer fx.close(io);
+    const fy = cwd.openFile(io, y, .{}) catch return false;
+    defer fy.close(io);
+    const kx = core.digest_cache.Key.of(fx, io) catch return false;
+    const ky = core.digest_cache.Key.of(fy, io) catch return false;
+    return kx.device == ky.device and kx.inode == ky.inode;
+}
 
 pub fn resolvePrompt(a: Allocator, rt: *const hib.LoadedRuntime, prompt: ?[]const u8, csv: ?[]const u8, add_special: bool) ![]u32 {
     if (csv) |c| return parseCsvTokens(a, c);
