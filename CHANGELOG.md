@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA CI: add Qwen4 kernel-contract coverage audit tool and unit tests (#13053).
+
 - Release tooling: add five-source contributor credit verifier and unit tests so release notes credit every contributor (#13052).
 
 - CI: harden zero-lossy runtime gate (`pr_check_exact.py`) to block quantized KV, eviction, expert dropping, online A8 activation quantization, and approximate-math bypasses (#13046).
