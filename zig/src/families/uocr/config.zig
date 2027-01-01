@@ -1,5 +1,6 @@
 //! Unlimited-OCR-2's geometry (baidu/Unlimited-OCR-2), and the check that a checkpoint's config.json is that geometry.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.UnsupportedConfig);
 
 // The decoder: DeepSeek-V2's skeleton with plain multi-head attention, the first layer dense, the rest routed.
 pub const hidden = 1280;
@@ -170,11 +171,7 @@ pub fn problem(gpa: std.mem.Allocator, text: []const u8) !?[]const u8 {
 }
 
 fn number(v: std.json.Value) f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => std.math.nan(f64),
-    };
+    return cf.float(v) catch std.math.nan(f64);
 }
 
 /// Fails with the reason when `config.json` is not Unlimited-OCR-2's geometry.

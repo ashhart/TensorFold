@@ -1,5 +1,7 @@
 //! DFlash-2 speculative drafter configuration and exact weight-size accounting.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadDrafterConfig);
 const cfg_mod = @import("cuda_config.zig");
 const layout = @import("cuda_layout.zig");
 
@@ -158,8 +160,8 @@ pub const DConfig = struct {
 
 /// A ModelOpt W4A16_NVFP4 assistant: NVFP4 projections in groups of 16, BF16 activations, no KV quantization.
 fn modelOpt(q: std.json.ObjectMap) !cfg_mod.Quant {
-    const method = if (q.get("quant_method")) |m| (if (m == .string) m.string else "") else "";
-    const algo = if (q.get("quant_algo")) |m| (if (m == .string) m.string else "") else "";
+    const method = cf.optString(q, "quant_method") orelse "";
+    const algo = cf.optString(q, "quant_algo") orelse "";
     if (!std.mem.eql(u8, method, "modelopt") or !std.mem.eql(u8, algo, "W4A16_NVFP4")) return error.UnsupportedDtype;
     if ((optU32(q, "group_size") orelse 0) != cfg_mod.nvfp4_group_size) return error.UnsupportedDtype;
     if (q.get("kv_cache_quant_algo")) |v| if (v != .null) return error.UnsupportedDtype;
@@ -171,11 +173,7 @@ fn needU32(o: std.json.ObjectMap, k: []const u8) !u32 {
 }
 
 fn optU32(o: std.json.ObjectMap, k: []const u8) ?u32 {
-    const v = o.get(k) orelse return null;
-    return switch (v) {
-        .integer => |i| if (i >= 0 and i <= std.math.maxInt(u32)) @intCast(i) else null,
-        else => null,
-    };
+    return cf.maybeInt(u32, o, k, .absent, .{ .min = 0, .max = std.math.maxInt(u32) }) catch null;
 }
 
 fn pickU32(a: ?std.json.ObjectMap, b: std.json.ObjectMap, k: []const u8) ?u32 {
@@ -189,12 +187,7 @@ fn pickF32(a: ?std.json.ObjectMap, b: std.json.ObjectMap, k: []const u8) ?f32 {
 }
 
 fn optF32(o: std.json.ObjectMap, k: []const u8) ?f32 {
-    const v = o.get(k) orelse return null;
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| @floatCast(f),
-        else => null,
-    };
+    return cf.maybeFloat32(o, k, .absent) catch null;
 }
 
 test "DConfig.parse refuses oversized tap ids, zero conv_group_size, and overflowing dimensions" {

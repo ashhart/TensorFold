@@ -1,5 +1,7 @@
 //! ZONOS3 Mini's geometry (params.json "model"): load() refuses a checkpoint unlike the one the kernels are built for.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadConfig);
 
 pub const dim = 1024;
 pub const layers = 11;
@@ -135,21 +137,15 @@ pub const Config = struct {
     }
 
     fn object(v: std.json.Value) !std.json.ObjectMap {
-        return if (v == .object) v.object else error.BadConfig;
+        return cf.object(v);
     }
 
     fn int(m: std.json.ObjectMap, name: []const u8) !i64 {
-        const v = m.get(name) orelse return refuse(name);
-        return if (v == .integer) v.integer else refuse(name);
+        return cf.int(i64, m, name, config_fields.any_int) catch refuse(name);
     }
 
     fn float(m: std.json.ObjectMap, name: []const u8) !f64 {
-        const v = m.get(name) orelse return refuse(name);
-        return switch (v) {
-            .float => |f| f,
-            .integer => |n| @floatFromInt(n),
-            else => refuse(name),
-        };
+        return cf.floatField(m, name) catch refuse(name);
     }
 };
 
