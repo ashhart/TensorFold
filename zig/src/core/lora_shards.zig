@@ -117,53 +117,125 @@ pub const Job = struct {
     }
 };
 
-/// Module prefix rewrites between a dense source and an MLX conversion: (dense, shipped), tried both ways.
-const prefix_rewrites = [_][2][]const u8{.{ "model.language_model.", "language_model.model." }};
+/// Equivalent language-model prefixes across dense HF checkpoints, MLX conversions and PEFT adapters (longest first).
+const lm_prefixes = [_][]const u8{
+    "model.language_model.",
+    "language_model.model.",
+    "language_model.",
+};
 
 /// One module's name in the dense source and in the shipped checkpoint.
 pub const Names = struct { dense: []const u8, shipped: []const u8 };
 
+/// Candidate spellings of `module` across equivalent language-model prefixes: exact name first, no duplicates.
+fn lmCandidates(arena: Allocator, module: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(arena, module);
+    const matched = for (lm_prefixes) |p| {
+        if (std.mem.startsWith(u8, module, p)) break p;
+    } else return out.items;
+    const suffix = module[matched.len..];
+    for (lm_prefixes) |p| {
+        if (std.mem.eql(u8, p, matched)) continue;
+        try out.append(arena, try std.fmt.allocPrint(arena, "{s}{s}", .{ p, suffix }));
+    }
+    return out.items;
+}
+
 /// `module`'s dense and shipped names, in either namespace: the pair both folders hold a weight for, or SHIPPED's.
 pub fn resolve(arena: Allocator, w: *Io.Writer, dense: ?*Shards, shipped: *Shards, module: []const u8) !Names {
-    var cands: std.ArrayList(Names) = .empty;
-    try cands.append(arena, .{ .dense = module, .shipped = module });
-    for (prefix_rewrites) |r| {
-        if (std.mem.startsWith(u8, module, r[0])) try cands.append(arena, .{ .dense = module, .shipped = try std.fmt.allocPrint(arena, "{s}{s}", .{ r[1], module[r[0].len..] }) });
-        if (std.mem.startsWith(u8, module, r[1])) {
-            const other = try std.fmt.allocPrint(arena, "{s}{s}", .{ r[0], module[r[1].len..] });
-            // with a dense base the other spelling is its name; alone, the checkpoint may store the module under it
-            try cands.append(arena, if (dense != null) .{ .dense = other, .shipped = module } else .{ .dense = module, .shipped = other });
-        }
-    }
-    var found: std.ArrayList(Names) = .empty;
+    const names = try lmCandidates(arena, module);
     var list: std.ArrayList(u8) = .empty;
-    for (cands.items) |c| {
-        const in_shipped = (try shipped.get(try std.fmt.allocPrint(arena, "{s}.weight", .{c.shipped}))) != null;
-        const d = dense orelse {
-            try list.print(arena, "{s}{s}.weight {s}", .{ if (list.items.len == 0) "" else "; ", c.shipped, if (in_shipped) "found" else "missing" });
-            if (in_shipped) try found.append(arena, c);
-            continue;
-        };
-        const in_dense = (try d.get(try std.fmt.allocPrint(arena, "{s}.weight", .{c.dense}))) != null;
-        try list.print(arena, "{s}dense {s}.weight {s}, shipped {s}.weight {s}", .{ if (list.items.len == 0) "" else "; ", c.dense, if (in_dense) "found" else "missing", c.shipped, if (in_shipped) "found" else "missing" });
-        if (in_dense and in_shipped) try found.append(arena, c);
+    const d = dense orelse {
+        var found: std.ArrayList([]const u8) = .empty;
+        for (names) |name| {
+            const in_shipped = (try shipped.get(try std.fmt.allocPrint(arena, "{s}.weight", .{name}))) != null;
+            try list.print(arena, "{s}{s}.weight {s}", .{ if (list.items.len == 0) "" else "; ", name, if (in_shipped) "found" else "missing" });
+            if (in_shipped) try found.append(arena, name);
+        }
+        if (found.items.len == 0) return refuse(w, module, try std.fmt.allocPrint(arena, "not found in the checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
+        if (found.items.len > 1) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name resolves (tried: {s})", .{list.items}));
+        return .{ .dense = module, .shipped = found.items[0] };
+    };
+    var d_found: std.ArrayList([]const u8) = .empty;
+    var s_found: std.ArrayList([]const u8) = .empty;
+    for (names) |name| {
+        const wname = try std.fmt.allocPrint(arena, "{s}.weight", .{name});
+        const in_dense = (try d.get(wname)) != null;
+        const in_shipped = (try shipped.get(wname)) != null;
+        try list.print(arena, "{s}dense {s} {s}, shipped {s} {s}", .{ if (list.items.len == 0) "" else "; ", wname, if (in_dense) "found" else "missing", wname, if (in_shipped) "found" else "missing" });
+        if (in_dense) try d_found.append(arena, name);
+        if (in_shipped) try s_found.append(arena, name);
     }
-    if (found.items.len == 0 and dense == null) return refuse(w, module, try std.fmt.allocPrint(arena, "not found in the checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
-    if (found.items.len == 0) return refuse(w, module, try std.fmt.allocPrint(arena, "not found in both the dense base and the shipped checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
-    if (found.items.len > 1) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name pair resolves (tried: {s})", .{list.items}));
-    return found.items[0];
+    if (d_found.items.len == 0 or s_found.items.len == 0) return refuse(w, module, try std.fmt.allocPrint(arena, "not found in both the dense base and the shipped checkpoint (tried: {s}); a fused projection stores another name", .{list.items}));
+    if (d_found.items.len > 1 or s_found.items.len > 1) return refuse(w, module, try std.fmt.allocPrint(arena, "ambiguous: more than one name pair resolves (tried: {s})", .{list.items}));
+    return .{ .dense = d_found.items[0], .shipped = s_found.items[0] };
 }
+
+/// How a checkpoint's projections are stored for `merge`: MLX affine 4-bit or dense f32/bf16/f16.
+pub const Mode = enum { mlx_affine, dense };
+
+/// A checkpoint's merge storage: MLX affine 4-bit (with its config) or unquantized dense tensors.
+pub const CheckpointQuant = union(Mode) { mlx_affine: mlx.Config, dense: void };
 
 /// The quantization table of `dir`'s config.json, refused unless it is MLX affine.
 pub fn quantConfig(arena: Allocator, io: Io, w: *Io.Writer, dir: []const u8) !mlx.Config {
     const cfg = (try readObject(arena, io, w, try std.fs.path.join(arena, &.{ dir, "config.json" }))) orelse return refuse(w, "config.json", "missing or not an object");
-    const qobj = cfg.get("quantization") orelse cfg.get("quantization_config") orelse return refuse(w, "config.json", "no quantization: the checkpoint is not MLX affine");
+    const qobj = nonNullQuant(cfg) orelse return refuse(w, "config.json", "no quantization: the checkpoint is not MLX affine");
     if (qobj != .object) return refuse(w, "config.json", "quantization is not an object");
     return (try mlx.detect(arena, .{ .root = cfg, .quantization = qobj.object })) orelse refuse(w, "config.json", "quantization is not MLX affine");
 }
 
-/// A shipped projection's shape: `n` rows of `k` values in groups of `group`, its weight words as `dtype`.
+fn nonNullQuant(obj: std.json.ObjectMap) ?std.json.Value {
+    for ([_][]const u8{ "quantization", "quantization_config" }) |key| {
+        if (obj.get(key)) |v| if (v != .null) return v;
+    }
+    return null;
+}
+
+/// `dir`'s merge storage from config.json: MLX affine when quantized, `.dense` when unquantized, refused otherwise.
+pub fn checkpointQuant(arena: Allocator, io: Io, w: *Io.Writer, dir: []const u8) !CheckpointQuant {
+    const cfg = (try readObject(arena, io, w, try std.fs.path.join(arena, &.{ dir, "config.json" }))) orelse return refuse(w, "config.json", "missing or not an object");
+    if (nonNullQuant(cfg)) |qobj| {
+        if (qobj != .object) return refuse(w, "config.json", "quantization is not an object");
+        const q = (try mlx.detect(arena, .{ .root = cfg, .quantization = qobj.object })) orelse return refuse(w, "config.json", "quantization is not MLX affine");
+        return .{ .mlx_affine = q };
+    }
+    for ([_][]const u8{ "text_config", "vision_config" }) |nested| {
+        if (cfg.get(nested)) |sub| if (sub == .object) {
+            if (nonNullQuant(sub.object) != null) return refuse(w, "config.json", "quantization is not MLX affine");
+        };
+    }
+    for ([_][]const u8{ "hf_quant_config.json", "packed_quant_config.json" }) |sidecar| {
+        if (try requireRegular(io, w, try std.fs.path.join(arena, &.{ dir, sidecar }))) {
+            return refuse(w, sidecar, "quantization is not MLX affine");
+        }
+    }
+    return .dense;
+}
+
+/// A shipped projection's shape: `n` rows of `k` values in groups of `group` (0 when dense), weight dtype `dtype`.
 pub const Layout = struct { n: usize, k: usize, group: usize, dtype: st.DType };
+
+/// `module`'s dense rank-2 f32, bf16 or f16 weight layout in `shipped`, refusing quantized or non-linear tensors.
+pub fn denseLayoutOf(arena: Allocator, w: *Io.Writer, shipped: *Shards, module: []const u8) !Layout {
+    const wname = try std.fmt.allocPrint(arena, "{s}.weight", .{module});
+    const weight = (try shipped.get(wname)) orelse return refuse(w, wname, "not in the checkpoint: no such tensor");
+    for ([_][]const u8{ "scales", "biases", "weight_scale", "weight_scale_inv", "weight_scale_2" }) |leaf| {
+        if ((try shipped.get(try std.fmt.allocPrint(arena, "{s}.{s}", .{ module, leaf }))) != null) {
+            return refuse(w, module, "has quantization companion tensors without MLX affine quantization config");
+        }
+    }
+    if (weight.rank != 2) return refuse(w, module, try std.fmt.allocPrint(arena, "a rank {d} tensor: only rank-2 dense linears are merged", .{weight.rank}));
+    if (weight.dtype != .f32 and weight.dtype != .bf16 and weight.dtype != .f16) return refuse(w, wname, "dense dtype is not f32, bf16 or f16");
+    const n = weight.dim(0);
+    const k = weight.dim(1);
+    if (n == 0 or k == 0) return refuse(w, module, "an empty projection");
+    const count = std.math.mul(usize, n, k) catch return refuse(w, module, "dimensions overflow");
+    const bytes = std.math.mul(usize, count, weight.dtype.size()) catch return refuse(w, module, "dimensions overflow");
+    if (weight.bytes.len != bytes) return refuse(w, wname, "dense payload does not match its shape");
+    return .{ .n = n, .k = k, .group = 0, .dtype = weight.dtype };
+}
 
 /// `module`'s stored layout in `shipped`, with every leaf present, in one shard, 4-bit and bf16 tables.
 pub fn layoutOf(arena: Allocator, w: *Io.Writer, shipped: *Shards, quant: mlx.Config, module: []const u8) !Layout {

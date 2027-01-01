@@ -11,16 +11,20 @@ pub const refuse = sh.refuse;
 pub const isRegular = sh.isRegular;
 pub const Shards = sh.Shards;
 pub const Job = sh.Job;
+pub const Mode = sh.Mode;
 pub const quantConfig = sh.quantConfig;
+pub const checkpointQuant = sh.checkpointQuant;
 pub const Layout = sh.Layout;
 pub const Names = sh.Names;
 pub const resolve = sh.resolve;
 pub const layoutOf = sh.layoutOf;
+pub const denseLayoutOf = sh.denseLayoutOf;
 pub const denseOf = sh.denseOf;
 pub const quantOf = sh.quantOf;
 pub const free = sh.free;
 
 pub const Plan = struct {
+    mode: Mode = .mlx_affine,
     jobs: []const Job,
     r: usize,
     scale: f64,
@@ -87,8 +91,9 @@ fn adapterConfig(arena: Allocator, io: Io, w: *Io.Writer, dir: []const u8) !stru
     const alpha = number(c.get("lora_alpha")) orelse return refuse(w, "adapter_config.json", "no lora_alpha");
     const usize_end = std.math.pow(f64, 2, @bitSizeOf(usize));
     if (!std.math.isFinite(r) or !std.math.isFinite(alpha) or r < 1 or r != @floor(r) or r >= usize_end or alpha < 0) return refuse(w, "adapter_config.json", "r or lora_alpha out of range");
-    if (!std.math.isFinite(alpha / r)) return refuse(w, "adapter_config.json", "alpha / r is not finite");
-    return .{ .r = @intFromFloat(r), .scale = alpha / r };
+    const scale = if (alpha == 0) 0 else alpha / r;
+    if (!std.math.isFinite(scale)) return refuse(w, "adapter_config.json", "alpha / r is not finite");
+    return .{ .r = @intFromFloat(r), .scale = scale };
 }
 
 const Pair = struct { a: ?[]const u8 = null, b: ?[]const u8 = null };
@@ -96,7 +101,10 @@ const Pair = struct { a: ?[]const u8 = null, b: ?[]const u8 = null };
 /// The projections `adapter` names, each in the shipped checkpoint (and the dense base, if any), checked before writes.
 pub fn plan(gpa: Allocator, arena: Allocator, io: Io, w: *Io.Writer, dense: ?*Shards, shipped: *Shards, adapter: []const u8) !Plan {
     const cfg = try adapterConfig(arena, io, w, adapter);
-    const quant = try quantConfig(arena, io, w, shipped.dir);
+    const storage: sh.CheckpointQuant = if (dense != null)
+        .{ .mlx_affine = try quantConfig(arena, io, w, shipped.dir) }
+    else
+        try checkpointQuant(arena, io, w, shipped.dir);
     const file_path = try std.fs.path.join(arena, &.{ adapter, "adapter_model.safetensors" });
     if (!try sh.requireRegular(io, w, file_path)) return refuse(w, "adapter_model.safetensors", "missing");
     var file = try st.File.open(gpa, io, file_path);
@@ -125,7 +133,10 @@ pub fn plan(gpa: Allocator, arena: Allocator, io: Io, w: *Io.Writer, dense: ?*Sh
         const target = try targets.getOrPut(arena, names.shipped);
         if (target.found_existing) return refuse(w, module, try std.fmt.allocPrint(arena, "resolves to {s}, which {s} names too: one adapter module a projection", .{ names.shipped, target.value_ptr.* }));
         target.value_ptr.* = module;
-        const lay = try layoutOf(arena, w, shipped, quant, names.shipped);
+        const lay = switch (storage) {
+            .mlx_affine => |quant| try layoutOf(arena, w, shipped, quant, names.shipped),
+            .dense => try denseLayoutOf(arena, w, shipped, names.shipped),
+        };
         const shard = shipped.shardOf(try std.fmt.allocPrint(arena, "{s}.weight", .{names.shipped})).?;
         if (!(try checked.getOrPut(arena, shard)).found_existing) try checkDisjoint(w, shipped, shard);
         if (dense) |d| _ = try sh.denseTensor(w, d, names.dense, lay.n, lay.k);
@@ -137,7 +148,7 @@ pub fn plan(gpa: Allocator, arena: Allocator, io: Io, w: *Io.Writer, dense: ?*Sh
         for ([2]st.Tensor{ a, b }) |f| if (f.dtype != .f32 and f.dtype != .bf16 and f.dtype != .f16) return refuse(w, module, "adapter dtype is not f32, bf16 or f16");
         try jobs.append(arena, .{ .module = names.dense, .shipped = names.shipped, .a = a_name, .b = b_name, .n = lay.n, .k = lay.k, .group = lay.group, .dtype = lay.dtype });
     }
-    return .{ .jobs = jobs.items, .r = cfg.r, .scale = cfg.scale, .adapter = file };
+    return .{ .mode = std.meta.activeTag(storage), .jobs = jobs.items, .r = cfg.r, .scale = cfg.scale, .adapter = file };
 }
 
 fn allFinite(v: []const f32) bool {

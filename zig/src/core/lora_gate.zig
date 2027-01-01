@@ -1,4 +1,4 @@
-//! The gates of `tensorfold merge`: identity of every untouched byte, the fold's grid, FP64 precision, the quantizer.
+//! The gates of `tensorfold merge`: byte identity, dense half-ULP, fold grid, FP64 precision and quantizer.
 const std = @import("std");
 const st = @import("safetensors.zig");
 const lm = @import("lora_merge.zig");
@@ -43,13 +43,17 @@ pub fn check(gpa: Allocator, arena: Allocator, io: Io, w: *Io.Writer, dense_dir:
     try w.print("adapter: {d} projections, r = {d}, alpha / r = {d}, zero effect: {}\n", .{ p.jobs.len, p.r, p.scale, zero });
     var ok = try identity(gpa, arena, io, w, shipped_dir, dest, &p, zero, dense == null);
     for (p.jobs) |j| {
+        const f = try lp.factors(gpa, w, &p, j);
+        defer gpa.free(f.a);
+        defer gpa.free(f.b);
+        if (p.mode == .dense) {
+            ok = try denseGates(gpa, arena, w, j, &p, f.a, f.b, &old, &new, zero) and ok;
+            continue;
+        }
         const bq = try lp.quantOf(gpa, &old, j);
         defer lp.free(gpa, bq);
         const mq = try lp.quantOf(gpa, &new, j);
         defer lp.free(gpa, mq);
-        const f = try lp.factors(gpa, w, &p, j);
-        defer gpa.free(f.a);
-        defer gpa.free(f.b);
         const d = if (dense) |*ds| ds else {
             ok = try foldGates(gpa, arena, w, j, &p, f.a, f.b, bq, mq, zero) and ok;
             continue;
@@ -74,6 +78,28 @@ pub fn check(gpa: Allocator, arena: Allocator, io: Io, w: *Io.Writer, dense_dir:
     }
     try w.print("{s}\n", .{if (ok) "merge check: all gates pass" else "merge check: FAILED"});
     return ok;
+}
+
+/// A dense projection's gates: every element as recomputed in FP64 and within half a ULP of its FP64 target.
+fn denseGates(gpa: Allocator, arena: Allocator, w: *Io.Writer, j: lp.Job, p: *const lp.Plan, a: []const f32, b: []const f32, shipped: *lp.Shards, merged: *lp.Shards, zero: bool) !bool {
+    const wname = try std.fmt.allocPrint(arena, "{s}.weight", .{j.shippedName()});
+    const old_t = (try shipped.get(wname)) orelse return error.MissingTensor;
+    const new_t = (try merged.get(wname)) orelse return error.MissingTensor;
+    if (new_t.dtype != j.dtype or new_t.rank != 2 or new_t.dim(0) != j.n or new_t.dim(1) != j.k or new_t.bytes.len != old_t.bytes.len) return error.UnexpectedTensor;
+    const expected = try gpa.alloc(u8, old_t.bytes.len);
+    defer gpa.free(expected);
+    const lora: lm.Lora = .{ .a = a, .b = b, .r = p.r, .scale = p.scale };
+    var bad_row: usize = 0;
+    _ = lm.mergeDenseBytes(gpa, j.dtype, j.n, j.k, old_t.bytes, lora, expected, &bad_row) catch |e| switch (e) {
+        error.NonFinite => return lp.refuse(w, j.module, try std.fmt.allocPrint(arena, "row {d}: a non-finite weight or merged value", .{bad_row})),
+        else => return e,
+    };
+    const differ = lm.differingDense(j.dtype, expected, new_t.bytes);
+    const far = try lm.offDenseUlp(gpa, j.dtype, j.n, j.k, old_t.bytes, lora, new_t.bytes);
+    const moved = lm.differingDense(j.dtype, old_t.bytes, new_t.bytes);
+    try w.print("{s} [{d} x {d}, {s}]: {d} of {d} weights moved; recomputed from the dense weights and the adapter: {d} differ from OUT; weights beyond half a ULP: {d}\n", .{ j.module, j.n, j.k, @tagName(j.dtype), moved, j.n * j.k, differ, far });
+    if (zero and moved != 0) try w.writeAll("  zero effect but weights moved\n");
+    return differ == 0 and far == 0 and (!zero or moved == 0);
 }
 
 /// A folded projection's gates: tables as shipped, every group as folded again, every code nearest its target.

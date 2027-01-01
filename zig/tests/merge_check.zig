@@ -1,4 +1,4 @@
-//! tf-merge-check MODEL ADAPTER OUT (a fold), DENSE ADAPTER OUT SHIPPED, or --quantizer ...: the gates of `merge`.
+//! tf-merge-check MODEL ADAPTER OUT (dense or fold), DENSE ADAPTER OUT SHIPPED, or --quantizer ...: `merge` gates.
 const std = @import("std");
 const merge = @import("lora_merge");
 const Io = std.Io;
