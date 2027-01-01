@@ -4,17 +4,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- web,docs: remove retired lossy settings references and scrub legacy keys on load (#13073)
+- web,docs: remove retired lossy settings references and scrub legacy keys on load
 
-- tools: add NemoChonk CUDA roofline bandwidth gap analyzer with chip-tier peak lookup (#13071)
+- tools: add NemoChonk CUDA roofline bandwidth gap analyzer with chip-tier peak lookup
 
 - Metal FITQ 2.0: add 0-ULP row-invariant batched-decode planner and bounded-buffer encoder for 1 to 64 rows (#13021).
 
 - Isolate failed prefills and padding rows in mixed-batch packed prefill so sibling streams decode bit-exact without stalling (#13018)
 
 - Fail closed with structured JSON 500/503 error responses on request-arena OOM across chat, responses, embeddings, and switch routes (#12995)
-
-- Server: compose union grammar for auto tools beside `response_format` (#13009, closes #12837).
 
 - Docs & App: remove retired lossy runtime flags and quantized KV cache references to match strict bit-exact serving (#13057).
 
@@ -96,7 +94,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Place alignas before __shared__ in HIP DFlash2 kernels and add a source-tree order check (#12960)
 
-- **Priced-windows grammar row exclusion:** Excludes grammar-generated and hint rows from `TF_GLM_PRICED_WINDOWS=1` calibration bins and preserves selected-table prefix costs across cut windows (#12961, fixes #12923).
+- **Priced-windows grammar row exclusion:** Excludes grammar-generated and hint rows from `TF_GLM_PRICED_WINDOWS=1` calibration bins and preserves selected-table prefix costs across cut windows (fixes #12923).
 
 - Specialize full affine stream rounds on HIP gfx1151 (#7891)
 
@@ -118,33 +116,31 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **DeepSeek-V4.1 shared vision config, preprocessing, and pack validator** (#12943, refs #12859): extracts backend-neutral vision config parsing (with checked integer bounds), patch preprocessing, and 259-tensor vision safetensors layout validation for DeepSeek-V4.1 while keeping Metal output bit-identical.
 
-- NemoChonk Metal: bound partial MQA head tiles in DSA/DSA-NAX prefill when `n_heads % 16 != 0` (#12938, fixes #12850).
+- NemoChonk Metal: bound partial MQA head tiles in DSA/DSA-NAX prefill when `n_heads % 16 != 0` (fixes #12850).
 
 - Docs (CUDA): document `TF_GLM_PREFILL_REDUCE=bi` for 4x GB10 switchless-ring recipes (#12936).
 
 - Docs (CUDA): document `TF_CUDA_PEER_RING=1` across peer-fabric admission, environment reference, and 4x GB10 switchless-ring recipes (#12926).
 
-- Tooling: ratchet unwired island allowlist from 104 to 103 after wiring `core/entropy_weight` (#12932).
+- Tooling: ratchet unwired island allowlist from 104 to 103 after wiring `core/entropy_weight`.
 
-- Config parsers: guard unchecked integer casts, float conversions, and overflow arithmetic across six model family loaders (#12929).
+- Config parsers: guard unchecked integer casts, float conversions, and overflow arithmetic across six model family loaders.
 
-- Core parsers: harden manifest, EXLR8 codec, tokenizer, and snapshot bounds against overflow and malformed binary headers (#12927).
+- Core parsers: harden manifest, EXLR8 codec, tokenizer, and snapshot bounds against overflow and malformed binary headers.
 
-- Cache persistence: drain async DMA on snapshot error paths, fail closed on confidential disk spill, and bind topology/stage/steering keys across CUDA and HIP disk caches (#12928).
+- Cache persistence: drain async DMA on snapshot error paths, fail closed on confidential disk spill, and bind topology/stage/steering keys across CUDA and HIP disk caches.
 
-- Cache & router: isolate SSD KV state by TP world/rank/layer split, distinguish unsalted from `cache_salt=0`, and refuse confidential flags in router child tables (#12925).
+- Cache & router: isolate SSD KV state by TP world/rank/layer split, distinguish unsalted from `cache_salt=0`, and refuse confidential flags in router child tables.
 
 - Ling (Metal, CUDA): add lossless BF16 LLaDA3.0-Air-Preview support, row-invariant Metal 4 NAX BF16 MoE, and native BiKDA/TVCE self-spec with exact global top-20 shortlist (#12821).
 
-- Muse Spark: generalize `headCut`/`headStride` for TP=1/2/4 partition checks, enforce `CutNotOnBlock`, and fix OOM unwinding in `verifyRankPartition` (#12922, refs #5935).
+- Muse Spark: generalize `headCut`/`headStride` for TP=1/2/4 partition checks, enforce `CutNotOnBlock`, and fix OOM unwinding in `verifyRankPartition` (`#5935`).
 
-- Add lossless 64x64 BF13 weight tile-group codec and Ripple-65B-Preview byte accounting for Ricursive CUDA (#12842, refs #5953)
+- Add lossless 64x64 BF13 weight tile-group codec and Ripple-65B-Preview byte accounting for Ricursive CUDA (refs #5953)
 
 - `hy4_flash` (CUDA): add EXL3 and FITQ 2.0 routed MoE expert kernels, 4/6-bit MLX affine backbone and Engram widening, and per-tensor bpw placement sizing (#12647).
 
-- GLM (Metal): add native execution witness support with backbone-scoped eligibility and clean drafted-load exclusion (#12914, refs #5177).
-
-- Core & server: harden speech tempo, Qwen-VL video, audio resampling, and FITQ config JSON bounds (#12916).
+- GLM (Metal): add native execution witness support with backbone-scoped eligibility and clean drafted-load exclusion (#5177).
 
 - qwen27(metal): share prompt-row products across mixed batches by default (#12788, @Li-Lee)
 
@@ -152,27 +148,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Vulkan: add unfused NVFP4 expert compute shader, ABI wrapper, and parity probe with planted-fault controls (#12905).
 
-- fabric: share in-place RDMA remote MoE transport between glm_loop and ling (#12800)
+fabric: share in-place RDMA remote MoE transport between glm_loop and ling (#12800)
 
-- cuda: read TFQ v6 expert width cuts directly on load threads with per-tensor checksums (#12799)
+cuda: read TFQ v6 expert width cuts directly on load threads with per-tensor checksums (#12799)
 
-- DeepSeek-V4.1 Metal: add whole-prompt Engram SSD read planner, single-flight row deduplication, and per-request prefetch tickets (#12912).
+- DeepSeek-V4.1 Metal: add whole-prompt Engram SSD read planner, single-flight row deduplication, and per-request prefetch tickets.
 
-- Metal (weight-only): add opt-in (`TF_WO_MLX8_DEEPK_4R=1`, default-off) exact 4-row deep-K kernels for `mlx8` and `mlx4` affine projections (#12904).
-
-- GLM (CUDA): admit stored FITQ 2.0 checkpoints and select their loader (#12903, fixes #12818).
-
-- Hy4-flash (Metal): skip DFly2 draft allocation under `--no-drafts` and add `errdefer` rollback (#12902).
-
-- NemoChonk (Metal): rank prefix and live ancestors jointly across the 2048-token boundary (#12901).
-
-- Qwen3 (Metal): add O(1) single-layer shared KV cache for hidden-forward (#12899).
-
-- DeepSeek-V4.1 (CUDA): add opt-in exact full-vocab Markov draft transition kernel (#12898).
-
-- Server (tools): deduplicate repeated MiniMax DSML parameter keys with pre-overwrite validation (#12896).
-
-- Core (cache): preflight disk headers before eviction and isolate miss-ring salt and confidential state (#12892).
+- Metal (weight-only): add opt-in (`TF_WO_MLX8_DEEPK_4R=1`, default-off) exact 4-row deep-K kernels for `mlx8` and `mlx4` affine projections.
 
 - **GLM-5.3 Metal MLX affine 4-bit/64 config contract**: classified uniform affine 4-bit/64 vs mixed-width MLX checkpoints ahead of weight load with named refusals, preserving EXLR8 and split-TFQ precedence (#12858).
 
@@ -182,17 +164,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Clef-2 CUDA: spread the opt-in fused gated delta-net across 1, 2, or 4 CTAs per value head to fill all GB10 SMs bit-identically (#9158)
 
-- Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence (#12891).
+- Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
 
 - LTX-2.5 (Metal and CUDA): add native `LTX2Pipeline` audio-video engine (Gemma 4 12B text encoder, 22B dual-stream DiT, 2x spatial upsampler, Diffusion/Conv Video VAEs, Audio VAE, 48 kHz stereo vocoder, and `libtfvideo` MP4/AAC muxing) behind `/v1/videos` (#12908).
 
-- Sanitized XML tool-call schema string bounds and non-tag-safe formats (#12870, fixes #12838).
+- Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
 
-- Vulkan: add subgroup lane-order and shuffle diagnostic probe (#12865). Thanks to @ThinkOffApp.
-
-- Families: reject overflowing and zero `config.json` geometry in `muse_glimmer` and `hy4_flash` (#12845).
-
-- hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#12787)
+hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#12787)
 
 - Specialize Flash Next sparse-lanes rounds and add sparse-merge kernel on HIP (#7886)
 
@@ -200,9 +178,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Server: reserve TCP and Unix serve listeners with `bind()` before checkpoint loading and defer `listen()` until plain serve is ready (#12819).
 
-- Docs: credit all 47 community contributors in `docs/releases/1.5.2.md` (#12887).
+- Docs: credit all 47 community contributors in `docs/releases/1.5.2.md`.
 
-- Removed dead unwired modules and tightened the unwired-island baseline (#12878).
+- Removed dead unwired modules and tightened the unwired-island baseline (\#12878).
 
 - Core tests: add multi-threaded `wait_lock` regression test for spill store `pending()` and `hasPending()` (#12851).
 
@@ -220,6 +198,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE rates, and non-text exclusion (#12827, @swbiggart)
 
+- Metal 4.1 FP8 NAX & server hardening: gate Metal 4.1 FP8 NAX pipelines behind opt-in `TF_METAL_FP8_NAX41=1`, cap Mistral bare-call holdback prefixes at 256 bytes, and update `--oom-score-adj` / `--precog-dir` documentation (#12816)
+
 - **Release path checker ZSTD cubin ciphertext handling**: exempted validated ZSTD cubin payload spans from heuristic-only matching after full decoded ELF inspection while preserving explicit-path, build-root, and decoded-ELF checks (#12860).
 
 - Documented TensorFold 1.5.2 release notes (#12863).
@@ -227,6 +207,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Clef-2 (CUDA): bound `clef_environment` device-name `snprintf` precision to `sizeof(e->device) - 1` to silence truncation warnings (#12846). Thanks to @Bizuayeu.
 
 - Enable the Qwen4 NVFP4 expert reader on Linux and Android with raw `statx` file identity checks (#12823)
+
+- Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
+
 
 ## 1.5.2
 
