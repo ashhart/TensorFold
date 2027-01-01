@@ -33,6 +33,7 @@ pub const Aligner = struct {
     gpa: std.mem.Allocator,
     dev: *const cuda.Driver,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     lm: lm.Kernels,
     /// The decoder's kernels: every linear is `zc_linear`, overlapping rows included.
     ck: codec.Kernels,
@@ -53,6 +54,8 @@ pub const Aligner = struct {
         a.gpa = gpa;
         a.dev = dev;
         a.stream = stream;
+        a.waiter = .{};
+        errdefer a.waiter.deinit();
         a.bufs = .empty;
         a.lm = try lm.Kernels.load(dev);
         errdefer a.lm.unload();
@@ -73,6 +76,7 @@ pub const Aligner = struct {
     }
 
     pub fn destroy(a: *Aligner) void {
+        a.waiter.deinit();
         a.stream.synchronize() catch {};
         a.free(0);
         a.bufs.deinit(a.gpa);
@@ -115,8 +119,8 @@ pub const Aligner = struct {
     }
 
     fn down(a: *Aligner, ptr: u64, out: []f32) !void {
-        try a.buf(ptr).downloadAsync(0, std.mem.sliceAsBytes(out), a.stream.handle);
-        try a.stream.synchronize();
+        try a.waiter.synchronize(a.stream);
+        try cuda.memory.download(a.dev, ptr, std.mem.sliceAsBytes(out));
     }
 
     /// y [rows][n] = x [rows][k] W^T (+ b): row r reads x[r * xs ..][0..k], so rows may overlap (xs under k).

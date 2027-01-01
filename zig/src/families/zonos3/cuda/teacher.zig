@@ -52,6 +52,7 @@ pub const Teacher = struct {
     gpa: std.mem.Allocator,
     dev: *const cuda.Driver,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     lm: lm.Kernels,
     codec: codec.Kernels,
     mod: cuda.Module,
@@ -79,6 +80,8 @@ pub const Teacher = struct {
         t.gpa = gpa;
         t.dev = dev;
         t.stream = stream;
+        t.waiter = .{};
+        errdefer t.waiter.deinit();
         t.bufs = .empty;
         t.bytes = 0;
         t.lm = try lm.Kernels.load(dev);
@@ -103,6 +106,7 @@ pub const Teacher = struct {
     }
 
     pub fn destroy(t: *Teacher) void {
+        t.waiter.deinit();
         t.stream.synchronize() catch {};
         t.freeBuffers();
         t.mod.unload();
@@ -135,8 +139,8 @@ pub const Teacher = struct {
     }
 
     pub fn download(t: *Teacher, src: u64, out: []u8) !void {
-        try t.buf(src).downloadAsync(0, out, t.stream.handle);
-        try t.stream.synchronize();
+        try t.waiter.synchronize(t.stream);
+        try cuda.memory.download(t.dev, src, out);
     }
 
     fn loadWeights(t: *Teacher, io: std.Io, dir: []const u8) !void {

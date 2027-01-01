@@ -55,6 +55,7 @@ pub const Codec = struct {
     o: Options,
     d: *const cuda.Driver,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     k: kern.Kernels,
     w: *wts.Weights,
     bufs: std.ArrayList(Buf),
@@ -93,6 +94,8 @@ pub const Codec = struct {
         c.o = o;
         c.d = d;
         c.stream = stream;
+        c.waiter = .{};
+        errdefer c.waiter.deinit();
         c.frames = 0;
         c.emitted = 0;
         c.bufs = .empty;
@@ -114,6 +117,7 @@ pub const Codec = struct {
     }
 
     pub fn destroy(c: *Codec) void {
+        c.waiter.deinit();
         c.stream.synchronize() catch {};
         c.freeState();
         c.w.deinit();
@@ -238,8 +242,8 @@ pub const Codec = struct {
     }
 
     pub fn download(c: *Codec, src: u64, out: []u8) !void {
-        try c.buf(src).downloadAsync(0, out, c.stream.handle);
-        try c.stream.synchronize();
+        try c.waiter.synchronize(c.stream);
+        try cuda.memory.download(c.d, src, out);
     }
 
     /// A new request on the lane in use: zero histories, no frames. Cache rows are written before they are read.
@@ -247,7 +251,7 @@ pub const Codec = struct {
         var b = c.buf(c.hist);
         b.len = c.hist_bytes;
         try b.fill8(0, c.stream.handle);
-        try c.stream.synchronize();
+        try c.waiter.synchronize(c.stream);
         c.frames = 0;
         c.emitted = 0;
     }

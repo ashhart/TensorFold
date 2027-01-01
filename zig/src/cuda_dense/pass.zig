@@ -290,19 +290,37 @@ fn put(m: *const Model, s: Stream, dst: u64, bytes: []const u8) !void {
     try mdl.put(m.d, s, dst, bytes);
 }
 
-/// Tokens and positions a row, each chain's first position, staged for the launches.
-fn upload(m: *const Model, s: Stream, chains: []const Chain, rows: usize) !void {
-    const ids = try m.gpa.alloc(i32, 2 * rows + chains.len);
-    defer m.gpa.free(ids);
+/// Stack fast-path capacity for `[ids, pos, meta]` upload words (covers all graphed decode/verify windows).
+pub const upload_stack_words = 256;
+
+/// Packs chain token ids, positions, and per-chain starts into `[0..rows]`, `[rows..2*rows]`, `[2*rows..]`.
+pub fn fillUploadWords(out: []i32, chains: []const Chain, rows: usize) void {
     var at: usize = 0;
     for (chains, 0..) |ch, j| {
         for (ch.tokens, 0..) |t, i| {
-            ids[at + i] = @intCast(t);
-            ids[rows + at + i] = @intCast(ch.p0 + i);
+            out[at + i] = @intCast(t);
+            out[rows + at + i] = @intCast(ch.p0 + i);
         }
-        ids[2 * rows + j] = @intCast(ch.p0);
+        out[2 * rows + j] = @intCast(ch.p0);
         at += ch.tokens.len;
     }
+}
+
+/// Allocates upload words on `stack` when `2 * rows + chains.len <= stack.len`, else on `gpa`.
+pub fn packUploadWords(gpa: std.mem.Allocator, stack: *[upload_stack_words]i32, chains: []const Chain, rows: usize) !struct { words: []i32, heap: bool } {
+    const need = 2 * rows + chains.len;
+    const heap = need > stack.len;
+    const words = if (heap) try gpa.alloc(i32, need) else stack[0..need];
+    fillUploadWords(words, chains, rows);
+    return .{ .words = words, .heap = heap };
+}
+
+/// Tokens and positions a row, each chain's first position, staged for the launches.
+fn upload(m: *const Model, s: Stream, chains: []const Chain, rows: usize) !void {
+    var stack: [upload_stack_words]i32 = undefined;
+    const packed_words = try packUploadWords(m.gpa, &stack, chains, rows);
+    defer if (packed_words.heap) m.gpa.free(packed_words.words);
+    const ids = packed_words.words;
     const x = m.s;
     try put(m, s, x.ids, std.mem.sliceAsBytes(ids[0..rows]));
     try put(m, s, x.pos, std.mem.sliceAsBytes(ids[rows .. 2 * rows]));
@@ -362,4 +380,32 @@ test "decode step-graph key distinguishes slot, row counts, heads and z while ig
     try t.expect(!std.mem.eql(u64, kr1, gc.words.items));
     try keyDecode(&gc, t.allocator, &m8, &chains8, 8, 0, 8, z_r8);
     try t.expect(!std.mem.eql(u64, kr1, gc.words.items));
+}
+
+test "cuda_dense packUploadWords stays zero-allocation on decode/verify windows and falls back cleanly on wide prefills" {
+    const t = std.testing;
+    var stack: [upload_stack_words]i32 = undefined;
+    const tok0 = [_]u32{ 11, 12, 13 };
+    const tok1 = [_]u32{ 21, 22 };
+    const chains = [_]Chain{
+        .{ .slot = 0, .p0 = 100, .tokens = &tok0 },
+        .{ .slot = 1, .p0 = 200, .tokens = &tok1 },
+    };
+    // Stack fast-path must never call the allocator.
+    const small = try packUploadWords(t.failing_allocator, &stack, &chains, 5);
+    try t.expect(!small.heap);
+    try t.expectEqualSlices(i32, &.{ 11, 12, 13, 21, 22, 100, 101, 102, 200, 201, 100, 200 }, small.words);
+
+    // Wide prefill above upload_stack_words uses gpa and preserves exact layout.
+    var wide_toks: [140]u32 = undefined;
+    for (&wide_toks, 0..) |*v, i| v.* = @intCast(i + 7);
+    const wide_chains = [_]Chain{.{ .slot = 0, .p0 = 50, .tokens = &wide_toks }};
+    try t.expectError(error.OutOfMemory, packUploadWords(t.failing_allocator, &stack, &wide_chains, wide_toks.len));
+    const wide = try packUploadWords(t.allocator, &stack, &wide_chains, wide_toks.len);
+    defer if (wide.heap) t.allocator.free(wide.words);
+    try t.expect(wide.heap);
+    try t.expectEqual(@as(usize, 2 * wide_toks.len + 1), wide.words.len);
+    try t.expectEqual(@as(i32, 7), wide.words[0]);
+    try t.expectEqual(@as(i32, 50), wide.words[wide_toks.len]);
+    try t.expectEqual(@as(i32, 50), wide.words[2 * wide_toks.len]);
 }
