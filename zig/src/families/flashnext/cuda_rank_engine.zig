@@ -253,16 +253,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub const verifyMany = verify_rows.send;
-
-            pub fn keep(s: *Session, comptime Tri: type, tri: Tri, q: *prompt.Seq, d: *mtp.Draft, count: usize) !void {
-                if (!s.drafting or count == 0 or count > d.rows) return error.CannotRewind;
-                const h = try s.command(.{ .kind = .keep, .object = q.rank_id, .arg = count }, &.{});
-                errdefer s.poison();
-                const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
-                try ops.rollback(q, d, count);
-                try s.collective.finish(s.engine.stream.*);
-                try s.ack(h);
-            }
+            pub const keep = verify_rows.keepOne;
 
             fn window(s: *Session, q: *prompt.Seq) !*mtp.Draft {
                 const item = try s.windows.getOrPut(s.gpa, q.rank_id);
@@ -376,14 +367,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try ops.verify(q, try s.window(q), ids[0..n]);
                     },
                     .verify_many => try verify_rows.receive(s, Tri, tri, h, payload, logits),
-                    .keep => {
-                        if (!s.drafting) return error.UnsupportedRankOperation;
-                        const q = s.seqs.get(h.object) orelse return error.UnknownRankSequence;
-                        const d = s.windows.getPtr(h.object) orelse return error.CannotRewind;
-                        const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
-                        try ops.rollback(q, d, @intCast(h.arg));
-                        try s.collective.finish(s.engine.stream.*);
-                    },
+                    .keep => try verify_rows.keepOneReceive(s, Tri, tri, h),
                     .drop_seq => {
                         s.engine.round_graph.clear();
                         if (s.windows.fetchRemove(h.object)) |entry| {
