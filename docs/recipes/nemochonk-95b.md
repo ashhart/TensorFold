@@ -232,8 +232,9 @@ zig build nemochonk-cuda-serve nemochonk-cuda-check -Doptimize=ReleaseFast \
   -Dnemochonk-nvcc=/usr/local/cuda-13.0/bin/nvcc -Dnemochonk-sm=121
 ```
 
-- `./zig-out/bin/tensorfold-nemochonk` is the HTTP server (`serve MODEL [flags]`).
+- `./zig-out/bin/tensorfold-nemochonk` is the HTTP server (`serve MODEL [flags]`). Pass `-Dnemochonk-sm=120` for discrete workstation Blackwell GPUs (RTX PRO 5000/6000), or `-Dnemochonk-fatbins=DIR` to link prebuilt `nc_*.fatbin` images.
 - `./zig-out/bin/tf-nemochonk-cuda-check --selftest` runs the synthetic CUDA kernel parity checks without loading the 95B checkpoint (including LBF11 GEMV parity, MXFP4 decode/LUT checks, DSA top-k exactness, and the head-screen 0-ULP and planted-fault controls). Passing it on GB10 does not by itself qualify long-prompt serving; use the served checks below for that.
+- `zig build test-nemochonk-cuda-host test-nemochonk-long-graphs-host` runs the no-GPU host unit tests for config, runtime env, and long-context graph replay.
 
 `libtfgrammar.so` is a dynamically loaded grammar runtime bundled in TensorFold release archives (`lib/` next to the binary); source builds of this target do not compile it. The runs below exported `LD_LIBRARY_PATH` pointing at a release `lib/` directory.
 
@@ -260,11 +261,32 @@ Family-admitted flags in `zig/src/families/nemochonk/cuda/serve_engine.zig` (uns
 | `--checkpoint-slots N` | unset | Nonnegative snapshot slots. |
 | `--no-drafts` | drafts on | Sets `drafts = false` (plain target baseline). Requests also accept `"draft": false` to measure plain decode on a drafting-enabled server. |
 | `--drafter DIR` | unset | External DFlash2 checkpoint (`--drafter .../NemoChonk-Nano-95B-A7B-DFlash2`); mutually exclusive with built-in MTP. Refused with `--tp 2`. |
-| `--tp 1` / `--tp 2` | `--tp 1` | `--tp` must be `1` or `2`. With `--tp 2`, both `--drafter` and `--vision` are refused, and launch requires NCCL/rendezvous environment (`NCCL_COMM_ID`). Not measured here. |
-| `--vision` | off | Loads the Pixtral CUDA tower (`--vision-image-tokens`, `--vision-max-images`, `--vision-urls` also admitted). Refused with `--tp 2`. |
-| `TF_NEMOCHONK_MTP` | `1` when MTP weights exist | `0` turns off the built-in MTP head only; context-copy drafts are still admitted by `modelFacts`. See [environment reference](../environment.md). |
+| `--tp 1` / `--tp 2` | `--tp 1` | `--tp` must be `1` or `2` (`--rank < --tp`). With `--tp 2`, `--drafter`, `--vision`, `exl3` checkpoints, and `--learn` are refused, and launch requires `--master` (or `NCCL_COMM_ID`) plus even `vocab_size` and divisible sharded dimensions. Not covered by the single-GB10 table below. |
+| `--vision` | off | Loads the Pixtral CUDA tower (`head_dim=128`, `patch=14`, `merge=2`; `--vision-image-tokens`, `--vision-max-images`, `--vision-urls` also admitted). Refused with `--tp 2`. |
+| `--learn` | off | TFSNAP persistent prefix learning (`--tp 1` only; refuses `--drafter`). `--slide`, `--recall`, `--record`, on-disk conversation states, and KV spill are refused cleanly. |
+| `TF_NEMOCHONK_MTP` | `1` when MTP weights exist | `0` turns off the built-in MTP head only; context-copy drafts are still admitted by `modelFacts`. See [environment reference](../environment.md#nemochonk-runtime-settings). |
 | `TF_NEMOCHONK_HEAD_SCREEN` | `1` | `0` disables the 0-ULP certified 4-bit shadow proxy LM head and evaluates the full LBF11 head. |
+| `TF_NEMOCHONK_SHORTLIST` | `1` | `0` disables the exact 64K shortlist path and evaluates the full table. |
 | `TF_NEMOCHONK_GRAPHS` | `1` | `0` forces eager launches instead of CUDA graph replay for steady decode. |
+| `TF_NEMOCHONK_TP_GRAPHS` | `1` | `0` forces eager launches at `--tp 2` (requires `TF_NEMOCHONK_GRAPHS=1`; no effect at `--tp 1`). |
+| `TF_ROCE_MAX_KB` | `4096` | Maximum shard size in KiB routed through one-shot RoCE all-gather at `--tp 2` (see [RoCE all-gather](../roce-gather.md)). |
+
+Admitted checkpoint formats in `serve_engine.zig` are `mxfp4`, `mxfp8`, `bf16`, and `exl3` (with lossless LBF11 dense/LM-head projections at `--tp 1`), all keeping verbatim BF16 KV caches.
+
+#### Two-rank CUDA (`--tp 2`) launch
+
+On two GB10s over ConnectX-7 (set `NCCL_SOCKET_IFNAME` and `NCCL_IB_HCA` as in [RoCE all-gather](../roce-gather.md#dgx-spark-gb10-dual-hca-connectx-7-setup)), start rank 1 and rank 0 with the same checkpoint and `--master <rank-0-ip>`:
+
+```sh
+# on rank 1
+./zig-out/bin/tensorfold-nemochonk serve /path/to/NemoChonk-Nano-95B-A7B-Preview \
+  --tp 2 --rank 1 --master <rank-0-ip> --master-port 29551 --context 65536 --parallel 4
+
+# on rank 0 (serves HTTP)
+./zig-out/bin/tensorfold-nemochonk serve /path/to/NemoChonk-Nano-95B-A7B-Preview \
+  --tp 2 --rank 0 --master <rank-0-ip> --master-port 29551 --context 65536 --parallel 4 \
+  --host 127.0.0.1 --port 8000 --name NemoChonk-Nano-95B-A7B
+```
 
 Unlike `vulkan_tf serve`, the native CUDA server's default sampling is the model-card setting (`temperature=1.0`, `top_p=1.0`, `min_p=0.005` on the boot line). Pass `"temperature": 0.0` per request for greedy parity checks. Thinking is on by default; `"chat_template_kwargs": {"enable_thinking": false}` switches thinking off.
 
