@@ -4,6 +4,7 @@ const core = @import("core");
 const config = @import("config.zig");
 const weights = @import("weights.zig");
 const exl3_weights = @import("exl3_weights.zig");
+const engram_rows = @import("engram_rows.zig");
 
 pub const Attention = enum { target, draft };
 
@@ -12,6 +13,8 @@ pub const Loaded = struct {
     checkpoint: core.Checkpoint,
     bits: u8,
     experts: weights.ExpertFormat,
+    /// The backbone's dense projections are EXL3 tuples; whatever has none is BF16.
+    exl3_dense: bool = false,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, directory: []const u8) !Loaded {
         const config_path = try std.fs.path.join(a, &.{ directory, "config.json" });
@@ -37,7 +40,7 @@ pub const Loaded = struct {
             try expertFormat(&checkpoint, parsed.value.text_config, bits);
         var validation: Validation = .{ .checkpoint = &checkpoint };
         try weights.check(&validation, parsed.value, bits, experts);
-        return .{ .config = parsed, .checkpoint = checkpoint, .bits = bits, .experts = experts };
+        return .{ .config = parsed, .checkpoint = checkpoint, .bits = bits, .experts = experts, .exl3_dense = validation.dense };
     }
 
     pub fn close(self: *Loaded) void {
@@ -93,12 +96,29 @@ fn expertFormat(source: anytype, t: config.Text, bits: u8) !weights.ExpertFormat
 
 const Validation = struct {
     checkpoint: *core.Checkpoint,
+    /// A BF16 weight was found stored as an EXL3 tuple.
+    dense: bool = false,
 
     pub fn expect(self: *Validation, name: []const u8, format: weights.DType, shape: []const usize) !void {
+        if (format == .bf16 and shape.len == 2 and try self.trellis(name, shape)) return;
         const dtype: core.checkpoint_host.DType = switch (format) {
             inline else => |tag| @field(core.checkpoint_host.DType, @tagName(tag)),
         };
         _ = try self.checkpoint.expect(name, dtype, shape);
+    }
+
+    /// Whether a BF16 weight's place holds EXL3 instead: a dense tuple, or an n-gram table's rows.
+    fn trellis(self: *Validation, name: []const u8, shape: []const usize) !bool {
+        if (!std.mem.endsWith(u8, name, ".weight")) return false;
+        const base = name[0 .. name.len - ".weight".len];
+        if (!exl3_weights.hasLinear(self.checkpoint, base)) return false;
+        if (std.mem.endsWith(u8, base, engram_rows.table_name)) {
+            _ = try engram_rows.Trellis.read(self.checkpoint, base, shape[0], shape[1]);
+        } else {
+            _ = try exl3_weights.readLinear(self.checkpoint, base, shape[1], shape[0]);
+            self.dense = true;
+        }
+        return true;
     }
 };
 

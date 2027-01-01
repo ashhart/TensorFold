@@ -54,7 +54,7 @@ fn tensor(dtype: core.safetensors.DType, shape: []const usize, bytes: []const u8
 }
 
 /// A random mul1 matrix, k in and n out.
-fn matrix(a: std.mem.Allocator, rng: std.Random, k: usize, n: usize, halves: usize) !exl3.Projection {
+pub fn matrix(a: std.mem.Allocator, rng: std.Random, k: usize, n: usize, halves: usize) !exl3.Projection {
     const shape = [3]usize{ k / 16, n / 16, 8 * halves };
     const words = try a.alloc(i16, shape[0] * shape[1] * shape[2]);
     rng.bytes(std.mem.sliceAsBytes(words));
@@ -73,7 +73,7 @@ fn matrix(a: std.mem.Allocator, rng: std.Random, k: usize, n: usize, halves: usi
 }
 
 /// [k][n] in float64.
-fn decode(a: std.mem.Allocator, p: exl3.Projection) ![]f64 {
+pub fn decode(a: std.mem.Allocator, p: exl3.Projection) ![]f64 {
     const size = @as(usize, p.geometry.k()) * p.geometry.n();
     const out = try a.alloc(f64, size);
     const words: []const i16 = @alignCast(std.mem.bytesAsSlice(i16, p.parts.trellis.bytes));

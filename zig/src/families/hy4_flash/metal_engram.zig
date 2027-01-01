@@ -90,6 +90,11 @@ pub const Layer = struct {
                     t.bytes = buf.slice(u8, t.bytes.len);
                     out.resident = .{ .bf16 = .{ .table = buf, .rows = @intCast(t.shape[0]), .gpu = where == .gpu } };
                 },
+                .trellis => |*t| {
+                    if (where == .gpu) return error.Hy4TrellisTableDecodesOnTheHost;
+                    const rows = try b.upload(t.rows.bytes);
+                    t.rows.bytes = rows.slice(u8, t.rows.bytes.len);
+                },
             },
         }
         for (&out.key, w.key) |*dst, src| dst.* = try b.linear(src.key, use_tensors);

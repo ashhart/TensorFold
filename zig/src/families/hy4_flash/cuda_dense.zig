@@ -15,7 +15,7 @@ const rope = @import("rope.zig");
 fn affineOf(m: ranks.Matrix) !core.quant.mlx.Host {
     return switch (m) {
         .affine => |w| w,
-        .bf16 => error.Hy4CudaDenseNeedsAffine,
+        .bf16, .exl3 => error.Hy4CudaDenseNeedsAffine,
     };
 }
 

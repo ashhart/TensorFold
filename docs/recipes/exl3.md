@@ -12,6 +12,8 @@ GLM-5.3-Flash.
 - CUDA's EXL3 operators, projections and grouped routed experts landed in 1.1.0 (#740, #741, #806, #837). On CUDA,
   GLM-5.3-Flash runs its routed experts through them and `qwen3_5` serves dense EXL3 packs. Another family needs a
   loader for its EXL3 tensors before it can serve a checkpoint.
+- On Metal, Hy4-flash and Hy4.1-flash serve full EXL3 packs on M5 tensor units: experts, dense projections and
+  5-bit Engram tables. The embedding, `kv_b_proj`, the indexer and the built-in drafter stay BF16 in the pack.
 - The Python engine served EXL3 on CUDA from 0.3.6 to 0.6.6 through the module @vcruz305 wrote (#42): every codebook,
   widths 1 to 8 mixed per tensor, a row-invariant linear for 1 to 128 rows, and grouped routed experts, for the 27B,
   Flash Next and mixed-width packs. It is at the

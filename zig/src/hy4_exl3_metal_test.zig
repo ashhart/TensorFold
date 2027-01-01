@@ -10,6 +10,7 @@ pub const fitq = @import("core/fitq.zig");
 pub const fitq2_codes = @import("core/fitq2_codes.zig");
 test {
     _ = @import("families/hy4_flash/metal_exl3_experts_test.zig");
+    _ = @import("families/hy4_flash/metal_exl3_linears_test.zig");
     _ = @import("families/hy4_flash/metal_bf16_test.zig");
     _ = @import("families/hy4_flash/metal_fitq2_store_test.zig");
     _ = @import("families/hy4_flash/metal_fitq2_experts_test.zig");
