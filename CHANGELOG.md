@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools: remove retired lossy KV cache options from standalone Python attribution and receipt helpers (#13040).
+
 - Docs: clean `CHANGELOG.md` formatting under Unreleased and 1.5.2 for release audit (#13039).
 
 - docs(nemochonk): add CUDA sm_121 GB10 recipe and drafter guidance (#13022). Thanks to @olekslev.
