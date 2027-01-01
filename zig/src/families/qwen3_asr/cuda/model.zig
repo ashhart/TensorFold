@@ -31,6 +31,7 @@ pub const Model = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     c: cfg.Config,
     st: store.Store,
     weight_bytes: u64,
@@ -110,6 +111,7 @@ pub const Model = struct {
 
     pub fn deinit(m: *Model) void {
         m.s.synchronize() catch {};
+        m.waiter.deinit();
         m.gpa.free(m.ids);
         m.gpa.free(m.logits);
         m.lm.deinit();
@@ -155,14 +157,14 @@ pub const Model = struct {
         if (heads == 0 or heads > rows or heads > m.head_rows) return error.PassHeads;
         if (pos + rows > m.cap) return error.ContextFull;
         for (ids) |t| if (t >= m.c.text.vocab) return error.InvalidBatch;
-        try m.s.synchronize(); // the last pass may still read them
+        try m.waiter.synchronize(m.s); // the last pass may still read them
         @memcpy(m.ids[0..rows], ids);
         try store.view(m.d, m.a.ids, 4 * rows).upload(0, std.mem.sliceAsBytes(m.ids[0..rows]));
         const x: q3.lm.Extra = .{ .start = pos, .cache = m.cache, .splice = audio, .head = .{ .rows = heads, .logits = m.logits_dev }, .tap = tap };
         try m.lm.forwardFrom(&m.qm, m.a, m.cap, 0, &.{@intCast(rows)}, x);
         const got = m.logits[0 .. heads * m.c.text.vocab];
-        try store.view(m.d, m.logits_dev, got.len * 2).downloadAsync(0, std.mem.sliceAsBytes(got), m.s.handle);
-        try m.s.synchronize();
+        try m.waiter.synchronize(m.s);
+        try cuda.memory.download(m.d, m.logits_dev, std.mem.sliceAsBytes(got));
         if (m.keep) |k| try k.rows.appendSlice(k.gpa, got);
         const last = got[(heads - 1) * m.c.text.vocab ..];
         const best = shared.argmax(last);
@@ -181,11 +183,71 @@ pub const Model = struct {
         const row = t.kv_heads * t.head_dim;
         const out = try gpa.alloc(u16, 2 * t.layers * n * row);
         errdefer gpa.free(out);
-        try m.s.synchronize();
+        try m.waiter.synchronize(m.s);
         for (0..t.layers) |l| for ([_]u64{ m.cache.kc, m.cache.vc }, 0..) |base, j| {
             const dst = out[(2 * l + j) * n * row ..][0 .. n * row];
-            try m.d.check(m.d.api.cuMemcpyDtoH_v2(dst.ptr, base + l * m.cache.stride, dst.len * 2), "cuMemcpyDtoH");
+            try cuda.memory.download(m.d, base + l * m.cache.stride, std.mem.sliceAsBytes(dst));
         };
         return out;
     }
 };
+
+test "qwen3_asr cacheRows waits through host_wait and uses pinned bounce on integrated GPUs" {
+    const Fake = struct {
+        var sync_rc: cuda.abi.Result = 0;
+        var allocs: usize = 0;
+        var dst_ptr: usize = 0;
+        var bounce: [64]u8 align(16) = undefined;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            return sync_rc;
+        }
+        fn ctxDev(dev: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            dev.* = 0;
+            return 0;
+        }
+        fn attr(out: *c_int, which: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = @intFromBool(which == .integrated);
+            return 0;
+        }
+        fn hostAlloc(p: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            allocs += 1;
+            p.* = @ptrCast(&bounce);
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn dtoh(dst: ?*anyopaque, src: cuda.abi.DevicePtr, n: usize) callconv(.c) cuda.abi.Result {
+            dst_ptr = @intFromPtr(dst.?);
+            const tag: u8 = if (src == 0x1000) 0x11 else 0x22;
+            @memset(@as([*]u8, @ptrCast(dst.?))[0..n], tag);
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuCtxGetDevice = Fake.ctxDev;
+    d.api.cuDeviceGetAttribute = Fake.attr;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuMemcpyDtoH_v2 = Fake.dtoh;
+    var m: Model = undefined;
+    m.d = &d;
+    m.s = .{ .d = &d, .handle = null };
+    m.waiter = .{};
+    defer m.waiter.deinit();
+    m.c.text.layers = 1;
+    m.c.text.kv_heads = 1;
+    m.c.text.head_dim = 2;
+    m.cache = .{ .kc = 0x1000, .vc = 0x2000, .stride = 0x100 };
+    Fake.sync_rc = cuda.abi.error_not_ready;
+    try std.testing.expectError(error.NotReady, m.cacheRows(std.testing.allocator, 1));
+    Fake.sync_rc = 0;
+    Fake.allocs = 0;
+    cuda.download_stage.closeDriver(&d);
+    defer cuda.download_stage.closeDriver(&d);
+    const got = try m.cacheRows(std.testing.allocator, 1);
+    defer std.testing.allocator.free(got);
+    try std.testing.expect(Fake.allocs == 1 and Fake.dst_ptr == @intFromPtr(&Fake.bounce));
+    try std.testing.expectEqualSlices(u16, &.{ 0x1111, 0x1111, 0x2222, 0x2222 }, got);
+}

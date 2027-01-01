@@ -106,7 +106,7 @@ pub fn loop(b: *be.Backend) !void {
                 if (!all_ok) {
                     if (saved_opt) |sv| snap.drop(b.gpa, &b.spares, b.s, sv);
                 } else {
-                    try b.s.synchronize();
+                    try b.waiter.synchronize(b.s);
                     saved_opt.?.synced_peers = true;
                     try b.follower_snaps.put(b.gpa, id, saved_opt.?);
                 }
@@ -116,7 +116,7 @@ pub fn loop(b: *be.Backend) !void {
                 const slot: usize = @intCast(msg[2]);
                 if (b.follower_snaps.get(id)) |sv| {
                     try snap.restore(b.m, b.s, slot, sv);
-                    try b.s.synchronize();
+                    try b.waiter.synchronize(b.s);
                 }
             },
             .snap_drop => {
@@ -137,7 +137,7 @@ pub fn loop(b: *be.Backend) !void {
                     const sv = blank_opt.?;
                     errdefer snap.drop(b.gpa, &b.spares, b.s, sv);
                     try ts.broadcastFrom0(b.s, sv.buf.ptr, sv.buf.len);
-                    try b.s.synchronize();
+                    try b.waiter.synchronize(b.s);
                     try ts.check();
                     try snap.syncHistory(sv);
                     sv.synced_peers = true;
@@ -196,7 +196,7 @@ pub fn loop(b: *be.Backend) !void {
                         snap.drop(b.gpa, &b.spares, b.s, sv);
                     }
                 } else {
-                    try b.s.synchronize();
+                    try b.waiter.synchronize(b.s);
                     saved_opt.?.synced_peers = true;
                     try b.follower_snaps.put(b.gpa, id, saved_opt.?);
                 }

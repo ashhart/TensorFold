@@ -19,6 +19,7 @@ pub const Draws = struct {
     picks: cuda.DeviceBuffer, // argmax picks (Pick), the same entries
     greedy: []bool, // entry e of the ring (and the round's rows) is a pick, not a draw
     meta: cuda.DeviceBuffer, // a draw's first position minus one, a window each
+    waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: parked draw waits
     next: u64 = 0,
 
     /// The device bytes `init` allocates: the token and pick entries and the metas.
@@ -39,6 +40,7 @@ pub const Draws = struct {
     }
 
     pub fn deinit(x: *Draws, gpa: std.mem.Allocator) void {
+        x.waiter.deinit();
         gpa.free(x.greedy);
         x.tok.free();
         x.picks.free();
@@ -74,7 +76,7 @@ pub const Draws = struct {
 
     /// Entries [at, at + n)'s picks read back: a row of NaN or infinite logits is refused before any draw reads it.
     pub fn finite(x: *Draws, at: usize, n: usize) !void {
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         var picks: [round_rows]Pick = undefined;
         try x.picks.download(at * @sizeOf(Pick), std.mem.sliceAsBytes(picks[0..n]));
         for (picks[0..n]) |p| if (p.nonfinite != 0) return error.NonFiniteLogits;
@@ -91,7 +93,7 @@ pub const Draws = struct {
 
     /// Entries [at, at + out.len) as tokens after the stream's work; non-finite logits are an error, drawn or picked.
     pub fn tokens(x: *Draws, at: usize, out: []u32) !void {
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         var picks: [round_rows]Pick = undefined;
         try x.tok.download(at * 4, std.mem.sliceAsBytes(out));
         try x.picks.download(at * @sizeOf(Pick), std.mem.sliceAsBytes(picks[0..out.len]));
@@ -109,3 +111,57 @@ pub const Draws = struct {
         return out[0];
     }
 };
+
+test "Draws finite and tokens synchronize through waiter and propagate wait errors" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        var res: cuda.abi.Result = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return res;
+        }
+        fn ctxDev(out: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = 0;
+            return 0;
+        }
+        fn attr(out: *c_int, _: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = 0;
+            return 0;
+        }
+        fn dtoh(dst: ?*anyopaque, src: cuda.abi.DevicePtr, n: usize) callconv(.c) cuda.abi.Result {
+            const p: [*]u8 = @ptrCast(dst.?);
+            const s: [*]const u8 = @ptrFromInt(@as(usize, @intCast(src)));
+            @memcpy(p[0..n], s[0..n]);
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuCtxGetDevice = Fake.ctxDev;
+    d.api.cuDeviceGetAttribute = Fake.attr;
+    d.api.cuMemcpyDtoH_v2 = Fake.dtoh;
+    defer cuda.download_stage.closeDriver(&d);
+    var greedy = [_]bool{true};
+    var tok_mem = [_]u32{0};
+    var pick_mem = [_]Pick{.{ .token = 77, .nonfinite = 0 }};
+    var x: Draws = .{
+        .d = &d,
+        .k = undefined,
+        .s = .{ .d = &d, .handle = null },
+        .vocab = 128,
+        .tok = .{ .d = &d, .ptr = @intFromPtr(&tok_mem), .len = 4, .borrowed = true },
+        .picks = .{ .d = &d, .ptr = @intFromPtr(&pick_mem), .len = @sizeOf(Pick), .borrowed = true },
+        .greedy = &greedy,
+        .meta = .{ .d = &d, .ptr = 0, .len = 0, .borrowed = true },
+        .next = 1,
+    };
+    defer x.waiter.deinit();
+    Fake.syncs = 0;
+    Fake.res = 0;
+    try x.finite(0, 1);
+    try std.testing.expectEqual(@as(u32, 77), try x.read(0));
+    try std.testing.expectEqual(@as(usize, 2), Fake.syncs);
+    Fake.res = cuda.abi.error_not_ready;
+    try std.testing.expectError(error.NotReady, x.finite(0, 1));
+    try std.testing.expectError(error.NotReady, x.read(0));
+}

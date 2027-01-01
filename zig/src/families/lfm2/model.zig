@@ -24,6 +24,7 @@ pub const Model = struct {
     embed: cuda.embed_rows.EmbedRows,
     lt: cuda.cublaslt.Library,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     rows_most: usize,
     scratch: cuda.DeviceBuffer,
     workspace: cuda.DeviceBuffer,
@@ -75,6 +76,7 @@ pub const Model = struct {
         m.host.free();
         m.workspace.free();
         m.scratch.free();
+        m.waiter.deinit();
         m.stream.deinit();
         m.lt.close();
         m.embed.unload();
@@ -99,7 +101,7 @@ pub const Model = struct {
         }
         const out = m.host.slice(f32)[0..labels.len];
         try m.get(m.b.logits, std.mem.sliceAsBytes(out));
-        try m.stream.synchronize();
+        try m.waiter.synchronize(m.stream);
         for (logits, out) |*x, v| x.* = v;
     }
 
@@ -113,7 +115,7 @@ pub const Model = struct {
         try m.k.logsumexp(m.stream, m.b.logits, m.b.lse, c.vocab);
         const out = m.host.slice(f32)[0..1];
         try m.get(m.b.lse, std.mem.sliceAsBytes(out));
-        try m.stream.synchronize();
+        try m.waiter.synchronize(m.stream);
         return out[0];
     }
 
@@ -248,4 +250,23 @@ test "security: a token or label past the embedding table is refused before uplo
     // an id a narrowing cast would turn negative
     try t.expect(!inVocabulary(8, &.{0x8000_0000}, &.{&branch}, &.{1}));
     try t.expect(!inVocabulary(8, &.{0}, &.{&branch}, &.{0xffff_ffff}));
+}
+
+test "LFM2 Model waiter synchronizes its stream and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var m: Model = undefined;
+    m.stream = .{ .d = &d, .handle = null };
+    m.waiter = .{};
+    defer m.waiter.deinit();
+    try std.testing.expectError(error.NotReady, m.waiter.synchronize(m.stream));
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
 }

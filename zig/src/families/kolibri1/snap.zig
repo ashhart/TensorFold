@@ -52,12 +52,17 @@ fn each(m: *const fwd.Model, slot: usize, at: usize, from: usize, ctx: anytype, 
     for (0..m.c.layers) |i| for ([_][]u64{ m.k, m.v }) |cache| {
         if (m.c.kv_from[i] != null) continue; // its source's cache, kept once there
         const full = m.c.full[i];
-        if (full and m.paged) { // pages: p in page p / page_tokens of the slot's row, a copy a run within one
+        if (full and m.paged) { // pages: p in page p / page_tokens, coalescing consecutive page ids
+            const pt = fwd.page_tokens;
+            const ids = m.ids[slot * m.perSlot() ..];
             var p: usize = from;
             while (p < at) {
-                const into = p % fwd.page_tokens;
-                const run = @min(at - p, fwd.page_tokens - into);
-                const row = @as(usize, m.ids[slot * m.perSlot() + p / fwd.page_tokens]) * fwd.page_tokens + into;
+                const p0 = p / pt;
+                const id = ids[p0];
+                var end = (p0 + 1) * pt;
+                while (end < at and @as(usize, ids[end / pt]) == @as(usize, id) + (end / pt - p0)) end += pt;
+                const run = @min(at, end) - p;
+                const row = @as(usize, id) * pt + p % pt;
                 try f(ctx, cache[i] + row * rb, off, run * rb);
                 off += run * rb;
                 p += run;
@@ -246,6 +251,37 @@ test "a paged state takes a full layer's positions through the slot's pages, a r
     try testing.expectEqual([3]usize{ (2 << 30) + 1 * pt * rb, runs.items[2][1], 7 * rb }, runs.items[2]);
     try testing.expectEqual(bytes(&m, at, pt), runs.items[3][1] + runs.items[3][2]);
     try testing.expectError(error.KeptPagesUnpaged, each(&m, 1, at, pt + 1, Count{ .runs = &runs }, Count.add));
+}
+
+test "a paged state coalesces consecutive page ids into one copy run while splitting jumps" {
+    const Config = @import("config.zig").Config;
+    var c: Config = .{ .layers = 2, .hidden = 128, .heads = 4, .kv_heads = 1, .head_dim = 128, .vocab = 8, .experts = 2, .top_k = 1, .moe_width = 128, .shared_width = 128, .window = 5, .rope_theta = 1e4, .eps = 1e-6 };
+    c.full[1] = true;
+    var k = [_]u64{ 1 << 30, 2 << 30 };
+    var v = [_]u64{ 3 << 30, 4 << 30 };
+    var ids = [_]u32{ 3, 4, 5, 8, 9 };
+    var m: fwd.Model = undefined;
+    m.c = c;
+    m.context = 5 * fwd.page_tokens;
+    m.ring = 8;
+    m.paged = true;
+    m.ix = null;
+    m.ids = &ids;
+    m.k = &k;
+    m.v = &v;
+    const rb = 256;
+    const pt = fwd.page_tokens;
+    const at = 4 * pt + 7;
+    var runs: std.ArrayList([3]usize) = .empty;
+    defer runs.deinit(testing.allocator);
+    try each(&m, 0, at, 0, Count{ .runs = &runs }, Count.add);
+    try testing.expectEqual(@as(usize, 2 + 4), runs.items.len);
+    const full_runs = runs.items[2..6];
+    try testing.expectEqual([3]usize{ (2 << 30) + 3 * pt * rb, 8 * rb, 3 * pt * rb }, full_runs[0]);
+    try testing.expectEqual([3]usize{ (2 << 30) + 8 * pt * rb, 8 * rb + 3 * pt * rb, (pt + 7) * rb }, full_runs[1]);
+    try testing.expectEqual([3]usize{ (4 << 30) + 3 * pt * rb, full_runs[2][1], 3 * pt * rb }, full_runs[2]);
+    try testing.expectEqual([3]usize{ (4 << 30) + 8 * pt * rb, full_runs[2][1] + 3 * pt * rb, (pt + 7) * rb }, full_runs[3]);
+    try testing.expectEqual(bytes(&m, at, 0), full_runs[3][1] + full_runs[3][2]);
 }
 
 test {

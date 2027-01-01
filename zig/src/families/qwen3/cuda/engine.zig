@@ -56,6 +56,7 @@ pub const Engine = struct {
     d: cuda.Driver,
     ctx: cuda.Context,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     m: Model,
     l: lm.Lm,
     /// Device bytes the weights took.
@@ -138,7 +139,7 @@ pub const Engine = struct {
         try lm.Lm.forward(&e.l, &e.m, e.a, e.cap, trunk, ends);
         const rows = e.rows_host.slice(u16)[0 .. ends.len * s.hidden];
         try store.view(&e.d, e.a.rows, 2 * rows.len).downloadAsync(0, std.mem.sliceAsBytes(rows), e.s.handle);
-        try e.s.synchronize();
+        try e.waiter.synchronize(e.s);
         // the pass pools BF16 values: each row is the widened bits, as the HIP engine gives them
         for (out, rows) |*o, b| o.* = @bitCast(@as(u32, b) << 16);
     }
@@ -152,6 +153,7 @@ pub const Engine = struct {
         }
         e.l.deinit();
         e.m.deinit();
+        e.waiter.deinit();
         e.s.deinit();
         e.ctx.deinit();
         e.d.close();
@@ -168,4 +170,23 @@ test "the scratch the count reports is the block size, and its sections never sh
     // two windows: the sections only grow
     const wide = lm.Scratch.of(spec, 4096, 4);
     try std.testing.expect(wide.total > sc.total and wide.x > sc.x and wide.po > sc.po);
+}
+
+test "qwen3 Engine waiter synchronizes its stream and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var e: Engine = undefined;
+    e.s = .{ .d = &d, .handle = null };
+    e.waiter = .{};
+    defer e.waiter.deinit();
+    try std.testing.expectError(error.NotReady, e.waiter.synchronize(e.s));
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
 }

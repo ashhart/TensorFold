@@ -57,6 +57,7 @@ pub const Kolibri = struct {
     m: *fwd.Model,
     k: *const kern.Kernels,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     lanes: std.AutoHashMapUnmanaged(*const Stream, Lane) = .empty,
     free: []bool, // slot i is free
     logits: cuda.DeviceBuffer, // fp32 [round_rows, V]
@@ -143,6 +144,7 @@ pub const Kolibri = struct {
         x.logits16.free();
         x.tok.free();
         x.meta.free();
+        x.waiter.deinit();
     }
 
     pub fn backend(x: *Kolibri) be.Backend {
@@ -458,7 +460,7 @@ pub const Kolibri = struct {
         const x = self(ptr);
         if (h >= x.next or x.next - h > ring) return error.NoSuchToken;
         var out: [1]u32 = undefined;
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         try x.tok.download(@intCast((h % ring) * 4), std.mem.sliceAsBytes(&out));
         return out[0];
     }
@@ -506,7 +508,7 @@ pub const Kolibri = struct {
         }
         const got = try x.gpa.alloc(u32, total);
         defer x.gpa.free(got);
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         try x.tok.download(ring * 4, std.mem.sliceAsBytes(got));
         at = 0;
         for (windows, out) |w, o| {

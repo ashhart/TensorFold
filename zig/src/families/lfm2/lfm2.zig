@@ -11,6 +11,7 @@ pub const vision = @import("vision.zig");
 test {
     _ = config;
     _ = image;
+    _ = model;
     _ = weights;
     _ = vision;
 }

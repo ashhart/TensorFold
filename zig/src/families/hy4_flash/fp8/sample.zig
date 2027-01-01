@@ -30,6 +30,7 @@ pub const Scratch = struct {
     tok: DeviceBuffer,
     nonfinite: DeviceBuffer,
     scratch: DeviceBuffer,
+    waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: parked draw waits
 
     pub fn init(d: *const cuda.Driver, max_batch: usize, vocab: usize, vocab_local: usize, world: usize) !Scratch {
         var bf16_local = try DeviceBuffer.alloc(d, max_batch * vocab_local * 2);
@@ -68,6 +69,7 @@ pub const Scratch = struct {
     }
 
     pub fn deinit(sc: *Scratch) void {
+        sc.waiter.deinit();
         sc.scratch.free();
         sc.nonfinite.free();
         sc.tok.free();
@@ -115,7 +117,7 @@ pub const Scratch = struct {
 
     /// Draws `rules.len` tokens on GPU from `logitsPtr()` via `sample.cu`, checking nonfinite logits.
     pub fn draw(
-        sc: *const Scratch,
+        sc: *Scratch,
         d: *const cuda.Driver,
         draws: *const cuda.sample.Draws,
         s: Stream,
@@ -130,7 +132,7 @@ pub const Scratch = struct {
         try cuda.copy_source.enqueue(d, sc.rules.ptr, std.mem.sliceAsBytes(rules), s);
         try cuda.copy_source.enqueue(d, sc.meta.ptr, std.mem.sliceAsBytes(metas), s);
         try draws.drawRows(s, sc.logitsPtr(), sc.vocab, sc.rules.ptr, sc.meta.ptr, sc.tok.ptr, rows, sc.scratch.ptr);
-        try s.synchronize();
+        try sc.waiter.synchronize(s);
         if (prof_ptr) |p| p.finish(s);
         if (tp_sess) |ts| try ts.check();
         var nonfinite: u32 = 0;
@@ -142,4 +144,27 @@ pub const Scratch = struct {
 
 test "cuda_sample declarations compile on host" {
     std.testing.refAllDecls(@This());
+}
+
+test "cuda_sample Scratch waiter synchronizes stream and propagates wait errors" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        var res: cuda.abi.Result = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return res;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    const s: Stream = .{ .d = &d, .handle = null };
+    var sc: Scratch = undefined;
+    sc.waiter = .{};
+    defer sc.waiter.deinit();
+    Fake.syncs = 0;
+    Fake.res = 0;
+    try sc.waiter.synchronize(s);
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
+    Fake.res = cuda.abi.error_not_ready;
+    try std.testing.expectError(error.NotReady, sc.waiter.synchronize(s));
 }
