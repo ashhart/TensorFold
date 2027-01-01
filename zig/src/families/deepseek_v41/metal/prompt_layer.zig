@@ -347,7 +347,7 @@ pub fn moeSeq(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u
     ex.use(e, w.backing());
     if (w.x3) |*m| return moeExl3(x, e, m, o);
     if (w.oqh_experts) |mats| {
-        try pipelines.oqh.routed(x.p.oqh, e, mats, hn2, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), s.act, s.eout, x.at(s.yr, o, 4 * H), R, K, H, W, c.swiglu_limit);
+        try pipelines.oqh.routed(x.p.oqh, e, mats, hn2, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), s.act, s.eout, x.at(s.yr, o, 4 * H), R, K, H, W, c.swiglu_limit, c.experts);
     } else if (w.tfq6) |*m| {
         try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
         e.barrier();

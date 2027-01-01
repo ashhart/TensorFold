@@ -60,6 +60,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - qwen4(cuda): fuse prompt attention residual writeback with next MLP HC norm on GB10 (`tf_q4wide_hc_norm`) (#8509, @jschmied)
 
+- dsv41 Metal: tile oQh projections and group routed prefill on GPU (#13036).
+
 - Build zig_cache_restat test fixtures for Zig baseline CPU so cache keys stay deterministic across heterogeneous cores (#12951)
 
 - Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)

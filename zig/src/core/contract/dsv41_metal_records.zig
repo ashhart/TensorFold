@@ -2,7 +2,14 @@
 const M = @import("limits.zig").MetalLaunch;
 
 const oqh = [_]M{
-    .{ .name = "dsv41 oqh dense and routed tf_dsv41_oqh", .threads = 128, .tg_memory = 16384, .reserved = 128 },
+    .{ .name = "dsv41 oqh dense dense16 tf_dsv41_oqh_dense16", .threads = 256, .tg_memory = 16384, .reserved = 256 },
+    .{ .name = "dsv41 oqh wide tf_dsv41_oqh_wide", .threads = 256, .tg_memory = 16384, .reserved = 256 },
+    .{ .name = "dsv41 oqh tile plan tf_dsv41_oqh_tiles", .threads = 512, .tg_memory = 7696, .reserved = 512 },
+    .{ .name = "dsv41 oqh routed tile tf_dsv41_oqh_tile", .threads = 256, .tg_memory = 16384, .reserved = 256 },
+    .{ .name = "dsv41 oqh rotate tf_dsv41_oqh_rotate", .threads = 256, .tg_memory = 4096, .reserved = 256 },
+    .{ .name = "dsv41 oqh four rows tf_dsv41_oqh_quad", .threads = 256, .tg_memory = 16384, .reserved = 256 },
+    .{ .name = "dsv41 oqh dense and routed tf_dsv41_oqh", .threads = 256, .tg_memory = 16384, .reserved = 256 },
+    .{ .name = "dsv41 oqh paired dense tf_dsv41_oqh_pair", .threads = 256, .tg_memory = 32768, .reserved = 256 },
     .{ .name = "dsv41 oqh clipped activation tf_dsv41_oqh_act", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "dsv41 oqh expert sum tf_dsv41_oqh_sum", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "dsv41 oqh auxiliary tf_dsv41_oqh_aux", .threads = 32, .tg_memory = 0, .reserved = 32 },

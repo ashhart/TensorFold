@@ -54,7 +54,7 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
         cl.swiglu(x.p, e, s.sg, s.su, s.sact, s.sactq, R * W, c.swiglu_limit);
         e.barrier();
         try sharedDown(x, e, w, s.sact);
-        try pipelines.oqh.routed(x.p.oqh, e, mats, s.hn2, s.picks, s.wts, s.act, s.eout, s.yr, R, sh.topk, H, W, c.swiglu_limit);
+        try pipelines.oqh.routed(x.p.oqh, e, mats, s.hn2, s.picks, s.wts, s.act, s.eout, s.yr, R, sh.topk, H, W, c.swiglu_limit, sh.experts);
         cl.join(x.p, e, s.yr, s.sout, s.mout, R * H);
         e.barrier();
         return cl.hcpost(x.p, e, s.mout, j.res, j.post, j.comb, j.out, R, H);

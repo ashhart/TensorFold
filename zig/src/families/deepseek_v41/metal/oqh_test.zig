@@ -14,11 +14,9 @@ const Ref = struct {
 };
 
 const Matrix = struct { words: Ref, rscale: Ref, isign: Ref, osign: Ref, k: u32, n: u32, w: u32, rot: u32, shared_isign: bool };
-
 fn bits(b: Ref, len: usize) void {
     for (b.ptr(u32)[0..len], 0..) |*v, i| v.* = @as(u32, @intCast(i)) *% 2654435761 +% 1234567;
 }
-
 fn matrix(buf: mtl.Buffer, start: usize, n: u32, k: u32, w: u32, experts: u32, shared: bool) Matrix {
     const meta = start + @as(usize, experts) * n * k * w / 64;
     const m: Matrix = .{ .words = .{ .buf = buf, .off = start }, .rscale = .{ .buf = buf, .off = meta }, .isign = .{ .buf = buf, .off = meta + 10000 }, .osign = .{ .buf = buf, .off = meta + 20000 }, .k = k, .n = n, .rot = @min(k & (0 -% k), 4096), .w = w, .shared_isign = shared };
@@ -28,7 +26,6 @@ fn matrix(buf: mtl.Buffer, start: usize, n: u32, k: u32, w: u32, experts: u32, s
     for (m.rscale.ptr(f32)[0 .. experts * n], 0..) |*v, i| v.* = @as(f32, @floatFromInt(i % 7 + 1)) / 4096;
     return m;
 }
-
 fn denseRef(m: Matrix, in: Ref, out: Ref) !void {
     var control_red = false;
     for (0..2) |row| {
@@ -36,9 +33,9 @@ fn denseRef(m: Matrix, in: Ref, out: Ref) !void {
         var want: [128]f64 = undefined;
         for (x[0..m.k], in.ptr(u16)[row * m.k ..][0..m.k]) |*v, bits_| v.* = ref.bf(bits_);
         ref.project(m, x[0..m.k], 0, &want, false);
-        for (want, out.ptr(u16)[row * 128 ..][0..128]) |v, got| try std.testing.expect(ref.close(ref.bf(got), v, true));
+        for (want, out.ptr(u16)[row * m.n ..][0..128]) |v, got| try std.testing.expect(ref.close(ref.bf(got), v, true));
         ref.project(m, x[0..m.k], 0, &want, true);
-        for (want, out.ptr(u16)[row * 128 ..][0..128]) |v, got| control_red = control_red or !ref.close(ref.bf(got), v, true);
+        for (want, out.ptr(u16)[row * m.n ..][0..128]) |v, got| control_red = control_red or !ref.close(ref.bf(got), v, true);
     }
     try std.testing.expect(control_red);
 }
@@ -76,6 +73,209 @@ fn routedRef(mats: [2]Matrix, in: Ref, ids: Ref, scores: Ref, act: Ref, tmp: Ref
     try std.testing.expect(unclipped and unweighted and missing_slot);
 }
 
+test "oQh dense pairs match singleton projections bitwise including odd tails" {
+    const d = try mtl.Device.init();
+    defer d.deinit();
+    const q = try d.queue();
+    defer q.deinit();
+    var p = try oqh.Pipelines.load(d);
+    defer p.deinit();
+    try std.testing.expect(@hasField(oqh.Pipelines, "paired"));
+    const buf = try d.buffer(1200000, 0);
+    defer buf.deinit();
+    const input: Ref = .{ .buf = buf, .off = 900000 };
+    const paired: Ref = .{ .buf = buf, .off = 810000 };
+    const single: Ref = .{ .buf = buf, .off = 840000 };
+    for (input.ptr(u16)[0..40960], 0..) |*v, i| {
+        const x: f32 = (@as(f32, @floatFromInt(i % 29)) - 13) / 32;
+        v.* = @truncate(@as(u32, @bitCast(x)) >> 16);
+    }
+    for ([_]u32{ 16, 20, 24, 48 }) |width| {
+        for ([_]u32{ 768, 8192 }) |k| {
+            const mat = matrix(buf, 64, 128, k, width, 1, true);
+            for ([_]bool{ false, true }) |fp32| {
+                const bytes: usize = if (fp32) 4 else 2;
+                for (2..6) |count| {
+                    const len = count * mat.n * bytes;
+                    @memset(paired.ptr(u8)[0 .. len + 128], 0xaa);
+                    const cmd = q.commandBuffer();
+                    const enc = cmd.compute(.concurrent);
+                    try oqh.dense(p, enc, mat, input, paired, @intCast(count), fp32);
+                    for (0..count) |i| {
+                        const x: Ref = .{ .buf = buf, .off = input.off + i * k * 2 };
+                        const y: Ref = .{ .buf = buf, .off = single.off + i * mat.n * bytes };
+                        try oqh.dense(p, enc, mat, x, y, 1, fp32);
+                    }
+                    enc.end();
+                    cmd.commit();
+                    try cmd.waitWithin(15000);
+                    try std.testing.expect(cmd.status() == .completed);
+                    try std.testing.expectEqualSlices(u8, single.ptr(u8)[0..len], paired.ptr(u8)[0..len]);
+                    for (paired.ptr(u8)[len .. len + 128]) |b| try std.testing.expectEqual(@as(u8, 0xaa), b);
+                }
+            }
+        }
+    }
+}
+test "oQh shared input rotation matches two independent output groups" {
+    const d = try mtl.Device.init();
+    defer d.deinit();
+    const q = try d.queue();
+    defer q.deinit();
+    var p = try oqh.Pipelines.load(d);
+    defer p.deinit();
+    if (!p.share_rotation) return error.SkipZigTest;
+    var reference = p;
+    reference.share_rotation = false;
+    const buf = try d.buffer(1200000, 0);
+    defer buf.deinit();
+    const input: Ref = .{ .buf = buf, .off = 900000 };
+    const paired: Ref = .{ .buf = buf, .off = 810000 };
+    const single: Ref = .{ .buf = buf, .off = 840000 };
+    for (input.ptr(u16)[0..24576], 0..) |*v, i| {
+        const x: f32 = (@as(f32, @floatFromInt(i % 29)) - 13) / 32;
+        v.* = @truncate(@as(u32, @bitCast(x)) >> 16);
+    }
+    for ([_]u32{ 16, 20, 24, 48 }) |width| {
+        for ([_]u32{ 768, 4096 }) |k| {
+            const mat = matrix(buf, 64, 256, k, width, 1, true);
+            for ([_]bool{ false, true }) |fp32| {
+                const bytes: usize = if (fp32) 4 else 2;
+                const len = 3 * mat.n * bytes;
+                @memset(paired.ptr(u8)[0 .. len + 128], 0xaa);
+                const cmd = q.commandBuffer();
+                const enc = cmd.compute(.concurrent);
+                try oqh.dense(p, enc, mat, input, paired, 3, fp32);
+                const wide: Ref = .{ .buf = buf, .off = 870000 };
+                try oqh.dense(p, enc, mat, input, wide, 1, fp32);
+                for (0..3) |i| {
+                    const x: Ref = .{ .buf = buf, .off = input.off + i * k * 2 };
+                    const y: Ref = .{ .buf = buf, .off = single.off + i * mat.n * bytes };
+                    try oqh.dense(reference, enc, mat, x, y, 1, fp32);
+                }
+                enc.end();
+                cmd.commit();
+                try cmd.waitWithin(15000);
+                try std.testing.expect(cmd.status() == .completed);
+                try std.testing.expectEqualSlices(u8, single.ptr(u8)[0..len], paired.ptr(u8)[0..len]);
+                try std.testing.expectEqualSlices(u8, single.ptr(u8)[0 .. mat.n * bytes], wide.ptr(u8)[0 .. mat.n * bytes]);
+                for (paired.ptr(u8)[len .. len + 128]) |b| try std.testing.expectEqual(@as(u8, 0xaa), b);
+            }
+        }
+    }
+}
+
+test "oQh routed decode uses a smaller group without changing dense or prefill" {
+    try std.testing.expectEqual(@as(u32, 128), oqh.groupThreads(4608, 6, 6, true));
+    try std.testing.expectEqual(@as(u32, 128), oqh.groupThreads(5120, 6, 6, true));
+    try std.testing.expectEqual(@as(u32, 256), oqh.groupThreads(4608, 12, 6, true));
+    try std.testing.expectEqual(@as(u32, 256), oqh.groupThreads(5120, 1, 0, true));
+    try std.testing.expectEqual(@as(u32, 128), oqh.groupThreads(384, 2, 0, true));
+    try std.testing.expectEqual(@as(u32, 128), oqh.groupThreads(5120, 1, 0, false));
+}
+test "oQh dense exact output" {
+    const d = try mtl.Device.init();
+    defer d.deinit();
+    const queue = try d.queue();
+    defer queue.deinit();
+    var p = try oqh.Pipelines.load(d);
+    defer p.deinit();
+    const buf = try d.buffer(120000000, 0);
+    defer buf.deinit();
+    const input: Ref = .{ .buf = buf, .off = 42000000 };
+    const a: Ref = .{ .buf = buf, .off = 46000000 };
+    const b: Ref = .{ .buf = buf, .off = 82000000 };
+    var rng: u32 = 753901;
+    for (input.ptr(u16)[0 .. 256 * 5120]) |*v| {
+        rng = rng *% 1664525 +% 1013904223;
+        v.* = @truncate(((rng >> 16) & 0x83ff) + 0x3c00);
+    }
+    for ([_][3]u32{ .{ 4608, 5120, 16 }, .{ 4608, 5120, 20 }, .{ 4608, 5120, 24 }, .{ 4608, 5120, 48 }, .{ 32768, 1280, 48 }, .{ 5120, 2304, 48 } }) |shape| {
+        const n = shape[0];
+        const k = shape[1];
+        const wide = n != 4608;
+        const width = shape[2];
+        var mat = matrix(buf, 256, n, k, width, 1, true);
+        mat.isign.off += 180000;
+        mat.osign.off += 180000;
+        bits(mat.isign, k / 32);
+        bits(mat.osign, n / 32);
+        const cases: []const u32 = if (wide) &.{ 127, 128, 129, 255 } else &.{ 4, 5, 6, 7, 8, 12, 16, 24, 32, 64, 127 };
+        for (cases) |rows| {
+            const fp = wide and rows % 2 == 1;
+            const count = rows * n * @as(u32, if (fp) 2 else 1);
+            for (0..2) |iter| {
+                const fast = iter % 2 == 1;
+                p.quad_min = if (fast or wide) 4 else std.math.maxInt(u32);
+                p.dense16_min = if (wide and fast) 64 else std.math.maxInt(u32);
+                if (iter < 2) @memset((if (fast) b else a).ptr(u16)[0..count], if (fast) 0x7fc1 else 0x7fc2);
+                const cb = queue.commandBuffer();
+                const e = cb.compute(.concurrent);
+                try oqh.dense(p, e, mat, input, if (fast) b else a, rows, fp);
+                e.end();
+                cb.commit();
+                try cb.waitWithin(15000);
+                try std.testing.expect(cb.status() == .completed);
+                if (fast and iter == 1) {
+                    if (wide and !fp) try denseRef(mat, input, b);
+                    var diff: usize = 0;
+                    for (a.ptr(u16)[0..count], b.ptr(u16)[0..count]) |av, bv| diff += @intFromBool(av != bv);
+                    try std.testing.expectEqual(0, diff);
+                }
+            }
+        }
+    }
+}
+test "oQh shared rotations and tiled routed projections" {
+    const d = try mtl.Device.init();
+    defer d.deinit();
+    const queue = try d.queue();
+    defer queue.deinit();
+    var p = try oqh.Pipelines.load(d);
+    defer p.deinit();
+    const buf = try d.buffer(150000000, 0);
+    defer buf.deinit();
+    const input: Ref = .{ .buf = buf, .off = 100000000 };
+    const ids: Ref = .{ .buf = buf, .off = 102000000 };
+    const scores: Ref = .{ .buf = buf, .off = 103000000 };
+    const act: Ref = .{ .buf = buf, .off = 104000000 };
+    const tmp: Ref = .{ .buf = buf, .off = 114000000 };
+    const a: Ref = .{ .buf = buf, .off = 131000000 };
+    const b: Ref = .{ .buf = buf, .off = 136000000 };
+    for (input.ptr(u16)[0 .. 128 * 5120], 0..) |*v, i| v.* = @truncate((((@as(u32, @intCast(i)) *% 2654435769) >> 16) & 0x83ff) + 0x3c00);
+    for (0..768) |i| {
+        ids.ptr(u32)[i] = @intCast((i * 11 + i / 7) % 6);
+        scores.ptr(f32)[i] = @as(f32, @floatFromInt(1 + i % 7)) / 32;
+    }
+    for ([_]u32{ 16, 20, 24 }) |width| {
+        var mats = [2]Matrix{ matrix(buf, 256, 4608, 5120, width, 6, true), matrix(buf, 62000000, 5120, 2304, width, 6, false) };
+        for (&mats) |*mat| {
+            mat.isign.off += 140000;
+            mat.osign.off += 140000;
+            bits(mat.isign, 6 * mat.k / 32);
+            bits(mat.osign, 960);
+        }
+        for ([_]u32{ 1, 7, 63, 64, 127 }) |rows| {
+            for (0..3) |iter| {
+                const group = iter % 4 != 0;
+                p.tile_width = if (iter % 4 >= 2) 16 else 4;
+                const cb = queue.commandBuffer();
+                const e = cb.compute(.concurrent);
+                p.rotate_on = group;
+                p.tile_min = if (group) 1 else std.math.maxInt(u32);
+                try oqh.routed(p, e, mats, input, ids, scores, act, tmp, if (group) b else a, rows, 6, 5120, 2304, 1, 6);
+                e.end();
+                cb.commit();
+                try cb.waitWithin(15000);
+                try std.testing.expect(cb.status() == .completed);
+                if (group) try std.testing.expectEqualSlices(u32, a.ptr(u32)[0 .. rows * 5120], b.ptr(u32)[0 .. rows * 5120]);
+            }
+        }
+    }
+}
+test "oQh tile plan covers all routes once" {
+    try @import("oqh_tiles_test.zig").check();
+}
 test "oQh v2 dense widths, short stripe, 4096 rotation and weighted routed experts" {
     const d = try mtl.Device.init();
     defer d.deinit();
@@ -124,7 +324,7 @@ test "oQh v2 dense widths, short stripe, 4096 rotation and weighted routed exper
     scores.ptr(f32)[0..4].* = .{ 0.75, 0.25, 0.125, 0.875 };
     const cmd = q.commandBuffer();
     const e = cmd.compute(.concurrent);
-    try oqh.routed(p, e, mats, in, ids, scores, .{ .buf = buf, .off = 840000 }, .{ .buf = buf, .off = 850000 }, out, 2, 2, 512, 256, 1);
+    try oqh.routed(p, e, mats, in, ids, scores, .{ .buf = buf, .off = 840000 }, .{ .buf = buf, .off = 850000 }, out, 2, 2, 512, 256, 1, 3);
     e.end();
     cmd.commit();
     try cmd.waitWithin(15000);
@@ -133,7 +333,7 @@ test "oQh v2 dense widths, short stripe, 4096 rotation and weighted routed exper
     const single: Ref = .{ .buf = buf, .off = 870000 };
     const replay = q.commandBuffer();
     const re = replay.compute(.concurrent);
-    try oqh.routed(p, re, mats, in, ids, scores, .{ .buf = buf, .off = 840000 }, .{ .buf = buf, .off = 850000 }, single, 1, 2, 512, 256, 1);
+    try oqh.routed(p, re, mats, in, ids, scores, .{ .buf = buf, .off = 840000 }, .{ .buf = buf, .off = 850000 }, single, 1, 2, 512, 256, 1, 3);
     re.end();
     replay.commit();
     try replay.waitWithin(15000);
