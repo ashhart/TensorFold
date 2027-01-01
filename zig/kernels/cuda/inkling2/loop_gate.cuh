@@ -29,7 +29,7 @@ __device__ __forceinline__ float blockSums32(float (&v)[32], float* sh, int& k) 
 }
 
 // Rows row0.. of a block: each row's norms, normalized halves and rank chains are the one-row block's, in order.
-__device__ __forceinline__ void gateDownPrompt(const float* __restrict__ h, const float* __restrict__ m,
+__device__ __forceinline__ void gateDownPrompt(const float* h, const float* m,
                                                const uint16_t* __restrict__ down, uint16_t* __restrict__ zeta,
                                                int c, float eps, int rows) {
     constexpr int kMaxC = 2304, kGroup = 8, R = kDownRows;
@@ -86,7 +86,7 @@ __device__ __forceinline__ void gateDownPrompt(const float* __restrict__ h, cons
 
 // N rows from row0 of column i: forget/gain FP32 through tanh (A7(a)), each row's rank chain in order.
 template <int N>
-__device__ __forceinline__ void gateUpRows(const float* h, const float* __restrict__ m, const float (*z)[kRank],
+__device__ __forceinline__ void gateUpRows(const float* h, const float* m, const float (*z)[kRank],
                                            const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain,
                                            float* out, int c, int row0, int i) {
     const uint4* f = reinterpret_cast<const uint4*>(forget + static_cast<size_t>(i) * kRank);
@@ -122,7 +122,7 @@ __device__ __forceinline__ void gateUpRows(const float* h, const float* __restri
 }
 
 // A gate's up half, a thread a column: a full block's kUpRows rows share each weight load, others go by rows.
-__device__ void gateUp(const float* h, const float* __restrict__ m, const uint16_t* __restrict__ zeta,
+__device__ void gateUp(const float* h, const float* m, const uint16_t* zeta,
                        const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* out, int c,
                        int rows) {
     __shared__ float z[kUpRows][kRank];

@@ -285,10 +285,13 @@ test "int4: the loader sizes from the active context's device, not ordinal 0" {
     // Ordinal 0 is another GPU: 80 SMs, a 48 KiB opt-in. The context runs on device 3: 132 SMs, 227 KiB.
     const Fake = struct {
         var current: c_int = 3;
+        var cc_major: c_int = 12;
         var ordinal_reads: usize = 0;
-        var attribute_devices: [2]c_int = undefined;
+        var attribute_devices: [3]c_int = undefined;
         var attribute_calls: usize = 0;
         var unloads: usize = 0;
+        var plain_launches: usize = 0;
+        var pdl_launches: usize = 0;
 
         fn deviceGet(out: *c_int, _: c_int) callconv(.c) abi.Result {
             ordinal_reads += 1;
@@ -307,9 +310,26 @@ test "int4: the loader sizes from the active context's device, not ordinal 0" {
             out.* = switch (attribute) {
                 .multiprocessor_count => if (device == current) 132 else 80,
                 .max_shared_memory_per_block_optin => if (device == current) 227 * 1024 else 48 * 1024,
+                .compute_capability_major => if (device == current) cc_major else 8,
                 else => 0,
             };
             return abi.success;
+        }
+
+        fn launchPlain(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain_launches += 1;
+            return abi.success;
+        }
+
+        fn launchEx(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.num_attrs == 1 and cfg.attrs != null and
+                cfg.attrs.?[0].id == .programmatic_stream_serialization and
+                cfg.attrs.?[0].value.int == 1)
+            {
+                pdl_launches += 1;
+                return abi.success;
+            }
+            return abi.error_not_ready;
         }
 
         fn moduleGetFunction(out: *abi.Function, _: abi.Module, _: [*:0]const u8) callconv(.c) abi.Result {
@@ -337,10 +357,13 @@ test "int4: the loader sizes from the active context's device, not ordinal 0" {
         }
     };
     Fake.current = 3;
+    Fake.cc_major = 12;
     Fake.ordinal_reads = 0;
     Fake.attribute_calls = 0;
     Fake.unloads = 0;
-    var d: driver.Driver = undefined;
+    Fake.plain_launches = 0;
+    Fake.pdl_launches = 0;
+    var d: driver.Driver = .{ .lib = undefined, .api = undefined };
     d.api.cuDeviceGet = Fake.deviceGet;
     d.api.cuCtxGetDevice = Fake.contextDevice;
     d.api.cuDeviceGetAttribute = Fake.deviceAttribute;
@@ -349,13 +372,16 @@ test "int4: the loader sizes from the active context's device, not ordinal 0" {
     d.api.cuFuncGetAttribute = Fake.functionAttribute;
     d.api.cuFuncSetAttribute = Fake.functionSetAttribute;
     d.api.cuModuleUnload = Fake.moduleUnload;
+    d.api.cuLaunchKernel = Fake.launchPlain;
+    d.api.cuLaunchKernelEx = Fake.launchEx;
 
     // the loader itself, over a fake module: every decision below is one it took
     var k = try int4.Kernels.loadModule(&d, .{ .d = &d, .handle = @ptrFromInt(0x1000) });
-    // both attribute calls named the context's device, and ordinal 0 was never asked
-    try std.testing.expectEqual(@as(usize, 2), Fake.attribute_calls);
-    try std.testing.expectEqualSlices(c_int, &.{ 3, 3 }, Fake.attribute_devices[0..Fake.attribute_calls]);
+    // all three attribute calls named the context's device, and ordinal 0 was never asked
+    try std.testing.expectEqual(@as(usize, 3), Fake.attribute_calls);
+    try std.testing.expectEqualSlices(c_int, &.{ 3, 3, 3 }, Fake.attribute_devices[0..Fake.attribute_calls]);
     try std.testing.expectEqual(@as(usize, 0), Fake.ordinal_reads);
+    try std.testing.expect(k.pdl);
     // resident blocks are an occupancy of 2 over the active 132 SMs, not ordinal 0's 80
     for (k.blocks) |row| for (row) |cols| for (cols) |n| try std.testing.expectEqual(@as(usize, 264), n);
     try std.testing.expectEqual(@as(usize, 264), k.pdown_blocks[0]);
@@ -366,8 +392,23 @@ test "int4: the loader sizes from the active context's device, not ordinal 0" {
     try std.testing.expectEqual(@as(usize, 264), k.pgu_blocks);
     try std.testing.expect(int4.promptGuFits(0, 227 * 1024));
     try std.testing.expect(!int4.promptGuFits(0, 48 * 1024));
+    // Blackwell sm_120/sm_121 launches carry PDL; Ada sm_89 stays on plain cuLaunchKernel
+    const s: @import("stream.zig").Stream = .{ .d = &d, .handle = null };
+    const mat: int4.Mat = .{ .w = 4096, .s = 2048, .n = 128, .k = 256 };
+    try int4.dense(&k, s, 4096, 256, mat, 8192, false, 1);
+    try std.testing.expectEqual(@as(usize, 1), Fake.pdl_launches);
+    try std.testing.expectEqual(@as(usize, 0), Fake.plain_launches);
     k.deinit();
     try std.testing.expectEqual(@as(usize, 1), Fake.unloads);
+
+    Fake.cc_major = 8;
+    Fake.attribute_calls = 0;
+    var k8 = try int4.Kernels.loadModule(&d, .{ .d = &d, .handle = @ptrFromInt(0x1000) });
+    try std.testing.expect(!k8.pdl);
+    try int4.dense(&k8, s, 4096, 256, mat, 8192, false, 1);
+    try std.testing.expectEqual(@as(usize, 1), Fake.plain_launches);
+    k8.deinit();
+    try std.testing.expectEqual(@as(usize, 2), Fake.unloads);
 }
 
 test "int4: the loader unloads its module when the active-device query fails" {
@@ -413,7 +454,7 @@ test "int4: the loader unloads its module when the active-device query fails" {
         }
     };
     Fake.unloads = 0;
-    var d: driver.Driver = undefined;
+    var d: driver.Driver = .{ .lib = undefined, .api = undefined };
     d.api.cuDeviceGet = Fake.deviceGet;
     d.api.cuDeviceGetAttribute = Fake.deviceAttribute;
     d.api.cuCtxGetDevice = Fake.contextDevice;

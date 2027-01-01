@@ -98,5 +98,7 @@ __device__ __forceinline__ void arReg(const ArArgs a) {
 }  // namespace ink2l
 
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_loop_ar_reg(const ink2l::ArArgs a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     ink2l::arReg<ink2l::kArRegCols>(a);
 }

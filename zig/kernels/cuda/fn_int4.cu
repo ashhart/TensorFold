@@ -109,8 +109,8 @@ __device__ __forceinline__ void load_stage(Stage<GS, NT, MATS, MT>& st, const ui
 #pragma unroll
     for (int b = 0; b < GS / 32; ++b) {
       const int k0 = g * GS + b * 32 + 8 * t;
-      st.xa[r][b] = v0[r] ? __ldg(reinterpret_cast<const uint4*>(x0[r] + k0)) : zero;
-      st.xb[r][b] = v1[r] ? __ldg(reinterpret_cast<const uint4*>(x1[r] + k0)) : zero;
+      st.xa[r][b] = v0[r] ? *reinterpret_cast<const uint4*>(x0[r] + k0) : zero;
+      st.xb[r][b] = v1[r] ? *reinterpret_cast<const uint4*>(x1[r] + k0) : zero;
     }
 }
 
@@ -179,23 +179,25 @@ __device__ __forceinline__ void store(const float (&acc)[MATS][NT][4], void* out
 // slots (gate/up), 0: row p (down). A pass takes MT tiles of 16 rows and loads a group's weights once for them.
 template <int GS, int NT, int MT, int MATS, int EPI, int WARPS>
 __global__ void __launch_bounds__(WARPS * 32)
-    int4_kernel(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint32_t* __restrict__ W,
-                const __half* __restrict__ S, int K, int N, const int* __restrict__ items,
-                const int* __restrict__ counts, const int* __restrict__ members, int rows, void* __restrict__ out,
+    int4_kernel(const __nv_bfloat16* X, int x_stride, int slots, const uint32_t* __restrict__ W,
+                const __half* __restrict__ S, int K, int N, const int* items,
+                const int* counts, const int* members, int rows, void* __restrict__ out,
                 int out_stride, float limit, int skip) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int lane = threadIdx.x & 31, gq = lane >> 2, t = lane & 3;
   const int KG = K / GS, NB = N / (8 * NT);
   // TF: dense items of 16 MT rows (the head of rows > 16 at MT 2: its weights read once for 32 rows)
-  const int n_items = items ? __ldg(counts) : (rows + 16 * MT - 1) / (16 * MT);
+  const int n_items = items ? *counts : (rows + 16 * MT - 1) / (16 * MT);
   const int units = n_items * NB;
   const size_t mat_words = (size_t)N * K / 8, mat_scales = (size_t)N * KG;
   for (int unit = blockIdx.x * WARPS + (threadIdx.x >> 5); unit < units; unit += gridDim.x * WARPS) {
     const int it = unit / NB, cb = unit - it * NB;
     int e = 0, first = 16 * MT * it, cnt = min(16 * MT, rows - 16 * MT * it);
     if (items) {
-      e = __ldg(items + 3 * it);
-      first = __ldg(items + 3 * it + 1);
-      cnt = __ldg(items + 3 * it + 2);
+      e = items[3 * it];
+      first = items[3 * it + 1];
+      cnt = items[3 * it + 2];
       if (e == skip) continue;
     }
     const uint32_t* w[MATS];
@@ -217,8 +219,8 @@ __global__ void __launch_bounds__(WARPS * 32)
         v0[r] = a < cnt;
         v1[r] = a + 8 < cnt;
         if (items) {
-          pr0[r] = v0[r] ? __ldg(members + first + a) : 0;
-          pr1[r] = v1[r] ? __ldg(members + first + a + 8) : 0;
+          pr0[r] = v0[r] ? members[first + a] : 0;
+          pr1[r] = v1[r] ? members[first + a + 8] : 0;
         } else {
           pr0[r] = v0[r] ? first + a : 0;
           pr1[r] = v1[r] ? first + a + 8 : 0;
@@ -298,10 +300,12 @@ struct PromptShape {
 
 template <int GS, int MATS, int EPI, int WR, int WC, int RT, int WN, int STAGES>
 __global__ void __launch_bounds__(WR * WC * 32)
-    int4_prompt_kernel(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint32_t* __restrict__ W,
-                       const __half* __restrict__ S, int K, int N, const int* __restrict__ items,
-                       const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out,
+    int4_prompt_kernel(const __nv_bfloat16* X, int x_stride, int slots, const uint32_t* __restrict__ W,
+                       const __half* __restrict__ S, int K, int N, const int* items,
+                       const int* counts, const int* members, void* __restrict__ out,
                        int out_stride, float limit, int skip) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   using P = PromptShape<GS, MATS, WR, WC, RT, WN>;
   extern __shared__ __align__(128) unsigned char smem[];
   __shared__ int src_row[P::BR];
@@ -309,16 +313,16 @@ __global__ void __launch_bounds__(WR * WC * 32)
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, gq = lane >> 2, t = lane & 3;
   const int wr = warp / WC, wc = warp - wr * WC;
   const int KG = K / GS, NB = N / (8 * P::BT);
-  const int units = __ldg(counts) * NB;
+  const int units = (*counts) * NB;
   const size_t mat_words = (size_t)N * K / 8, mat_scales = (size_t)N * KG;
   for (int unit = blockIdx.x; unit < units; unit += gridDim.x) {
     const int it = unit / NB, cb = unit - it * NB;
-    const int e = __ldg(items + 3 * it), first = __ldg(items + 3 * it + 1), cnt = __ldg(items + 3 * it + 2);
+    const int e = items[3 * it], first = items[3 * it + 1], cnt = items[3 * it + 2];
     if (e == skip) continue;
     __syncthreads();   // the previous unit's rows and stages are no longer read
     for (int i = threadIdx.x; i < P::BR; i += P::THREADS) {
       const bool v = i < cnt;
-      const int p = v ? __ldg(members + first + i) : 0;
+      const int p = v ? members[first + i] : 0;
       out_row[i] = p;
       src_row[i] = v ? (slots ? p / slots : p) : -1;
     }
@@ -450,8 +454,8 @@ __global__ void __launch_bounds__(WR * WC * 32)
 
 // A pass takes 1 or 2 16-row tiles, and the bits are the same either way.
 #define TF_INT4(GS, NT, MT, MATS, EPI) template __global__ void tf_fn_int4::int4_kernel<GS, NT, MT, MATS, EPI, 4>( \
-    const __nv_bfloat16* __restrict__, int, int, const uint32_t* __restrict__, const __half* __restrict__, int, int, \
-    const int* __restrict__, const int* __restrict__, const int* __restrict__, int, void* __restrict__, int, float, int);
+    const __nv_bfloat16*, int, int, const uint32_t* __restrict__, const __half* __restrict__, int, int, \
+    const int*, const int*, const int*, int, void* __restrict__, int, float, int);
 #define TF_INT4_NT(GS, MATS, EPI) TF_INT4(GS, 1, 1, MATS, EPI) TF_INT4(GS, 2, 1, MATS, EPI) TF_INT4(GS, 4, 1, MATS, EPI) \
     TF_INT4(GS, 1, 2, MATS, EPI) TF_INT4(GS, 2, 2, MATS, EPI) TF_INT4(GS, 4, 2, MATS, EPI)
 TF_INT4_NT(128, 2, 2)
@@ -462,8 +466,8 @@ TF_INT4_NT(128, 1, 3)
 
 // Items of up to 64 pairs, fp32 / bf16 out, groups of 128, 2 stages.
 #define TF_INT4_PROMPT(GS, EPI, ST) template __global__ void tf_fn_int4::int4_prompt_kernel<GS, 1, EPI, 2, 4, 2, 4, ST>( \
-    const __nv_bfloat16* __restrict__, int, int, const uint32_t* __restrict__, const __half* __restrict__, int, int, \
-    const int* __restrict__, const int* __restrict__, const int* __restrict__, void* __restrict__, int, float, int);
+    const __nv_bfloat16*, int, int, const uint32_t* __restrict__, const __half* __restrict__, int, int, \
+    const int*, const int*, const int*, void* __restrict__, int, float, int);
 TF_INT4_PROMPT(128, 0, 2)
 TF_INT4_PROMPT(128, 3, 2)
 // TF: prompt calls of the routed gate/up on the same kernel (2 matrices, SwiGLU, groups of 128), items of up to 64
@@ -472,6 +476,6 @@ TF_INT4_PROMPT(128, 3, 2)
 
 // tiles a warp (64 rows x 128 columns a block), 3 stages (cuda/int4.zig prompt_gu), the same per-output arithmetic.
 #define TF_INT4_PROMPT_GU(WR, WC, RT, WN, ST) template __global__ void tf_fn_int4::int4_prompt_kernel<128, 2, 2, WR, WC, \
-    RT, WN, ST>(const __nv_bfloat16* __restrict__, int, int, const uint32_t* __restrict__, const __half* __restrict__, \
-    int, int, const int* __restrict__, const int* __restrict__, const int* __restrict__, void* __restrict__, int, float, int);
+    RT, WN, ST>(const __nv_bfloat16*, int, int, const uint32_t* __restrict__, const __half* __restrict__, \
+    int, int, const int*, const int*, const int*, void* __restrict__, int, float, int);
 TF_INT4_PROMPT_GU(2, 4, 2, 4, 3)

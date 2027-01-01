@@ -22,6 +22,14 @@ pub const ArArgs = extern struct {
     eps: f32,
 };
 
+/// Whether the current context's device supports programmatic dependent launches (compute capability 9.0+).
+pub fn dependentLaunches(d: *const cuda.Driver) bool {
+    var dev: cuda.abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     mod: cuda.Module,
     ar_fn: cuda.Function,
@@ -37,6 +45,7 @@ pub const Kernels = struct {
     qkv_prompt_fn: cuda.Function, // prompt QKV past a decode round's 128 rows
     qkv_rows_fns: [3]cuda.Function, // decode QKV for at most 1, 4 and 16 rows
     round_bf16_fn: cuda.Function,
+    pdl: bool = false,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -61,6 +70,7 @@ pub const Kernels = struct {
                 try mod.function("tf_ink2_loop_qkv_rows16"),
             },
             .round_bf16_fn = try mod.function("tf_ink2_loop_round_bf16"),
+            .pdl = dependentLaunches(d),
         };
     }
 
@@ -74,22 +84,26 @@ fn int(x: anytype) i32 {
     return @intCast(x);
 }
 
-fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, a: *cuda.Args) !void {
-    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = threads } }, s, a);
+fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, a: *cuda.Args, pdl: bool) !void {
+    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = threads }, .pdl = pdl }, s, a);
 }
 
 /// Unnormalized block attention residual. No scratch; nq <= 3 and at most 8 completed blocks plus `partial`.
 pub fn ar(k: *const Kernels, s: cuda.Stream, a: ArArgs) !void {
     if (a.n_blocks < 0 or a.n_blocks > max_blocks or a.nq <= 0 or a.nq > max_queries or a.rows <= 0 or a.c <= 0)
         return error.Inkling2LoopArShape;
-    try launchAr(if (a.c <= ar_reg_width) k.ar_reg_fn else k.ar_fn, s, a); // equal bits either way
+    try launchArPdl(if (a.c <= ar_reg_width) k.ar_reg_fn else k.ar_fn, s, a, k.pdl); // equal bits either way
 }
 
 /// One AR launch on `f` (tf_ink2_loop_ar or its register twin): a block a row.
 pub fn launchAr(f: cuda.Function, s: cuda.Stream, a: ArArgs) !void {
+    try launchArPdl(f, s, a, false);
+}
+
+fn launchArPdl(f: cuda.Function, s: cuda.Stream, a: ArArgs, pdl: bool) !void {
     var args: cuda.Args = .{};
     args.add(a);
-    try go(f, s, .{ .x = @intCast(a.rows) }, 512, &args);
+    try go(f, s, .{ .x = @intCast(a.rows) }, 512, &args, pdl);
 }
 
 /// Messages: BF16 banks, even/odd qm/kv FP32 queries/output; row-local q/k/v/mlp, no scratch/position/mask/cache.
@@ -111,7 +125,7 @@ pub fn messages(
     for ([_]u64{ bank0_bf16, bank1_bf16, queries_qm_f32, queries_kv_f32, out_f32 }) |v| a.add(v);
     for ([_]i32{ int(rows), int(core_layers), int(c) }) |v| a.add(v);
     a.add(eps);
-    try go(k.messages_fn, s, .{ .x = @intCast(rows), .y = 4 }, 256, &a);
+    try go(k.messages_fn, s, .{ .x = @intCast(rows), .y = 4 }, 256, &a, k.pdl);
 }
 
 /// Controller: BF16 D/F/G, FP32 F/G dots/tanh/four-step output; zeta [rows][64] BF16 scratch; out may alias state.
@@ -143,7 +157,7 @@ pub fn gateDown(k: *const Kernels, s: cuda.Stream, state_f32: u64, message_f32: 
         a.add(int(c));
         a.add(eps);
         a.add(int(rows));
-        return go(k.gate_down_prompt_fn, s, .{ .x = @intCast((rows + down_rows - 1) / down_rows) }, 256, &a);
+        return go(k.gate_down_prompt_fn, s, .{ .x = @intCast((rows + down_rows - 1) / down_rows) }, 256, &a, k.pdl);
     }
     return gateDownPerPair(k, s, at, rows, pairs, c, eps);
 }
@@ -155,15 +169,15 @@ fn gateDownPrompt(rows: usize, pairs: usize, c: usize, at: [4]u64) bool {
 }
 
 pub fn gateDownPerPair(k: *const Kernels, s: cuda.Stream, at: [4]u64, rows: usize, pairs: usize, c: usize, eps: f32) !void {
-    return launchDown(k.gate_down_fn, s, at, rows, pairs, c, eps);
+    return launchDown(k.gate_down_fn, s, at, rows, pairs, c, eps, k.pdl);
 }
 
-fn launchDown(f: cuda.Function, s: cuda.Stream, at: [4]u64, rows: usize, y: usize, c: usize, eps: f32) !void {
+fn launchDown(f: cuda.Function, s: cuda.Stream, at: [4]u64, rows: usize, y: usize, c: usize, eps: f32, pdl: bool) !void {
     var a: cuda.Args = .{};
     for (at) |v| a.add(v);
     a.add(int(c));
     a.add(eps);
-    try go(f, s, .{ .x = @intCast(rows), .y = @intCast(y) }, 256, &a);
+    try go(f, s, .{ .x = @intCast(rows), .y = @intCast(y) }, 256, &a, pdl);
 }
 
 /// Prompt rows a gate-down block and rows a gate-up block (loop_gate.cuh kDownRows, kUpRows).
@@ -182,7 +196,7 @@ pub fn gateUp(k: *const Kernels, s: cuda.Stream, state_f32: u64, message_f32: u6
     for ([_]u64{ state_f32, message_f32, zeta_bf16, forget_bf16, gain_bf16, out_f32 }) |v| a.add(v);
     a.add(int(c));
     a.add(int(rows));
-    try go(k.gate_up_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64) }, 64, &a);
+    try go(k.gate_up_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64) }, 64, &a, k.pdl);
 }
 
 /// One gate of a message site: its state, message, controller weights, own zeta scratch and output.
@@ -229,8 +243,8 @@ pub fn gateRoles(k: *const Kernels, s: cuda.Stream, roles: []const GateRole, row
     }
     const down = if (prompt) k.gate_down_prompt_roles_fn else k.gate_down_roles_fn;
     const down_x = if (prompt) (rows + down_rows - 1) / down_rows else rows;
-    try go(down, s, .{ .x = @intCast(down_x), .y = if (prompt) 1 else @intCast(pairs), .z = z }, 256, &a);
-    try go(k.gate_up_roles_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64), .z = z }, 64, &a);
+    try go(down, s, .{ .x = @intCast(down_x), .y = if (prompt) 1 else @intCast(pairs), .z = z }, 256, &a, k.pdl);
+    try go(k.gate_up_roles_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64), .z = z }, 64, &a, k.pdl);
 }
 
 /// Mini QKV: normalized BF16 uq/uk/uv, query-side u_q; per-visit K/V conv/cache, then wo/post-conv; no history.
@@ -278,10 +292,10 @@ fn qkvLaunch(k: *const Kernels, s: cuda.Stream, at: [9]u64, rows: usize, c: usiz
     const widest = @max(q_width, kv_width);
     if (form == .decode) { // a warp 32 outputs, the same sums in the same order
         const f = k.qkv_rows_fns[if (rows == 1) 0 else if (rows <= 4) 1 else 2];
-        return go(f, s, .{ .x = @intCast((widest + 31) / 32), .y = 3 }, 32, &a);
+        return go(f, s, .{ .x = @intCast((widest + 31) / 32), .y = 3 }, 32, &a, k.pdl);
     }
-    if (form == .prompt) return go(k.qkv_prompt_fn, s, .{ .x = @intCast((rows + 127) / 128), .y = @intCast(qkvPromptBlocks(q_width, kv_width)) }, 256, &a);
-    try go(k.project_qkv_fn, s, .{ .x = @intCast((rows + 15) / 16), .y = @intCast((widest + 15) / 16), .z = 3 }, 256, &a);
+    if (form == .prompt) return go(k.qkv_prompt_fn, s, .{ .x = @intCast((rows + 127) / 128), .y = @intCast(qkvPromptBlocks(q_width, kv_width)) }, 256, &a, k.pdl);
+    try go(k.project_qkv_fn, s, .{ .x = @intCast((rows + 15) / 16), .y = @intCast((widest + 15) / 16), .z = 3 }, 256, &a, k.pdl);
 }
 
 /// The prompt kernel's grid y: q's 128-output blocks, then k's and v's, so no block is idle.
@@ -295,7 +309,7 @@ pub fn roundBf16(k: *const Kernels, s: cuda.Stream, in_f32: u64, out_f32: u64, n
     var a: cuda.Args = .{};
     for ([_]u64{ in_f32, out_f32 }) |v| a.add(v);
     a.add(@as(i64, @intCast(n)));
-    try go(k.round_bf16_fn, s, .{ .x = @intCast((n + 255) / 256) }, 256, &a);
+    try go(k.round_bf16_fn, s, .{ .x = @intCast((n + 255) / 256) }, 256, &a, k.pdl);
 }
 
 test "loop math argument ABI and message role offsets" {
@@ -348,4 +362,77 @@ test "gate down prompt keeps the decode, partial-rank, oversized and misaligned 
         misaligned[i] += 4;
         try t.expect(!gateDownPrompt(129, 32, 2304, misaligned));
     }
+}
+
+test "loop_math_cuda: sm_90+ enables PDL launch attribute while sm_89 stays on plain launch" {
+    const t = std.testing;
+    const abi = cuda.abi;
+    const Fake = struct {
+        var cc_major: c_int = 12;
+        var fail_ctx: bool = false;
+        var plain_calls: usize = 0;
+        var pdl_calls: usize = 0;
+        fn ctxDevice(out: *abi.Device) callconv(.c) abi.Result {
+            if (fail_ctx) return abi.error_not_ready;
+            out.* = 0;
+            return abi.success;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) cc_major else 0;
+            return abi.success;
+        }
+        fn launchPlain(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain_calls += 1;
+            return abi.success;
+        }
+        fn launchEx(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.num_attrs == 1 and cfg.attrs != null and
+                cfg.attrs.?[0].id == .programmatic_stream_serialization and
+                cfg.attrs.?[0].value.int == 1)
+            {
+                pdl_calls += 1;
+                return abi.success;
+            }
+            return abi.error_not_ready;
+        }
+    };
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Fake.ctxDevice;
+    d.api.cuDeviceGetAttribute = Fake.devAttr;
+    d.api.cuLaunchKernel = Fake.launchPlain;
+    d.api.cuLaunchKernelEx = Fake.launchEx;
+    Fake.fail_ctx = true;
+    try t.expect(!dependentLaunches(&d));
+    Fake.fail_ctx = false;
+    Fake.cc_major = 8;
+    try t.expect(!dependentLaunches(&d));
+    Fake.cc_major = 12;
+    try t.expect(dependentLaunches(&d));
+    const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    var k: Kernels = .{
+        .mod = .{ .d = &d, .handle = null },
+        .ar_fn = f,
+        .ar_reg_fn = f,
+        .messages_fn = f,
+        .gate_down_fn = f,
+        .gate_down_prompt_fn = f,
+        .gate_up_fn = f,
+        .gate_down_roles_fn = f,
+        .gate_down_prompt_roles_fn = f,
+        .gate_up_roles_fn = f,
+        .project_qkv_fn = f,
+        .qkv_prompt_fn = f,
+        .qkv_rows_fns = @splat(f),
+        .round_bf16_fn = f,
+        .pdl = false,
+    };
+    Fake.plain_calls = 0;
+    Fake.pdl_calls = 0;
+    try roundBf16(&k, s, 0x100, 0x200, 64);
+    try t.expectEqual(@as(usize, 1), Fake.plain_calls);
+    try t.expectEqual(@as(usize, 0), Fake.pdl_calls);
+    k.pdl = true;
+    try roundBf16(&k, s, 0x100, 0x200, 64);
+    try t.expectEqual(@as(usize, 1), Fake.pdl_calls);
 }
