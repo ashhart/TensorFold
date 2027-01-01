@@ -5,6 +5,22 @@
 
 using namespace tf_exl3;
 
+// Streaming L1::no_allocate + L2::evict_first EXL3 trellis lane-word load via shared tf_common helper.
+template <int K2>
+__device__ __forceinline__ void nc_exl3_ldg_lane_evict(
+    const uint32_t* tile, int lane, uint32_t (&w)[lane_words<K2>()]) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+  int word, offset;
+  lane_start<K2>(lane, word, offset);
+#pragma unroll
+  for (int i = 0; i < lane_words<K2>(); ++i) {
+    w[i] = tf_common::ld_nc_evict_first32(tile + (word + i) % tile_words<K2>());
+  }
+#else
+  ldg_lane_words<K2>(tile, lane, w);
+#endif
+}
+
 struct NcExl3Expert {
   const uint8_t* w1_trellis;
   const uint8_t* w2_trellis;

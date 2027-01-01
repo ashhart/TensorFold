@@ -1,4 +1,5 @@
 // Exact native BF16 & bit-exact LBF11 GEMV/Split-K/MMA/cuBLAS projections, fused Gate+Down, and fused LM-head argmax.
+const std = @import("std");
 const cuda = @import("cuda");
 const kt = @import("kernel_types.zig");
 const tp_k = @import("kernels_tp.zig");
@@ -21,6 +22,14 @@ fn rbBucket(rows: u32) usize {
         5 => 4,
         else => 5,
     };
+}
+
+pub fn kPdl(k: anytype) bool {
+    const T = switch (@typeInfo(@TypeOf(k))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(k),
+    };
+    return if (@hasField(T, "pdl")) k.pdl else false;
 }
 
 pub const Ops = struct {
@@ -112,6 +121,7 @@ pub const Ops = struct {
                         try launch(k.clamped_relu2_inplace, .{
                             .grid = .{ .x = ((elems >> 3) + 255) / 256 },
                             .block = .{ .x = 256 },
+                            .pdl = kPdl(k),
                         }, s, &ca);
                     }
                     return;
@@ -162,7 +172,7 @@ pub const Ops = struct {
                 args.add(p.w.ptr);
                 args.add(y.ptr);
                 args.add(da);
-                try launch(f, .{ .grid = .{ .x = (da.N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
+                try launch(f, .{ .grid = .{ .x = (da.N + rpb - 1) / rpb }, .block = .{ .x = 128 }, .pdl = kPdl(k) }, s, &args);
             },
             .lbf11 => |p| {
                 // Keep r=1..16 on 0-ULP register GEMV so concurrent/draft verify matches r=1 bit-for-bit.
@@ -251,7 +261,7 @@ pub const Ops = struct {
                 args.add(y_gate.ptr);
                 args.add(y_down.ptr);
                 args.add(ga);
-                try launch(k.bf16_gate_down[bi], .{ .grid = .{ .x = (total_N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
+                try launch(k.bf16_gate_down[bi], .{ .grid = .{ .x = (total_N + rpb - 1) / rpb }, .block = .{ .x = 128 }, .pdl = kPdl(k) }, s, &args);
             },
             .lbf11 => |p| {
                 if (ga.rows >= 17 and ga.K % 64 == 0) {
@@ -402,7 +412,7 @@ pub const Ops = struct {
                     a0.add(parts.ptr);
                     a0.add(da0);
                     a0.add(@as(u32, 0));
-                    try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 64 }, .block = .{ .x = 256 } }, s, &a0);
+                    try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 64 }, .block = .{ .x = 256 }, .pdl = kPdl(k) }, s, &a0);
 
                     var a1 = Args{};
                     var da1 = da;
@@ -412,7 +422,7 @@ pub const Ops = struct {
                     a1.add(parts.at(64 * 8).ptr);
                     a1.add(da1);
                     a1.add(p0.N);
-                    try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 64 }, .block = .{ .x = 256 } }, s, &a1);
+                    try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 64 }, .block = .{ .x = 256 }, .pdl = kPdl(k) }, s, &a1);
                 } else {
                     var a = Args{};
                     a.add(x.ptr);
@@ -420,7 +430,7 @@ pub const Ops = struct {
                     a.add(parts.ptr);
                     a.add(da);
                     a.add(@as(u32, 0));
-                    try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 128 }, .block = .{ .x = 256 } }, s, &a);
+                    try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 128 }, .block = .{ .x = 256 }, .pdl = kPdl(k) }, s, &a);
                 }
             },
             .lbf11 => |p0| {
@@ -550,7 +560,7 @@ pub const Ops = struct {
                 a.add(parts.ptr);
                 a.add(da);
                 a.add(vocab_off);
-                try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 128 }, .block = .{ .x = 256 } }, s, &a);
+                try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 128 }, .block = .{ .x = 256 }, .pdl = kPdl(k) }, s, &a);
                 try tp_k.Ops.argmaxPartsToPairs(&k.tp, s, parts, local_pairs, 1, 128);
                 return true;
             },
@@ -558,3 +568,18 @@ pub const Ops = struct {
         }
     }
 };
+
+test "kernels_dense kPdl reads optional pdl field and rbBucket maps rows" {
+    const WithPdl = struct { pdl: bool };
+    const WithoutPdl = struct { dummy: u32 = 0 };
+    const on = WithPdl{ .pdl = true };
+    const off = WithPdl{ .pdl = false };
+    const plain = WithoutPdl{};
+    try std.testing.expect(kPdl(&on));
+    try std.testing.expect(!kPdl(&off));
+    try std.testing.expect(!kPdl(&plain));
+    try std.testing.expect(kPdl(on));
+    try std.testing.expectEqual(@as(usize, 0), rbBucket(1));
+    try std.testing.expectEqual(@as(usize, 4), rbBucket(5));
+    try std.testing.expectEqual(@as(usize, 5), rbBucket(8));
+}

@@ -160,3 +160,42 @@ test "nemochonk cuda facts bound shared batch rows to logits_rows_max and disabl
     slots[2].stream = &s2;
     try t.expectEqual(@as(u32, 2), activeSlots(&slots));
 }
+
+test "snapshot contiguousRunLen coalesces contiguous runs and splits non-contiguous spans" {
+    const t = std.testing;
+    const snap = @import("snapshot.zig");
+    var full: [32]u64 = undefined;
+    for (&full, 0..) |*p, i| p.* = 0x100000 + @as(u64, i) * 4096;
+    try t.expectEqual(@as(usize, 32), snap.contiguousRunLen(&full, 0, 4096));
+    try t.expectEqual(@as(usize, 16), snap.contiguousRunLen(&full, 16, 4096));
+
+    full[12] += 256;
+    try t.expectEqual(@as(usize, 12), snap.contiguousRunLen(&full, 0, 4096));
+    try t.expectEqual(@as(usize, 1), snap.contiguousRunLen(&full, 12, 4096));
+    try t.expectEqual(@as(usize, 0), snap.contiguousRunLen(&full, 32, 4096));
+    try t.expectEqual(@as(usize, 0), snap.contiguousRunLen(&full, 0, 0));
+
+    const max_ptrs = [_]u64{ std.math.maxInt(u64) - 8, 8 };
+    try t.expectEqual(@as(usize, 1), snap.contiguousRunLen(&max_ptrs, 0, 16));
+}
+
+test "tree_draft selectOptimalTree orders parents before children and skips empty input" {
+    const t = std.testing;
+    const td = @import("tree_draft.zig");
+    const empty = td.selectOptimalTree(&.{}, 7, 1.12, 1.65, 1);
+    try t.expectEqual(@as(u32, 0), empty.len);
+
+    const cands = [_]td.TreeCand{
+        .{ .token = 10, .parent_cand = -1, .depth = 0, .cum_p = 0.72, .h_slot = 0, .anc_mask = 0 },
+        .{ .token = 20, .parent_cand = -1, .depth = 0, .cum_p = 0.20, .h_slot = 0, .anc_mask = 0 },
+        .{ .token = 30, .parent_cand = 0, .depth = 1, .cum_p = 0.58, .h_slot = 1, .anc_mask = 1 },
+        .{ .token = 40, .parent_cand = 2, .depth = 2, .cum_p = 0.44, .h_slot = 2, .anc_mask = 3 },
+    };
+    const plan = td.selectOptimalTree(&cands, 7, 1.12, 3.10, 3);
+    try t.expect(plan.len >= 3);
+    try t.expectEqual(@as(u32, 10), plan.tokens[0]);
+    try t.expectEqual(@as(i32, -1), plan.parents[0]);
+    for (0..plan.len) |i| {
+        try t.expect(plan.parents[i] < @as(i32, @intCast(i)));
+    }
+}

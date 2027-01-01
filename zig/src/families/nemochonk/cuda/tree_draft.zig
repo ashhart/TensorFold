@@ -45,7 +45,7 @@ const NodeMeta = struct {
     anc_mask: u32,
 };
 
-const TreeCand = struct {
+pub const TreeCand = struct {
     token: u32,
     parent_cand: i32, // -1 for root children, or index into all_cands
     depth: u32,
@@ -156,12 +156,14 @@ pub fn absorbAndDraftTree(
     for (0..sync_rows) |i| mr[i] = .{ .slot = slot, .pos = mtp_start + @as(u32, @intCast(i)) };
     try sc.uploadMtpMeta(sync_ids[0..sync_rows], mr, s);
     try graphs.runMtpTop4(m, k, st, sc, s, sync_rows, mtp_root, true, tp);
-    try d.check(d.api.cuMemcpyDtoDAsync_v2(
-        sc.mtp_h_pool.ptr,
-        sc.mtp_h_out.ptr + @as(usize, sync_rows - 1) * h_bytes,
-        h_bytes,
-        s.handle,
-    ), "cuMemcpyDtoDAsync");
+    if (cfg.max_depth > 1) {
+        try d.check(d.api.cuMemcpyDtoDAsync_v2(
+            sc.mtp_h_pool.ptr,
+            sc.mtp_h_out.ptr + @as(usize, sync_rows - 1) * h_bytes,
+            h_bytes,
+            s.handle,
+        ), "cuMemcpyDtoDAsync");
+    }
 
     const h_top = sc.h_draft_top4.slice(kernels.DraftTop4Out);
     try d.check(d.api.cuMemcpyDtoHAsync_v2(h_top.ptr, sc.draft_top4.ptr, @sizeOf(kernels.DraftTop4Out), s.handle), "cuMemcpyDtoHAsync");
@@ -223,11 +225,11 @@ pub fn absorbAndDraftTree(
 
         try sc.uploadMtpMeta(exp_ids[0..expand_n], exp_mr[0..expand_n], s);
         try graphs.runMtpTop4(m, k, st, sc, s, expand_n, mtp_base + next_kv_slot - 1, false, tp);
-        for (0..expand_n) |i| {
+        if (depth + 1 < cfg.max_depth and next_kv_slot < 15 and next_h_slot < 16) {
             try d.check(d.api.cuMemcpyDtoDAsync_v2(
-                sc.mtp_h_pool.ptr + @as(usize, exp_h_out[i]) * h_bytes,
-                sc.mtp_h_out.ptr + i * h_bytes,
-                h_bytes,
+                sc.mtp_h_pool.ptr + @as(usize, exp_h_out[0]) * h_bytes,
+                sc.mtp_h_out.ptr,
+                @as(usize, expand_n) * h_bytes,
                 s.handle,
             ), "cuMemcpyDtoDAsync");
         }
