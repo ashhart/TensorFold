@@ -1,6 +1,7 @@
 //! One bounded checkpoint-config reader for info, serve and benchmark metadata.
 const std = @import("std");
 pub const index = @import("checkpoint_names.zig");
+pub const minicpmo = @import("minicpmo_config.zig");
 pub const limit: usize = 64 << 20;
 
 /// Missing is distinct from a failed read; diagnostics never replace an I/O error with a missing checkpoint.
@@ -37,6 +38,13 @@ pub fn canonicalModelType(model_type: []const u8) []const u8 {
     };
     for (renamed) |pair| if (std.mem.eql(u8, model_type, pair[0])) return pair[1];
     return model_type;
+}
+
+/// Canonical model_type for a config.json object (routes valid MiniCPM-o 5.5 text backbones to qwen3_5_moe).
+pub fn canonicalModelTypeForObject(root: std.json.ObjectMap) []const u8 {
+    if (minicpmo.routedModelType(root)) |routed| return routed;
+    const t = root.get("model_type") orelse return "unknown";
+    return if (t == .string) canonicalModelType(t.string) else "unknown";
 }
 
 /// True when `dir/params.json` identifies a Mistral 5 / NemoChonk checkpoint (no config.json required).
@@ -88,4 +96,27 @@ test "issue 934: the shared config bound includes exactly 64 MiB" {
     const bytes = (try read(a, std.testing.io, dir, &problem)).?;
     try std.testing.expectEqual(limit, bytes.len);
     try std.testing.expectEqualStrings("", problem);
+}
+
+test "minicpmo: canonicalModelTypeForObject routes validated MiniCPM-o 5.5 to qwen3_5_moe and keeps invalid ones unrouted" {
+    const gpa = std.testing.allocator;
+    const ok_json =
+        \\{"architectures":["MiniCPMO"],"model_type":"minicpmo","text_model_type":"qwen3_5_moe_text","version":"5.5",
+        \\"mrope_mode":"canvas","init_vision":true,"init_audio":true,"hidden_size":2048,"num_hidden_layers":40,
+        \\"num_attention_heads":16,"num_key_value_heads":2,"head_dim":256,"num_experts":256,"num_experts_per_tok":8,
+        \\"moe_intermediate_size":512,"shared_expert_intermediate_size":512,"linear_conv_kernel_dim":4,
+        \\"linear_key_head_dim":128,"linear_num_key_heads":16,"linear_num_value_heads":32,"linear_value_head_dim":128,
+        \\"vocab_size":248168}
+    ;
+    const ok = try std.json.parseFromSlice(std.json.Value, gpa, ok_json, .{});
+    defer ok.deinit();
+    try std.testing.expectEqualStrings("qwen3_5_moe", canonicalModelTypeForObject(ok.value.object));
+
+    const bad = try std.json.parseFromSlice(std.json.Value, gpa, "{\"model_type\":\"minicpmo\",\"text_model_type\":\"qwen2\"}", .{});
+    defer bad.deinit();
+    try std.testing.expectEqualStrings("minicpmo", canonicalModelTypeForObject(bad.value.object));
+}
+
+test {
+    _ = minicpmo;
 }

@@ -451,3 +451,51 @@ test "the fused zba row keeps the tiled projection and each rank's a and b" {
     try std.testing.expectEqual(@as(usize, 6192), u.zbaA());
     try std.testing.expectEqual(@as(usize, 6240), u.zbaDim());
 }
+
+test "minicpmo 5.5: qwen27 parses flat and nested llm_config checkpoints and rejects bad minicpmo configs" {
+    const gpa = std.testing.allocator;
+    const flat =
+        \\{"architectures":["MiniCPMO"],"model_type":"minicpmo","text_model_type":"qwen3_5_moe_text","version":"5.5",
+        \\"mrope_mode":"canvas","init_vision":true,"init_audio":true,"init_tts":true,"eos_token_id":1,
+        \\"tie_word_embeddings":false,"hidden_size":2048,"num_hidden_layers":4,"num_attention_heads":16,
+        \\"num_key_value_heads":2,"head_dim":256,"num_experts":256,"num_experts_per_tok":8,
+        \\"moe_intermediate_size":512,"shared_expert_intermediate_size":512,"intermediate_size":512,
+        \\"linear_conv_kernel_dim":4,"linear_key_head_dim":128,"linear_num_key_heads":16,
+        \\"linear_num_value_heads":32,"linear_value_head_dim":128,"vocab_size":248168,
+        \\"max_position_embeddings":262144,"rms_norm_eps":1e-6,
+        \\"layer_types":["linear_attention","linear_attention","linear_attention","full_attention"],
+        \\"rope_parameters":{"mrope_interleaved":true,"mrope_section":[11,11,10],"partial_rotary_factor":0.25,"rope_theta":10000000,"rope_type":"default"}}
+    ;
+    const c = try parse(gpa, flat, null);
+    try std.testing.expect(c.moe());
+    try std.testing.expectEqual(@as(usize, 2048), c.hidden);
+    try std.testing.expectEqual(@as(usize, 4), c.layers);
+    try std.testing.expectEqual(@as(usize, 256), c.experts);
+    try std.testing.expectEqual(@as(usize, 8), c.top_k);
+    try std.testing.expectEqual(@as(usize, 248168), c.vocab);
+    try std.testing.expectEqual(@as(usize, 512), c.moe_intermediate);
+    try std.testing.expectEqual(@as(usize, 512), c.intermediate);
+    try std.testing.expectEqual(@as(usize, 262144), c.max_position);
+
+    const nested =
+        \\{"architectures":["MiniCPMO"],"model_type":"minicpmo","version":"5.5","eos_token_id":1,"llm_config":{
+        \\"model_type":"qwen3_5_moe_text","tie_word_embeddings":false,"hidden_size":2048,"num_hidden_layers":4,
+        \\"num_attention_heads":16,"num_key_value_heads":2,"head_dim":256,"num_experts":256,"num_experts_per_tok":8,
+        \\"moe_intermediate_size":512,"shared_expert_intermediate_size":512,"linear_conv_kernel_dim":4,
+        \\"linear_key_head_dim":128,"linear_num_key_heads":16,"linear_num_value_heads":32,
+        \\"linear_value_head_dim":128,"vocab_size":248168,"max_position_embeddings":262144,"rms_norm_eps":1e-6,
+        \\"layer_types":["linear_attention","linear_attention","linear_attention","full_attention"],
+        \\"rope_parameters":{"mrope_interleaved":true,"mrope_section":[11,11,10],"partial_rotary_factor":0.25,"rope_theta":10000000,"rope_type":"default"}}}
+    ;
+    const cn = try parse(gpa, nested, null);
+    try std.testing.expect(cn.moe());
+    try std.testing.expectEqual(@as(usize, 248168), cn.vocab);
+
+    const bad_backbone = try std.mem.replaceOwned(u8, gpa, flat, "\"qwen3_5_moe_text\"", "\"qwen2\"");
+    defer gpa.free(bad_backbone);
+    try std.testing.expectError(error.NotQwenDense, parse(gpa, bad_backbone, null));
+
+    const bad_ver = try std.mem.replaceOwned(u8, gpa, flat, "\"5.5\"", "\"4.0\"");
+    defer gpa.free(bad_ver);
+    try std.testing.expectError(error.NotQwenDense, parse(gpa, bad_ver, null));
+}

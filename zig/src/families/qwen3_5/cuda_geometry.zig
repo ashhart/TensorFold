@@ -353,17 +353,17 @@ pub fn parseWhy(gpa: std.mem.Allocator, bytes: []const u8, p: *fields.Problem) !
     const doc = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     defer doc.deinit();
     const root = try object(doc.value);
+    const minicpmo = @import("checkpoint_config").minicpmo;
+    const is_minicpmo = minicpmo.isMiniCpmO(root);
     const type_value = root.get("model_type") orelse return error.UnsupportedQwenConfig;
     const loop_model = type_value == .string and std.mem.eql(u8, type_value.string, "sensenova_loop");
-    const moe = blk: {
-        const v = root.get("model_type") orelse return error.UnsupportedQwenConfig;
-        if (v != .string) return error.UnsupportedQwenConfig;
-        if (std.mem.eql(u8, v.string, "qwen3_5") or loop_model) break :blk false;
-        if (std.mem.eql(u8, v.string, "qwen3_5_moe")) break :blk true;
-        return error.UnsupportedQwenConfig;
-    };
-    const t = try object(root.get("text_config") orelse return error.BadQwenConfig);
-    try is(t, "model_type", []const u8, if (moe) "qwen3_5_moe_text" else "qwen3_5_text");
+    const moe = is_minicpmo or (type_value == .string and std.mem.eql(u8, type_value.string, "qwen3_5_moe"));
+    if (!moe and !loop_model and !(type_value == .string and std.mem.eql(u8, type_value.string, "qwen3_5"))) return error.UnsupportedQwenConfig;
+    const t = if (is_minicpmo) (minicpmo.resolveTextRoute(root) catch |err| return switch (err) {
+        error.InvalidMiniCpmOConfig, error.OverflowMiniCpmOConfig => error.BadQwenConfig,
+        else => error.UnsupportedQwenConfig,
+    }).text_tower else try object(root.get("text_config") orelse return error.BadQwenConfig);
+    if (!is_minicpmo) try is(t, "model_type", []const u8, if (moe) "qwen3_5_moe_text" else "qwen3_5_text");
     try rules.check(t, .cuda);
     try is(t, "head_dim", usize, head_dim);
     try is(t, "linear_key_head_dim", usize, dk);

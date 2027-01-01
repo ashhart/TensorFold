@@ -298,14 +298,28 @@ pub const Spec = struct {
 /// The config's root object, when its model_type is a Qwen3.5 text model, dense or sparse, and its tied head readable.
 pub fn declared(a: std.mem.Allocator, bytes: []const u8) Error!std.json.ObjectMap {
     const doc = try objectOf(try std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}));
+    const minicpmo = @import("checkpoint_config").minicpmo;
+    if (minicpmo.isMiniCpmO(doc)) {
+        const route = minicpmo.resolveTextRoute(doc) catch |err| return switch (err) {
+            error.InvalidMiniCpmOConfig, error.OverflowMiniCpmOConfig => error.InvalidConfig,
+            else => error.UnsupportedModel,
+        };
+        _ = try rules.tied(doc, route.text_tower, .hip);
+        return doc;
+    }
     const kind = doc.get("model_type") orelse return error.UnsupportedModel;
     if (kind != .string or !(eql(kind.string, "qwen3_5") or eql(kind.string, "qwen3_5_moe"))) return error.UnsupportedModel;
     _ = try rules.tied(doc, try textTower(doc), .hip);
     return doc;
 }
 
-/// The text tower's object: `text_config` when the config has one, else the root itself.
+/// The text tower's object: MiniCPM-o's validated tower, `text_config` when the config has one, else the root itself.
 pub fn textTower(doc: std.json.ObjectMap) Error!std.json.ObjectMap {
+    const minicpmo = @import("checkpoint_config").minicpmo;
+    if (minicpmo.isMiniCpmO(doc)) {
+        const route = minicpmo.resolveTextRoute(doc) catch return error.InvalidConfig;
+        return route.text_tower;
+    }
     return if (truthy(doc.get("text_config"))) try objectOf(doc.get("text_config").?) else doc;
 }
 
@@ -565,4 +579,21 @@ test "Metal 2B format scope: the geometry takes only affine q4g64 from the famil
             _ = try parse(a, changed);
         } else try std.testing.expectError(error.UnsupportedQwenQuantization, parse(a, changed));
     };
+}
+
+test "minicpmo 5.5: declared and textTower admit valid config and reject unsupported backbone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ok =
+        \\{"architectures":["MiniCPMO"],"model_type":"minicpmo","text_model_type":"qwen3_5_moe_text","version":"5.5",
+        \\"mrope_mode":"canvas","tie_word_embeddings":false,"hidden_size":2048,"num_hidden_layers":4,
+        \\"num_attention_heads":16,"num_key_value_heads":2,"head_dim":256,"num_experts":256,"num_experts_per_tok":8,
+        \\"moe_intermediate_size":512,"shared_expert_intermediate_size":512,"linear_conv_kernel_dim":4,
+        \\"linear_key_head_dim":128,"linear_num_key_heads":16,"linear_num_value_heads":32,"linear_value_head_dim":128,"vocab_size":248168}
+    ;
+    const doc = try declared(a, ok);
+    const tower = try textTower(doc);
+    try std.testing.expectEqual(@as(i64, 248168), tower.get("vocab_size").?.integer);
+    try std.testing.expectError(error.UnsupportedModel, declared(a, "{\"model_type\":\"minicpmo\",\"text_model_type\":\"qwen2\"}"));
 }

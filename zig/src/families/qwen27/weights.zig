@@ -65,7 +65,7 @@ fn present(src: ck.Source, name: []const u8) !bool {
 
 fn namespace(src: ck.Source) ![]const u8 {
     var found: ?[]const u8 = null;
-    for ([_][]const u8{ "", "language_model." }) |prefix| {
+    for ([_][]const u8{ "", "language_model.", "llm." }) |prefix| {
         var name: [96]u8 = undefined;
         if (try present(src, try std.fmt.bufPrint(&name, "{s}model.embed_tokens.weight", .{prefix}))) {
             if (found != null) return error.AmbiguousTextNamespace;

@@ -400,3 +400,43 @@ test {
     _ = @import("src/families/qwen3_5/cuda_bf16_bytes.zig");
     _ = @import("src/families/qwen3_5/cuda_decide.zig");
 }
+
+test "MiniCPM-o 5.5 CUDA admission: unquantized flat BF16 fails closed, quantized flat MoE parses cleanly" {
+    const minicpmo = @import("checkpoint_config").minicpmo;
+    const base_flat =
+        \\{"architectures":["MiniCPMO"],"model_type":"minicpmo","text_model_type":"qwen3_5_moe_text","version":"5.5",
+        \\"mrope_mode":"canvas","init_vision":true,"init_audio":true,"tie_word_embeddings":false,"hidden_act":"silu","attn_output_gate":true,"attention_bias":false,
+        \\"hidden_size":2048,"num_hidden_layers":4,"num_attention_heads":16,"num_key_value_heads":2,"head_dim":256,
+        \\"num_experts":256,"num_experts_per_tok":8,"moe_intermediate_size":512,"shared_expert_intermediate_size":512,
+        \\"linear_conv_kernel_dim":4,"linear_key_head_dim":128,"linear_num_key_heads":16,"linear_num_value_heads":32,
+        \\"linear_value_head_dim":128,"vocab_size":248168,"max_position_embeddings":262144,"rms_norm_eps":1e-6,
+        \\"layer_types":["linear_attention","linear_attention","linear_attention","full_attention"],
+        \\"rope_parameters":{"mrope_interleaved":true,"mrope_section":[11,11,10],"partial_rotary_factor":0.25,"rope_theta":10000000,"rope_type":"default"}}
+    ;
+    try t.expectError(error.UnsupportedQwenQuantization, geometry.parse(t.allocator, base_flat));
+
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try pathOf(tmp);
+    defer t.allocator.free(dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = base_flat });
+    const why = minicpmo.cudaUnquantizedRefusalForDir(t.io, dir) orelse return error.ExpectedRefusal;
+    try t.expect(std.mem.indexOf(u8, why, "unquantized BF16 MoE is not supported on CUDA") != null);
+
+    const mlx_flat = try std.mem.replaceOwned(u8, t.allocator, base_flat, "\"tie_word_embeddings\":false", "\"tie_word_embeddings\":false,\"quantization\":{\"bits\":4,\"group_size\":64}");
+    defer t.allocator.free(mlx_flat);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = mlx_flat });
+    try t.expect(minicpmo.cudaUnquantizedRefusalForDir(t.io, dir) == null);
+    const gm = try geometry.parse(t.allocator, mlx_flat);
+    try t.expect(gm.moe() and !gm.bf16);
+    try t.expectEqual(@as(usize, 2048), gm.hidden);
+    try t.expectEqual(@as(usize, 4), gm.layers);
+    try t.expectEqual(@as(usize, 256), gm.experts);
+    try t.expectEqual(@as(usize, 8), gm.top_k);
+    try t.expectEqual(@as(usize, 248168), gm.vocab);
+
+    const mo_flat = try std.mem.replaceOwned(u8, t.allocator, base_flat, "\"tie_word_embeddings\":false", "\"tie_word_embeddings\":false,\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"NVFP4\",\"config_groups\":{\"group_0\":{\"weights\":{\"num_bits\":4,\"type\":\"float\",\"group_size\":16}}},\"ignore\":[\"model.language_model.embed_tokens\",\"model.language_model.layers.0.mlp.gate\",\"model.language_model.layers.0.mlp.shared_expert_gate\",\"model.language_model.layers.1.mlp.gate\",\"model.language_model.layers.1.mlp.shared_expert_gate\",\"model.language_model.layers.2.mlp.gate\",\"model.language_model.layers.2.mlp.shared_expert_gate\",\"model.language_model.layers.3.mlp.gate\",\"model.language_model.layers.3.mlp.shared_expert_gate\"]}");
+    defer t.allocator.free(mo_flat);
+    const gmo = try geometry.parse(t.allocator, mo_flat);
+    try t.expect(gmo.moe() and !gmo.bf16);
+}
