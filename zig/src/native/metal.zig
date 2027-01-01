@@ -570,3 +570,7 @@ test "HC-Cascade Metal refusal: early and post-qwen4 families" {
 test "Day-0 opt-in: unclaimed models stay refused without --myelin-day0 and --myelin-day0 preserves flag gates" {
     try day0_metal.checkOptInAndGates(open, prompt_int8_refusal);
 }
+
+test {
+    _ = @import("ltx2_metal_host.zig");
+}

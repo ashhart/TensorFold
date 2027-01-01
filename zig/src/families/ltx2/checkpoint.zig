@@ -18,6 +18,7 @@ pub const Variant = enum {
 
 pub const DiscoveryError = error{
     MissingTransformer,
+    UnsupportedDevVariant,
     MissingTextEncoder,
     MissingVideoVae,
     MissingAudioVae,
@@ -79,6 +80,11 @@ pub const Layout = struct {
             .audio_vae = audio,
             .spatial_upscaler = upscaler,
         };
+    }
+
+    /// Refuses non-distilled checkpoints until a validated dev sigma schedule exists.
+    pub fn requireDistilled(self: *const Layout) DiscoveryError!void {
+        if (self.variant != .distilled) return error.UnsupportedDevVariant;
     }
 
     /// Returns the spatial upscaler path or fails if absent (required for two-stage runs).
@@ -236,6 +242,7 @@ test "checkpoint: Layout.discover resolves distilled, dev fallback, and required
     var layout_dev = try Layout.discover(a, io, root);
     defer layout_dev.deinit();
     try std.testing.expectEqual(Variant.dev, layout_dev.variant);
+    try std.testing.expectError(error.UnsupportedDevVariant, layout_dev.requireDistilled());
     try std.testing.expect(layout_dev.video_vae_conv == null);
     try std.testing.expect(layout_dev.video_vae_diff != null);
     try std.testing.expect(layout_dev.spatial_upscaler == null);
@@ -249,6 +256,7 @@ test "checkpoint: Layout.discover resolves distilled, dev fallback, and required
     var layout_dist = try Layout.discover(a, io, root);
     defer layout_dist.deinit();
     try std.testing.expectEqual(Variant.distilled, layout_dist.variant);
+    try layout_dist.requireDistilled();
     try std.testing.expect(layout_dist.video_vae_conv != null);
     try std.testing.expect(layout_dist.video_vae_diff != null);
     _ = try layout_dist.requireSpatialUpscaler();

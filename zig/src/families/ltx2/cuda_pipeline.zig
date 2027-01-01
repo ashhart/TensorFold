@@ -317,6 +317,7 @@ pub fn runPipeline(gpa: std.mem.Allocator, io: std.Io, opts: RunOptions) !StageS
     const shape = try config.Shape.init(opts.width, opts.height, opts.frames, opts.fps, opts.two_stage);
     var layout = try checkpoint.Layout.discover(gpa, io, opts.model_dir);
     defer layout.deinit();
+    try layout.requireDistilled();
 
     var driver = try cuda.Driver.open();
     defer driver.close();
