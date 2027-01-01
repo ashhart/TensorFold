@@ -24,6 +24,10 @@ fn loadAligned(gpa: std.mem.Allocator, d: *const Driver, raw: []const u8) !Modul
     return Module.load(d, aligned);
 }
 
+pub fn supportsPdl(sm: u32) bool {
+    return sm >= 90;
+}
+
 pub const Loaded = struct {
     mods: [3]Module,
     funcs: Funcs,
@@ -42,7 +46,9 @@ pub const Loaded = struct {
             mods[i] = try loadAligned(gpa, d, b);
             n += 1;
         }
-        return .{ .mods = mods, .funcs = try Funcs.load(mods[0], mods[1], mods[2]) };
+        var funcs = try Funcs.load(mods[0], mods[1], mods[2]);
+        funcs.pdl = supportsPdl(d.currentCapability() catch 0);
+        return .{ .mods = mods, .funcs = funcs };
     }
 
     pub fn deinit(l: *Loaded) void {
@@ -85,6 +91,7 @@ pub const Funcs = struct {
     xp_k3_w1_p64: Function,
     xp_k3_w2_p64: Function,
     rms_norm_f32_to_bf16: Function,
+    pdl: bool = false,
 
     pub fn load(m_dense: Module, m_moe_dec: Module, m_moe_prefill: Module) !Funcs {
         return .{
@@ -127,14 +134,21 @@ pub const Funcs = struct {
 };
 
 pub const Ops = struct {
+    pub fn rotConfig(dim: u32, grid_y: u32, small_batch: bool, pdl: bool) cuda.Config {
+        const tiles = @max(dim >> 7, 1);
+        return if (small_batch)
+            .{ .grid = .{ .x = tiles, .y = grid_y }, .block = .{ .x = 32 }, .pdl = pdl }
+        else
+            .{ .grid = .{ .x = (tiles + 3) / 4, .y = grid_y }, .block = .{ .x = 128 }, .pdl = pdl };
+    }
+
     pub fn rotIn(f: *const Funcs, s: Stream, x: Ref, suh: Ref, x_rot: Ref, rows: u32, K: u32, x_stride: u32) !void {
         var args = Args{};
         args.add(x.ptr);
         args.add(suh.ptr);
         args.add(x_rot.ptr);
         args.add(kt.Exl3RotInArgs{ .rows = rows, .k = K, .x_stride = x_stride });
-        const gx = ((K >> 7) + 3) / 4;
-        try launch(f.rot_in, .{ .grid = .{ .x = gx, .y = rows }, .block = .{ .x = 128 } }, s, &args);
+        try launch(f.rot_in, rotConfig(K, rows, rows <= 16, f.pdl), s, &args);
     }
 
     pub fn rotOut(f: *const Funcs, s: Stream, sums: Ref, svh: Ref, y: Ref, rows: u32, N: u32, y_stride: u32, splits: u32) !void {
@@ -143,8 +157,7 @@ pub const Ops = struct {
         args.add(svh.ptr);
         args.add(y.ptr);
         args.add(kt.Exl3RotOutArgs{ .rows = rows, .n = N, .y_stride = y_stride, .splits = splits });
-        const gx = ((N >> 7) + 3) / 4;
-        try launch(f.rot_out, .{ .grid = .{ .x = gx, .y = rows }, .block = .{ .x = 128 } }, s, &args);
+        try launch(f.rot_out, rotConfig(N, rows, rows <= 16, f.pdl), s, &args);
     }
 
     pub fn rotOutRelu2RotIn(f: *const Funcs, s: Stream, sums: Ref, svh_w1: Ref, suh_w2: Ref, act_rot: Ref, rows: u32, N: u32, splits: u32, clamp_scale: f32) !void {
@@ -154,11 +167,10 @@ pub const Ops = struct {
         args.add(suh_w2.ptr);
         args.add(act_rot.ptr);
         args.add(kt.Exl3Relu2RotArgs{ .rows = rows, .n = N, .splits = splits, .clamp_scale = clamp_scale });
-        const gx = ((N >> 7) + 3) / 4;
-        try launch(f.rot_out_relu2_rot_in, .{ .grid = .{ .x = gx, .y = rows }, .block = .{ .x = 128 } }, s, &args);
+        try launch(f.rot_out_relu2_rot_in, rotConfig(N, rows, rows <= 16, f.pdl), s, &args);
     }
 
-    fn chooseSplits(N: u32, K: u32) u32 {
+    pub fn chooseSplits(N: u32, K: u32) u32 {
         const k_tiles = K >> 4;
         if (N >= 4096) return 1;
         if (N >= 2048 and k_tiles >= 8) return 2;
@@ -176,7 +188,7 @@ pub const Ops = struct {
             (if (rows <= 4) f.k3_small_m4 else if (rows <= 8) f.k3_small_m8 else f.k3_small)
         else
             (if (rows <= 4) f.k4_small_m4 else if (rows <= 8) f.k4_small_m8 else f.k4_small);
-        try launch(fn_k, .{ .grid = .{ .x = w.N >> 5, .y = 1, .z = splits }, .block = .{ .x = 128 } }, s, &args);
+        try launch(fn_k, .{ .grid = .{ .x = w.N >> 5, .y = 1, .z = splits }, .block = .{ .x = 128 }, .pdl = f.pdl }, s, &args);
     }
 
     fn runMatmulP64(f: *const Funcs, s: Stream, x_rot: Ref, w: Exl3DenseWeight, sums: Ref, rows: u32, splits: u32) !void {
@@ -186,7 +198,7 @@ pub const Ops = struct {
         args.add(sums.ptr);
         args.add(kt.Exl3DenseArgs{ .rows = rows, .n = w.N, .k = w.K, .splits = splits, .ks = w.ks, .ns = w.ns });
         const fn_k = if (w.bits == 3) f.k3_p64 else f.k4_p64;
-        try launch(fn_k, .{ .grid = .{ .x = w.N >> 7, .y = (rows + 63) / 64, .z = splits }, .block = .{ .x = 256 } }, s, &args);
+        try launch(fn_k, .{ .grid = .{ .x = w.N >> 7, .y = (rows + 63) / 64, .z = splits }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
     const prefill_f32_strip: u32 = 1024;
@@ -317,7 +329,7 @@ pub const Ops = struct {
             args.add(scr.where.ptr);
             args.add(scr.bcount.ptr);
             args.add(ma);
-            try launch(f.xp_bucket, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, s, &args);
+            try launch(f.xp_bucket, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
         }
 
         const is_prefill = (rows > 16);
@@ -328,7 +340,7 @@ pub const Ops = struct {
             args.add(scr.bcount.ptr);
             args.add(scr.x_sorted.ptr);
             args.add(ma);
-            try launch(f.xp_gather_x, .{ .grid = .{ .x = (pairs + 3) / 4 }, .block = .{ .x = 128 } }, s, &args);
+            try launch(f.xp_gather_x, .{ .grid = .{ .x = (pairs + 3) / 4 }, .block = .{ .x = 128 }, .pdl = f.pdl }, s, &args);
         }
 
         const max_bkt: u32 = if (is_prefill) @min(mw.e_count + pairs / 64 + 16, pairs) else @min(mw.e_count, pairs);
@@ -343,7 +355,7 @@ pub const Ops = struct {
             args.add(scr.act_rot.ptr);
             args.add(ma);
             const fn_w1 = if (is_k3) f.xp_k3_w1_p64 else f.xp_w1_p64;
-            try launch(fn_w1, .{ .grid = .{ .x = (max_i + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 } }, s, &args);
+            try launch(fn_w1, .{ .grid = .{ .x = (max_i + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
         } else {
             {
                 var args = Args{};
@@ -358,7 +370,7 @@ pub const Ops = struct {
                     (if (rows <= 4) f.xp_k3_w1_m4 else if (rows <= 8) f.xp_k3_w1_m8 else f.xp_k3_w1_m16)
                 else
                     (if (rows <= 4) f.xp_w1_m4 else if (rows <= 8) f.xp_w1_m8 else f.xp_w1_m16);
-                try launch(w1_fn, .{ .grid = .{ .x = max_i >> 5, .y = max_bkt }, .block = .{ .x = 256 } }, s, &args);
+                try launch(w1_fn, .{ .grid = .{ .x = max_i >> 5, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
                 var args = Args{};
@@ -369,7 +381,7 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.act_rot.ptr);
                 args.add(ma);
-                try launch(f.xp_act_rot_in, .{ .grid = .{ .x = ((max_i >> 7) + 3) / 4, .y = pairs }, .block = .{ .x = 128 } }, s, &args);
+                try launch(f.xp_act_rot_in, rotConfig(max_i, pairs, true, f.pdl), s, &args);
             }
         }
 
@@ -383,7 +395,7 @@ pub const Ops = struct {
                 args.add(scr.xp_out.ptr);
                 args.add(ma);
                 const fn_w2 = if (is_k3) f.xp_k3_w2_p64 else f.xp_w2_p64;
-                try launch(fn_w2, .{ .grid = .{ .x = (latent + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 } }, s, &args);
+                try launch(fn_w2, .{ .grid = .{ .x = (latent + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
                 var args = Args{};
@@ -394,7 +406,7 @@ pub const Ops = struct {
                 args.add(rows);
                 args.add(latent);
                 args.add(topk);
-                try launch(f.xp_combine_local, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+                try launch(f.xp_combine_local, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
         } else {
             {
@@ -409,7 +421,7 @@ pub const Ops = struct {
                     (if (rows <= 4) f.xp_k3_w2_m4 else if (rows <= 8) f.xp_k3_w2_m8 else f.xp_k3_w2_m16)
                 else
                     (if (rows <= 4) f.xp_w2_m4 else if (rows <= 8) f.xp_w2_m8 else f.xp_w2_m16);
-                try launch(w2_fn, .{ .grid = .{ .x = latent >> 5, .y = max_bkt }, .block = .{ .x = 256 } }, s, &args);
+                try launch(w2_fn, .{ .grid = .{ .x = latent >> 5, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
                 var args = Args{};
@@ -420,7 +432,7 @@ pub const Ops = struct {
                 args.add(tw.ptr);
                 args.add(scr.lat_sum.ptr);
                 args.add(ma);
-                try launch(f.xp_w2_out_combine, .{ .grid = .{ .x = rows, .y = latent >> 7 }, .block = .{ .x = 32 } }, s, &args);
+                try launch(f.xp_w2_out_combine, .{ .grid = .{ .x = rows, .y = latent >> 7 }, .block = .{ .x = 32 }, .pdl = f.pdl }, s, &args);
             }
         }
     }
@@ -435,7 +447,7 @@ pub const Ops = struct {
         args.add(out_off);
         args.add(out_len);
         args.add(eps);
-        try launch(f.rms_norm_f32_to_bf16, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(f.rms_norm_f32_to_bf16, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 };
 
@@ -446,4 +458,40 @@ test "exl3 CUDA ABI struct sizes match nc_exl3_dense.cu and nc_exl3_moe_common.c
     try std.testing.expectEqual(@as(usize, 32), @sizeOf(kt.Exl3DenseArgs));
     try std.testing.expectEqual(@as(usize, 64), @sizeOf(kt.Exl3ExpertDesc));
     try std.testing.expectEqual(@as(usize, 32), @sizeOf(kt.Exl3MoeArgs));
+}
+
+test "exl3 chooseSplits preserves baseline 0-ULP K-split grouping across all shapes" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 1), Ops.chooseSplits(12288, 3072));
+    try t.expectEqual(@as(u32, 1), Ops.chooseSplits(6144, 4096));
+    try t.expectEqual(@as(u32, 1), Ops.chooseSplits(4096, 4096));
+    try t.expectEqual(@as(u32, 1), Ops.chooseSplits(5120, 4096));
+    try t.expectEqual(@as(u32, 1), Ops.chooseSplits(4096, 128));
+    try t.expectEqual(@as(u32, 2), Ops.chooseSplits(3072, 3072));
+    try t.expectEqual(@as(u32, 2), Ops.chooseSplits(3072, 12288));
+    try t.expectEqual(@as(u32, 2), Ops.chooseSplits(2048, 4096));
+    try t.expectEqual(@as(u32, 4), Ops.chooseSplits(768, 3072));
+    try t.expectEqual(@as(u32, 2), Ops.chooseSplits(3072, 768));
+    try t.expectEqual(@as(u32, 1), Ops.chooseSplits(1024, 128));
+}
+
+test "exl3 rotConfig expands small-batch CTA grid and supportsPdl gates sm_90+" {
+    const t = std.testing;
+    const dec = Ops.rotConfig(4096, 1, true, true);
+    try t.expectEqual(@as(u32, 32), dec.grid.x);
+    try t.expectEqual(@as(u32, 1), dec.grid.y);
+    try t.expectEqual(@as(u32, 32), dec.block.x);
+    try t.expect(dec.pdl);
+
+    const pre = Ops.rotConfig(4096, 64, false, false);
+    try t.expectEqual(@as(u32, 8), pre.grid.x);
+    try t.expectEqual(@as(u32, 64), pre.grid.y);
+    try t.expectEqual(@as(u32, 128), pre.block.x);
+    try t.expect(!pre.pdl);
+
+    try t.expect(!supportsPdl(80));
+    try t.expect(!supportsPdl(89));
+    try t.expect(supportsPdl(90));
+    try t.expect(supportsPdl(120));
+    try t.expect(supportsPdl(121));
 }
