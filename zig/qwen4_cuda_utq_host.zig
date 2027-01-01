@@ -593,3 +593,7 @@ test "CUDA and Metal UTQ mixed tables validate and select two CUDA kernels per p
         try t.expectEqual(want_zc + want_s16, try MS.planBytes(a, std.testing.io, dir, &cp_zc, &c, 16));
     }
 }
+
+test {
+    _ = @import("utq_cuda_launch_host_test.zig");
+}
