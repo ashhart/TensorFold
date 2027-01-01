@@ -1,0 +1,23 @@
+Replies with --drafter in NVFP4 against the same request with "draft": false, four launches; on1 to on8: so many at once; off, off1: "draft": false itself
+greedy off replies 8 equal 8 tokens 1841 tok/round 1.00 accepted/drafted 0 / 0
+greedy off1 replies 8 equal 8 tokens 1841 tok/round 1.00 accepted/drafted 0 / 0
+greedy on1 replies 32 equal 32 tokens 7364 tok/round 2.61 accepted/drafted 4512 / 6595
+greedy on2 replies 32 equal 32 tokens 7364 tok/round 1.83 accepted/drafted 3315 / 6253
+greedy on4 replies 32 equal 32 tokens 7364 tok/round 1.38 accepted/drafted 2010 / 3079
+greedy on8 replies 32 equal 32 tokens 7364 tok/round 1.42 accepted/drafted 2133 / 2860
+seeded off replies 8 equal 8 tokens 1676 tok/round 1.00 accepted/drafted 0 / 0
+seeded off1 replies 8 equal 8 tokens 1676 tok/round 1.00 accepted/drafted 0 / 0
+seeded on1 replies 32 equal 32 tokens 6704 tok/round 2.54 accepted/drafted 4033 / 7087
+seeded on2 replies 32 equal 32 tokens 6704 tok/round 1.55 accepted/drafted 2346 / 4486
+seeded on4 replies 32 equal 32 tokens 6704 tok/round 1.30 accepted/drafted 1528 / 1959
+seeded on8 replies 32 equal 32 tokens 6704 tok/round 1.40 accepted/drafted 1893 / 2821
+differs or failed: []
+
+tensorfold-native verify, with --drafter, eight at once
+TensorFold Bit-Exactness Verification
+  [PASS] repeat_deterministic      256 tokens  0 diffs  sha256:9ad268be9dc9
+  [PASS] drafted_equals_plain      256 tokens  0 diffs  sha256:9ad268be9dc9  (accepted: 229/235 drafted)
+  [PASS] resumed_equals_fresh      256 tokens  0 diffs  sha256:4942f4aca766  (cached: 1724 tok)
+  [PASS] concurrent_equals_solo   2048 tokens  0 diffs  sha256:d414821ec8af  (shared decode >= 69574656 us)
+Verdict: PASS (4/4 checks passed, 0 token diffs)
+Seal SHA-256: 552984539e3fd50e7a9f7a887dc212d9d48cfa843d4326de43fdbbd47358dd84
