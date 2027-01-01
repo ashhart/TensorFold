@@ -181,6 +181,11 @@ pub fn Family(comptime bad_err: anytype) type {
             return root.float32(v, .{ .source = "", .key = "" }, &p) catch bad_err;
         }
 
+        pub fn intValue(comptime T: type, v: Value, range: Ints) E!T {
+            var p: Problem = .{};
+            return root.int(T, v, range, .{ .source = "", .key = "" }, &p) catch bad_err;
+        }
+
         pub fn int(comptime T: type, o: Object, key: []const u8, range: Ints) E!T {
             var p: Problem = .{};
             const r: Reader = .{ .object = o, .source = "", .problem = &p };

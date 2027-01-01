@@ -1,5 +1,7 @@
 //! A Nemotron Omni checkpoint's image side from config.json and preprocessor_config.json: tower and projector.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 
@@ -134,8 +136,7 @@ fn refuse(a: std.mem.Allocator, problem: *[]const u8, why: []const u8) !?Config 
 }
 
 fn object(v: ?Value) ?Object {
-    const x = v orelse return null;
-    return if (x == .object) x.object else null;
+    return read.object(v orelse return null) catch null;
 }
 
 /// The preprocessor's value, else the tower config's.
@@ -150,18 +151,11 @@ fn truthy(v: ?Value) bool {
 }
 
 fn size(v: ?Value) !usize {
-    const x = v orelse return error.BadConfig;
-    if (x != .integer or x.integer < 0) return error.BadConfig;
-    return @intCast(x.integer);
+    return read.intValue(usize, v orelse return error.BadConfig, .{ .min = 0 });
 }
 
 fn float(v: ?Value) !f64 {
-    const x = v orelse return error.BadConfig;
-    return switch (x) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadConfig,
-    };
+    return read.float(v orelse return error.BadConfig);
 }
 
 /// Three numbers as torch.tensor reads them: the JSON's double, then float32.

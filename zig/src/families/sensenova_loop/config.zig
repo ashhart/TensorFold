@@ -1,5 +1,7 @@
 //! SenseNova-Loop config parsing, validation, 56-step execution plan and skipped-tensor policy.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.InvalidConfig);
 
 pub const max_layers: usize = 128;
 pub const max_steps: usize = 128;
@@ -402,22 +404,15 @@ fn reqPosU32(a: std.json.ObjectMap, b: std.json.ObjectMap, key: []const u8) Erro
 }
 
 fn posU32Val(v: std.json.Value) Error!u32 {
-    if (v != .integer or v.integer <= 0) return error.InvalidConfig;
-    return std.math.cast(u32, v.integer) orelse error.InvalidConfig;
+    return read.intValue(u32, v, config_fields.positive_u32);
 }
 
 fn nonNegU32Val(v: std.json.Value) Error!u32 {
-    if (v != .integer or v.integer < 0) return error.InvalidConfig;
-    return std.math.cast(u32, v.integer) orelse error.InvalidConfig;
+    return read.intValue(u32, v, .{ .min = 0, .max = std.math.maxInt(u32) });
 }
 
 fn finiteNum(v: std.json.Value) Error!f64 {
-    const f: f64 = switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |x| x,
-        .number_string => |s| std.fmt.parseFloat(f64, s) catch return error.InvalidConfig,
-        else => return error.InvalidConfig,
-    };
+    const f = read.float(v) catch if (v == .number_string) std.fmt.parseFloat(f64, v.number_string) catch return error.InvalidConfig else return error.InvalidConfig;
     if (!std.math.isFinite(f)) return error.InvalidConfig;
     return f;
 }

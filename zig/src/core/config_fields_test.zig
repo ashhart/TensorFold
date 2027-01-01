@@ -156,3 +156,21 @@ test "field layer: direct integer-to-f32 avoids f64 double rounding" {
     try t.expectEqual(@as(f32, 1.5), try Fam.optFloat32(obj, "absent", .refused, 1.5));
     try t.expectError(error.BadDemoConfig, Fam.maybeFloat32(obj, "s", .refused));
 }
+
+test "field layer: Family.intValue checks type, bounds, and narrowing" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const raw =
+        \\{"ok":7,"zero":0,"neg":-1,"big":256,"flt":1.5,"s":"7","b":true,"none":null}
+    ;
+    const obj = try doc(arena.allocator(), raw);
+    const Fam = f.Family(error.BadDemoConfig);
+    try t.expectEqual(@as(u32, 7), try Fam.intValue(u32, obj.get("ok").?, f.positive_u32));
+    try t.expectError(error.BadDemoConfig, Fam.intValue(u32, obj.get("zero").?, f.positive_u32));
+    try t.expectError(error.BadDemoConfig, Fam.intValue(u32, obj.get("neg").?, f.positive_u32));
+    try t.expectEqual(@as(u32, 0), try Fam.intValue(u32, obj.get("zero").?, .{ .min = 0, .max = std.math.maxInt(u32) }));
+    try t.expectError(error.BadDemoConfig, Fam.intValue(u8, obj.get("big").?, .{ .min = 0 }));
+    for ([_][]const u8{ "flt", "s", "b", "none" }) |k| {
+        try t.expectError(error.BadDemoConfig, Fam.intValue(u32, obj.get(k).?, f.positive_u32));
+    }
+}

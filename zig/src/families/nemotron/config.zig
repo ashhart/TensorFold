@@ -1,5 +1,7 @@
 //! Nemotron-H dimensions from config.json, one Config for every backend, checked against the shapes our kernels serve.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 const bolt_checks = @import("config_bolt.zig");
 
 pub const Kind = enum { mamba, moe, attention };
@@ -219,21 +221,15 @@ pub const Config = struct {
 };
 
 pub fn int(obj: std.json.ObjectMap, key: []const u8) !usize {
-    const v = obj.get(key) orelse {
+    if (!obj.contains(key)) {
         std.log.err("config.json has no {s}", .{key});
         return error.BadConfig;
-    };
-    if (v != .integer) return error.BadConfig;
-    return std.math.cast(usize, v.integer) orelse error.BadConfig;
+    }
+    return read.int(usize, obj, key, .{ .min = 0 });
 }
 
 fn number(v: std.json.Value) !f64 {
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        .object => |o| inf(o) orelse error.BadConfig, // an infinite limit, as {"__float__": "Infinity"}
-        else => error.BadConfig,
-    };
+    return read.float(v) catch if (v == .object) inf(v.object) orelse error.BadConfig else error.BadConfig; // an infinite limit, as {"__float__": "Infinity"}
 }
 
 fn inf(o: std.json.ObjectMap) ?f64 {
