@@ -23,29 +23,53 @@ struct RouteArgs {
   float routed_scale;
 };
 
-// Embed token IDs and replicate across 3 wide residual streams: streams[r, s, d] = tok_emb[ids[r], d]. Grid: ((D/4 +
+// Barrierless 32-thread top-k router (float4 coalesced fast path for E=512, bias preload + PDL).
 extern "C" __global__ void __launch_bounds__(32) nc_router_topk(
     const float* __restrict__ logits,
     const float* __restrict__ bias,
     uint32_t* __restrict__ topk_ids,
     float* __restrict__ topk_w,
     RouteArgs a) {
+  qmm_frag::grid_launch();
   const uint32_t r = blockIdx.x;
   const uint32_t lane = threadIdx.x;
   const float* lr = logits + static_cast<uint64_t>(r) * a.experts;
+  const bool vec512 = (a.experts == 512u) && (((reinterpret_cast<uintptr_t>(lr) | reinterpret_cast<uintptr_t>(bias)) & 15u) == 0u);
   float keys[16], scores[16];
+  if (vec512) {
+    float4 bv4[4];
 #pragma unroll
-  for (uint32_t j = 0; j < 16u; ++j) {
-    const uint32_t id = lane + (j << 5);
-    if (id < a.experts) {
-      const float sc = nc_sigmoid(lr[id]);
-      float ky = sc + bias[id];
-      if (isnan(ky)) ky = INFINITY;
-      keys[j] = ky;
-      scores[j] = sc;
-    } else {
-      keys[j] = -INFINITY;
-      scores[j] = 0.0f;
+    for (uint32_t c = 0u; c < 4u; ++c) bv4[c] = __ldg(reinterpret_cast<const float4*>(bias) + c * 32u + lane);
+    qmm_frag::grid_wait();
+#pragma unroll
+    for (uint32_t c = 0u; c < 4u; ++c) {
+      const float4 lv = reinterpret_cast<const float4*>(lr)[c * 32u + lane];
+      const float la[4] = { lv.x, lv.y, lv.z, lv.w };
+      const float ba[4] = { bv4[c].x, bv4[c].y, bv4[c].z, bv4[c].w };
+#pragma unroll
+      for (uint32_t u = 0u; u < 4u; ++u) {
+        const float sc = nc_sigmoid(la[u]);
+        float ky = sc + ba[u];
+        if (isnan(ky)) ky = INFINITY;
+        keys[c * 4u + u] = ky;
+        scores[c * 4u + u] = sc;
+      }
+    }
+  } else {
+    qmm_frag::grid_wait();
+#pragma unroll
+    for (uint32_t j = 0; j < 16u; ++j) {
+      const uint32_t id = lane + (j << 5);
+      if (id < a.experts) {
+        const float sc = nc_sigmoid(lr[id]);
+        float ky = sc + __ldg(bias + id);
+        if (isnan(ky)) ky = INFINITY;
+        keys[j] = ky;
+        scores[j] = sc;
+      } else {
+        keys[j] = -INFINITY;
+        scores[j] = 0.0f;
+      }
     }
   }
 
@@ -58,7 +82,7 @@ extern "C" __global__ void __launch_bounds__(32) nc_router_topk(
 #pragma unroll
     for (uint32_t j = 0; j < 16u; ++j) {
       const float kv = keys[j];
-      const uint32_t id = lane + (j << 5);
+      const uint32_t id = vec512 ? (((j >> 2) * 32u + lane) * 4u + (j & 3u)) : (lane + (j << 5));
       if (kv > bv || (kv == bv && id < bid)) {
         bv = kv; bid = id; bsc = scores[j];
       }
@@ -70,7 +94,11 @@ extern "C" __global__ void __launch_bounds__(32) nc_router_topk(
       const float osc = __shfl_xor_sync(0xFFFFFFFFu, bsc, off);
       if (ov > bv || (ov == bv && oid < bid)) { bv = ov; bid = oid; bsc = osc; }
     }
-    if ((bid & 31u) == lane) keys[bid >> 5] = -INFINITY;
+    if (vec512) {
+      if (((bid >> 2) & 31u) == lane) keys[(((bid >> 7) & 3u) << 2) | (bid & 3u)] = -INFINITY;
+    } else {
+      if ((bid & 31u) == lane) keys[bid >> 5] = -INFINITY;
+    }
     if (lane == 0u) {
       picked_ids[k] = bid;
       picked_scores[k] = bsc;
@@ -92,6 +120,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_argmax_f32_part(
     const float* __restrict__ logits,
     uint2* __restrict__ parts,
     uint32_t V) {
+  qmm_frag::grid_launch();
   __shared__ float sg_val[8];
   __shared__ uint32_t sg_id[8];
   const uint32_t p = blockIdx.x;
@@ -103,6 +132,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_argmax_f32_part(
   const uint32_t lo = p * chunk;
   const uint32_t hi = (lo + chunk < V) ? (lo + chunk) : V;
   const float* row = logits + static_cast<uint64_t>(r) * V;
+  qmm_frag::grid_wait();
   float bv = -INFINITY;
   uint32_t bid = 0xFFFFFFFFu;
   for (uint32_t i = lo + t; i < hi; i += 256u) {
@@ -132,12 +162,14 @@ extern "C" __global__ void __launch_bounds__(256) nc_argmax_f32_part(
 extern "C" __global__ void __launch_bounds__(128) nc_argmax_f32_join(
     const uint2* __restrict__ parts,
     uint32_t* __restrict__ out) {
+  qmm_frag::grid_launch();
   __shared__ float sg_val[4];
   __shared__ uint32_t sg_id[4];
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
+  qmm_frag::grid_wait();
   const uint2 pr = parts[static_cast<uint64_t>(r) * 128u + t];
   float bv = __uint_as_float(pr.x);
   uint32_t bid = pr.y;
@@ -171,12 +203,14 @@ extern "C" __global__ void __launch_bounds__(256) nc_mtp_prep(
     __nv_bfloat16* __restrict__ cat_out,
     NormArgs a,
     uint32_t half_v) {
+  qmm_frag::grid_launch();
   __shared__ float pe[8], ph[8];
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
   const uint32_t D = a.D, D4 = D >> 2;
+  qmm_frag::grid_wait();
   const uint32_t tok = ids[r];
   const __nv_bfloat16* e_row = (tok < half_v)
       ? (tok_emb_lo + static_cast<uint64_t>(tok) * D)
@@ -382,7 +416,9 @@ extern "C" __global__ void __launch_bounds__(32) nc_router_topk_adaptive(
     uint32_t* __restrict__ topk_ids,
     float* __restrict__ topk_w,
     nc_adaptive::Args a) {
+  qmm_frag::grid_launch();
   const uint64_t r = blockIdx.x;
   if (threadIdx.x != 0u) return;
+  qmm_frag::grid_wait();
   nc_adaptive::fold(topk_ids + r * a.topk, topk_w + r * a.topk, a);
 }
