@@ -18,6 +18,8 @@ const responses = @import("responses.zig");
 const responses_count = @import("responses_count.zig");
 const chat_render = @import("chat_render.zig");
 const anthropic = @import("anthropic.zig");
+const gemini = @import("gemini.zig");
+const gemini_route = @import("gemini_route.zig");
 const ollama = @import("ollama.zig");
 const tokens = @import("tokens.zig");
 const decisions = @import("decisions.zig");
@@ -224,6 +226,8 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/api/show")) return ollama.show(srv, conn, a);
     if (std.mem.eql(u8, route, "/api/ps")) return ollama.ps(srv, conn, a);
     if (std.mem.eql(u8, route, "/api/version")) return ollama.version(srv, conn, a);
+    if (gemini_route.isModelsList(route)) return gemini.models(srv, conn, a);
+    if (gemini_route.isModelSubpath(route)) return gemini.model(srv, conn, a, route);
     if (auth_scope.modelId(route)) |id| return status.model(srv, conn, a, id) catch {};
     if (std.mem.endsWith(u8, route, "/models")) return status.models(srv, conn, a) catch {};
     unknown(conn, a);
@@ -329,16 +333,29 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
     const is_ollama_embeddings = std.mem.eql(u8, route, "/api/embeddings");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
+    const gemini_post = gemini_route.parsePost(a, route) catch return;
+    switch (gemini_post) {
+        .invalid => |msg| {
+            discardBody(conn, a);
+            return gemini_route.sendError(conn, a, 400, msg);
+        },
+        .unknown_action => |msg| {
+            discardBody(conn, a);
+            return gemini_route.sendError(conn, a, 404, msg);
+        },
+        .none, .ok => {},
+    }
+    const is_gemini = gemini_post == .ok;
     if (videos.looksLike(conn.path) and !is_videos) { // malformed video shapes never reach chat or suffix routes
         discardBody(conn, a);
         return videos.reject(conn, a);
     }
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_image_edit and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_input_tokens and !is_render and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_image_edit and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_gemini and !is_responses and !is_input_tokens and !is_render and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
-    const group: api.load_ledger.RouteGroup = if (is_chat or is_render or is_ollama_chat or is_ollama_generate) .chat_completions else if (is_responses or is_input_tokens) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed or is_ollama_embeddings) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
-    const is_text = is_ocr or is_speech or is_anthropic or is_responses or is_input_tokens or is_render or is_decisions or is_systemone or is_chat or is_ollama_chat or is_ollama_generate or std.mem.endsWith(u8, route, "/completions");
+    const group: api.load_ledger.RouteGroup = if (is_chat or is_render or is_ollama_chat or is_ollama_generate or is_gemini) .chat_completions else if (is_responses or is_input_tokens) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed or is_ollama_embeddings) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
+    const is_text = is_ocr or is_speech or is_anthropic or is_gemini or is_responses or is_input_tokens or is_render or is_decisions or is_systemone or is_chat or is_ollama_chat or is_ollama_generate or std.mem.endsWith(u8, route, "/completions");
     const kind: request_gate.RouteKind = .{ .text = is_text, .embedding = is_embedding or is_ollama_embed or is_ollama_embeddings, .rerank = is_rerank, .systemone = is_systemone };
     if (is_videos) { // these refuse before admission, an idle wake or reading the body
         if (srv.config.confidential) return videos.refuseConfidential(conn, a);
@@ -348,7 +365,10 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
     defer conn.lease = null;
-    if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal, false);
+    if (entered.refusal) |refusal| {
+        if (is_gemini) return gemini_route.refuse(conn, a, refusal, false);
+        return refuse(conn, a, is_anthropic, refusal, false);
+    }
     if (is_edit) return speech_edit.post(srv, conn, a, std.mem.eql(u8, route, speech_edit.align_route)) catch {};
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
@@ -370,6 +390,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (is_decisions) return decisions.post(srv, conn, a);
     if (is_systemone) return systemone.post(srv, conn, a);
     if (is_anthropic) return anthropic.post(srv, conn, a);
+    if (is_gemini) return gemini.post(srv, conn, a, gemini_post.ok);
     if (is_input_tokens) return responses_count.post(srv, conn, a);
     if (is_render) return chat_render.post(srv, conn, a);
     if (is_responses) return responses.postGated(srv, conn, a, &entered.held);

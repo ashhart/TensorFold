@@ -15,7 +15,7 @@ pub fn admitWithSwitch(store: ?*auth.Store, conn: *http_conn.Conn, a: Allocator,
     const keys = store orelse return true;
     // OPTIONS skips auth only while routes.dispatch handles none (501); any future OPTIONS route must enforce auth.
     if (std.mem.eql(u8, conn.method, "OPTIONS") or !keys.enabled()) return true;
-    const matched = keys.matchIdentity(a, single(conn, "Authorization"), single(conn, "x-api-key"));
+    const matched = keys.matchIdentityHeaders(a, single(conn, "Authorization"), single(conn, "x-api-key"), single(conn, "x-goog-api-key"));
     if (matched) |m| {
         conn.key_label = m.label;
         conn.key_digest = m.digest;
@@ -34,13 +34,16 @@ pub fn admitWithSwitch(store: ?*auth.Store, conn: *http_conn.Conn, a: Allocator,
     const messages = for ([_][]const u8{ "/v1/messages", "/v1/messages/count_tokens", "/messages", "/messages/count_tokens" }) |p| {
         if (std.mem.eql(u8, path, p)) break true;
     } else false;
+    const gemini = @import("gemini_route.zig").isGeminiPath(conn.path);
     if (matched != null) {
         // a key without this route's scope is refused before its body is read or a parked model wakes
-        @import("auth_scope_reply.zig").deny(conn, messages, .route);
+        if (gemini) @import("gemini_route.zig").denyScope(conn) else @import("auth_scope_reply.zig").deny(conn, messages, .route);
         return false;
     }
     const body = if (messages)
         "{\"type\": \"error\", \"error\": {\"type\": \"authentication_error\", \"message\": \"A valid API key is required\"}}"
+    else if (gemini)
+        @import("gemini_route.zig").unauthenticated_body
     else
         "{\"error\": {\"message\": \"A valid API key is required\", \"type\": \"invalid_request_error\", \"param\": null, \"code\": \"invalid_api_key\"}}";
     conn.close = true;
