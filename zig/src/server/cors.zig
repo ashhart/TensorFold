@@ -12,8 +12,9 @@ fn member(list: []const u8, value: []const u8) bool {
     return false;
 }
 
-/// An SDK header past the fixed list: x-stainless- and a name of letters, digits, '-' and '_' (echoed lowercased).
+/// An SDK header past the fixed list: x-stainless-* or Gemini client headers (echoed lowercased when asked).
 fn sdkHeader(name: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(name, "x-goog-api-key") or std.ascii.eqlIgnoreCase(name, "x-goog-api-client")) return true;
     if (name.len <= sdk_prefix.len or !std.ascii.startsWithIgnoreCase(name, sdk_prefix)) return false;
     for (name) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '_') return false;
     return true;
