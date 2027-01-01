@@ -71,7 +71,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/test_allocator.zig").checks(b);
     @import("zig/build/shared_filtered_tests.zig").checks(b);
     const selected_optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)");
-    @import("zig/build/weight_readout_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/decode_graph_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/verify_seal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
@@ -96,14 +95,12 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/mega_dispatch_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tfdelta_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tier_hud_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/hetero_tp_plan_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cta_raster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tp_reduce_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/stream_load_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/shm_prefix_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefix_tree_cow_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/fluid_bootcard_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/model_check_host.zig").steps(b, selected_optimize orelse .debug);
@@ -181,7 +178,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/geglu_erf_host.zig").steps(b, test_step);
     @import("zig/build/metal_idle_residency_hold_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
-    @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);
     @import("zig/build/batch_invariance_host.zig").steps(b, optimize, test_step);
     @import("zig/build/wsp_readout.zig").steps(b, test_step);
     @import("zig/build/w4a16_gate_up_host.zig").tests(b, test_step);
