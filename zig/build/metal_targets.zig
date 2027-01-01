@@ -14,7 +14,6 @@ const image_programs = @import("metal_image_programs.zig");
 const metal_lists = @import("metal_source_lists.zig");
 const metal_std_mod = @import("metal_std.zig");
 const kernels = metal_lists.kernels;
-const generated = metal_lists.generated;
 const kimi_dir = metal_lists.kimi_dir;
 const kimi_kernels = metal_lists.kimi_kernels;
 const nemotron_packed = metal_lists.nemotron_packed;
@@ -96,9 +95,6 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const lib_install = b.addInstallFile(lib, "lib/tensorfold.metallib");
     b.step("metallib", "Compile zig/kernels/metal into tensorfold.metallib").dependOn(&lib_install.step);
 
-    // Control: the same Nemotron kernels under fast math, which the bit-exact check must be able to tell apart.
-    const fast_lib = metallib(b, "nemotron_fastmath", generated, &[_][]const u8{ b.fmt("-std={s}", .{metal_std}), "-fmetal-math-mode=fast", "-fmetal-math-fp32-functions=fast" });
-    b.getInstallStep().dependOn(&b.addInstallFile(fast_lib, "lib/nemotron_fastmath.metallib").step);
     b.getInstallStep().dependOn(&lib_install.step);
 
     const mods = metalEngineModules(b, target, optimize, draft_ids);

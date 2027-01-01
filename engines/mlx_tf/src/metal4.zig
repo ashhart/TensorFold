@@ -330,6 +330,8 @@ pub const Context = struct {
         objc.send(void, opts, "setLanguageVersion:", .{@as(usize, (major << 16) | minor)});
         if (objc.responds(opts, "setMathMode:")) {
             objc.send(void, opts, "setMathMode:", .{@as(isize, 0)}); // safe IEEE math
+        } else if (objc.responds(opts, "setFastMathEnabled:")) {
+            objc.send(void, opts, "setFastMathEnabled:", .{false}); // macOS 14 safe IEEE math fallback
         }
         if (objc.responds(opts, "setMathFloatingPointFunctions:")) {
             objc.send(void, opts, "setMathFloatingPointFunctions:", .{@backingInt(precision)});

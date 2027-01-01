@@ -160,6 +160,14 @@ test "metal4 lifecycle contract: drain and reset gates check has_metal4 instead 
     try t.expect(std.mem.indexOf(u8, drain_body, "self.has_metal4") != null);
 }
 
+test "metal4 compile contract: safe IEEE math mode with macOS 14 fastMathEnabled=false fallback" {
+    const fn_start = std.mem.indexOf(u8, metal4_src, "pub fn compileSourceVersion(") orelse return error.MissingFn;
+    const fn_end = std.mem.indexOfPos(u8, metal4_src, fn_start, "pub fn makePipeline(") orelse return error.MissingEnd;
+    const body = metal4_src[fn_start..fn_end];
+    try t.expect(std.mem.indexOf(u8, body, "objc.send(void, opts, \"setMathMode:\", .{@as(isize, 0)});") != null);
+    try t.expect(std.mem.indexOf(u8, body, "objc.send(void, opts, \"setFastMathEnabled:\", .{false});") != null);
+}
+
 test "drafter_runtime contract: dispatchQk uses planQkDispatch with qk_64 support and sums_stride clamp" {
     const fn_disp = std.mem.indexOf(u8, runtime_src, "pub fn dispatchQk(") orelse return error.MissingFn;
     const body = runtime_src[fn_disp..];
