@@ -32,7 +32,14 @@ pub const Rotary = struct {
     /// RoPE's inverse frequencies as torch's float32 rows: 1 / theta^(2i / 128) rotated, zero past them (cos 1, sin 0).
     pub fn inverseFrequencies(rot: Rotary) [head_dim / 2]f32 {
         var out: [head_dim / 2]f32 = undefined;
-        const angles: usize = @intFromFloat(rot.partial * @as(f32, head_dim) / 2);
+        const half: f32 = @floatFromInt(head_dim / 2);
+        const scaled = rot.partial * half;
+        const angles: usize = if (!std.math.isFinite(scaled) or scaled <= 0)
+            0
+        else if (scaled >= half)
+            head_dim / 2
+        else
+            @intFromFloat(scaled);
         rope_freq.proportional(@as(f64, rot.theta), head_dim, angles, &out);
         return out;
     }
@@ -450,4 +457,17 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
         if (!equalQuant(q, try quantization(a, other))) return error.UnsupportedLfm3Quantization;
     }
     return .{ .arena = arena, .kind = kind, .context = context, .quant = q };
+}
+
+test "Rotary.inverseFrequencies clamps non-finite and out-of-range partial factors safely" {
+    const half = head_dim / 2;
+    const neg = (Rotary{ .theta = 1_000_000.0, .partial = -1.0 }).inverseFrequencies();
+    const nan = (Rotary{ .theta = 1_000_000.0, .partial = std.math.nan(f32) }).inverseFrequencies();
+    const inf = (Rotary{ .theta = 1_000_000.0, .partial = std.math.inf(f32) }).inverseFrequencies();
+    const over = (Rotary{ .theta = 1_000_000.0, .partial = 4.0 }).inverseFrequencies();
+    const full = (Rotary{ .theta = 1_000_000.0, .partial = 1.0 }).inverseFrequencies();
+    try std.testing.expectEqual(@as(f32, 0.0), neg[0]);
+    try std.testing.expectEqual(@as(f32, 0.0), nan[half - 1]);
+    try std.testing.expectEqual(@as(f32, 0.0), inf[0]);
+    try std.testing.expectEqualSlices(f32, &full, &over);
 }

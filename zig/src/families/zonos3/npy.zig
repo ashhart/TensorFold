@@ -46,10 +46,12 @@ pub fn parse(bytes: []const u8) !Array {
     const long = bytes[6] >= 2;
     const hlen: usize = if (long) std.mem.readInt(u32, bytes[8..12], .little) else std.mem.readInt(u16, bytes[8..10], .little);
     const start: usize = if (long) 12 else 10;
-    if (bytes.len < start + hlen) return error.NotNpy;
+    if (hlen > bytes.len - start) return error.NotNpy;
     const head = bytes[start..][0..hlen];
     if (std.mem.indexOf(u8, head, "'fortran_order': False") == null) return error.UnsupportedNpy;
-    const descr_at = (std.mem.indexOf(u8, head, "'descr': '") orelse return error.NotNpy) + "'descr': '".len;
+    const descr_key = "'descr': '";
+    const descr_at = (std.mem.indexOf(u8, head, descr_key) orelse return error.NotNpy) + descr_key.len;
+    if (head.len - descr_at < 3) return error.NotNpy;
     const descr = head[descr_at..][0..3];
     var a: Array = .{ .kind = undefined, .data = bytes[start + hlen ..] };
     var width: usize = 4;
@@ -57,15 +59,20 @@ pub fn parse(bytes: []const u8) !Array {
         a.kind = .i64;
         width = 8;
     } else return error.UnsupportedNpy;
-    const shape_at = (std.mem.indexOf(u8, head, "'shape': (") orelse return error.NotNpy) + "'shape': (".len;
+    const shape_key = "'shape': (";
+    const shape_at = (std.mem.indexOf(u8, head, shape_key) orelse return error.NotNpy) + shape_key.len;
     const shape_end = std.mem.indexOfScalarPos(u8, head, shape_at, ')') orelse return error.NotNpy;
     var it = std.mem.tokenizeAny(u8, head[shape_at..shape_end], ", ");
+    var elems: usize = 1;
     while (it.next()) |tok| {
         if (a.rank == a.shape.len) return error.UnsupportedNpy;
-        a.shape[a.rank] = try std.fmt.parseInt(usize, tok, 10);
+        const dim = std.fmt.parseInt(usize, tok, 10) catch return error.NotNpy;
+        a.shape[a.rank] = dim;
         a.rank += 1;
+        elems = std.math.mul(usize, elems, dim) catch return error.NotNpy;
     }
-    if (a.data.len != a.numel() * width) return error.NotNpy;
+    const need = std.math.mul(usize, elems, width) catch return error.NotNpy;
+    if (a.data.len != need) return error.NotNpy;
     return a;
 }
 
@@ -85,4 +92,21 @@ test "npy: a version 1 float array" {
     const f = try a.floats(std.testing.allocator);
     defer std.testing.allocator.free(f);
     try std.testing.expectEqualSlices(f32, &vals, f);
+}
+
+test "npy: truncated descr and overflowing shape dimensions are refused" {
+    const bad_heads = [_][]const u8{
+        "{'fortran_order': False, 'descr': '<",
+        "{'descr': '<f4', 'fortran_order': False, 'shape': (4294967296, 4294967296), }",
+        "{'descr': '<i8', 'fortran_order': False, 'shape': (4611686018427387904,), }",
+    };
+    for (bad_heads) |head| {
+        var buf: [160]u8 = undefined;
+        @memcpy(buf[0..6], "\x93NUMPY");
+        buf[6] = 1;
+        buf[7] = 0;
+        std.mem.writeInt(u16, buf[8..10], @intCast(head.len), .little);
+        @memcpy(buf[10..][0..head.len], head);
+        try std.testing.expectError(error.NotNpy, parse(buf[0 .. 10 + head.len]));
+    }
 }
