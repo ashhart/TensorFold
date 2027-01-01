@@ -175,7 +175,7 @@ test "tensorfold_activation_dtype: bfloat16 parses, float32 refuses by name" {
     try testing.expectError(error.UnsupportedActivationDtype, parse(gpa, f32s));
 }
 
-test "GLM FITQ: the quantization block sets the EXL3 kernels' packed layout, and 128s for every cut" {
+test "GLM FITQ: the quantization block sets the EXL3 kernels' packed layout, and 128s for every cut in three and in four" {
     const json = try dsaConfig(testing.allocator, 78, 3, 256, 154880);
     defer testing.allocator.free(json);
     const text = try std.mem.replaceOwned(u8, testing.allocator, json, "\"exl3\", \"codebook\": \"mcg\", \"head_bits\": 16", "\"fitq\", \"manifest\": \"fitq_manifest.json\"");
@@ -183,10 +183,10 @@ test "GLM FITQ: the quantization block sets the EXL3 kernels' packed layout, and
     const c = try parse(testing.allocator, text);
     try testing.expect(c.fitq and c.exl3 and c.exl3_mul1 and c.head_unit == 128);
     try testing.expect(!(try parse(testing.allocator, json)).fitq);
-    for (0..3) |r| {
-        const s = try shard.Share.of(&c, r, 3);
-        for ([_]shard.Span{ s.dense, s.shared, s.vocab }) |x| try testing.expect(x.lo % 128 == 0 and x.hi % 128 == 0);
-    }
+    for ([_]usize{ 3, 4 }) |world| for (0..world) |r| {
+        const s = try shard.Share.of(&c, r, world);
+        for ([_]shard.Span{ s.dense, s.moe, s.shared, s.vocab }) |x| try testing.expect(x.lo % 128 == 0 and x.hi % 128 == 0);
+    };
 }
 
 test "full GLM-5.3 at TP=3: no KDA heads, 22/21/21 DSA heads, 768/640/640 EXL3 expert rows, 704/704/640 shared rows" {
