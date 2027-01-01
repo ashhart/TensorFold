@@ -1,4 +1,4 @@
-# Mistral 5 NemoChonk 95B-A7B (Vulkan & Metal)
+# Mistral 5 NemoChonk 95B-A7B (Vulkan, Metal & CUDA)
 
 This recipe covers running Mistral 5 NemoChonk (`NemoChonk-Nano-95B-A7B-Preview`) bit-exact with its native checkpoint precision, official model-card sampling defaults, context sizing, and tool-calling verification.
 
@@ -8,6 +8,7 @@ This recipe covers running Mistral 5 NemoChonk (`NemoChonk-Nano-95B-A7B-Preview`
 | --- | --- | --- | --- |
 | **Radeon Vulkan** | `engines/vulkan_tf` (`vulkan_tf`) | **Full native serving (`generate`, `model-bench`, `serve`)** | Exact BF16 dense/LM-head/KV + native OCP MXFP4 routed experts + 1-layer MTP tree/copy drafting; requires Vulkan BF16 cooperative matrix support (`VK_KHR_shader_bfloat16`, e.g. RDNA 3.5 / Strix Halo UMA with 64 GiB+ VRAM). GPUs without BF16 WMMA are refused cleanly via `UnsupportedBf16Wmma` with zero FP16 fallback. |
 | **Apple Silicon Metal** | `tensorfold-native` | **Native text serving** | One Metal device. Lossless BF16/LBF11 dense weights, native MXFP4 routed experts, BF16 KV and the checkpoint's own Tree-MTP drafter. |
+| **CUDA (`sm_121`)** | Standalone `tensorfold-nemochonk` (`zig build nemochonk-cuda-serve`) | **Native OpenAI-compatible HTTP/SSE serving (`serve`)** | One CUDA device (verified on NVIDIA GB10 / DGX Spark, `sm_121`); TP=2 (`--tp 2`) exists in the adapter but is not covered by the measurements below. Lossless LBF11 dense weights and LM head, native OCP MXFP4 routed experts, built-in 1-layer MTP linear draft chains + context-copy drafts, and the 0-ULP certified 4-bit proxy LM head screen by default. Optional `--vision` Pixtral tower and `--drafter` external DFlash2; `--drafter` and `--vision` are refused with `--tp 2`. |
 
 ## Checkpoint architecture (`params.json`)
 
@@ -217,6 +218,89 @@ print("PASS tool call:", tcs[0]["id"], tcs[0]["function"]["name"], args)
 ```
 
 For Turn 2, pass the assistant message (including its `tool_calls`) followed by a `{"role": "tool", "tool_call_id": "<id>", "content": "{\"temp_c\": 18, \"condition\": \"clear\"}"}` message; `nemochonk_text.zig` renders it into `[TOOL_RESULTS][TOOL_CONTENT]...[/TOOL_RESULTS]` and continues the conversation with prefix-cache reuse on the shared leading turns.
+
+## CUDA on NVIDIA Blackwell (`tensorfold-nemochonk`)
+
+The standalone native CUDA server builds the SM12.1 fatbins with `nvcc` and embeds them into the binary; no separate fatbin directory or weight conversion is needed at serve time. Point `serve` at the original `mistralai/NemoChonk-Nano-95B-A7B-Preview` directory containing `params.json`, `tekken.json`, `consolidated.safetensors.index.json` and its shards. Dense BF16 matrices are packed losslessly into LBF11 at load time and routed experts stay native MXFP4.
+
+### 1. Build and kernel self-test
+
+Use the Zig version in `.zig-version` (currently `0.17.0`) and a CUDA 13 `nvcc`. Build from the repository root:
+
+```sh
+zig build nemochonk-cuda-serve nemochonk-cuda-check -Doptimize=ReleaseFast \
+  -Dnemochonk-nvcc=/usr/local/cuda-13.0/bin/nvcc -Dnemochonk-sm=121
+```
+
+- `./zig-out/bin/tensorfold-nemochonk` is the HTTP server (`serve MODEL [flags]`).
+- `./zig-out/bin/tf-nemochonk-cuda-check --selftest` runs the synthetic CUDA kernel parity checks without loading the 95B checkpoint (including LBF11 GEMV parity, MXFP4 decode/LUT checks, DSA top-k exactness, and the head-screen 0-ULP and planted-fault controls). Passing it on GB10 does not by itself qualify long-prompt serving; use the served checks below for that.
+
+`libtfgrammar.so` is a dynamically loaded grammar runtime bundled in TensorFold release archives (`lib/` next to the binary); source builds of this target do not compile it. The runs below exported `LD_LIBRARY_PATH` pointing at a release `lib/` directory.
+
+### 2. Serve with the OpenAI-compatible HTTP/SSE server
+
+```sh
+export LD_LIBRARY_PATH=/path/to/tensorfold-release/lib:${LD_LIBRARY_PATH:-}
+./zig-out/bin/tensorfold-nemochonk serve /path/to/NemoChonk-Nano-95B-A7B-Preview \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --name NemoChonk-Nano-95B-A7B \
+  --context 32768 \
+  --parallel 4 \
+  --prompt-cache-gib 0
+```
+
+Family-admitted flags in `zig/src/families/nemochonk/cuda/serve_engine.zig` (unsupported combinations below are refused by name in `refusal()`):
+
+| Flag / switch | Default | Verified behavior on `main` |
+| --- | --- | --- |
+| `--context N` | `16384` | Context window; must be within `1..max_position_embeddings` (1,048,576). Only the DSA layers scale KV/indexer cache with context. |
+| `--parallel N` | `1` when unset | Requested lane count (`1..8` effective; `requestedLanes` caps at 8). Boot log prints the active lane count. |
+| `--prompt-cache-gib F` | `1` GiB | Prefix-state cache budget (`0..1024`); pass `0` for cold-cache benchmarks. |
+| `--checkpoint-slots N` | unset | Nonnegative snapshot slots. |
+| `--no-drafts` | drafts on | Sets `drafts = false` (plain target baseline). Requests also accept `"draft": false` to measure plain decode on a drafting-enabled server. |
+| `--drafter DIR` | unset | External DFlash2 checkpoint (`--drafter .../NemoChonk-Nano-95B-A7B-DFlash2`); mutually exclusive with built-in MTP. Refused with `--tp 2`. |
+| `--tp 1` / `--tp 2` | `--tp 1` | `--tp` must be `1` or `2`. With `--tp 2`, both `--drafter` and `--vision` are refused, and launch requires NCCL/rendezvous environment (`NCCL_COMM_ID`). Not measured here. |
+| `--vision` | off | Loads the Pixtral CUDA tower (`--vision-image-tokens`, `--vision-max-images`, `--vision-urls` also admitted). Refused with `--tp 2`. |
+| `TF_NEMOCHONK_MTP` | `1` when MTP weights exist | `0` turns off the built-in MTP head only; context-copy drafts are still admitted by `modelFacts`. See [environment reference](../environment.md). |
+| `TF_NEMOCHONK_HEAD_SCREEN` | `1` | `0` disables the 0-ULP certified 4-bit shadow proxy LM head and evaluates the full LBF11 head. |
+| `TF_NEMOCHONK_GRAPHS` | `1` | `0` forces eager launches instead of CUDA graph replay for steady decode. |
+
+Unlike `vulkan_tf serve`, the native CUDA server's default sampling is the model-card setting (`temperature=1.0`, `top_p=1.0`, `min_p=0.005` on the boot line). Pass `"temperature": 0.0` per request for greedy parity checks. Thinking is on by default; `"chat_template_kwargs": {"enable_thinking": false}` switches thinking off.
+
+At `--context 32768 --parallel 4`, one GB10 boot reported `54.22 GiB` packed LBF11 + MXFP4 weights and `56.70 GiB` total device allocation (`weights + state + scratch`, `mtp=true`, `graphs=true`); budget unified memory for roughly 57 GiB resident before concurrency headroom and prefix snapshots.
+
+### 3. Measured GB10 numbers and drafter choice
+
+Measured on one NVIDIA GB10 (`sm_121`, ~273 GB/s peak LPDDR5X bandwidth, 128 GiB unified memory), Zig `0.17.0`, `nvcc` CUDA `13.0` (`-Dnemochonk-sm=121`), checkpoint `mistralai/NemoChonk-Nano-95B-A7B-Preview` at revision `9cd610c3f4de49ebdaed5ca745acee74757713d6`. Server binary built from `main` commit `157f6a34a5cc129de1170fe406f85cfdf6228f11` (the same NemoChonk CUDA sources as `7b05e03906`); each row is a fresh server started with `--context 32768 --parallel 4 --prompt-cache-gib 0`. Requests used the four non-logprobs prompts of `tools/receipt_prompts.json` (`max_tokens` 128 greedy prose/code/reasoning and 64 seeded at `temperature=0.8`), two timed rounds per arm after one warm-up; aggregate decode tok/s is `sum(tokens) / sum(decode_s)` per round.
+
+| Configuration | Plain (`"draft": false`) aggregate tok/s | Drafted (`"draft": true`) aggregate tok/s | Notes |
+| --- | ---: | ---: | --- |
+| Default (`main` MTP + copy drafts + head screen on) | **32.47** (`32.46–32.50`) | **51.13** (`50.92–51.28`) | Greedy prompt tok/s: prose `45.2–46.2`, code `51.4–51.6`, reasoning `62.7–63.0`; seeded `~44.2`. Greedy and seeded `token_sha256` equal between drafted and plain. |
+| `TF_NEMOCHONK_HEAD_SCREEN=0` (v1.5.0-like plain head path) | **30.11** (`29.95–30.27`) | **49.90** (`49.85–49.95`) | Head screen is a net win on plain GB10 decode too (~7.5%); drafted greedy unchanged within noise. |
+| External DFlash2 (`--drafter .../NemoChonk-Nano-95B-A7B-DFlash2`) | **32.34** (`32.29–32.40`) | **34.99** (`34.97–35.01`) | Large drafted regression on GB10: `prose_greedy` drops to **22.19 tok/s** (below plain ~32.7 tok/s), `code_greedy` `40.54`, `reasoning_greedy` `49.11`. Keep default built-in MTP on GB10. |
+
+Earlier tag `v1.5.0` (`63932098`) on the same machine and prompts measured ~`30.12` plain and ~`50.03` drafted aggregate tok/s, so updating an older release server to current `main` improves both plain and drafted decode with identical greedy and seeded token hashes.
+
+Concurrent serving measured with `tools/bench_concurrent.py` against `--context 131072 --parallel 4 --prompt-cache-gib 8` (`--tokens 256 --reps 2 --temperatures 0 --levels 1,4 --alone --serial`):
+
+| Prompt | C=1 aggregate tok/s | C=4 aggregate tok/s (per stream) | Exactness (`alone` / `serial`) |
+| --- | ---: | ---: | --- |
+| `code` | `54.2` | **`121.0`** (`30.5`) | `alone`: 8 equal, 0 unequal, 0 failed; `serial` vs `"draft": false`: 1 equal, 0 unequal |
+| `chat` (thinking off) | `36.4` | **`102.1`** (`25.7`) | `alone`: 8 equal, 0 unequal, 0 failed; `serial` vs `"draft": false`: 1 equal, 0 unequal |
+
+Decode on GB10 is memory-bandwidth-bound on lossless weights: in an `nsys --cuda-graph-trace=node` capture, GPU kernel busy time covered ~99% of the drafted decode span, LBF11 GEMVs ran at ~207–227 GB/s and MXFP4 expert GEMVs at ~205 GB/s. Adding lossy weight or KV quantization to chase discrete-GPU token rates is not admitted by TensorFold's exactness rules; improve throughput on multi-user boxes via `--parallel` lanes first. On discrete Blackwell cards with much higher memory bandwidth, see the RTX PRO 5000 (`sm_120`) receipts in [NemoChonk CUDA head-screen receipts](../receipts/nemochonk-cuda-head-screen/README.md) and [chunk-parallel DSA top-k receipts](../receipts/nemochonk-cuda-par-topk/README.md).
+
+### 4. Served exactness checks on CUDA
+
+Compare drafted greedy replies against plain decoding on the running CUDA server (`--alone` checks each concurrent reply against its solo run, `--serial` checks solo runs against `"draft": false`):
+
+```sh
+python3 tools/bench_concurrent.py http://127.0.0.1:8000 NemoChonk-Nano-95B-A7B \
+  --tokens 256 --reps 3 --temperatures 0 --levels 1,4 --alone --serial --output concurrent.json
+```
+
+All cells must report `0` unequal and `0` failed. When qualifying a code change, use `tools/perf_receipt.py run` with `--base-bin`/`--head-bin` (and `--draft --check-draft` for drafted paths); its `verify` gate checks identical `token_sha256` against base on every prompt and drafted == plain tokens on the head.
 
 ## Apple Silicon Metal (`tensorfold-native`)
 
