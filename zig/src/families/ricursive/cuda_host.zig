@@ -72,3 +72,7 @@ test "ricursive cuda host rows: a bf16 or NVFP4 model holds its rows and no EXL3
     try testing.expectEqual(@as(usize, 8 * 3), out.host.ctab.len);
     try testing.expectEqual(@as(usize, 8), out.host.at.len);
 }
+
+test {
+    _ = @import("cuda_arena.zig");
+}
