@@ -156,7 +156,8 @@ pub fn fitsLoadLimit(plan_bytes: usize, arena_bytes: usize, tower: usize, limit:
 pub fn chunkHeight(gpa: std.mem.Allocator, c: *const cfg.Config, sc: *const st.Scratch, cap: u32, used: usize, limit: usize, ep: bool) u32 {
     for (prompt_mod.heights) |h| {
         if (ep and h > ep_mod.PROMPT_ROWS) continue;
-        if (used + prompt_mod.chunkBytes(gpa, c, sc, cap, h) <= limit) return h;
+        const total = std.math.add(usize, used, prompt_mod.chunkBytes(gpa, c, sc, cap, h)) catch continue;
+        if (total <= limit) return h;
     }
     return prompt_mod.heights[prompt_mod.heights.len - 1];
 }
@@ -174,15 +175,24 @@ pub const Limit = struct {
     }
 };
 
+fn floatToUsize(v: f64, cap: usize) usize {
+    if (std.math.isNan(v) or v <= 0.0) return 0;
+    if (!std.math.isFinite(v) or v >= @as(f64, @floatFromInt(cap))) return cap;
+    return @intFromFloat(v);
+}
+
 /// 70% of `ram`, or GLM_LOAD_LIMIT_GB's GB (`text`) up to the GPU's working set; text that isn't a number is refused.
 pub fn limitFor(ram: u64, working_set: u64, text: ?[]const u8) error{BadLoadLimit}!Limit {
-    const default: usize = @intFromFloat(@as(f64, @floatFromInt(ram)) / (1 << 30) * 0.7 * 1e9);
+    const default = floatToUsize(@as(f64, @floatFromInt(ram)) / (1 << 30) * 0.7 * 1e9, std.math.maxInt(usize));
     const t = std.mem.trim(u8, text orelse "", " \t");
     if (t.len == 0) return .{ .bytes = default, .default = default };
     const gb = std.fmt.parseFloat(f64, t) catch return error.BadLoadLimit;
     if (!std.math.isFinite(gb) or gb <= 0) return error.BadLoadLimit;
-    const most: f64 = @floatFromInt(@min(ram, working_set));
-    return .{ .bytes = @intFromFloat(@min(gb * 1e9, most)), .default = default, .asked = true, .capped = gb * 1e9 > most };
+    const cap = std.math.cast(usize, @min(ram, working_set)) orelse std.math.maxInt(usize);
+    const most: f64 = @floatFromInt(cap);
+    const asked_bytes = gb * 1e9;
+    const capped = !std.math.isFinite(asked_bytes) or asked_bytes > most;
+    return .{ .bytes = if (capped) cap else floatToUsize(asked_bytes, cap), .default = default, .asked = true, .capped = capped };
 }
 
 /// This Mac's limit (RAM, GPU working set, GLM_LOAD_LIMIT_GB); past the 70% default the log names the panic risk.
@@ -221,6 +231,9 @@ test "the load limit: 70% of RAM, or GLM_LOAD_LIMIT_GB up to the GPU's working s
     try std.testing.expect(most.bytes == ws and most.capped and std.mem.eql(u8, "GLM_LOAD_LIMIT_GB", most.source()));
     for ([_][]const u8{ "abc", "0", "-5", "nan", "inf", "1e400", "12GB" }) |bad| try std.testing.expectError(error.BadLoadLimit, limitFor(ram, ws, bad));
     try std.testing.expectEqual(@as(usize, 0), (try limitFor(0, ws, "100")).bytes); // RAM unknown: nothing loads
+    const huge = try limitFor(std.math.maxInt(u64), std.math.maxInt(u64), "1e305");
+    try std.testing.expectEqual(std.math.maxInt(usize), huge.bytes);
+    try std.testing.expect(huge.capped);
 }
 
 test {
