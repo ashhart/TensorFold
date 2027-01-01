@@ -41,8 +41,7 @@ test "qwen4 standalone prompt: default options give the engine options as before
     vulkan.window = 1;
     try t.expectEqual(admission.Options{ .capacity = 5, .window = 1, .budget = 7 }, try vulkan.engine(7, &p));
     vulkan.expert_cache_bytes = 9;
-    try t.expectError(error.UnsupportedQwen4, vulkan.engine(7, &p));
-    try t.expectEqualStrings("expert_cache_bytes", p.name());
+    try t.expectEqual(admission.Options{ .capacity = 5, .window = 1, .budget = 7, .expert_cache_bytes = 9 }, try vulkan.engine(7, &p));
 }
 
 test "qwen4 standalone prompt: Vulkan validates requested windows before short-context clamping" {
@@ -142,4 +141,62 @@ test "qwen4 standalone prompt: after a stop between any two passes the next prom
         }
     }
     try t.expect(e.healthy());
+}
+
+const standalone = @import("vulkan_qwen4_standalone.zig");
+
+test "qwen4 standalone prompt: matcher admits TFP6 and ModelOpt NVFP4 while leaving other formats alone" {
+    const a = t.allocator;
+    const tfp6_cfg = "{\"model_type\":\"qwen4_moe\"}";
+    const modelopt_mixed = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"MIXED_PRECISION\"}}";
+    const modelopt_wrapped = "{\"model_type\":\"qwen4_moe\",\"text_config\":{\"model_type\":\"qwen4_moe_text\",\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"NVFP4\"}}}";
+    const modelopt_w4a16 = "{\"model_type\":\"qwen4_moe_text\",\"quantization\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"W4A16_NVFP4\"}}";
+    const modelopt_fp8 = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"FP8\"}}";
+    const mlx4_cfg = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"bits\":4,\"group_size\":64}}";
+    const other_cfg = "{\"model_type\":\"qwen3_5_moe\",\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"NVFP4\"}}";
+
+    // TFP6 folders still match only when moe_L00.tffp6 is present.
+    try t.expect(standalone.matchesConfig(a, tfp6_cfg, true));
+    try t.expect(!standalone.matchesConfig(a, tfp6_cfg, false));
+
+    // ModelOpt NVFP4 checkpoints match without moe_L00.tffp6.
+    try t.expect(standalone.matchesConfig(a, modelopt_mixed, false));
+    try t.expect(standalone.matchesConfig(a, modelopt_wrapped, false));
+    try t.expect(standalone.matchesConfig(a, modelopt_w4a16, false));
+
+    // Non-NVFP4 / MLX / other models do not match without TFP6.
+    try t.expect(!standalone.matchesConfig(a, modelopt_fp8, false));
+    try t.expect(!standalone.matchesConfig(a, mlx4_cfg, false));
+    try t.expect(!standalone.matchesConfig(a, other_cfg, false));
+    try t.expect(!standalone.matchesConfig(a, "{bad json", true));
+
+    // Filesystem check via matches().
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(dir);
+    try t.expect(!standalone.matches(a, t.io, dir));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = tfp6_cfg });
+    try t.expect(!standalone.matches(a, t.io, dir));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = modelopt_mixed });
+    try t.expect(standalone.matches(a, t.io, dir));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = tfp6_cfg });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L00.tffp6", .data = "pack" });
+    try t.expect(standalone.matches(a, t.io, dir));
+
+    // Options.engine forwards window and expert_cache_bytes cleanly.
+    var p: standalone.Problem = .{};
+    const opts: standalone.Options = .{
+        .context = 4096,
+        .max_tokens = 32,
+        .device = null,
+        .budget = null,
+        .window = 4,
+        .expert_cache_bytes = 256 << 20,
+    };
+    const eng = try opts.engine(10 << 30, &p);
+    try t.expectEqual(@as(usize, 4096), eng.capacity);
+    try t.expectEqual(@as(usize, 4), eng.window);
+    try t.expectEqual(@as(u64, 10 << 30), eng.budget);
+    try t.expectEqual(@as(u64, 256 << 20), eng.expert_cache_bytes);
 }

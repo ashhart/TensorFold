@@ -145,6 +145,7 @@ pub const Experts = struct {
     /// Gate outputs followed by up outputs.
     halves: vk.Buffer,
     host_ids: []i32,
+    limit_bytes: u64,
     plan: host.Plan,
     pool: host.Pool,
 
@@ -204,6 +205,7 @@ pub const Experts = struct {
             .scales = made[3],
             .halves = made[4],
             .host_ids = host_ids,
+            .limit_bytes = limit,
             .plan = plan,
             .pool = pool,
         };

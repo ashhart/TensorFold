@@ -87,8 +87,11 @@ pub const Gpu = struct {
         }
     };
 
-    /// Vulkan admission accepts only the packed Qwen4 Ultra graph.
-    pub fn usesTfp6(_: std.mem.Allocator, _: std.Io, _: []const u8) bool {
+    /// Vulkan serves packed TFP6 folders when `moe_L00.tffp6` is present, and safetensors NVFP4 otherwise.
+    pub fn usesTfp6(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+        const first = std.fs.path.join(a, &.{ dir, "moe_L00.tffp6" }) catch return false;
+        defer a.free(first);
+        std.Io.Dir.cwd().access(io, first, .{}) catch return false;
         return true;
     }
 
