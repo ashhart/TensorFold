@@ -1,5 +1,8 @@
 //! Native Ergo (1.1T MXFP4) architecture config and synthetic-only validation (#5951).
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadErgoConfig);
+const u32_range: config_fields.Ints = .{ .min = 0, .max = std.math.maxInt(u32) };
 
 pub const Config = struct {
     hidden: u32 = 8192,
@@ -53,24 +56,24 @@ pub const Config = struct {
         const mtype = obj.get("model_type") orelse return error.UnsupportedModelType;
         if (mtype != .string or !std.mem.eql(u8, mtype.string, "ergo")) return error.UnsupportedModelType;
         var c: Config = .{};
-        if (obj.get("hidden_size")) |v| c.hidden = try asU32(v);
-        if (obj.get("num_hidden_layers")) |v| c.layers = try asU32(v);
-        if (obj.get("vocab_size")) |v| c.vocab = try asU32(v);
-        if (obj.get("max_position_embeddings")) |v| c.max_pos = try asU32(v);
-        if (obj.get("num_attention_heads")) |v| c.heads = try asU32(v);
-        if (obj.get("num_key_value_heads")) |v| c.kv_heads = try asU32(v);
-        if (obj.get("head_dim")) |v| c.head_dim = try asU32(v);
-        if (obj.get("local_attention_window")) |v| c.local_window = try asU32(v);
-        if (obj.get("global_attention_every_n_layers")) |v| c.global_every_n = try asU32(v);
-        if (obj.get("first_dense_intermediate_size")) |v| c.dense_inter = try asU32(v);
-        if (obj.get("intermediate_size")) |v| c.shared_inter = try asU32(v);
-        if (obj.get("moe_intermediate_size")) |v| c.moe_inter = try asU32(v);
-        if (obj.get("num_experts")) |v| c.experts = try asU32(v);
-        if (obj.get("num_experts_per_tok")) |v| c.topk = try asU32(v);
-        if (obj.get("num_dense_blocks")) |v| c.num_dense_blocks = try asU32(v);
-        if (obj.get("rope_theta")) |v| c.rope_theta = try asF64(v);
-        if (obj.get("rms_norm_eps")) |v| c.rms_norm_eps = @floatCast(try asF64(v));
-        if (obj.get("routed_scaling_factor")) |v| c.routed_scaling = @floatCast(try asF64(v));
+        c.hidden = try cf.optInt(u32, obj, "hidden_size", .refused, u32_range, c.hidden);
+        c.layers = try cf.optInt(u32, obj, "num_hidden_layers", .refused, u32_range, c.layers);
+        c.vocab = try cf.optInt(u32, obj, "vocab_size", .refused, u32_range, c.vocab);
+        c.max_pos = try cf.optInt(u32, obj, "max_position_embeddings", .refused, u32_range, c.max_pos);
+        c.heads = try cf.optInt(u32, obj, "num_attention_heads", .refused, u32_range, c.heads);
+        c.kv_heads = try cf.optInt(u32, obj, "num_key_value_heads", .refused, u32_range, c.kv_heads);
+        c.head_dim = try cf.optInt(u32, obj, "head_dim", .refused, u32_range, c.head_dim);
+        c.local_window = try cf.optInt(u32, obj, "local_attention_window", .refused, u32_range, c.local_window);
+        c.global_every_n = try cf.optInt(u32, obj, "global_attention_every_n_layers", .refused, u32_range, c.global_every_n);
+        c.dense_inter = try cf.optInt(u32, obj, "first_dense_intermediate_size", .refused, u32_range, c.dense_inter);
+        c.shared_inter = try cf.optInt(u32, obj, "intermediate_size", .refused, u32_range, c.shared_inter);
+        c.moe_inter = try cf.optInt(u32, obj, "moe_intermediate_size", .refused, u32_range, c.moe_inter);
+        c.experts = try cf.optInt(u32, obj, "num_experts", .refused, u32_range, c.experts);
+        c.topk = try cf.optInt(u32, obj, "num_experts_per_tok", .refused, u32_range, c.topk);
+        c.num_dense_blocks = try cf.optInt(u32, obj, "num_dense_blocks", .refused, u32_range, c.num_dense_blocks);
+        c.rope_theta = try cf.optFloat(obj, "rope_theta", .refused, c.rope_theta);
+        c.rms_norm_eps = @floatCast(try cf.optFloat(obj, "rms_norm_eps", .refused, c.rms_norm_eps));
+        c.routed_scaling = @floatCast(try cf.optFloat(obj, "routed_scaling_factor", .refused, c.routed_scaling));
         try c.validate();
         return c;
     }
@@ -87,19 +90,6 @@ pub const Config = struct {
         return mxfp4_bytes + (attn_elems + shared_elems + embed_elems) * 2;
     }
 };
-
-fn asU32(v: std.json.Value) !u32 {
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.BadErgoConfig;
-    return @intCast(v.integer);
-}
-
-fn asF64(v: std.json.Value) !f64 {
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => error.BadErgoConfig,
-    };
-}
 
 /// Synthetic-only sample config: written here, not read from a published checkpoint. `Config{}` repeats its geometry.
 pub const synthetic_sample =
