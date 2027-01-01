@@ -192,28 +192,79 @@ fn wait(fd: Fd, events: i16, deadline: u64) Error!void {
     }
 }
 
-/// Every byte of `bytes` before `deadline`, or `error.Closed` when the peer is gone.
-pub fn sendAll(fd: Fd, bytes: []const u8, deadline: u64) Error!void {
+const Step = union(enum) { bytes: usize, retry, would_block, closed };
+
+fn classifyTransfer(n: isize) Step {
+    if (n > 0) return .{ .bytes = @intCast(n) };
+    if (n < 0) {
+        const err = posix.errno(n);
+        if (err == .INTR) return .retry;
+        if (err == .AGAIN) return .would_block;
+    }
+    return .closed;
+}
+
+/// Opportunistic non-blocking loop: checks deadline before each transfer and skips poll() when ready.
+fn sendAllWith(ctx: anytype, bytes: []const u8) Error!void {
     var at: usize = 0;
     while (at < bytes.len) {
-        try wait(fd, posix.POLL.OUT, deadline);
-        const n = c.send(fd, bytes[at..].ptr, bytes.len - at, nosignal | posix.MSG.DONTWAIT);
-        if (n < 0 and (posix.errno(n) == .INTR or posix.errno(n) == .AGAIN)) continue;
-        if (n <= 0) return error.Closed;
-        at += @intCast(n);
+        if (ctx.expired()) return error.Timeout;
+        switch (ctx.step(bytes[at..])) {
+            .bytes => |n| at += n,
+            .retry => continue,
+            .would_block => try ctx.waitReady(),
+            .closed => return error.Closed,
+        }
     }
+}
+
+fn recvExactWith(ctx: anytype, out: []u8) Error!void {
+    var at: usize = 0;
+    while (at < out.len) {
+        if (ctx.expired()) return error.Timeout;
+        switch (ctx.step(out[at..])) {
+            .bytes => |n| at += n,
+            .retry => continue,
+            .would_block => try ctx.waitReady(),
+            .closed => return error.Closed,
+        }
+    }
+}
+
+/// Every byte of `bytes` before `deadline`, or `error.Closed` when the peer is gone.
+pub fn sendAll(fd: Fd, bytes: []const u8, deadline: u64) Error!void {
+    const Ops = struct {
+        fd: Fd,
+        deadline: u64,
+        fn expired(o: @This()) bool {
+            return nowNs() >= o.deadline;
+        }
+        fn step(o: @This(), slice: []const u8) Step {
+            return classifyTransfer(c.send(o.fd, slice.ptr, slice.len, nosignal | posix.MSG.DONTWAIT));
+        }
+        fn waitReady(o: @This()) Error!void {
+            return wait(o.fd, posix.POLL.OUT, o.deadline);
+        }
+    };
+    return sendAllWith(Ops{ .fd = fd, .deadline = deadline }, bytes);
 }
 
 /// Fills `out` before `deadline`, or `error.Closed` at the end of the stream.
 pub fn recvExact(fd: Fd, out: []u8, deadline: u64) Error!void {
-    var at: usize = 0;
-    while (at < out.len) {
-        try wait(fd, posix.POLL.IN, deadline);
-        const n = c.recv(fd, out[at..].ptr, out.len - at, posix.MSG.DONTWAIT);
-        if (n < 0 and (posix.errno(n) == .INTR or posix.errno(n) == .AGAIN)) continue;
-        if (n <= 0) return error.Closed;
-        at += @intCast(n);
-    }
+    const Ops = struct {
+        fd: Fd,
+        deadline: u64,
+        fn expired(o: @This()) bool {
+            return nowNs() >= o.deadline;
+        }
+        fn step(o: @This(), slice: []u8) Step {
+            return classifyTransfer(c.recv(o.fd, slice.ptr, slice.len, posix.MSG.DONTWAIT));
+        }
+        fn waitReady(o: @This()) Error!void {
+            return wait(o.fd, posix.POLL.IN, o.deadline);
+        }
+    };
+    return recvExactWith(Ops{ .fd = fd, .deadline = deadline }, out);
 }
 
 /// Ends the stream both ways, the descriptor kept: the peer sees `error.Closed`, and `close` still frees it.
@@ -249,4 +300,94 @@ test "stage net: an unknown host is refused, and a connect with no listener time
     const free = try port(l);
     close(l);
     try std.testing.expectError(error.Timeout, connect("127.0.0.1", free, nowNs() + 120 * std.time.ns_per_ms));
+}
+
+test "stage net: opportunistic sendAllWith and recvExactWith honor expired deadlines and skip poll when ready" {
+    const t = std.testing;
+    const MockSend = struct {
+        script: []const Step,
+        idx: usize = 0,
+        waits: usize = 0,
+        now_ns: u64 = 0,
+        deadline_ns: u64 = 1_000,
+        step_ns: u64 = 0,
+        timeout_on_wait: bool = false,
+        fn expired(m: *@This()) bool {
+            const cur = m.now_ns;
+            m.now_ns += m.step_ns;
+            return cur >= m.deadline_ns;
+        }
+        fn step(m: *@This(), _: []const u8) Step {
+            const s = m.script[m.idx];
+            m.idx += 1;
+            return s;
+        }
+        fn waitReady(m: *@This()) Error!void {
+            m.waits += 1;
+            if (m.timeout_on_wait) return error.Timeout;
+        }
+    };
+    const MockRecv = struct {
+        script: []const Step,
+        idx: usize = 0,
+        waits: usize = 0,
+        now_ns: u64 = 0,
+        deadline_ns: u64 = 1_000,
+        step_ns: u64 = 0,
+        fill: u8 = 0x5a,
+        fn expired(m: *@This()) bool {
+            const cur = m.now_ns;
+            m.now_ns += m.step_ns;
+            return cur >= m.deadline_ns;
+        }
+        fn step(m: *@This(), slice: []u8) Step {
+            const s = m.script[m.idx];
+            m.idx += 1;
+            if (s == .bytes) @memset(slice[0..s.bytes], m.fill);
+            return s;
+        }
+        fn waitReady(m: *@This()) Error!void {
+            m.waits += 1;
+        }
+    };
+
+    // 1. Ready multi-chunk send completes with zero poll waits.
+    var s_ready: MockSend = .{ .script = &.{ .{ .bytes = 3 }, .{ .bytes = 5 } } };
+    try sendAllWith(&s_ready, "12345678");
+    try t.expectEqual(@as(usize, 0), s_ready.waits);
+
+    // 2. EAGAIN triggers exactly one waitReady, EINTR retries without waiting.
+    var s_block: MockSend = .{ .script = &.{ .would_block, .retry, .{ .bytes = 4 } } };
+    try sendAllWith(&s_block, "abcd");
+    try t.expectEqual(@as(usize, 1), s_block.waits);
+
+    // 3. Expired deadline on a ready transport returns Timeout before any transfer.
+    var s_expired: MockSend = .{ .script = &.{.{ .bytes = 4 }}, .now_ns = 1_000, .deadline_ns = 1_000 };
+    try t.expectError(error.Timeout, sendAllWith(&s_expired, "abcd"));
+    try t.expectEqual(@as(usize, 0), s_expired.idx);
+    try t.expectEqual(@as(usize, 0), s_expired.waits);
+
+    // 4. Deadline expiring between ready chunks returns Timeout before the next chunk.
+    var s_mid_exp: MockSend = .{ .script = &.{ .{ .bytes = 2 }, .{ .bytes = 2 } }, .now_ns = 900, .deadline_ns = 1_000, .step_ns = 200 };
+    try t.expectError(error.Timeout, sendAllWith(&s_mid_exp, "abcd"));
+    try t.expectEqual(@as(usize, 1), s_mid_exp.idx);
+    try t.expectEqual(@as(usize, 0), s_mid_exp.waits);
+
+    // 5. Timeout on wait and closed propagate cleanly.
+    var s_timeout: MockSend = .{ .script = &.{.would_block}, .timeout_on_wait = true };
+    try t.expectError(error.Timeout, sendAllWith(&s_timeout, "x"));
+    var s_closed: MockSend = .{ .script = &.{.closed} };
+    try t.expectError(error.Closed, sendAllWith(&s_closed, "x"));
+
+    // 6. Recv honors expired deadline on ready transport and skips poll on valid arrival.
+    var buf: [6]u8 = @splat(0);
+    var r_expired: MockRecv = .{ .script = &.{.{ .bytes = 6 }}, .now_ns = 2_000, .deadline_ns = 1_000 };
+    try t.expectError(error.Timeout, recvExactWith(&r_expired, &buf));
+    try t.expectEqual(@as(usize, 0), r_expired.idx);
+    try t.expectEqual(@as(usize, 0), r_expired.waits);
+
+    var r_ready: MockRecv = .{ .script = &.{ .{ .bytes = 2 }, .would_block, .{ .bytes = 4 } } };
+    try recvExactWith(&r_ready, &buf);
+    try t.expectEqual(@as(usize, 1), r_ready.waits);
+    try t.expect(std.mem.allEqual(u8, &buf, 0x5a));
 }

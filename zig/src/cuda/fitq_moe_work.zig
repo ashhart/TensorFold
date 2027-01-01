@@ -3,6 +3,7 @@ const std = @import("std");
 const Driver = @import("driver.zig").Driver;
 const Stream = @import("stream.zig").Stream;
 const DeviceBuffer = @import("memory.zig").DeviceBuffer;
+const host_wait = @import("host_wait.zig");
 const host = @import("fitq_plan.zig");
 const rules = @import("fitq_moe_rules.zig");
 const moe = @import("fitq_moe.zig");
@@ -38,7 +39,9 @@ pub const Owned = struct {
         try buf.upload(0, std.mem.sliceAsBytes(ws));
         if (sbytes > 0) for (dn_signs, 0..) |sg, i| try buf.copyFrom(wbytes + i * words * 4, sg, words * 4, s.handle);
         if (mixed) try buf.upload(wbytes + sbytes, of);
-        try s.synchronize();
+        var waiter: host_wait.Waiter = .{};
+        defer waiter.deinit();
+        try waiter.synchronize(s);
         gk.signs = gu_signs[0];
         gk.w = buf.ptr;
         dk.w = buf.ptr + e * @sizeOf(moe.W);
@@ -117,7 +120,8 @@ pub const Work = struct {
         }
         w.buf = try DeviceBuffer.alloc(d, pos);
         errdefer w.buf.free();
-        try w.buf.upload(w.off[@backingInt(Part.ks_cnt)], std.mem.asBytes(&@as([ks_slots]u32, @splat(0))));
+        const ks_cnt: DeviceBuffer = .{ .d = d, .ptr = w.at(.ks_cnt), .len = ks_slots * 4, .borrowed = true };
+        try ks_cnt.fill8(0, null);
         return w;
     }
 
