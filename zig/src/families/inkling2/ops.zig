@@ -180,9 +180,9 @@ pub fn mixRoles(k: *const Kernels, s: cuda.Stream, roles: []const MixArgs) !void
     try go(narrowMix(k, roles[0].rows, roles[0].c, true), s, .{ .x = @intCast(roles[0].rows), .z = @intCast(roles.len) }, 512, &a);
 }
 
-/// The 64x16 prompt kernel serves SM120 only, where it was timed; every other SM keeps the staged 32x16 kernel.
+/// The 64x16 prompt kernel serves SM120 and DGX Spark GB10 (SM121); other SMs keep staged 32x16.
 pub fn servesPrompt64x16(capability: u32) bool {
-    return capability == 120;
+    return capability == 120 or capability == 121;
 }
 
 /// The kernels as the contract runs them: the 64x16 prompt kernel dispatched on any SM whose image holds it.
