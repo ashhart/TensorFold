@@ -48,7 +48,7 @@ __device__ __forceinline__ float inv_l2(const float (&v)[MOST][8], float eps) {
 }
 
 // One input row's chunks of 8 (zeros past the row), and a scale vector's (fp32, 2 x 16 B a chunk).
-__device__ __forceinline__ void rowOf(const __nv_bfloat16* __restrict__ x, int64_t at, int chunks, float (&v)[MOST][8]) {
+__device__ __forceinline__ void rowOf(const __nv_bfloat16* x, int64_t at, int chunks, float (&v)[MOST][8]) {
 #pragma unroll
     for (int j = 0; j < MOST; ++j) {
         const int c = threadIdx.x + j * NT;
@@ -56,7 +56,7 @@ __device__ __forceinline__ void rowOf(const __nv_bfloat16* __restrict__ x, int64
     }
 }
 
-__device__ __forceinline__ void scaleOf(const float* __restrict__ s, int chunks, float (&v)[MOST][8]) {
+__device__ __forceinline__ void scaleOf(const float* s, int chunks, float (&v)[MOST][8]) {
 #pragma unroll
     for (int j = 0; j < MOST; ++j) {
         const int c = threadIdx.x + j * NT;
@@ -67,7 +67,7 @@ __device__ __forceinline__ void scaleOf(const float* __restrict__ s, int chunks,
     }
 }
 
-__device__ __forceinline__ void normStore(__nv_bfloat16* __restrict__ out, int64_t at, int chunks, float (&v)[MOST][8], float eps) {
+__device__ __forceinline__ void normStore(__nv_bfloat16* out, int64_t at, int chunks, float (&v)[MOST][8], float eps) {
     const float inv = inv_l2(v, eps);
 #pragma unroll
     for (int j = 0; j < MOST; ++j) {
@@ -81,8 +81,8 @@ __device__ __forceinline__ void normStore(__nv_bfloat16* __restrict__ out, int64
 
 // out = bf16(l2(t)), t = point<GATED>(o * sigmoid(g * sg)) over the row's n values (all heads): a block a row.
 template <int R>
-__device__ __forceinline__ void gate_rows(const __nv_bfloat16* __restrict__ o, const __nv_bfloat16* __restrict__ g, long long g_ld,
-                                          const float* __restrict__ sg, __nv_bfloat16* __restrict__ out, int n, float eps) {
+__device__ __forceinline__ void gate_rows(const __nv_bfloat16* o, const __nv_bfloat16* g, long long g_ld,
+                                          const float* sg, __nv_bfloat16* out, int n, float eps) {
     const int64_t r = blockIdx.x;
     const int chunks = n / 8;
     float ov[MOST][8], gv[MOST][8], sv[MOST][8];
@@ -98,9 +98,9 @@ __device__ __forceinline__ void gate_rows(const __nv_bfloat16* __restrict__ o, c
 
 // out = bf16(l2(m)), m = point<PROD>(silu(gs) us), gs = point<GS>(g sug), us = point<US>(u suu): dory.py's MLP.
 template <int R>
-__device__ __forceinline__ void swiglu_rows(const __nv_bfloat16* __restrict__ g, long long g_ld, const __nv_bfloat16* __restrict__ u,
-                                            long long u_ld, const float* __restrict__ sug, const float* __restrict__ suu,
-                                            __nv_bfloat16* __restrict__ out, int n, float eps) {
+__device__ __forceinline__ void swiglu_rows(const __nv_bfloat16* g, long long g_ld, const __nv_bfloat16* u,
+                                            long long u_ld, const float* sug, const float* suu,
+                                            __nv_bfloat16* out, int n, float eps) {
     const int64_t r = blockIdx.x;
     const int chunks = n / 8;
     float gv[MOST][8], uv[MOST][8], sv[MOST][8];
