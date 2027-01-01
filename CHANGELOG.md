@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fail closed with structured JSON 500/503 error responses on request-arena OOM across chat, responses, embeddings, and switch routes (#12995)
+
 - Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
 
 - Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
