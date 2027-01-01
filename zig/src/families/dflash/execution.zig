@@ -124,6 +124,9 @@ fn encode(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation, context: 
     return encodeStreams(ops, g, preparation, &.{.{ .context = context, .anchor = anchor }}, frame, block, given);
 }
 
+/// Streams one batched block pass stacks at most.
+pub const max_streams = 8;
+
 /// A stream of a batched block pass: its context and anchor (its caches are the backend's batch, in stream order).
 pub const Stream = struct { context: op.Context, anchor: u32 };
 
@@ -135,7 +138,7 @@ pub fn encodeStreams(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation
     if (n == 0 or rows > 128 or (n > 1 and given.len > 0)) return error.BadRuntimeBlock;
     var ids: [128]u32 = @splat(c.mask);
     var positions: [128]u64 = undefined;
-    var contexts: [8]op.Context = undefined;
+    var contexts: [max_streams]op.Context = undefined;
     if (n > contexts.len) return error.BadRuntimeBlock;
     for (streams, 0..) |s, k| {
         contexts[k] = s.context;
@@ -250,6 +253,7 @@ pub fn absorbBlocks(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation,
     const head_metric = if (comptime @import("builtin").os.tag == .macos) metrics.phase(.draft_head) else {};
     defer if (comptime @import("builtin").os.tag == .macos) head_metric.end();
     try ops.vtable.lattices(ops.ptr, frame, output.head, output.projected, g.config, block, out);
+    errdefer for (out) |*l| l.deinit();
     for (out) |l| try l.check(g.config);
 }
 

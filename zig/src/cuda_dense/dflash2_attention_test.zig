@@ -96,7 +96,7 @@ test "32 query heads over 2 key heads run as two launches, each over its own hal
     Device.small = o.small.ptr;
 
     const y: u64 = 0x9000000;
-    try attention.attend(&o, .{ .cache = 1, .begin = 0, .end = 5 }, 0, c.block, 0x5000, 0x6000, 0x7000, y);
+    try attention.attend(&o, &.{.{ .cache = 1, .begin = 0, .end = 5 }}, 0, c.block, 0x5000, 0x6000, 0x7000, y);
 
     try t.expectEqual(@as(usize, 5), Device.gathered); // the block's q, k and v, then the kept keys and values
     for ([_]u64{ 0x5000, 0x6000, 0x7000, keys[0].ptr, values[0].ptr }, Device.gathers[0..5]) |from, g| try t.expectEqual(from, g[0]);
