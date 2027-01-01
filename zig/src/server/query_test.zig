@@ -65,3 +65,39 @@ test "ocr query: pydantic boolean words" {
     for (no) |w| try t.expectEqual(false, query.boolean(w).?);
     for (neither) |w| try t.expect(query.boolean(w) == null);
 }
+
+test "ocr query: plain lookups and malformed escapes allocate nothing; escaped values make one exact allocation" {
+    var fail = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    try t.expectEqualStrings("plain_val", (try query.get(fail.allocator(), "/ocr?a=1&key=plain_val&b=2", "key")).?);
+    try t.expectError(error.Malformed, query.get(fail.allocator(), "/ocr?key=abc%2Gdef", "key"));
+    try t.expectError(error.Malformed, query.get(fail.allocator(), "/ocr?key=abc%2", "key"));
+    try t.expectEqual(@as(usize, 0), fail.alloc_index);
+
+    var one = t.FailingAllocator.init(t.allocator, .{ .fail_index = 1 });
+    const decoded = (try query.get(one.allocator(), "/ocr?key=hello+world%21%2Ftail", "key")).?;
+    defer one.allocator().free(decoded);
+    try t.expectEqualStrings("hello world!/tail", decoded);
+    try t.expectEqual(@as(usize, 1), one.alloc_index);
+
+    // Exhaustive 256-byte percent decode check (upper and lower hex).
+    const hex_hi = "0123456789ABCDEF";
+    const hex_lo = "0123456789abcdef";
+    for (0..256) |v| {
+        const b: u8 = @intCast(v);
+        const hi = b >> 4;
+        const lo = b & 0x0f;
+        var up = "/q?k=%00".*;
+        up[6] = hex_hi[hi];
+        up[7] = hex_hi[lo];
+        const got_up = (try query.get(t.allocator, &up, "k")).?;
+        defer t.allocator.free(got_up);
+        try t.expectEqualSlices(u8, &.{b}, got_up);
+
+        var dn = "/q?k=%00".*;
+        dn[6] = hex_lo[hi];
+        dn[7] = hex_lo[lo];
+        const got_dn = (try query.get(t.allocator, &dn, "k")).?;
+        defer t.allocator.free(got_dn);
+        try t.expectEqualSlices(u8, &.{b}, got_dn);
+    }
+}
