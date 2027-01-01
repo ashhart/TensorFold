@@ -48,6 +48,18 @@ pub const dsa_topk_par_chunks: u32 = 64;
 pub const dsa_topk_par_thresh: u32 = 8192;
 pub const dsa_topk_par_row_bytes: usize = 9216;
 
+pub fn seqPdl(k: anytype) bool {
+    const T = switch (@typeInfo(@TypeOf(k))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(k),
+    };
+    return if (@hasField(T, "pdl")) k.pdl else false;
+}
+
+pub fn dsaTopkParGrid(rows: u32, pdl: bool) cuda.Config {
+    return .{ .grid = .{ .x = dsa_topk_par_chunks, .y = rows }, .block = .{ .x = 256 }, .pdl = pdl };
+}
+
 /// Device buffers of one DSA layer's indexer selection.
 pub const IxRefs = struct { q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, topk_idx: Ref, topk_scr: Ref };
 
@@ -97,7 +109,7 @@ pub const Ops = struct {
         args.add(wl.ptr);
         args.add(rt.ptr);
         args.add(a);
-        try launch(k.wide_write, .{ .grid = .{ .x = (a.D + 255) / 256, .y = a.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.wide_write, .{ .grid = .{ .x = (a.D + 255) / 256, .y = a.rows }, .block = .{ .x = 256 }, .pdl = seqPdl(k) }, s, &args);
     }
 
     pub fn addRmsNorm(k: anytype, s: Stream, res: Ref, upd: Ref, extra: ?Ref, w: Ref, y: Ref, wa: WideArgs) !void {
@@ -110,7 +122,7 @@ pub const Ops = struct {
         args.add(w.ptr);
         args.add(y.ptr);
         args.add(a);
-        try launch(k.add_rms_norm, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.add_rms_norm, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 }, .pdl = seqPdl(k) }, s, &args);
     }
 
     pub fn layerNorm(k: anytype, s: Stream, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, na: NormArgs) !void {
@@ -120,7 +132,7 @@ pub const Ops = struct {
         args.add(b.ptr);
         args.add(y.ptr);
         args.add(na);
-        try launch(k.layer_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.layer_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 }, .pdl = seqPdl(k) }, s, &args);
     }
 
     pub fn mtpPrep(k: anytype, s: Stream, ids: Ref, tok_emb_lo: Ref, tok_emb_hi: Ref, h_in: Ref, ne: Ref, nh: Ref, cat: Ref, rows: u32, na: NormArgs, half_v: u32) !void {
@@ -145,7 +157,7 @@ pub const Ops = struct {
         args.add(w2.ptr);
         args.add(y2.ptr);
         args.add(na);
-        try launch(k.dual_rms_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dual_rms_norm, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 }, .pdl = seqPdl(k) }, s, &args);
     }
 
     pub fn gdpDec(k: anytype, s: Stream, qkvg: Ref, y: Ref, gseg: Ref, nseg: u32, gst: GdpState, gw: GdpWeights, ga: GdpArgs) !void {
@@ -190,6 +202,7 @@ pub const Ops = struct {
         a1.add(ga);
         try launch(k.gdp_conv, .{ .grid = .{ .x = ga.h_num, .y = nseg }, .block = .{ .x = 256 } }, s, &a1);
 
+        const pdl = seqPdl(k);
         var a2 = Args{};
         a2.add(qkvg.ptr);
         a2.add(gdp_gb.ptr);
@@ -197,7 +210,7 @@ pub const Ops = struct {
         a2.add(gseg.ptr);
         a2.add(gst);
         a2.add(ga);
-        try launch(k.gdp_state, .{ .grid = .{ .x = ga.h_num, .y = nseg }, .block = .{ .x = 512 } }, s, &a2);
+        try launch(k.gdp_state, .{ .grid = .{ .x = ga.h_num, .y = nseg }, .block = .{ .x = 512 }, .pdl = pdl }, s, &a2);
 
         var a3 = Args{};
         a3.add(gdp_u.ptr);
@@ -205,22 +218,23 @@ pub const Ops = struct {
         a3.add(y.ptr);
         a3.add(ga.eps);
         a3.add(ga.h_num);
-        try launch(k.gdp_onorm, .{ .grid = .{ .x = (ga.h_num + 3) / 4, .y = rows }, .block = .{ .x = 128 } }, s, &a3);
+        try launch(k.gdp_onorm, .{ .grid = .{ .x = (ga.h_num + 3) / 4, .y = rows }, .block = .{ .x = 128 }, .pdl = pdl }, s, &a3);
     }
 
     pub fn gdpChunkMma(k: anytype, s: Stream, qkvg: Ref, scr: Ref, gdp_u: Ref, o_norm: Ref, y: Ref, gst: GdpState, gw: GdpWeights, ca: GdpChunkArgs) !void {
+        const pdl = seqPdl(k);
         var a1 = Args{};
         a1.add(qkvg.ptr);
         a1.add(scr.ptr);
         a1.add(gst);
         a1.add(gw);
         a1.add(ca);
-        try launch(k.gdp_chunk_qkv, .{ .grid = .{ .x = ca.h_num, .y = ca.nc }, .block = .{ .x = 128 } }, s, &a1);
+        try launch(k.gdp_chunk_qkv, .{ .grid = .{ .x = ca.h_num, .y = ca.nc }, .block = .{ .x = 128 }, .pdl = pdl }, s, &a1);
 
         var a2 = Args{};
         a2.add(scr.ptr);
         a2.add(ca);
-        try launch(k.gdp_chunk_wy, .{ .grid = .{ .x = ca.h_num, .y = ca.nc }, .block = .{ .x = 128 } }, s, &a2);
+        try launch(k.gdp_chunk_wy, .{ .grid = .{ .x = ca.h_num, .y = ca.nc }, .block = .{ .x = 128 }, .pdl = pdl }, s, &a2);
 
         var a3 = Args{};
         a3.add(qkvg.ptr);
@@ -228,7 +242,7 @@ pub const Ops = struct {
         a3.add(gdp_u.ptr);
         a3.add(gst);
         a3.add(ca);
-        try launch(k.gdp_chunk_recur_mma, .{ .grid = .{ .x = 2, .y = ca.h_num }, .block = .{ .x = 128 } }, s, &a3);
+        try launch(k.gdp_chunk_recur_mma, .{ .grid = .{ .x = 2, .y = ca.h_num }, .block = .{ .x = 128 }, .pdl = pdl }, s, &a3);
 
         var a4 = Args{};
         a4.add(gdp_u.ptr);
@@ -236,7 +250,7 @@ pub const Ops = struct {
         a4.add(y.ptr);
         a4.add(ca.eps);
         a4.add(ca.h_num);
-        try launch(k.gdp_onorm, .{ .grid = .{ .x = (ca.h_num + 3) / 4, .y = ca.rows }, .block = .{ .x = 128 } }, s, &a4);
+        try launch(k.gdp_onorm, .{ .grid = .{ .x = (ca.h_num + 3) / 4, .y = ca.rows }, .block = .{ .x = 128 }, .pdl = pdl }, s, &a4);
     }
 
     pub fn dsaKvIxWrite(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, ln_w: Ref, ln_b: Ref, ix_cache: Ref, mrows: Ref, da: DsaArgs) !void {
@@ -265,7 +279,7 @@ pub const Ops = struct {
         args.add(mrows.ptr);
         args.add(scores.ptr);
         args.add(da);
-        try launch(k.dsa_ix_scores_mma, .{ .grid = .{ .x = (active_len + 63) / 64, .y = (da.rows + 63) / 64 }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_ix_scores_mma, .{ .grid = .{ .x = (active_len + 63) / 64, .y = (da.rows + 63) / 64 }, .block = .{ .x = 256 }, .pdl = seqPdl(k) }, s, &args);
     }
 
     /// The indexer's scores then top-k, `ix_rows_max` rows a chunk; `mma` admits the 16+ row tensor-core scores.
@@ -296,19 +310,20 @@ pub const Ops = struct {
         args.add(mrows.ptr);
         args.add(topk_idx.ptr);
         args.add(da);
-        try launch(k.dsa_ix_topk_fast, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_ix_topk_fast, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 }, .pdl = seqPdl(k) }, s, &args);
     }
 
     /// Chunk-parallel 0-ULP exact Top-K: CUDA-Graph-safe fixed grid, single-CTA fast path on short rows.
     pub fn dsaIxTopkPar(k: anytype, s: Stream, scores: Ref, mrows: Ref, topk_idx: Ref, topk_scr: Ref, da: DsaArgs) !void {
-        const par_cfg = cuda.Config{ .grid = .{ .x = dsa_topk_par_chunks, .y = da.rows }, .block = .{ .x = 256 } };
+        const pdl = seqPdl(k);
+        const par_cfg = dsaTopkParGrid(da.rows, pdl);
         var init_a = Args{};
         init_a.add(scores.ptr);
         init_a.add(mrows.ptr);
         init_a.add(topk_idx.ptr);
         init_a.add(topk_scr.ptr);
         init_a.add(da);
-        try launch(k.dsa_ix_topk_par_init, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &init_a);
+        try launch(k.dsa_ix_topk_par_init, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 }, .pdl = pdl }, s, &init_a);
         for ([_]u32{ 0, 1, 2 }) |pass| {
             var ha = Args{};
             ha.add(scores.ptr);
@@ -335,7 +350,7 @@ pub const Ops = struct {
         args.add(topk_idx.ptr);
         args.add(out.ptr);
         args.add(da);
-        try launch(k.dsa_mqa_prefill_sparse, .{ .grid = .{ .x = da.rows, .y = (da.n_heads + 15) / 16 }, .block = .{ .x = 256 } }, s, &args);
+        try launch(k.dsa_mqa_prefill_sparse, .{ .grid = .{ .x = da.rows, .y = (da.n_heads + 15) / 16 }, .block = .{ .x = 256 }, .pdl = seqPdl(k) }, s, &args);
     }
 
     pub fn dsaMqaDirect(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, mrows: Ref, topk_idx: Ref, out: Ref, da: DsaArgs) !void {

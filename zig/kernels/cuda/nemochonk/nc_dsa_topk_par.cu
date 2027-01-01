@@ -78,7 +78,7 @@ __device__ __forceinline__ void nc_topk_find_bin_desc(
 }
 
 __device__ __forceinline__ void nc_topk_classify4(
-    const float* __restrict__ sr,
+    const float* sr,
     uint32_t j,
     uint32_t c_end,
     bool vec_ok,
@@ -88,10 +88,10 @@ __device__ __forceinline__ void nc_topk_classify4(
     uint32_t& em) {
   float v[4];
   if (vec_ok && j + 4u <= c_end) {
-    const float4 f = __ldg(reinterpret_cast<const float4*>(sr + j));
+    const float4 f = *reinterpret_cast<const float4*>(sr + j);
     v[0] = f.x; v[1] = f.y; v[2] = f.z; v[3] = f.w;
   } else {
-    for (uint32_t k = 0u; k < 4u; ++k) v[k] = (j + k < c_end) ? __ldg(sr + j + k) : 0.0f;
+    for (uint32_t k = 0u; k < 4u; ++k) v[k] = (j + k < c_end) ? sr[j + k] : 0.0f;
   }
   gm = 0u;
   em = 0u;
@@ -104,7 +104,7 @@ __device__ __forceinline__ void nc_topk_classify4(
 }
 
 __device__ __forceinline__ void nc_topk_emit_tiles(
-    const float* __restrict__ sr,
+    const float* sr,
     uint32_t* __restrict__ dst,
     uint32_t* __restrict__ sg_g,
     uint32_t* __restrict__ sg_e,
@@ -166,17 +166,20 @@ __device__ __forceinline__ void nc_topk_emit_tiles(
 
 // 1. Init per-row state, or solve directly in 1 CTA when c_end <= NC_TOPK_PAR_THRESH.
 extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
-    const float* __restrict__ scores,
-    const DsaRow* __restrict__ mrows,
+    const float* scores,
+    const DsaRow* mrows,
     uint32_t* __restrict__ topk_idx,
-    TopkParRow* __restrict__ scr,
+    TopkParRow* scr,
     DsaArgs a) {
   __shared__ uint32_t hist[2048];
   __shared__ uint32_t sg_tot[8], sg_g[8], sg_e[8];
   __shared__ uint32_t sm_chosen, sm_cnt, sm_target;
+  qmm_frag::grid_launch();
 
   const uint32_t r_loc = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r_loc >= a.rows) return;
+  for (uint32_t b = t; b < 2048u; b += 256u) hist[b] = 0u;
+  qmm_frag::grid_wait();
   TopkParRow* row = scr + r_loc;
   if (a.topk == 0u) {
     if (t == 0u) row->done = 1u;
@@ -208,10 +211,9 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
   const uint32_t n4 = vec_ok ? (c_end >> 2) : 0u;
   uint32_t target = a.topk, matched_prefix = 0u, matched_mask = 0u;
 
-  for (uint32_t b = t; b < 2048u; b += 256u) hist[b] = 0u;
   __syncthreads();
   for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-    const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
+    const float4 fv = reinterpret_cast<const float4*>(sr)[j4];
     const uint32_t b0 = nc_topk_f32_ord(fv.x) >> 21u, b1 = nc_topk_f32_ord(fv.y) >> 21u;
     const uint32_t b2 = nc_topk_f32_ord(fv.z) >> 21u, b3 = nc_topk_f32_ord(fv.w) >> 21u;
     if (b0 == b1 && b1 == b2 && b2 == b3) {
@@ -222,7 +224,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
     }
   }
   for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) {
-    atomicAdd(&hist[nc_topk_f32_ord(__ldg(sr + j)) >> 21u], 1u);
+    atomicAdd(&hist[nc_topk_f32_ord(sr[j]) >> 21u], 1u);
   }
   __syncthreads();
   nc_topk_find_bin_desc(hist, sg_tot, sm_chosen, sm_cnt, sm_target, 2048u, target, t, sg, lane);
@@ -234,7 +236,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
     for (uint32_t b = t; b < 2048u; b += 256u) hist[b] = 0u;
     __syncthreads();
     for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-      const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
+      const float4 fv = reinterpret_cast<const float4*>(sr)[j4];
       const uint32_t o0 = nc_topk_f32_ord(fv.x), o1 = nc_topk_f32_ord(fv.y);
       const uint32_t o2 = nc_topk_f32_ord(fv.z), o3 = nc_topk_f32_ord(fv.w);
       if ((o0 & matched_mask) == matched_prefix) atomicAdd(&hist[(o0 >> 10u) & 0x7FFu], 1u);
@@ -243,7 +245,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
       if ((o3 & matched_mask) == matched_prefix) atomicAdd(&hist[(o3 >> 10u) & 0x7FFu], 1u);
     }
     for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) {
-      const uint32_t o = nc_topk_f32_ord(__ldg(sr + j));
+      const uint32_t o = nc_topk_f32_ord(sr[j]);
       if ((o & matched_mask) == matched_prefix) atomicAdd(&hist[(o >> 10u) & 0x7FFu], 1u);
     }
     __syncthreads();
@@ -257,7 +259,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
     for (uint32_t b = t; b < 1024u; b += 256u) hist[b] = 0u;
     __syncthreads();
     for (uint32_t j4 = t; j4 < n4; j4 += 256u) {
-      const float4 fv = __ldg(reinterpret_cast<const float4*>(sr) + j4);
+      const float4 fv = reinterpret_cast<const float4*>(sr)[j4];
       const uint32_t o0 = nc_topk_f32_ord(fv.x), o1 = nc_topk_f32_ord(fv.y);
       const uint32_t o2 = nc_topk_f32_ord(fv.z), o3 = nc_topk_f32_ord(fv.w);
       if ((o0 & matched_mask) == matched_prefix) atomicAdd(&hist[o0 & 0x3FFu], 1u);
@@ -266,7 +268,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
       if ((o3 & matched_mask) == matched_prefix) atomicAdd(&hist[o3 & 0x3FFu], 1u);
     }
     for (uint32_t j = (n4 << 2) + t; j < c_end; j += 256u) {
-      const uint32_t o = nc_topk_f32_ord(__ldg(sr + j));
+      const uint32_t o = nc_topk_f32_ord(sr[j]);
       if ((o & matched_mask) == matched_prefix) atomicAdd(&hist[o & 0x3FFu], 1u);
     }
     __syncthreads();
@@ -284,29 +286,31 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_init(
 
 // 2. Chunk-parallel radix histogram + last-CTA bin selection for pass in {0 (11b), 1 (11b), 2 (10b)}.
 extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_hist(
-    const float* __restrict__ scores,
-    const DsaRow* __restrict__ mrows,
-    TopkParRow* __restrict__ scr,
+    const float* scores,
+    const DsaRow* mrows,
+    TopkParRow* scr,
     DsaArgs a,
     uint32_t pass) {
   __shared__ uint32_t hist[2048];
   __shared__ uint32_t sg_tot[8];
   __shared__ uint32_t sm_chosen, sm_cnt, sm_target, sm_last;
+  qmm_frag::grid_launch();
 
   const uint32_t p = blockIdx.x, r_loc = blockIdx.y, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r_loc >= a.rows || p >= NC_TOPK_PAR_CHUNKS || pass > 2u) return;
+  const uint32_t nbins = (pass == 2u) ? 1024u : 2048u;
+  for (uint32_t b = t; b < nbins; b += 256u) hist[b] = 0u;
+  qmm_frag::grid_wait();
   TopkParRow* row = scr + r_loc;
   if (row->done || row->pass_done) return;
 
   const uint32_t r = a.row_base + r_loc;
   const uint32_t c_end = mrows[r].pos + 1u;
-  const uint32_t nbins = (pass == 2u) ? 1024u : 2048u;
   const uint32_t shift = (pass == 0u) ? 21u : ((pass == 1u) ? 10u : 0u);
   const uint32_t bmask = nbins - 1u;
   const uint32_t mpref = row->matched_prefix;
   const uint32_t mmask = row->matched_mask;
 
-  for (uint32_t b = t; b < nbins; b += 256u) hist[b] = 0u;
   __syncthreads();
 
   const uint32_t ntile = (c_end + 127u) >> 7;
@@ -324,7 +328,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_hist(
 
   if (pass == 0u) {
     for (uint32_t i4 = t; i4 < n4; i4 += 256u) {
-      const float4 fv = __ldg(sr4 + i4);
+      const float4 fv = sr4[i4];
       const uint32_t b0 = nc_topk_f32_ord(fv.x) >> 21u, b1 = nc_topk_f32_ord(fv.y) >> 21u;
       const uint32_t b2 = nc_topk_f32_ord(fv.z) >> 21u, b3 = nc_topk_f32_ord(fv.w) >> 21u;
       if (b0 == b1 && b1 == b2 && b2 == b3) {
@@ -335,11 +339,11 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_hist(
       }
     }
     for (uint32_t j = j_lo + (n4 << 2) + t; j < j_hi; j += 256u) {
-      atomicAdd(&hist[nc_topk_f32_ord(__ldg(sr + j)) >> 21u], 1u);
+      atomicAdd(&hist[nc_topk_f32_ord(sr[j]) >> 21u], 1u);
     }
   } else {
     for (uint32_t i4 = t; i4 < n4; i4 += 256u) {
-      const float4 fv = __ldg(sr4 + i4);
+      const float4 fv = sr4[i4];
       const uint32_t o0 = nc_topk_f32_ord(fv.x), o1 = nc_topk_f32_ord(fv.y);
       const uint32_t o2 = nc_topk_f32_ord(fv.z), o3 = nc_topk_f32_ord(fv.w);
       if ((o0 & mmask) == mpref) atomicAdd(&hist[(o0 >> shift) & bmask], 1u);
@@ -348,7 +352,7 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_hist(
       if ((o3 & mmask) == mpref) atomicAdd(&hist[(o3 >> shift) & bmask], 1u);
     }
     for (uint32_t j = j_lo + (n4 << 2) + t; j < j_hi; j += 256u) {
-      const uint32_t o = nc_topk_f32_ord(__ldg(sr + j));
+      const uint32_t o = nc_topk_f32_ord(sr[j]);
       if ((o & mmask) == mpref) atomicAdd(&hist[(o >> shift) & bmask], 1u);
     }
   }
@@ -384,14 +388,16 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_hist(
 
 // 3. Chunk-parallel count of strictly-greater and equal keys per chunk.
 extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_count(
-    const float* __restrict__ scores,
-    const DsaRow* __restrict__ mrows,
-    TopkParRow* __restrict__ scr,
+    const float* scores,
+    const DsaRow* mrows,
+    TopkParRow* scr,
     DsaArgs a) {
   __shared__ uint32_t sg_g[8], sg_e[8];
+  qmm_frag::grid_launch();
 
   const uint32_t p = blockIdx.x, r_loc = blockIdx.y, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r_loc >= a.rows || p >= NC_TOPK_PAR_CHUNKS) return;
+  qmm_frag::grid_wait();
   TopkParRow* row = scr + r_loc;
   if (row->done) return;
 
@@ -415,14 +421,14 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_count(
 
   uint32_t g_cnt = 0u, e_cnt = 0u;
   for (uint32_t i4 = t; i4 < n4; i4 += 256u) {
-    const float4 fv = __ldg(sr4 + i4);
+    const float4 fv = sr4[i4];
     const uint32_t k0 = nc_topk_f32_ord(fv.x) & mmask, k1 = nc_topk_f32_ord(fv.y) & mmask;
     const uint32_t k2 = nc_topk_f32_ord(fv.z) & mmask, k3 = nc_topk_f32_ord(fv.w) & mmask;
     g_cnt += (k0 > mpref) + (k1 > mpref) + (k2 > mpref) + (k3 > mpref);
     e_cnt += (k0 == mpref) + (k1 == mpref) + (k2 == mpref) + (k3 == mpref);
   }
   for (uint32_t j = j_lo + (n4 << 2) + t; j < j_hi; j += 256u) {
-    const uint32_t key = nc_topk_f32_ord(__ldg(sr + j)) & mmask;
+    const uint32_t key = nc_topk_f32_ord(sr[j]) & mmask;
     g_cnt += (key > mpref);
     e_cnt += (key == mpref);
   }
@@ -443,16 +449,18 @@ extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_count(
 
 // 4. Chunk-parallel exact ascending index-ordered emission matching nc_dsa_ix_topk_fast byte-for-byte.
 extern "C" __global__ void __launch_bounds__(256, 4) nc_dsa_ix_topk_par_scatter(
-    const float* __restrict__ scores,
-    const DsaRow* __restrict__ mrows,
+    const float* scores,
+    const DsaRow* mrows,
     uint32_t* __restrict__ topk_idx,
-    const TopkParRow* __restrict__ scr,
+    const TopkParRow* scr,
     DsaArgs a) {
   __shared__ uint32_t sg_g[8], sg_e[8];
   __shared__ uint32_t sm_g_base, sm_e_base, sm_my_gt, sm_my_eq;
+  qmm_frag::grid_launch();
 
   const uint32_t p = blockIdx.x, r_loc = blockIdx.y, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r_loc >= a.rows || p >= NC_TOPK_PAR_CHUNKS) return;
+  qmm_frag::grid_wait();
   const TopkParRow* row = scr + r_loc;
   if (row->done) return;
 

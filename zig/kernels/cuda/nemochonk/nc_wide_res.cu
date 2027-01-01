@@ -25,17 +25,19 @@ struct RouteArgs {
 
 // Embed token IDs and replicate across 3 wide residual streams: streams[r, s, d] = tok_emb[ids[r], d]. Grid: ((D/4 +
 extern "C" __global__ void __launch_bounds__(256) nc_embed_wide(
-    const uint32_t* __restrict__ ids,
+    const uint32_t* ids,
     const __nv_bfloat16* __restrict__ table_lo,
     const __nv_bfloat16* __restrict__ table_hi,
     __nv_bfloat16* __restrict__ streams,
     uint32_t D,
     uint32_t rows,
     uint32_t half_v) {
+  qmm_frag::grid_launch();
   const uint32_t d4 = blockIdx.x * 256u + threadIdx.x;
   const uint32_t r = blockIdx.y;
   const uint32_t D4 = D >> 2;
   if (d4 >= D4 || r >= rows) return;
+  qmm_frag::grid_wait();
   const uint32_t tok = ids[r];
   const __nv_bfloat16* src = (tok < half_v)
       ? (table_lo + static_cast<uint64_t>(tok) * D)
@@ -48,15 +50,17 @@ extern "C" __global__ void __launch_bounds__(256) nc_embed_wide(
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_embed_one(
-    const uint32_t* __restrict__ ids,
+    const uint32_t* ids,
     const __nv_bfloat16* __restrict__ table,
     __nv_bfloat16* __restrict__ out,
     uint32_t D,
     uint32_t rows) {
+  qmm_frag::grid_launch();
   const uint32_t d4 = blockIdx.x * 256u + threadIdx.x;
   const uint32_t r = blockIdx.y;
   const uint32_t D4 = D >> 2;
   if (d4 >= D4 || r >= rows) return;
+  qmm_frag::grid_wait();
   const uint32_t tok = ids[r];
   const uint2 p = nc_load_bf4_u2(table + static_cast<uint64_t>(tok) * D + d4 * 4u);
   reinterpret_cast<uint2*>(out + static_cast<uint64_t>(r) * D)[d4] = p;
@@ -64,7 +68,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_embed_one(
 
 // Vectorized single-pass Read from 3 wide residual streams + RMSNorm (1 or 2 reads). Grid: (rows, 1, 1), Block
 extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm(
-    const __nv_bfloat16* __restrict__ streams,
+    const __nv_bfloat16* streams,
     const __nv_bfloat16* __restrict__ read_logit1,
     const __nv_bfloat16* __restrict__ norm_w1,
     __nv_bfloat16* __restrict__ out1,
@@ -73,6 +77,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm(
     __nv_bfloat16* __restrict__ out2,
     WideArgs a) {
   __shared__ float part1[8], part2[8];
+  qmm_frag::grid_launch();
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
@@ -84,11 +89,12 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm(
   float f1[3], f2[3];
 #pragma unroll
   for (uint32_t s = 0; s < 3; ++s) {
-    f1[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(read_logit1[s])));
-    if (a.has_read2) f2[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(read_logit2[s])));
+    f1[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(__ldg(read_logit1 + s))));
+    if (a.has_read2) f2[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(__ldg(read_logit2 + s))));
   }
 
   const uint2* base = reinterpret_cast<const uint2*>(streams + static_cast<uint64_t>(r) * 3u * D);
+  qmm_frag::grid_wait();
   float4 m1_reg[4], m2_reg[4];
   float ss1 = 0.0f, ss2 = 0.0f;
   uint32_t cnt = 0;
@@ -153,9 +159,9 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm(
 
 // Vectorized single-pass Fused Wide Write + next Wide Read (1 or 2 reads) + RMSNorm! Grid: (rows, 1, 1), Block
 extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read(
-    __nv_bfloat16* __restrict__ streams,
-    const __nv_bfloat16* __restrict__ update,
-    const __nv_bfloat16* __restrict__ extra_update,
+    __nv_bfloat16* streams,
+    const __nv_bfloat16* update,
+    const __nv_bfloat16* extra_update,
     const __nv_bfloat16* __restrict__ write_logit,
     const __nv_bfloat16* __restrict__ ret_logit,
     const __nv_bfloat16* __restrict__ read_logit1,
@@ -166,6 +172,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read(
     __nv_bfloat16* __restrict__ out2,
     WideArgs a) {
   __shared__ float part1[8], part2[8];
+  qmm_frag::grid_launch();
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
@@ -177,15 +184,16 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read(
   float ww[3], ret[3], f1[3], f2[3];
 #pragma unroll
   for (uint32_t s = 0; s < 3; ++s) {
-    ww[s] = nc_bf16_round(2.0f * nc_sigmoid(__bfloat162float(write_logit[s])));
-    ret[s] = nc_bf16_round(1.0f - a.max_forget * nc_sigmoid(-__bfloat162float(ret_logit[s])));
-    f1[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(read_logit1[s])));
-    if (a.has_read2) f2[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(read_logit2[s])));
+    ww[s] = nc_bf16_round(2.0f * nc_sigmoid(__bfloat162float(__ldg(write_logit + s))));
+    ret[s] = nc_bf16_round(1.0f - a.max_forget * nc_sigmoid(-__bfloat162float(__ldg(ret_logit + s))));
+    f1[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(__ldg(read_logit1 + s))));
+    if (a.has_read2) f2[s] = nc_bf16_round(nc_sigmoid(__bfloat162float(__ldg(read_logit2 + s))));
   }
 
   uint2* base = reinterpret_cast<uint2*>(streams + static_cast<uint64_t>(r) * 3u * D);
   const uint2* upd = reinterpret_cast<const uint2*>(update + static_cast<uint64_t>(r) * D);
   const uint2* ext = reinterpret_cast<const uint2*>(extra_update + static_cast<uint64_t>(r) * D);
+  qmm_frag::grid_wait();
   float4 m1_reg[4], m2_reg[4];
   float ss1 = 0.0f, ss2 = 0.0f;
   uint32_t cnt = 0;
@@ -267,33 +275,40 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read(
 
 // Standalone Wide Write. Grid: ((D+255)/256, rows, 1), Block: (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_wide_write(
-    __nv_bfloat16* __restrict__ streams,
-    const __nv_bfloat16* __restrict__ update,
-    const __nv_bfloat16* __restrict__ extra_update,
+    __nv_bfloat16* streams,
+    const __nv_bfloat16* update,
+    const __nv_bfloat16* extra_update,
     const __nv_bfloat16* __restrict__ write_logit,
     const __nv_bfloat16* __restrict__ ret_logit,
     WideArgs a) {
+  qmm_frag::grid_launch();
   const uint32_t d = blockIdx.x * 256u + threadIdx.x;
   const uint32_t r = blockIdx.y;
   if (d >= a.D || r >= a.rows) return;
+  float ww[3], ret[3];
+#pragma unroll
+  for (uint32_t s = 0; s < 3; ++s) {
+    ww[s] = nc_bf16_round(2.0f * nc_sigmoid(__bfloat162float(__ldg(write_logit + s))));
+    ret[s] = nc_bf16_round(1.0f - a.max_forget * nc_sigmoid(-__bfloat162float(__ldg(ret_logit + s))));
+  }
+  qmm_frag::grid_wait();
   float u = __bfloat162float(update[static_cast<uint64_t>(r) * a.D + d]);
   if (a.has_extra) u = nc_bf16_round(u + __bfloat162float(extra_update[static_cast<uint64_t>(r) * a.D + d]));
   __nv_bfloat16* base = streams + static_cast<uint64_t>(r) * 3u * a.D;
 #pragma unroll
   for (uint32_t s = 0; s < 3; ++s) {
-    const float ww = nc_bf16_round(2.0f * nc_sigmoid(__bfloat162float(write_logit[s])));
-    const float ret = nc_bf16_round(1.0f - a.max_forget * nc_sigmoid(-__bfloat162float(ret_logit[s])));
-    base[s * a.D + d] = __float2bfloat16(fmaf(u, ww, __bfloat162float(base[s * a.D + d]) * ret));
+    base[s * a.D + d] = __float2bfloat16(fmaf(u, ww[s], __bfloat162float(base[s * a.D + d]) * ret[s]));
   }
 }
 
 // Vectorized single-pass RMSNorm: Grid (rows, 1, 1), Block (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_rms_norm(
-    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* x,
     const __nv_bfloat16* __restrict__ w,
     __nv_bfloat16* __restrict__ y,
     NormArgs a) {
   __shared__ float part[8];
+  qmm_frag::grid_launch();
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
@@ -301,6 +316,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_rms_norm(
   const uint32_t D4 = a.D >> 2;
   const uint2* xr = reinterpret_cast<const uint2*>(x + static_cast<uint64_t>(r) * a.x_stride);
   uint2* yr = reinterpret_cast<uint2*>(y + static_cast<uint64_t>(r) * a.y_stride);
+  qmm_frag::grid_wait();
   float4 vr[4];
   float ss = 0.0f;
   uint32_t cnt = 0;
@@ -328,13 +344,14 @@ extern "C" __global__ void __launch_bounds__(256) nc_rms_norm(
 
 // Residual add (res += upd [+ extra]) + RMSNorm -> y (for MTP). Grid (rows, 1, 1), Block (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_add_rms_norm(
-    __nv_bfloat16* __restrict__ res,
-    const __nv_bfloat16* __restrict__ upd,
-    const __nv_bfloat16* __restrict__ extra,
+    __nv_bfloat16* res,
+    const __nv_bfloat16* upd,
+    const __nv_bfloat16* extra,
     const __nv_bfloat16* __restrict__ w,
     __nv_bfloat16* __restrict__ y,
     WideArgs a) {
   __shared__ float part[8];
+  qmm_frag::grid_launch();
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
@@ -345,6 +362,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_add_rms_norm(
   const uint2* ur = reinterpret_cast<const uint2*>(upd + static_cast<uint64_t>(r) * a.D);
   const uint2* er = reinterpret_cast<const uint2*>(extra + static_cast<uint64_t>(r) * a.D);
   uint2* yr = reinterpret_cast<uint2*>(y + static_cast<uint64_t>(r) * a.D);
+  qmm_frag::grid_wait();
   float4 vr[4];
   float ss = 0.0f;
   uint32_t cnt = 0;
@@ -379,18 +397,54 @@ extern "C" __global__ void __launch_bounds__(256) nc_add_rms_norm(
 
 // LayerNorm with weight + bias (DSA indexer q_input_norm [3072]). Grid (rows, 1, 1), Block (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_layer_norm(
-    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* x,
     const __nv_bfloat16* __restrict__ w,
     const __nv_bfloat16* __restrict__ b,
     __nv_bfloat16* __restrict__ y,
     NormArgs a) {
   __shared__ float psum[8], pvar[8];
+  qmm_frag::grid_launch();
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
   const __nv_bfloat16* xr = x + static_cast<uint64_t>(r) * a.x_stride;
   __nv_bfloat16* yr = y + static_cast<uint64_t>(r) * a.y_stride;
+  qmm_frag::grid_wait();
+  if (a.D <= 4096u) {
+    float xv[16];
+    float s = 0.0f;
+    uint32_t cnt = 0u;
+    for (uint32_t d = t; d < a.D; d += 256u) {
+      const float xval = __bfloat162float(xr[d]);
+      xv[cnt++] = xval;
+      s += xval;
+    }
+    s = nc_warp_sum(s);
+    if (lane == 0u) psum[sg] = s;
+    __syncthreads();
+    float tot = 0.0f;
+#pragma unroll
+    for (uint32_t i = 0; i < 8; ++i) tot += psum[i];
+    const float mean = tot / static_cast<float>(a.D);
+    float v = 0.0f;
+    for (uint32_t i = 0u; i < cnt; ++i) {
+      const float diff = xv[i] - mean;
+      v = fmaf(diff, diff, v);
+    }
+    v = nc_warp_sum(v);
+    if (lane == 0u) pvar[sg] = v;
+    __syncthreads();
+    float vtot = 0.0f;
+#pragma unroll
+    for (uint32_t i = 0; i < 8; ++i) vtot += pvar[i];
+    const float rstd = rsqrtf(vtot / static_cast<float>(a.D) + a.eps);
+    uint32_t idx = 0u;
+    for (uint32_t d = t; d < a.D; d += 256u) {
+      yr[d] = __float2bfloat16(fmaf((xv[idx++] - mean) * rstd, __bfloat162float(__ldg(w + d)), __bfloat162float(__ldg(b + d))));
+    }
+    return;
+  }
   float s = 0.0f;
   for (uint32_t d = t; d < a.D; d += 256u) s += __bfloat162float(xr[d]);
   s = nc_warp_sum(s);
@@ -413,20 +467,21 @@ extern "C" __global__ void __launch_bounds__(256) nc_layer_norm(
   for (uint32_t i = 0; i < 8; ++i) vtot += pvar[i];
   const float rstd = rsqrtf(vtot / static_cast<float>(a.D) + a.eps);
   for (uint32_t d = t; d < a.D; d += 256u) {
-    yr[d] = __float2bfloat16(fmaf((__bfloat162float(xr[d]) - mean) * rstd, __bfloat162float(w[d]), __bfloat162float(b[d])));
+    yr[d] = __float2bfloat16(fmaf((__bfloat162float(xr[d]) - mean) * rstd, __bfloat162float(__ldg(w + d)), __bfloat162float(__ldg(b + d))));
   }
 }
 
 
 // Fused dual RMSNorm on the same input (mtp_res -> x_mixer AND x_shortcut). Grid: (rows, 1, 1), Block: (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_dual_rms_norm(
-    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* x,
     const __nv_bfloat16* __restrict__ w1,
     __nv_bfloat16* __restrict__ y1,
     const __nv_bfloat16* __restrict__ w2,
     __nv_bfloat16* __restrict__ y2,
     NormArgs a) {
   __shared__ float part[8];
+  qmm_frag::grid_launch();
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
@@ -435,6 +490,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_dual_rms_norm(
   const uint2* xr = reinterpret_cast<const uint2*>(x + static_cast<uint64_t>(r) * a.x_stride);
   uint2* yr1 = reinterpret_cast<uint2*>(y1 + static_cast<uint64_t>(r) * a.y_stride);
   uint2* yr2 = reinterpret_cast<uint2*>(y2 + static_cast<uint64_t>(r) * a.y_stride);
+  qmm_frag::grid_wait();
   float4 vr[4];
   float ss = 0.0f;
   uint32_t cnt = 0;
