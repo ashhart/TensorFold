@@ -1,4 +1,4 @@
-//! NemoChonk Nano host checks and strict HIP code objects.
+//! Native NemoChonk Nano, with a CPU-only host suite and four family-owned code objects.
 const std = @import("std");
 const Module = std.Build.Module;
 const Target = std.Build.ResolvedTarget;
@@ -32,11 +32,17 @@ pub fn ops(b: *std.Build, target: Target, mode: Mode, hip: *Module) *Module {
     return base(b, target, mode, hip, "hip/ops.zig");
 }
 
-pub fn tests(b: *std.Build, hip: *Module, api: *Module, test_step: *std.Build.Step) void {
-    const family = base(b, b.graph.host, .Debug, hip, "hip/host.zig");
-    family.addImport("core", hip.import_table.get("core").?);
-    family.addImport("engine_api", api);
-    const step = b.step("test-nemochonk-hip-host", "NemoChonk HIP plans, ABI and CPU numerical references");
+pub fn module(b: *std.Build, target: Target, mode: Mode, hip: *Module, core: *Module, lanes: *Module, api: *Module, serve: *Module) *Module {
+    const m = base(b, target, mode, hip, "hip_root.zig");
+    m.addImport("core", core);
+    m.addImport("lanes", lanes);
+    m.addImport("engine_api", api);
+    m.addImport("hip_serve", serve);
+    return m;
+}
+
+pub fn tests(b: *std.Build, family: *Module, test_step: *std.Build.Step) void {
+    const step = b.step("test-nemochonk-hip-host", "NemoChonk HIP plans, ABI, lanes and CPU numerical references");
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family })).step);
     inline for (.{ "mxfp4", "gdp_dsa" }) |name| {
         const path = "zig/tests/hip/nemochonk/" ++ name ++ "_ref_";
@@ -66,6 +72,4 @@ pub fn contractTests(b: *std.Build, runner: *Module) void {
     const test_exe = b.addTest(.{ .root_module = fixtures, .filters = &.{"NemoChonk gate:"} });
     const step = b.top_level_steps.get("test-nemochonk-hip-host").?;
     step.step.dependOn(&b.addRunArtifact(test_exe).step);
-    const loader = b.addTest(.{ .root_module = deps.get("nemochonk_ops").?, .filters = &.{"the selected architecture loads"} });
-    step.step.dependOn(&b.addRunArtifact(loader).step);
 }

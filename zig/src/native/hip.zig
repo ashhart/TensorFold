@@ -13,6 +13,7 @@ const dots = @import("dots_mocr");
 const parse = @import("nemotron_parse");
 const lighton = @import("lighton_ocr");
 const muse_glimmer = @import("muse_glimmer");
+const nemochonk = @import("nemochonk");
 const fam = @import("hip_families.zig");
 const hip_drafter = @import("hip_drafter.zig");
 const Allocator = std.mem.Allocator;
@@ -20,7 +21,7 @@ const admission = hip.admission;
 const modelContext = admission.modelContext;
 
 /// The HIP families: namespaces with `model_type`, `formats`, `default_context`, `prefill_step`, `open` and `follow`.
-const registry = .{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native, glm_ocr.native, qwen3.native, dots.native, parse, lighton.native, muse_glimmer.native };
+const registry = .{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native, glm_ocr.native, qwen3.native, dots.native, parse, lighton.native, muse_glimmer.native, nemochonk.native };
 
 pub const backends: []const []const u8 = &.{"hip"};
 /// No per-thread alternate signal stack: its thread-local leaves RCCL's and HIP's threads too little stack to start.
@@ -121,6 +122,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
     const fallback_step: ?u32 = if (own_default) plain.prefill_step else null;
     if (fallback_step) |s| notes.add("prefill_step {d} is this GPU's default, {d} when it admits fewer streams; ", .{ policy.prefill_step, s });
     if (o.mtp_drafts) |n| policy.mtp.drafts = @intCast(n);
+    if (F == nemochonk.native) policy.mtp.drafts = 0;
     policy.mtp.confidence = fam.confidenceFloor(F, o, rdna3_5Alone(caps, o.tp), policy.mtp.confidence);
     if (o.keep) |n| policy.slots = @intCast(@min(n, 1 << 16));
     if (matrixRefused(F, policy, caps)) |why| return refuse(a, problem, "matrix=on: {s}; matrix=auto runs the dot2 tiles", .{why});
@@ -385,7 +387,7 @@ test "Nemotron, Flash Next, GLM-OCR, Qwen3, Qwen3.5, dots.mocr and Parse offer t
 }
 
 test "every registered family is listed for capabilities" {
-    try std.testing.expectEqual(@as(usize, registry.len + 2), families.len);
+    try std.testing.expectEqual(@as(usize, registry.len + 3), families.len);
     try std.testing.expectEqualStrings("qwen3_5", families[0].model_type);
     try std.testing.expectEqualStrings("qwen3_5_moe", families[1].model_type);
     try std.testing.expectEqualStrings("qwen4_exp", families[2].model_type);
@@ -399,6 +401,9 @@ test "every registered family is listed for capabilities" {
     try std.testing.expectEqualStrings("lighton_ocr", families[9].model_type);
     try std.testing.expectEqualStrings("muse_glimmer", families[10].model_type);
     try std.testing.expectEqualStrings("muse_glimmer_text", families[11].model_type);
+    try std.testing.expectEqualStrings("mistral_large5", families[families.len - 2].model_type);
+    try std.testing.expectEqualStrings("nemochonk", families[families.len - 1].model_type);
+    try std.testing.expectEqualStrings("mxfp4", families[families.len - 1].formats[0]);
     try std.testing.expect(fam.reads(lighton.native, "lighton_ocr") and !fam.reads(lighton.native, "mistral"));
     try std.testing.expect(!reasoning(lighton.native)); // LightOnOCR-3 1B replies carry no reasoning block
     try std.testing.expect(reasoning(qwen35.native)); // the 0.8B and 4B share Qwen3.5, which can reason
