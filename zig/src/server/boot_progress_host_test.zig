@@ -138,7 +138,12 @@ fn checkEarlyAuth(a: std.mem.Allocator, endpoint: [:0]const u8, _: ?*startup_lis
     return 0;
 }
 
-test "boot progress integration: successful safetensors maps report once and corrupt files never complete" {
+fn mapShard(path: []const u8) !void {
+    var file = try @import("core").safetensors.File.open(t.allocator, t.io, path);
+    file.close(t.io);
+}
+
+test "boot progress integration: only valid planned safetensors maps report once" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -146,22 +151,27 @@ test "boot progress integration: successful safetensors maps report once and cor
     defer tmp.cleanup();
     const bytes = "\x02\x00\x00\x00\x00\x00\x00\x00{}";
     try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = bytes });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model-next.safetensors", .data = bytes });
     try tmp.dir.writeFile(t.io, .{ .sub_path = "model-bad.safetensors", .data = "broken" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "extra.safetensors", .data = bytes });
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     const path = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
     var state: boot.State = .{ .started_ms = 0 };
     boot.active.store(&state, .release);
     defer boot.active.store(null, .release);
     @import("boot_tracking.zig").loading(a, t.io, dir);
-    var mapped = try @import("core").safetensors.File.open(t.allocator, t.io, path);
-    defer mapped.close(t.io);
-    var again = try @import("core").safetensors.File.open(t.allocator, t.io, path);
-    defer again.close(t.io);
+    try mapShard(path);
     try t.expectEqual(@as(u64, 1), state.snapshot(0).shards_loaded);
     try t.expectEqual(@as(u64, bytes.len), state.snapshot(0).bytes_loaded);
+
+    try mapShard(try std.fmt.allocPrint(a, "{s}/model-next.safetensors", .{dir}));
+    try t.expectEqual(@as(u64, 2), state.snapshot(0).shards_loaded);
+    try mapShard(try std.fs.path.join(a, &.{ dir, "model-next.safetensors" }));
     const bad = try std.fs.path.join(a, &.{ dir, "model-bad.safetensors" });
-    try t.expectError(error.BadSafetensors, @import("core").safetensors.File.open(t.allocator, t.io, bad));
-    try t.expectEqual(@as(u64, 1), state.snapshot(0).shards_loaded);
+    try t.expectError(error.BadSafetensors, mapShard(bad));
+    try mapShard(try std.fs.path.join(a, &.{ dir, "extra.safetensors" }));
+    try t.expectEqual(@as(u64, 2), state.snapshot(0).shards_loaded);
+    try t.expectEqual(@as(u64, 2 * bytes.len), state.snapshot(0).bytes_loaded);
 }
 
 /// A listening Unix stream socket at `path`, as a parent would pass with --listen-fd.

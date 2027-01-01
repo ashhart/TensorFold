@@ -4,6 +4,7 @@ const win = std.os.windows;
 const Io = std.Io;
 const net = Io.net;
 const Error = net.IpAddress.ConnectError;
+const cancellation = @import("pull_cancel.zig");
 const Request = @import("pull_windows_io.zig").Request(@import("pull_windows_io.zig").Native);
 
 const ConnectPacket = extern struct {
@@ -83,6 +84,7 @@ pub fn ready(io: Io, socket: net.Socket.Handle, seconds: u32) net.Stream.Reader.
     const start = Io.Clock.awake.now(io);
     _ = request.begin(win.IOCTL.AFD.POLL, std.mem.asBytes(&poll), std.mem.asBytes(&poll));
     while (!try request.wait(io)) {
+        if (cancellation.requested()) return error.Canceled;
         if (start.durationTo(Io.Clock.awake.now(io)).toNanoseconds() >= @as(i96, seconds) * std.time.ns_per_s) return false;
     }
     return readable(request.status, poll.count, poll.handles[0].events, poll.handles[0].status);
