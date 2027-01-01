@@ -295,3 +295,159 @@ test "loop guard closes repeated thinking and lets a grammar complete a required
     _ = try s.commit(gpa, &.{9}, &.{});
     try std.testing.expect(s.finished and s.reason == .stop and constraint.finished());
 }
+
+test "intra-batch long cycle with period smaller than window fires at the exact 1-token boundary" {
+    const gpa = std.testing.allocator;
+    for ([_]usize{ 10, 33 }) |period| {
+        var prng = std.Random.DefaultPrng.init(@as(u64, period) + 7);
+        const r = prng.random();
+        var tokens: std.ArrayList(u32) = .empty;
+        defer tokens.deinit(gpa);
+        for (0..500) |_| try tokens.append(gpa, 1000 + r.uintLessThan(u32, 40000));
+        var passage: std.ArrayList(u32) = .empty;
+        defer passage.deinit(gpa);
+        for (0..period) |_| try passage.append(gpa, 1000 + r.uintLessThan(u32, 40000));
+        while (tokens.items.len < 2200) try tokens.append(gpa, passage.items[(tokens.items.len - 500) % period]);
+        const want = 500 + period + long_loop.min_repeat;
+        for ([_]usize{ 1, 16, 64 }) |step| {
+            var s = try stream.Stream.init(gpa, .{
+                .id = "intra",
+                .prompt = &.{1},
+                .max_new = 3000,
+                .think_close = &.{ 90, 91, 92 },
+                .think_end = 91,
+                .loop_guard = true,
+            });
+            defer s.deinit(gpa);
+            var at: usize = 0;
+            while (at < tokens.items.len and s.loop_period == null) {
+                const win = tokens.items[at..@min(at + step, tokens.items.len)];
+                const take = if (stream.loopCut(&s, win)) |cut| win[0 .. cut + 1] else win;
+                const landed = try s.commit(gpa, take, &.{});
+                try std.testing.expectEqual(take.len, landed);
+                at += landed;
+            }
+            try std.testing.expectEqual(@as(?u32, @intCast(period)), s.loop_period);
+            try std.testing.expectEqual(want, s.emitted().len);
+            try std.testing.expect(!s.finished and !s.think_open);
+            try std.testing.expectEqualSlices(u32, &.{ 90, 91, 92 }, s.force.items);
+        }
+    }
+}
+
+test "speculative engine matches 1-token decode and keeps cache_len synced on period-10 thinking loop" {
+    const gpa = std.testing.allocator;
+    const Engine = @import("engine.zig").Engine;
+    const fake = @import("fake.zig");
+    const et = @import("engine_test.zig");
+    const SuffixLookup = @import("proposer.zig").SuffixLookup;
+    const pattern = [_]u32{ 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 };
+
+    for ([_]usize{ 55, 60, 65, 70 }) |cycle_after| {
+        var plain_out: []u32 = &.{};
+        defer gpa.free(plain_out);
+        for ([_]bool{ false, true }) |drafts| {
+            var cfg = try et.model();
+            defer cfg.deinit(gpa);
+            var target: fake.Fake = .{ .gpa = gpa, .cycle_after = cycle_after, .probe_prompt = et.p2.len, .pattern = &pattern };
+            defer target.deinit();
+            var clock: fake.FixedClock = .{};
+            var engine = Engine.init(gpa, &cfg, target.backend(), clock.clock());
+            defer engine.deinit();
+            var proposer = try SuffixLookup.init(gpa, .{ .min_match = 4 });
+            defer proposer.deinit();
+            var s = try stream.Stream.init(gpa, .{
+                .id = "p10",
+                .prompt = &et.p2,
+                .max_new = 1500,
+                .eos = &.{96},
+                .drafts = drafts,
+                .proposer = proposer.proposer(),
+                .think_close = &.{ 90, 91, 92 },
+                .think_end = 91,
+                .loop_guard = true,
+            });
+            defer s.deinit(gpa);
+            try engine.addStream(&s);
+            var steps: usize = 0;
+            while (engine.activeCount() > 0 and steps < 5000) : (steps += 1) {
+                try engine.step();
+                if (!s.finished and s.pending != null) {
+                    const want_cache: u64 = @intCast(if (s.inflight != null) s.context.items.len else s.context.items.len - 1);
+                    try std.testing.expectEqual(want_cache, s.cache_len);
+                    try std.testing.expectEqual(s.context.items[s.context.items.len - 1], s.pending.?);
+                }
+            }
+            try std.testing.expect(s.finished and s.reason == .stop);
+            try std.testing.expectEqual(@as(?u32, 10), s.loop_period);
+            if (!drafts) {
+                plain_out = try gpa.dupe(u32, s.emitted());
+            } else {
+                try std.testing.expectEqualSlices(u32, plain_out, s.emitted());
+            }
+        }
+    }
+}
+
+test "Engine.conclude trims speculative path, cache_len, and pending when commit breaks early without finishing" {
+    const gpa = std.testing.allocator;
+    const Engine = @import("engine.zig").Engine;
+    const fake = @import("fake.zig");
+    const et = @import("engine_test.zig");
+    const win = @import("windows.zig");
+
+    var cfg = try et.model();
+    defer cfg.deinit(gpa);
+    var target: fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: fake.FixedClock = .{};
+    var engine = Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer engine.deinit();
+
+    const prefix: usize = 500;
+    const period: usize = 35;
+    var passage: [period]u32 = undefined;
+    for (&passage, 0..) |*t, i| t.* = @intCast(20001 + i);
+
+    var s = try stream.Stream.init(gpa, .{
+        .id = "early-cut-trim",
+        .prompt = &.{1},
+        .max_new = 3000,
+        .eos = &.{96},
+        .think_close = &.{ 90, 91, 92 },
+        .think_end = 91,
+        .loop_guard = true,
+    });
+    defer s.deinit(gpa);
+
+    // Unindexed context makes loopCut miss; commit indexes on token 0 and fires on token 1 without finishing.
+    const pre_emitted = prefix + period + long_loop.min_repeat - 1;
+    try s.context.ensureUnusedCapacity(gpa, pre_emitted);
+    for (0..prefix) |i| s.context.appendAssumeCapacity(@intCast(30000 + i));
+    for (prefix..pre_emitted) |i| s.context.appendAssumeCapacity(passage[(i - prefix) % period]);
+
+    const start_cache: u64 = @intCast(s.context.items.len - 1);
+    s.cache_len = start_cache;
+    s.pending = s.context.items[s.context.items.len - 1];
+
+    var next: [4]u32 = undefined;
+    for (&next, 0..) |*t, i| t.* = passage[(pre_emitted + i - prefix) % period];
+    const tokens = [_]u32{ s.pending.?, next[0], next[1], next[2] };
+    const parents = [_]i32{ -1, 0, 1, 2 };
+    const positions = [_]u64{ start_cache, start_cache + 1, start_cache + 2, start_cache + 3 };
+    const plan: win.Plan = .{ .stream = &s, .position = start_cache, .kind = .copy };
+
+    const out = try engine.conclude(&s, plan, &next, &.{}, &tokens, &parents, &positions);
+    try std.testing.expect(!s.finished and !s.think_open);
+    try std.testing.expectEqual(@as(?u32, period), s.loop_period);
+    try std.testing.expectEqualSlices(u32, &.{ 90, 91, 92 }, s.force.items);
+    try std.testing.expectEqual(@as(usize, 2), out.got.len);
+    try std.testing.expectEqual(@as(usize, 2), out.path.len);
+    try std.testing.expectEqual(@as(usize, 2), out.follow.len);
+    try std.testing.expectEqualSlices(u32, next[0..2], out.got);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1 }, out.path);
+    try std.testing.expectEqualSlices(u32, next[0..2], out.follow);
+    try std.testing.expectEqual(@as(u64, s.context.items.len - 1), s.cache_len);
+    try std.testing.expectEqual(next[1], s.pending.?);
+    try std.testing.expectEqual(s.context.items[s.context.items.len - 1], s.pending.?);
+}
