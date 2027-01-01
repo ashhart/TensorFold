@@ -1,5 +1,6 @@
 //! The supported K3.1 release geometry; unknown DSA semantics or shapes must never fall back to dense K3.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadK31Config);
 const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 
@@ -8,7 +9,7 @@ pub const Indexer = struct { heads: u32 = 32, dim: u32 = 128, topk: u32 = 2048 }
 pub const limit_message = "Kimi K3.1 supports at most 2047 total evaluated tokens, including the cached prefix and reply";
 
 fn object(v: Value) !Object {
-    return if (v == .object) v.object else error.BadK31Config;
+    return cf.object(v);
 }
 
 fn integer(o: Object, key: []const u8, want: i64) !void {
@@ -17,23 +18,15 @@ fn integer(o: Object, key: []const u8, want: i64) !void {
 }
 
 fn number(o: Object, key: []const u8, want: f64) !void {
-    const v = o.get(key) orelse return error.BadK31Config;
-    const got: f64 = switch (v) {
-        .integer => @floatFromInt(v.integer),
-        .float => v.float,
-        else => return error.BadK31Config,
-    };
-    if (got != want) return error.UnsupportedK31Shape;
+    if ((try cf.floatField(o, key)) != want) return error.UnsupportedK31Shape;
 }
 
 fn string(o: Object, key: []const u8, want: []const u8) !void {
-    const v = o.get(key) orelse return error.BadK31Config;
-    if (v != .string or !std.mem.eql(u8, v.string, want)) return error.UnsupportedK31Shape;
+    if (!std.mem.eql(u8, try cf.string(o, key), want)) return error.UnsupportedK31Shape;
 }
 
 fn boolean(o: Object, key: []const u8, want: bool) !void {
-    const v = o.get(key) orelse return error.BadK31Config;
-    if (v != .bool or v.bool != want) return error.UnsupportedK31Shape;
+    if ((try cf.flag(o, key)) != want) return error.UnsupportedK31Shape;
 }
 
 fn layerSet(o: Object, key: []const u8) !std.StaticBitSet(128) {
