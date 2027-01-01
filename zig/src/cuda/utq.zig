@@ -105,6 +105,48 @@ pub fn Backend(comptime utq: type) type {
             return k + ((slots - k) >> 6);
         }
 
+        pub const FusedDensePlan = struct {
+            desc: FusedDenseDesc,
+            pair_idx: usize,
+            total_n: u32,
+        };
+
+        /// Validates fused dense projections and builds the shared CUDA `FusedDenseDesc`.
+        pub fn buildFusedDensePlan(
+            ws: []const DenseWeight,
+            out_cols: []const u32,
+            out_stride: u32,
+            require_same_signs: bool,
+        ) !FusedDensePlan {
+            if (ws.len == 0 or ws.len > 4 or ws.len != out_cols.len) return error.InvalidUtqShape;
+            const w0 = ws[0];
+            const pair_idx = pairIndex(w0.codebook, w0.bpw_x2) orelse return error.InvalidRateCodebook;
+            if (w0.k == 0 or (w0.k % 128) != 0) return error.InvalidUtqShape;
+            var desc: FusedDenseDesc = .{
+                .num_projs = @intCast(ws.len),
+                .total_n_rt = 0,
+                .k = w0.k,
+                .out_stride = out_stride,
+            };
+            var total_n: u32 = 0;
+            for (ws, out_cols, 0..) |w, col, p| {
+                if (w.n == 0 or (w.n % 32) != 0 or w.k != w0.k) return error.InvalidUtqShape;
+                if (w.codebook != w0.codebook or w.bpw_x2 != w0.bpw_x2) return error.InvalidRateCodebook;
+                if (w.lut_i8 != w0.lut_i8) return error.InvalidUtqShape;
+                if (require_same_signs and w.signs != w0.signs) return error.InvalidUtqShape;
+                const col_end = std.math.add(u32, col, w.n) catch return error.InvalidUtqShape;
+                if (col_end > out_stride) return error.InvalidUtqShape;
+                total_n = std.math.add(u32, total_n, w.n) catch return error.InvalidUtqShape;
+                desc.words[p] = w.words;
+                desc.scales[p] = w.scales;
+                desc.orig_n[p] = w.n;
+                desc.col_off[p] = col;
+                desc.total_n_rt += w.n / 32;
+                desc.rt_end[p] = desc.total_n_rt;
+            }
+            return .{ .desc = desc, .pair_idx = pair_idx, .total_n = total_n };
+        }
+
         pub const DenseKernel = enum { dec1, prefill };
 
         pub const DenseDispatch = struct {
@@ -466,28 +508,17 @@ pub fn Backend(comptime utq: type) type {
             }
 
             pub fn launchFusedDense(self: *const Kernels, stream: Stream, ws: []const DenseWeight, out_cols: []const u32, out_stride: u32, rot: u64, partial: u64, dst: u64, rows: u32) !void {
-                if (ws.len == 0 or ws.len > 4 or ws.len != out_cols.len or rows == 0 or rows > 16) return error.InvalidUtqShape;
+                if (rows == 0 or rows > 16) return error.InvalidUtqShape;
+                const plan = try buildFusedDensePlan(ws, out_cols, out_stride, false);
                 const w0 = ws[0];
-                const i = pairIndex(w0.codebook, w0.bpw_x2) orelse return error.InvalidRateCodebook;
-                var desc: FusedDenseDesc = .{ .num_projs = @intCast(ws.len), .total_n_rt = 0, .k = w0.k, .out_stride = out_stride };
-                var total_n: u32 = 0;
-                for (ws, out_cols, 0..) |w, col, p| {
-                    desc.words[p] = w.words;
-                    desc.scales[p] = w.scales;
-                    desc.orig_n[p] = w.n;
-                    desc.col_off[p] = col;
-                    desc.total_n_rt += w.n / 32;
-                    desc.rt_end[p] = desc.total_n_rt;
-                    total_n += w.n;
-                }
-                const d = denseDispatch(total_n, w0.k, rows);
+                const d = denseDispatch(plan.total_n, w0.k, rows);
                 var args: launch_.Args = .{};
-                inline for (.{ desc, rot, partial, dst, w0.lut_i8, rows, d.split_k }) |v| args.add(v);
-                try launch_.launch(self.dense_dec1[i], .{ .grid = .{ .x = d.grid_x, .y = d.grid_y, .z = d.split_k }, .block = .{ .x = d.block_x } }, stream, &args);
+                inline for (.{ plan.desc, rot, partial, dst, w0.lut_i8, rows, d.split_k }) |v| args.add(v);
+                try launch_.launch(self.dense_dec1[plan.pair_idx], .{ .grid = .{ .x = d.grid_x, .y = d.grid_y, .z = d.split_k }, .block = .{ .x = d.block_x } }, stream, &args);
                 if (d.split_k == 1) return;
                 var reduce: launch_.Args = .{};
-                inline for (.{ desc, partial, dst, rows, d.split_k, d.reduce_scale }) |v| reduce.add(v);
-                try launch_.launch(self.dense_splitk_reduce, .{ .grid = .{ .x = (total_n + 255) / 256, .y = rows }, .block = .{ .x = 256 } }, stream, &reduce);
+                inline for (.{ plan.desc, partial, dst, rows, d.split_k, d.reduce_scale }) |v| reduce.add(v);
+                try launch_.launch(self.dense_splitk_reduce, .{ .grid = .{ .x = 1 + (plan.total_n - 1) / 256, .y = rows }, .block = .{ .x = 256 } }, stream, &reduce);
             }
         };
     };

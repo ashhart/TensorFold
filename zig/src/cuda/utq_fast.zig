@@ -82,11 +82,24 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             return out;
         }
 
+        /// Inline-rotated shared-memory slice capacities matching `utq_decode_fast.cuh` and `utq_moe_fast.cuh`.
+        pub const dense_rot_smem_elems: u32 = 2048;
+        pub const moe_gu_smem_elems: u32 = 1024;
+        pub const moe_down_smem_elems: u32 = 512;
+
+        pub fn kSlicesFitSmem(k: u32, split_k: u32, smem_elems: u32) bool {
+            if (k == 0 or (k % 128) != 0 or split_k == 0) return false;
+            const n_b128: u32 = k >> 7;
+            const b_per: u32 = (n_b128 + split_k - 1) / split_k;
+            return @as(u64, b_per) * 128 <= smem_elems;
+        }
+
         pub fn useDenseRot2(total_n_rt: u32) bool {
             return total_n_rt >= 256;
         }
 
         pub fn pickDenseM1SplitK(total_n_rt: u32, k: u32) u32 {
+            if (total_n_rt == 0 or k < 128) return 1;
             const min_sk: u32 = if (k > 2048) (k + 2047) / 2048 else 1;
             if ((total_n_rt >= 512 or k <= 512) and min_sk == 1) return 1;
             const use2 = useDenseRot2(total_n_rt);
@@ -116,27 +129,17 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             dst: u64,
             rows: u32,
         ) !void {
-            if (ws.len == 0 or ws.len > 4 or ws.len != out_cols.len or rows == 0 or rows > 16) return error.InvalidUtqShape;
+            if (rows == 0 or rows > 16) return error.InvalidUtqShape;
+            const plan = try Backend.buildFusedDensePlan(ws, out_cols, out_stride, true);
             const w0 = ws[0];
-            const i = Backend.pairIndex(w0.codebook, w0.bpw_x2) orelse return error.InvalidRateCodebook;
-            var desc: Backend.FusedDenseDesc = .{ .num_projs = @intCast(ws.len), .total_n_rt = 0, .k = w0.k, .out_stride = out_stride };
-            var total_n: u32 = 0;
-            for (ws, out_cols, 0..) |w, col, p| {
-                desc.words[p] = w.words;
-                desc.scales[p] = w.scales;
-                desc.orig_n[p] = w.n;
-                desc.col_off[p] = col;
-                desc.total_n_rt += w.n / 32;
-                desc.rt_end[p] = desc.total_n_rt;
-                total_n += w.n;
-            }
-            const split = pickDenseM1SplitK(desc.total_n_rt, w0.k);
-            const use2 = useDenseRot2(desc.total_n_rt);
-            const f = if (use2) self.dense_rot2[i] else self.dense_rot1[i];
-            const grid_x = if (use2) (desc.total_n_rt + 1) / 2 else desc.total_n_rt;
+            const split = pickDenseM1SplitK(plan.desc.total_n_rt, w0.k);
+            if (!kSlicesFitSmem(w0.k, split, dense_rot_smem_elems)) return error.InvalidUtqShape;
+            const use2 = useDenseRot2(plan.desc.total_n_rt);
+            const f = if (use2) self.dense_rot2[plan.pair_idx] else self.dense_rot1[plan.pair_idx];
+            const grid_x = if (use2) (plan.desc.total_n_rt + 1) / 2 else plan.desc.total_n_rt;
             var args: launch_.Args = .{};
-            inline for (.{ desc, x_bf16, w0.signs, partial, dst, w0.lut_i8, @as(i32, @intCast(split)) }) |v| args.add(v);
-            if (!try self.tryBatch(stream, ws, desc.total_n_rt, rows, split, &args)) {
+            inline for (.{ plan.desc, x_bf16, w0.signs, partial, dst, w0.lut_i8, @as(i32, @intCast(split)) }) |v| args.add(v);
+            if (!try self.tryBatch(stream, ws, plan.desc.total_n_rt, rows, split, &args)) {
                 try launch_.launch(f, .{
                     .grid = .{ .x = grid_x, .y = rows, .z = split },
                     .block = .{ .x = if (use2) 256 else 128 },
@@ -144,8 +147,8 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             }
             if (split == 1) return;
             var red: launch_.Args = .{};
-            inline for (.{ desc, partial, dst, @as(i32, @intCast(rows)), @as(i32, @intCast(split)), utq.format.inv_128_f32 }) |v| red.add(v);
-            try launch_.launch(reduce_fn, .{ .grid = .{ .x = (total_n + 255) / 256, .y = rows }, .block = .{ .x = 256 } }, stream, &red);
+            inline for (.{ plan.desc, partial, dst, @as(i32, @intCast(rows)), @as(i32, @intCast(split)), utq.format.inv_128_f32 }) |v| red.add(v);
+            try launch_.launch(reduce_fn, .{ .grid = .{ .x = 1 + (plan.total_n - 1) / 256, .y = rows }, .block = .{ .x = 256 } }, stream, &red);
         }
 
         pub fn launchSharedGateUpSwigluM1(
@@ -158,35 +161,25 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             out_bf16: u64,
             rows: u32,
         ) !void {
-            if (rows == 0 or rows > 16) return error.InvalidUtqShape;
-            const i = Backend.pairIndex(wg.codebook, wg.bpw_x2) orelse return error.InvalidRateCodebook;
-            const n_rt = wg.n / 32;
-            const desc: Backend.FusedDenseDesc = .{
-                .words = .{ wg.words, wu.words, 0, 0 },
-                .scales = .{ wg.scales, wu.scales, 0, 0 },
-                .rt_end = .{ n_rt, n_rt * 2, 0, 0 },
-                .col_off = .{ 0, wg.n, 0, 0 },
-                .orig_n = .{ wg.n, wu.n, 0, 0 },
-                .num_projs = 2,
-                .total_n_rt = n_rt * 2,
-                .k = wg.k,
-                .out_stride = wg.n * 2,
-            };
-            const split = @max(@as(u32, 2), pickDenseM1SplitK(desc.total_n_rt, wg.k));
+            if (rows == 0 or rows > 16 or wg.n != wu.n) return error.InvalidUtqShape;
+            const out_stride = std.math.mul(u32, wg.n, 2) catch return error.InvalidUtqShape;
+            const plan = try Backend.buildFusedDensePlan(&.{ wg, wu }, &.{ 0, wg.n }, out_stride, true);
+            const split = @max(@as(u32, 2), pickDenseM1SplitK(plan.desc.total_n_rt, wg.k));
+            if (!kSlicesFitSmem(wg.k, split, dense_rot_smem_elems)) return error.InvalidUtqShape;
             var args: launch_.Args = .{};
-            inline for (.{ desc, x_bf16, wg.signs, partial, out_bf16, wg.lut_i8, @as(i32, @intCast(split)) }) |v| args.add(v);
+            inline for (.{ plan.desc, x_bf16, wg.signs, partial, out_bf16, wg.lut_i8, @as(i32, @intCast(split)) }) |v| args.add(v);
             // Shared gate/up always uses four warps in the original launch.
             if (wg.n != 512 or wu.n != 512 or
-                !try self.tryBatch(stream, &.{ wg, wu }, desc.total_n_rt, rows, split, &args))
+                !try self.tryBatch(stream, &.{ wg, wu }, plan.desc.total_n_rt, rows, split, &args))
             {
-                try launch_.launch(self.dense_rot1[i], .{
-                    .grid = .{ .x = desc.total_n_rt, .y = rows, .z = split },
+                try launch_.launch(self.dense_rot1[plan.pair_idx], .{
+                    .grid = .{ .x = plan.desc.total_n_rt, .y = rows, .z = split },
                     .block = .{ .x = 128 },
                 }, stream, &args);
             }
             var red: launch_.Args = .{};
             inline for (.{ partial, wg.scales, wu.scales, out_bf16, wg.n, @as(i32, @intCast(split)) }) |v| red.add(v);
-            try launch_.launch(self.dense_reduce_swiglu, .{ .grid = .{ .x = (wg.n + 255) / 256, .y = rows }, .block = .{ .x = 256 } }, stream, &red);
+            try launch_.launch(self.dense_reduce_swiglu, .{ .grid = .{ .x = 1 + (wg.n - 1) / 256, .y = rows }, .block = .{ .x = 256 } }, stream, &red);
         }
 
         pub fn launchBf16PairM1(
@@ -224,17 +217,23 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             topk: u32,
             split_k: u32,
         ) !void {
+            if (slots == 0 or topk == 0 or split_k == 0) return error.InvalidUtqShape;
+            if (wg.n == 0 or (wg.n % 32) != 0 or wg.k == 0 or (wg.k % 128) != 0) return error.InvalidUtqShape;
+            if (wg.n != wu.n or wg.k != wu.k or wg.lut_i8 != wu.lut_i8) return error.InvalidUtqShape;
+            if (wg.signs != wu.signs or wg.signs_shared != wu.signs_shared) return error.InvalidUtqShape;
+            if (wg.codebook != wu.codebook or wg.bpw_x2 != wu.bpw_x2) return error.InvalidRateCodebook;
+            if (!kSlicesFitSmem(wg.k, split_k, moe_gu_smem_elems)) return error.InvalidUtqShape;
+            const idx = Backend.pairIndex(wg.codebook, wg.bpw_x2) orelse return error.InvalidRateCodebook;
             const shared: i32 = @intFromBool(wg.signs_shared);
             const sk_i32: i32 = @intCast(split_k);
             const grid: launch_.Config = .{ .grid = .{ .x = wg.n >> 5, .y = slots, .z = split_k }, .block = .{ .x = 128 } };
-            const idx = Backend.pairIndex(wg.codebook, wg.bpw_x2) orelse return error.InvalidRateCodebook;
             var a: launch_.Args = .{};
             inline for (.{ wg.words, wg.scales, wu.words, wu.scales, x_bf16, wg.signs, eids, gate_part, up_part, inter_out, wg.lut_i8, wg.n, wg.k, topk, sk_i32, shared }) |v| a.add(v);
             try launch_.launch(self.moe_gu1[idx], grid, stream, &a);
             if (split_k <= 1) return;
             var act: launch_.Args = .{};
             inline for (.{ gate_part, up_part, wg.scales, wu.scales, eids, inter_out, wg.n, slots, split_k }) |v| act.add(v);
-            try launch_.launch(reduce_swiglu, .{ .grid = .{ .x = (wg.n + 255) / 256, .z = slots }, .block = .{ .x = 256 } }, stream, &act);
+            try launch_.launch(reduce_swiglu, .{ .grid = .{ .x = 1 + (wg.n - 1) / 256, .z = slots }, .block = .{ .x = 256 } }, stream, &act);
         }
 
         pub fn launchMoeDownRotM1(
@@ -246,9 +245,11 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             slot_out: u64,
             slots: u32,
         ) !void {
+            if (slots == 0 or w.n == 0 or (w.n % 32) != 0) return error.InvalidUtqShape;
+            if (w.k == 0 or (w.k % 128) != 0 or w.k > moe_down_smem_elems) return error.InvalidUtqShape;
+            const idx = Backend.pairIndex(w.codebook, w.bpw_x2) orelse return error.InvalidRateCodebook;
             const shared: i32 = @intFromBool(w.signs_shared);
             const grid: launch_.Config = .{ .grid = .{ .x = w.n >> 5, .y = slots }, .block = .{ .x = 128 } };
-            const idx = Backend.pairIndex(w.codebook, w.bpw_x2) orelse return error.InvalidRateCodebook;
             var a: launch_.Args = .{};
             inline for (.{ w.words, w.scales, inter_bf16, w.signs, eids, slot_out, w.lut_i8, w.n, w.k, slots, shared }) |v| a.add(v);
             return launch_.launch(self.moe_down1[idx], grid, stream, &a);
