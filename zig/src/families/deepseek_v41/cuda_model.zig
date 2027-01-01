@@ -62,6 +62,7 @@ pub const Options = struct {
     /// TP=1 or TP=2 front stage (layers 0..31 + embedding, CED prefill + graphed decode) feeding a Metal tail
     front_stage: bool = false,
     place: ?@import("rank_place.zig").Place = null, // Rank flags; null reads the TP environment.
+    witness: bool = false, // Rank 0 --execution-witness active; triggers TP=2 peer exchange.
 };
 pub const frontStageEnv = cuda_stage.frontStageEnv;
 /// TF_DSV41_LAYERS=<lo>-<hi>: load a backbone prefix; null loads every layer.
@@ -110,7 +111,9 @@ pub const Model = struct {
     sessions: ?*sg.Sessions = null,
     /// live slots (TF_DSV41_SLOTS; > 1: stacked state and row-mode windows, batch.zig)
     slots: u32 = 1,
-    prepared: bool = false, // weights or config came from prepared images, not the checkpoint (cuda_witness.zig)
+    prepared: bool = false,
+    witness_peers: ?[32]u8 = null,
+    witness_peer_prepared: bool = false, // weights or config came from prepared images, not the checkpoint (cuda_witness.zig)
     /// TF_DSV41_ARENA's sub-allocator (dev_arena.zig), for the process's lifetime
     dev_arena: ?*@import("dev_arena.zig").Installed = null,
     supervisor: ?@import("model_supervisor.zig").Supervisor = null,
@@ -167,6 +170,9 @@ pub const Model = struct {
         m.dev_arena = null;
         m.supervisor = null;
         m.carve = null;
+        m.prepared = false;
+        m.witness_peers = null;
+        m.witness_peer_prepared = false;
         m.arena = std.heap.ArenaAllocator.init(gpa);
         errdefer if (!keep_owner) m.arena.deinit();
         const a = m.arena.allocator();
@@ -427,6 +433,7 @@ pub const Model = struct {
         if (m.dev_arena) |x| x.endBoot(m.tcfg.rank); // TF_DSV41_ARENA=pack: boot's buffers in, the rest as before
         // the boot check on the boot's own figures: what it took, the dip below idle, the hard floor
         if (m.boot_check) |b| try kvs.afterBoot(b);
+        if (world == 2) try @import("cuda_witness_peers.zig").exchangeBoot(m, gpa, io, pack_dir, assets, o.witness);
         if (world > 1) try comm.barrier();
     }
 
