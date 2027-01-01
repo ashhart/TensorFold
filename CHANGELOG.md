@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm: GLM-5.4's CUDA server opens one stream over a cache its ranks divide (#13011). Thanks to @Bizuayeu.
+
 - core: reject corrupt media job records and fix result-byte accounting
 
 - Core & Server: harden load-budget, resize, tap allocation, and header arithmetic bounds and wire `test-load-budget-host` into Linux CI (#13067).
