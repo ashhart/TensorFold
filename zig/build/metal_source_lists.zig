@@ -5,13 +5,11 @@ pub const kernels = [_][]const u8{
     "zig/kernels/metal/nemotron/add_norm_moe_xs.metal", // for the hand-authored <4096,512,1> (add_norm_moe_xs_bolt) instantiation
 };
 
-/// Generated Nemotron kernels, also compiled under fast math as a control.
+/// Shared headers for the Nemotron AOT Metal kernels.
 pub const kernel_deps = [_][]const u8{
     "zig/kernels/metal/nemotron/rowdot.h",
     "zig/kernels/metal/nemotron/expert_rows.metal",
 };
-
-pub const generated = kernels[1..];
 
 /// Kimi K3's kernels: one metallib, sharing kimi_common.h.
 pub const kimi_dir = "zig/kernels/metal/kimi";
