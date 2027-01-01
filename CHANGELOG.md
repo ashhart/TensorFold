@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: bump `tar` from `8.1.12` to `8.2.3` in `/app` (#12872).
+
 - glm(cuda): serve GLM-5.4 FITQ 2.0 checkpoints with mul1 projections and scoped local MTP (#12724, @ajensenwaud)
 
 - Validate Kimi K3 AttnRes block/layer bounds in explicit and default config paths before scratch allocation (#12996)
