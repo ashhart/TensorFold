@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP and XPU: replace approximate GPU math intrinsics with exact IEEE FP32 arithmetic (#13131).
+
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
 ## 1.5.3
