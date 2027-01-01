@@ -59,12 +59,13 @@ pub fn fatbinGuarded(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPat
     } else if (std.mem.eql(u8, k.name, "qwen4_gdn")) {
         const text = @import("../src/families/flashnext/hybrid_sources.zig").Gdn.cuda(b.allocator, @embedFile("../kernels/cuda/flashnext_gdn.cu")) catch @panic("Flash Next GDN source changed; a stale CRLF checkout can read as changed; regenerate Qwen4 specialization");
         const controlled = @import("../src/families/qwen4/gdn_control_source.zig").cuda(b.allocator, text) catch @panic("Qwen4 GDN control boundaries changed; a stale CRLF checkout can read as changed");
-        const appended = b.fmt("{s}\n#include \"qwen4_gdn_m1.cuh\"\n#include \"qwen4_gdn_wide.cuh\"\n", .{controlled});
+        const lanes = laneBody(b, text, true);
+        const appended = b.fmt("{s}\n{s}\n#include \"qwen4_gdn_m1.cuh\"\n#include \"qwen4_gdn_wide.cuh\"\n", .{ controlled, lanes });
         run.addFileArg(b.addWriteFiles().add("qwen4_gdn.cu", appended));
     } else if (std.mem.eql(u8, k.name, "qwen4_ple")) {
         const text = @import("../src/families/flashnext/hybrid_ple_source.zig").cuda(b.allocator) catch @panic("Flash Next PLE source changed; a stale CRLF checkout can read as changed; update Qwen4 geometry adapter");
         const controlled = @import("../src/families/qwen4/ple_control_source.zig").cuda(b.allocator, text) catch @panic("Qwen4 PLE controls changed; a stale CRLF checkout can read as changed");
-        run.addFileArg(b.addWriteFiles().add("qwen4_ple.cu", controlled));
+        run.addFileArg(b.addWriteFiles().add("qwen4_ple.cu", b.fmt("{s}\n{s}", .{ controlled, laneBody(b, text, false) })));
     } else run.addFileArg(b.path(b.fmt("zig/kernels/cuda/{s}.cu", .{k.src orelse k.name})));
     return out;
 }
@@ -81,4 +82,17 @@ pub fn checkDistFatbins(b: *std.Build, dir: []const u8, privacy_tool: *std.Build
     const privacy = @import("cuda_release_paths.zig").directory(b, privacy_tool, b.graph.cwdRelativePath(dir));
     privacy.dependOn(&check.step);
     return privacy;
+}
+
+// Inline the serial arithmetic in a lane wrapper. Refuse a changed declaration or group-sum store.
+fn laneBody(b: *std.Build, text: []const u8, gdn: bool) []const u8 {
+    const edit = @import("../src/families/flashnext/geometry_source.zig");
+    const name = if (gdn) "qwen4_gdn_chain(" else "qwen4_ple_conv(";
+    const body = edit.function(text, name) catch @panic("Qwen4 serial entry changed");
+    const decl = if (gdn) "extern \"C\" __global__ void __launch_bounds__(1024) qwen4_gdn_chain(" else "extern \"C\" __global__ void __launch_bounds__(512) qwen4_ple_conv(";
+    const target = if (gdn) "qwen4_lane_chain(" else "qwen4_lane_conv(";
+    var code = edit.once(b.allocator, body, decl, b.fmt("static __device__ __forceinline__ void {s}", .{target})) catch @panic("Qwen4 serial declaration changed");
+    // Batched deltaAt consumes only the gated rows and snapshots.
+    if (gdn) code = edit.once(b.allocator, code, "if (lane == 0) xs[", "if (xs && lane == 0) xs[") catch @panic("Qwen4 group sums changed");
+    return b.fmt("{s}\n#include \"qwen4_{s}_lanes.cuh\"\n", .{ code, if (gdn) "gdn" else "ple" });
 }

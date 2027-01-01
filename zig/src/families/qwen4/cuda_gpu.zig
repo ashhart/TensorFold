@@ -36,6 +36,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         const Self = @This();
         const StateOps = @import("cuda_state_ops.zig").Operations(C, Self);
         pub const Storage = B;
+        pub const Cuda = C;
+        pub const batch_ops = @import("cuda_gpu_batch.zig");
         pub const UtqWeights = if (@hasDecl(C, "utq")) @import("cuda_utq_weights.zig").Weights(C) else void;
         pub const MtpLayer = if (SafetensorsMoe != void) SafetensorsMoe.LayerBuffers else void;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
@@ -44,6 +46,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub const has_ane = false;
         pub const has_decode_graph = DecodeGraph != void;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
+        batch: batch_ops.Kernels(C) = .{},
         verifier_plan: @import("verifier_plan.zig").Plan = .{},
         ple_history: @import("ple_prefill.zig").History = .{},
         experts: ?Routed = null,
@@ -133,6 +136,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             }
             if (c.ple_count > 0) out.lexical = try Ple.load(b.driver, images.ple, c);
             return out;
+        }
+        pub fn prepareBatch(g: *Self) !void {
+            try g.batch.load(g);
         }
         pub fn tfq5ScratchBytes(c: *const cfg.Config, rows: usize) !usize {
             return Routed.scratchBytes(c, rows);
@@ -244,7 +250,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
                 k.batch.unload();
                 k.attention.unload();
             }
-            inline for (.{ g.rope, g.wide_x, g.split_sums }) |opt| if (opt) |b| g.backend.release(b);
+            inline for (.{ g.rope, g.wide_x, g.split_sums, g.batch.stage }) |opt| if (opt) |b| g.backend.release(b);
             var copies = g.regrouped.valueIterator();
             while (copies.next()) |b| g.backend.release(b.*);
             if (g.regrouped_a) |a| g.regrouped.deinit(a);

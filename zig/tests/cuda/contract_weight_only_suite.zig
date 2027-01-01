@@ -45,6 +45,7 @@ pub const Suite = struct {
     ple_suite: ?*ple.Suite = null,
     dense_suite: ?*dense.Suite = null,
     hcn_suite: ?*hcn_k256.Suite = null,
+    batch_suite: ?*@import("contract_qwen4_batch.zig").Suite = null,
     m1_opt_suite: ?*m1_opt.Suite = null,
     utq_suite: ?*utq_cuda.Suite = null,
     wide_opt_suite: ?*wide_opt.Suite = null,
@@ -74,7 +75,10 @@ pub const Suite = struct {
         errdefer selection.destroy(a);
         const attention = try qsa_attn.Suite.create(a, gpu, stream, out);
         errdefer attention.destroy(a);
+        const batch = try @import("contract_qwen4_batch.zig").Suite.create(a, gpu, stream, out);
+        errdefer batch.destroy(a);
         try self.openImages(a, gpu, stream, cuda.kernels.qwen4_projection, cuda.kernels.qwen4_hc, out);
+        self.batch_suite = batch;
         self.exlr8_suite = exlr8;
         self.moe_suite = moe;
         self.gdn_suite = native;
@@ -129,6 +133,7 @@ pub const Suite = struct {
         for (&self.save_cases) |*case| case.deinit();
         if (self.wide_opt_suite) |ws| ws.destroy(a);
         if (self.utq_suite) |us| us.destroy(a);
+        if (self.batch_suite) |batch| batch.destroy(a);
         if (self.m1_opt_suite) |m1s| m1s.destroy(a);
         if (self.hcn_suite) |hcn| hcn.destroy(a);
         if (self.exlr8_suite) |s| s.destroy(a);
