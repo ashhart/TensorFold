@@ -46,6 +46,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Stage opt-in SiLU*up and RMSNorm fusions inside Qwen2.7 Metal scalar GEMVs (#7841)
 
+- dsv41 Metal: load oQh v2 text checkpoints with bounded shard reads and dense and routed projections (#12510).
+
 - Add native Zig turn-chained session receipt builder and Ed25519 signer (#12984)
 
 - Migrate Flash Next, Inkling 2, Kimi K3, Qwen3, and Qwen3.5 config parsers to shared `config_fields` helpers (#12964)
