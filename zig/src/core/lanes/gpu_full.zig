@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const Sampling = @import("sampling.zig").Sampling;
 const rule = @import("gpu_rule.zig");
 const select = @import("gpu_select.zig");
+const bounded = @import("gpu_bounded.zig");
 const grammar = @import("grammar.zig");
 
 /// Tokens this far (in logits / T) below the row's max never win the race: its noise spans under 19.5.
@@ -30,12 +31,16 @@ pub fn fullVocabulary(s: Sampling) bool {
 
 /// One row's draw as the Metal engine draws it: argmax, tf_gpu_sample for top_k 1 to 1,024, else tf_sample_full.
 pub fn draw(gpa: Allocator, logits: []const f32, s: ?Sampling, position: u32, ids: ?[]const u32) !u32 {
-    if (s) |st| if (fullVocabulary(st)) return sample(gpa, logits, st, position, ids);
+    if (s) |st| {
+        if (fullVocabulary(st)) return sample(gpa, logits, st, position, ids);
+        if (bounded.sampleRule(logits, st, position, ids)) |tok| return tok;
+    }
     return rule.sample(gpa, logits, s, position, ids);
 }
 
-/// tf_sample_full's draw of one row: the plan, then the race at `position`.
+/// tf_sample_full's draw of one row: bounded single-pass fast path, else the full plan and race at `position`.
 pub fn sample(gpa: Allocator, logits: []const f32, s: Sampling, position: u32, ids: ?[]const u32) !u32 {
+    if (bounded.sample(logits, s, position, ids, null)) |tok| return tok;
     return race(logits, try plan(gpa, logits, s), s.seed, position, ids);
 }
 
@@ -197,6 +202,7 @@ fn copyMasked(comptime T: type, logits: []const T, values: []f32, mask: []const 
 /// Host draw matching `gpu_rule`/`gpu_full.draw`, or first-largest masked argmax when greedy.
 pub fn drawHost(comptime T: type, gpa: Allocator, logits: []const T, values: []f32, s: ?Sampling, position: u64, mask: []const u32) !u32 {
     const t = activeSampling(s) orelse return firstLargest(T, logits, mask);
+    if (T == f32 and mask.len == 0) return draw(gpa, logits, t, @intCast(position), null);
     copyMasked(T, logits, values, mask);
     return draw(gpa, values, t, @intCast(position), null);
 }
@@ -204,6 +210,7 @@ pub fn drawHost(comptime T: type, gpa: Allocator, logits: []const T, values: []f
 /// Host draw matching `gpu_full.sample`, or first-largest masked argmax when greedy.
 pub fn sampleHost(comptime T: type, gpa: Allocator, logits: []const T, values: []f32, s: ?Sampling, position: u64, mask: []const u32) !u32 {
     const t = activeSampling(s) orelse return firstLargest(T, logits, mask);
+    if (T == f32 and mask.len == 0) return sample(gpa, logits, t, @intCast(position), null);
     copyMasked(T, logits, values, mask);
     return sample(gpa, values, t, @intCast(position), null);
 }
@@ -214,6 +221,11 @@ pub fn sampleGreedyHost(comptime T: type, gpa: Allocator, logits: []const T, val
     if (t == null and mask.len == 0) {
         if (gpu_argmax) |tok| return tok;
         if (T == f32) return greedy(logits);
+    }
+    if (T == f32 and mask.len == 0) {
+        const st = t.?;
+        if (bounded.sample(logits, st, @intCast(position), null, gpu_argmax)) |tok| return tok;
+        return race(logits, try plan(gpa, logits, st), st.seed, @intCast(position), null);
     }
     copyMasked(T, logits, values, mask);
     if (t) |st| return sample(gpa, values, st, @intCast(position), null);
