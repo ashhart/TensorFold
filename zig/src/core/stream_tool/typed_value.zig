@@ -60,9 +60,30 @@ pub fn send(sink: events.Sink, index: u32, bytes: []const u8, max: usize) events
     }
 }
 
+const ws_table: [256]bool = blk: {
+    var tbl: [256]bool = @splat(false);
+    tbl[' '] = true;
+    tbl['\t'] = true;
+    tbl['\n'] = true;
+    tbl['\r'] = true;
+    break :blk tbl;
+};
+
+const hex_table: [256]bool = blk: {
+    var tbl: [256]bool = @splat(false);
+    for ('0'..'9' + 1) |c| tbl[c] = true;
+    for ('a'..'f' + 1) |c| tbl[c] = true;
+    for ('A'..'F' + 1) |c| tbl[c] = true;
+    break :blk tbl;
+};
+
+const nest_stack_cap = 64;
+
 /// Whether `text` is exactly one RFC 8259 JSON value at any depth; any `\uXXXX` escape, a lone surrogate too, passes.
 pub fn oneValue(gpa: Allocator, nest: *std.ArrayList(u8), text: []const u8) Allocator.Error!bool {
     nest.clearRetainingCapacity();
+    var stack: [nest_stack_cap]u8 = undefined;
+    var stack_len: usize = 0;
     var i: usize = 0;
     while (true) {
         i = space(text, i);
@@ -72,7 +93,12 @@ pub fn oneValue(gpa: Allocator, nest: *std.ArrayList(u8), text: []const u8) Allo
                 const close: u8 = if (open == '{') '}' else ']';
                 i = space(text, i + 1);
                 if (i == text.len or text[i] != close) {
-                    try nest.append(gpa, close);
+                    if (nest.items.len == 0 and stack_len < nest_stack_cap) {
+                        stack[stack_len] = close;
+                        stack_len += 1;
+                    } else {
+                        try nest.append(gpa, close);
+                    }
                     if (close == '}') i = member(text, i) orelse return false;
                     continue;
                 }
@@ -87,10 +113,19 @@ pub fn oneValue(gpa: Allocator, nest: *std.ArrayList(u8), text: []const u8) Allo
         // after a value: close the containers it ends, or step to the next element or member
         while (true) {
             i = space(text, i);
-            const close = nest.getLastOrNull() orelse return i == text.len;
+            const close: u8 = if (nest.items.len > 0)
+                nest.items[nest.items.len - 1]
+            else if (stack_len > 0)
+                stack[stack_len - 1]
+            else
+                return i == text.len;
             if (i == text.len) return false;
             if (text[i] == close) {
-                _ = nest.pop();
+                if (nest.items.len > 0) {
+                    _ = nest.pop();
+                } else {
+                    stack_len -= 1;
+                }
                 i += 1;
                 continue;
             }
@@ -112,7 +147,8 @@ fn member(text: []const u8, from: usize) ?usize {
 
 fn space(text: []const u8, from: usize) usize {
     var i = from;
-    while (i < text.len and (text[i] == ' ' or text[i] == '\t' or text[i] == '\n' or text[i] == '\r')) i += 1;
+    if (i >= text.len or text[i] > ' ') return i;
+    while (i < text.len and ws_table[text[i]]) i += 1;
     return i;
 }
 
@@ -122,8 +158,22 @@ fn word(text: []const u8, i: usize, w: []const u8) ?usize {
 
 /// The index after the string that opens at `from`; control bytes and unknown escapes refuse it.
 fn string(text: []const u8, from: usize) ?usize {
+    const Vec = @Vector(16, u8);
+    const v_q: Vec = @splat('"');
+    const v_bs: Vec = @splat('\\');
+    const v_ctrl: Vec = @splat(0x20);
     var i = from + 1;
-    while (i < text.len) : (i += 1) {
+    while (i < text.len) {
+        while (i + 16 <= text.len) {
+            const chunk: Vec = text[i..][0..16].*;
+            const mask: u16 = @as(u16, @bitCast(chunk == v_q)) | @as(u16, @bitCast(chunk == v_bs)) | @as(u16, @bitCast(chunk < v_ctrl));
+            if (mask != 0) {
+                i += @ctz(mask);
+                break;
+            }
+            i += 16;
+        }
+        if (i >= text.len) return null;
         switch (text[i]) {
             '"' => return i + 1,
             0...0x1f => return null,
@@ -134,13 +184,14 @@ fn string(text: []const u8, from: usize) ?usize {
                     '"', '\\', '/', 'b', 'f', 'n', 'r', 't' => {},
                     'u' => {
                         if (text.len - i < 5) return null;
-                        for (text[i + 1 .. i + 5]) |h| if (!std.ascii.isHex(h)) return null;
+                        for (text[i + 1 .. i + 5]) |h| if (!hex_table[h]) return null;
                         i += 4;
                     },
                     else => return null,
                 }
+                i += 1;
             },
-            else => {},
+            else => i += 1,
         }
     }
     return null;
@@ -164,4 +215,32 @@ fn digits(text: []const u8, from: usize) ?usize {
     var i = from;
     while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
     return if (i > from) i else null;
+}
+
+test "typed_value: oneValue uses zero allocs through depth 64, spills cleanly past 64, and SIMD string matches exact rules" {
+    const t = std.testing;
+    var zero_alloc = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    var nest: std.ArrayList(u8) = .empty;
+    defer nest.deinit(t.allocator);
+
+    // 64-deep nested arrays + long strings spanning multiple 16-byte SIMD chunks require 0 heap allocations.
+    const body64 = "\"0123456789abcdef0123456789abcdef\\n\\u1aF9tail\"";
+    var deep64: [64 + body64.len + 64]u8 = undefined;
+    @memset(deep64[0..64], '[');
+    @memcpy(deep64[64..][0..body64.len], body64);
+    @memset(deep64[64 + body64.len ..], ']');
+    try t.expect(try oneValue(zero_alloc.allocator(), &nest, &deep64));
+    try t.expectEqual(@as(usize, 0), zero_alloc.allocations);
+
+    // Control byte or bad escape inside SIMD chunk is rejected.
+    try t.expect(!try oneValue(zero_alloc.allocator(), &nest, "\"0123456789abcdef\x1ftail\""));
+    try t.expect(!try oneValue(zero_alloc.allocator(), &nest, "\"0123456789abcdef\\u12g4\""));
+
+    // Depth 70 spills into `nest` cleanly without error.
+    const body70 = "{\"k\":\"0123456789abcdef0123456789abcdef\"}";
+    var deep70: [70 + body70.len + 70]u8 = undefined;
+    @memset(deep70[0..70], '[');
+    @memcpy(deep70[70..][0..body70.len], body70);
+    @memset(deep70[70 + body70.len ..], ']');
+    try t.expect(try oneValue(t.allocator, &nest, &deep70));
 }

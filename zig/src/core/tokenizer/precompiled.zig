@@ -207,33 +207,126 @@ pub const SentencePiece = struct {
         if (text.len == 0) return a.dupe(u8, "");
 
         const space_str: []const u8 = if (n.escape_whitespaces) "\u{2581}" else " ";
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(a);
-        try out.ensureTotalCapacity(a, text.len + (if (n.add_dummy_prefix) space_str.len else 0));
-        if (n.add_dummy_prefix) out.appendSliceAssumeCapacity(space_str);
-        const body_start = out.items.len;
-
-        var i: usize = 0;
         if (n.remove_extra_whitespaces) {
+            var i: usize = 0;
             while (i < text.len and text[i] == ' ') : (i += 1) {}
+            if (i == text.len) return a.dupe(u8, "");
+            const first = i;
+            var total: usize = if (n.add_dummy_prefix) space_str.len else 0;
             while (i < text.len) {
                 const sp = std.mem.indexOfScalarPos(u8, text, i, ' ') orelse text.len;
-                try out.appendSlice(a, text[i..sp]);
+                total = std.math.add(usize, total, sp - i) catch return error.OutOfMemory;
                 i = sp;
                 while (i < text.len and text[i] == ' ') : (i += 1) {}
-                if (i < text.len) try out.appendSlice(a, space_str);
+                if (i < text.len) total = std.math.add(usize, total, space_str.len) catch return error.OutOfMemory;
             }
-        } else {
+            const out = try a.alloc(u8, total);
+            var at: usize = 0;
+            if (n.add_dummy_prefix) {
+                @memcpy(out[0..space_str.len], space_str);
+                at = space_str.len;
+            }
+            i = first;
             while (i < text.len) {
                 const sp = std.mem.indexOfScalarPos(u8, text, i, ' ') orelse text.len;
-                if (sp > i) try out.appendSlice(a, text[i..sp]);
+                const span = sp - i;
+                @memcpy(out[at..][0..span], text[i..sp]);
+                at += span;
                 i = sp;
-                while (i < text.len and text[i] == ' ') : (i += 1) {
-                    try out.appendSlice(a, space_str);
+                while (i < text.len and text[i] == ' ') : (i += 1) {}
+                if (i < text.len) {
+                    @memcpy(out[at..][0..space_str.len], space_str);
+                    at += space_str.len;
+                }
+            }
+            return out;
+        }
+        const spaces = countSpaces(text);
+        const extra = if (n.escape_whitespaces) std.math.mul(usize, spaces, 2) catch return error.OutOfMemory else 0;
+        const base = std.math.add(usize, text.len, extra) catch return error.OutOfMemory;
+        const total = if (n.add_dummy_prefix) std.math.add(usize, base, space_str.len) catch return error.OutOfMemory else base;
+        const out = try a.alloc(u8, total);
+        var at: usize = 0;
+        if (n.add_dummy_prefix) {
+            @memcpy(out[0..space_str.len], space_str);
+            at = space_str.len;
+        }
+        var i: usize = 0;
+        while (i < text.len) {
+            const sp = std.mem.indexOfScalarPos(u8, text, i, ' ') orelse text.len;
+            if (sp > i) {
+                const span = sp - i;
+                @memcpy(out[at..][0..span], text[i..sp]);
+                at += span;
+            }
+            i = sp;
+            while (i < text.len and text[i] == ' ') : (i += 1) {
+                @memcpy(out[at..][0..space_str.len], space_str);
+                at += space_str.len;
+            }
+        }
+        return out;
+    }
+};
+
+fn countSpaces(text: []const u8) usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    const Vec = @Vector(16, u8);
+    const sp: Vec = @splat(' ');
+    while (i + 16 <= text.len) : (i += 16) {
+        const chunk: Vec = text[i..][0..16].*;
+        count += @popCount(@as(u16, @bitCast(chunk == sp)));
+    }
+    while (i < text.len) : (i += 1) count += @intFromBool(text[i] == ' ');
+    return count;
+}
+
+test "SentencePiece.apply allocates once and matches reference across all flag combinations" {
+    const t = std.testing;
+    const samples = [_][]const u8{
+        "",
+        "   ",
+        "hello",
+        "  hello   world  from  sentencepiece  normalizer  ",
+        "0123456789abcdef 0123456789abcdef  tail ",
+    };
+    for ([_]bool{ false, true }) |prefix| {
+        for ([_]bool{ false, true }) |rm| {
+            for ([_]bool{ false, true }) |esc| {
+                const sp: SentencePiece = .{ .add_dummy_prefix = prefix, .remove_extra_whitespaces = rm, .escape_whitespaces = esc };
+                for (samples) |s| {
+                    var tracked = t.FailingAllocator.init(t.allocator, .{});
+                    const got = try sp.apply(tracked.allocator(), s);
+                    defer tracked.allocator().free(got);
+                    try t.expect(tracked.allocations <= 1);
+                    // Verify against reference semantics.
+                    const space_str: []const u8 = if (esc) "\u{2581}" else " ";
+                    var want: std.ArrayList(u8) = .empty;
+                    defer want.deinit(t.allocator);
+                    if (s.len > 0) {
+                        if (prefix) try want.appendSlice(t.allocator, space_str);
+                        const body_start = want.items.len;
+                        var j: usize = 0;
+                        if (rm) {
+                            while (j < s.len and s[j] == ' ') : (j += 1) {}
+                            while (j < s.len) {
+                                const p = std.mem.indexOfScalarPos(u8, s, j, ' ') orelse s.len;
+                                try want.appendSlice(t.allocator, s[j..p]);
+                                j = p;
+                                while (j < s.len and s[j] == ' ') : (j += 1) {}
+                                if (j < s.len) try want.appendSlice(t.allocator, space_str);
+                            }
+                        } else {
+                            while (j < s.len) : (j += 1) {
+                                if (s[j] == ' ') try want.appendSlice(t.allocator, space_str) else try want.append(t.allocator, s[j]);
+                            }
+                        }
+                        if (want.items.len == body_start) want.clearRetainingCapacity();
+                    }
+                    try t.expectEqualStrings(want.items, got);
                 }
             }
         }
-        if (out.items.len == body_start) out.clearRetainingCapacity();
-        return out.toOwnedSlice(a);
     }
-};
+}
