@@ -354,6 +354,7 @@ pub fn steps(b: *std.Build, o: Options) void {
     // the runner compiles on any host against stub kernels, so `test` catches what only it reaches
     const host_runner = runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null));
     o.test_step.dependOn(&host_runner.step);
+    @import("nemochonk_hip.zig").contractTests(b, host_runner.root_module);
     const screen_checks = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/contract_exl3_screen_check.zig"), .target = b.graph.host }) }));
     const bound_mod = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/head_screen_bound_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
     bound_mod.addIncludePath(b.path("zig/kernels/hip"));
@@ -550,6 +551,7 @@ fn runner(
             .{ .name = "qwen_hip_vision", .module = @import("lighton_hip.zig").vision(b, target, optimize, hip_mod, core_mod, lighton_mod.import_table.get("lanes").?, lighton_mod.import_table.get("hip_serve").?) },
             .{ .name = "muse_glimmer_ops", .module = @import("muse_glimmer_hip.zig").ops(b, target, optimize, hip_mod) },
             .{ .name = "muse_glimmer_hip_vision", .module = @import("muse_glimmer_vision_hip.zig").module(b, target, optimize, hip_mod) },
+            .{ .name = "nemochonk_ops", .module = @import("nemochonk_hip.zig").ops(b, target, optimize, hip_mod) },
         },
     }) });
 }

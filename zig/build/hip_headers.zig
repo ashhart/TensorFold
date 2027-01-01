@@ -74,14 +74,18 @@ test "the dependency scan takes every .hpp and the .hip a source includes, and n
     try tmp.dir.writeFile(io, .{ .sub_path = "attention_fa.hip", .data = "// included device code\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "gemm.hpp", .data = "// a header\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "dot2.hip", .data = "// a compiland that includes nothing\n" });
+    try tmp.dir.createDir(io, "nemochonk", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "nemochonk/mxfp4.hip", .data = "#include \"mxfp4_panel.hpp\"\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "nemochonk/mxfp4_panel.hpp", .data = "// panel code\n" });
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const root = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const got = try collect(arena.allocator(), io, root);
     // attention.hip's include is a dependency; the compiland itself and dot2.hip are not
-    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expectEqual(@as(usize, 3), got.len);
     try std.testing.expectEqualStrings("attention_fa.hip", got[0]);
     try std.testing.expectEqualStrings("gemm.hpp", got[1]);
+    try std.testing.expectEqualStrings("nemochonk" ++ std.fs.path.sep_str ++ "mxfp4_panel.hpp", got[2]);
 }
 
 const SourceTokens = struct {

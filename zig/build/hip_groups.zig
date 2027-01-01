@@ -3,6 +3,9 @@
 /// A group's source and whether it compiles with IEEE arithmetic (`strict`: -O2 -fno-fast-math, IEEE denormals).
 pub const Source = struct { path: []const u8, strict: bool = false };
 
+/// Family suffix after mg_attention. Keep the shared source ordinals unchanged.
+pub const nemochonk = @import("nemochonk_hip.zig").groups(Source);
+
 pub const groups = [_]Source{
     .{ .path = "ops/ops.hip" },
     .{ .path = "ops/act.hip" },
