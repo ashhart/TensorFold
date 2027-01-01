@@ -57,6 +57,7 @@ pub const utq_plan = @import("utq_plan.zig");
 pub const utq_serve = @import("utq_serve.zig");
 pub const metal_utq_weights = @import("metal_utq_weights.zig");
 pub const safetensors_moe = @import("safetensors_moe.zig");
+pub const vulkan_mlx4 = @import("vulkan_mlx4.zig");
 pub const metal_safetensors_moe_plan = @import("metal_safetensors_moe_plan.zig");
 pub const metal_safetensors_moe_kernels = @import("metal_safetensors_moe_kernels.zig");
 pub const metal_safetensors_experts = @import("metal_safetensors_experts.zig");
@@ -293,6 +294,7 @@ test {
     _ = @import("metal_exl3_lru_test.zig");
     _ = @import("metal_exl3_lru_reclaim_test.zig");
     _ = @import("safetensors_moe_test.zig");
+    _ = @import("vulkan_mlx4_test.zig");
     _ = @import("cuda_wide_prefill_test.zig");
     _ = @import("cuda_prefill_plan_test.zig");
     _ = @import("metal_q8_test.zig");
