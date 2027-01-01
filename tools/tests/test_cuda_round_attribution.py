@@ -16,7 +16,7 @@ import cuda_round_attribution as m
 def fixture(mt2=False, wall=100):
     header = dict(schema='tensorfold.cuda-round-identity.v1', source='a'*40+':'+'b'*40,
                   binary_sha256='c'*64, checkpoint={'checkpoint_sha256': 'd'*64}, drafter=None,
-                  quantization={'format': 'NVFP4'}, kv8=True, geometry={}, conditions='fixed',
+                  quantization={'format': 'NVFP4'}, kv8=False, geometry={}, conditions='fixed',
                   operation_names=m.OPS, phase_names=m.PHASES, driver=13000, sm_major=12, sm_minor=0,
                   checkpoint_config_sha256='f'*64)
     raw = json.dumps(header, separators=(',', ':'))
@@ -302,6 +302,15 @@ class ReviewStrictGuards(unittest.TestCase):
                         m.main()
                 self.assertEqual(ctx2.exception.code, 2)
                 self.assertIn('REFUSED:', err2.getvalue())
+
+    def test_lossy_kv8_trace_is_refused(self):
+        header, _, _, r = fixture()
+        header['kv8'] = True
+        raw = json.dumps(header, separators=(',', ':'))
+        key = hashlib.sha256(raw.encode()).hexdigest()
+        r['identity'] = key
+        with self.assertRaisesRegex(m.InvalidTrace, 'quantized kv8 trace refused'):
+            m.read(lines((header, raw, key, r)))
 
 
 if __name__ == '__main__':
