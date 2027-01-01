@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 shared vision config, preprocessing, and pack validator** (#12943, refs #12859): extracts backend-neutral vision config parsing (with checked integer bounds), patch preprocessing, and 259-tensor vision safetensors layout validation for DeepSeek-V4.1 while keeping Metal output bit-identical.
+
 - NemoChonk Metal: bound partial MQA head tiles in DSA/DSA-NAX prefill when `n_heads % 16 != 0` (fixes #12850).
 
 - Docs (CUDA): document `TF_GLM_PREFILL_REDUCE=bi` for 4x GB10 switchless-ring recipes (#12936).
