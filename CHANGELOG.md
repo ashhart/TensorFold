@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: share GPU draw-handle `AnswerRing` in `gpu_full` across five lane backends (#12919).
+
 - Docs (CUDA): document `TF_CUDA_PEER_RING=1` across peer-fabric admission, environment reference, and 4x GB10 switchless-ring recipes (#12926).
 
 - Tooling: ratchet unwired island allowlist from 104 to 103 after wiring `core/entropy_weight`.
