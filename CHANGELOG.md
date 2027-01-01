@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Read full EXL3 dense linear and Engram packs for Hy4-flash on Metal (#12963)
+
 - Adopt shared config_fields helpers across six family config parsers (#12957)
 
 - Split Ling Metal sparse window attention into three ordered bit-exact steps (+2.28% on M5 Ultra) (#12793)
