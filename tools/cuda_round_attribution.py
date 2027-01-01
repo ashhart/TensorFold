@@ -128,6 +128,7 @@ def validate(r, header):
     require(isinstance(header.get('source'), str) and re.fullmatch('[0-9a-f]{40}:[0-9a-f]{40}', header['source']) is not None,
             'invalid source attestation')
     require('quantization' in header and 'conditions' in header, 'incomplete run identity')
+    require(header.get('kv8') is False, 'quantized kv8 trace refused under zero-lossy rule')
     requests = {q['stream']: q for q in r['requests']}
     require(len(requests) == len(r['requests']), 'ambiguous stream identity')
     for q in requests.values():
