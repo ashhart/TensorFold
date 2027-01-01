@@ -62,14 +62,39 @@ pub fn scalePreload(num_rows: u64, budget: u64, layers_left: u64) ?u64 {
     return null;
 }
 
+/// Resolve a complete pair in one namespace, both during index discovery and when opening the shard.
+pub const Names = struct {
+    wb: [128]u8,
+    sb: [128]u8,
+    weight: []const u8,
+    scale: []const u8,
+    plural_scales: bool,
+
+    pub fn resolve(n: *Names, pack: *const Pack, lid: u32, indexed: bool) bool {
+        for ([_][]const u8{ "", "language_model." }) |prefix| {
+            n.weight = std.fmt.bufPrint(&n.wb, "{s}layers.{d}.engram.embed.weight", .{ prefix, lid }) catch unreachable;
+            if (!contains(pack, n.weight, indexed)) continue;
+            const scales = std.fmt.bufPrint(&n.sb, "{s}layers.{d}.engram.embed.scales", .{ prefix, lid }) catch unreachable;
+            n.plural_scales = contains(pack, scales, indexed);
+            const singular = scales[0 .. scales.len - 1];
+            if (n.plural_scales == contains(pack, singular, indexed)) return false;
+            n.scale = if (n.plural_scales) scales else singular;
+            return true;
+        }
+        return false;
+    }
+
+    fn contains(pack: *const Pack, name: []const u8, indexed: bool) bool {
+        return if (indexed) pack.owner.contains(name) else pack.has(name);
+    }
+};
+
 /// A layer's readers; `layers_left` counts them (the RAM budgets are shared between them).
 pub fn open(gpa: std.mem.Allocator, pack: *const Pack, lid: u32, requested_cache: u32, layers_left: u64, scale_budget: *u64, cache_budget: *?u64, pin_budget: *u64) !LayerReader {
-    var wb: [128]u8 = undefined;
-    var sb: [128]u8 = undefined;
-    const wname = try std.fmt.bufPrint(&wb, "layers.{d}.engram.embed.weight", .{lid});
-    const sname = try std.fmt.bufPrint(&sb, "layers.{d}.engram.embed.scale", .{lid});
-    const wi = try pack.need(wname);
-    const si = try pack.need(sname);
+    var names: Names = undefined;
+    if (!names.resolve(pack, lid, pack.owner.count() != 0)) return error.MissingTensor;
+    const wi = try pack.need(names.weight);
+    const si = try pack.need(names.scale);
     if (wi.dtype != .f8_e4m3 or wi.rank != 2 or wi.shape[0] == 0 or wi.shape[1] != er.values) return error.BadEngramShape;
     if (si.dtype != .f8_e8m0 or si.rank != 2 or si.shape[0] != wi.shape[0] or si.shape[1] != 8) return error.BadEngramShape;
     const num_rows: u64 = wi.shape[0];
@@ -88,7 +113,7 @@ pub fn open(gpa: std.mem.Allocator, pack: *const Pack, lid: u32, requested_cache
     };
     try eio.validateTensorRange(si.start, si.nbytes, s_shard);
 
-    if (w_bytes <= pin_budget.* and s_bytes <= scale_budget.*) {
+    if (!names.plural_scales and w_bytes <= pin_budget.* and s_bytes <= scale_budget.*) {
         if (try pinned(gpa, wi.start, w_bytes, si.start, s_bytes, w_shard, s_shard, owns_s_fd)) |p| {
             pin_budget.* -= w_bytes;
             scale_budget.* -= s_bytes;
@@ -97,7 +122,7 @@ pub fn open(gpa: std.mem.Allocator, pack: *const Pack, lid: u32, requested_cache
     }
 
     var scales: []u8 = &.{};
-    if (scalePreload(num_rows, scale_budget.*, layers_left)) |slen_u64| {
+    if (scalePreload(num_rows, if (names.plural_scales) 0 else scale_budget.*, layers_left)) |slen_u64| {
         const slen: usize = @intCast(slen_u64);
         const buf = try gpa.alloc(u8, slen);
         errdefer gpa.free(buf);

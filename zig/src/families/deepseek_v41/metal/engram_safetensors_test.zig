@@ -15,6 +15,47 @@ const environment = sys.environment;
 
 const test_rows: usize = 300;
 
+test "language_model FP8 Engram reads indexed FP8 codes and plural scales directly without preloading" {
+    const a = t.allocator;
+    var ck = t.tmpDir(.{});
+    defer ck.cleanup();
+    const key = "language_model.layers.14.engram.embed.";
+    const img = try pk.image(a, &.{
+        .{ .name = key ++ "weight", .dtype = "F8_E4M3", .shape = &.{ 2, 256 }, .fill = 0x38 },
+        .{ .name = key ++ "scales", .dtype = "F8_E8M0", .shape = &.{ 2, 8 }, .fill = 127 },
+    });
+    defer a.free(img);
+    img[img.len - 1] = 128;
+    try ck.dir.writeFile(t.io, .{ .sub_path = "e.safetensors", .data = img });
+    const index =
+        \\{"weight_map":{"language_model.layers.14.engram.embed.weight":"e.safetensors",
+        \\"language_model.layers.14.engram.embed.scales":"e.safetensors"}}
+    ;
+    try ck.dir.writeFile(t.io, .{ .sub_path = "model.safetensors.index.json", .data = index });
+    const dir = try ck.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(dir);
+    var p = try pk.Pack.open(a, t.io, dir);
+    defer p.deinit();
+    try t.expect(eng_st.hasIndexedEngram(&p, &.{14}));
+    try t.expect(!eng_st.hasIndexedEngram(&p, &.{ 1, 14 }));
+    const rows = try eng_st.SafetensorsRows.open(a, &p, &.{14}, .{ .workers = 0, .cache_slots = 256, .max_ram_scale_bytes = 16, .max_ram_pin_bytes = 512 });
+    defer rows.deinit();
+    try t.expect(!rows.isPinned(0));
+    try t.expectEqual(0, rows.layers[0].scales.len);
+    var out: [512]u16 = undefined;
+    try rows.rows(0, &.{ 1, 0 }, 256, &out);
+    for (out, 0..) |v, i| try t.expectEqual(er.bf16(if (i >= 224 and i < 256) 2 else 1), v);
+    for ([_]i64{ -1, 2 }) |id| try t.expectError(error.EngramRowOutsideShard, rows.rows(0, &.{id}, 256, out[0..256]));
+    const cold = try eng_st.SafetensorsRows.open(a, &p, &.{14}, .{ .workers = 0, .cache_slots = 256 });
+    defer cold.deinit();
+    const f = try ck.dir.openFile(t.io, "e.safetensors", .{ .mode = .read_write });
+    defer f.close(t.io);
+    try f.setLength(t.io, img.len - 1);
+    try t.expectError(error.EngramReadFailed, cold.rows(0, &.{1}, 256, out[0..256]));
+    try p.owner.put(p.arena.allocator(), key ++ "scale", "e.safetensors");
+    try t.expect(!eng_st.hasIndexedEngram(&p, &.{14}));
+}
+
 test "dsv41 engram safetensors: four named published releases retain exact shared layout and BF16 rows" {
     const fixture = @import("engram_release_fixture.zig");
     const saved = try SavedEnv.save("TF_DSV41_ENGRAM_DIR", environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"));
