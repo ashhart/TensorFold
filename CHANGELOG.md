@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: carry fused prompt norm output directly into next attention and readout (`q4wide 10`) with FP32 Gate 4 interval proof, BF16-sum control, and GB10 `sm_121` contract receipts.
+
 - Tests: tighten `linear_time.zig` sleep-exclusion check to time the sleep alone. Thanks to @Bizuayeu.
 
 - Stream NemoChonk CUDA MXFP4 MoE expert weights with `evict_first`, SMEM `w2` `cp.async`, `uint4` combine, and `sm_90+` PDL hooks.
