@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini: add lossless BF16 shared-KV VMM planner, CPU-RAM swap bookkeeping, and exact block verify guards (Refs #7697, #13023).
+
 - Carry CUDA TP=2 execution witness checks across ranks during DeepSeek-V4.1 startup (#12847, Closes #10687)
 
 - Mobile: bump `js-yaml` to `4.3.3` and `3.15.3` in `/app/mobile` lockfile (#12873).
