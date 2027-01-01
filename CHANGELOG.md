@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)
+
 - Specialize full affine stream rounds on HIP gfx1151 (#7891)
 
 - **Shared AnswerRing across five lane backends:** Extracted `lanes.gpu_full.AnswerRing` with checked handle increment and wrap-safe reads across GLM Loop, Kimi K3, Ling, Muse Glimmer, and NemoChonk CUDA (#12919). Thanks to @lxman.
