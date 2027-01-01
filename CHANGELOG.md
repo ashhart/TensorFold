@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Nemotron CUDA DFlash2 drafter** (#12801, closes #11130): enables `--drafter` with `DFlash2DraftModel` folders on Nemotron CUDA targets without an MTP head, with per-stream tap rings, MoE residual-norm tap folding, multi-launch wide-GQA draft attention, load-priced lone-stream gating, and bit-exact verified output.
+
 - **Flash Next / Qwen4 CUDA opt-in 0-ULP INT8-g16 QSA selector** (#12455, closes #12425): adds opt-in `TF_FLASHNEXT_QSA_INT8=1` (default off, `sm_80+`, pre-Ampere refused by name) packing pooled QSA keys to 160 B/block (-37.5% pooled indexer VRAM on non-paged Flash Next sequences) with proved two-pass conservative screening and exact BF16 rescoring.
 
 - Docs (CUDA): document `TF_GLM_PREFILL_REDUCE=bi` for 4x GB10 switchless-ring recipes (#12936).
