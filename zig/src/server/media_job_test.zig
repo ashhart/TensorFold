@@ -495,3 +495,48 @@ test "media jobs: result byte totals use checked artifact arithmetic" {
     };
     try t.expectError(error.CorruptResult, record.resultBytes());
 }
+
+test "media jobs: finish and remove fail closed on corrupt result byte counters without mutating state" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try directory(a, tmp);
+    var registry: media.Registry = undefined;
+    try registry.init(t.allocator, t.io, root, .{ .running = 1, .retained_results = 2, .result_bytes = 64 });
+    defer registry.deinit();
+    var fake: Fake = .{};
+    try registry.attach(fake.runner());
+
+    const submitted = try add(&registry, a, owner(1), "request");
+    registry.result_bytes = std.math.maxInt(usize) - 1;
+    const out = [_]media.Output{.{ .media_type = "image/png", .bytes = "abc" }};
+    try t.expectError(error.CorruptResult, registry.finish(submitted.serial, .{ .succeeded = &out }));
+
+    // Record, counters, disk record, and temporary artifact blob must remain untouched on CorruptResult.
+    try expectState(&registry, a, submitted.id, owner(1), .running);
+    const s = registry.stats();
+    try t.expectEqual(@as(usize, 1), s.running);
+    try t.expectEqual(@as(usize, 1), s.active);
+    try t.expectEqual(@as(usize, 7), s.request_bytes);
+    try t.expectEqual(@as(usize, 0), s.retained);
+    try t.expectEqual(std.math.maxInt(usize) - 1, s.result_bytes);
+    const blob_path = try std.fmt.allocPrint(a, "media/{s}.00000000.blob", .{submitted.id});
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, blob_path, .{}));
+
+    // Once accounting is valid, completion succeeds cleanly and remove fails closed on underflow before disk delete.
+    registry.result_bytes = 0;
+    try registry.finish(submitted.serial, .{ .succeeded = &out });
+    try expectState(&registry, a, submitted.id, owner(1), .succeeded);
+    try t.expectEqual(@as(usize, 3), registry.stats().result_bytes);
+
+    registry.result_bytes = 1;
+    try t.expectError(error.CorruptResult, registry.remove(submitted.id, owner(1)));
+    try tmp.dir.access(t.io, blob_path, .{});
+    try expectState(&registry, a, submitted.id, owner(1), .succeeded);
+
+    registry.result_bytes = 3;
+    try t.expect(try registry.remove(submitted.id, owner(1)));
+    try t.expectEqual(@as(usize, 0), registry.stats().result_bytes);
+}

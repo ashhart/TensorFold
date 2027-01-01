@@ -151,8 +151,7 @@ pub fn encode(a: Allocator, r: *const Record) ![]u8 {
 }
 
 pub fn decode(a: Allocator, bytes: []const u8) !Record {
-    // The fixed header is followed by the id and the trailing checksum. Check the
-    // complete minimum layout before slicing the id at bytes[72..110].
+    // Check the complete minimum layout (header + id + trailing checksum) before slicing the id at bytes[72..110].
     if (bytes.len < fixed_bytes + id_len or !std.mem.eql(u8, bytes[0..8], magic)) return error.CorruptRecord;
     var actual: [32]u8 = undefined;
     Sha256.hash(bytes[0 .. bytes.len - 32], &actual, .{});
