@@ -278,6 +278,7 @@ test "SenseNova loop: mHC scratch is persistent and counted by capacity" {
     defer t.allocator.free(bytes);
     var e: @import("cuda_engine.zig").Engine = undefined;
     e.lp = null;
+    e.lora = null;
     e.g = try geometry.parse(t.allocator, bytes);
     e.mhc = .{};
     e.scratch_buf = .{ .d = undefined, .ptr = 0x200000, .len = 1 << 30 };

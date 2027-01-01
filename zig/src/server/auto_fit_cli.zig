@@ -26,7 +26,7 @@ pub fn unsupported(args: cli.Args) ?[]const u8 {
     if (args.speed_up != null or args.policy.len != 0 or !std.meta.eql(args.remote_prefill, @as(@TypeOf(args.remote_prefill), .{})))
         return "--auto-fit: --speed-up/--policy/remote prefill have no complete cost adapter";
     if (args.variant != null or args.precision != null or args.loops != null or args.loop_adapter != null or
-        args.loop_passes != null or args.hc_cascade != null or args.rope_yarn != null or args.slide or args.myelin or
+        args.lora != null or args.loop_passes != null or args.hc_cascade != null or args.rope_yarn != null or args.slide or args.myelin or
         !std.mem.eql(u8, args.prompt_precision, "bf16"))
         return "--auto-fit: variant, precision, loop, cascade, YaRN, slide and Myelin overrides are unpriced";
     return null;

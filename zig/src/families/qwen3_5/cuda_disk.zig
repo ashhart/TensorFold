@@ -190,6 +190,7 @@ pub fn facts(t: *const Target) [4]u64 {
     // one EXLR8 folder serves each stored width; its weights live under dense/, outside the checkpoint hash
     if (t.e.exlr8) |k| if (k.reader.plan.unselected != 0) rope.update(std.mem.asBytes(&k.reader.fingerprint));
     if (t.e.lp) |lp| @import("looped_identity.zig").bind(&rope, lp.identity); // a looped state: its depth, adapter and arithmetic
+    if (t.e.lora) |lora| rope.update(&lora.digest);
     const topo = [_]u64{ t.e.g.layers, t.e.g.first, t.e.g.whole };
     rope.update(std.mem.sliceAsBytes(&topo));
     rope.update(std.mem.sliceAsBytes(t.e.g.linear[0..@min(t.e.g.layers, t.e.g.linear.len)]));

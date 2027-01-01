@@ -16,7 +16,7 @@ pub const Kind = enum { linear, attention };
 pub const max_layers = 128;
 pub const max_eos = 8;
 pub const max_mhc_iterations: u32 = 1000;
-pub const ParseOptions = struct { rope_yarn: ?f64 = null, loops: ?u32 = null, allow_tied: bool = false, exlr8_variant: ?[]const u8 = null };
+pub const ParseOptions = struct { rope_yarn: ?f64 = null, loops: ?u32 = null, allow_tied: bool = false, exlr8_variant: ?[]const u8 = null, lora: ?[]const u8 = null };
 pub const Problem = fields.Problem;
 comptime {
     std.debug.assert(eos_ids.qwen35.max.? == max_eos);
@@ -55,6 +55,7 @@ pub const Config = struct {
     mhc_pre_scale: f32 = 1.0,
     shift_norms: bool = false,
     exl3: bool = false,
+    bf16: bool = false,
     rope: yarn.Rope = .plain,
     /// Routed experts (qwen3_5_moe): their count and the picks a row makes; 0: a dense MLP of `intermediate`.
     experts: usize = 0,
@@ -230,8 +231,8 @@ pub const Mode = enum { full, mlp };
 /// Split the even dimensions: heads, GQA groups, GDN heads, MLP width and vocabulary; embeddings and norms stay whole.
 pub fn split(c: *Config, rank: u32, ranks: u32, mode: Mode) !Shard {
     if (ranks < 2 or ranks > 8 or rank >= ranks) return error.BadShard;
-    // routed experts, looped mHC and EXL3 run on one Mac only: no rank split is qualified
-    if (c.moe() or c.looped or c.exl3) return error.BadShard;
+    // routed experts, looped mHC, BF16 and EXL3 run on one Mac only: no rank split is qualified
+    if (c.moe() or c.looped or c.exl3 or c.bf16) return error.BadShard;
     if (c.intermediate % ranks != 0 or c.vocab % ranks != 0) return error.BadShard;
     if (mode == .full and (c.heads % ranks != 0 or c.kv_heads % ranks != 0 or c.k_heads % ranks != 0 or c.v_heads % ranks != 0 or c.hidden % ranks != 0)) return error.BadShard;
     const global = c.*;

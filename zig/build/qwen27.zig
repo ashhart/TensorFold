@@ -16,7 +16,7 @@ pub const Shared = struct {
 };
 
 /// The 27B's Metal sources, embedded by name (zig/kernels/metal/qwen27).
-const parts = [_][]const u8{ "xsum", "norm_xs", "norm_input", "norm_steer", "mlp_xs", "mlp_ane", "glue", "copy", "moe", "moe_rows", "attention_mpp", "attention_io", "attention_prompt", "attention_prompt_sg", "sample" };
+const parts = [_][]const u8{ "xsum", "norm_xs", "norm_input", "norm_steer", "mlp_xs", "mlp_ane", "glue", "copy", "moe", "moe_rows", "attention_mpp", "attention_io", "attention_prompt", "attention_prompt_sg", "sample", "lora" };
 
 /// The shared modules, imported into `engine` (whose `core` is itself) for the server and the release binary.
 pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module, engine: *std.Build.Module) Shared {
@@ -192,6 +192,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     qwen_test_step.dependOn(&qwen_tests.step);
     const exl3_host = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"qwen27 exl3 host:"} }));
     b.step("test-qwen27-exl3-host", "Qwen27 EXL3 MoE and BF16 bounds refusal checks without a GPU").dependOn(&exl3_host.step);
+    const lora_host = b.addRunArtifact(b.addTest(.{ .root_module = qwen27, .filters = &.{"Metal LoRA host bounds"} }));
+    b.step("test-qwen27-lora-host", "Qwen27 Metal PEFT LoRA dispatch bounds refusal checks without a GPU").dependOn(&lora_host.step);
     const exl3_metal = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"qwen27 exl3 GPU:"} }));
     b.step("test-qwen27-exl3-metal", "Qwen27 EXL3 MoE and BF16 0-ULP row-invariance on live Metal GPU").dependOn(&exl3_metal.step);
     retainedTapHost(b, target, test_step);

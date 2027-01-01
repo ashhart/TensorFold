@@ -62,6 +62,9 @@ pub fn scratch(e: anytype, rows: usize, mode: Mode) !usize {
         lp.u = try t.alloc(try looped.rowBytes(rows, @max(lp.adapter.mixer_rank, lp.adapter.entry_rank), 4));
         lp.t = try t.alloc(try looped.rowBytes(rows, @max(lp.adapter.lora_rank, lp.adapter.coda_lora_rank), 2));
     }
+    if (e.lora) |*lora| {
+        lora.t = try t.alloc(try @import("cuda_lora.zig").scratchBytes(rows, lora.rank));
+    }
     if (g.loop) |c| if (c.mhc != null) {
         e.mhc.streams = try t.alloc(rows * 2 * g.hidden * 2);
         e.mhc.post = try t.alloc(rows * 2 * 4);

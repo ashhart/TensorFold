@@ -129,6 +129,8 @@ pub const Args = struct {
     loops: ?u32 = null, // passes over a looped model's recurrent block (null: the checkpoint's own)
     // a Looped overlay's ckpt .safetensors: Flash Next's with --loop-passes, Qwen3.8-27B's with --loops
     loop_adapter: ?[]const u8 = null,
+    // a PEFT LoRA adapter folder (adapter_config.json + adapter_model.safetensors) for dense Qwen3.5
+    lora: ?[]const u8 = null,
     loop_passes: ?u32 = null, // its passes over the core layers (null: 2 with an adapter)
     // its LoopCD reference: true first (m_0), false prev (m_{T-2}); null: the sidecar's loop_cd_ref
     loop_cd_ref_first: ?bool = null,

@@ -397,6 +397,13 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     step.dependOn(&mtp_memory.step);
     const probe_release = b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"the probe releases its stream once"} });
     b.step("test-qwen35-probe-release-host", "The Qwen CUDA disk probe frees its stream with the engine allocator on every path").dependOn(&b.addRunArtifact(probe_release).step);
+    const peft_core = b.addRunArtifact(b.addTest(.{ .root_module = mods.core, .filters = &.{ "Ajax-9B target_modules", "load, deviceBytes, and applyRef" } }));
+    const peft_cuda = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"CUDA LoRA host dispatch"} }));
+    const peft_step = b.step("test-qwen-peft-lora-host", "Dense Qwen3.5 PEFT LoRA parser, packing, scalar oracle and CUDA dispatch guards without devices");
+    peft_step.dependOn(&peft_core.step);
+    peft_step.dependOn(&peft_cuda.step);
+    step.dependOn(&peft_core.step);
+    step.dependOn(&peft_cuda.step);
 }
 
 pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std.Build.Step) void {
@@ -406,6 +413,12 @@ pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std
     const loop_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"SenseNova loop:"} }));
     b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
     step.dependOn(&loop_refusals.step);
+    const lora_refusal_mod = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_lora_refusal.zig"), .target = b.graph.host, .link_libc = true });
+    var lora_imports = native.import_table.iterator();
+    while (lora_imports.next()) |item| lora_refusal_mod.addImport(item.key_ptr.*, item.value_ptr.*);
+    const lora_refusals = b.addRunArtifact(b.addTest(.{ .root_module = lora_refusal_mod, .filters = &.{"CUDA LoRA refusal:"} }));
+    b.step("test-qwen-peft-lora-refusal-host", "Dense Qwen3.5 --lora CUDA startup refusals without a device").dependOn(&lora_refusals.step);
+    step.dependOn(&lora_refusals.step);
     const adapter_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{ "--loop-adapter keeps", "--loop-cd-", "--learn-conversations opens" } }));
     const width_mod = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_moe_topk_refusal_test.zig"), .target = b.graph.host, .link_libc = true });
     var width_imports = native.import_table.iterator();

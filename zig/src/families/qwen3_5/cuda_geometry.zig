@@ -81,6 +81,7 @@ pub const Geometry = struct {
     loop_attentions: usize = 0,
     arith: @import("loop_arith.zig").Arith = .qwen,
     looped_bytes: usize = 0,
+    lora_bytes: usize = 0,
     bits: Widths = .{},
     kinds: Kinds = .{},
     /// Routed experts (qwen3_5_moe): their count and the picks a row makes; 0: a dense MLP of `intermediate`.
@@ -588,13 +589,5 @@ test "fp8 caches take e4m3 rows and a scale each: 520 bytes a position and head 
     try std.testing.expectEqual(@as(usize, 2 * 2 * 1000 * 260), g.kvBytes(1000, true));
 }
 test {
-    _ = @import("cuda_geometry_width_test.zig");
-    _ = @import("cuda_quant_admission_test.zig");
-    _ = @import("cuda_modelopt_moe_test.zig");
-    _ = @import("cuda_modelopt_experts.zig");
-    _ = @import("cuda_modelopt.zig");
-    _ = @import("cuda_exl3_admission_test.zig");
-    _ = @import("cuda_bf16_admission_test.zig");
-    _ = @import("cuda_rope.zig");
-    _ = @import("loop_geometry_test.zig");
+    _ = .{ @import("cuda_geometry_width_test.zig"), @import("cuda_quant_admission_test.zig"), @import("cuda_modelopt_moe_test.zig"), @import("cuda_modelopt_experts.zig"), @import("cuda_modelopt.zig"), @import("cuda_exl3_admission_test.zig"), @import("cuda_bf16_admission_test.zig"), @import("cuda_rope.zig"), @import("loop_geometry_test.zig") };
 }

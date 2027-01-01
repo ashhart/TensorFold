@@ -15,6 +15,7 @@ const mlp_seg = @import("cuda_mlp_seg.zig");
 const explain = @import("cuda_explain.zig");
 const lever7 = @import("cuda_lever7.zig");
 const looped = @import("cuda_looped.zig");
+const peft_lora = @import("cuda_lora.zig");
 const head_dim = geometry.head_dim;
 const max_chunks = 64;
 /// Prompt experts keep the shipped arithmetic boundary, independently of verification capacity.
@@ -113,6 +114,12 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 const di = st.delta.?;
                 const layer: c_int = @intCast(di);
                 try e.projManyPrompt(&.{ m.qkv, m.z, m.a, m.b }, e.x, &.{ e.qkv, e.z, e.a, e.b }, total, prompt);
+                if (e.lora != null) {
+                    try peft_lora.apply(e, i, .qkv, e.x, e.qkv, total, t_params);
+                    try peft_lora.apply(e, i, .z, e.x, e.z, total, t_params);
+                    try peft_lora.apply(e, i, .a, e.x, e.a, total, t_params);
+                    try peft_lora.apply(e, i, .b, e.x, e.b, total, t_params);
+                }
                 if (e.lp) |*lp| {
                     const ls = lp.steps[si];
                     try looped.add(e, ls, .first, e.x, g.hidden, e.qkv, g.convWidth(), g.convWidth(), total, t_params);
@@ -129,6 +136,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 } else try e.deltaScan(record, shape.slots, nseg, total, layer, shape.table);
                 try e.runPdl(e.fns.gdn_post, .{ 1, g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.y, e.z, m.norm, g.eps, e.mix, t_params, sums });
                 try e.projAgain(m.out, e.mix, e.r, total, prompt);
+                if (e.lora != null) try peft_lora.apply(e, i, .out, e.mix, e.r, total, t_params);
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, e.mix, g.valueWidth(), e.r, g.hidden, g.hidden, total, t_params);
             },
             .attention => |m| {
@@ -136,8 +144,22 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 const aw = g.attnWidth();
                 if (tail or (unread and last_layer)) {
                     try e.projManyPrompt(&.{ m.k, m.v }, e.x, &.{ e.kraw, e.vraw }, total, prompt);
-                    if (tail) try e.projAgain(m.q, e.x + t0 * g.hidden * 2, e.qraw + t0 * 2 * aw * 2, rows, prompt);
-                } else try e.projManyPrompt(&.{ m.q, m.k, m.v }, e.x, &.{ e.qraw, e.kraw, e.vraw }, total, prompt);
+                    if (e.lora != null) {
+                        try peft_lora.apply(e, i, .k, e.x, e.kraw, total, t_params);
+                        try peft_lora.apply(e, i, .v, e.x, e.vraw, total, t_params);
+                    }
+                    if (tail) {
+                        try e.projAgain(m.q, e.x + t0 * g.hidden * 2, e.qraw + t0 * 2 * aw * 2, rows, prompt);
+                        if (e.lora != null) try peft_lora.apply(e, i, .q, e.x + t0 * g.hidden * 2, e.qraw + t0 * 2 * aw * 2, rows, 0);
+                    }
+                } else {
+                    try e.projManyPrompt(&.{ m.q, m.k, m.v }, e.x, &.{ e.qraw, e.kraw, e.vraw }, total, prompt);
+                    if (e.lora != null) {
+                        try peft_lora.apply(e, i, .q, e.x, e.qraw, total, t_params);
+                        try peft_lora.apply(e, i, .k, e.x, e.kraw, total, t_params);
+                        try peft_lora.apply(e, i, .v, e.x, e.vraw, total, t_params);
+                    }
+                }
                 if (e.lp) |*lp| {
                     const ls = lp.steps[si];
                     std.debug.assert(!(tail or (unread and last_layer)) or ls.core == null and ls.coda == null);
@@ -187,6 +209,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 try launchPdl(e, e.fns.attn_gate, sig.attn_gate, gate_grid, .{ 256, 1, 1 }, gate_args);
                 if (e.learning) |k| try k.gated(i, e.mix, total);
                 try e.projAgain(m.o, mix0, e.r + t0 * g.hidden * 2, rows, prompt);
+                if (e.lora != null) try peft_lora.apply(e, i, .o, mix0, e.r + t0 * g.hidden * 2, rows, gp);
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, mix0, aw, e.r, g.hidden, g.hidden, total, t_params);
             },
         }
@@ -204,7 +227,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
         switch (l.mlp) {
             .dense => |m| {
                 // NVFP4 prompt rows: gate, up and the act in one lean pair launch, the same act bytes
-                const paired = e.learning == null and sums == 0 and try modelopt.swiglu(e, m.gate, m.up, x0, e.act, rows, prompt, rp);
+                const paired = e.learning == null and e.lora == null and sums == 0 and try modelopt.swiglu(e, m.gate, m.up, x0, e.act, rows, prompt, rp);
                 if (paired) {} else if (m.gate == .x3) {
                     try e.projMany(&.{ m.gate, m.up }, x0, &.{ e.gate, e.up }, rows, prompt); // one EXL3 group launch
                 } else if (!prompt and e.learning == null and m.gate == .a4 and m.up == .a4 and mlp_seg.takes(mlp_seg.on(), e.affine.pdl, e.affine.split != null, total)) {
@@ -213,12 +236,17 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                     try e.projAgain(m.gate, x0, e.gate, rows, prompt);
                     try e.projAgain(m.up, x0, e.up, rows, prompt);
                 }
+                if (e.lora != null) {
+                    try peft_lora.apply(e, i, .gate, x0, e.gate, rows, rp);
+                    try peft_lora.apply(e, i, .up, x0, e.up, rows, rp);
+                }
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .up, x0, g.hidden, e.up, g.intermediate, g.intermediate, total, t_params);
                 if (e.learning) |k| try k.mlp(i, e.gate, e.up, total);
                 const n: c_longlong = @intCast(rows * g.intermediate);
                 const act_args = .{ e.gate, e.up, e.act, n, rp, @as(c_int, @intCast(g.intermediate)), sums };
                 if (!paired) try e.run(e.fns.mlp_act, .{ (rows * g.intermediate + 1023) / 1024, 1, 1 }, .{ 256, 1, 1 }, act_args);
                 try e.projAgain(m.down, e.act, r0, rows, prompt);
+                if (e.lora != null) try peft_lora.apply(e, i, .down, e.act, r0, rows, rp);
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .down, e.act, g.intermediate, r0, g.hidden, g.hidden, total, t_params);
                 if (e.mlp) |k| try k.f(k.ctx, i, e.x, e.r, total, e.taught) else try e.pockets.add(e.stream, i, e.x, e.r, total, e.taught);
             },

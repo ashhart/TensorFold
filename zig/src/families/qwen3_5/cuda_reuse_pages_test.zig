@@ -77,6 +77,7 @@ test "Qwen paged reuse: a bf16 save and restore copy a page each into the copy's
     const d: cuda.Driver = .{ .lib = undefined, .api = api };
     var e: engine.Engine = undefined;
     e.lp = null;
+    e.lora = null;
     e.kit = null;
     e.gpa = t.allocator;
     e.d = &d;

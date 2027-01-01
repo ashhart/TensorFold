@@ -54,6 +54,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .segments = args.segments,
         .loops = args.loops,
         .loop_adapter = args.loop_adapter orelse try @import("sys").environment.path("TF_LOOP_ADAPTER", @import("sys").environment.rawText("TF_LOOP_ADAPTER")), // nothing in a model folder names it
+        .lora = args.lora,
         .loop_passes = args.loop_passes,
         .loop_cd_omega = args.loop_cd_omega,
         .loop_cd_ref_first = args.loop_cd_ref_first,

@@ -54,6 +54,7 @@ pub const Options = struct {
     images: ?*images.Vision = null, // the loaded tower attach serves (and the host then owns)
     rope_yarn: ?f64 = null,
     exlr8_variant: ?[]const u8 = null, // --variant: the EXLR8 manifest an EXLR8 folder serves
+    lora: ?[]const u8 = null, // --lora: PEFT LoRA adapter folder for dense Qwen3.5
     glp: ?api.glp.Glp = null, // the control vector the model steers with (null: none)
     pair: ?[]const u8 = null, // --speed-up: this rank's settings file; `Pair.init` reads the rank out of it
     slide: bool = false, // --slide: Folded Memory Weights v3 live learning
@@ -255,10 +256,8 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     const model = if (pair) |p|
         try q.model.Model.loadShardDeferred(gpa, io, dir, reserve.loaded_rows, p.rank, 2, .mlp)
     else
-        q.model.Model.loadDeferredBound(gpa, io, dir, reserve.loaded_rows, .{ .rope_yarn = o.rope_yarn, .exlr8_variant = o.exlr8_variant }, if (bound) |*b| b else null) catch |err| {
-            if (err == error.UnsupportedRopeScaling or err == error.RopeYarnFactor or err == error.RopeYarnConflict) {
-                why.* = try std.fmt.allocPrint(a, "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings", .{@errorName(err)});
-            }
+        q.model.Model.loadDeferredBound(gpa, io, dir, reserve.loaded_rows, .{ .rope_yarn = o.rope_yarn, .exlr8_variant = o.exlr8_variant, .lora = o.lora }, if (bound) |*b| b else null) catch |err| {
+            if (err == error.UnsupportedRopeScaling or err == error.RopeYarnFactor or err == error.RopeYarnConflict) why.* = try std.fmt.allocPrint(a, "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings", .{@errorName(err)}) else if (tf.qwen_peft_lora.explain(err)) |msg| why.* = msg;
             return err;
         };
     errdefer model.deinit();
@@ -362,6 +361,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
         const next = try q.gpu_frame.Frame.init(model.device, model.config, rows);
         model.frame.deinit();
         model.frame = next;
+        if (model.lora) |*l| try l.ensureRows(rows);
     }
     std.log.info("qwen27: prompt capacity={d} rows, startup stream and scratch reserve={d} bytes, working-set margin={d} bytes", .{ rows, try memory.runnerBytesTaps(model.config, capacity + window, slots, rows, shared, fit_prompt.ring, if (fit_prompt.tap_row > 0) fit_prompt.tap_row else memory.tapRowBytes(model.config.hidden, fit_prompt.planes, false)) + fit_prompt.stageBytes(rows), margin(model.device) });
     h.gpa = gpa;

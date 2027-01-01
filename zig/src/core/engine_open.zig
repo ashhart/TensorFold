@@ -129,6 +129,8 @@ pub const Open = struct {
     loops: ?u32 = null,
     /// --loop-adapter: a Looped Qwen3.8-Flash-Next overlay (Flash Next on CUDA); --loop-passes its passes (null: 2).
     loop_adapter: ?[]const u8 = null,
+    /// --lora: a PEFT LoRA adapter folder (adapter_config.json + adapter_model.safetensors) for dense Qwen3.5.
+    lora: ?[]const u8 = null,
     loop_passes: ?u32 = null,
     /// --myelin: live self-evolving Metal 4 kernel synthesis, 0-ULP verification, and hot-swap runtime.
     myelin: bool = false,

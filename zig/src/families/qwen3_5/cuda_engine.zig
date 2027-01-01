@@ -37,6 +37,7 @@ pub const aligned = scratch_memory.aligned; // device allocations are 256-byte a
 pub const Geo = extern struct { hid: c_int, nk: c_int, nv: c_int, qh: c_int, kvh: c_int, nl: c_int };
 const layers = @import("cuda_layers.zig");
 const looped = @import("cuda_looped.zig");
+const peft_lora = @import("cuda_lora.zig");
 pub const Proj = layers.Proj;
 pub const Delta = layers.Delta;
 pub const Attention = layers.Attention;
@@ -125,6 +126,7 @@ pub const Engine = struct {
     final_norm: u64,
     mhc: @import("cuda_mhc.zig").Runtime,
     lp: ?@import("cuda_looped.zig").State,
+    lora: ?@import("cuda_lora.zig").State = null,
     layers: []Layer,
     steps: []@import("loop_schedule.zig").Step,
     // scratch, scratch_capacity rows each
@@ -196,21 +198,23 @@ pub const Engine = struct {
     }
     /// `init` with --variant: the manifest an EXLR8 folder serves (null: the release default).
     pub fn initVariant(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32, variant: ?[]const u8, adapter: ?[]const u8) !*Engine {
-        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, variant, null, adapter);
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, variant, null, adapter, null);
     }
     /// One engine, or with `span` a pipeline stage holding only its layers' weights and state (RFC #2005).
     pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32) !*Engine {
-        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null, null, null);
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null, null, null, null);
     }
     pub fn initStageBound(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, bound: ?*const core.checkpoint_identity.Bound) !*Engine {
-        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null, bound, null);
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null, bound, null, null);
     }
-    pub fn initFull(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, variant: ?[]const u8, bound: ?*const core.checkpoint_identity.Bound, adapter: ?[]const u8) !*Engine {
+    pub fn initFull(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, variant: ?[]const u8, bound: ?*const core.checkpoint_identity.Bound, adapter: ?[]const u8, lora_dir: ?[]const u8) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const started = profile.now(io);
         var g = try stage_fwd.geometry(try @import("cuda_engine_tail.zig").readGeometry(gpa, io, dir, bound), span);
         var looped_state = try looped.prepare(gpa, io, dir, &g, loops, adapter);
         errdefer if (looped_state) |s| gpa.free(s.steps);
+        var lora_state = try peft_lora.prepare(gpa, io, &g, lora_dir);
+        errdefer if (lora_state) |s| gpa.free(s.entries);
         var ex_why: @import("qwen_exlr8").plan.Problem = .{};
         const ex = @import("cuda_exlr8.zig").Reader.open(gpa, io, dir, variant, &ex_why) catch |err| {
             std.log.err("{s}", .{ex_why.text()});
@@ -257,6 +261,9 @@ pub const Engine = struct {
         e.lp = looped_state;
         looped_state = null; // the engine owns the steps from here
         errdefer looped.close(e);
+        e.lora = lora_state;
+        lora_state = null; // the engine owns the entries from here
+        errdefer peft_lora.close(e);
         e.geo = .{ .hid = @intCast(g.hidden), .nk = @intCast(g.k_heads), .nv = @intCast(g.v_heads), .qh = @intCast(g.q_heads), .kvh = @intCast(g.kv_heads), .nl = @intCast(g.deltas()) };
         e.verify_rows = most_verify;
         e.kv8 = kv8;
@@ -322,6 +329,7 @@ pub const Engine = struct {
         };
         errdefer e.mhc.deinit();
         if (e.lp != null) try looped.open(e);
+        if (e.lora != null) try peft_lora.open(e);
         try @import("cuda_pdl.zig").bind(ctx);
         e.mo = if (g.kinds.modelopt) try modelopt.Kernels.load(d, @intCast(10 * major + minor), sms, g.moe()) else null;
         errdefer if (e.mo) |*m| m.unload();
@@ -337,6 +345,7 @@ pub const Engine = struct {
         } else try @import("cuda_engine_tail.zig").loadWeights(e, io, dir, &ck, @intCast(10 * major + minor));
         errdefer @import("cuda_engine_tail.zig").releaseFitq(e); // a looped adapter load or late startup failure
         if (e.lp != null) try looped.load(e, io, adapter.?);
+        if (e.lora != null) try peft_lora.load(e, io, lora_dir.?);
         if (e.mo) |*m| try m.reserveParts(e);
         try @import("cuda_engine_tail.zig").finishBound(e, io, started, bound);
         return e;
@@ -392,6 +401,7 @@ pub const Engine = struct {
         e.gpa.free(e.layers);
         e.gpa.free(e.steps);
         looped.close(e);
+        peft_lora.close(e);
         e.gpa.free(e.dir);
         e.affine.deinit();
         if (!e.volta) e.wide.deinit();

@@ -141,6 +141,7 @@ const F = struct {
 fn model(d: *cuda.Driver) engine.Engine {
     var e: engine.Engine = undefined;
     e.lp = null;
+    e.lora = null;
     e.kit = null;
     e.d = d;
     e.stream = .{ .d = d, .handle = @ptrFromInt(1) };
