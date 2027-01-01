@@ -37,3 +37,27 @@ def test_load_keeps_known_fields_from_a_settings_object(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "path", lambda: config)
 
     assert settings.load() == settings.Settings(theme="dark")
+
+
+@pytest.mark.parametrize("bad_args", [
+    ["--kv-cache", "fp8"],
+    ["--kv-cache=q4_0"],
+    ["--kv-cache-dtype", "int8"],
+    ["--prompt-precision", "int8"],
+    ["--layer-skip", "2"],
+    ["--fast-math"],
+    ["--allow-lossy"],
+    ["--expert-drop"],
+])
+def test_validate_refuses_lossy_extra_args(bad_args):
+    with pytest.raises(ValueError, match="refused"):
+        settings.validate({"extra_args": bad_args})
+
+
+def test_validate_allows_exact_kv_cache_and_load_clears_legacy_lossy_args(tmp_path, monkeypatch):
+    ok = settings.validate({"extra_args": ["--kv-cache", "bf16", "--parallel", "4"]})
+    assert ok == {"extra_args": ["--kv-cache", "bf16", "--parallel", "4"]}
+    config = tmp_path / "settings.json"
+    config.write_text('{"extra_args":["--kv-cache","fp8"]}', encoding="utf-8")
+    monkeypatch.setattr(settings, "path", lambda: config)
+    assert settings.load().extra_args == []

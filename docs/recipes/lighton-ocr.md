@@ -86,9 +86,9 @@ A BF16 Qwen3.5 checkpoint serves chat on CUDA only when it has an image
 tower that the CUDA tower reads and no `joint_head_config.json`. A BF16
 checkpoint with a joint head is a Clef decision model (`/v1/systemone`).
 A BF16 checkpoint without either is refused. The chat path refuses
-`--drafter`, `--slide`, `--kv-cache fp8` and `--prompt-precision int8` by
-name, because it is not qualified with them. Its own copy drafts and
-`--no-drafts` give the same tokens.
+`--drafter` and `--slide` by name, because it is not qualified with them;
+KV cache and activations stay verbatim BF16 under TensorFold's Zero-Lossy
+Pledge. Its own copy drafts and `--no-drafts` give the same tokens.
 
 ## Reference examples and diagnostics
 
