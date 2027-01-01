@@ -1,5 +1,6 @@
 //! train_q4.cu's input gradients for MLX affine 4-bit (group 32) models, with train.cu's loss, sort and pair kernels.
 const std = @import("std");
+const abi = @import("abi.zig");
 const driver = @import("driver.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -67,15 +68,24 @@ fn index(comptime list: []const [:0]const u8, comptime name: []const u8) usize {
     @compileError("no kernel " ++ name);
 }
 
+/// Whether the current context's device supports Hopper+ programmatic dependent launches (sm_90+).
+pub fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     q4: Module,
     train: Module,
     fq: [q4_names.len]Function,
     ft: [train_names.len]Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
-        var k: Kernels = .{ .q4 = try Module.load(d, kernels.train_q4), .train = undefined, .fq = undefined, .ft = undefined };
+        var k: Kernels = .{ .q4 = try Module.load(d, kernels.train_q4), .train = undefined, .fq = undefined, .ft = undefined, .pdl = dependentLaunches(d) };
         errdefer k.q4.unload();
         k.train = try Module.load(d, kernels.train);
         errdefer k.train.unload();
@@ -128,8 +138,9 @@ pub const Ops = struct {
     s: Stream,
 
     fn go(o: Ops, comptime name: []const u8, grid: [3]u32, block: u32, args: *Args) !void {
-        const f = if (comptime std.mem.startsWith(u8, name, "tf_q4_")) o.k.fq[index(&q4_names, name)] else o.k.ft[index(&train_names, name)];
-        try launch_.launch(f, .{ .grid = .{ .x = grid[0], .y = grid[1], .z = grid[2] }, .block = .{ .x = block } }, o.s, args);
+        const is_q4 = comptime std.mem.startsWith(u8, name, "tf_q4_");
+        const f = if (is_q4) o.k.fq[index(&q4_names, name)] else o.k.ft[index(&train_names, name)];
+        try launch_.launch(f, .{ .grid = .{ .x = grid[0], .y = grid[1], .z = grid[2] }, .block = .{ .x = block }, .pdl = is_q4 and o.k.pdl }, o.s, args);
     }
 
     pub fn zero(o: Ops, x: u64, n: usize) !void {
@@ -326,6 +337,57 @@ test "a product splits only past 1024 inputs a split, and tiles cover every pair
     try std.testing.expectEqual(@as(usize, 1), splitsFor(256, 2560, 640));
     try std.testing.expect(splitsFor(64, 2560, 248320) > 1);
     try std.testing.expectEqual(@as(usize, 513 + 256 * 11 / 16), tileCap(256 * 11, 513));
+}
+
+test "train_q4: PDL wires tf_q4 kernels on sm_90+ while keeping train.cu launches plain" {
+    const Mock = struct {
+        var ctx_res: abi.Result = abi.success;
+        var major: c_int = 12;
+        var plain: usize = 0;
+        var pdl: usize = 0;
+        fn ctxDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev.* = 0;
+            return ctx_res;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.attrs) |attrs| for (attrs[0..cfg.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    try std.testing.expect(dependentLaunches(&d));
+    Mock.major = 8;
+    try std.testing.expect(!dependentLaunches(&d));
+    Mock.ctx_res = abi.error_not_ready;
+    try std.testing.expect(!dependentLaunches(&d));
+
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var k: Kernels = .{ .q4 = .{ .d = &d, .handle = null }, .train = .{ .d = &d, .handle = null }, .fq = @splat(f), .ft = @splat(f), .pdl = true };
+    const o: Ops = .{ .k = &k, .s = .{ .d = &d, .handle = null } };
+    Mock.plain = 0;
+    Mock.pdl = 0;
+    try o.axpy(16, 32, 64); // train_q4.cu -> PDL
+    try o.zero(16, 64); // train.cu -> plain
+    try std.testing.expectEqual(@as(usize, 1), Mock.pdl);
+    try std.testing.expectEqual(@as(usize, 1), Mock.plain);
+    k.pdl = false;
+    try o.axpy(16, 32, 64);
+    try std.testing.expectEqual(@as(usize, 2), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 1), Mock.pdl);
 }
 
 test {
