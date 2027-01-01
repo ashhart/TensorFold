@@ -8,6 +8,7 @@ pub fn isRepoId(text: []const u8) bool {
     if (std.mem.lastIndexOfScalar(u8, text, '/') != slash) return false;
     for ([_][]const u8{ text[0..slash], text[slash + 1 ..] }) |part| {
         if (part.len == 0 or part.len > 96) return false;
+        if (std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..") or std.mem.indexOf(u8, part, "..") != null) return false;
         for (part) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return false;
     }
     return true;
@@ -78,7 +79,7 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
         }
     }.f;
     const hub = get(environ, "HF_HUB_CACHE") orelse if (get(environ, "HF_HOME")) |h| try std.fs.path.join(a, &.{ h, "hub" }) else try std.fs.path.join(a, &.{ home, ".cache", "huggingface", "hub" });
-    const slash = std.mem.indexOfScalar(u8, id, '/').?;
+    const slash = std.mem.indexOfScalar(u8, id, '/') orelse return null;
     const repo = try std.fmt.allocPrint(a, "models--{s}--{s}", .{ id[0..slash], id[slash + 1 ..] });
     const snapshots = try std.fs.path.join(a, &.{ hub, repo, "snapshots" });
     if (wanted) |w| {
@@ -129,6 +130,7 @@ pub fn servedName(name: []const u8, model: []const u8, dir: []const u8) []const 
 test "repo ids" {
     try std.testing.expect(isRepoId("TensorFold/Qwen3.8-27B-MLX-4bit"));
     try std.testing.expect(!isRepoId("/models/x") and !isRepoId("a/b/c") and !isRepoId("plain"));
+    try std.testing.expect(!isRepoId("../..") and !isRepoId("./.") and !isRepoId("org/..") and !isRepoId("../repo") and !isRepoId("a..b/c"));
     try std.testing.expectEqualStrings("x", servedName("", "/models/x/", "/models/x/"));
     try std.testing.expectEqualStrings("x@7b", servedName("", "models/x@7b", "models/x@7b"));
     try std.testing.expectEqualStrings("Repo", servedName("", "Org/Repo@snap2", "/h/models--Org--Repo/snapshots/abc"));

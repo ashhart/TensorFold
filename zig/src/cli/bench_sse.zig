@@ -143,6 +143,15 @@ pub fn jsonStr(val: ?std.json.Value) ?[]const u8 {
     return if (v == .string and v.string.len > 0) v.string else null;
 }
 
+fn spanMs(start_ns: i96, end_ns: i96, floor_ns: i96) f64 {
+    const diff: i96 = if (end_ns <= start_ns)
+        floor_ns
+    else
+        std.math.sub(i96, end_ns, start_ns) catch std.math.maxInt(i64);
+    const clamped = std.math.clamp(diff, floor_ns, std.math.maxInt(i64));
+    return @as(f64, @floatFromInt(@as(i64, @intCast(clamped)))) / 1e6;
+}
+
 /// Incremental SSE event accumulator tracking TTFT, inter-token gaps, usage, and SHA-256 evidence.
 pub const StreamAcc = struct {
     a: Allocator,
@@ -206,16 +215,19 @@ pub const StreamAcc = struct {
                 if (s.len >= 12) self.server_sha_short = try self.a.dupe(u8, s);
             }
             if (jsonF64(ro.get("prefill_seconds") orelse ro.get("prefill_s"))) |s| {
-                self.server_prefill_ms = s * 1000.0;
+                const ms = s * 1000.0;
+                if (std.math.isFinite(ms)) self.server_prefill_ms = ms;
             }
             if (jsonF64(ro.get("decode_seconds") orelse ro.get("decode_s"))) |s| {
-                self.server_decode_ms = s * 1000.0;
+                const ms = s * 1000.0;
+                if (std.math.isFinite(ms)) self.server_decode_ms = ms;
             }
             if (jsonF64(ro.get("tokens_per_second") orelse ro.get("decode_tps"))) |tps| {
                 self.server_decode_tps = tps;
             }
             if (jsonF64(ro.get("time_to_first_token"))) |ttft_s| {
-                self.server_ttft_ms = ttft_s * 1000.0;
+                const ms = ttft_s * 1000.0;
+                if (std.math.isFinite(ms)) self.server_ttft_ms = ms;
             }
             if (ro.get("drafts")) |dv| if (dv == .bool) {
                 self.drafts_enabled = dv.bool;
@@ -259,12 +271,10 @@ pub const StreamAcc = struct {
                     if (self.first_ns == null) {
                         self.first_ns = arrived_ns;
                     } else if (self.last_ns) |prev| {
-                        const dt_ns = @max(@as(i96, 0), arrived_ns - prev);
-                        const dt_ms = @as(f64, @floatFromInt(@as(i64, @intCast(dt_ns)))) / 1e6;
-                        try self.gaps_ms.append(self.a, dt_ms);
+                        try self.gaps_ms.append(self.a, spanMs(prev, arrived_ns, 0));
                     }
                     self.last_ns = arrived_ns;
-                    self.deliveries += 1;
+                    self.deliveries +|= 1;
                 }
                 if (jsonStr(ch0.object.get("finish_reason"))) |fr| {
                     self.finish_reason = try self.a.dupe(u8, fr);
@@ -297,16 +307,15 @@ pub const StreamAcc = struct {
             token_sha = s64[0..64].*;
             evidence = .canonical_hash;
         }
-        const wall_ns = @max(@as(i96, 1), end_ns - start_ns);
-        const wall_ms = @as(f64, @floatFromInt(@as(i64, @intCast(wall_ns)))) / 1e6;
+        const wall_ms = spanMs(start_ns, end_ns, 1);
         const ttft_ms: f64 = if (self.first_ns) |f|
-            @as(f64, @floatFromInt(@as(i64, @intCast(@max(@as(i96, 1), f - start_ns))))) / 1e6
+            spanMs(start_ns, f, 1)
         else if (self.server_ttft_ms) |st|
             st
         else
             wall_ms;
-        const decode_span_ms: ?f64 = if (self.deliveries >= 2 and self.last_ns.? > self.first_ns.?)
-            @as(f64, @floatFromInt(@as(i64, @intCast(self.last_ns.? - self.first_ns.?)))) / 1e6
+        const decode_span_ms: ?f64 = if (self.deliveries >= 2 and self.first_ns != null and self.last_ns != null and self.last_ns.? > self.first_ns.?)
+            spanMs(self.first_ns.?, self.last_ns.?, 0)
         else if (self.server_decode_ms) |sd|
             (if (std.math.isFinite(sd) and sd > 0) sd else null)
         else
@@ -402,10 +411,36 @@ pub fn parseManifestJson(a: Allocator, body: []const u8, info: *types.TargetInfo
         if (hv.object.get("gpus")) |gv| if (gv == .array and gv.array.items.len > 0) {
             if (gv.array.items[0] == .object) {
                 if (jsonStr(gv.array.items[0].object.get("name"))) |g| {
-                    info.gpu_name = a.dupe(u8, g) catch null;
-                    if (std.mem.eql(u8, info.device, "unknown")) info.device = info.gpu_name.?;
+                    if (a.dupe(u8, g)) |copy| {
+                        info.gpu_name = copy;
+                        if (std.mem.eql(u8, info.device, "unknown")) info.device = copy;
+                    } else |_| {}
                 }
             }
         };
     };
+}
+
+test "bench_sse bounds timestamps, scaled floats, and manifest OOM without panicking" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var acc: StreamAcc = .{ .a = a };
+    const chunk1 = "{\"runtime\":{\"prefill_seconds\":1e307,\"decode_seconds\":1e307,\"time_to_first_token\":1e307},\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}";
+    const chunk2 = "{\"usage\":{\"completion_tokens\":1},\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}";
+    const far: i96 = @as(i96, std.math.maxInt(i64)) * 4;
+    try acc.ingestChunk(chunk1, 0);
+    try acc.ingestChunk(chunk2, far);
+    try std.testing.expect(acc.server_prefill_ms == null);
+    try std.testing.expect(acc.server_decode_ms == null);
+    try std.testing.expect(acc.server_ttft_ms == null);
+    const reply = try acc.finalize(-far, far);
+    try std.testing.expect(std.math.isFinite(reply.wall_ms));
+    try std.testing.expect(std.math.isFinite(reply.ttft_ms));
+    try std.testing.expect(reply.decode_span_ms != null and std.math.isFinite(reply.decode_span_ms.?));
+    for (0..16) |idx| {
+        var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = idx });
+        var info: types.TargetInfo = .{ .url = "http://127.0.0.1:8080" };
+        parseManifestJson(fail.allocator(), "{\"hardware\":{\"gpus\":[{\"name\":\"GPU0\"}]}}", &info);
+    }
 }

@@ -30,10 +30,15 @@ pub const Part = struct {
     dims: []const PartDim,
     dtype: Dtype,
 
-    pub fn bytes(p: Part) u64 {
+    pub fn checkedBytes(p: Part) ?u64 {
+        for (p.shape) |d| if (d == 0) return 0;
         var n: u64 = p.dtype.size();
-        for (p.shape) |d| n *= d;
+        for (p.shape) |d| n = std.math.mul(u64, n, d) catch return null;
         return n;
+    }
+
+    pub fn bytes(p: Part) u64 {
+        return p.checkedBytes() orelse std.math.maxInt(u64);
     }
 };
 
@@ -52,30 +57,43 @@ pub const Layer = struct {
     parts: []const Part = &.{}, // recurrent only: its state, one frame a part, row_start naming the part
 
     pub fn blockDim(l: Layer) usize {
-        return std.mem.indexOfScalar(Dim, l.dims, .block).?;
+        return std.mem.indexOfScalar(Dim, l.dims, .block) orelse 0;
     }
 
     /// Page rows, or a recurrent layer's parts.
     pub fn rows(l: Layer) u64 {
         if (l.kind == .recurrent) return l.parts.len;
-        return l.shape[l.blockDim()];
+        const bd = std.mem.indexOfScalar(Dim, l.dims, .block) orelse return 0;
+        return if (bd < l.shape.len) l.shape[bd] else 0;
     }
 
-    /// Bytes of one page row: every dimension but the block one, times the element size.
-    pub fn rowBytes(l: Layer) u64 {
+    /// Checked bytes of one page row; null when dimensions mismatch or overflow u64.
+    pub fn checkedRowBytes(l: Layer) ?u64 {
         if (l.kind == .recurrent) return 0; // parts differ in size: frameBytes
+        if (l.shape.len != l.dims.len) return null;
+        for (l.shape, l.dims) |size, dim| {
+            if (dim != .block and size == 0) return 0;
+        }
         var n: u64 = l.dtype.size();
         for (l.shape, l.dims) |size, dim| {
-            if (dim != .block) n *= size;
+            if (dim != .block) n = std.math.mul(u64, n, size) catch return null;
         }
         return n;
     }
 
+    /// Bytes of one page row: every dimension but the block one, times the element size.
+    pub fn rowBytes(l: Layer) u64 {
+        return l.checkedRowBytes() orelse std.math.maxInt(u64);
+    }
+
     /// A DATA frame's bytes for rows [row_start, row_start + count): whole page rows, or one recurrent part.
     pub fn frameBytes(l: Layer, row_start: u64, count: u64) ?u64 {
-        if (l.kind != .recurrent) return std.math.mul(u64, count, l.rowBytes()) catch null;
+        if (l.kind != .recurrent) {
+            const rb = l.checkedRowBytes() orelse return null;
+            return std.math.mul(u64, count, rb) catch null;
+        }
         if (count != 1 or row_start >= l.parts.len) return null;
-        return l.parts[@intCast(row_start)].bytes();
+        return l.parts[@intCast(row_start)].checkedBytes();
     }
 };
 
@@ -438,7 +456,16 @@ test "manifests that break the schema are refused" {
     try std.testing.expectError(error.BadManifest, parse(a, empty_wide)); // no rows, but rowBytes alone would wrap
     // the same dims in two orders: a zero dimension makes the row empty wherever it is listed
     const zero_last = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [4, 1099511627776, 1099511627776, 0], \"dims\": [\"block\", \"head\", \"kv\", \"token\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
-    _ = try parse(a, zero_last); // the two huge dims would wrap before the zero reached them in this order
+    const parsed_zero_last = try parse(a, zero_last); // the two huge dims would wrap before the zero reached them in this order
+    try std.testing.expectEqual(@as(u64, 0), parsed_zero_last.layers[0].rowBytes());
+    try std.testing.expectEqual(@as(?u64, 0), parsed_zero_last.layers[0].frameBytes(0, 1));
     const zero_first = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [4, 0, 1099511627776, 1099511627776], \"dims\": [\"block\", \"token\", \"head\", \"kv\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
     _ = try parse(a, zero_first); // the same dims with the zero first: accepted before this change too
+    const bad_layer: Layer = .{ .index = 0, .kind = .attention, .shape = &.{ 1, 1 << 40, 1 << 40 }, .dims = &.{ .block, .head, .head_dim }, .dtype = .float32 };
+    try std.testing.expectEqual(@as(?u64, null), bad_layer.frameBytes(0, 1));
+    const missing_block: Layer = .{ .index = 0, .kind = .attention, .shape = &.{4}, .dims = &.{.head}, .dtype = .bfloat16 };
+    try std.testing.expectEqual(@as(u64, 0), missing_block.rows());
+    const bad_part: Part = .{ .name = "r", .shape = &.{ 1 << 40, 1 << 40 }, .dims = &.{ .head, .value }, .dtype = .float32 };
+    const bad_rec: Layer = .{ .index = 0, .kind = .recurrent, .shape = &.{}, .dims = &.{}, .dtype = .float32, .parts = &.{bad_part} };
+    try std.testing.expectEqual(@as(?u64, null), bad_rec.frameBytes(0, 1));
 }
