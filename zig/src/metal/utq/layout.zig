@@ -2,8 +2,10 @@
 
 const std = @import("std");
 
-/// Rows per wide MoE chunk group (matches `dense.Shape.wide.rows()`).
+/// Rows per routed chunk and auxiliary group. Gate and up each need a separate FP32 sum tile.
 pub const wide_rows: usize = 16;
+pub const dense_rows: usize = 32;
+pub const rot_blocks: usize = 4;
 
 /// Bitmask of `pairBit` indices supported by compiled Metal shaders.
 pub const supported_pair_mask: u32 = 0x0000_7FFF;

@@ -25,8 +25,12 @@ pub const Shape = enum {
         return switch (s) {
             .narrow => 1,
             .quick => 8,
-            .wide => 16,
+            .wide => layout.wide_rows,
         };
+    }
+
+    pub fn denseRows(s: Shape) usize {
+        return if (s == .wide) layout.dense_rows else s.rows();
     }
 
     /// Threadgroup bytes of the chunk sums a quick or wide group folds.
@@ -43,6 +47,27 @@ pub const Shape = enum {
 };
 /// Largest padded input a narrow group rotates in threadgroup memory; wider inputs take a quick group.
 pub const narrow_k_max: usize = 8192;
+
+/// A sibling may read the previous rotation only during one immutable input span.
+pub const Rotation = struct {
+    input: u64,
+    signs: u64,
+    scratch: u64,
+    rows: usize,
+    k: usize,
+    n_cb: usize,
+
+    pub fn matches(key: Rotation, saved: ?Rotation) bool {
+        return std.meta.eql(key, saved orelse return false);
+    }
+};
+
+pub fn dispatchRotation(enc: anytype, k_pad: usize, rows: usize) void {
+    const blocks = k_pad / utq.format.hadamard_block;
+    const groups = (blocks + layout.rot_blocks - 1) / layout.rot_blocks;
+    enc.dispatchGroups(.{ .width = groups, .height = rows, .depth = 1 }, .{ .width = 32 * layout.rot_blocks, .height = 1, .depth = 1 });
+    enc.barrier();
+}
 
 /// One trellis code: half-bit rate and pinned codebook.
 pub const Code = struct {
@@ -211,12 +236,15 @@ pub fn DenseFor(comptime M: type) type {
             enc.setPipeline(e.rot);
             inline for (.{ x, w.signs, out }, 0..) |r, i| enc.setBuffer(r.buf, r.off, i);
             enc.setValue(try proj.makeRotArgs(w.eff_k, k_pad, rows), 3);
-            enc.dispatchGroups(.{ .width = k_pad / utq.format.hadamard_block, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
+            dispatchRotation(enc, k_pad, rows);
         }
 
         /// Projects `rows` BF16 rows; `rot` holds `rotBytes` of BF16 scratch for the shapes that share it.
         pub fn encode(s: *const Self, enc: M.ComputeEncoder, w: Matrix, lut: Ref, x: Ref, y: Ref, rows: usize, y_stride: usize, rot: ?Ref) !void {
+            try s.encodeShared(enc, w, lut, x, y, rows, y_stride, rot, null);
+        }
+
+        pub fn encodeShared(s: *const Self, enc: M.ComputeEncoder, w: Matrix, lut: Ref, x: Ref, y: Ref, rows: usize, y_stride: usize, rot: ?Ref, saved: ?*?Rotation) !void {
             const e = s.find(w.code) orelse return error.InvalidRateCodebook;
             const args = try makeDenseArgs(w.n_rt, w.n_cb, w.eff_n, w.eff_k, rows, w.code, y_stride);
             const k_pad = w.n_cb * utq.format.tile_cols;
@@ -231,12 +259,26 @@ pub fn DenseFor(comptime M: type) type {
                 return;
             }
             const scratch = rot orelse return error.InvalidUtqDispatch;
-            try s.rotate(enc, w, x, scratch, rows);
+            if (saved) |cache| {
+                const key: Rotation = .{
+                    .input = x.buf.gpuAddress() + x.off,
+                    .signs = w.signs.buf.gpuAddress() + w.signs.off,
+                    .scratch = scratch.buf.gpuAddress() + scratch.off,
+                    .rows = rows,
+                    .k = w.eff_k,
+                    .n_cb = w.n_cb,
+                };
+                if (!key.matches(cache.*)) {
+                    cache.* = null;
+                    try s.rotate(enc, w, x, scratch, rows);
+                    cache.* = key;
+                }
+            } else try s.rotate(enc, w, x, scratch, rows);
             enc.setPipeline(e.wide);
             inline for (.{ w.words, w.scales, scratch, lut, y }, 0..) |r, i| enc.setBuffer(r.buf, r.off, i);
             enc.setValue(args, 5);
-            enc.setThreadgroupMemory(shape.sumBytes(), 0);
-            enc.dispatchGroups(.{ .width = w.n_rt, .height = std.math.divCeil(usize, rows, shape.rows()) catch unreachable, .depth = 1 }, .{ .width = shape.threads(), .height = 1, .depth = 1 });
+            enc.setThreadgroupMemory(shape.threads() * shape.denseRows() * @sizeOf(f32), 0);
+            enc.dispatchGroups(.{ .width = w.n_rt, .height = std.math.divCeil(usize, rows, shape.denseRows()) catch unreachable, .depth = 1 }, .{ .width = shape.threads(), .height = 1, .depth = 1 });
             enc.barrier();
         }
 
@@ -274,4 +316,64 @@ test "utq metal dense host: argument guards, specialization text, and scratch si
     try std.testing.expectEqual(Shape.narrow, Shape.pick(1, 7760));
     try std.testing.expectEqual(Shape.wide, Shape.pick(512, 256));
     try std.testing.expectEqual(@as(usize, 3 * 2048 * 2), try rotBytes(2048, 3));
+}
+
+test "rotation reuse is scoped to the same input, signs, shape and scratch" {
+    const Spy = struct {
+        pub const Pipeline = enum { rotate, narrow, wide };
+        pub const Buffer = struct {
+            address: u64,
+
+            pub fn gpuAddress(b: Buffer) u64 {
+                return b.address;
+            }
+        };
+
+        pub const ComputeEncoder = *@This();
+        rotations: usize = 0,
+        products: usize = 0,
+
+        pub fn setPipeline(s: *@This(), pipe: Pipeline) void {
+            if (pipe == .rotate) s.rotations += 1 else s.products += 1;
+        }
+
+        pub fn setBuffer(_: *@This(), _: Buffer, _: usize, _: usize) void {}
+        pub fn setThreadgroupMemory(_: *@This(), _: usize, _: usize) void {}
+        pub fn setValue(_: *@This(), _: anytype, _: usize) void {}
+        pub fn dispatchGroups(_: *@This(), _: anytype, _: anytype) void {}
+        pub fn barrier(_: *@This()) void {}
+    };
+    const code: Code = .{ .bpw_x2 = 8, .cb = .gauss1024_i8 };
+    const D = DenseFor(Spy);
+    const a = std.testing.allocator;
+    var d: D = .{ .a = a, .aux = undefined, .shape = .wide };
+    defer d.entries.deinit(a);
+    try d.entries.append(a, .{ .code = code, .rot = .rotate, .rows = .narrow, .wide = .wide });
+    const buf: D.Ref = .{ .buf = .{ .address = 4096 } };
+    var m: D.Matrix = .{ .words = buf, .scales = buf, .signs = buf, .code = code, .n_rt = 2, .n_cb = 32, .eff_n = 64, .eff_k = 256 };
+    var spy: Spy = .{};
+    var saved: ?Rotation = null;
+    var input = buf;
+    var scratch = buf;
+    for (0..3) |i| {
+        m.words.off = 1024 * i;
+        try d.encodeShared(&spy, m, buf, input, buf, 33, 192, scratch, &saved);
+    }
+    try std.testing.expectEqual(@as(usize, 1), spy.rotations);
+    try std.testing.expectEqual(@as(usize, 3), spy.products);
+    for (0..8) |i| {
+        switch (i) {
+            0 => m.signs.off += 4,
+            1 => m.signs.buf.address += 4096,
+            2 => input.off += 2,
+            3 => m.eff_k -= 1,
+            4 => m.n_cb += 16,
+            5 => scratch.off += 256,
+            6 => {},
+            7 => saved = null,
+            else => unreachable,
+        }
+        try d.encodeShared(&spy, m, buf, input, buf, if (i >= 6) 32 else 33, 192, scratch, &saved);
+        try std.testing.expectEqual(i + 2, spy.rotations);
+    }
 }

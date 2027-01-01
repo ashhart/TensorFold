@@ -47,6 +47,7 @@ import urllib.request
 from pathlib import Path
 
 import bench_stream
+import perf_receipt_server as exact_guard
 
 GATES = ("drafted", "repeat", "concurrent", "resumed", "refusals", "cancel", "evict")
 SKIPPABLE = ("cancel", "evict")  # a family may lack these; the exactness gates hold for every family
@@ -457,12 +458,14 @@ class Server:
         flags = [f.replace("{drafter}", str(self.args.drafter)) for f in self.profile.get("serve", [])]
         if any("{drafter}" in f for f in self.profile.get("serve", [])) and not self.args.drafter:
             raise SystemExit("the profile's flags name {drafter}: pass --drafter")
+        exact_guard.check_serve_or_exit(args=flags)
         return [str(self.args.binary), "serve", str(self.args.model_dir), "--host", "127.0.0.1", "--port", str(port),
                 "--name", self.profile["name"], "--no-update-check", "--prompt-cache-gib", str(self.cache_gib), *flags]
 
     def env(self) -> dict:
         """The inherited environment, plus the profile's ``fresh_env`` on a server that keeps no prompts."""
         extra = self.profile.get("fresh_env", {}) if self.cache_gib == 0 else {}
+        exact_guard.check_serve_or_exit(env=extra)
         return {**os.environ, **{k: str(v) for k, v in extra.items()}}
 
     def __enter__(self):
@@ -542,21 +545,17 @@ def parse(argv=None):
     p.add_argument("--output", type=Path)
     args = p.parse_args(argv)
     args.gates = [g for g in args.gates.split(",") if g]
-    if bad := [g for g in args.gates if g not in GATES]:
-        p.error(f"unknown gates {bad}: choose from {', '.join(GATES)}")
-    if bool(args.url) == bool(args.binary):
-        p.error("pass exactly one of --url or --binary")
-    if args.binary and not args.model_dir:
-        p.error("--binary needs --model-dir")
-    if args.plant and args.plant not in args.gates:
-        p.error(f"--plant {args.plant} needs that gate in --gates")
-    skip = json.loads(args.profile.read_text()).get("skip") or {}
+    if bad := [g for g in args.gates if g not in GATES]: p.error(f"unknown gates {bad}: choose from {', '.join(GATES)}")
+    if bool(args.url) == bool(args.binary): p.error("pass exactly one of --url or --binary")
+    if args.binary and not args.model_dir: p.error("--binary needs --model-dir")
+    if args.plant and args.plant not in args.gates: p.error(f"--plant {args.plant} needs that gate in --gates")
+    profile_doc = json.loads(args.profile.read_text())
+    exact_guard.check_profile(profile_doc, p.error)
+    skip = profile_doc.get("skip") or {}
     if not isinstance(skip, dict) or not all(isinstance(why, str) and why.strip() for why in skip.values()):
         p.error(f"the profile's skip must map each skipped gate to its reason, a non-empty string: {skip!r}")
-    if bad := sorted(set(skip) - set(SKIPPABLE)):
-        p.error(f"the profile skips {bad}: only {' and '.join(SKIPPABLE)} can be skipped")
-    if args.plant in skip:
-        p.error(f"--plant {args.plant}: the profile skips that gate ({skip[args.plant]}), so nothing would turn red")
+    if bad := sorted(set(skip) - set(SKIPPABLE)): p.error(f"the profile skips {bad}: only {' and '.join(SKIPPABLE)} can be skipped")
+    if args.plant in skip: p.error(f"--plant {args.plant}: the profile skips that gate ({skip[args.plant]}), so nothing would turn red")
     return args
 
 

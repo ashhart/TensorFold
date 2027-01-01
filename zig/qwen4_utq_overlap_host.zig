@@ -196,6 +196,10 @@ const Utq = struct {
     pub fn lut(_: *const Utq) Ref {
         return .{ .buf = .{} };
     }
+    pub fn shareInput(_: *Utq, _: bool) void {}
+    pub fn overwriteScratch(self: *Utq) Ref {
+        return .{ .buf = self.scratch };
+    }
     pub fn matrix(_: *const Utq, _: []const u8, _: usize, _: usize) !struct { words: Ref, scales: Ref, signs: Ref, code: u8 } {
         return error.MissingUtqTensor;
     }

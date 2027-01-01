@@ -1,5 +1,6 @@
 // Clean-room utq.v1 TILE_32x8 decode helpers shared by the dense and routed trellis kernels.
 #include <metal_stdlib>
+#pragma METAL fp contract(off)
 using namespace metal;
 
 constant uint UTQ_MUL_CONST = 0x6B859E4Du;
@@ -87,8 +88,9 @@ static inline float4 utq_signed(float4 v, const device uint* signs, uint blk, ui
 
 // Every row count sums K in 16 contiguous chunks, folds chunk c into sum c mod 4, and joins those four.
 constant uint UTQ_CHUNKS = 16u;
-// Most rows one wide group projects together.
+// Routed and auxiliary groups share 16 rows. Dense throughput groups share 32.
 constant uint UTQ_WIDE = 16u;
+constant uint UTQ_DENSE = 32u;
 
 static inline uint utq_chunk(uint n_cb) {
     return (n_cb + UTQ_CHUNKS - 1u) / UTQ_CHUNKS;
@@ -219,53 +221,80 @@ static inline float utq_chunk_sum(thread const W& weights, uint n_cb, X x, uint 
     return acc;
 }
 
-// A wide group's shape: 4 SIMD groups take 16 rows for throughput, 16 of them take 8 rows for latency.
+// A wide group's shape: 4 SIMD groups for throughput, 16 for latency.
 struct UtqGroup {
     uint sgs;
     uint sg;
     uint lane;
+    uint width = UTQ_WIDE;
 };
 
 static inline uint utq_group_rows(UtqGroup g) {
-    return g.sgs == UTQ_CHUNKS ? 8u : UTQ_WIDE;
+    return g.sgs == UTQ_CHUNKS ? 8u : g.width;
 }
 
-// R rows: each SIMD group folds its chunks into `sum` as [sg][row][lane], decoding each weight once.
-template <uint R, typename W, typename P>
+// Each SIMD group owns a separate BF16 tile. One lane supplies each row at the same column block.
+template <uint R, bool Dual, typename W, typename P>
 static inline void utq_fold_rows(
-    thread const W& weights, uint n_cb, thread const P& rows, threadgroup float* sum, UtqGroup g
+    thread const W& weights, uint n_cb, thread const P& rows, threadgroup float* sum, UtqGroup g,
+    threadgroup bfloat* stage, thread const W& other, threadgroup float* second
 ) {
-    uint from[R];
-    for (uint r = 0u; r < R; ++r) from[r] = rows[r];
     const uint per = utq_chunk(n_cb);
-    threadgroup float* out = sum + g.sg * utq_group_rows(g) * 32u + g.lane;
+    constexpr bool staged = R > 8u;
+    // The staging lane owns just one offset, even for a 32-row group.
+    uint offsets[staged ? 1 : R];
+    if (staged) offsets[0] = rows[g.lane % R];
+    else for (uint r = 0u; r < R; ++r) offsets[r] = rows[r];
+    threadgroup bfloat* tile = staged ? stage + g.sg * R * 8u : nullptr;
+    const uint base = g.sg * utq_group_rows(g) * 32u + g.lane;
     for (uint c = g.sg; c < UTQ_CHUNKS; c += g.sgs) {
         const uint end = min((c + 1u) * per, n_cb);
-        float acc[R];
-        for (uint r = 0u; r < R; ++r) acc[r] = 0.0f;
-        for (uint cb = c * per; cb < end; ++cb) {
-            float w[8];
-            weights.load(cb, w);
-            const device bfloat* x = rows.x + cb * 8u;
-            for (uint r = 0u; r < R; ++r)
-                acc[r] = utq_dot8(w, utq_x4(x + from[r]), utq_x4(x + from[r] + 4u), acc[r]);
+        float acc[R], up[R];
+        for (uint r = 0u; r < R; ++r) {
+            acc[r] = 0.0f;
+            if (Dual) up[r] = 0.0f;
         }
-        for (uint r = 0u; r < R; ++r) out[r * 32u] = c == g.sg ? acc[r] : out[r * 32u] + acc[r];
+        for (uint cb = c * per; cb < end; ++cb) {
+            float w[8], u[8];
+            weights.load(cb, w);
+            if (Dual) other.load(cb, u);
+            const device bfloat* x = rows.x + cb * 8u;
+            if (staged) {
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                if (g.lane < R) {
+                    threadgroup bfloat* dst = tile + 8u * g.lane;
+                    *(threadgroup packed_bfloat4*)dst = *(const device packed_bfloat4*)(x + offsets[0]);
+                    *(threadgroup packed_bfloat4*)(dst + 4u) = *(const device packed_bfloat4*)(x + offsets[0] + 4u);
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            for (uint r = 0u; r < R; ++r) {
+                const uint offset = offsets[staged ? 0u : r];
+                const float4 a = staged ? utq_x4(tile + r * 8u) : utq_x4(x + offset);
+                const float4 b = staged ? utq_x4(tile + r * 8u + 4u) : utq_x4(x + offset + 4u);
+                acc[r] = utq_dot8(w, a, b, acc[r]);
+                if (Dual) up[r] = utq_dot8(u, a, b, up[r]);
+            }
+        }
+        for (uint r = 0u; r < R; ++r) {
+            const uint i = base + r * 32u;
+            sum[i] = c == g.sg ? acc[r] : sum[i] + acc[r];
+            if (Dual) second[i] = c == g.sg ? up[r] : second[i] + up[r];
+        }
     }
 }
 
-// Up to UTQ_WIDE live rows, in the smallest compiled row count that holds them.
 template <typename W, typename P>
 static inline void utq_fold_live(
-    thread const W& weights, uint n_cb, thread const P& rows, uint live, threadgroup float* sum, UtqGroup g
+    thread const W& weights, uint n_cb, thread const P& rows, uint live, threadgroup float* sum, UtqGroup g,
+    threadgroup bfloat* stage = nullptr
 ) {
-    if (live <= 4u) {
-        utq_fold_rows<4>(weights, n_cb, rows, sum, g);
-    } else if (live <= 8u) {
-        utq_fold_rows<8>(weights, n_cb, rows, sum, g);
-    } else {
-        utq_fold_rows<UTQ_WIDE>(weights, n_cb, rows, sum, g);
-    }
+    if (live <= 4u)
+        utq_fold_rows<4, false>(weights, n_cb, rows, sum, g, stage, weights, sum);
+    else if (live <= 8u || stage == nullptr)
+        utq_fold_rows<8, false>(weights, n_cb, rows, sum, g, stage, weights, sum);
+    else
+        utq_fold_rows<16, false>(weights, n_cb, rows, sum, g, stage, weights, sum);
 }
 
 static inline float utq_folded(threadgroup const float* sum, uint row, UtqGroup g) {

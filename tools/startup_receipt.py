@@ -272,8 +272,8 @@ def main(argv=None):
             raise RunFailed("The selected device receipt requires macOS")
         binary, model = args.binary.resolve(strict=True), args.model.resolve(strict=True)
         summary["binary_sha256"] = file_hash(binary)
-        env = dict(os.environ, TF_STARTUP_RECEIPT="1", TF_ANE_COLUMNS="0", TENSORFOLD_NO_LIVE="1",
-                   TENSORFOLD_API_KEY="")
+        env = dict(os.environ, TF_STARTUP_RECEIPT="1", TENSORFOLD_NO_LIVE="1", TENSORFOLD_API_KEY="")
+        env.pop("TF_ANE_COLUMNS", None)
         command = [str(binary), "serve", str(model), "--host", "127.0.0.1", "--port", "0", "--name", "startup-receipt",
                    "--parallel", "1", "--context", "4096", "--prompt-cache-gib", "0", "--no-thinking", "--no-drafts",
                    "--no-update-check"]

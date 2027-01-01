@@ -81,10 +81,12 @@ HARDWARE_PRESETS: tuple[HardwarePreset, ...] = (
     HardwarePreset("mac-m5-ultra-256gb", "256 GB M5 Ultra", "metal", 256.0, 1, True, 1200, "Flagship unified Ultra."),
     HardwarePreset("mac-m3-ultra-512gb", "512 GB M3 Ultra", "metal", 512.0, 1, True, 819, "Maximum single-Mac RAM."),
     HardwarePreset("rtx-4090-24gb", "RTX 4090 24 GB", "cuda", 24.0, 1, False, 1008, "Discrete 24 GB CUDA GPU.", 89),
-    HardwarePreset("rtx-5090-32gb", "RTX 5090 32 GB", "cuda", 32.0, 1, False, 1792, "Discrete 32 GB CUDA GPU.", 120),
+    HardwarePreset("rtx-5090-32gb", "RTX 5090 32 GB", "cuda", 32.0, 1, False, 1792, "Discrete 32 GB Blackwell sm_120 GPU.", 120),
+    HardwarePreset("rtx-pro-6000-blackwell-96gb", "RTX PRO 6000 Blackwell 96 GB", "cuda", 96.0, 1, False, 1792, "Discrete 96 GB Blackwell sm_120 workstation GPU.", 120),
     HardwarePreset("rtx-a6000-48gb", "RTX A6000 48 GB (Ampere)", "cuda", 48.0, 1, False, 768, "Discrete 48 GB Ampere sm_86 workstation GPU.", 86),
-    HardwarePreset("dgx-spark-1x-128gb", "1x DGX Spark 128 GB", "cuda", 128.0, 1, True, 273, "GB10 unified CUDA node.", 121),
-    HardwarePreset("dgx-spark-2x-256gb", "2x DGX Spark 256 GB", "cuda", 128.0, 2, True, 273, "Paired GB10 TP-2 nodes.", 121),
+    HardwarePreset("dgx-spark-1x-128gb", "1x DGX Spark / RTX Spark 128 GB", "cuda", 128.0, 1, True, 273, "GB10 sm_121 unified CUDA node (273 GB/s LPDDR5X).", 121),
+    HardwarePreset("dgx-spark-2x-256gb", "2x DGX Spark / RTX Spark 256 GB", "cuda", 128.0, 2, True, 273, "Paired GB10 sm_121 TP-2 nodes (ConnectX-7 RoCE).", 121),
+    HardwarePreset("dgx-spark-4x-512gb", "4x DGX Spark / RTX Spark 512 GB", "cuda", 128.0, 4, True, 273, "Four GB10 sm_121 TP-4 nodes (ConnectX-7 ring/switch).", 121),
     HardwarePreset("radeon-32gb-rocm", "Radeon 32 GB ROCm", "hip", 32.0, 1, False, 896, "Discrete 32 GB HIP GPU."),
 )
 PRESETS_BY_ID: dict[str, HardwarePreset] = {preset.id: preset for preset in HARDWARE_PRESETS}
@@ -592,8 +594,5 @@ def render_estimator_html(report: EstimateReport) -> str:
     )
     notices = "".join(f"<p role=\"status\" class=\"tf-est-notice\">{e(n)}</p>" for n in report.notices)
     backend_lbl = f"{report.hardware.backend.upper()} sm_{report.hardware.cuda_sm}" if report.hardware.cuda_sm is not None else report.hardware.backend.upper()
-    return (
-        f"<section class=\"tf-hardware-estimator\" aria-label=\"What Runs on My Hardware\"><header><h2>{e(report.hardware.label)}</h2>"
-        f"<p>Usable capacity: {report.hardware.gpu_limit_gb:.1f} GB ({e(backend_lbl)})</p>"
-        f"{notices}</header><ol class=\"tf-est-list\">{rows}</ol></section>"
-    )
+    return (f"<section class=\"tf-hardware-estimator\" aria-label=\"What Runs on My Hardware\"><header><h2>{e(report.hardware.label)}</h2>"
+            f"<p>Usable capacity: {report.hardware.gpu_limit_gb:.1f} GB ({e(backend_lbl)})</p>{notices}</header><ol class=\"tf-est-list\">{rows}</ol></section>")

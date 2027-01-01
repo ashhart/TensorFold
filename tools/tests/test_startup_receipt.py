@@ -369,6 +369,26 @@ class MainFailures(unittest.TestCase):
         self.assertEqual(summary["error"], "Interrupted")
         self.assertEqual(len(warm_calls), 1)
 
+    def test_main_scrubs_inherited_ane_columns_env(self):
+        output = self.root / "scrub-ane"
+        ready, done = record(), record("first_completion")
+        result = dict(fmt.paired(ready, done, "a" * 64), status="ok", child_reaped=True)
+        seen_envs = []
+
+        def fake_attempt(command, env, run_dir, ready_timeout, request_timeout):
+            seen_envs.append(dict(env))
+            return result
+
+        with mock.patch.dict(os.environ, {"TF_ANE_COLUMNS": "4"}, clear=False), \
+                mock.patch.object(run.sys, "platform", "darwin"), \
+                mock.patch.object(run, "warm_checkpoint", return_value={"sha256": "same"}), \
+                mock.patch.object(run, "attempt", side_effect=fake_attempt):
+            code = run.main(["--binary", str(self.binary), "--model", str(self.model),
+                             "--output", str(output), "--runs", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(seen_envs), 1)
+        self.assertNotIn("TF_ANE_COLUMNS", seen_envs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

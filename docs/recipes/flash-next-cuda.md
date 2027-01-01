@@ -60,7 +60,11 @@ tensorfold-native serve nvidia/Qwen3.8-Flash-Next-NVFP4 --tp 2 --rank 0 --master
 - A prompt pass wider than 64 rows reduce-scatters its routed experts' FP32 slots by row halves, sums each rank's
   rows and gathers the sums: rank 0 sends 3.43 MiB a prompt token over two GB10s' RoCE link instead of 5.81, with the
   same bytes in every written row. Decode rounds and verify windows keep the all-reduce.
-- At `--tp 2` each stream's window verifies alone, so concurrent streams do not yet share a verify pass.
+- At `--tp 2`, each stream's window verifies alone by default. Two opt-in exactness-preserving switches enable shared
+  TP=2 verify paths (`0` or `1`, off when unset; see [environment](../environment.md#flash-next)):
+  `TF_FLASHNEXT_TP_SHARED_MTP=1` admits shared multi-lane MTP verify rounds at TP=2, and `TF_FLASHNEXT_TP_SHARED_DRAWS=1`
+  batches rank-0 draws across a shared verify group's rows.
+- All Flash Next CUDA paths keep verbatim BF16 KV caches; quantized KV caches are not supported.
 
 ## Experimental K32 prompt experts
 

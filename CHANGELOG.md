@@ -6,6 +6,32 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - nemochonk(metal): add FITQ 2.0 exact Metal 3.2 decode and Metal 4.0 INT8 NAX prefill (#12868)
 
+- CUDA UTQ: share fused dense descriptor planner and enforce shared-memory launch guards before `cuLaunchKernel` (Refs #6939, #13033).
+
+- Web: detect OEM RTX Spark sm_121 unified memory and add RTX PRO 6000 and 4x DGX Spark hardware presets (#13061).
+
+- CUDA CI: add Qwen4 kernel-contract coverage audit tool and unit tests (#13053).
+
+- Docs: add DGX Spark (sm_121) and Blackwell (sm_120) first-run preflight commands and verified receipt tables (#13060).
+
+- Release tooling: add five-source contributor credit verifier and unit tests so release notes credit every contributor (#13052).
+
+- CI: harden zero-lossy runtime gate (`pr_check_exact.py`) to block quantized KV, eviction, expert dropping, online A8 activation quantization, and approximate-math bypasses (#13046).
+
+- Tools: add `tools/cuda_roofline_check.py` SKU-aware receipt exactness and bandwidth roofline verifier (#13045).
+
+- Tools: add `tools/spark_roce_doctor.py` ConnectX-7 RoCE preflight diagnostic helper for multi-Spark serving (#13044).
+
+- Tools: enforce bit-exact serving flag and environment checks across benchmark, conformance, and receipt harnesses (#13043).
+
+- Docs: expand DGX Spark and NemoChonk CUDA serving recipes, RoCE guidance, and add NemoChonk CUDA conformance profile (#13041).
+
+- Tools: remove retired lossy KV cache options from standalone Python attribution and receipt helpers (#13040).
+
+- Docs: clean `CHANGELOG.md` formatting under Unreleased and 1.5.2 for release audit (#13039).
+
+- Share Qwen4 Metal UTQ sibling input rotations and stage exact BF16 prefill rows (#12945)
+
 - docs(nemochonk): add CUDA sm_121 GB10 recipe and drafter guidance (#13022). Thanks to @olekslev.
 
 - Carry CUDA TP=2 execution witness checks across ranks during DeepSeek-V4.1 startup (#12847, Closes #10687)
@@ -5026,8 +5052,6 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 - ernie5_5: split a prompt chunk's indexer rows across two ranks (#7712). Thanks to @Bizuayeu.
 
 - hip: support host callback graph splits with owned context cleanup (#7734). Thanks to @jayleaton.
-
-- Tests: insert tools directory onto sys.path in test_bench_suite.py for standalone pytest runs (#TBD)
 
 - cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
 

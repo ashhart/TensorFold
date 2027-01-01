@@ -69,7 +69,6 @@ pub fn parseHf(a: std.mem.Allocator, bytes: []const u8) !Config {
     c.ix_dim = try optU32(r, "index_head_dim", c.ix_dim);
     c.ix_norm_eps = try optF32(r, "indexer_norm_eps", c.ix_norm_eps);
     c.fp8_indexer = try optBool(r, "dsa_fp8_indexer", c.fp8_indexer);
-    c.fp8_kv_cache = try optBool(r, "dsa_fp8_kv_cache", c.fp8_kv_cache);
 
     // MoE
     c.experts = try optU32(r, "n_routed_experts", c.experts);

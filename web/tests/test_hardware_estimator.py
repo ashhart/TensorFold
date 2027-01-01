@@ -540,3 +540,26 @@ def test_cuda_family_matrix_matches_native_registry_and_refuses_unregistered():
     assert report.ranked[0].fit_level == "incompatible"
     assert report.ranked[0].cuda_sm_status is None
     assert "not admitted on CUDA" in report.ranked[0].fit_reason
+
+
+def test_blackwell_pro6000_and_4x_spark_presets_report_exact_specs():
+    mod = _load_estimator()
+    pro = mod.PRESETS_BY_ID["rtx-pro-6000-blackwell-96gb"]
+    assert (pro.backend, pro.memory_gb, pro.gpu_count, pro.unified_memory, pro.bandwidth_gbs, pro.cuda_sm) == (
+        "cuda", 96.0, 1, False, 1792, 120,
+    )
+    pro_rep = mod.estimate_preset("rtx-pro-6000-blackwell-96gb")
+    assert pro_rep.recommended is not None
+    assert pro_rep.hardware.cuda_sm == 120
+    assert "--kv-cache" not in pro_rep.recommended.serve_command
+
+    spark4 = mod.PRESETS_BY_ID["dgx-spark-4x-512gb"]
+    assert (spark4.backend, spark4.memory_gb, spark4.gpu_count, spark4.unified_memory, spark4.bandwidth_gbs, spark4.cuda_sm) == (
+        "cuda", 128.0, 4, True, 273, 121,
+    )
+    assert "RTX Spark" in spark4.label
+    s4_rep = mod.estimate_preset("dgx-spark-4x-512gb")
+    assert s4_rep.recommended is not None
+    assert s4_rep.hardware.total_memory_gb == 512.0
+    assert s4_rep.hardware.cuda_sm == 121
+    assert "--kv-cache" not in s4_rep.recommended.serve_command
