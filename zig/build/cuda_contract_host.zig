@@ -62,6 +62,15 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     }) }));
     b.step("test-glm-fact-contract-host", "Actual factored-expert contract envelope at GLM shapes without devices").dependOn(&glm_fact.step);
     step.dependOn(&glm_fact.step);
+    const drama3_fp8 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_drama3_fp8_routed.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-drama3-fp8-contract-host", "Drama 3 FP8 gate-up's error bound without a GPU").dependOn(&drama3_fp8.step);
+    step.dependOn(&drama3_fp8.step);
     const writeback_contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_flashnext_writeback.zig"),
         .target = host,
