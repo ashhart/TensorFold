@@ -40,7 +40,7 @@ TEST_NAME_RE = re.compile(
 
 # Baseline unwired core/ and formats/ modules on origin/main; this ratchet only shrinks.
 BASELINE_UNWIRED_ISLANDS = frozenset({
-    "core/agent_hibernate_host_entry.zig", "core/batch_invariance", "core/bos_sink_guard",
+    "core/agent_hibernate_host_entry.zig", "core/batch_invariance",
     "core/chunked_write.zig", "core/chunked_write_test_file.zig", "core/cold_start",
     "core/cpu_weights.zig", "core/csa2_prune", "core/cta_raster",
     "core/cuda_vmm_sleep_cuda.zig", "core/cuda_vmm_sleep_fake.zig", "core/decode_graph",
@@ -58,7 +58,7 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/kv_transfer", "core/kv_window.zig", "core/l2_ref.zig",
     "core/lane_host_between_rig.zig", "core/metal_mv_fake_metal.zig", "core/mode_sampling",
     "core/model_check", "core/moe_hetero", "core/moe_ref.zig",
-    "core/prefill_sched", "core/prompt_cache_fake.zig",
+    "core/prompt_cache_fake.zig",
     "core/prompt_cache_index_oracle.zig", "core/prop", "core/qk_ref.zig",
     "core/qtip325.zig", "core/quant_geometry_host.zig", "core/qwen_vl_tools.zig",
     "core/recurrent_forks.zig", "core/refined", "core/rows_fake.zig",
@@ -73,9 +73,9 @@ BASELINE_UNWIRED_ISLANDS = frozenset({
     "core/verify_sink.zig", "core/verify_sink_audit.zig", "core/verify_sink_ref.zig",
     "core/vision_embed_cache.zig", "core/w4a16_gate_up.zig", "core/w4a8_contract.zig",
     "core/w4a8_nax.zig", "core/weight_only_cuda.zig",
-    "core/weight_only_metal.zig", "core/workspace_draft",
+    "core/weight_only_metal.zig",
     "core/wsp_metal.zig", "core/wsp_metal_contract.zig", "core/wsp_readout.zig",
-    "core/y4m.zig", "core/zero_trust",
+    "core/y4m.zig",
 })
 
 

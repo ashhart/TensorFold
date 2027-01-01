@@ -74,7 +74,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/decode_graph_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/verify_seal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/prefill_sched_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/packed_prefill_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/boot_profile_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
@@ -86,10 +85,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kv_transfer_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/kv_compress_lossless_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/agent_hibernate_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/workspace_draft_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/suffix_drafter_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/bos_sink_guard_host.zig").steps(b, selected_optimize orelse .debug);
-    @import("zig/build/zero_trust_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/derive_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/arch_desc_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mega_dispatch_host.zig").steps(b, selected_optimize orelse .debug);
