@@ -90,7 +90,7 @@ pub fn post(srv: *Server, conn: *Conn, a: std.mem.Allocator) void {
 }
 
 fn refused(conn: *Conn, cx: *errors.Cx) void {
-    const body = openai.errorBody(cx.a, cx, null) catch return;
-    const wrapped = openai.wrapError(cx.a, body) catch return;
+    const body = openai.errorBody(cx.a, cx, null) catch return @import("routes.zig").sendRefusalFallback(conn, cx);
+    const wrapped = openai.wrapError(cx.a, body) catch return @import("routes.zig").sendRefusalFallback(conn, cx);
     @import("routes.zig").sendValue(conn, cx.a, cx.status(), wrapped);
 }

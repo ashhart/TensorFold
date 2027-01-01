@@ -16,11 +16,17 @@ pub const Request = struct { body: Value, t: translate_mod.Request };
 
 /// A POST body read, held to its key's scope and translated as the chat request it runs as; null once refused.
 pub fn request(srv: *Server, conn: *Conn, a: Allocator, cx: *Cx) ?Request {
-    const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch return null) {
+    const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch {
+        @import("routes.zig").sendOom(conn);
+        return null;
+    }) {
         .ok => |b| b,
         .refused => |m| return untranslated(conn, a, m),
     };
-    const body = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return null) {
+    const body = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch {
+        @import("routes.zig").sendOom(conn);
+        return null;
+    }) {
         .ok => |v| v,
         .err => return untranslated(conn, a, "the request body is not JSON"),
     };
@@ -39,7 +45,13 @@ pub fn fromBody(srv: *Server, conn: *Conn, a: Allocator, cx: *Cx, body: Value) ?
         return null;
     };
     const history: store_mod.History = .{ .store = &srv.store, .io = srv.io, .owner = conn.key_digest };
-    const t = translate_mod.translateMode(cx, body, history, srv.config.responses_strict) catch return untranslated(conn, a, cx.message);
+    const t = translate_mod.translateMode(cx, body, history, srv.config.responses_strict) catch |err| {
+        if (err == error.OutOfMemory) {
+            @import("routes.zig").sendOom(conn);
+            return null;
+        }
+        return untranslated(conn, a, cx.message);
+    };
     return .{ .body = body, .t = t };
 }
 
