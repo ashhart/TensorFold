@@ -19,14 +19,14 @@ const mac_reserve: u64 = 8 * gib;
 pub const Options = struct { json: bool = false, all: bool = false };
 
 /// One listed checkpoint: the facts a line prints, and the fields of a `--json` entry.
-const Listed = struct { repo: []const u8, family: []const u8, model_type: []const u8, kind: ?registry.Kind = null, backend: ?[]const u8 = null };
+pub const Listed = struct { repo: []const u8, family: []const u8, model_type: []const u8, kind: ?registry.Kind = null, backend: ?[]const u8 = null };
 
 pub const Fit = enum { fits, tight, raise_limit, untested, too_big, pair, other_backend, unknown };
 
 /// A speed shown for this machine: measured on its chip, or scaled from another chip by memory bandwidth.
 pub const Estimate = struct { tok_s: f64, measured: bool, from: []const u8, plain: bool };
 
-const Disk = enum { no, yes, drafter_missing };
+pub const Disk = enum { no, yes, drafter_missing };
 const Row = struct { e: *const Entry, need: u64, fit: Fit, speed: ?Estimate, disk: Disk };
 
 /// The engine's floor: what it keeps resident plus the runtime margin `info` reports.
@@ -288,14 +288,14 @@ pub fn onDisk(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map, ov
 }
 
 /// The same cached checkpoints as `onDisk`, without their snapshot sizes.
-fn cached(a: Allocator, io: std.Io, root: []const u8) ![]const Listed {
+pub fn cached(a: Allocator, io: std.Io, root: []const u8) ![]const Listed {
     const found = (try find(a, io, root)) orelse return &.{};
     const out = try a.alloc(Listed, found.len);
     for (out, found) |*o, f| o.* = f.listed;
     return out;
 }
 
-fn diskOf(a: Allocator, io: std.Io, root: []const u8, env: ?*const std.process.Environ.Map, e: *const Entry) !Disk {
+pub fn diskOf(a: Allocator, io: std.Io, root: []const u8, env: ?*const std.process.Environ.Map, e: *const Entry) !Disk {
     const home = if (env) |m| m.get("HOME") orelse m.get("USERPROFILE") else null;
     const main = if (e.hf_dir) |d|
         home != null and hub.isDir(io, try std.fs.path.join(a, &.{ home.?, "models", d }))
@@ -593,4 +593,7 @@ fn has(text: []const u8, needle: []const u8) bool {
     if (std.mem.indexOf(u8, text, needle) != null) return true;
     std.debug.print("missing \"{s}\" in:\n{s}\n", .{ needle, text });
     return false;
+}
+test {
+    _ = @import("models_filter_test.zig");
 }
