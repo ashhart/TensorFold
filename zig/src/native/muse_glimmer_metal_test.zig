@@ -63,3 +63,73 @@ test "muse_glimmer_metal cache_rules disable decoded reply keeps and yield warm 
     try std.testing.expectEqual(@as(u64, 0), mg.warmQuietFor(0));
     try std.testing.expectEqual(@as(u64, 150 * std.time.ns_per_ms), mg.warmQuietFor(2 * GiB));
 }
+
+test "muse_glimmer_metal adaptive snapshot mode transitions raw to exppack under live prompt_cache budget" {
+    const a = std.testing.allocator;
+    const pc = api.prompt_cache;
+    const snap_mod = family.snapshot;
+    const EntryState = struct {
+        mode: snap_mod.StorageMode,
+        bytes: u64,
+    };
+    const Harness = struct {
+        a: std.mem.Allocator,
+        store: ?*pc.Store = null,
+        raw_per_tok: u64 = 16 * 1024,
+        raw_saves: usize = 0,
+        ep_saves: usize = 0,
+        drops: usize = 0,
+
+        fn bytesFn(ptr: *anyopaque, at: u32) u64 {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return @as(u64, at) * self.raw_per_tok;
+        }
+        fn saveFn(ptr: *anyopaque, _: ?*anyopaque, at: u32) !pc.Saved {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const raw_b = bytesFn(ptr, at);
+            const store = self.store.?;
+            const promised = if (store.reservation_guard) |g| g.promised.bytes else 0;
+            const mode = snap_mod.chooseStorageMode(store.budget, store.held, promised, raw_b);
+            const actual = if (mode == .raw) raw_b else (raw_b * 65) / 100;
+            if (mode == .raw) self.raw_saves += 1 else self.ep_saves += 1;
+            const st = try self.a.create(EntryState);
+            st.* = .{ .mode = mode, .bytes = actual };
+            return st;
+        }
+        fn restoreFn(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) !void {}
+        fn dropFn(ptr: *anyopaque, saved: pc.Saved) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const st: *EntryState = @ptrCast(@alignCast(saved));
+            self.drops += 1;
+            self.a.destroy(st);
+        }
+        fn chargedFn(_: *anyopaque, saved: pc.Saved) u64 {
+            const st: *const EntryState = @ptrCast(@alignCast(saved));
+            return st.bytes;
+        }
+    };
+    const vtable: pc.Snapshots.VTable = .{
+        .bytes = Harness.bytesFn,
+        .save = Harness.saveFn,
+        .restore = Harness.restoreFn,
+        .drop = Harness.dropFn,
+        .charged = Harness.chargedFn,
+        .compressed_ram = true,
+    };
+    var h: Harness = .{ .a = a };
+    // 2 MiB budget with 512 KiB per snapshot (at=32): first 2 stay <= 1 MiB (raw), 3rd+ switch to exppack, 5th evicts.
+    var store = pc.Store.init(a, .{ .ptr = &h, .vtable = &vtable }, .{ .min_prompt = 0 }, 2 * 1024 * 1024);
+    defer store.deinit();
+    h.store = &store;
+
+    var prompts: [6][36]u32 = undefined;
+    for (&prompts, 0..) |*p, pi| {
+        for (p, 0..) |*tok, ti| tok.* = @intCast(pi * 1000 + ti + 1);
+        try std.testing.expect(store.keep(p, 32, null, &.{}, &.{}));
+        try std.testing.expect(store.held <= store.budget);
+    }
+    try std.testing.expectEqual(@as(usize, 2), h.raw_saves);
+    try std.testing.expectEqual(@as(usize, 4), h.ep_saves);
+    try std.testing.expect(h.drops >= 1);
+    try std.testing.expect(store.counts.evicted >= 1);
+}

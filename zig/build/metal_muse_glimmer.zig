@@ -115,6 +115,8 @@ pub fn addTargets(
     });
     const snap_run = b.addRunArtifact(b.addTest(.{ .root_module = snap_mod }));
     b.step("test-muse-glimmer-snapshot-host", "Muse Glimmer 1.5 pure-CPU prompt-cache snapshot unit tests").dependOn(&snap_run.step);
+    const policy_run = b.addRunArtifact(b.addTest(.{ .root_module = engines, .filters = &.{"muse_glimmer_metal adaptive snapshot mode"} }));
+    b.step("test-muse-glimmer-snapshot-policy-host", "Muse Glimmer native Metal adaptive snapshot policy without GPU").dependOn(&policy_run.step);
     const mg_test_step = b.step("test-muse-glimmer", "Muse Glimmer 1.5 host and Metal 4 parity unit tests");
     mg_test_step.dependOn(&mg_run.step);
     mg_test_step.dependOn(&fix_run.step);

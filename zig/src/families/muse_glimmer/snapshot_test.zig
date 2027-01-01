@@ -15,7 +15,7 @@ fn f32ToBf16(x: f32) u16 {
     return @intCast((bits +% rounding) >> 16);
 }
 
-const HostBuf = struct {
+pub const HostBuf = struct {
     data: []u16,
     pub fn slice(b: HostBuf, comptime T: type, len: usize) []T {
         comptime std.debug.assert(T == u16);
@@ -23,7 +23,7 @@ const HostBuf = struct {
     }
 };
 
-const HostState = struct {
+pub const HostState = struct {
     a: std.mem.Allocator,
     c: Config,
     limits: Limits,
@@ -34,7 +34,7 @@ const HostState = struct {
     slide_k: []HostBuf,
     slide_v: []HostBuf,
 
-    fn init(a: std.mem.Allocator, c: Config, limits: Limits) !HostState {
+    pub fn init(a: std.mem.Allocator, c: Config, limits: Limits) !HostState {
         const kv_row: usize = @as(usize, c.n_kv) * c.head_dim;
         const full_n = @as(usize, limits.slots) * limits.max_ctx * kv_row;
         const slide_n = @as(usize, limits.slots) * limits.ring_size * kv_row;
@@ -74,7 +74,7 @@ const HostState = struct {
         return .{ .a = a, .c = c, .limits = limits, .allocated_slots = limits.slots, .streams = streams, .full_k = full_k, .full_v = full_v, .slide_k = slide_k, .slide_v = slide_v };
     }
 
-    fn deinit(st: *HostState) void {
+    pub fn deinit(st: *HostState) void {
         for (st.full_k) |b| st.a.free(b.data);
         for (st.full_v) |b| st.a.free(b.data);
         for (st.slide_k) |b| st.a.free(b.data);
@@ -87,7 +87,7 @@ const HostState = struct {
     }
 };
 
-const HostDrafter = struct {
+pub const HostDrafter = struct {
     a: std.mem.Allocator,
     c: DConfig,
     slots: u32,
@@ -96,7 +96,7 @@ const HostDrafter = struct {
     kc: []HostBuf,
     vc: []HostBuf,
 
-    fn init(a: std.mem.Allocator, c: DConfig, slots: u32, ring_size: u32) !HostDrafter {
+    pub fn init(a: std.mem.Allocator, c: DConfig, slots: u32, ring_size: u32) !HostDrafter {
         const kv_row: usize = @as(usize, c.n_kv) * c.head_dim;
         const n = @as(usize, slots) * ring_size * kv_row;
         const kc = try a.alloc(HostBuf, c.layers);
@@ -116,7 +116,7 @@ const HostDrafter = struct {
         return .{ .a = a, .c = c, .slots = slots, .allocated_slots = slots, .ring_size = ring_size, .kc = kc, .vc = vc };
     }
 
-    fn deinit(dr: *HostDrafter) void {
+    pub fn deinit(dr: *HostDrafter) void {
         for (dr.kc) |b| dr.a.free(b.data);
         for (dr.vc) |b| dr.a.free(b.data);
         dr.a.free(dr.kc);
@@ -588,4 +588,8 @@ test "Snapshot restore: exact [0, len] chunk span checks and late drafter failur
     try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_late, &logits_dst));
     try std.testing.expectEqual(@as(u32, 0), st.streams[1].pos);
     try std.testing.expectEqual(@as(f32, 123.0), logits_dst[0]);
+}
+
+test {
+    _ = @import("snapshot_raw_test.zig");
 }

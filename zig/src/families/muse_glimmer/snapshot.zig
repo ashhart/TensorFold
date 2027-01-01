@@ -4,12 +4,18 @@ const config = @import("config.zig");
 const State = @import("state.zig").State;
 const dflash2 = @import("dflash2.zig");
 const ep = @import("snapshot_exppack.zig");
+const raw_mod = @import("snapshot_raw.zig");
 
 /// Bind the parallel copy and buffer pool implementation at the backend boundary.
 pub fn WithKvCopy(comptime kv_copy: type) type {
+    const raw = raw_mod.WithKvCopy(kv_copy);
     return struct {
         pub const chunk_elems = ep.chunk_elems;
         pub const ChunkMode = ep.ChunkMode;
+        pub const StorageMode = raw_mod.StorageMode;
+        pub const chooseStorageMode = raw_mod.chooseStorageMode;
+        pub const rawBytesAny = raw_mod.rawBytesAny;
+        pub const BufferPool = kv_copy.BufferPool;
 
         const max_workers: usize = 8;
         const parallel_min_elems: usize = 512 * 1024; // 1 MiB raw threshold for spawning workers
@@ -29,6 +35,7 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
             slide_kept: u32,
             df_kept: u32,
             last_argmax: u32,
+            mode: StorageMode = .exppack,
             kv_bytes: []u8,
             kv_cap: usize = 0,
             chunk_offs: []u64,
@@ -72,37 +79,30 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
             return if (n_chunks > 0) n_chunks + (n_chunks + 1) * @sizeOf(u64) else 0;
         }
 
-        fn dfBytesFor(layers: u32, df_kept: u32, df_row_elems: usize) u64 {
-            return @as(u64, layers) * df_kept * 2 * df_row_elems * 2;
-        }
-
         pub fn bound(c: *const config.Config, dr: ?*const dflash2.Drafter, at: u32) u64 {
             return boundAny(c, dr, at);
         }
 
+        pub fn rawBytes(c: *const config.Config, dr: ?*const dflash2.Drafter, at: u32) u64 {
+            return rawBytesAny(c, dr, at);
+        }
+
         pub fn boundAny(c: *const config.Config, dr: anytype, at: u32) u64 {
             const kv_row_elems: usize = @as(usize, c.n_kv) * c.head_dim;
-            const kv_row: u64 = @as(u64, kv_row_elems) * 2;
-            const slide_kept: u64 = @min(at, c.sliding_window);
-            const full_b: u64 = @as(u64, c.full_count) * at * kv_row * 2;
-            const slide_b: u64 = @as(u64, c.sliding_count) * slide_kept * kv_row * 2;
+            const slide_kept: u32 = @min(at, c.sliding_window);
             const full_chunks: u64 = @as(u64, c.full_count) * 2 * ceilChunks(@as(usize, at) * kv_row_elems);
-            const slide_chunks: u64 = @as(u64, c.sliding_count) * 2 * ceilChunks(@as(usize, @intCast(slide_kept)) * kv_row_elems);
-            const meta_b = chunkMetaBytes(full_chunks + slide_chunks);
-            var df_b: u64 = 0;
+            const slide_chunks: u64 = @as(u64, c.sliding_count) * 2 * ceilChunks(@as(usize, slide_kept) * kv_row_elems);
+            var meta_b = chunkMetaBytes(full_chunks + slide_chunks);
             if (@TypeOf(dr) != @TypeOf(null)) {
                 if (dr) |d| {
-                    const df_row_elems: usize = @as(usize, d.c.n_kv) * d.c.head_dim;
                     const df_kept: u32 = @min(at, d.c.sliding_window);
                     if (df_kept > 0 and d.c.layers > 0) {
-                        const df_raw = dfBytesFor(d.c.layers, df_kept, df_row_elems);
-                        const df_chunks_per_t: u64 = ceilChunks(@as(usize, df_kept) * df_row_elems);
-                        const n_df_chunks: u64 = @as(u64, d.c.layers) * 2 * df_chunks_per_t;
-                        df_b = df_raw + chunkMetaBytes(n_df_chunks);
+                        const df_chunks_per_t: u64 = ceilChunks(@as(usize, df_kept) * @as(usize, d.c.n_kv) * d.c.head_dim);
+                        meta_b += chunkMetaBytes(@as(u64, d.c.layers) * 2 * df_chunks_per_t);
                     }
                 }
             }
-            return full_b + slide_b + meta_b + df_b + @as(u64, c.vocab) * @sizeOf(f32);
+            return rawBytesAny(c, dr, at) + meta_b;
         }
 
         const TargetLayout = struct {
@@ -444,35 +444,26 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
         }
 
         pub fn save(a: std.mem.Allocator, st: *const State, dr: ?*const dflash2.Drafter, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32) !*Snap {
-            return saveAnyPooled(a, null, st, dr, slot, at, last_logits, last_argmax);
+            return saveAnyPooledMode(a, null, st, dr, slot, at, last_logits, last_argmax, .exppack);
         }
 
         pub fn savePooled(a: std.mem.Allocator, pool: *kv_copy.BufferPool, st: *const State, dr: ?*const dflash2.Drafter, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32) !*Snap {
-            return saveAnyPooled(a, pool, st, dr, slot, at, last_logits, last_argmax);
+            return saveAnyPooledMode(a, pool, st, dr, slot, at, last_logits, last_argmax, .exppack);
         }
 
-        pub fn saveAny(
-            a: std.mem.Allocator,
-            st: anytype,
-            dr: anytype,
-            slot: u32,
-            at: u32,
-            last_logits: []const f32,
-            last_argmax: u32,
-        ) !*Snap {
-            return saveAnyPooled(a, null, st, dr, slot, at, last_logits, last_argmax);
+        pub fn savePooledMode(a: std.mem.Allocator, pool: *kv_copy.BufferPool, st: *const State, dr: ?*const dflash2.Drafter, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32, mode: StorageMode) !*Snap {
+            return saveAnyPooledMode(a, pool, st, dr, slot, at, last_logits, last_argmax, mode);
         }
 
-        fn saveAnyPooled(
-            a: std.mem.Allocator,
-            pool: ?*kv_copy.BufferPool,
-            st: anytype,
-            dr: anytype,
-            slot: u32,
-            at: u32,
-            last_logits: []const f32,
-            last_argmax: u32,
-        ) !*Snap {
+        pub fn saveAny(a: std.mem.Allocator, st: anytype, dr: anytype, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32) !*Snap {
+            return saveAnyPooledMode(a, null, st, dr, slot, at, last_logits, last_argmax, .exppack);
+        }
+
+        pub fn saveAnyMode(a: std.mem.Allocator, st: anytype, dr: anytype, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32, mode: StorageMode) !*Snap {
+            return saveAnyPooledMode(a, null, st, dr, slot, at, last_logits, last_argmax, mode);
+        }
+
+        pub fn saveAnyPooledMode(a: std.mem.Allocator, pool: ?*kv_copy.BufferPool, st: anytype, dr: anytype, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32, mode: StorageMode) !*Snap {
             const c = st.c;
             const slide_kept: u32 = @min(at, c.sliding_window);
             const df_kept: u32 = if (@TypeOf(dr) != @TypeOf(null)) (if (dr) |d| @min(at, d.c.sliding_window) else 0) else 0;
@@ -484,7 +475,10 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
             errdefer a.free(logits);
 
             const total_target_elems = @as(usize, c.full_count) * 2 * lay.full_elems + @as(usize, c.sliding_count) * 2 * lay.slide_elems;
-            const kv = try saveChunks(a, pool, st, lay, slot, total_target_elems);
+            const kv: PackedChunks = if (mode == .raw) blk: {
+                const r = try raw.saveTarget(a, pool, st, lay, slot);
+                break :blk .{ .bytes = r.bytes, .offs = &.{}, .cap = r.cap };
+            } else try saveChunks(a, pool, st, lay, slot, total_target_elems);
             errdefer {
                 give(a, pool, kv.bytes.ptr[0..kv.cap]);
                 a.free(kv.offs);
@@ -495,8 +489,13 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
                 if (dr) |d| {
                     if (df_kept > 0 and d.c.layers > 0) {
                         const df_lay = DfLayout.init(d, at, df_kept);
-                        const total_df_elems = @as(usize, d.c.layers) * 2 * df_lay.elems;
-                        df = try saveChunks(a, pool, d, df_lay, slot, total_df_elems);
+                        if (mode == .raw) {
+                            const r = try raw.saveDf(a, pool, d, df_lay, slot);
+                            df = .{ .bytes = r.bytes, .offs = &.{}, .cap = r.cap };
+                        } else {
+                            const total_df_elems = @as(usize, d.c.layers) * 2 * df_lay.elems;
+                            df = try saveChunks(a, pool, d, df_lay, slot, total_df_elems);
+                        }
                     }
                 }
             }
@@ -506,6 +505,7 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
                 .slide_kept = slide_kept,
                 .df_kept = df_kept,
                 .last_argmax = last_argmax,
+                .mode = mode,
                 .kv_bytes = kv.bytes,
                 .kv_cap = kv.cap,
                 .chunk_offs = kv.offs,
@@ -523,31 +523,47 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
 
         pub fn restoreAny(st: anytype, dr: anytype, slot: u32, snap: *const Snap, dst_logits: []f32) !void {
             if (snap.at > st.limits.max_ctx) return error.ContextFull;
-            if (snap.slide_kept > snap.at or snap.slide_kept > st.limits.ring_size) return error.CorruptSnapshot;
-            if (dst_logits.len != snap.logits.len) return error.CorruptSnapshot;
             const c = st.c;
+            if (snap.slide_kept != @min(snap.at, c.sliding_window) or snap.slide_kept > st.limits.ring_size) return error.CorruptSnapshot;
+            if (dst_logits.len != snap.logits.len) return error.CorruptSnapshot;
             const lay = TargetLayout.init(st, snap.at, snap.slide_kept);
-            try validateChunkOffs(lay.n_total_chunks, snap.kv_bytes, snap.chunk_offs);
+            switch (snap.mode) {
+                .raw => try raw_mod.validateRaw(raw_mod.kvRawBytes(&c, snap.at, snap.slide_kept), snap.kv_bytes, snap.chunk_offs),
+                .exppack => try validateChunkOffs(lay.n_total_chunks, snap.kv_bytes, snap.chunk_offs),
+            }
             var df_lay: ?DfLayout = null;
             if (@TypeOf(dr) != @TypeOf(null)) {
                 if (dr) |d| {
-                    if (snap.df_kept > snap.at or snap.df_kept > d.ring_size or snap.df_kept > d.c.sliding_window) return error.CorruptSnapshot;
+                    if (snap.df_kept != @min(snap.at, d.c.sliding_window) or snap.df_kept > d.ring_size) return error.CorruptSnapshot;
                     const dl = DfLayout.init(d, snap.at, snap.df_kept);
-                    try validateChunkOffs(dl.n_total_chunks, snap.df_bytes, snap.df_chunk_offs);
+                    switch (snap.mode) {
+                        .raw => try raw_mod.validateRaw(raw_mod.dfRawBytes(d.c.layers, snap.df_kept, dl.row_elems), snap.df_bytes, snap.df_chunk_offs),
+                        .exppack => try validateChunkOffs(dl.n_total_chunks, snap.df_bytes, snap.df_chunk_offs),
+                    }
                     df_lay = dl;
                 }
             }
 
             // Invalidate slot position if any decode fails after destination KV buffers start mutating.
             errdefer st.streams[slot].pos = 0;
-            const total_target_elems = @as(usize, c.full_count) * 2 * lay.full_elems + @as(usize, c.sliding_count) * 2 * lay.slide_elems;
-            try restoreChunks(st, lay, slot, total_target_elems, snap.kv_bytes, snap.chunk_offs);
+            switch (snap.mode) {
+                .raw => raw.restoreTarget(st, lay, slot, snap.kv_bytes),
+                .exppack => {
+                    const total_target_elems = @as(usize, c.full_count) * 2 * lay.full_elems + @as(usize, c.sliding_count) * 2 * lay.slide_elems;
+                    try restoreChunks(st, lay, slot, total_target_elems, snap.kv_bytes, snap.chunk_offs);
+                },
+            }
 
             if (@TypeOf(dr) != @TypeOf(null)) {
                 if (dr) |d| {
                     const dl = df_lay.?;
-                    const total_df_elems = @as(usize, d.c.layers) * 2 * dl.elems;
-                    try restoreChunks(d, dl, slot, total_df_elems, snap.df_bytes, snap.df_chunk_offs);
+                    switch (snap.mode) {
+                        .raw => raw.restoreDf(d, dl, slot, snap.df_bytes),
+                        .exppack => {
+                            const total_df_elems = @as(usize, d.c.layers) * 2 * dl.elems;
+                            try restoreChunks(d, dl, slot, total_df_elems, snap.df_bytes, snap.df_chunk_offs);
+                        },
+                    }
                 }
             }
 
