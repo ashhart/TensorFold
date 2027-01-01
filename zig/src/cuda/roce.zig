@@ -42,19 +42,19 @@ pub fn asked(world: usize, value: ?[]const u8) bool {
     return if (world < 3) !std.mem.eql(u8, v, "0") else std.mem.eql(u8, v, "1");
 }
 
-/// TF_ROCE for `world` ranks (every rank must ask alike): 0 keeps NCCL; two ranks default on, three or more need 1.
+fn envText() ?[]const u8 {
+    return if (std.c.getenv("TF_ROCE")) |v| std.mem.span(v) else null;
+}
+
+/// TF_ROCE for `world` ranks: 0 keeps NCCL; two ranks default on, three or more need 1 (3-rank /24 meshes auto-enable).
 pub fn wanted(world: usize) bool {
-    return asked(world, if (std.c.getenv("TF_ROCE")) |v| std.mem.span(v) else null);
+    return asked(world, envText());
 }
 
 /// Every rank's `mine` in rank order: the values cross the group's communicator (an NCCL all-gather).
 fn exchange(comptime T: type, group: anytype, d: *const Driver, s: Stream, mine: T, all: *[max_world]T) ![]T {
     const out = all[0..group.world];
-    if (@hasDecl(@TypeOf(group.*), "gatherHost")) {
-        try group.gatherHost(T, d, s, mine, out);
-    } else {
-        try group.gather(T, d, s, mine, out);
-    }
+    if (@hasDecl(@TypeOf(group.*), "gatherHost")) try group.gatherHost(T, d, s, mine, out) else try group.gather(T, d, s, mine, out);
     return out;
 }
 
@@ -127,14 +127,15 @@ pub const Gather = struct {
         }
         const g = try gpa.create(Gather);
         var mine: Blob = std.mem.zeroes(Blob);
-        const ok = want and blk: {
+        const mode: roce_pairs.Mode = if (want) .explicit else roce_pairs.modeOf(group.world, envText());
+        const ok = mode != .off and blk: {
             g.setup(gpa, io, d, @intCast(group.rank), @intCast(group.world), max_bytes) catch |e| {
-                std.log.warn("RoCE all-gather: {s} ({s}); NCCL carries every gather", .{ @errorName(e), std.mem.sliceTo(&g.err, 0) });
+                if (mode == .explicit) std.log.warn("RoCE all-gather: {s} ({s}); NCCL carries every gather", .{ @errorName(e), std.mem.sliceTo(&g.err, 0) });
                 break :blk false;
             };
             break :blk true;
         };
-        if (ok) g.blob(&mine);
+        if (ok) g.blob(&mine, mode);
         var blobs: [max_world]Blob = undefined;
         const all = exchange(Blob, group, d, s, mine, &blobs) catch |e| {
             if (ok) g.teardown();
@@ -147,7 +148,8 @@ pub const Gather = struct {
             if (b.ok == 0 or b.n_hca != mine.n_hca or b.slot_bytes != mine.slot_bytes) every = false;
             caps[r] = b.max_bytes;
         }
-        if (!every) {
+        if (!every or !roce_pairs.admitMesh(roce_pairs.agreedMode(all), roce_pairs.classify(all))) {
+            if (every and mode == .explicit) std.log.warn("RoCE all-gather: non-mesh /24 topology; NCCL carries every gather. {s}", .{roce_pairs.reach_rule});
             if (ok) g.teardown();
             gpa.destroy(g);
             return null;
@@ -282,8 +284,8 @@ pub const Gather = struct {
         }
     }
 
-    fn blob(g: *Gather, b: *Blob) void {
-        b.ok = 1;
+    fn blob(g: *Gather, b: *Blob, mode: roce_pairs.Mode) void {
+        b.ok = @backingInt(mode);
         b.n_hca = g.n_hca;
         b.slot_bytes = g.layout.slot_bytes;
         b.max_bytes = g.max_bytes;

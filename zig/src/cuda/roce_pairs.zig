@@ -31,6 +31,72 @@ pub fn agreed(all: anytype, me: usize) Plan {
     return planOf(all, me) catch unreachable;
 }
 
+/// What every rank's IPv4 /24 GID table proves before touching QPs or running the 5 s connect probe.
+pub const Mesh = enum { full_mesh, partial_mesh, other };
+
+/// Classifies `all` ranks' GIDs identically on every rank before QP connect or the 5 s connect probe.
+pub fn classify(all: anytype) Mesh {
+    if (all.len < 2 or all.len > max_world) return .other;
+    var full = true;
+    for (0..all.len) |r| {
+        _ = planOf(all, r) catch {
+            full = false;
+            break;
+        };
+    }
+    if (full) return .full_mesh;
+    var any_pair = false;
+    for (all, 0..) |*a, r| {
+        if (a.n_hca == 0 or a.n_hca > max_hcas) return .other;
+        for (a.gid[0..a.n_hca]) |g| if (!v4(g)) return .other;
+        for (all[r + 1 ..]) |*b| {
+            if (b.n_hca == 0 or b.n_hca > max_hcas) return .other;
+            if (pairsOf(a.gid[0..a.n_hca], b.gid[0..b.n_hca]).n > 0) any_pair = true;
+        }
+    }
+    return if (any_pair) .partial_mesh else .other;
+}
+
+/// Startup policy from `world` and `TF_ROCE`: world 2 defaults on, world 3 auto-enables on /24 mesh, 4+ needs 1.
+pub const Mode = enum(u32) { off = 0, auto_mesh = 1, explicit = 2 };
+
+/// Cross-rank agreed mode from exchanged Blob.ok tags (0=off, 1=auto_mesh, 2=explicit): strictest tag wins.
+pub fn agreedMode(all: anytype) Mode {
+    if (all.len < 2 or all.len > max_world) return .off;
+    var out: Mode = .explicit;
+    for (all) |b| {
+        switch (b.ok) {
+            @backingInt(Mode.explicit) => {},
+            @backingInt(Mode.auto_mesh) => out = .auto_mesh,
+            else => return .off,
+        }
+    }
+    return out;
+}
+
+pub fn modeOf(world: usize, value: ?[]const u8) Mode {
+    if (world < 2 or world > max_world) return .off;
+    if (value) |v| {
+        if (std.mem.eql(u8, v, "0")) return .off;
+        if (std.mem.eql(u8, v, "1")) return .explicit;
+        return if (world < 3) .explicit else .off;
+    }
+    return switch (world) {
+        2 => .explicit,
+        3 => .auto_mesh,
+        else => .off,
+    };
+}
+
+/// Whether `mode` proceeds to QP connect and probe given `mesh`; false falls back to NCCL in 0 ms.
+pub fn admitMesh(mode: Mode, mesh: Mesh) bool {
+    return switch (mode) {
+        .off => false,
+        .auto_mesh => mesh == .full_mesh,
+        .explicit => true,
+    };
+}
+
 /// Rank `me`'s /24 plan from `all[r].gid[0..all[r].n_hca]`; refused unless every GID is IPv4 (RoCE v2) and it holds.
 fn planOf(all: anytype, me: usize) error{BadRecord}!Plan {
     if (all.len > max_world) return error.BadRecord;
@@ -159,4 +225,92 @@ test "TF_ROCE_HCA past max_hcas names is refused by name instead of cut, and NCC
 test "the reach rule names how many peers and ranks max_hcas allows a switchless mesh" {
     try t.expect(std.mem.indexOf(u8, reach_rule, "with at most 2 HCAs a rank reaches at most 2 peers there") != null);
     try t.expect(std.mem.indexOf(u8, reach_rule, "a switchless mesh holds at most 3 ranks") != null);
+}
+
+test "classify and admitMesh auto-enable 3-Spark triangles, skip non-mesh auto_mesh in 0 ms, and preserve explicit TF_ROCE=1" {
+    // 3-Spark switchless triangle, switched 4-rank, and dual-rail fabrics classify as full /24 meshes.
+    try t.expectEqual(Mesh.full_mesh, classify(&tri));
+    var sw: [4]Rec = undefined;
+    for (&sw, 0..) |*r, i| r.* = .{ .gid = .{ gid(192, 0, 2, @intCast(10 + 2 * i)), gid(192, 0, 2, @intCast(11 + 2 * i)) } };
+    try t.expectEqual(Mesh.full_mesh, classify(&sw));
+    var rails: [3]Rec = undefined;
+    for (&rails, 0..) |*r, i| r.* = .{ .gid = .{ gid(198, 51, 100, @intCast(10 + i)), gid(198, 51, 101, @intCast(10 + i)) } };
+    try t.expectEqual(Mesh.full_mesh, classify(&rails));
+    // 4-Spark ring and broken 3-Spark chain are partial_mesh (auto_mesh skips in 0 ms; explicit probes).
+    var ring: [4]Rec = undefined;
+    for (&ring, 0..) |*r, i| r.* = .{ .gid = .{ gid(10, 41, @intCast(i), 1), gid(10, 41, @intCast((i + 3) % 4), 2) } };
+    try t.expectEqual(Mesh.partial_mesh, classify(&ring));
+    const broken = [3]Rec{
+        .{ .gid = .{ gid(10, 7, 1, 1), gid(10, 7, 2, 1) } },
+        .{ .gid = .{ gid(10, 7, 1, 2), gid(10, 7, 3, 2) } },
+        .{ .gid = .{ gid(10, 7, 2, 3), gid(10, 7, 4, 3) } },
+    };
+    try t.expectEqual(Mesh.partial_mesh, classify(&broken));
+    // Routed two-leaf world=4 (ranks 0-1 on 10.1.x, 2-3 on 10.2.x) is partial_mesh; explicit TF_ROCE=1 probes.
+    const two_leaf = [4]Rec{
+        .{ .gid = .{ gid(10, 1, 0, 1), gid(10, 1, 1, 1) } },
+        .{ .gid = .{ gid(10, 1, 0, 2), gid(10, 1, 1, 2) } },
+        .{ .gid = .{ gid(10, 2, 0, 1), gid(10, 2, 1, 1) } },
+        .{ .gid = .{ gid(10, 2, 0, 2), gid(10, 2, 1, 2) } },
+    };
+    try expectSameNumbered(&two_leaf);
+    try t.expectEqual(Mesh.partial_mesh, classify(&two_leaf));
+    try t.expect(admitMesh(.explicit, classify(&two_leaf)));
+    try t.expect(!admitMesh(.auto_mesh, classify(&two_leaf)));
+    try t.expect(!admitMesh(.off, classify(&two_leaf)));
+    // Disjoint L3-routed /24s and IPv6 GIDs classify as .other: allowed under explicit TF_ROCE=1, skipped by auto_mesh.
+    const routed = [3]Rec{
+        .{ .gid = .{ gid(10, 1, 0, 1), gid(10, 1, 1, 1) } },
+        .{ .gid = .{ gid(10, 2, 0, 1), gid(10, 2, 1, 1) } },
+        .{ .gid = .{ gid(10, 3, 0, 1), gid(10, 3, 1, 1) } },
+    };
+    try t.expectEqual(Mesh.other, classify(&routed));
+    var v6 = tri;
+    v6[2].gid[1][10] = 0;
+    try t.expectEqual(Mesh.other, classify(&v6));
+    // Startup policy matrix across worlds 1..max_world+1 and TF_ROCE values.
+    try t.expectEqual(Mode.off, modeOf(1, null));
+    try t.expectEqual(Mode.off, modeOf(1, "1"));
+    try t.expectEqual(Mode.explicit, modeOf(2, null));
+    try t.expectEqual(Mode.explicit, modeOf(2, "1"));
+    try t.expectEqual(Mode.off, modeOf(2, "0"));
+    try t.expectEqual(Mode.auto_mesh, modeOf(3, null));
+    try t.expectEqual(Mode.off, modeOf(3, "0"));
+    try t.expectEqual(Mode.off, modeOf(3, ""));
+    try t.expectEqual(Mode.explicit, modeOf(3, "1"));
+    try t.expectEqual(Mode.off, modeOf(4, null));
+    try t.expectEqual(Mode.off, modeOf(4, "0"));
+    try t.expectEqual(Mode.explicit, modeOf(4, "1"));
+    try t.expectEqual(Mode.off, modeOf(5, null));
+    try t.expectEqual(Mode.explicit, modeOf(5, "1"));
+    try t.expectEqual(Mode.off, modeOf(max_world, null));
+    try t.expectEqual(Mode.explicit, modeOf(max_world, "1"));
+    try t.expectEqual(Mode.off, modeOf(max_world + 1, "1"));
+    // Admission matrix: auto_mesh needs full_mesh; explicit always probes; off rejects all.
+    try t.expect(admitMesh(.auto_mesh, .full_mesh));
+    try t.expect(!admitMesh(.auto_mesh, .partial_mesh));
+    try t.expect(!admitMesh(.auto_mesh, .other));
+    try t.expect(admitMesh(.explicit, .full_mesh));
+    try t.expect(admitMesh(.explicit, .partial_mesh));
+    try t.expect(admitMesh(.explicit, .other));
+    for ([_]Mesh{ .full_mesh, .partial_mesh, .other }) |m| try t.expect(!admitMesh(.off, m));
+}
+
+test "agreedMode prevents 3-rank asymmetric TF_ROCE deadlock on non-mesh topologies" {
+    const Tag = struct { ok: u32 };
+    // Asymmetric TF_ROCE (rank 0 explicit=2, ranks 1-2 auto_mesh=1): agreedMode=.auto_mesh so non-mesh falls back.
+    const asym = [_]Tag{ .{ .ok = 2 }, .{ .ok = 1 }, .{ .ok = 1 } };
+    const got = agreedMode(&asym);
+    try t.expectEqual(Mode.auto_mesh, got);
+    try t.expect(!admitMesh(got, .other));
+    try t.expect(!admitMesh(got, .partial_mesh));
+    try t.expect(admitMesh(got, .full_mesh));
+    // All ranks explicit (2) preserves explicit admission on routed and partial_mesh fabrics; off/invalid forces .off.
+    const all_exp = [_]Tag{ .{ .ok = 2 }, .{ .ok = 2 }, .{ .ok = 2 } };
+    try t.expectEqual(Mode.explicit, agreedMode(&all_exp));
+    try t.expect(admitMesh(agreedMode(&all_exp), .other));
+    try t.expect(admitMesh(agreedMode(&all_exp), .partial_mesh));
+    try t.expectEqual(Mode.off, agreedMode(&[_]Tag{ .{ .ok = 2 }, .{ .ok = 0 }, .{ .ok = 2 } }));
+    try t.expectEqual(Mode.off, agreedMode(&[_]Tag{ .{ .ok = 2 }, .{ .ok = 3 }, .{ .ok = 2 } }));
+    try t.expectEqual(Mode.off, agreedMode(&[_]Tag{.{ .ok = 2 }}));
 }
