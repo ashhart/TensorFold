@@ -12,6 +12,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Muse Glimmer HIP: add vision tower and multimodal image serving support. Thanks to @jayleaton.
 
+- qwen4: add opt-in 4-bucket MoE prefill tile planner and bit-exact BF16 parity oracle
+
 - Tests: tighten `linear_time.zig` sleep-exclusion check to time the sleep alone. Thanks to @Bizuayeu.
 
 - Stream NemoChonk CUDA MXFP4 MoE expert weights with `evict_first`, SMEM `w2` `cp.async`, `uint4` combine, and `sm_90+` PDL hooks.

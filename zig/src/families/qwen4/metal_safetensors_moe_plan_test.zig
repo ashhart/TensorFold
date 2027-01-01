@@ -492,3 +492,7 @@ test "Qwen4 Metal SF plan: exact capacity equals exhaustive capped expert-count 
     try testing.expectEqual((max - 1) / 4 + 1, try plan_mod.maxDispatchTiles(max, 1, 1));
     try testing.expectError(error.IntegerOverflow, plan_mod.maxDispatchTiles(max, 2, 2));
 }
+
+test {
+    _ = plan_mod.prefill_tiles;
+}
