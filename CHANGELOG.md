@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer CUDA NVFP4: draft and verify two concurrent streams' DFlash-2 trees in the shared 32-row pass with per-node shared tree pricing.
+
 - Server & templates: harden tool-schema `$ref` cycle/sibling handling, triple-quoted tool call streaming, and Unicode Jinja `lower`/`upper` filters.
 
 - LoRA merge: support dense model merging with language_model prefix rewrite and exact-pair priority. Thanks to @mrv777.
