@@ -79,13 +79,13 @@ pub const Adapter = struct {
         d.model = try rt.Model.loadBound(a, io, target, o.path, if (o.bits == 4) .prepared_q4_reference else .bf16_reference);
         errdefer d.model.deinit();
         const config = d.model.graph.config;
-        const wanted = q.dflash.config.flashnext_tap_ids[0..5];
+        const wanted = q.dflash.config.flashnextTaps(shape.layers) orelse return error.UnsupportedFlashNextDraftTaps;
         if (!std.mem.eql(u32, config.tapIds(), wanted) or config.block != 8) return error.UnsupportedFlashNextDraftTaps;
         try d.model.setTreeBlock(config.block);
         d.stage = try device.buffer(replay.MAXR * config.tapWidth() * 2, replay.opts);
         errdefer d.stage.deinit();
         d.pipe = try bridge.loadPipeline(device);
-        std.log.info("flash next Metal: loaded DFlash2 (block {d}, taps {any}, weights {s})", .{ config.block, wanted.*, if (o.bits == 4) "Q4" else "BF16" });
+        std.log.info("flash next Metal: loaded DFlash2 (block {d}, taps {any}, weights {s})", .{ config.block, wanted, if (o.bits == 4) "Q4" else "BF16" });
         return d;
     }
 

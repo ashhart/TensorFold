@@ -593,4 +593,5 @@ pub fn optionalMtpRoot(map: std.json.ObjectMap, layers: usize, quant_format: @im
 test {
     _ = @import("index_tfq6_test.zig");
     _ = @import("index_nvfp4_test.zig");
+    _ = @import("agnes.zig");
 }

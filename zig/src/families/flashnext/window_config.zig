@@ -72,14 +72,14 @@ pub fn request(window: i64, native: i64, margin: i64, paired: bool, why: *[]cons
     return choice.settings;
 }
 
-/// Capacity and rotary policy of shape `s`: unscaled up to its trained window, YaRN only where the shape allows it.
+/// Capacity and rotary policy of shape `s`: unscaled up to its trained window unless YaRN is always on.
 pub fn validateForShape(s: shape_mod.Shape, settings: Settings, paired: bool) !void {
     if (paired and (settings.ssd_experts != null or settings.ple_on_ssd or settings.fsr_trace != null or settings.paged() != null)) return error.FsrNeedsSingleMetalDevice;
     if (settings.horizon) |h| try h.check();
     if (settings.capacity < minimum or settings.capacity > s.maxContext() or settings.capacity % 4 != 0) return error.ContextTooLong;
     if (settings.factor == 0) {
-        if (settings.capacity > s.trained + 64) return error.BadRotaryPolicy;
-    } else if (!s.allowsYarn() or settings.factor != @as(f64, @floatFromInt(s.yarn_factor)) or settings.capacity <= s.trained) {
+        if (s.yarn_always or settings.capacity > s.trained + 64) return error.BadRotaryPolicy;
+    } else if (!s.allowsYarn() or settings.factor != @as(f64, @floatFromInt(s.yarn_factor)) or (settings.capacity <= s.trained and !s.yarn_always)) {
         return error.BadRotaryPolicy;
     }
     if (paired and settings.factor > 0) return error.LongWindowPairUnsupported;
@@ -88,7 +88,7 @@ pub fn validateForShape(s: shape_mod.Shape, settings: Settings, paired: bool) !v
 /// The load settings for a `--context` window on shape `s`; a window of 0 opens the shape's default capacity.
 pub fn planForShape(s: shape_mod.Shape, window: i64, margin: i64, paired: bool) !Choice {
     if (window < 0 or margin < 0) return error.ContextTooLong;
-    if (window == 0) return .{ .settings = .{ .capacity = s.default_capacity } };
+    if (window == 0) return .{ .settings = .{ .capacity = s.default_capacity, .factor = s.rotaryFactor(s.default_capacity) } };
     if (window == s.trained and !s.allowsYarn()) {
         const extra = std.math.cast(usize, margin) orelse return error.ContextTooLong;
         const requested = std.math.add(usize, s.trained, extra) catch return error.ContextTooLong;
@@ -98,7 +98,7 @@ pub fn planForShape(s: shape_mod.Shape, window: i64, margin: i64, paired: bool) 
         try validateForShape(s, settings, paired);
         return .{ .settings = settings };
     }
-    if (window == s.trained) return .{ .settings = .{ .capacity = s.trained } };
+    if (window == s.trained) return .{ .settings = .{ .capacity = s.trained, .factor = s.rotaryFactor(s.trained) } };
     if (window > s.trained and !s.allowsYarn()) return error.ContextTooLong;
     if (paired and window > s.trained) return .{ .refusal = "--context past the trained window is served on one Mac; the --speed-up pair reads up to it" };
     const n = std.math.cast(usize, window) orelse return error.ContextTooLong;
@@ -106,7 +106,7 @@ pub fn planForShape(s: shape_mod.Shape, window: i64, margin: i64, paired: bool) 
     const requested = std.math.add(usize, n, extra) catch return error.ContextTooLong;
     if (requested > s.maxContext()) return error.ContextTooLong;
     const cap = std.mem.alignForward(usize, @max(requested, minimum), 4);
-    const settings: Settings = .{ .capacity = cap, .factor = if (window > s.trained) @as(f64, @floatFromInt(s.yarn_factor)) else 0 };
+    const settings: Settings = .{ .capacity = cap, .factor = s.rotaryFactor(n) };
     try validateForShape(s, settings, paired);
     return .{ .settings = settings };
 }

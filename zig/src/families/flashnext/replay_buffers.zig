@@ -8,7 +8,7 @@ const lane_w = fz.lane_w;
 const ple_scale = fz.ple_scale;
 const rows_load = fz.rows_load;
 const variants = fz.variants;
-const LAYERS = fz.LAYERS;
+const MAX_LAYERS = fz.MAX_LAYERS;
 const VOCAB = fz.VOCAB;
 const TRAINED = fz.TRAINED;
 const GROUPS = fz.GROUPS;
@@ -35,7 +35,7 @@ pub const AR_CHAIN_STRIDE = 36;
 pub const TOP = 512;
 pub const KW = 4 * TOP + 3;
 /// catchUp's first-block slots: the target's attention layers, then the head.
-pub const CATCH = LAYERS / 4 + 1;
+pub const CATCH = MAX_LAYERS / 4 + 1;
 
 /// Slot k's first block into `words` (CATCH slots of 64 words, 256 bytes apart); its byte offset.
 pub fn catchSlot(words: []i32, k: usize, first: usize) usize {

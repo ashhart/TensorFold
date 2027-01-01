@@ -14,7 +14,7 @@ const gdn_step = fz.gdn_step;
 const vis_prompt = fz.vis_prompt;
 const D = fz.D;
 const WIDE = fz.WIDE;
-const LAYERS = fz.LAYERS;
+const MAX_LAYERS = fz.MAX_LAYERS;
 const VOCAB = fz.VOCAB;
 const TRAINED = fz.TRAINED;
 const PLE_TAIL = fz.PLE_TAIL;
@@ -37,7 +37,7 @@ const TP_CLASS = fz.TP_CLASS;
 
 pub const Model = struct {
     r: *Run,
-    layers: [LAYERS]Layer,
+    layers: [MAX_LAYERS]Layer,
     has_mtp: bool = true,
     mix: Hc,
     head: Lane,

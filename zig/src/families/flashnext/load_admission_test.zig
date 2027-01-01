@@ -358,6 +358,17 @@ test "openRefusal rejects unsupported 35B modes and missing MTP options before l
     try std.testing.expect(admission.openRefusal(s125, true, true, 2, 0.5) == null);
 }
 
+test "Agnes 3.1 Pro refuses the two-Mac pair, learning, MTP options and SSD experts by name" {
+    const agnes: admission.Admitted = .{ .shape = shape.agnes_198b, .has_mtp = false };
+    try std.testing.expect(admission.openRefusal(agnes, false, false, null, null) == null);
+    for ([_]?[]const u8{ admission.openRefusal(agnes, true, false, null, null), admission.openRefusal(agnes, false, true, null, null) }) |text|
+        try std.testing.expect(std.mem.indexOf(u8, text.?, "Agnes 3.1 Pro") != null);
+    try std.testing.expect(admission.openRefusal(agnes, false, false, 2, null) != null);
+    try admission.checkFsr(agnes, .{});
+    for ([_]@import("window_config.zig").Settings{ .{ .ssd_experts = 8 << 30 }, .{ .fsr_trace = "route.jsonl" } }) |opt|
+        try std.testing.expectError(error.AgnesSsdExpertsUnsupported, admission.checkFsr(agnes, opt));
+}
+
 test "a 35B index with a partial MTP head is refused for the missing tensors" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
