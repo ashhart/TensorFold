@@ -184,6 +184,10 @@ pub const Scratch = struct {
     h_mtp_mrows: HostBuffer,
     h_tokens: HostBuffer,
     h_draft_top4: HostBuffer,
+    h_h_last: HostBuffer,
+    h_hs_ctrl: HostBuffer,
+    h_hs_ids: HostBuffer,
+    h_hs_vals: HostBuffer,
 
     pub fn init(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
         return initEx(d, c, rows_max, max_ctx, 1, false);
@@ -359,6 +363,15 @@ pub const Scratch = struct {
         errdefer s.h_tokens.free();
         s.h_draft_top4 = try HostBuffer.alloc(d, 16 * @sizeOf(kernels.DraftTop4Out));
         errdefer s.h_draft_top4.free();
+        s.h_h_last = try HostBuffer.alloc(d, @max(H * 2, 16));
+        errdefer s.h_h_last.free();
+        s.h_hs_ctrl = try HostBuffer.alloc(d, 256);
+        errdefer s.h_hs_ctrl.free();
+        const hs_host_rows: usize = @max(@as(usize, logits_rows), 1);
+        s.h_hs_ids = try HostBuffer.alloc(d, hs_host_rows * head_screen.sample_cap * 4);
+        errdefer s.h_hs_ids.free();
+        s.h_hs_vals = try HostBuffer.alloc(d, hs_host_rows * head_screen.sample_cap * 4);
+        errdefer s.h_hs_vals.free();
         s.s_moe = try cuda.Stream.init(d, true);
         errdefer s.s_moe.deinit();
         s.ev_fork = try cuda.Event.init(d, false);
@@ -515,10 +528,63 @@ pub const Scratch = struct {
         }
     }
 
+    pub fn queueHLastDownload(s: *Scratch, hidden: u32, stream: cuda.Stream) !void {
+        const bytes: usize = @as(usize, hidden) * 2;
+        const dst = s.h_h_last.slice(u8)[0..bytes];
+        try s.d.check(s.d.api.cuMemcpyDtoHAsync_v2(dst.ptr, s.h_final.ptr, bytes, stream.handle), "cuMemcpyDtoHAsync");
+    }
+
+    pub fn hLastSlice(s: *const Scratch, hidden: u32) []const u8 {
+        return s.h_h_last.slice(u8)[0 .. @as(usize, hidden) * 2];
+    }
+
+    pub fn uploadHeadScreenRules(s: *Scratch, inv_t: []const f32, min_log: []const f32, stream: cuda.Stream) !void {
+        const n = inv_t.len;
+        const ctrl = s.h_hs_ctrl.slice(f32);
+        @memcpy(ctrl[0..n], inv_t);
+        @memcpy(ctrl[16 .. 16 + n], min_log);
+        const hl = s.hs_layout;
+        try s.d.check(s.d.api.cuMemcpyHtoDAsync_v2(s.hs_scratch.ptr + hl.off_inv_t, ctrl[0..n].ptr, n * 4, stream.handle), "cuMemcpyHtoDAsync");
+        try s.d.check(s.d.api.cuMemcpyHtoDAsync_v2(s.hs_scratch.ptr + hl.off_min_log, ctrl[16 .. 16 + n].ptr, n * 4, stream.handle), "cuMemcpyHtoDAsync");
+    }
+
+    pub fn queueHeadScreenMeta(s: *Scratch, rows: usize, stream: cuda.Stream) !void {
+        const ctrl = s.h_hs_ctrl.slice(u32);
+        ctrl[32] = 1;
+        @memset(ctrl[33 .. 33 + rows], 0);
+        const hl = s.hs_layout;
+        try s.d.check(s.d.api.cuMemcpyDtoHAsync_v2(&ctrl[32], s.hs_scratch.ptr + hl.off_fb_any, 4, stream.handle), "cuMemcpyDtoHAsync");
+        try s.d.check(s.d.api.cuMemcpyDtoHAsync_v2(&ctrl[33], s.hs_scratch.ptr + hl.off_sample_cnt, rows * 4, stream.handle), "cuMemcpyDtoHAsync");
+    }
+
+    pub fn headScreenMeta(s: *const Scratch, rows: usize) struct { fb_any: u32, counts: []const u32 } {
+        const ctrl = s.h_hs_ctrl.slice(u32);
+        return .{ .fb_any = ctrl[32], .counts = ctrl[33 .. 33 + rows] };
+    }
+
+    pub fn queueHeadScreenRow(s: *Scratch, row: usize, cnt: usize, stream: cuda.Stream) !void {
+        if (cnt == 0) return;
+        const off = row * head_screen.sample_cap;
+        const ids = s.h_hs_ids.slice(u32)[off .. off + cnt];
+        const vals = s.h_hs_vals.slice(f32)[off .. off + cnt];
+        const hl = s.hs_layout;
+        try s.d.check(s.d.api.cuMemcpyDtoHAsync_v2(ids.ptr, s.hs_scratch.ptr + hl.off_sample_ids + off * 4, cnt * 4, stream.handle), "cuMemcpyDtoHAsync");
+        try s.d.check(s.d.api.cuMemcpyDtoHAsync_v2(vals.ptr, s.hs_scratch.ptr + hl.off_sample_vals + off * 4, cnt * 4, stream.handle), "cuMemcpyDtoHAsync");
+    }
+
+    pub fn headScreenRow(s: *const Scratch, row: usize, cnt: usize) struct { ids: []const u32, vals: []const f32 } {
+        const off = row * head_screen.sample_cap;
+        return .{ .ids = s.h_hs_ids.slice(u32)[off .. off + cnt], .vals = s.h_hs_vals.slice(f32)[off .. off + cnt] };
+    }
+
     pub fn deinit(s: *Scratch) void {
         s.ev_join.deinit();
         s.ev_fork.deinit();
         s.s_moe.deinit();
+        s.h_hs_vals.free();
+        s.h_hs_ids.free();
+        s.h_hs_ctrl.free();
+        s.h_h_last.free();
         s.h_draft_top4.free();
         s.h_tokens.free();
         s.h_mtp_mrows.free();

@@ -22,9 +22,9 @@ pub fn decodeRoute(g: Gate, max_pos: u32, nseg: u32, rows: u32, commit_nokept: b
     return ctxRoute(g, max_pos + 1 > g.topk);
 }
 
-/// One-window verify of at most 16 rows.
+/// Verify of 1..8 segments and at most 16 rows (short and long context).
 pub fn verifyRoute(g: Gate, max_pos: u32, nseg: u32, rows: u32, commit_nokept: bool) Route {
-    if (!g.enabled or nseg != 1 or rows > 16 or commit_nokept) return .eager;
+    if (!g.enabled or nseg == 0 or nseg > 8 or rows < nseg or rows > 16 or commit_nokept) return .eager;
     return ctxRoute(g, max_pos + 1 > g.topk);
 }
 
@@ -42,6 +42,24 @@ pub fn fusedRoute(g: Gate, max_pos: u32, rows: u32, sync_rows: u32, depth: u32, 
         if ((len > seq.dsa_topk_par_thresh) != target_par or (last_mtp > seq.dsa_topk_par_thresh) != target_par) return .eager;
     }
     return .long;
+}
+
+/// Linear MTP draft chain; long when every MTP DSA call is sparse on one side of the parallel top-k threshold.
+pub fn draftChainRoute(g: Gate, sync_rows: u32, depth: u32, mtp_start: u32) Route {
+    if (!g.enabled or sync_rows == 0 or sync_rows > 8 or depth > 8) return .eager;
+    const first_len = mtp_start + sync_rows;
+    const last_len = mtp_start + sync_rows + (if (depth > 1) depth - 1 else 0);
+    if (last_len <= g.topk) return .short;
+    if (g.long_off or first_len <= g.topk) return .eager;
+    if ((first_len > seq.dsa_topk_par_thresh) != (last_len > seq.dsa_topk_par_thresh)) return .eager;
+    return .long;
+}
+
+/// Single MTP top-4 draft step (absorb or expand); long when `max_pos + 1 > topk`.
+pub fn mtpTop4Route(g: Gate, max_pos: u32, rows: u32, absorb_h_final: bool, has_draft_head: bool) Route {
+    const max_r: u32 = if (absorb_h_final) 8 else 4;
+    if (!g.enabled or !has_draft_head or rows == 0 or rows > max_r) return .eager;
+    return ctxRoute(g, max_pos + 1 > g.topk);
 }
 
 fn ctxRoute(g: Gate, long_ctx: bool) Route {

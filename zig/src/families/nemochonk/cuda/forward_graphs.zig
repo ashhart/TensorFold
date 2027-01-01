@@ -22,12 +22,13 @@ pub const GraphKey = struct {
     kind: enum(u8) { decode_r1, verify_single, draft_chain, fused_mtp, mtp_top4 },
     p1: u8 = 0,
     p2: u8 = 0,
+    nseg: u8 = 1,
     long_ctx: bool = false,
     par_topk: bool = false,
 };
 
 pub const GraphCache = struct {
-    const max_entries = 64;
+    const max_entries = 128;
     enabled: bool = true,
     allow_tp_graphs: bool = true,
     adaptive_topk: bool = false,
@@ -233,7 +234,7 @@ pub const GraphCache = struct {
             return;
         }
         const p2: u8 = @intCast((logits_rows & 0x1F) | (@as(u32, @intFromBool(argmax_only)) << 5) | (@as(u32, @intFromBool(taps != null)) << 6) | (@as(u32, @intFromBool(sample_screen)) << 7));
-        const key = GraphKey{ .kind = .verify_single, .p1 = @intCast(sc.rows), .p2 = p2, .long_ctx = route == .long, .par_topk = route == .long and sc.max_pos + 1 > seq_ops.dsa_topk_par_thresh };
+        const key = GraphKey{ .kind = .verify_single, .p1 = @intCast(sc.rows), .p2 = p2, .nseg = @intCast(sc.nseg), .long_ctx = route == .long, .par_topk = route == .long and sc.max_pos + 1 > seq_ops.dsa_topk_par_thresh };
         if (route == .long) {
             const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = opts };
             return gc.runLong(k.dsa_ix_scores, s, key, targetShape(m, sc), .{ .max_pos = sc.max_pos }, pass);
@@ -327,70 +328,33 @@ pub const GraphCache = struct {
         mtp_start: u32,
         tp: tp_mod.TpGroup,
     ) !void {
-        const row_sz = @sizeOf(kernels.DsaRow);
-        const encodeBody = struct {
-            fn go(
-                mm: *const weights.Model,
-                kk: *const kernels.Kernels,
-                stt: *const State,
-                scc: *const Scratch,
-                ss: Stream,
-                sr: u32,
-                dep: u32,
-                ms: u32,
-                tpg: tp_mod.TpGroup,
-            ) !void {
-                try encodeMtpEx(
-                    mm,
-                    kk,
-                    stt,
-                    scc,
-                    ss,
-                    scc.ref("mtp_sync_ids"),
-                    scc.ref("h_final"),
-                    scc.ref("mtp_mrows"),
-                    scc.ref("mtp_h_out"),
-                    if (dep >= 1) scc.ref("ids").at(4) else null,
-                    sr,
-                    ms + sr - 1,
-                    tpg,
-                );
-                if (dep > 1) {
-                    const hh: usize = mm.c.hidden;
-                    var cur_h = scc.ref("mtp_h_out").at(@as(usize, sr - 1) * hh * 2);
-                    var ping: bool = true;
-                    for (1..dep) |step_i| {
-                        const out_h = if (ping) scc.ref("mtp_h_b") else scc.ref("mtp_h_out");
-                        ping = !ping;
-                        const d_pos = ms + sr + @as(u32, @intCast(step_i - 1));
-                        try encodeMtpEx(
-                            mm,
-                            kk,
-                            stt,
-                            scc,
-                            ss,
-                            scc.ref("ids").at(step_i * 4),
-                            cur_h,
-                            scc.ref("mtp_mrows").at((sr + step_i - 1) * row_sz),
-                            out_h,
-                            scc.ref("ids").at((step_i + 1) * 4),
-                            1,
-                            d_pos,
-                            tpg,
-                        );
-                        cur_h = out_h;
-                    }
-                }
-            }
-        }.go;
-
-        const long_ctx = (mtp_start + sync_rows + depth > m.c.dsa_topk);
-        const allow = gc.enabled and (!tp.active() or gc.allow_tp_graphs);
-        if (!allow or long_ctx or sync_rows == 0 or sync_rows > 8 or depth > 8) {
-            try encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp);
+        const route = long.draftChainRoute(gc.gate(m, tp), sync_rows, depth, mtp_start);
+        if (route == .eager) {
+            try encodeDraftChainBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp);
             return;
         }
-        const key = GraphKey{ .kind = .draft_chain, .p1 = @intCast(sync_rows), .p2 = @intCast(depth), .long_ctx = false };
+        const key = GraphKey{
+            .kind = .draft_chain,
+            .p1 = @intCast(sync_rows),
+            .p2 = @intCast(depth),
+            .long_ctx = route == .long,
+            .par_topk = route == .long and (mtp_start + sync_rows > seq_ops.dsa_topk_par_thresh),
+        };
+        if (route == .long) {
+            const mtp_ix = if (m.mtp) |*mt| mt.dsa.indexer != null else false;
+            const shape: long.Shape = .{
+                .ix_layers = 0,
+                .rows = 0,
+                .ix_rows_max = sc.ix_rows_max,
+                .mrows = 0,
+                .mtp_ix = mtp_ix,
+                .mtp_mrows = sc.ref("mtp_mrows").ptr,
+                .sync_rows = sync_rows,
+                .draft_depth = depth,
+            };
+            const pass = DraftChainPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .sync_rows = sync_rows, .depth = depth, .mtp_start = mtp_start, .tp = tp };
+            return gc.runLong(k.dsa_ix_scores, s, key, shape, .{ .max_pos = 0, .mtp_pos = mtp_start }, pass);
+        }
         if (gc.find(key)) |exec| {
             try exec.launchOn(s);
             return;
@@ -404,7 +368,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp) catch |err| {
+        encodeDraftChainBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -412,7 +376,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp);
+            try encodeDraftChainBody(m, k, st, sc, s, sync_rows, depth, mtp_start, tp);
         }
     }
 
@@ -428,14 +392,29 @@ pub const GraphCache = struct {
         absorb_h_final: bool,
         tp: tp_mod.TpGroup,
     ) !void {
-        const long_ctx = (max_pos + 1 > m.c.dsa_topk);
-        const max_r: u32 = if (absorb_h_final) 8 else 4;
-        const allow = gc.enabled and (!tp.active() or gc.allow_tp_graphs);
-        if (!allow or long_ctx or rows == 0 or rows > max_r or m.head.draft_lm_head == null) {
+        const route = long.mtpTop4Route(gc.gate(m, tp), max_pos, rows, absorb_h_final, m.head.draft_lm_head != null);
+        if (route == .eager) {
             try encodeMtpTop4(m, k, st, sc, s, rows, max_pos, absorb_h_final, tp);
             return;
         }
-        const key = GraphKey{ .kind = .mtp_top4, .p1 = @intCast(rows), .p2 = @intFromBool(absorb_h_final), .long_ctx = false };
+        const key = GraphKey{
+            .kind = .mtp_top4,
+            .p1 = @intCast(rows),
+            .p2 = @intFromBool(absorb_h_final),
+            .long_ctx = route == .long,
+            .par_topk = route == .long and max_pos + 1 > seq_ops.dsa_topk_par_thresh,
+        };
+        if (route == .long) {
+            const mtp_ix = if (m.mtp) |*mt| mt.dsa.indexer != null else false;
+            const shape: long.Shape = .{
+                .ix_layers = @intFromBool(mtp_ix),
+                .rows = rows,
+                .ix_rows_max = sc.ix_rows_max,
+                .mrows = sc.ref("mtp_mrows").ptr,
+            };
+            const pass = MtpTop4Pass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .rows = rows, .max_pos = max_pos, .absorb_h_final = absorb_h_final, .tp = tp };
+            return gc.runLong(k.dsa_ix_scores, s, key, shape, .{ .max_pos = max_pos }, pass);
+        }
         if (gc.find(key)) |exec| {
             try exec.launchOn(s);
             return;
@@ -461,6 +440,61 @@ pub const GraphCache = struct {
         }
     }
 };
+
+fn encodeDraftChainBody(
+    mm: *const weights.Model,
+    kk: *const kernels.Kernels,
+    stt: *const State,
+    scc: *const Scratch,
+    ss: Stream,
+    sr: u32,
+    dep: u32,
+    ms: u32,
+    tpg: tp_mod.TpGroup,
+) !void {
+    const row_sz = @sizeOf(kernels.DsaRow);
+    try encodeMtpEx(
+        mm,
+        kk,
+        stt,
+        scc,
+        ss,
+        scc.ref("mtp_sync_ids"),
+        scc.ref("h_final"),
+        scc.ref("mtp_mrows"),
+        scc.ref("mtp_h_out"),
+        if (dep >= 1) scc.ref("ids").at(4) else null,
+        sr,
+        ms + sr - 1,
+        tpg,
+    );
+    if (dep > 1) {
+        const hh: usize = mm.c.hidden;
+        var cur_h = scc.ref("mtp_h_out").at(@as(usize, sr - 1) * hh * 2);
+        var ping: bool = true;
+        for (1..dep) |step_i| {
+            const out_h = if (ping) scc.ref("mtp_h_b") else scc.ref("mtp_h_out");
+            ping = !ping;
+            const d_pos = ms + sr + @as(u32, @intCast(step_i - 1));
+            try encodeMtpEx(
+                mm,
+                kk,
+                stt,
+                scc,
+                ss,
+                scc.ref("ids").at(step_i * 4),
+                cur_h,
+                scc.ref("mtp_mrows").at((sr + step_i - 1) * row_sz),
+                out_h,
+                scc.ref("ids").at((step_i + 1) * 4),
+                1,
+                d_pos,
+                tpg,
+            );
+            cur_h = out_h;
+        }
+    }
+}
 
 /// The target pass's indexer shape: DSA layers that select sparsely with an indexer, chunked by `ix_rows_max`.
 fn targetShape(m: *const weights.Model, sc: *const Scratch) long.Shape {
@@ -498,5 +532,37 @@ const FusedPass = struct {
 
     fn run(p: FusedPass) !void {
         try encodeFusedMtpVerifyEx(p.m, p.k, p.st, p.sc, p.s, p.sync_rows, p.draft_depth, p.mtp_pos, p.tp);
+    }
+};
+
+const DraftChainPass = struct {
+    m: *const weights.Model,
+    k: *const kernels.Kernels,
+    st: *const State,
+    sc: *const Scratch,
+    s: Stream,
+    sync_rows: u32,
+    depth: u32,
+    mtp_start: u32,
+    tp: tp_mod.TpGroup,
+
+    fn run(p: DraftChainPass) !void {
+        try encodeDraftChainBody(p.m, p.k, p.st, p.sc, p.s, p.sync_rows, p.depth, p.mtp_start, p.tp);
+    }
+};
+
+const MtpTop4Pass = struct {
+    m: *const weights.Model,
+    k: *const kernels.Kernels,
+    st: *const State,
+    sc: *const Scratch,
+    s: Stream,
+    rows: u32,
+    max_pos: u32,
+    absorb_h_final: bool,
+    tp: tp_mod.TpGroup,
+
+    fn run(p: MtpTop4Pass) !void {
+        try encodeMtpTop4(p.m, p.k, p.st, p.sc, p.s, p.rows, p.max_pos, p.absorb_h_final, p.tp);
     }
 };

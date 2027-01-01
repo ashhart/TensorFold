@@ -71,7 +71,7 @@ pub fn encodeMtpEx(
     try k.dualRmsNorm(s, sc.ref("mtp_res"), mtp.attn_norm, sc.ref("x_mixer"), mtp.moe.shortcut_norm, sc.ref("x_shortcut"), rows, norm_args);
 
     const arena = st.mtp_dsa.?;
-    if (sc.concurrent_moe and rows >= 17) {
+    if (sc.concurrent_moe and rows >= 1 and (rows > 16 or tp.allowsGraphMoeOverlap())) {
         try sc.ev_fork.record(s);
         try sc.s_moe.wait(sc.ev_fork);
         try layer.runDsa(x, s, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);

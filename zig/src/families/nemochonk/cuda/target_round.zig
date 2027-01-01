@@ -180,9 +180,13 @@ const Pass = struct {
         return r;
     }
 
-    /// In a long prompt the routed experts run on a stream of their own while the mixer runs.
+    /// Run routed experts on `s_moe` concurrently with mixer and shared FFN; gate NCCL TP on graph rows <= 16.
+    pub fn overlapsMoe(concurrent_moe: bool, rows: u32, is_moe: bool, allow_graph_tp_overlap: bool) bool {
+        return concurrent_moe and rows >= 1 and is_moe and (rows > 16 or allow_graph_tp_overlap);
+    }
+
     fn overlaps(p: Pass, blk: *const weights.Block) bool {
-        return p.x.sc.concurrent_moe and p.x.sc.rows >= 17 and blk.ffn == .moe;
+        return overlapsMoe(p.x.sc.concurrent_moe, p.x.sc.rows, blk.ffn == .moe, p.x.tp.allowsGraphMoeOverlap());
     }
 
     fn mixer(p: Pass, step: mega.Step) !void {
@@ -336,4 +340,29 @@ fn roundTrip(gpa: std.mem.Allocator) !void {
 
 test "a model that cannot get memory for its rounds keeps none of it" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, roundTrip, .{});
+}
+
+test "overlapsMoe enables decode, verify, and prefill overlap while guarding NCCL TP graph capture" {
+    const t = std.testing;
+    try t.expect(Pass.overlapsMoe(true, 1, true, true));
+    try t.expect(Pass.overlapsMoe(true, 8, true, true));
+    try t.expect(Pass.overlapsMoe(true, 16, true, true));
+    try t.expect(Pass.overlapsMoe(true, 64, true, true));
+    try t.expect(!Pass.overlapsMoe(true, 1, true, false));
+    try t.expect(!Pass.overlapsMoe(true, 16, true, false));
+    try t.expect(Pass.overlapsMoe(true, 17, true, false));
+    try t.expect(Pass.overlapsMoe(true, 64, true, false));
+    try t.expect(!Pass.overlapsMoe(true, 0, true, true));
+    try t.expect(!Pass.overlapsMoe(false, 1, true, true));
+    try t.expect(!Pass.overlapsMoe(true, 1, false, true));
+}
+
+test "weights: shouldBuildHeadScreen enables 0-ULP proxy for aligned unsharded heads including EXL3" {
+    const t = std.testing;
+    try t.expect(weights.shouldBuildHeadScreen(true, false, 3072));
+    try t.expect(weights.shouldBuildHeadScreen(true, false, 256));
+    try t.expect(!weights.shouldBuildHeadScreen(false, false, 3072));
+    try t.expect(!weights.shouldBuildHeadScreen(true, true, 3072));
+    try t.expect(!weights.shouldBuildHeadScreen(true, false, 0));
+    try t.expect(!weights.shouldBuildHeadScreen(true, false, 3000));
 }

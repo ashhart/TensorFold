@@ -2,7 +2,6 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const kernels = @import("kernels.zig");
-const forward = @import("forward.zig");
 const head_screen = @import("head_screen.zig");
 const helpers = @import("backend_helpers.zig");
 
@@ -27,34 +26,30 @@ pub fn runDecode1Sample(m: anytype, slot: u32, s: *lanes.Stream, pos: u64) !?u32
     if (!use_screen) return null;
 
     const r_rule = lanes.gpu_rule.rule(s.sampling.?);
-    const hl = m.scratch.hs_layout;
-    try m.scratch.hs_scratch.uploadAsync(hl.off_inv_t, std.mem.asBytes(&r_rule.inv_t), m.stream.handle);
-    try m.scratch.hs_scratch.uploadAsync(hl.off_min_log, std.mem.asBytes(&r_rule.min_log), m.stream.handle);
+    try m.scratch.uploadHeadScreenRules(&.{r_rule.inv_t}, &.{r_rule.min_log}, m.stream);
     try m.graphs.runTargetDecode1Ex(m.model, m.k, &m.state, &m.scratch, m.stream, false, true, m.tapCtx(), m.sync.tp);
     if (m.taps) |*ts| try ts.recordOne(m.stream, slot, m.state.streams[slot].pos);
-    if (m.use_mtp) try m.scratch.h_final.download(0, m.hLastBytes(slot));
-
-    var fb_any: u32 = 1;
-    var cnt: u32 = 0;
+    if (m.use_mtp) try m.scratch.queueHLastDownload(m.model.c.hidden, m.stream);
+    try m.scratch.queueHeadScreenMeta(1, m.stream);
     try m.stream.synchronize();
-    try m.scratch.hs_scratch.download(hl.off_fb_any, std.mem.asBytes(&fb_any));
-    try m.scratch.hs_scratch.download(hl.off_sample_cnt, std.mem.asBytes(&cnt));
+    if (m.use_mtp) @memcpy(m.hLastBytes(slot), m.scratch.hLastSlice(m.model.c.hidden));
     m.state.advance(slot, 1, true, 1);
 
-    if (fb_any == 0 and cnt > 0 and cnt <= head_screen.sample_cap) {
-        var ids_buf: [head_screen.sample_cap]u32 = undefined;
-        var vals_buf: [head_screen.sample_cap]f32 = undefined;
-        try m.scratch.hs_scratch.download(hl.off_sample_ids, std.mem.sliceAsBytes(ids_buf[0..cnt]));
-        try m.scratch.hs_scratch.download(hl.off_sample_vals, std.mem.sliceAsBytes(vals_buf[0..cnt]));
+    const meta = m.scratch.headScreenMeta(1);
+    const cnt = meta.counts[0];
+    if (meta.fb_any == 0 and cnt > 0 and cnt <= head_screen.sample_cap) {
+        try m.scratch.queueHeadScreenRow(0, cnt, m.stream);
+        try m.stream.synchronize();
+        const row = m.scratch.headScreenRow(0, cnt);
         var best_v: f32 = -std.math.inf(f32);
         var best_id: u32 = std.math.maxInt(u32);
-        for (ids_buf[0..cnt], vals_buf[0..cnt]) |id, v| {
+        for (row.ids, row.vals) |id, v| {
             if (v > best_v or (v == best_v and id < best_id)) {
                 best_v = v;
                 best_id = id;
             }
         }
-        const picked = try head_screen.sampleFromCompacted(m.a, ids_buf[0..cnt], vals_buf[0..cnt], s.sampling.?, @intCast(pos));
+        const picked = try head_screen.sampleFromCompacted(m.a, row.ids, row.vals, s.sampling.?, @intCast(pos));
         // m.logits(slot) keeps the prior step's logits on screened steps; callers read it only after prefill.
         m.slots[slot].last_argmax = best_id;
         return picked;
@@ -113,21 +108,8 @@ pub fn runVerifySample(
     }
     if (!use_screen) return false;
 
-    const hl = m.scratch.hs_layout;
-    try m.scratch.hs_scratch.uploadAsync(hl.off_inv_t, std.mem.sliceAsBytes(hs_inv_t[0..total]), m.stream.handle);
-    try m.scratch.hs_scratch.uploadAsync(hl.off_min_log, std.mem.sliceAsBytes(hs_min_log[0..total]), m.stream.handle);
-    if (windows.len == 1) {
-        try m.graphs.runVerifySingleEx(m.model, m.k, &m.state, &m.scratch, m.stream, @intCast(total), false, true, m.tapCtx(), m.sync.tp);
-    } else {
-        try forward.encodeTarget(m.model, m.k, &m.state, &m.scratch, m.stream, .{
-            .logits_rows = @intCast(total),
-            .argmax_only = false,
-            .sample_screen = true,
-            .adaptive_topk = m.adaptive_topk,
-            .taps = m.tapCtx(),
-            .tp = m.sync.tp,
-        });
-    }
+    try m.scratch.uploadHeadScreenRules(hs_inv_t[0..total], hs_min_log[0..total], m.stream);
+    try m.graphs.runVerifySingleEx(m.model, m.k, &m.state, &m.scratch, m.stream, @intCast(total), false, true, m.tapCtx(), m.sync.tp);
     if (m.use_mtp) {
         const H: usize = m.model.c.hidden;
         for (out, segments) |o, segment| {
@@ -139,23 +121,24 @@ pub fn runVerifySample(
         }
     }
 
+    try m.scratch.queueHeadScreenMeta(total, m.stream);
     try m.stream.synchronize();
-    var fb_any: u32 = 1;
-    var cnts: [head_screen.max_rows]u32 = @splat(0);
-    try m.scratch.hs_scratch.download(hl.off_fb_any, std.mem.asBytes(&fb_any));
-    try m.scratch.hs_scratch.download(hl.off_sample_cnt, std.mem.sliceAsBytes(cnts[0..total]));
-    var all_ok = (fb_any == 0);
+    const meta = m.scratch.headScreenMeta(total);
+    var all_ok = (meta.fb_any == 0);
     if (all_ok) {
-        for (cnts[0..total]) |c| if (c == 0 or c > head_screen.sample_cap) {
+        for (meta.counts) |c| if (c == 0 or c > head_screen.sample_cap) {
             all_ok = false;
             break;
         };
     }
-    if (!all_ok) try materializeFullLogits(m, @intCast(total));
+    if (all_ok) {
+        for (meta.counts, 0..) |cnt, row| try m.scratch.queueHeadScreenRow(row, cnt, m.stream);
+        try m.stream.synchronize();
+    } else {
+        try materializeFullLogits(m, @intCast(total));
+    }
 
     const vocab = m.model.c.vocab;
-    var ids_buf: [head_screen.sample_cap]u32 = undefined;
-    var vals_buf: [head_screen.sample_cap]f32 = undefined;
     for (windows, out, segments) |w, o, segment| {
         const sl = segment.slot;
         const rec = &m.slots[sl];
@@ -167,14 +150,11 @@ pub fn runVerifySample(
         for (o.sampled, 0..) |*sampled, r| {
             const row = rec.first + r;
             if (all_ok) {
-                const cnt = cnts[row];
-                const row_off = row * head_screen.sample_cap * 4;
-                try m.scratch.hs_scratch.download(hl.off_sample_ids + row_off, std.mem.sliceAsBytes(ids_buf[0..cnt]));
-                try m.scratch.hs_scratch.download(hl.off_sample_vals + row_off, std.mem.sliceAsBytes(vals_buf[0..cnt]));
+                const surv = m.scratch.headScreenRow(row, meta.counts[row]);
                 if (is_greedy) {
                     var bv: f32 = -std.math.inf(f32);
                     var bi: u32 = std.math.maxInt(u32);
-                    for (ids_buf[0..cnt], vals_buf[0..cnt]) |id, v| {
+                    for (surv.ids, surv.vals) |id, v| {
                         if (v > bv or (v == bv and id < bi)) {
                             bv = v;
                             bi = id;
@@ -182,7 +162,7 @@ pub fn runVerifySample(
                     }
                     sampled.* = bi;
                 } else {
-                    sampled.* = try head_screen.sampleFromCompacted(m.a, ids_buf[0..cnt], vals_buf[0..cnt], w.stream.sampling.?, @intCast(w.positions[r]));
+                    sampled.* = try head_screen.sampleFromCompacted(m.a, surv.ids, surv.vals, w.stream.sampling.?, @intCast(w.positions[r]));
                 }
             } else {
                 try m.scratch.logits.download(row * vocab * 4, std.mem.sliceAsBytes(m.logits(sl)));

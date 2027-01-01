@@ -24,17 +24,24 @@ const scoresOf = fx.scoresOf;
 const long_positions = fx.long_positions;
 const expectNoLeaks = fx.expectNoLeaks;
 
-test "routes: decode, verify and fused steps past dsa_topk stay on graphs" {
+test "routes: decode, verify (1..8 segs), fused, draft_chain and mtp_top4 stay on graphs past dsa_topk" {
     const g = long.Gate{ .enabled = true, .long_off = false, .topk = topk };
     for ([_]u32{ 2049, 4096, 32768, 131072 }) |active| {
         try t.expectEqual(long.Route.long, long.decodeRoute(g, active - 1, 1, 1, true));
         for (1..17) |rows| try t.expectEqual(long.Route.long, long.verifyRoute(g, active - 1, 1, @intCast(rows), false));
+        for ([_]u32{ 2, 4, 8 }) |nseg| try t.expectEqual(long.Route.long, long.verifyRoute(g, active - 1, nseg, @max(nseg, 8), false));
         try t.expectEqual(long.Route.long, long.fusedRoute(g, active - 1, 4, 3, 4, active - 2));
         try t.expectEqual(long.Route.long, long.fusedRoute(g, active - 1, 3, 0, 3, active));
+        try t.expectEqual(long.Route.long, long.draftChainRoute(g, 3, 4, active));
+        try t.expectEqual(long.Route.long, long.mtpTop4Route(g, active - 1, 4, true, true));
+        try t.expectEqual(long.Route.long, long.mtpTop4Route(g, active - 1, 4, false, true));
     }
     try t.expectEqual(long.Route.short, long.decodeRoute(g, 2047, 1, 1, true));
     try t.expectEqual(long.Route.short, long.verifyRoute(g, 2047, 1, 16, false));
+    try t.expectEqual(long.Route.short, long.verifyRoute(g, 2047, 4, 8, false));
     try t.expectEqual(long.Route.short, long.fusedRoute(g, 100, 4, 3, 4, 90));
+    try t.expectEqual(long.Route.short, long.draftChainRoute(g, 3, 4, 2042));
+    try t.expectEqual(long.Route.short, long.mtpTop4Route(g, 2047, 8, true, true));
 }
 
 test "routes: unsupported shapes, switches and mixed sparse passes run eagerly" {
@@ -48,7 +55,9 @@ test "routes: unsupported shapes, switches and mixed sparse passes run eagerly" 
     try t.expectEqual(long.Route.eager, long.decodeRoute(on, 4095, 1, 2, true));
     try t.expectEqual(long.Route.eager, long.decodeRoute(on, 4095, 1, 1, false));
     try t.expectEqual(long.Route.eager, long.verifyRoute(on, 4095, 1, 17, false));
-    try t.expectEqual(long.Route.eager, long.verifyRoute(on, 4095, 2, 4, false));
+    try t.expectEqual(long.Route.eager, long.verifyRoute(on, 4095, 0, 4, false));
+    try t.expectEqual(long.Route.eager, long.verifyRoute(on, 4095, 9, 9, false));
+    try t.expectEqual(long.Route.eager, long.verifyRoute(on, 4095, 5, 4, false));
     try t.expectEqual(long.Route.eager, long.verifyRoute(on, 4095, 1, 4, true));
     try t.expectEqual(long.Route.eager, long.fusedRoute(on, 4095, 4, 7, 3, 4000));
     try t.expectEqual(long.Route.eager, long.fusedRoute(on, 4095, 17, 3, 3, 4000));
@@ -61,6 +70,22 @@ test "routes: unsupported shapes, switches and mixed sparse passes run eagerly" 
     try t.expectEqual(long.Route.long, long.fusedRoute(on, 8191, 4, 3, 4, 8180));
     try t.expectEqual(long.Route.long, long.fusedRoute(on, 8200, 4, 3, 4, 8190));
     try t.expectEqual(long.Route.eager, long.fusedRoute(missed, 4095, 4, 3, 4, 4000));
+    // Draft chain and MTP top-4 guards: off, long_off, bounds, missing head, and boundary straddles.
+    try t.expectEqual(long.Route.eager, long.draftChainRoute(off, 3, 4, 4000));
+    try t.expectEqual(long.Route.eager, long.draftChainRoute(missed, 3, 4, 4000));
+    try t.expectEqual(long.Route.eager, long.draftChainRoute(on, 0, 4, 4000));
+    try t.expectEqual(long.Route.eager, long.draftChainRoute(on, 9, 4, 4000));
+    try t.expectEqual(long.Route.eager, long.draftChainRoute(on, 3, 9, 4000));
+    try t.expectEqual(long.Route.eager, long.draftChainRoute(on, 3, 4, 2045));
+    try t.expectEqual(long.Route.eager, long.draftChainRoute(on, 3, 4, 8188));
+    try t.expectEqual(long.Route.long, long.draftChainRoute(on, 3, 4, 8186));
+    try t.expectEqual(long.Route.long, long.draftChainRoute(on, 3, 4, 8190));
+    try t.expectEqual(long.Route.eager, long.mtpTop4Route(off, 4095, 4, true, true));
+    try t.expectEqual(long.Route.eager, long.mtpTop4Route(missed, 4095, 4, true, true));
+    try t.expectEqual(long.Route.eager, long.mtpTop4Route(on, 4095, 4, true, false));
+    try t.expectEqual(long.Route.eager, long.mtpTop4Route(on, 4095, 0, true, true));
+    try t.expectEqual(long.Route.eager, long.mtpTop4Route(on, 4095, 5, false, true));
+    try t.expectEqual(long.Route.eager, long.mtpTop4Route(on, 4095, 9, true, true));
 }
 
 test "plan: one entry per eager indexer launch, chunked by ix_rows_max, in eager order" {
@@ -164,6 +189,42 @@ test "replay: fused MTP + verify graphs follow the target and MTP positions" {
         const g = long.Gate{ .enabled = true, .long_off = false, .topk = topk };
         for (steps) |s| try t.expectEqual(long.Route.long, long.fusedRoute(g, s.max_pos, p.rows, c.sync, c.depth, s.mtp_pos));
         try replayCase(p, &step, .{ .kind = .fused_mtp, .p1 = @intCast(c.sync), .p2 = @intCast(c.depth), .long_ctx = true }, &steps);
+    }
+}
+
+test "replay: long-context draft_chain, mtp_top4, and multi-segment verify graphs match eager" {
+    const k = fakeK();
+    var step = long.Step{ .max_pos = 0 };
+    // 1. Standalone linear MTP draft chain past dsa_topk.
+    {
+        Fake.install();
+        const p = Pass{ .k = &k, .step = &step, .layers = &.{}, .rows = 0, .ix_rows_max = 4, .sync_rows = 3, .depth = 4, .mtp_ix = true };
+        var steps: [long_positions.len]long.Step = undefined;
+        for (long_positions, &steps) |mp, *s| s.* = .{ .max_pos = mp + 2, .mtp_pos = mp };
+        try replayCase(p, &step, .{ .kind = .draft_chain, .p1 = 3, .p2 = 4, .long_ctx = true }, &steps);
+    }
+    // 2. Single MTP top-4 draft step past dsa_topk.
+    {
+        Fake.install();
+        const mtp_layer = [_]fx.Layer{.ix};
+        const p = Pass{ .k = &k, .step = &step, .layers = &mtp_layer, .rows = 4, .ix_rows_max = 4 };
+        var steps: [long_positions.len]long.Step = undefined;
+        for (long_positions, &steps) |mp, *s| s.* = .{ .max_pos = mp };
+        try replayCase(p, &step, .{ .kind = .mtp_top4, .p1 = 4, .p2 = 1, .long_ctx = true }, &steps);
+    }
+    // 3. Multi-segment verify keys distinguish nseg = 1, 2, 4 in the same GraphCache.
+    {
+        Fake.install();
+        var gc = fg.GraphCache{ .gpa = t.allocator };
+        const p = Pass{ .k = &k, .step = &step, .rows = 4 };
+        const st = long.Step{ .max_pos = 4095 };
+        for ([_]u8{ 1, 2, 4 }) |nseg| {
+            const want = try eagerAt(p, &step, st);
+            const got = try cachedAt(&gc, .{ .kind = .verify_single, .p1 = 4, .nseg = nseg, .long_ctx = true }, p, &step, st);
+            try t.expect(same(want, got));
+        }
+        try t.expectEqual(@as(usize, 3), gc.len);
+        try expectNoLeaks(&gc);
     }
 }
 
@@ -278,10 +339,12 @@ test "deinit releases every long-context executable and node table" {
     for (gc.held) |h| try t.expect(h == null);
 }
 
-test "the graph cache's decode, verify and fused entry points analyze" {
+test "the graph cache's decode, verify, fused, draft_chain and mtp_top4 entry points analyze" {
     _ = &fg.GraphCache.runTargetDecode1;
     _ = &fg.GraphCache.runVerifySingle;
     _ = &fg.GraphCache.runFusedMtpVerifyEx;
+    _ = &fg.GraphCache.runDraftChain;
+    _ = &fg.GraphCache.runMtpTop4;
 }
 
 const decode_key = fg.GraphKey{ .kind = .decode_r1, .p1 = 1, .long_ctx = true };
