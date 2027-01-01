@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add dense BF16 PEFT LoRA (`--lora`) support for Qwen3.5 / Ajax-9B on Metal and CUDA (#13014). Thanks to @cantkow.
+
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
 ## 1.5.3
