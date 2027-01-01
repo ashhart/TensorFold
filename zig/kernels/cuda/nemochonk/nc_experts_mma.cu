@@ -3,25 +3,29 @@
 extern "C" __global__ void __launch_bounds__(128) nc_xp_gather_x(
     const __nv_bfloat16* __restrict__ X, const uint32_t* __restrict__ pairs,
     __nv_bfloat16* __restrict__ X_sorted, XpArgs a) {
+  qmm_frag::grid_launch();
   const uint32_t sg = threadIdx.x >> 5, lane = threadIdx.x & 31u;
   const uint32_t pos = blockIdx.x * 4u + sg;
   if (pos >= a.rows * a.topk) return;
+  qmm_frag::grid_wait();
   const uint32_t src_row = pairs[pos] / a.topk;
   const uint32_t K8 = a.K >> 3;
   const uint4* src = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(src_row) * a.K);
   uint4* dst = reinterpret_cast<uint4*>(X_sorted + static_cast<uint64_t>(pos) * a.K);
-  for (uint32_t d8 = lane; d8 < K8; d8 += 32u) dst[d8] = __ldg(src + d8);
+  for (uint32_t d8 = lane; d8 < K8; d8 += 32u) dst[d8] = src[d8];
 }
 
 // Contiguous multi-tile allocation per expert in bucket 2 so L2 cache stays warm across chunks of hot experts!
 extern "C" __global__ void __launch_bounds__(512) nc_route_plan_buckets(
     const uint32_t* __restrict__ ids, uint32_t* __restrict__ slots, uint32_t* __restrict__ nslots,
     uint32_t* __restrict__ pairs, uint32_t* __restrict__ where, uint4* __restrict__ tiles_b, PlanBucketArgs a) {
+  qmm_frag::grid_launch();
   __shared__ uint32_t count[512], cursor[512], start[512];
   __shared__ uint32_t part_n[16], part_s[16], bcnt[3];
   const uint32_t t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   count[t] = 0u; cursor[t] = 0u;
   if (t < 3u) bcnt[t] = 0u;
+  qmm_frag::grid_wait();
   __syncthreads();
   for (uint32_t p = t; p < a.pairs; p += 512u) {
     const uint32_t e = ids[p];
@@ -85,12 +89,16 @@ __device__ __forceinline__ void nc_xp_mma_fast_impl(
     const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ table,
     const uint4* __restrict__ tiles, const uint32_t* __restrict__ nslots,
     const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ Y, XpArgs a) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   if (blockIdx.y >= nslots[1u + B_IDX]) return;
   const uint32_t n0 = blockIdx.x * 64u;
   if (n0 >= a.N) return;
   const uint4 tile = tiles[blockIdx.y];
   const uint32_t e = tile.x, first = tile.y, rn = tile.z;
   const ExpertPtrs w = table[e];
+  const uint64_t ev_pol = tf_common::ld_nc_evict_pol();
+  (void)ev_pol;
 
   __shared__ uint4 sm_x[TM * 8u];
   __shared__ uint4 sm_w[64u * 8u];
@@ -148,7 +156,7 @@ __device__ __forceinline__ void nc_xp_mma_fast_impl(
     if constexpr (NTH == 256u) {
       if (rw_live) {
         const uint32_t g = (k0 >> 5) + cg;
-        nc_xp_fp4_dequant16_swiz(__ldg(reinterpret_cast<const uint2*>(wp_row + g * 16u)), __ldg(ws_row + g), row_u4, base_c8, rw_sw);
+        nc_xp_fp4_dequant16_swiz(tf_common::ld_u2_nc_evict_first(wp_row + g * 16u), __ldg(ws_row + g), row_u4, base_c8, rw_sw);
       } else {
         row_u4[(base_c8 + 0u) ^ rw_sw] = make_uint4(0u, 0u, 0u, 0u);
         row_u4[(base_c8 + 1u) ^ rw_sw] = make_uint4(0u, 0u, 0u, 0u);
@@ -156,7 +164,7 @@ __device__ __forceinline__ void nc_xp_mma_fast_impl(
     } else {
       if (rw_live) {
         const uint32_t g = (k0 >> 5) + cg;
-        nc_xp_fp4_dequant32_swiz(__ldg(reinterpret_cast<const uint4*>(wp_row + g * 16u)), __ldg(ws_row + g), row_u4, base_c8, rw_sw);
+        nc_xp_fp4_dequant32_swiz(tf_common::ld_nc_evict(reinterpret_cast<const uint4*>(wp_row + g * 16u), ev_pol), __ldg(ws_row + g), row_u4, base_c8, rw_sw);
       } else {
         row_u4[(base_c8 + 0u) ^ rw_sw] = make_uint4(0u, 0u, 0u, 0u);
         row_u4[(base_c8 + 1u) ^ rw_sw] = make_uint4(0u, 0u, 0u, 0u);
@@ -213,11 +221,58 @@ extern "C" __global__ void __launch_bounds__(256) nc_xp_w2_mma64(const __nv_bflo
 extern "C" __global__ void __launch_bounds__(256) nc_xp_combine_norm(
     const __nv_bfloat16* __restrict__ xout, const uint32_t* __restrict__ where, const float* __restrict__ tw,
     const __nv_bfloat16* __restrict__ norm_w, __nv_bfloat16* __restrict__ ynorm, XpArgs a) {
-  __shared__ uint32_t sm_pos[16]; __shared__ float sm_w[16]; __shared__ float part[8];
+  qmm_frag::grid_launch();
+  __shared__ uint32_t sm_pos[16]; __shared__ float sm_w[16]; __shared__ float part[8]; __shared__ float sm_v[768];
   const uint32_t r = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
   if (r >= a.rows) return;
+  __nv_bfloat16* ydst = ynorm + static_cast<uint64_t>(r) * a.N;
+  const bool vec768 = (a.N == 768u) &&
+      (((reinterpret_cast<uintptr_t>(xout) | reinterpret_cast<uintptr_t>(norm_w) | reinterpret_cast<uintptr_t>(ydst)) & 15u) == 0u);
+  uint4 nwv = make_uint4(0u, 0u, 0u, 0u);
+  if (vec768 && t < 96u) nwv = __ldg(reinterpret_cast<const uint4*>(norm_w) + t);
+  qmm_frag::grid_wait();
   if (t < a.topk) { sm_pos[t] = where[static_cast<uint64_t>(r) * a.topk + t]; sm_w[t] = tw[static_cast<uint64_t>(r) * a.topk + t]; }
   __syncthreads();
+  if (vec768) {
+    if (t < 96u) {
+      float4 sa = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+      float4 sb = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+      for (uint32_t k = 0u; k < a.topk; ++k) {
+        const uint32_t pk = sm_pos[k];
+        if (pk != NOWHERE) {
+          const float wk = sm_w[k];
+          const uint4 xv = reinterpret_cast<const uint4*>(xout + static_cast<uint64_t>(pk) * 768u)[t];
+          const float4 xa = nc_bf16x4(make_uint2(xv.x, xv.y));
+          const float4 xb = nc_bf16x4(make_uint2(xv.z, xv.w));
+          sa.x = fmaf(wk, xa.x, sa.x); sa.y = fmaf(wk, xa.y, sa.y);
+          sa.z = fmaf(wk, xa.z, sa.z); sa.w = fmaf(wk, xa.w, sa.w);
+          sb.x = fmaf(wk, xb.x, sb.x); sb.y = fmaf(wk, xb.y, sb.y);
+          sb.z = fmaf(wk, xb.z, sb.z); sb.w = fmaf(wk, xb.w, sb.w);
+        }
+      }
+      *reinterpret_cast<float4*>(sm_v + t * 8u) = nc_round_bf4(sa);
+      *reinterpret_cast<float4*>(sm_v + t * 8u + 4u) = nc_round_bf4(sb);
+    }
+    __syncthreads();
+    const float v0 = sm_v[t], v1 = sm_v[t + 256u], v2 = sm_v[t + 512u];
+    const float ss = nc_warp_sum(fmaf(v2, v2, fmaf(v1, v1, v0 * v0)));
+    if (lane == 0u) part[sg] = ss;
+    __syncthreads();
+    float tot = 0.0f;
+#pragma unroll
+    for (uint32_t i = 0u; i < 8u; ++i) tot += part[i];
+    const float rstd = rsqrtf(tot / 768.0f + 1e-5f);
+    if (t < 96u) {
+      const float4 nwa = nc_bf16x4(make_uint2(nwv.x, nwv.y));
+      const float4 nwb = nc_bf16x4(make_uint2(nwv.z, nwv.w));
+      const float4 va = *reinterpret_cast<const float4*>(sm_v + t * 8u);
+      const float4 vb = *reinterpret_cast<const float4*>(sm_v + t * 8u + 4u);
+      const uint2 o0 = nc_pack_bf4(make_float4(va.x * rstd * nwa.x, va.y * rstd * nwa.y, va.z * rstd * nwa.z, va.w * rstd * nwa.w));
+      const uint2 o1 = nc_pack_bf4(make_float4(vb.x * rstd * nwb.x, vb.y * rstd * nwb.y, vb.z * rstd * nwb.z, vb.w * rstd * nwb.w));
+      reinterpret_cast<uint4*>(ydst)[t] = make_uint4(o0.x, o0.y, o1.x, o1.y);
+    }
+    return;
+  }
   auto combine_one = [&](uint32_t d) -> float {
     float s = 0.0f;
     for (uint32_t k = 0u; k < a.topk; ++k) {
@@ -240,7 +295,6 @@ extern "C" __global__ void __launch_bounds__(256) nc_xp_combine_norm(
 #pragma unroll
   for (uint32_t i = 0u; i < 8u; ++i) tot += part[i];
   const float rstd = rsqrtf(tot / static_cast<float>(a.N) + 1e-5f);
-  __nv_bfloat16* ydst = ynorm + static_cast<uint64_t>(r) * a.N;
   if (a.N == 768u) {
     ydst[t + 0u] = __float2bfloat16(v0 * rstd * __bfloat162float(norm_w[t + 0u]));
     ydst[t + 256u] = __float2bfloat16(v1 * rstd * __bfloat162float(norm_w[t + 256u]));
