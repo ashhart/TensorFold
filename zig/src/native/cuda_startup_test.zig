@@ -176,3 +176,7 @@ test "CUDA startup: a malformed TF_GEMMA4_ARGMAX_GRAPH refuses a Gemma 4 open by
         }
     }
 }
+
+test {
+    _ = @import("cuda_mongrelkv.zig");
+}

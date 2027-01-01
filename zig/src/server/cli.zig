@@ -114,6 +114,14 @@ pub const flags = [_]Flag{
     .{ .name = "--idle-unload", .native = true },
     // the switch gate: repeatable, one allowed target per flag, and any flag at all publishes POST /v1/switch
     .{ .name = "--allow-switch", .kind = .append, .native = true },
+    .{ .name = "--enable-mongrel-kv-dir", .kind = .append, .path = true, .native = true },
+    .{ .name = "--mongrel-kv-hmac-key-file", .path = true, .native = true },
+    .{ .name = "--mongrel-kv-base-fingerprint", .path = true, .native = true },
+    .{ .name = "--mongrel-kv-system-prompt-sha256", .native = true },
+    .{ .name = "--mongrel-kv-require-base-fingerprint", .kind = .store_true, .native = true },
+    .{ .name = "--mongrel-kv-require-system-prompt-sha256", .kind = .store_true, .native = true },
+    .{ .name = "--mongrel-kv-allow-inline", .kind = .store_true, .native = true },
+    .{ .name = "--mongrel-kv-immutable-page-cache", .kind = .store_true, .native = true },
     .{ .name = "--compact-at", .native = true },
     .{ .name = "--compact-keep", .native = true },
     .{ .name = "--compact-memory", .path = true, .native = true },
@@ -269,7 +277,7 @@ pub fn parseWithOom(
                 i += 1;
                 if (i >= argv.len) return fail(u, a, "argument {s}: expected one argument", .{name});
                 // a directory and a switch target never take a flag standing in for them: it is a missing value
-                const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--allow-switch");
+                const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--allow-switch") or std.mem.eql(u8, name, "--enable-mongrel-kv-dir");
                 if (guarded and std.mem.startsWith(u8, argv[i], "--"))
                     return fail(u, a, "argument {s}: expected one argument", .{name});
                 value = argv[i];
@@ -313,6 +321,8 @@ pub fn parseWithOom(
     out.allowed_origin = repeated.origins.items;
     out.cors_origin = repeated.cors.items;
     out.allow_switch = repeated.switches.items;
+    out.mongrel_kv_dirs = repeated.mongrel_kv_dirs.items;
+    if (@import("mongrelkv_cli.zig").validate(&out)) |msg| return fail(u, a, "{s}", .{msg});
     if (out.slide_drift_gate and !out.slide) return fail(u, a, "--slide-drift-gate needs --slide", .{});
     // a prefill variable the lane host would misread, refused here; --confidential names it later, never its value
     var env_buf: [192]u8 = undefined;
@@ -377,7 +387,7 @@ fn bounded(u: *Usage, a: Allocator, name: []const u8, v: []const u8, lo: i64, hi
     if (n < lo or n > hi) return fail(u, a, "argument {s}: expected {d} to {d} {s}: '{s}'", .{ name, lo, hi, unit, v });
     return @intCast(n);
 }
-pub const Repeated = struct { alias: std.ArrayList([]const u8) = .empty, priorities: std.ArrayList([]const u8) = .empty, keys: std.ArrayList([]const u8) = .empty, hosts: std.ArrayList([]const u8) = .empty, origins: std.ArrayList([]const u8) = .empty, cors: std.ArrayList([]const u8) = .empty, switches: std.ArrayList([]const u8) = .empty };
+pub const Repeated = struct { alias: std.ArrayList([]const u8) = .empty, priorities: std.ArrayList([]const u8) = .empty, keys: std.ArrayList([]const u8) = .empty, hosts: std.ArrayList([]const u8) = .empty, origins: std.ArrayList([]const u8) = .empty, cors: std.ArrayList([]const u8) = .empty, switches: std.ArrayList([]const u8) = .empty, mongrel_kv_dirs: std.ArrayList([]const u8) = .empty };
 fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usage, repeated: *Repeated) error{ Usage, OutOfMemory }!void {
     const v = value orelse "";
     const is = struct {
@@ -496,6 +506,12 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         const target = std.mem.trim(u8, v, " \t");
         if (target.len == 0) return fail(u, a, "argument --allow-switch: expected a model name or checkpoint folder, not a blank value", .{});
         try repeated.switches.append(a, target);
+    } else if (std.mem.startsWith(u8, name, "--enable-mongrel-kv-") or std.mem.startsWith(u8, name, "--mongrel-kv-")) {
+        switch (try @import("mongrelkv_cli.zig").apply(a, out, &repeated.mongrel_kv_dirs, name, v)) {
+            .handled => {},
+            .err => |msg| return fail(u, a, "{s}", .{msg}),
+            .unmatched => unreachable,
+        }
     } else if (is(name, "--compact-at")) {
         // each occurrence replaces both fields, so the last one wins
         out.compact_auto = std.mem.eql(u8, v, "auto");

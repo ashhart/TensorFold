@@ -525,3 +525,8 @@ test "cache salt isolation: two keys OCR pages never resume each other and each 
         if (first) |expected| try std.testing.expectEqualStrings(expected, markdown) else first = markdown;
     }
 }
+
+test {
+    _ = @import("mongrelkv_http_test.zig");
+    _ = @import("mongrelkv_lane_test.zig");
+}

@@ -36,7 +36,7 @@ pub fn checkHeld(engine: api.Engine, request: *const api.Request, budget: u64, l
     const memory = engine.memory(false) orelse return error.MemoryPressure;
     const info = engine.info();
     const estimated = if (info.ledger) |price| blk: {
-        const bytes = price.cost(price.ctx, @intCast(request.prompt.len), request.max_tokens);
+        const bytes = price.cost(price.ctx, request.effectivePromptLen(), request.max_tokens);
         break :blk if (ledger) |l| l.price(bytes) else bytes;
     } else if (info.admit != null)
         // A paged pool is already allocated and counted by the allocator; its own page gate still runs.

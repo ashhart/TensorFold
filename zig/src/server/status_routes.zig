@@ -60,6 +60,33 @@ pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
     routes.sendValue(conn, a, code, body orelse return);
 }
 
+/// Dynamic engine & MongrelKV capability discovery (`GET /props`).
+pub fn propsValue(srv: *Server, a: Allocator) !Value {
+    const info: api.Info = if (srv.idle_manager) |m| m.readInfo(srv) else srv.info;
+    const raw_arch: api.mongrelkv.EngineArch = if (api.mongrelkv.build_enabled) info.mongrel_kv_arch else .none;
+    const arch: api.mongrelkv.EngineArch = if (raw_arch.supportsLossless()) raw_arch else .none;
+    const enabled = api.mongrelkv.build_enabled and srv.config.mongrel_kv.enabled() and arch != .none;
+    const o = try json.newObject(a);
+    try o.put(a, "model", .{ .string = srv.config.served_name });
+    try o.put(a, "context_window", try json.intValue(a, info.context_window));
+    try o.put(a, "supports_mongrel_kv", .{ .bool = arch != .none });
+    try o.put(a, "supports_mongrel_kv_hybrid", .{ .bool = arch.isHybrid() });
+    try o.put(a, "mongrel_kv_enabled", .{ .bool = enabled });
+    try o.put(a, "mongrel_kv_arch", .{ .string = arch.name() });
+    try o.put(a, "mongrel_kv_format", .{ .string = arch.formatName() });
+    return .{ .object = o };
+}
+
+pub fn props(srv: *Server, conn: *Conn, a: Allocator) !void {
+    const body = blk: {
+        const held = model_switch.lockRead(srv);
+        defer model_switch.unlockRead(srv);
+        if (held) return conn.sendJson(503, "{\"error\":{\"message\":\"engine is switching models\"}}");
+        break :blk try propsValue(srv, a);
+    };
+    routes.sendValue(conn, a, 200, body);
+}
+
 /// The open health body while a model switch runs; the caller holds the switch's lock.
 fn switchHealth(a: Allocator, srv: *Server, sw: *@import("model_switch.zig").Switch) !json.Value {
     const ok = model_switch_install.healthy(sw);

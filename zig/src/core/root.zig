@@ -1,5 +1,6 @@
 //! Backend-neutral engine parts: checkpoint files, the CUDA draft-depth rule, the copy index, the tokenizer.
 pub const boot_progress = @import("boot_progress/root.zig");
+pub const mongrelkv = @import("mongrelkv");
 pub const graph_tp = @import("graph_tp/root.zig");
 pub const draft_tree_budget = @import("draft_tree_budget/root.zig");
 pub const spec_tree_universal = @import("spec_tree_universal/root.zig");

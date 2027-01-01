@@ -107,7 +107,7 @@ pub const State = struct {
     pub fn notePrefilled(self: *State, job: *const Job, filled_new: usize, elapsed_ns: u64) void {
         if (!self.enabled or job.packed_pass or filled_new == 0 or elapsed_ns == 0) return;
         const r = job.request;
-        if (r.scope != 0 or r.images.len > 0 or r.audios.len > 0 or r.promptOnly()) return;
+        if (r.scope != 0 or r.mongrel_kv != null or r.images.len > 0 or r.audios.len > 0 or r.promptOnly()) return;
         if (job.stream.cached > 0 and !self.config.allow_resumed) return;
         const toks: u32 = @intCast(@min(filled_new, std.math.maxInt(u32)));
         if (self.cost.solo_ema[pp.CostTracker.soloBucket(toks)].samples == 0) {
@@ -162,8 +162,8 @@ pub fn admitMany(h: *LaneHost) bool {
         };
         took = true;
         const at = h.setup(job) orelse continue;
-        // Scoped requests use the ordinary launch path's explicit handover restore check.
-        if (job.request.scope != 0 or h.startsAlone(job)) {
+        // Scoped and MongrelKV requests use the ordinary launch path's explicit restore check.
+        if (job.request.scope != 0 or job.request.mongrel_kv != null or h.startsAlone(job)) {
             _ = h.launch(job, at);
             continue;
         }
@@ -359,6 +359,10 @@ fn dispatchCohort(h: *LaneHost, cohort: *const pp.Cohort, pending: []const Pendi
     for (cohort_jobs[0..n], cohort_began[0..n], errs[0..n]) |job, at, err| {
         if (err) |e| {
             _ = h.failedPass(job, e);
+            continue;
+        }
+        if (job.refusesHandover()) {
+            _ = h.drop(job, job.refusedReason());
             continue;
         }
         h.prefilled(job, at);

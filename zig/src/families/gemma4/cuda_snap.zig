@@ -13,6 +13,10 @@ pub const Saved = struct {
     buf: cuda.DeviceBuffer,
     draft: ?cuda.DeviceBuffer = null,
     images: bool = false, // its prompt held an image before `at`: RAM alone tells which one
+    /// When true, `from` is an arbitrary unaligned token start position (Issue 4 lossless slice-injection).
+    unaligned_from: bool = false,
+    /// Optional borrowed base prefix snapshot restored before `[from, at)` during Issue 4 partial-overlap injection.
+    base_saved: ?*const Saved = null,
 
     fn copyTo(k: *const Saved, m: *const fwd.Model, s: cuda.Stream, out: bool) Copy {
         if (k.blob.len > 0) return .{ .m = m, .s = s, .blob = .{ .ids = k.blob, .chunk = chunk(m), .regions = regions(m) }, .out = out };
@@ -31,10 +35,19 @@ pub fn rowBytes(m: *const fwd.Model, i: usize) usize {
 
 /// Bytes a state at `at` copies, its full layers' positions below `from` held as pages.
 pub fn copyBytes(m: *const fwd.Model, at: usize, from: usize) u64 {
+    return copyBytesSliced(m, at, from, false);
+}
+
+/// Bytes a full-layer state copies across `[from, at)` with optional unaligned `from`.
+pub fn copyBytesSliced(m: *const fwd.Model, at: usize, from: usize, unaligned_from: bool) u64 {
     var n: usize = 0;
     for (0..fwd.pages.ownLayers(m)) |i| {
-        const rows = if (cfg.global(i)) fwd.pages.copies(m) * (at - from) else 2 * tail(at); // V-only: V alone
-        n += rows * rowBytes(m, i);
+        if (cfg.global(i)) {
+            n += fwd.pages.copies(m) * (at - from) * rowBytes(m, i);
+        } else {
+            const swa_first = if (unaligned_from) @max(at - tail(at), from) else at - tail(at);
+            n += 2 * (at - swa_first) * rowBytes(m, i);
+        }
     }
     return n;
 }
@@ -46,28 +59,47 @@ const max_parts = cfg.max_layers * 2 * 2;
 
 /// Each layer's K then V, positions [first, at) of `slot` (full: from `from`) as parts: paged whole, a ring a run.
 fn parts(m: *const fwd.Model, slot: usize, at: usize, from: usize, out: *[max_parts]W.Part) ![]const W.Part {
-    if (from > 0 and (!m.paged or from % fwd.pages.tokens != 0 or from > at)) return error.KeptPagesUnpaged;
+    return partsSliced(m, slot, at, from, false, out);
+}
+
+fn partsSliced(
+    m: *const fwd.Model,
+    slot: usize,
+    at: usize,
+    from: usize,
+    unaligned_from: bool,
+    out: *[max_parts]W.Part,
+) ![]const W.Part {
+    if (from > at) return error.KeptPagesUnpaged;
+    if (from > 0 and !unaligned_from and (!m.paged or from % fwd.pages.tokens != 0)) return error.KeptPagesUnpaged;
     var n: usize = 0;
-    for (0..fwd.pages.ownLayers(m)) |i| for ([_][]u64{ m.kc, m.vc }, 0..) |cache, kv| {
-        if (kv == 0 and m.v_only and cfg.global(i)) continue; // V-only pages: kc aliases vc (TF_GEMMA4_V_ONLY)
-        const rb = rowBytes(m, i);
-        if (cfg.global(i) and m.paged) { // position p in page p / page_tokens of the slot's row
-            const span = fwd.pages.tokens * rb;
-            out[n] = .{ .live = cache[i], .len = (at - from) * rb, .span = span, .page = span, .from = from * rb };
-            n += 1;
-            continue;
+    for (0..fwd.pages.ownLayers(m)) |i| {
+        for ([_][]u64{ m.kc, m.vc }, 0..) |cache, kv| {
+            if (kv == 0 and m.v_only and cfg.global(i)) continue; // V-only pages: kc aliases vc (TF_GEMMA4_V_ONLY)
+            const rb = rowBytes(m, i);
+            if (cfg.global(i) and m.paged) { // position p in page p / page_tokens of the slot's row
+                const span = fwd.pages.tokens * rb;
+                out[n] = .{ .live = cache[i], .len = (at - from) * rb, .span = span, .page = span, .from = from * rb };
+                n += 1;
+                continue;
+            }
+            const len = m.cacheLen(i);
+            const base = cache[i] + slot * len * rb;
+            var p = if (cfg.global(i))
+                (if (unaligned_from) from else 0)
+            else if (unaligned_from)
+                @max(at - tail(at), from)
+            else
+                at - tail(at);
+            while (p < at) {
+                const row = p % len;
+                const run = @min(at - p, len - row);
+                out[n] = .{ .live = base + row * rb, .len = run * rb };
+                n += 1;
+                p += run;
+            }
         }
-        const len = m.cacheLen(i);
-        const base = cache[i] + slot * len * rb;
-        var p = if (cfg.global(i)) 0 else at - tail(at);
-        while (p < at) {
-            const row = p % len;
-            const run = @min(at - p, len - row);
-            out[n] = .{ .live = base + row * rb, .len = run * rb };
-            n += 1;
-            p += run;
-        }
-    };
+    }
     return out[0..n];
 }
 
@@ -80,8 +112,20 @@ pub fn each(
     ctx: anytype,
     comptime f: fn (@TypeOf(ctx), dev: u64, off: u64, len: usize) anyerror!void,
 ) !void {
+    return eachSliced(m, slot, at, from, false, ctx, f);
+}
+
+pub fn eachSliced(
+    m: *const fwd.Model,
+    slot: usize,
+    at: usize,
+    from: usize,
+    unaligned_from: bool,
+    ctx: anytype,
+    comptime f: fn (@TypeOf(ctx), dev: u64, off: u64, len: usize) anyerror!void,
+) !void {
     var store: [max_parts]W.Part = undefined;
-    const ps = try parts(m, slot, at, from, &store);
+    const ps = try partsSliced(m, slot, at, from, unaligned_from, &store);
     const row: []const u32 = if (m.paged) m.ids[slot * fwd.pages.perSlot(m) ..][0..fwd.pages.perSlot(m)] else &.{};
     try W.each(ps, row, .{}, ctx, f);
 }
@@ -135,9 +179,32 @@ pub fn blobPages(m: *const fwd.Model, at: usize, from: usize) usize {
 
 /// A state of `at` positions in buffers of its own, `draft` bytes of drafter context: the disk store fills them.
 pub fn blank(gpa: std.mem.Allocator, m: *const fwd.Model, at: u32, draft: u64) !*Saved {
+    return blankSliced(gpa, m, at, 0, false, draft);
+}
+
+/// A full-layer state covering `[from, at)` with optional unaligned start position.
+pub fn blankSliced(
+    gpa: std.mem.Allocator,
+    m: *const fwd.Model,
+    at: u32,
+    from: u32,
+    unaligned_from: bool,
+    draft: u64,
+) !*Saved {
+    if (from > at) return error.KeptPagesUnpaged;
     const k = try gpa.create(Saved);
     errdefer gpa.destroy(k);
-    k.* = .{ .at = at, .buf = try cuda.DeviceBuffer.alloc(m.d, copyBytes(m, at, 0)) };
+    const nbytes = copyBytesSliced(m, at, from, unaligned_from);
+    const buf = if (nbytes > 0)
+        try cuda.DeviceBuffer.alloc(m.d, nbytes)
+    else
+        cuda.DeviceBuffer{ .d = m.d, .ptr = 0, .len = 0, .borrowed = true };
+    k.* = .{
+        .at = at,
+        .from = from,
+        .buf = buf,
+        .unaligned_from = unaligned_from,
+    };
     errdefer k.buf.free();
     if (draft > 0) k.draft = try cuda.DeviceBuffer.alloc(m.d, draft);
     return k;
@@ -156,10 +223,76 @@ pub fn saveShared(gpa: std.mem.Allocator, m: *const fwd.Model, s: cuda.Stream, s
     return k;
 }
 
-/// Make `slot`'s caches hold `k`'s state, queued on `s` before the next chunk.
+const RecordedRun = struct { dev: u64, len: usize };
+
+const TrackedRestore = struct {
+    c: Copy,
+    runs: []RecordedRun,
+    count: *usize,
+    overflow: *bool,
+
+    fn apply(tr: TrackedRestore, dev: u64, off: u64, len: usize) anyerror!void {
+        if (tr.count.* < tr.runs.len) {
+            tr.runs[tr.count.*] = .{ .dev = dev, .len = len };
+            tr.count.* += 1;
+        } else {
+            tr.overflow.* = true;
+        }
+        try copy(tr.c, dev, off, len);
+    }
+};
+
+const ScrubAll = struct {
+    m: *const fwd.Model,
+    s: cuda.Stream,
+
+    fn apply(sc: ScrubAll, dev: u64, _: u64, len: usize) anyerror!void {
+        if (len > 0) _ = sc.m.d.api.cuMemsetD8Async(dev, 0, len, sc.s.handle);
+    }
+};
+
+fn scrubRuns(m: *const fwd.Model, s: cuda.Stream, runs: []const RecordedRun) void {
+    for (runs) |r| {
+        if (r.len == 0) continue;
+        _ = m.d.api.cuMemsetD8Async(r.dev, 0, r.len, s.handle);
+    }
+}
+
+/// Make `slot`'s caches hold `k`'s state atomically, scrubbing partial spans on error (F2).
 pub fn restore(m: *const fwd.Model, s: cuda.Stream, slot: usize, k: *const Saved) !void {
-    if (k.at > m.context) return error.PastContext;
-    try each(m, slot, k.at, k.from, k.copyTo(m, s, false), copy);
+    if (k.at > m.context or k.from > k.at) return error.PastContext;
+    // Shared-page restores (`from == at`) restore rings before `caps` is mapped; check caps on global copies.
+    if (m.paged and k.from < k.at and k.at > m.caps[slot]) return error.PastPages;
+    if (k.base_saved) |base| {
+        if (base.at > m.context or base.from > base.at or base.at > k.at) return error.PastContext;
+        if (m.paged and base.from < base.at and base.at > m.caps[slot]) return error.PastPages;
+    }
+    var runs_buf: [max_parts * 8]RecordedRun = undefined;
+    var run_count: usize = 0;
+    var overflow = false;
+    errdefer {
+        if (overflow) {
+            const sc: ScrubAll = .{ .m = m, .s = s };
+            if (k.base_saved) |base| eachSliced(m, slot, base.at, base.from, base.unaligned_from, sc, ScrubAll.apply) catch {};
+            eachSliced(m, slot, k.at, k.from, k.unaligned_from, sc, ScrubAll.apply) catch {};
+        } else {
+            scrubRuns(m, s, runs_buf[0..run_count]);
+        }
+    }
+    if (k.base_saved) |base| {
+        try eachSliced(m, slot, base.at, base.from, base.unaligned_from, TrackedRestore{
+            .c = base.copyTo(m, s, false),
+            .runs = &runs_buf,
+            .count = &run_count,
+            .overflow = &overflow,
+        }, TrackedRestore.apply);
+    }
+    try eachSliced(m, slot, k.at, k.from, k.unaligned_from, TrackedRestore{
+        .c = k.copyTo(m, s, false),
+        .runs = &runs_buf,
+        .count = &run_count,
+        .overflow = &overflow,
+    }, TrackedRestore.apply);
 }
 
 /// Free a state once the stream's queued copies of it are done.
@@ -290,4 +423,118 @@ test "a V-only state copies a global layer's V pages alone, and as many bytes as
     const vo = bytes(&m, at);
     m.v_only = false;
     try testing.expectEqual(bytes(&m, at) - at * 512 * 2, vo); // the global layer's keys
+}
+
+test "unaligned_from full-layer states copy all SWA and global layers across exact [from, at) spans" {
+    var k = [_]u64{ 1 << 30, 2 << 30, 3 << 30, 4 << 30, 5 << 30, 6 << 30 };
+    var v = [_]u64{ 7 << 30, 8 << 30, 9 << 30, 10 << 30, 11 << 30, 12 << 30 };
+    var ids = [_]u32{ 0, 0, 0, 0, 7, 2, 9, 0 }; // slot 1: pages 7, 2, 9
+    var m: fwd.Model = undefined;
+    m.geo = cfg.unified12b;
+    m.layers = 6; // layers 0..4 are SWA, layer 5 is global
+    m.context = 4 * fwd.pages.tokens;
+    m.paged = true;
+    m.v_only = false;
+    m.prompt_most = fwd.prompt_rows;
+    m.ids = &ids;
+    m.kc = &k;
+    m.vc = &v;
+
+    const from: usize = 17;
+    const at: usize = 300;
+    const sb = 8 * 256 * 2;
+    const gb = 1 * 512 * 2;
+    const span = at - from;
+    try testing.expectEqual(@as(u64, 5 * 2 * span * sb + 2 * span * gb), copyBytesSliced(&m, at, from, true));
+
+    var runs: std.ArrayList([3]usize) = .empty;
+    defer runs.deinit(testing.allocator);
+    try eachSliced(&m, 1, at, from, true, Count{ .runs = &runs }, Count.add);
+    // 5 SWA layers * 2 planes (unwrapped [17..300)) + 1 global layer * 2 planes * 2 pages (7 and 2) = 14 runs.
+    try testing.expectEqual(@as(usize, 14), runs.items.len);
+    const swa_off = 5 * 2 * span * sb;
+    try testing.expectEqual([3]usize{ (6 << 30) + 7 * 256 * gb + 17 * gb, swa_off, 239 * gb }, runs.items[10]);
+    try testing.expectEqual([3]usize{ (6 << 30) + 2 * 256 * gb, swa_off + 239 * gb, 44 * gb }, runs.items[11]);
+    try testing.expectEqual([3]usize{ (12 << 30) + 7 * 256 * gb + 17 * gb, swa_off + 283 * gb, 239 * gb }, runs.items[12]);
+    try testing.expectEqual([3]usize{ (12 << 30) + 2 * 256 * gb, swa_off + 522 * gb, 44 * gb }, runs.items[13]);
+
+    // Non-paged unaligned_from copies [from, at) across all 5 SWA layers and global layer 5.
+    m.paged = false;
+    runs.clearRetainingCapacity();
+    try eachSliced(&m, 1, at, from, true, Count{ .runs = &runs }, Count.add);
+    try testing.expectEqual(@as(usize, 12), runs.items.len);
+    try testing.expectEqual([3]usize{ (6 << 30) + (m.context + from) * gb, swa_off, span * gb }, runs.items[10]);
+    try testing.expectEqual([3]usize{ (12 << 30) + (m.context + from) * gb, swa_off + span * gb, span * gb }, runs.items[11]);
+}
+
+test "F2 transactional restore scrubs partial device writes on mid-hydration failure" {
+    const FaultDrv = struct {
+        var copy_calls: usize = 0;
+        var fail_on: usize = 0;
+        var scrubbed_devs: [16]u64 = @splat(0);
+        var scrubbed_lens: [16]usize = @splat(0);
+        var scrub_count: usize = 0;
+
+        fn d2d(_: u64, _: u64, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            copy_calls += 1;
+            if (copy_calls == fail_on) return cuda.abi.error_not_ready; // non-logging injected driver fault
+            return 0;
+        }
+        fn errName(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+            out.* = "CUDA_ERROR_INJECTED";
+            return 0;
+        }
+        fn errStr(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+            out.* = "injected mid-restore fault";
+            return 0;
+        }
+        fn memset(dst: u64, val: u8, len: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (val == 0 and scrub_count < scrubbed_devs.len) {
+                scrubbed_devs[scrub_count] = dst;
+                scrubbed_lens[scrub_count] = len;
+                scrub_count += 1;
+            }
+            return 0;
+        }
+    };
+    FaultDrv.copy_calls = 0;
+    FaultDrv.fail_on = 2; // Fail on V plane copy of layer 0 AFTER K plane copy succeeded!
+    FaultDrv.scrub_count = 0;
+
+    var api: cuda.abi.Api = undefined;
+    api.cuMemcpyDtoDAsync_v2 = FaultDrv.d2d;
+    api.cuMemsetD8Async = FaultDrv.memset;
+    api.cuGetErrorName = FaultDrv.errName;
+    api.cuGetErrorString = FaultDrv.errStr;
+    const drv: cuda.Driver = .{ .lib = undefined, .api = api };
+    const stream: cuda.Stream = .{ .d = &drv, .handle = @ptrFromInt(1) };
+
+    var k = [_]u64{ 1 << 30, 2 << 30, 3 << 30, 4 << 30, 5 << 30, 6 << 30 };
+    var v = [_]u64{ 7 << 30, 8 << 30, 9 << 30, 10 << 30, 11 << 30, 12 << 30 };
+    var m: fwd.Model = undefined;
+    m.d = &drv;
+    m.geo = cfg.unified12b;
+    m.layers = 6;
+    m.context = 1024;
+    m.paged = false;
+    m.v_only = false;
+    m.prompt_most = fwd.prompt_rows;
+    m.kc = &k;
+    m.vc = &v;
+
+    const sb = 8 * 256 * 2;
+    const saved: Saved = .{
+        .at = 16,
+        .from = 0,
+        .buf = .{ .d = &drv, .ptr = 0x5000_0000, .len = copyBytes(&m, 16, 0), .borrowed = true },
+    };
+
+    try testing.expectError(error.NotReady, restore(&m, stream, 0, &saved));
+    try testing.expectEqual(@as(usize, 2), FaultDrv.copy_calls);
+    // Both attempted runs on layer 0 K and V planes were scrubbed to 0.
+    try testing.expectEqual(@as(usize, 2), FaultDrv.scrub_count);
+    try testing.expectEqual(@as(u64, 1 << 30), FaultDrv.scrubbed_devs[0]);
+    try testing.expectEqual(@as(usize, 16 * sb), FaultDrv.scrubbed_lens[0]);
+    try testing.expectEqual(@as(u64, 7 << 30), FaultDrv.scrubbed_devs[1]);
+    try testing.expectEqual(@as(usize, 16 * sb), FaultDrv.scrubbed_lens[1]);
 }

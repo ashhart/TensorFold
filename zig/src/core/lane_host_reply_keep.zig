@@ -125,6 +125,7 @@ pub fn keepReply(h: *LaneHost, s: *lanes.Stream) void {
     if (!h.keep_reply or !s.finished or (s.reason != .stop and s.reason != .length)) return;
     if (s.memory_active or s.external_splice.active() or s.promptOnly() or s.untaught or s.emitted().len == 0) return;
     const job = findJob(h, s) orelse return;
+    if (job.mongrel_kv_snap != null or job.request.mongrel_kv != null or job.request.mongrel_kv_disable_cache_write) return;
     job.reported();
     const store = job.promptStore() orelse return;
     if (store.hold) return;

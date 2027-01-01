@@ -31,7 +31,10 @@ pub fn serve(h: anytype, io: std.Io, facts: lanes.Model, rows: u32, info: api.In
     const clock = if (comptime @import("profile").round_attribution.enabled) (if (h.policy) |p| p.tape.clock() else h.clock.clock()) else h.clock.clock();
     h.core = lanes.Engine.init(h.gpa, &h.cfg, callbacks.backend(h), clock);
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(h.gpa, io, &h.core, info);
+    var effective_info = info;
+    if (h.mongrel_kv) |ctrl| effective_info.mongrel_kv_arch = ctrl.arch;
+    h.host = api.LaneHost.init(h.gpa, io, &h.core, effective_info);
+    h.host.mem_ops.mongrel_kv = h.mongrel_kv;
     h.host.on_thread = .{ .ctx = h, .run = callbacks.initThread };
     h.host.memory = if (h.gpu != null) .{ .read = family_memory.read } else null;
     h.host.explain = explain;

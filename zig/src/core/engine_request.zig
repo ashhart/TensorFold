@@ -105,6 +105,10 @@ pub const Request = struct {
     memory_query: []const u32 = &.{},
     /// Leading prompt tokens to strip when memory fires (e.g. an empty template system header).
     memory_strip: u32 = 0,
+    /// Validated Mindfall MongrelKV staged page (null for all standard requests; zero overhead when absent).
+    mongrel_kv: ?*const @import("mongrelkv").StagedPage = null,
+    /// True for sparse-SWA MKKV pages so kept states are never written into the shared prefix cache.
+    mongrel_kv_disable_cache_write: bool = false,
     /// Request-local external KV splice and native capture paths (never enters shared prompt cache).
     external_splice: lanes.stream.ExternalSplice = .{},
 
@@ -126,6 +130,16 @@ pub const Request = struct {
     /// Kept states' prompt length: its own, or for a warm pass the request whose reply it prefills.
     pub fn bornLen(r: *const Request) u32 {
         return if (r.born > 0) r.born else @intCast(r.prompt.len);
+    }
+
+    /// Effective prompt rows including any hydrated MongrelKV prefix (`pos_offset + n_tokens`).
+    pub fn effectivePromptLen(r: *const Request) u32 {
+        const base: u64 = @intCast(r.prompt.len);
+        const mk_prefix: u64 = if (r.mongrel_kv) |mk_st|
+            @as(u64, mk_st.pos_offset) + @as(u64, mk_st.n_tokens)
+        else
+            0;
+        return @intCast(@min(base + mk_prefix, std.math.maxInt(u32)));
     }
 
     /// True for a post-reply background warm pass whose kept states belong to the preceding reply's turn.

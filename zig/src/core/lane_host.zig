@@ -339,6 +339,7 @@ pub const LaneHost = struct {
         if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
             !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
             if (job.request.usage) |u| u.done(u.ctx, job.stream.pocket_usage);
+        lane_stream.dropMongrelKvSnap(h, job);
         @import("lane_host_status.zig").noteLive(h); // the job is off the lists: its event reads a status without it
         emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message, .failure_code = if (reason == .failed and job.handover_refused) .handover_not_loaded else null, .cache_ticket = job.cache_ticket } });
         if (job.started) {
@@ -456,7 +457,7 @@ pub const LaneHost = struct {
         }
         load.calling(h, job);
         h.core.addStreamCommitted(&job.stream, .{ .ptr = job, .call = firstCommitted }) catch |e| return h.failedPass(job, e);
-        if (job.refusesHandover()) return h.drop(job, Job.refused_reason);
+        if (job.refusesHandover()) return h.drop(job, job.refusedReason());
         h.prefilled(job, began);
         if (r.promptOnly()) return @import("lane_prompt_only.zig").complete(h, job, null);
         _ = h.deliver(job);

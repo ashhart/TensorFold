@@ -81,6 +81,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         d: D = undefined,
         adapter: A = undefined,
         hooks: Hooks = undefined,
+        mk_cache: ?Api.mongrelkv.HydratedCache(*A.Snap) = null,
         store: Api.prompt_cache.Store = undefined,
         config: L.Config = undefined,
         clock: L.backend.WallClock = undefined,
@@ -361,11 +362,29 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 .{ .drafter = .{ .kind = "DSpark-16", .name = o.drafter_name orelse o.drafter.? } }
             else if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
             const prefill_step: u32 = @intCast(@import("prompt_rows.zig").rows(e));
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .readouts = decisions, .text_generation = decisions == null, .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e), .decode_gap_ms = o.decode_gap_ms, .stream_capacity = capacityOf(&c, e) });
+            const mk_supported = decisions == null and
+                e.o.loops == null and
+                h.mtp == null and
+                h.adapter.joint == null and
+                (!has_draft or h.dflash == null) and
+                (!has_ds or h.dspark == null) and
+                c.ple_count <= 1 and
+                !(@hasField(E, "hc_cascade") and e.hc_cascade != null);
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .readouts = decisions, .text_generation = decisions == null, .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e), .decode_gap_ms = o.decode_gap_ms, .stream_capacity = capacityOf(&c, e), .mongrel_kv_arch = if (mk_supported) .qwen4 else .none });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
             h.host.keep_reply = cache > 0;
+            if (mk_supported) {
+                const mk_mod = @import("mongrelkv.zig");
+                h.mk_cache = Api.mongrelkv.HydratedCache(*A.Snap).init(a, mk_mod.default_hydrated_cache_bytes, mk_mod.default_hydrated_cache_entries);
+                h.host.mem_ops.mongrel_kv = .{
+                    .ctx = h,
+                    .arch = .qwen4,
+                    .stageAndBuild = mongrelKvStage,
+                    .dropSnap = mongrelKvDrop,
+                };
+            }
             if (comptime E.Gpu.kind == .metal and @hasField(Api.LaneHost, "idle_reclaim"))
                 h.host.idle_reclaim = .{ .ctx = h, .reclaim = reclaimIdle };
             try h.host.start();
@@ -387,6 +406,19 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         fn reclaimIdle(ctx: *anyopaque, slots: bool) !void {
             const h: *Self = @ptrCast(@alignCast(ctx));
             try h.e.?.reclaimIdle(slots);
+        }
+        fn mongrelKvStage(ctx: *anyopaque, page: *const Api.mongrelkv.StagedPage) anyerror!Api.MemorySnapHandle {
+            const h: *Self = @ptrCast(@alignCast(ctx));
+            const Mk = @import("mongrelkv.zig").Stage(E, A);
+            const cache_ptr = if (h.mk_cache) |*c| c else null;
+            const r = try Mk.stageAndBuild(h.a, h.e.?, h.adapter.key, cache_ptr, &h.hooks, page);
+            return .{ .saved = r.saved, .at = r.at };
+        }
+        fn mongrelKvDrop(ctx: *anyopaque, saved: *anyopaque) void {
+            const h: *Self = @ptrCast(@alignCast(ctx));
+            const Mk = @import("mongrelkv.zig").Stage(E, A);
+            const cache_ptr = if (h.mk_cache) |*c| c else null;
+            Mk.dropSnap(cache_ptr, &h.hooks, saved);
         }
         /// Streams the opened budget would hold at 4K, 16K and 32K of context each: a startup estimate.
         fn capacityOf(c: *const cfg.Config, e: anytype) Api.stream_capacity.Estimate {
@@ -461,6 +493,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (h.wrap_ready) {
                 h.wrap.deinit();
                 h.wrap_ready = false;
+            }
+            if (h.mk_cache) |*hc| {
+                const Drop = struct {
+                    fn drop(hooks: *Hooks, snap: *A.Snap) void {
+                        hooks.dropOwned(@ptrCast(snap));
+                    }
+                };
+                hc.deinit(&h.hooks, Drop.drop);
+                h.mk_cache = null;
             }
             if (h.store_ready) {
                 h.store.deinit();

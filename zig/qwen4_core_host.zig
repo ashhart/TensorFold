@@ -19,6 +19,7 @@ pub const flashnext_replay = struct {
 pub const fsr = @import("src/core/fsr/fsr.zig");
 pub const digest_cache = @import("src/core/digest_cache.zig");
 pub const api = @import("engine_api");
+pub const mongrelkv = api.mongrelkv;
 pub const lanes = @import("lanes");
 pub const lanes_sampling = lanes.sampling;
 pub const lanes_gpu_rule = lanes.gpu_rule;

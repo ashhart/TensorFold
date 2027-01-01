@@ -16,6 +16,24 @@ pub const snap_bytes = reuse.bytes;
 pub const snap_save = reuse.save;
 pub const snap_restore = reuse.restore;
 pub const snap_drop = reuse.drop;
+pub const mongrel_kv = @import("cuda_mongrelkv.zig");
+
+pub fn mongrelKvSupported(p: *anyopaque) bool {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    return own.head == null and own.e.n_draft_taps == 0;
+}
+
+pub fn mongrelKvStage(p: *anyopaque, page: *const core.mongrelkv.StagedPage) anyerror!mongrel_kv.Handle {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    return mongrel_kv.stageAndBuild(own.gpa, &own.target, &own.mk_state, page);
+}
+
+pub fn mongrelKvDrop(p: *anyopaque, saved: *anyopaque) void {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    mongrel_kv.dropSnap(&own.mk_state, &own.target, saved);
+}
+
+pub const mongrel_kv_arch: core.mongrelkv.EngineArch = .nemotron;
 pub const snap_slots = reuse.slots; // the snapshot slots it makes come out of the cache's budget
 pub const snap_place = reuse.place; // device or host states, as the native host finds the cache fits on the card
 pub const kept_states = reuse; // their shape, a blank one and copies out and in, for the disk (--learn-conversations)
@@ -173,7 +191,7 @@ pub fn plainShared(arena: std.mem.Allocator, io: std.Io, dir: []const u8) !?[]co
     return core.shard_edit.plainShared(arena, io, dir);
 }
 
-pub const Owned = struct { gpa: std.mem.Allocator, e: *engine.Engine, head: ?*Head, lanes: Lanes, target: reuse.Target, carve: ?*cuda.Carveout, living: ?@import("cuda_sites.zig").Sites = null, taps: [1]u32 = undefined, pages: ?*pages_mod.Pages = null };
+pub const Owned = struct { gpa: std.mem.Allocator, e: *engine.Engine, head: ?*Head, lanes: Lanes, target: reuse.Target, mk_state: mongrel_kv.State, carve: ?*cuda.Carveout, living: ?@import("cuda_sites.zig").Sites = null, taps: [1]u32 = undefined, pages: ?*pages_mod.Pages = null };
 
 /// Own-sequence graphs support both draw modes; drafting also captures the head.
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
@@ -209,7 +227,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     e.snap_host = false; // states on the device until the native host places them (snap_place)
     const own = try gpa.create(Owned);
     errdefer gpa.destroy(own);
-    own.* = .{ .gpa = gpa, .e = e, .head = head, .lanes = try Lanes.init(gpa, e, head), .target = .{ .e = e, .head = head }, .carve = carve };
+    own.* = .{ .gpa = gpa, .e = e, .head = head, .lanes = try Lanes.init(gpa, e, head), .target = .{ .e = e, .head = head }, .mk_state = mongrel_kv.State.init(gpa, mongrel_kv.default_hydrated_cache_bytes, mongrel_kv.default_hydrated_cache_entries), .carve = carve };
     errdefer own.lanes.deinit();
     own.lanes.copy_drafts = o.drafts and !e.c.salm and copiesBeside(draft_kind); // a copied <|audio|> has no audio row
     own.lanes.usage_enabled = usageEnabled(o, e.c.bolt, e.c.latent);
@@ -292,6 +310,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 
 fn release(p: *anyopaque) void {
     const own: *Owned = @ptrCast(@alignCast(p));
+    own.mk_state.deinit(&own.target);
     own.lanes.deinit();
     if (own.pages) |x| x.deinit();
     if (own.living) |*s| s.deinit();

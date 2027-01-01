@@ -16,6 +16,7 @@ pub fn fits(h: *LaneHost, job: *Job) bool {
 fn takes(h: *LaneHost, job: *Job) bool {
     const r = job.request;
     const lone = h.lone orelse return false;
+    if (r.mongrel_kv != null) return false; // MongrelKV hydration requires the standard restore-check path
     if (r.scope != 0) return false; // #2349: a scoped job's restore must be checked before its first token, as the fill path does
     if (job.stream.draft_hint) |hint| if (hint.usable()) return false;
     const think = lone.min_budget > 0 and r.think_prefix.len == 0 and

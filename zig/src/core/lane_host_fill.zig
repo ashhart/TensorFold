@@ -230,7 +230,7 @@ fn fillAt(h: *LaneHost, at: usize) void {
     if (first and restoreSettled(&job.stream)) job.reported();
     if (job.refusesHandover()) { // #2349: before any round can send a token of the fresh prefill
         unfill(h, job);
-        _ = h.drop(job, LaneHost.Job.refused_reason);
+        _ = h.drop(job, job.refusedReason());
         return;
     }
     @import("lane_host_mem_governor.zig").committed(h, job, done);

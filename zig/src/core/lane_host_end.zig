@@ -128,10 +128,10 @@ pub fn failed(h: *const LaneHost, err: anyerror) void {
 
 /// A request the backend failed: the failure hook hears the error and the request ends with the backend's words.
 pub fn dropFailed(h: *LaneHost, job: *Job, err: anyerror) bool {
-    if (err == error.MemoryRestoreFailed and job.memory_snap != null) return unfold(h, job);
+    if (err == error.MemoryRestoreFailed and job.memory_snap != null and job.mongrel_kv_snap == null) return unfold(h, job);
     failed(h, err);
     load.failed(h, .backend_prompt);
-    return h.drop(job, h.words(err));
+    return h.drop(job, if (err == error.MemoryRestoreFailed and job.mongrel_kv_snap != null) job.refusedReason() else h.words(err));
 }
 
 /// Hands a stream the tokens its rounds committed since the last delivery (their logprob rows first).
@@ -340,6 +340,10 @@ fn again(h: *LaneHost, job: *Job, always: bool) bool {
     if (job.stream.grammar) |g| g.deinit(h.gpa); // the next admission compiles its own
     job.stream.deinit(h.gpa);
     lane_stream.freeProposer(h, job);
+    if (job.request.mongrel_kv != null and job.memory_prompt.len > 0) {
+        h.gpa.free(job.memory_prompt);
+        job.memory_prompt = &.{};
+    }
     recalls.release(job);
     job.started = false;
     job.fill_began = false;

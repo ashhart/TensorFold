@@ -61,8 +61,16 @@ pub const Ticket = struct {
 
 /// Whether a request may take a remote prefix: decoded text, no rows of the engine's own needed, and not a handoff.
 fn eligible(r: *const Request) bool {
-    return r.scope == 0 and !r.promptOnly() and !r.background and r.images.len == 0 and r.prompt_logprobs == null and !r.untaught and
+    return r.scope == 0 and r.mongrel_kv == null and !r.promptOnly() and !r.background and r.images.len == 0 and r.prompt_logprobs == null and !r.untaught and
         r.embedding == null and r.handoff == null;
+}
+
+test "mongrelkv: remote prefill skips requests with staged MongrelKV state" {
+    const staged: api.mongrelkv.StagedPage = .{ .format = .mkkv, .payload = .{ .mkkv = .{ .n_tokens = 4 } }, .n_tokens = 4 };
+    const plain: Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 4 };
+    const with_mk: Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 4, .mongrel_kv = &staged };
+    try std.testing.expect(eligible(&plain));
+    try std.testing.expect(!eligible(&with_mk));
 }
 
 /// Fills start for queued requests whose remote prefix beats the cache's, at most TF_PREFILL_AHEAD (engine thread).
