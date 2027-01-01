@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Priced-windows grammar row exclusion:** Excludes grammar-generated and hint rows from `TF_GLM_PRICED_WINDOWS=1` calibration bins and preserves selected-table prefix costs across cut windows (fixes #12923).
+
 - **Shared AnswerRing across five lane backends:** Extracted `lanes.gpu_full.AnswerRing` with checked handle increment and wrap-safe reads across GLM Loop, Kimi K3, Ling, Muse Glimmer, and NemoChonk CUDA (#12919). Thanks to @lxman.
 
 - lanes: document `worthwhile()` room and whole-block threshold semantics in `block_pay.zig` (#12907, @Bizuayeu)
