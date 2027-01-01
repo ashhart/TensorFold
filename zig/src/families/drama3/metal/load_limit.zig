@@ -19,15 +19,24 @@ pub const Limit = struct {
     }
 };
 
+fn floatToUsize(v: f64, cap: usize) usize {
+    if (std.math.isNan(v) or v <= 0.0) return 0;
+    if (!std.math.isFinite(v) or v >= @as(f64, @floatFromInt(cap))) return cap;
+    return @intFromFloat(v);
+}
+
 /// 70% of `ram`, or DRAMA_LOAD_LIMIT_GB's GB (`text`) up to the GPU's working set; text that isn't a number is refused.
 pub fn limitFor(ram: u64, working_set: u64, text: ?[]const u8) error{BadLoadLimit}!Limit {
-    const default: usize = @intFromFloat(@as(f64, @floatFromInt(ram)) / (1 << 30) * 0.7 * 1e9);
+    const default = floatToUsize(@as(f64, @floatFromInt(ram)) / (1 << 30) * 0.7 * 1e9, std.math.maxInt(usize));
     const t = std.mem.trim(u8, text orelse "", " \t");
     if (t.len == 0) return .{ .bytes = default, .default = default };
     const gb = std.fmt.parseFloat(f64, t) catch return error.BadLoadLimit;
     if (!std.math.isFinite(gb) or gb <= 0) return error.BadLoadLimit;
-    const most: f64 = @floatFromInt(@min(ram, working_set));
-    return .{ .bytes = @intFromFloat(@min(gb * 1e9, most)), .default = default, .asked = true, .capped = gb * 1e9 > most };
+    const cap = std.math.cast(usize, @min(ram, working_set)) orelse std.math.maxInt(usize);
+    const most: f64 = @floatFromInt(cap);
+    const asked_bytes = gb * 1e9;
+    const capped = !std.math.isFinite(asked_bytes) or asked_bytes > most;
+    return .{ .bytes = if (capped) cap else floatToUsize(asked_bytes, cap), .default = default, .asked = true, .capped = capped };
 }
 
 /// This Mac's limit (RAM, GPU working set, DRAMA_LOAD_LIMIT_GB); past the 70% default the log names the panic risk.
@@ -71,10 +80,11 @@ pub fn planBytesStates(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cont
     var resident: u64 = 0;
     for (sh.files) |f| for (f.names.values()) |e| {
         const bytes: u64 = e.end - e.begin;
-        resident += bytes;
-        if (e.dtype == .bf16) resident += bytes;
+        resident = std.math.add(u64, resident, bytes) catch return error.OverMemoryLimit;
+        if (e.dtype == .bf16) resident = std.math.add(u64, resident, bytes) catch return error.OverMemoryLimit;
     };
-    return resident + cacheBytes(c, context) * states;
+    const cache_total = std.math.mul(u64, cacheBytes(c, context), states) catch return error.OverMemoryLimit;
+    return std.math.add(u64, resident, cache_total) catch return error.OverMemoryLimit;
 }
 
 /// A plan past the limit is refused before a weight is read.
@@ -118,6 +128,9 @@ test "the Drama 3 load limit: 70% of RAM, or DRAMA_LOAD_LIMIT_GB up to the GPU's
     try std.testing.expectError(error.BadLoadLimit, limitFor(ram, ws, "x"));
     try std.testing.expectError(error.BadLoadLimit, limitFor(ram, ws, "0"));
     try std.testing.expectError(error.BadLoadLimit, limitFor(ram, ws, "-1"));
+    const huge = try limitFor(std.math.maxInt(u64), std.math.maxInt(u64), "1e305");
+    try std.testing.expectEqual(std.math.maxInt(usize), huge.bytes);
+    try std.testing.expect(huge.capped);
 }
 
 test "the Drama 3 plan counts the checkpoint's tensors and its caches, and a plan past the limit is refused" {

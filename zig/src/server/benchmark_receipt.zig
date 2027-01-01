@@ -321,9 +321,12 @@ pub fn runId(io: std.Io) [36]u8 {
 
 /// UTC wall time as ``datetime.isoformat()`` with Z: microseconds only when not zero.
 pub fn createdAt(ns: i96, buf: *[32]u8) []const u8 {
-    const n: i64 = @intCast(ns);
-    const secs: u64 = @intCast(@max(0, @divFloor(n, std.time.ns_per_s)));
-    const micros: u64 = @intCast(@divFloor(@mod(n, std.time.ns_per_s), std.time.ns_per_us));
+    const max_secs: u64 = 253_402_300_799; // 9999-12-31T23:59:59Z
+    const clamped_ns: i96 = if (ns < 0) 0 else ns;
+    const raw_secs: i96 = @divFloor(clamped_ns, std.time.ns_per_s);
+    const secs: u64 = if (raw_secs > max_secs) max_secs else @intCast(raw_secs);
+    const rem_ns: i96 = if (raw_secs > max_secs) 0 else @mod(clamped_ns, std.time.ns_per_s);
+    const micros: u64 = @intCast(@divFloor(rem_ns, std.time.ns_per_us));
     const es: std.time.epoch.EpochSeconds = .{ .secs = secs };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
@@ -333,4 +336,11 @@ pub fn createdAt(ns: i96, buf: *[32]u8) []const u8 {
     }) catch unreachable;
     const tail = if (micros == 0) std.fmt.bufPrint(buf[head.len..], "Z", .{}) else std.fmt.bufPrint(buf[head.len..], ".{d:0>6}Z", .{micros});
     return buf[0 .. head.len + (tail catch unreachable).len];
+}
+
+test "benchmark receipt createdAt clamps negative and out-of-range i96 timestamps" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00Z", createdAt(-1, &buf));
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00Z", createdAt(std.math.minInt(i96), &buf));
+    try std.testing.expectEqualStrings("9999-12-31T23:59:59Z", createdAt(std.math.maxInt(i96), &buf));
 }

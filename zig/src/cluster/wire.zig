@@ -37,13 +37,13 @@ pub const Out = struct {
 
     pub fn int(o: *Out, comptime T: type, v: T) Error!void {
         const n = @sizeOf(T);
-        if (o.at + n > o.buf.len) return error.NoRoom;
+        if (o.at > o.buf.len or n > o.buf.len - o.at) return error.NoRoom;
         std.mem.writeInt(T, o.buf[o.at..][0..n], v, .little);
         o.at += n;
     }
 
     pub fn bytes(o: *Out, b: []const u8) Error!void {
-        if (o.at + b.len > o.buf.len) return error.NoRoom;
+        if (o.at > o.buf.len or b.len > o.buf.len - o.at) return error.NoRoom;
         @memcpy(o.buf[o.at..][0..b.len], b);
         o.at += b.len;
     }
@@ -66,13 +66,13 @@ pub const In = struct {
 
     pub fn int(i: *In, comptime T: type) Error!T {
         const n = @sizeOf(T);
-        if (i.at + n > i.buf.len) return error.Short;
+        if (i.at > i.buf.len or n > i.buf.len - i.at) return error.Short;
         defer i.at += n;
         return std.mem.readInt(T, i.buf[i.at..][0..n], .little);
     }
 
     pub fn bytes(i: *In, n: usize) Error![]const u8 {
-        if (i.at + n > i.buf.len) return error.Short;
+        if (i.at > i.buf.len or n > i.buf.len - i.at) return error.Short;
         defer i.at += n;
         return i.buf[i.at..][0..n];
     }
@@ -110,6 +110,7 @@ pub fn open(msg: []const u8) Error!struct { header: Header, body: []const u8 } {
 
 /// Re-stamp a relayed message's hop count in place (the CRC covers only the body).
 pub fn setHops(msg: []u8, hops: u8) void {
+    if (msg.len < header_bytes) return;
     msg[32] = hops;
 }
 
@@ -202,4 +203,17 @@ test "an inventory round-trips through its encoding" {
     var tiny: [50]u8 = undefined;
     var t: Out = .{ .buf = &tiny };
     try std.testing.expectError(error.NoRoom, putInventory(&t, &inv));
+}
+
+test "wire readers and writers reject overflowing counts and short hop buffers" {
+    var inp: In = .{ .buf = "abcd", .at = 2 };
+    try std.testing.expectError(error.Short, inp.bytes(std.math.maxInt(usize)));
+    inp.at = 10;
+    try std.testing.expectError(error.Short, inp.int(u8));
+    var out_buf: [8]u8 = @splat(0);
+    var out: Out = .{ .buf = &out_buf, .at = 99 };
+    try std.testing.expectError(error.NoRoom, out.int(u8, 1));
+    try std.testing.expectError(error.NoRoom, out.bytes("a"));
+    setHops(&out_buf, 7);
+    try std.testing.expectEqual(@as(u8, 0), out_buf[0]);
 }

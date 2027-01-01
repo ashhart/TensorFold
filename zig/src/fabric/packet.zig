@@ -91,8 +91,13 @@ pub const Layout = struct {
 
     pub fn init(ranks: u32, capacity: usize) Error!Layout {
         if (ranks == 0 or ranks > 64 or capacity > std.math.maxInt(u32) - header_bytes) return error.InvalidLayout;
-        const slot_bytes = std.mem.alignForward(usize, header_bytes + capacity, 64);
-        const stride = std.mem.alignForward(usize, 64 + 2 * slot_bytes, alignment);
+        const raw_slot = std.math.add(usize, header_bytes, capacity) catch return error.InvalidLayout;
+        if (raw_slot > std.math.maxInt(usize) - 63) return error.InvalidLayout;
+        const slot_bytes = std.mem.alignForward(usize, raw_slot, 64);
+        const slots_both = std.math.mul(usize, 2, slot_bytes) catch return error.InvalidLayout;
+        const raw_stride = std.math.add(usize, 64, slots_both) catch return error.InvalidLayout;
+        if (raw_stride > std.math.maxInt(usize) - (alignment - 1)) return error.InvalidLayout;
+        const stride = std.mem.alignForward(usize, raw_stride, alignment);
         const total = std.math.mul(usize, ranks, stride) catch return error.InvalidLayout;
         return .{ .ranks = ranks, .capacity = capacity, .stride = stride, .total = total };
     }
@@ -142,6 +147,10 @@ pub const Peer = struct {
         try self.ep.flush();
     }
 
+    fn deadlineOf(now: u64, timeout_ns: u64) u64 {
+        return now +| timeout_ns;
+    }
+
     /// `send` without the flush: one write of header and payload, then the flag; the frame carries our released steps.
     pub fn stage(self: *Peer, frame: Frame, payload: []const u8) Error!void {
         if (frame.source != self.ep.rank() or frame.destination != self.peer) return error.WrongRank;
@@ -150,7 +159,7 @@ pub const Peer = struct {
         carried.credit = self.received;
         const header = try carried.encode(payload.len);
         const step = try next(self.sent);
-        const deadline = try words.checkedNowNs() + self.timeout_ns;
+        const deadline = deadlineOf(try words.checkedNowNs(), self.timeout_ns);
         while (step > 2 and @max(self.ep.local(self.layout.base(self.peer) + 16), self.seen_credit) < step - 2) {
             if (try words.checkedNowNs() > deadline) return error.Timeout;
             std.atomic.spinLoopHint();
@@ -165,7 +174,7 @@ pub const Peer = struct {
         if (self.held) return error.Outstanding;
         const step = try next(self.received);
         const began = try words.checkedNowNs();
-        const deadline = began + timeout_ns;
+        const deadline = deadlineOf(began, timeout_ns);
         const flag = self.layout.base(self.peer) + (step & 1) * 8;
         var word = self.ep.local(flag);
         var prev = began;
@@ -173,12 +182,12 @@ pub const Peer = struct {
         while (word >> 32 != step) : (word = self.ep.local(flag)) {
             if (word >> 32 > step) return error.Stale;
             const now = try words.checkedNowNs();
-            self.wait_gap_ns = @max(self.wait_gap_ns, now - prev);
+            self.wait_gap_ns = @max(self.wait_gap_ns, now -| prev);
             prev = now;
             if (now > deadline) return error.Timeout;
             std.atomic.spinLoopHint();
         }
-        self.wait_ns = (try words.checkedNowNs()) - began;
+        self.wait_ns = (try words.checkedNowNs()) -| began;
         const len: usize = @intCast(word & 0xFFFF_FFFF);
         if (len < header_bytes or len - header_bytes > self.layout.capacity) return error.TooLarge;
         const slot = self.layout.slot(self.peer, step);
@@ -241,4 +250,6 @@ test "frames require a whole typed span and version" {
     var credited = frame;
     credited.credit = 41;
     try std.testing.expectEqual(@as(u64, 41), (try Frame.decode(&try credited.encode(192), 192)).credit);
+    try std.testing.expectEqual(std.math.maxInt(u64), Peer.deadlineOf(std.math.maxInt(u64) - 5, 100));
+    try std.testing.expectError(error.InvalidLayout, Layout.init(0, 64));
 }
