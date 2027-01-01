@@ -27,7 +27,8 @@ pub fn sorted(a: A, v: V) error{OutOfMemory}!V {
         }
     }.less);
     const out = try json.newObject(a);
-    for (keys) |key| try out.put(a, key, try sorted(a, v.object.get(key).?));
+    try out.ensureTotalCapacity(a, keys.len);
+    for (keys) |key| out.putAssumeCapacity(key, try sorted(a, v.object.get(key).?));
     return .{ .object = out };
 }
 
@@ -46,8 +47,41 @@ pub fn text(a: A, v: V) ![]const u8 {
     return if (v == .string) v.string else json.stringify(a, v, .{ .ascii = false });
 }
 
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
 fn space(s: []const u8, at: *usize) void {
-    while (at.* < s.len and std.mem.indexOfScalar(u8, " \t\r\n", s[at.*]) != null) at.* += 1;
+    var i = at.*;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c != ' ' and c != '\t' and c != '\r' and c != '\n') break;
+    }
+    at.* = i;
+}
+
+fn findQuoteOrSlash(s: []const u8, start: usize) ?usize {
+    var i = start;
+    while (s.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        const hit = (blk == @as(SimdVec, @splat('"'))) | (blk == @as(SimdVec, @splat('\\')));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < s.len) : (i += 1) {
+        if (s[i] == '"' or s[i] == '\\') return i;
+    }
+    return null;
+}
+
+fn hasControlByte(s: []const u8) bool {
+    var i: usize = 0;
+    while (s.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        const bits: u16 = @bitCast(blk < @as(SimdVec, @splat(0x20)));
+        if (bits != 0) return true;
+    }
+    for (s[i..]) |c| if (c < 0x20) return true;
+    return false;
 }
 
 /// One raw JSON value's end; its original non-string bytes must survive argument rendering.
@@ -56,18 +90,19 @@ fn valueEnd(s: []const u8, start: usize) ?usize {
     var depth: usize = 0;
     var quoted = false;
     while (at < s.len) : (at += 1) {
-        const c = s[at];
         if (quoted) {
-            if (c == '\\') {
+            const next = findQuoteOrSlash(s, at) orelse return null;
+            at = next;
+            if (s[at] == '\\') {
                 at += 1;
                 if (at >= s.len) return null;
-            } else if (c == '"') {
+            } else {
                 quoted = false;
                 if (depth == 0) return at + 1;
             }
             continue;
         }
-        switch (c) {
+        switch (s[at]) {
             '"' => quoted = true,
             '{', '[' => depth += 1,
             '}', ']' => {
@@ -86,18 +121,29 @@ fn valueEnd(s: []const u8, start: usize) ?usize {
 
 /// Python's JSONDecoder(strict=False) permits literal control bytes in strings.
 fn decode(a: A, s: []const u8) !?V {
+    var text_in = s;
     var escaped: std.ArrayList(u8) = .empty;
-    var quoted = false;
-    var slash = false;
-    for (s) |c| {
-        if (quoted and !slash and c < 32) {
-            const hex = "0123456789abcdef";
-            try escaped.appendSlice(a, &.{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 15] });
-        } else try escaped.append(a, c);
-        if (c == '"' and !slash) quoted = !quoted;
-        slash = quoted and c == '\\' and !slash;
+    if (hasControlByte(s)) {
+        const hex = "0123456789abcdef";
+        var quoted = false;
+        var slash = false;
+        var copy_from: usize = 0;
+        for (s, 0..) |c, i| {
+            if (quoted and !slash and c < 32) {
+                if (escaped.capacity == 0) try escaped.ensureTotalCapacity(a, s.len + 16);
+                if (i > copy_from) try escaped.appendSlice(a, s[copy_from..i]);
+                try escaped.appendSlice(a, &.{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 15] });
+                copy_from = i + 1;
+            }
+            if (c == '"' and !slash) quoted = !quoted;
+            slash = quoted and c == '\\' and !slash;
+        }
+        if (copy_from > 0) {
+            if (copy_from < s.len) try escaped.appendSlice(a, s[copy_from..]);
+            text_in = escaped.items;
+        }
     }
-    return switch (try json.parse(a, escaped.items)) {
+    return switch (try json.parse(a, text_in)) {
         .ok => |v| v,
         .err => null,
     };
@@ -162,6 +208,7 @@ pub fn matched(calls: []const V, id: V) ?Match {
 /// A fully matched run is ordered by call id; unmatched runs keep their original order and names.
 pub fn orderResults(a: A, messages: []const V) ![]const V {
     var out: std.ArrayList(V) = .empty;
+    try out.ensureTotalCapacity(a, messages.len);
     var index: std.StringHashMapUnmanaged(Match) = .empty;
     defer index.deinit(a);
     var at: usize = 0;
@@ -180,7 +227,7 @@ pub fn orderResults(a: A, messages: []const V) ![]const V {
             }
         }
         if (!fieldIs(m, "role", "tool")) {
-            try out.append(a, m);
+            out.appendAssumeCapacity(m);
             at += 1;
             continue;
         }
@@ -202,7 +249,7 @@ pub fn orderResults(a: A, messages: []const V) ![]const V {
             if (hit) |h| try run.append(a, .{ .item = messages[at], .hit = h, .ordinal = at }) else all = false;
         }
         if (!all) {
-            try out.appendSlice(a, messages[start..at]);
+            out.appendSliceAssumeCapacity(messages[start..at]);
             continue;
         }
         std.mem.sort(Ranked, run.items, {}, Ranked.less);
@@ -215,7 +262,7 @@ pub fn orderResults(a: A, messages: []const V) ![]const V {
                 try resolved.object.put(a, "tool", .{ .string = name });
                 if (resolved.has("name")) try resolved.object.put(a, "name", .{ .string = name });
             }
-            try out.append(a, resolved);
+            out.appendAssumeCapacity(resolved);
         }
     }
     return out.items;

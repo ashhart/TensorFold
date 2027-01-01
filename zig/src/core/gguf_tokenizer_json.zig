@@ -4,27 +4,77 @@ const g = @import("gguf.zig");
 const tok = @import("gguf_tokenizer.zig");
 const Allocator = std.mem.Allocator;
 
+const llama3_regex = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+const qwen2_regex = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+const gpt2_regex = "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+";
+
+const pre_regex_map = std.StaticStringMap([]const u8).initComptime(.{
+    .{ "llama3", llama3_regex },
+    .{ "llama-bpe", llama3_regex },
+    .{ "falcon3", llama3_regex },
+    .{ "pixtral", llama3_regex },
+    .{ "dbrx", llama3_regex },
+    .{ "smaug-bpe", llama3_regex },
+    .{ "qwen2", qwen2_regex },
+    .{ "qwen35", qwen2_regex },
+    .{ "deepseek-llm", qwen2_regex },
+    .{ "deepseek-coder", qwen2_regex },
+    .{ "deepseek-v3", qwen2_regex },
+});
+
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+const hex_digits = "0123456789abcdef";
+
+fn findJsonSpecial(s: []const u8, start: usize) usize {
+    var i = start;
+    while (s.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        const hit = (blk < @as(SimdVec, @splat(0x20))) |
+            (blk == @as(SimdVec, @splat('"'))) |
+            (blk == @as(SimdVec, @splat('\\')));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c < 0x20 or c == '"' or c == '\\') return i;
+    }
+    return s.len;
+}
+
+fn appendU32Dec(a: Allocator, out: *std.ArrayList(u8), v: u32) Allocator.Error!void {
+    var tmp: [10]u8 = undefined;
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        tmp[n] = @intCast('0' + (x % 10));
+        n += 1;
+        x /= 10;
+        if (x == 0) break;
+    }
+    try out.ensureUnusedCapacity(a, n);
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        out.appendAssumeCapacity(tmp[i]);
+    }
+}
+
 /// Maps GGUF tokenizer.ggml.pre preset names to exact HuggingFace Split regex patterns.
 pub fn preTokenizerRegex(pre: ?[]const u8) []const u8 {
-    const p = pre orelse "default";
-    const llama3 = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
-    const qwen2 = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
-    const gpt2 = "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+";
-    if (std.mem.eql(u8, p, "llama3") or std.mem.eql(u8, p, "llama-bpe") or
-        std.mem.eql(u8, p, "falcon3") or std.mem.eql(u8, p, "pixtral") or
-        std.mem.eql(u8, p, "dbrx") or std.mem.eql(u8, p, "smaug-bpe")) return llama3;
-    if (std.mem.eql(u8, p, "qwen2") or std.mem.eql(u8, p, "qwen35") or
-        std.mem.eql(u8, p, "deepseek-llm") or std.mem.eql(u8, p, "deepseek-coder") or
-        std.mem.eql(u8, p, "deepseek-v3")) return qwen2;
-    return gpt2;
+    return pre_regex_map.get(pre orelse "default") orelse gpt2_regex;
 }
 
 fn writeJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
-    try out.append(a, '"');
-    var start: usize = 0;
-    for (s, 0..) |c, i| {
-        if (c >= 0x20 and c != '"' and c != '\\') continue;
-        try out.appendSlice(a, s[start..i]);
+    try out.ensureUnusedCapacity(a, s.len + 2);
+    out.appendAssumeCapacity('"');
+    var i: usize = 0;
+    while (i < s.len) {
+        const next = findJsonSpecial(s, i);
+        if (next > i) try out.appendSlice(a, s[i..next]);
+        if (next == s.len) break;
+        const c = s[next];
         switch (c) {
             '"' => try out.appendSlice(a, "\\\""),
             '\\' => try out.appendSlice(a, "\\\\"),
@@ -32,17 +82,13 @@ fn writeJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocat
             '\r' => try out.appendSlice(a, "\\r"),
             '\t' => try out.appendSlice(a, "\\t"),
             0x00...0x08, 0x0B, 0x0C, 0x0E...0x1F => {
-                var esc: [6]u8 = undefined;
-                const hex = std.fmt.bufPrint(&esc, "\\u{x:0>4}", .{c}) catch unreachable;
-                try out.appendSlice(a, hex);
+                try out.appendSlice(a, &.{ '\\', 'u', '0', '0', hex_digits[c >> 4], hex_digits[c & 0xf] });
             },
             else => unreachable,
         }
-        start = i + 1;
+        i = next + 1;
     }
-    try out.ensureUnusedCapacity(a, s.len - start + 1);
-    out.appendSliceAssumeCapacity(s[start..]);
-    out.appendAssumeCapacity('"');
+    try out.append(a, '"');
 }
 
 test "JSON string spans retain non-ASCII bytes and the existing escape spelling" {
@@ -63,6 +109,36 @@ test "JSON string spans retain non-ASCII bytes and the existing escape spelling"
     try std.testing.expectEqual(@as(u8, '"'), out.items[out.items.len - 1]);
 }
 
+test "gguf_tokenizer_json preTokenizerRegex map, SIMD writeJsonString single alloc, and appendU32Dec" {
+    try std.testing.expectEqualStrings(llama3_regex, preTokenizerRegex("llama3"));
+    try std.testing.expectEqualStrings(llama3_regex, preTokenizerRegex("smaug-bpe"));
+    try std.testing.expectEqualStrings(qwen2_regex, preTokenizerRegex("qwen35"));
+    try std.testing.expectEqualStrings(qwen2_regex, preTokenizerRegex("deepseek-v3"));
+    try std.testing.expectEqualStrings(gpt2_regex, preTokenizerRegex("unknown"));
+    try std.testing.expectEqualStrings(gpt2_regex, preTokenizerRegex(null));
+
+    var one = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
+    var plain: std.ArrayList(u8) = .empty;
+    defer plain.deinit(one.allocator());
+    try writeJsonString(one.allocator(), &plain, "0123456789abcdef0123456789abcdef");
+    try std.testing.expectEqual(@as(usize, 1), one.alloc_index);
+    try std.testing.expectEqualStrings("\"0123456789abcdef0123456789abcdef\"", plain.items);
+
+    var dec: std.ArrayList(u8) = .empty;
+    defer dec.deinit(std.testing.allocator);
+    for ([_]struct { u32, []const u8 }{
+        .{ 0, "0" },
+        .{ 9, "9" },
+        .{ 10, "10" },
+        .{ 262144, "262144" },
+        .{ std.math.maxInt(u32), "4294967295" },
+    }) |case| {
+        dec.clearRetainingCapacity();
+        try appendU32Dec(std.testing.allocator, &dec, case[0]);
+        try std.testing.expectEqualStrings(case[1], dec.items);
+    }
+}
+
 /// Serializes GGUF tokenizer metadata to HuggingFace tokenizer.json, or null for score-ranked SPM BPE.
 pub fn toHfTokenizerJson(a: Allocator, doc: *const g.Document) !?[]u8 {
     const meta = try tok.readMetadata(doc);
@@ -72,6 +148,8 @@ pub fn toHfTokenizerJson(a: Allocator, doc: *const g.Document) !?[]u8 {
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
+    const est_cap = @min(@as(usize, meta.vocab_size) *| 24 +| 1024, 32 * 1024 * 1024);
+    try out.ensureTotalCapacity(a, est_cap);
 
     try out.appendSlice(a, "{\"version\":\"1.0\",\"added_tokens\":[");
     if (view.types) |ty_arr| {
@@ -84,9 +162,8 @@ pub fn toHfTokenizerJson(a: Allocator, doc: *const g.Document) !?[]u8 {
             if ((ty == 3 or ty == 4) and tv.string.len > 0) {
                 if (!first) try out.append(a, ',');
                 first = false;
-                var id_buf: [32]u8 = undefined;
                 try out.appendSlice(a, "{\"id\":");
-                try out.appendSlice(a, std.fmt.bufPrint(&id_buf, "{d}", .{id}) catch unreachable);
+                try appendU32Dec(a, &out, id);
                 try out.appendSlice(a, ",\"content\":");
                 try writeJsonString(a, &out, tv.string);
                 try out.appendSlice(a, if (ty == 3) ",\"special\":true}" else ",\"special\":false}");
@@ -110,8 +187,8 @@ pub fn toHfTokenizerJson(a: Allocator, doc: *const g.Document) !?[]u8 {
     if (meta.model_kind == .t5) {
         try out.appendSlice(a, "\"model\":{\"type\":\"Unigram\"");
         if (meta.unk_id) |uid| {
-            var ub: [32]u8 = undefined;
-            try out.appendSlice(a, std.fmt.bufPrint(&ub, ",\"unk_id\":{d}", .{uid}) catch unreachable);
+            try out.appendSlice(a, ",\"unk_id\":");
+            try appendU32Dec(a, &out, uid);
         }
         try out.appendSlice(a, ",\"vocab\":[");
         var tok_it = tokens_arr.iterator();
@@ -145,13 +222,14 @@ pub fn toHfTokenizerJson(a: Allocator, doc: *const g.Document) !?[]u8 {
     try seen.ensureTotalCapacity(a, meta.vocab_size);
     var first = true;
     while (try tok_it.next()) |tv| : (id += 1) {
-        if (seen.contains(tv.string)) continue;
-        seen.putAssumeCapacity(tv.string, {});
+        const gop = seen.getOrPutAssumeCapacity(tv.string);
+        if (gop.found_existing) continue;
+        gop.value_ptr.* = {};
         if (!first) try out.append(a, ',');
         first = false;
         try writeJsonString(a, &out, tv.string);
-        var ib: [24]u8 = undefined;
-        try out.appendSlice(a, std.fmt.bufPrint(&ib, ":{d}", .{id}) catch unreachable);
+        try out.append(a, ':');
+        try appendU32Dec(a, &out, id);
     }
     try out.appendSlice(a, "},\"merges\":[");
     if (view.merges) |m_arr| {

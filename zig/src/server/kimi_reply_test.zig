@@ -85,3 +85,41 @@ test "Kimi ordinary XTML and generic tool markup are literal prose, never execut
     try std.testing.expectEqualStrings(literal, got.content);
     try std.testing.expect(got.calls == null and !got.rejected);
 }
+
+test "kimi_values SIMD decode, valueEnd boundaries, control-byte fallback, and sorted/orderResults" {
+    const kv = @import("kimi_values.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Long clean JSON string spans across multiple 16B SIMD lanes plus escaped quotes and backslashes.
+    const clean = "{\"path\":\"0123456789abcdef0123456789abcdef\\\\\\\"ok\\\"\",\"raw_num\":1e2,\"arr\":[1, 2]}";
+    const parsed_clean = try kv.arguments(a, .{ .string = clean });
+    try std.testing.expectEqual(@as(usize, 3), parsed_clean.items.len);
+    try std.testing.expectEqualStrings("path", parsed_clean.items[0].key);
+    try std.testing.expectEqualStrings("0123456789abcdef0123456789abcdef\\\"ok\"", parsed_clean.items[0].text);
+    try std.testing.expectEqualStrings("1e2", parsed_clean.items[1].text);
+    try std.testing.expectEqualStrings("[1, 2]", parsed_clean.items[2].text);
+
+    // Pretty-printed outer newlines (no in-string control bytes) take the zero-escape path.
+    const pretty = "{\n  \"k\": \"0123456789abcdef0123456789abcdef\"\n}";
+    const parsed_pretty = try kv.arguments(a, .{ .string = pretty });
+    try std.testing.expectEqual(@as(usize, 1), parsed_pretty.items.len);
+    try std.testing.expectEqualStrings("0123456789abcdef0123456789abcdef", parsed_pretty.items[0].text);
+
+    // Literal control bytes inside a quoted string still escape and decode like strict=False.
+    const ctrl = "{\"msg\":\"0123456789abcdef\n\t\x010123456789abcdef\"}";
+    const parsed_ctrl = try kv.arguments(a, .{ .string = ctrl });
+    try std.testing.expectEqual(@as(usize, 1), parsed_ctrl.items.len);
+    try std.testing.expectEqualStrings("0123456789abcdef\n\t\x010123456789abcdef", parsed_ctrl.items[0].text);
+
+    // Unterminated string after backslash returns raw fallback cleanly.
+    const bad = "{\"a\":\"0123456789abcdef\\";
+    const parsed_bad = try kv.arguments(a, .{ .string = bad });
+    try std.testing.expectEqualStrings(bad, parsed_bad.raw.?);
+
+    // sorted() preserves exact key order across nested objects with upfront capacity.
+    const unsorted = (try json.parse(a, "{\"z\":1,\"a\":{\"d\":4,\"b\":2},\"m\":[{\"y\":9,\"x\":8}]}")).ok;
+    const s_out = try kv.sorted(a, unsorted);
+    try std.testing.expectEqualStrings("{\"a\":{\"b\":2,\"d\":4},\"m\":[{\"x\":8,\"y\":9}],\"z\":1}", try json.stringify(a, s_out, .{ .compact = true }));
+}
