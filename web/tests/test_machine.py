@@ -16,6 +16,23 @@ def test_a_gb10_is_unified_memory_though_nvidia_smi_gives_none(monkeypatch):
         machine._reset()
     assert m.backend == "cuda" and m.unified_memory is True and m.chip == "NVIDIA GB10 (GX10)"
     assert m.gpus[0].memory_bytes is None
+    assert "sm_121" in m.backend_note and "273 GB/s" in m.backend_note
+
+
+def test_oem_rtx_spark_sm121_detected_as_unified_memory(monkeypatch):
+    monkeypatch.setattr(machine.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(machine.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(machine, "_query", lambda cmd: ("NVIDIA RTX Spark, [N/A], 12.1\n", None))
+    monkeypatch.setattr(machine.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(machine, "_product_name", lambda: "RTX Spark OEM")
+    monkeypatch.setattr(machine, "_tensorfold_version", lambda: None)
+    machine._reset()
+    try:
+        m = machine._detect()
+    finally:
+        machine._reset()
+    assert m.backend == "cuda" and m.unified_memory is True
+    assert "sm_121" in m.backend_note and "273 GB/s" in m.backend_note
 
 
 def test_cuda_floor_follows_the_native_archive():
