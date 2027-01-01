@@ -301,7 +301,7 @@ def _validate_fit(rest: list[str], g: CliGrammar) -> None:
             elif tok == "--prompt-cache-gib":
                 assert _parse_finite_float(val, "fit --prompt-cache-gib") >= 0
             elif tok == "--kv-cache":
-                assert val in {"bf16", "fp8"}, f"invalid fit --kv-cache {val!r}"
+                assert val == "bf16", f"invalid fit --kv-cache {val!r}"
         i += 1
 
 
@@ -465,6 +465,7 @@ def test_validator_negative_fixtures_reject_bad_commands_and_flags() -> None:
         "tensorfold fit my-model --bogus",
         "tensorfold fit my-model --context abc",
         "tensorfold fit my-model --parallel 0",
+        "tensorfold fit my-model --kv-cache fp8",
         "tensorfold fit my-model --kv-cache int4",
         "tensorfold chat my-model --startup-timeout nope",
         "tensorfold chat --url http://127.0.0.1:8080 --startup-timeout 30",
