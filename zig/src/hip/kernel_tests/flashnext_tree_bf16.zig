@@ -1,4 +1,4 @@
-//! Flash Next's tree branch pipeline through the production BF16 score wrappers, with TF_HIP_IDX_WMMA off and on.
+//! Flash Next's tree branch pipeline through the score wrappers, keeping exact FP32 scores on every launcher.
 const std = @import("std");
 const rig = @import("rig.zig");
 const fnx = @import("flashnext.zig");
@@ -14,12 +14,11 @@ test "tree branch pooling, scores, selection, attention and kept state through t
     const t = try Rig.open(1 << 20);
     defer t.close();
     const kernels = @import("../kernels.zig");
-    const chip = @import("../caps.zig").Caps.of(kernels.arch).?;
     var def = try hip.Launcher.load(&t.r, .{}, kernels.images);
     defer def.unload();
     try std.testing.expect(!def.fnx_tree.has_wmma);
-    // The rig's `on` launcher carries the opt-in; it takes WMMA wherever the chip has matrix units.
-    try std.testing.expectEqual(chip.matrix != .none, t.on.fnx_tree.has_wmma);
+    // Non-exact BF16 WMMA indexer scores stay disabled even on the rig's `on` launcher.
+    try std.testing.expect(!t.on.fnx_tree.has_wmma);
     const launchers = [_]*const hip.Launcher{ &def, &t.on };
     const rows = tree.test_parents.len;
     const heads = 16;
@@ -250,6 +249,6 @@ test "tree branch pooling, scores, selection, attention and kept state through t
         }
     }
     try std.testing.expect(tree_blocks > 0); // the tree-pooled blocks were compared, under both launchers
-    // Only the opt-in launcher takes WMMA, and it does on every BF16 rig of a matrix chip.
-    try std.testing.expectEqual(@as(usize, @intFromBool(chip.matrix != .none and kind == 2)), wmma_runs);
+    // Neither launcher enables non-exact BF16 WMMA indexer scores.
+    try std.testing.expectEqual(@as(usize, 0), wmma_runs);
 }
