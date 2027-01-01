@@ -8,6 +8,22 @@ pub const Status = union(enum) {
 };
 
 const LineEnd = enum { yes, no, wait };
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
+fn findEither(text: []const u8, start: usize, comptime a: u8, comptime b: u8) ?usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const bits: u16 = @as(u16, @bitCast(blk == @as(SimdVec, @splat(a)))) |
+            @as(u16, @bitCast(blk == @as(SimdVec, @splat(b))));
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < text.len) : (i += 1) {
+        if (text[i] == a or text[i] == b) return i;
+    }
+    return null;
+}
 
 pub const Scanner = struct {
     pos: usize = 0,
@@ -37,7 +53,7 @@ pub const Scanner = struct {
         if (c.open_kind != .none and at < c.open_at) return .outside;
         if (c.open_kind != .none) if (c.resumeOpen(text, at, finished)) |st| return st;
         while (c.pos <= at) {
-            const i = std.mem.indexOfAnyPos(u8, text[0 .. at + 1], c.pos, "`~") orelse {
+            const i = findEither(text[0 .. at + 1], c.pos, '`', '~') orelse {
                 c.pos = at + 1;
                 return .outside;
             };
@@ -86,8 +102,11 @@ pub const Scanner = struct {
 
     fn resumeOpen(c: *Scanner, text: []const u8, at: usize, finished: bool) ?Status {
         if (c.open_kind == .fence_line) {
-            const needles: []const u8 = if (c.open_ch == '`') "\n`" else "\n";
-            if (std.mem.indexOfAnyPos(u8, text, c.open_scan, needles)) |hit| {
+            const found = if (c.open_ch == '`')
+                findEither(text, c.open_scan, '\n', '`')
+            else
+                std.mem.indexOfScalarPos(u8, text, c.open_scan, '\n');
+            if (found) |hit| {
                 if (text[hit] == '`') {
                     c.open_kind = .inline_span;
                     c.open_scan = hit;
@@ -164,7 +183,7 @@ pub const Scanner = struct {
 
     fn resumeInline(c: *Scanner, text: []const u8, at: usize, finished: bool) ?Status {
         var p = c.open_scan;
-        while (std.mem.indexOfAnyPos(u8, text, p, "\n`")) |hit| {
+        while (findEither(text, p, '\n', '`')) |hit| {
             if (text[hit] == '\n') {
                 switch (nlEndsParagraph(text, hit, finished)) {
                     .yes => {
@@ -256,10 +275,13 @@ fn nlEndsParagraph(text: []const u8, nl: usize, finished: bool) LineEnd {
         const e = runEnd(text, s, ch);
         if (!finished and e == text.len and e - s < 3) return .wait;
         if (e - s >= 3) {
-            var u = e;
-            while (u < text.len) : (u += 1) {
+            const found = if (ch == '`')
+                findEither(text, e, '\n', '`')
+            else
+                std.mem.indexOfScalarPos(u8, text, e, '\n');
+            if (found) |u| {
                 if (ch == '`' and text[u] == '`') return .no;
-                if (text[u] == '\n') return .yes;
+                return .yes;
             }
             return if (finished) .no else .wait;
         }
@@ -312,4 +334,26 @@ test "reply code scanner agrees between one-pass finished and incremental stream
             }
         }
     }
+}
+
+test "reply code SIMD scanner matches scalar boundaries across 0..40 byte offsets" {
+    var buf: [96]u8 = undefined;
+    for (0..40) |off| {
+        @memset(&buf, 'a');
+        buf[off] = '`';
+        const close_at = off + 21;
+        buf[close_at] = '`';
+        const target = off + 10;
+        buf[target] = '<';
+        const text = buf[0 .. close_at + 10];
+        var sc: Scanner = .{};
+        try std.testing.expectEqual(Status{ .skip = close_at + 1 }, sc.check(text, target, true));
+        try std.testing.expectEqual(Status.outside, sc.check(text, close_at + 5, true));
+    }
+    const fenced = "0123456789abcdef0123456789abcdef\n~~~python 0123456789abcdef\n0123456789abcdef<tool_call>\n~~~\nafter";
+    var fsc: Scanner = .{};
+    const inner = std.mem.indexOf(u8, fenced, "<tool_call>").?;
+    const after = std.mem.indexOf(u8, fenced, "after").?;
+    try std.testing.expectEqual(Status{ .skip = after }, fsc.check(fenced, inner, true));
+    try std.testing.expectEqual(Status.outside, fsc.check(fenced, after, true));
 }

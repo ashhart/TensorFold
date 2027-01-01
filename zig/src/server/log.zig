@@ -55,6 +55,42 @@ fn now() i64 {
 }
 
 const clear = "\r\x1b[2K";
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+const hex_digits = "0123456789abcdef";
+
+fn findControlOrC2(text: []const u8, start: usize) usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const bits: u16 = @as(u16, @bitCast(blk < @as(SimdVec, @splat(0x20)))) |
+            @as(u16, @bitCast(blk == @as(SimdVec, @splat(0x7f)))) |
+            @as(u16, @bitCast(blk == @as(SimdVec, @splat(0xc2))));
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < text.len) : (i += 1) {
+        const b = text[i];
+        if (b < 0x20 or b == 0x7f or b == 0xc2) return i;
+    }
+    return text.len;
+}
+
+fn findJsonLogSpecial(text: []const u8, start: usize) usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const bits: u16 = @as(u16, @bitCast(blk < @as(SimdVec, @splat(0x20)))) |
+            @as(u16, @bitCast(blk >= @as(SimdVec, @splat(0x7f)))) |
+            @as(u16, @bitCast(blk == @as(SimdVec, @splat('"')))) |
+            @as(u16, @bitCast(blk == @as(SimdVec, @splat('\\'))));
+        if (bits != 0) return i + @ctz(bits);
+    }
+    while (i < text.len) : (i += 1) {
+        const b = text[i];
+        if (b < 0x20 or b >= 0x7f or b == '"' or b == '\\') return i;
+    }
+    return text.len;
+}
 
 fn writeOut(bytes: []const u8) void {
     var off: usize = 0;
@@ -159,14 +195,24 @@ pub fn requestId(id: []const u8) void {
 fn controlSafe(out: []u8, text: []const u8) []const u8 {
     var w: std.Io.Writer = .fixed(out);
     var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        const b = text[i];
+    while (i < text.len) {
+        const next = findControlOrC2(text, i);
+        if (next > i) w.writeAll(text[i..next]) catch break;
+        if (next == text.len) break;
+        const b = text[next];
         // a request line is latin-1 re-encoded as UTF-8 (http_conn.latin1), so its C1 control is 0xc2 then the byte
-        const c1 = b == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] <= 0x9f;
-        if (c1) i += 1;
-        if (c1 or b < 0x20 or b == 0x7f) {
-            w.print("\\x{x:0>2}", .{text[i]}) catch break;
-        } else w.writeByte(b) catch break;
+        const c1 = b == 0xc2 and next + 1 < text.len and text[next + 1] >= 0x80 and text[next + 1] <= 0x9f;
+        if (c1) {
+            const v = text[next + 1];
+            w.writeAll(&.{ '\\', 'x', hex_digits[v >> 4], hex_digits[v & 0xf] }) catch break;
+            i = next + 2;
+        } else if (b < 0x20 or b == 0x7f) {
+            w.writeAll(&.{ '\\', 'x', hex_digits[b >> 4], hex_digits[b & 0xf] }) catch break;
+            i = next + 1;
+        } else {
+            w.writeByte(b) catch break;
+            i = next + 1;
+        }
     }
     w.writeByte('\n') catch unreachable; // out holds four bytes a character of text and the newline
     return w.buffered();
@@ -278,13 +324,24 @@ fn jsonString(w: *std.Io.Writer, s: []const u8, cap: usize) void {
     w.writeByte('"') catch return;
     var i: usize = 0;
     while (i < s.len) {
+        const next = findJsonLogSpecial(s, i);
+        if (next > i) {
+            const avail = limit -| w.end;
+            const take = @min(next - i, avail);
+            if (take > 0) w.writeAll(s[i .. i + take]) catch return;
+            if (take < next - i) break;
+            i = next;
+            if (i >= s.len) break;
+        }
         const b = s[i];
         const c1 = b == 0xc2 and i + 1 < s.len and s[i + 1] >= 0x80 and s[i + 1] <= 0x9f;
         var esc: [6]u8 = undefined;
         var step: usize = 1;
         const piece: []const u8 = if (c1 or b < 0x20 or b == 0x7f) blk: {
             if (c1) step = 2;
-            break :blk std.fmt.bufPrint(&esc, "\\u00{x:0>2}", .{s[i + step - 1]}) catch unreachable;
+            const v = s[i + step - 1];
+            esc = .{ '\\', 'u', '0', '0', hex_digits[v >> 4], hex_digits[v & 0xf] };
+            break :blk esc[0..6];
         } else if (b == '"' or b == '\\') blk: {
             esc[0] = '\\';
             esc[1] = b;
@@ -498,4 +555,25 @@ test "a std.log line with the time on: the time, then the default line" {
     try stampedLine(.info, .glm, "rank {d} up", .{0}, t, 1_793_396_823_513);
     const want = "2026-10-30T21:47:03.512Z warning: hi 1\n2026-10-30T21:47:03.513Z info(glm): rank 0 up\n";
     try std.testing.expectEqualStrings(want, w.buffered());
+}
+
+test "log SIMD controlSafe and jsonString preserve C0/DEL/C1 escaping, non-C1 UTF-8, and cap cuts" {
+    var esc_buf: [256]u8 = undefined;
+    const mixed = "0123456789abcdef\x1b\x7f\xc2\x9b\xc2\xa90123456789abcdef";
+    try std.testing.expectEqualStrings(
+        "0123456789abcdef\\x1b\\x7f\\x9b\xc2\xa90123456789abcdef\n",
+        controlSafe(&esc_buf, mixed),
+    );
+    var jbuf: [256]u8 = undefined;
+    var jw: std.Io.Writer = .fixed(&jbuf);
+    jsonString(&jw, "0123456789abcdef\"\\\x07\xc2\x9b\xc2\xa9ok", 256);
+    try std.testing.expectEqualStrings(
+        "\"0123456789abcdef\\\"\\\\\\u0007\\u009b\xc2\xa9ok\"",
+        jw.buffered(),
+    );
+    // Cap cuts cleanly before an escape or plain run overflow while always writing closing quote.
+    var cut_buf: [32]u8 = undefined;
+    var cw: std.Io.Writer = .fixed(&cut_buf);
+    jsonString(&cw, "0123456789abcdef\"tail", 19);
+    try std.testing.expectEqualStrings("\"0123456789abcdef\"", cw.buffered());
 }

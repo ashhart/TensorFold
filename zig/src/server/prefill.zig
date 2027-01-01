@@ -35,11 +35,21 @@ pub fn asked(cx: *Cx, body: Value, messages: Value) errors.Refused!bool {
 pub fn continues(cx: *Cx, messages: Value) errors.Refused!bool {
     const list = if (messages == .array) messages.array else return false;
     if (list.len == 0 or !std.mem.eql(u8, list[list.len - 1].strField("role") orelse "", "assistant")) return false;
-    var text: std.ArrayList(u8) = .empty;
     const content = list[list.len - 1].get("content") orelse Value.null;
-    if (content == .string) try text.appendSlice(cx.a, content.string);
-    if (content == .array) for (content.array) |part| try text.appendSlice(cx.a, part.strField("text") orelse "");
-    if (reply_text.pyRstrip(text.items).len != text.items.len) return cx.refuse(trailing);
+    const tail: []const u8 = switch (content) {
+        .string => |s| s,
+        .array => |arr| blk: {
+            var i = arr.len;
+            while (i > 0) {
+                i -= 1;
+                const part = arr[i].strField("text") orelse "";
+                if (part.len > 0) break :blk part;
+            }
+            break :blk "";
+        },
+        else => "",
+    };
+    if (reply_text.pyRstrip(tail).len != tail.len) return cx.refuse(trailing);
     return true;
 }
 
@@ -133,4 +143,26 @@ test "assistant prefill: the cut lies at the text's end, and a probe the templat
     try std.testing.expectEqual(@as(?usize, null), cut(whole, "<a>Sure" ++ probe ++ "<end>", "Shore")); // other text
     const after: model_text.Rendered = .{ .text = whole.text, .spans = &.{ .{ 3, 7 }, .{ 8, 10 } } };
     try std.testing.expectEqual(@as(?usize, null), cut(after, "<a>Sure" ++ probe ++ "<end>", "Sure")); // request text after
+}
+
+test "prefill continues checks trailing whitespace with zero allocations on string and array parts" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fail = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var cx: Cx = .{ .a = fail.allocator() };
+
+    const ok_str = (try json.parse(a, "[{\"role\":\"assistant\",\"content\":\"Sure\"}]")).ok;
+    try std.testing.expect(try continues(&cx, ok_str));
+    const ok_arr = (try json.parse(a, "[{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi \"},{\"type\":\"text\",\"text\":\"ok\"},{\"type\":\"text\",\"text\":\"\"}]}]")).ok;
+    try std.testing.expect(try continues(&cx, ok_arr));
+    const not_asst = (try json.parse(a, "[{\"role\":\"user\",\"content\":\"hi \"}]")).ok;
+    try std.testing.expect(!try continues(&cx, not_asst));
+    try std.testing.expectEqual(@as(usize, 0), fail.alloc_index);
+
+    var refuse_cx: Cx = .{ .a = a };
+    const bad_arr = (try json.parse(a, "[{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"\"}]}]")).ok;
+    try std.testing.expectError(error.Refused, continues(&refuse_cx, bad_arr));
+    const bad_uni = (try json.parse(a, "[{\"role\":\"assistant\",\"content\":\"ok\u{00a0}\"}]")).ok;
+    try std.testing.expectError(error.Refused, continues(&refuse_cx, bad_uni));
 }

@@ -11,6 +11,19 @@ const Cx = errors.Cx;
 
 pub const max_tool_references = 64;
 pub const max_request_tool_references = 1024;
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
+
+fn isAscii(s: []const u8) bool {
+    var i: usize = 0;
+    while (s.len - i >= simd_lanes) : (i += simd_lanes) {
+        const blk: SimdVec = s[i..][0..simd_lanes].*;
+        const hi: u16 = @bitCast(blk >= @as(SimdVec, @splat(0x80)));
+        if (hi != 0) return false;
+    }
+    for (s[i..]) |b| if (b >= 0x80) return false;
+    return true;
+}
 
 const roles = [_][]const u8{ "system", "developer", "user", "assistant", "tool" };
 
@@ -102,6 +115,7 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
     const list = messages orelse return cx.refuse("messages must be a non-empty list");
     if (list != .array or list.array.len == 0) return cx.refuse("messages must be a non-empty list");
     var out: std.ArrayList(Value) = .empty;
+    try out.ensureTotalCapacity(cx.a, list.array.len + 1);
     var instructions: std.ArrayList(*json.Object) = .empty;
     var pdf_budget: pdf.Budget = .{};
     for (list.array) |message| {
@@ -114,6 +128,8 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
         var item: *json.Object = message.object;
         if (content != null and content.? == .array) {
             var text: std.ArrayList(u8) = .empty;
+            var single_text: ?[]const u8 = null;
+            var text_count: usize = 0;
             var parts: std.ArrayList(Value) = .empty; // with images or in a tool result: text and other parts in order
             var has_reference = false;
             var references: usize = 0;
@@ -175,8 +191,18 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
                 }
                 const t = part.get("text") orelse return cx.refuse("a text content part must contain a text string");
                 if (t != .string) return cx.refuse("a text content part must contain a text string");
-                if (media.native_deepseek and part_index > 0) try text.appendSlice(cx.a, "\n\n");
-                try text.appendSlice(cx.a, t.string);
+                if (text_count == 0 and !(media.native_deepseek and part_index > 0)) {
+                    single_text = t.string;
+                } else {
+                    if (single_text) |first_text| {
+                        try text.ensureTotalCapacity(cx.a, first_text.len +| t.string.len +| 2);
+                        text.appendSliceAssumeCapacity(first_text);
+                        single_text = null;
+                    }
+                    if (media.native_deepseek and part_index > 0) try text.appendSlice(cx.a, "\n\n");
+                    try text.appendSlice(cx.a, t.string);
+                }
+                text_count += 1;
                 if (images or tool or media.audio) {
                     const tp = try json.newObject(cx.a);
                     try tp.put(cx.a, "type", .{ .string = "text" });
@@ -184,7 +210,8 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
                     try parts.append(cx.a, .{ .object = tp });
                 }
             }
-            item = try withField(cx, message.object, "content", if (has_image or has_reference) Value{ .array = parts.items } else Value{ .string = text.items });
+            const flat_text = if (single_text) |st| st else text.items;
+            item = try withField(cx, message.object, "content", if (has_image or has_reference) Value{ .array = parts.items } else Value{ .string = flat_text });
         } else if (content == null or content.? == .null) {
             item = try withField(cx, message.object, "content", .{ .string = "" });
         } else if (content.? != .string) {
@@ -201,13 +228,21 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
         try out.append(cx.a, .{ .object = item });
     }
     if (instructions.items.len > 0) {
-        var joined: std.ArrayList(u8) = .empty;
-        for (instructions.items, 0..) |m, i| {
-            if (i > 0) try joined.appendSlice(cx.a, "\n\n");
-            try joined.appendSlice(cx.a, m.get("content").?.string);
-        }
+        const joined_str = if (instructions.items.len == 1)
+            instructions.items[0].get("content").?.string
+        else blk: {
+            var total_len: usize = (instructions.items.len - 1) * 2;
+            for (instructions.items) |m| total_len += m.get("content").?.string.len;
+            var joined: std.ArrayList(u8) = .empty;
+            try joined.ensureTotalCapacity(cx.a, total_len);
+            for (instructions.items, 0..) |m, i| {
+                if (i > 0) joined.appendSliceAssumeCapacity("\n\n");
+                joined.appendSliceAssumeCapacity(m.get("content").?.string);
+            }
+            break :blk joined.items;
+        };
         const first = try withField(cx, instructions.items[0], "role", .{ .string = "system" });
-        try first.put(cx.a, "content", .{ .string = joined.items });
+        try first.put(cx.a, "content", .{ .string = joined_str });
         try out.insert(cx.a, 0, .{ .object = first });
     }
     // A turn in <|im_start|> is no query; a template adds a placeholder only to user-less chats after last tool run.
@@ -254,15 +289,20 @@ pub fn orderParallelResults(a: std.mem.Allocator, messages: []Value) !void {
 fn orderResultRun(a: std.mem.Allocator, calls: []const Value, results: []Value) !void {
     var positions: std.StringHashMapUnmanaged(usize) = .empty;
     defer positions.deinit(a);
+    try positions.ensureTotalCapacity(a, std.math.cast(u32, calls.len) orelse return error.OutOfMemory);
     for (calls, 0..) |call, index| {
         const id = call.strField("id") orelse return;
         if (id.len == 0) return;
-        const entry = try positions.getOrPut(a, id);
+        const entry = positions.getOrPutAssumeCapacity(id);
         if (entry.found_existing) return;
         entry.value_ptr.* = index;
     }
-    const ordered = try a.alloc(Value, results.len);
-    defer a.free(ordered);
+    var stack_ordered: [32]Value = undefined;
+    const ordered = if (results.len <= stack_ordered.len)
+        stack_ordered[0..results.len]
+    else
+        try a.alloc(Value, results.len);
+    defer if (results.len > stack_ordered.len) a.free(ordered);
     for (results) |result| {
         const id = result.strField("tool_call_id") orelse return;
         const entry = positions.fetchRemove(id) orelse return;
@@ -324,13 +364,17 @@ pub fn isTitleRequest(messages: Value, has_tools: bool) bool {
     const first = messages.array[0];
     const role = first.get("role") orelse return false;
     if (role != .string or (!std.mem.eql(u8, role.string, "system") and !std.mem.eql(u8, role.string, "developer"))) return false;
+    const text = first.get("content") orelse return false;
+    if (text != .string) return false;
     var size: usize = 0;
     for (messages.array) |m| {
         const c = m.get("content");
-        size += if (c != null and c.? == .string) std.unicode.utf8CountCodepoints(c.?.string) catch c.?.string.len else 4096;
+        if (c == null or c.? != .string) return false;
+        const s = c.?.string;
+        if (s.len >= 4096 * 4) return false;
+        size += if (isAscii(s)) s.len else (std.unicode.utf8CountCodepoints(s) catch s.len);
+        if (size >= 4096) return false;
     }
-    const text = first.get("content") orelse return false;
-    if (size >= 4096 or text != .string) return false;
     return std.ascii.findIgnoreCase(text.string, "title") != null;
 }
 
@@ -450,4 +494,40 @@ test "a user message with a PDF file content part normalizes into image_url part
     try std.testing.expectEqualStrings("text", content[0].get("type").?.string);
     try std.testing.expectEqualStrings("image_url", content[1].get("type").?.string);
     try std.testing.expectEqualStrings("image_url", content[2].get("type").?.string);
+}
+
+test "messages zero-copy text part, stack parallel reorder, and SIMD isTitleRequest boundary" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    const msgs = (try json.parse(a,
+        \\[{"role":"system","content":"Generate a short TITLE"},{"role":"developer","content":"Be brief"},{"role":"user","content":[{"type":"text","text":"0123456789abcdef0123456789abcdef"}]}]
+    )).ok;
+    const norm = try normalize(&cx, msgs, "system", false);
+    try std.testing.expectEqual(@as(usize, 2), norm.array.len);
+    try std.testing.expectEqualStrings("Generate a short TITLE\n\nBe brief", norm.array[0].strField("content").?);
+    try std.testing.expectEqualStrings("0123456789abcdef0123456789abcdef", norm.array[1].strField("content").?);
+    try std.testing.expect(isTitleRequest(norm, false));
+    try std.testing.expect(!isTitleRequest(norm, true));
+
+    // UTF-8 multibyte below 4096 codepoints passes; 4096 ASCII bytes fails early.
+    const utf8_msg = (try json.parse(a,
+        \\[{"role":"system","content":"Make a title"},{"role":"user","content":"héllo 世界 0123456789abcdef"}]
+    )).ok;
+    try std.testing.expect(isTitleRequest(utf8_msg, false));
+    const big: [4096]u8 = @splat('a');
+    const big_o = try json.newObject(a);
+    try big_o.put(a, "role", .{ .string = "system" });
+    try big_o.put(a, "content", .{ .string = &big });
+    const big_arr = try a.dupe(Value, &.{.{ .object = big_o }});
+    try std.testing.expect(!isTitleRequest(.{ .array = big_arr }, false));
+
+    // Stack-buffered orderParallelResults reorders <=32 parallel results to match call order.
+    const par = (try json.parse(a,
+        \\[{"role":"assistant","content":"","tool_calls":[{"id":"c1"},{"id":"c2"}]},{"role":"tool","tool_call_id":"c2","content":"second"},{"role":"tool","tool_call_id":"c1","content":"first"}]
+    )).ok;
+    try orderParallelResults(std.testing.allocator, par.array);
+    try std.testing.expectEqualStrings("first", par.array[1].strField("content").?);
+    try std.testing.expectEqualStrings("second", par.array[2].strField("content").?);
 }
