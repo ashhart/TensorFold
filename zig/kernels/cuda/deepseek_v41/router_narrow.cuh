@@ -1,9 +1,9 @@
 // router_gemv.cu's narrow_kernel and its cp.async helpers, inside namespace dsv41_rg
 #pragma once
-// x through L1 (ld.global.nc), volatile so it stays in the step loop (a plain __ldg was hoisted, spilling registers)
+// Coherent global load for dynamic x, volatile so it stays in the loop (a plain load hoisted and spilled regs)
 __device__ __forceinline__ uint4 ldg_keep(const uint16_t* p) {
     uint4 v;
-    asm volatile("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
+    asm volatile("ld.global.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
     return v;
 }
 
@@ -33,6 +33,8 @@ __global__ void __launch_bounds__(NW * 32) narrow_kernel(const Args a) {
     constexpr int XP = RT <= 4 ? 2 : 0;             // steps of x in flight (0: loaded at use, L1)
     constexpr int TS = (GROUP_INTS * 4 + NW * 512 - 1) / (NW * 512);   // slots the tail needs
     __shared__ __align__(16) uint4 wsh[NW][PD > TS ? PD : TS][32];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int r0 = blockIdx.y * RT;
     const int nr = min(RT, a.R - r0);

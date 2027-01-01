@@ -10,6 +10,7 @@
 
 #include <cuda_runtime.h>
 #include <stdint.h>
+#include "common/qmm_frag.cuh"
 
 namespace dsv41_l2pace {
 
@@ -41,6 +42,8 @@ __device__ __forceinline__ void wait_until(uint64_t due) {
 // table: n rows of int64 (address, bytes): 16-byte aligned addresses, byte counts multiples of 16
 __global__ void __launch_bounds__(32) paced_kernel(const int64_t *table, int n, uint32_t chunk, uint64_t ns_per_piece,
                                                    uint64_t delay_ns) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (threadIdx.x != 0) {
         return;
     }

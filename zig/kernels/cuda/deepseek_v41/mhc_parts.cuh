@@ -25,11 +25,12 @@ __device__ __forceinline__ uint4 pack8(const float (&f)[8]) {               // v
     return make_uint4(bfbits(f[0]) | (bfbits(f[1]) << 16), bfbits(f[2]) | (bfbits(f[3]) << 16),
                       bfbits(f[4]) | (bfbits(f[5]) << 16), bfbits(f[6]) | (bfbits(f[7]) << 16));
 }
-__device__ __forceinline__ void load8f(const void* p, bool bf, float (&f)[8]) {   // 8 bf16 or 8 fp32, read-only
+__device__ __forceinline__ void load8f(const void* p, bool bf, float (&f)[8]) {   // 8 bf16 or 8 fp32, coherent
     if (bf) {
-        widen8(ld_stream(p), f);
+        widen8(ld_plain(p), f);
     } else {
-        const float4 a = __ldg(reinterpret_cast<const float4*>(p)), b = __ldg(reinterpret_cast<const float4*>(p) + 1);
+        const float4* q = reinterpret_cast<const float4*>(p);
+        const float4 a = q[0], b = q[1];
         f[0] = a.x; f[1] = a.y; f[2] = a.z; f[3] = a.w; f[4] = b.x; f[5] = b.y; f[6] = b.z; f[7] = b.w;
     }
 }
@@ -43,9 +44,9 @@ __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_grou
 template <class A>
 __device__ __forceinline__ void post1(const A& a, int r, int i, const float (&br)[8], const float (&x)[4][8],
                                       float (&y)[8]) {
-    const float p = __ldg(a.post + r * 4 + i);
-    const float c0 = __ldg(a.comb + r * 16 + i), c1 = __ldg(a.comb + r * 16 + 4 + i);
-    const float c2 = __ldg(a.comb + r * 16 + 8 + i), c3 = __ldg(a.comb + r * 16 + 12 + i);
+    const float p = a.post[r * 4 + i];
+    const float c0 = a.comb[r * 16 + i], c1 = a.comb[r * 16 + 4 + i];
+    const float c2 = a.comb[r * 16 + 8 + i], c3 = a.comb[r * 16 + 12 + i];
 #pragma unroll
     for (int k = 0; k < 8; ++k) {
         const float m = __fadd_rn(__fadd_rn(__fadd_rn(__fmul_rn(c0, x[0][k]), __fmul_rn(c1, x[1][k])),

@@ -21,12 +21,22 @@ pub const Functions = struct {
     gumbel: ?Gumbel = null,
     /// why `split` is null: the symbol that did not resolve, and the driver's error
     split_missing: ?struct { symbol: [:0]const u8, err: anyerror } = null,
+    /// programmatic dependent launch on Hopper/Blackwell/Spark (sm_90+); false below or in mock literals
+    pdl: bool = false,
 
     pub const Split = struct { max: cuda.Function, sum: cuda.Function, fin: cuda.Function };
     pub const Gumbel = struct { chunk: cuda.Function, fin: cuda.Function };
 
     /// Columns a CTA of the split statistics covers (64,640 a rank: 32 chunks a row).
     pub const chunk: usize = 2048;
+
+    /// Whether the current context's device takes programmatic dependent launches (compute capability 9.0 or newer).
+    pub fn dependentLaunches(d: *const cuda.Driver) bool {
+        var dev: cuda.abi.Device = 0;
+        var major: c_int = 0;
+        if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+        return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+    }
 
     pub fn load(d: *const cuda.Driver) !Functions {
         if (!available) return error.SamplingKernelNotBuilt;
@@ -36,6 +46,7 @@ pub const Functions = struct {
             .module = m,
             .stats_fn = try m.function("_ZN14dsv41_sampling12stats_kernelEPKfxidPd"),
             .pack_fn = try m.function("_ZN14dsv41_sampling11pack_kernelEPKfPKxiiPf"),
+            .pdl = dependentLaunches(d),
         };
         var fs: [3]cuda.Function = undefined;
         for (split_syms, &fs) |sym, *x| x.* = m.function(sym) catch |e| {
@@ -84,14 +95,14 @@ pub const Functions = struct {
             args.add(t);
             args.add(pscore);
             args.add(pid);
-            try cuda.launch.launch(gm.chunk, .{ .grid = grid, .block = block }, s, &args);
+            try cuda.launch.launch(gm.chunk, .{ .grid = grid, .block = block, .pdl = f.pdl }, s, &args);
         }
         var args: cuda.Args = .{};
         args.add(pscore);
         args.add(pid);
         args.add(@as(c_int, @intCast(chunks)));
         args.add(out);
-        try cuda.launch.launch(gm.fin, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &args);
+        try cuda.launch.launch(gm.fin, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 }, .pdl = f.pdl }, s, &args);
     }
 
     /// `stats` over every SM (sum in chunk order); `work` holds `splitScratch(rows, C)` bytes; error.NoSplit without.
@@ -110,7 +121,7 @@ pub const Functions = struct {
             args.add(@as(c_int, @intCast(C)));
             args.add(@as(c_int, @intCast(chunk)));
             args.add(pmax);
-            try cuda.launch.launch(sp.max, .{ .grid = grid, .block = block }, s, &args);
+            try cuda.launch.launch(sp.max, .{ .grid = grid, .block = block, .pdl = f.pdl }, s, &args);
         }
         {
             var args: cuda.Args = .{};
@@ -121,14 +132,14 @@ pub const Functions = struct {
             args.add(t);
             args.add(pmax);
             args.add(psum);
-            try cuda.launch.launch(sp.sum, .{ .grid = grid, .block = block }, s, &args);
+            try cuda.launch.launch(sp.sum, .{ .grid = grid, .block = block, .pdl = f.pdl }, s, &args);
         }
         var args: cuda.Args = .{};
         args.add(pmax);
         args.add(psum);
         args.add(@as(c_int, @intCast(chunks)));
         args.add(out);
-        try cuda.launch.launch(sp.fin, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &args);
+        try cuda.launch.launch(sp.fin, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 }, .pdl = f.pdl }, s, &args);
     }
 
     pub fn unload(f: *Functions) void {
@@ -144,7 +155,7 @@ pub const Functions = struct {
         args.add(@as(c_int, @intCast(C)));
         args.add(t);
         args.add(out);
-        try cuda.launch.launch(f.stats_fn, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 1024, .y = 1, .z = 1 } }, s, &args);
+        try cuda.launch.launch(f.stats_fn, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 1024, .y = 1, .z = 1 }, .pdl = f.pdl }, s, &args);
     }
 
     /// cand_gather's packed rows: fp32 [rows, 2k] at `out` from topk_keys' vals fp32 / cols int64 [rows, k].
@@ -156,6 +167,6 @@ pub const Functions = struct {
         args.add(@as(c_int, @intCast(k)));
         args.add(@as(c_int, @intCast(id0)));
         args.add(out);
-        try cuda.launch.launch(f.pack_fn, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &args);
+        try cuda.launch.launch(f.pack_fn, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 }, .pdl = f.pdl }, s, &args);
     }
 };
