@@ -1,5 +1,7 @@
 //! A published DFlash2 config.json read for a Nemotron target: every field is used, pinned or known to be inert.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.DFlash2Config);
 const shared = @import("dflash").config;
 
 pub const Config = shared.Config;
@@ -141,36 +143,29 @@ const Reader = struct {
     }
 
     fn value(v: std.json.Value) ?f64 {
-        return switch (v) {
-            .integer => |i| @floatFromInt(i),
-            .float => |f| if (std.math.isFinite(f)) f else null,
-            else => null,
-        };
+        const out = cf.float(v) catch return null;
+        return if (std.math.isFinite(out)) out else null;
     }
 
     fn nestedObject(r: Reader, name: []const u8) !Object {
-        const v = r.o.get(name) orelse return r.bad(name);
-        return if (v == .object) v.object else r.bad(name);
+        return cf.object(r.o.get(name) orelse return r.bad(name)) catch return r.bad(name);
     }
 
     fn whole(r: Reader, name: []const u8) !u32 {
-        const v = r.o.get(name) orelse return r.bad(name);
-        if (v != .integer) return r.bad(name);
-        return std.math.cast(u32, v.integer) orelse r.bad(name);
+        return cf.int(u32, r.o, name, .{ .min = 0, .max = std.math.maxInt(u32) }) catch return r.bad(name);
     }
 
     fn count(r: Reader, name: []const u8) !u32 {
-        const n = try r.whole(name);
-        return if (n == 0) r.bad(name) else n;
+        return cf.int(u32, r.o, name, config_fields.positive_u32) catch return r.bad(name);
     }
 
     fn number(r: Reader, name: []const u8) !f64 {
-        return value(r.o.get(name) orelse return r.bad(name)) orelse r.bad(name);
+        const out = cf.floatField(r.o, name) catch return r.bad(name);
+        return if (std.math.isFinite(out)) out else r.bad(name);
     }
 
     fn flag(r: Reader, name: []const u8) !bool {
-        const v = r.o.get(name) orelse return r.bad(name);
-        return if (v == .bool) v.bool else r.bad(name);
+        return cf.flag(r.o, name) catch return r.bad(name);
     }
 
     /// The unscaled rope's base, the same wherever the config says it.

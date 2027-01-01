@@ -1,5 +1,7 @@
 //! GLM-5.3-Flash's DFlash2 drafter config: incoai's five-tap contract read into the shared draft Config.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.GlmDflash2Schema);
 const draft = @import("dflash").config;
 
 pub const repository = "incoai/GLM-5.3-Flash-DFlash2";
@@ -99,33 +101,24 @@ pub fn bind(c: Config, t: Target) Refusal!void {
 }
 
 fn object(v: std.json.Value) Refusal!std.json.ObjectMap {
-    return if (v == .object) v.object else error.GlmDflash2Schema;
+    return cf.object(v);
 }
 
 fn integer(o: std.json.ObjectMap, name: []const u8) Refusal!u32 {
-    const v = o.get(name) orelse return error.GlmDflash2Schema;
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.GlmDflash2Schema;
-    return @intCast(v.integer);
+    return cf.int(u32, o, name, .{ .min = 0, .max = std.math.maxInt(u32) });
 }
 
 fn number(o: std.json.ObjectMap, name: []const u8) Refusal!f64 {
-    const v = o.get(name) orelse return error.GlmDflash2Schema;
-    const value: f64 = switch (v) {
-        .integer => |n| @floatFromInt(n),
-        .float => |n| n,
-        else => return error.GlmDflash2Schema,
-    };
+    const value = try cf.floatField(o, name);
     return if (std.math.isFinite(value)) value else error.GlmDflash2Schema;
 }
 
 fn text(o: std.json.ObjectMap, name: []const u8, wanted: []const u8) Refusal!void {
-    const v = o.get(name) orelse return error.GlmDflash2Schema;
-    if (v != .string or !std.mem.eql(u8, v.string, wanted)) return error.GlmDflash2Schema;
+    if (!std.mem.eql(u8, try cf.string(o, name), wanted)) return error.GlmDflash2Schema;
 }
 
 fn flag(o: std.json.ObjectMap, name: []const u8, wanted: bool) Refusal!void {
-    const v = o.get(name) orelse return error.GlmDflash2Schema;
-    if (v != .bool or v.bool != wanted) return error.GlmDflash2Schema;
+    if ((try cf.flag(o, name)) != wanted) return error.GlmDflash2Schema;
 }
 
 /// The drafter's `config.json` text as incoai's five-tap contract, or the field that is not.
