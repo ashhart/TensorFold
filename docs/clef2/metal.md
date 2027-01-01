@@ -10,7 +10,6 @@ I used the same BF16 checkpoint at `0fe0dd34811ce7402715d7f37ea48ae3147394df` on
 
 ```sh
 zig build native -Doptimize=ReleaseFast -j8
-unset TF_QWEN4_Q8_BACKBONE
 TF_METAL4=1 zig-out/native/bin/tensorfold-native serve "$MODEL" \
   --name Cloudflare/clef-2 --host 127.0.0.1 --port 8888 --no-update-check \
   --parallel 1 --context 8192 --no-drafts --vision

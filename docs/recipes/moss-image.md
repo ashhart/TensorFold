@@ -112,7 +112,7 @@ It fails otherwise, and `reference.zig`'s tests check that a planted mismatch fa
 - the attentions: the transformer's three forms and `me_attention`.
 
 The steps are checked output by output at the bf16 points the publisher's torch code rounds at. Each output must
-lie in the range its fp32 steps allow, with Metal's error bounds for the `precise::` calls and fast-math division. Each
+lie in the range its fp32 steps allow, with Metal's error bounds for the `precise::` calls and IEEE-754 division. Each
 of 16 controls drops or adds one rounding point (the last adds bf16 rounding to the DeltaNet's state), and gate 3 must
 catch each.
 

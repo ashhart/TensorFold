@@ -12,7 +12,7 @@ import cuda_unit_sass as sc  # noqa: E402
 CATALOG = """pub const torch_flags = [_][]const u8{ "-D__CUDA_NO_HALF_OPERATORS__", "-std=c++20" };
 const glue = &[_][]const u8{ "-O3", "--fmad=false" };
 pub const kernels = [_]Kernel{
-    .{ .name = "fast", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 86 },
+    .{ .name = "fast", .flags = &.{ "-O3", "-lineinfo" }, .min_sm = 86 },
     .{ .name = "fast_alt", .src = "fast", .flags = &.{ "-O3", "-DALT" } },
     .{ .name = "mma", .flags = glue, .arch_specific = true },
     .{ .name = "volta", .flags = &.{"-O3"}, .min_sm = 70, .max_sm = 70 },
@@ -102,7 +102,7 @@ class CommandTest(unittest.TestCase):
     def test_the_image_flags_and_its_lowest_sm(self):
         cmd = self.cmd("fast", "80,86,121")
         torch = ["-D__CUDA_NO_HALF_OPERATORS__", "-std=c++20"]
-        self.assertEqual(cmd[1:6], ["-fatbin", *torch, "-O3", "--use_fast_math"])
+        self.assertEqual(cmd[1:6], ["-fatbin", *torch, "-O3", "-lineinfo"])
         self.assertEqual([a for a in cmd if a.startswith("-gencode")],
                          ["-gencode=arch=compute_86,code=sm_86", "-gencode=arch=compute_121,code=sm_121"])
         self.assertEqual(cmd[-1], f"{self.tree}/zig/kernels/cuda/fast.cu")

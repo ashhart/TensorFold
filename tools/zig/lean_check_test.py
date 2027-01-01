@@ -47,7 +47,7 @@ class DirectGetenv(unittest.TestCase):
             ("zig/src/core/profile.zig", "const raw = std.c.getenv(entry(id).name());\n"),
             ("zig/src/platform/sys.zig", "return std.mem.span(c.getenv(name) orelse return null);\n"),
             ("zig/src/platform/win_c.zig", "const wide = getenv(key) orelse return null;\n"),
-            ("zig/src/a.zig", 'const a = std.c.getenv("NCCL_DEBUG") orelse std.c.getenv("XPU_A8_BITS");\n'),
+            ("zig/src/a.zig", 'const a = std.c.getenv("NCCL_DEBUG") orelse std.c.getenv("ROCR_VISIBLE_DEVICES");\n'),
             ("zig/src/a.zig", '// std.c.getenv("TF_NEW_KNOB") is read once\n'),
             ("tools/zig/a.py", 'x = os.getenv("TF_NEW_KNOB")\n'),
         )

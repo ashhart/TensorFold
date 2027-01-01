@@ -13,7 +13,7 @@ tools/zig/cuda_sass_compare.py is the identity gate: it qualifies a change only 
 is changed, added or removed. This tool is for a change that adds named kernels to a unit and
 must leave every existing function's instructions as they were.
 
-    python3 tools/cuda_unit_sass.py --base ../main --head . --unit qwen35_kv8 --unit qwen35 \
+    python3 tools/cuda_unit_sass.py --base ../main --head . --unit qwen35 \
         --new tf_q35_attn_rows8_w2_whole --nvcc /opt/cuda/bin/nvcc
 """
 from __future__ import annotations

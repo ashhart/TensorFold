@@ -68,8 +68,8 @@ for `zig/tests/hip/aotriton_test.zig`. See each subcommand's `--help`.
 The qualified path is BF16 on gfx1201, with one rank, up to four
 independent shared lanes and exact verification windows through 32
 rows. Copy drafts are supported; the checkpoint's separate MTP head,
-tensor parallelism, fp8 KV, Sliding Weights and YaRN are not qualified
-and their dedicated flags are refused. Custom HIP kernel-policy
+tensor parallelism, Sliding Weights and YaRN are not qualified
+and their dedicated flags are refused; KV cache is verbatim BF16 only. Custom HIP kernel-policy
 profiles have not been qualified; use the settings above.
 
 Prompt caching uses the shared core Store. Default retention is at
