@@ -1,6 +1,7 @@
 //! Zero-copy unified-memory Metal page alignment, residency validation, and grouped routing plan for Qwen4 MoE.
 const std = @import("std");
 pub const oracle = @import("metal_safetensors_moe_oracle.zig");
+pub const prefill_tiles = @import("moe_prefill_tile_plan.zig");
 
 pub const page_size: u64 = 16384;
 pub const decode_tile_pairs: usize = 1;
