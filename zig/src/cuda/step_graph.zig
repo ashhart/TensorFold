@@ -91,12 +91,32 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
             try c.words.append(c.gpa.?, v);
         }
 
-        /// Every u64 of a struct of u64s and such structs, in field order.
-        pub fn fields(c: *Self, v: anytype) !void {
+        /// Flattened u64 word count of a struct of u64s and nested structs.
+        fn fieldWordCount(comptime T: type) usize {
+            var total: usize = 0;
+            inline for (@typeInfo(T).@"struct".field_names) |name| {
+                const FT = @FieldType(T, name);
+                total += switch (@typeInfo(FT)) {
+                    .@"struct" => fieldWordCount(FT),
+                    else => 1,
+                };
+            }
+            return total;
+        }
+
+        fn appendFieldsAssumeCapacity(c: *Self, v: anytype) void {
             inline for (@typeInfo(@TypeOf(v)).@"struct".field_names) |name| switch (@typeInfo(@TypeOf(@field(v, name)))) {
-                .@"struct" => try c.fields(@field(v, name)),
-                else => try c.word(@as(u64, @field(v, name))),
+                .@"struct" => c.appendFieldsAssumeCapacity(@field(v, name)),
+                else => c.words.appendAssumeCapacity(@as(u64, @field(v, name))),
             };
+        }
+
+        /// Every u64 of a struct of u64s and such structs, in field order, with a single capacity reservation.
+        pub fn fields(c: *Self, v: anytype) !void {
+            const count = comptime fieldWordCount(@TypeOf(v));
+            if (count == 0) return;
+            try c.words.ensureUnusedCapacity(c.gpa.?, count);
+            c.appendFieldsAssumeCapacity(v);
         }
 
         /// Runs the keyed step from its graph (replayed or captured on `need[kind]`th sighting); false: plain.
@@ -451,4 +471,84 @@ test "step graph cache: capture fallback, resident replay and shape changes" {
     try c2.word(22);
     try t.expect(!try c2.run(s, OkStep{}));
     try t.expectEqual(launches + 4, Fake.launches);
+}
+
+test "step graph cache: fields reserves exact nested capacity in one allocation and stays atomic on OOM" {
+    const t = std.testing;
+    const Nested = struct {
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        inner: struct {
+            e: usize,
+            f: u32,
+            g: u64,
+            h: u64,
+            deep: struct {
+                i: u16,
+                j: u64,
+                k: u32,
+                l: u64,
+            },
+        },
+        tail: struct {
+            m: u8,
+            n: u16,
+            o: u32,
+            p: u64,
+            q: u64,
+            r: u64,
+            s: u64,
+            z: u64,
+        },
+    };
+    const sample: Nested = .{
+        .a = 10,
+        .b = 20,
+        .c = 30,
+        .d = 40,
+        .inner = .{
+            .e = 50,
+            .f = 60,
+            .g = 70,
+            .h = 80,
+            .deep = .{ .i = 90, .j = 100, .k = 110, .l = 120 },
+        },
+        .tail = .{ .m = 130, .n = 140, .o = 150, .p = 160, .q = 170, .r = 180, .s = 190, .z = 200 },
+    };
+
+    var c_opt: Cache(TestKind, "test") = .{};
+    defer c_opt.clear();
+    try c_opt.begin(t.allocator, .two);
+    // Fill initial ArrayList capacity completely so the next fields() call must grow regardless of platform slab size.
+    const pad_count = c_opt.words.capacity - c_opt.words.items.len;
+    for (0..pad_count) |_| try c_opt.word(99);
+    const before_len = c_opt.words.items.len;
+
+    var c_ref: Cache(TestKind, "test") = .{};
+    defer c_ref.clear();
+    try c_ref.begin(t.allocator, .two);
+    for (0..pad_count) |_| try c_ref.word(99);
+    for ([_]u64{ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200 }) |w| {
+        try c_ref.word(w);
+    }
+
+    {
+        var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0, .resize_fail_index = 0 });
+        c_opt.gpa = failing.allocator();
+        defer c_opt.gpa = t.allocator;
+        try t.expectError(error.OutOfMemory, c_opt.fields(sample));
+        try t.expectEqual(before_len, c_opt.words.items.len);
+        try t.expectEqual(@as(u64, @backingInt(TestKind.two)), c_opt.words.items[0]);
+    }
+    {
+        // Only a single growth allocation is allowed for all 20 nested fields (exceeds single incremental step).
+        var one_alloc = t.FailingAllocator.init(t.allocator, .{ .fail_index = 1, .resize_fail_index = 0 });
+        c_opt.gpa = one_alloc.allocator();
+        defer c_opt.gpa = t.allocator;
+        try c_opt.fields(sample);
+        try t.expectEqual(@as(usize, 1), one_alloc.alloc_index);
+    }
+    try t.expectEqualSlices(u64, c_ref.words.items, c_opt.words.items);
 }

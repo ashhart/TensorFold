@@ -91,6 +91,7 @@ pub fn Session(comptime Ops: type, comptime Model: type) type {
             const block_elems = try std.math.mul(usize, cfg.max_batch, cfg.max_blocks_per_seq);
             const block_table_scratch = try gpa.alloc(u32, block_elems);
             errdefer gpa.free(block_table_scratch);
+            for (block_table_scratch, 0..) |*slot_id, idx| slot_id.* = @intCast(idx);
             const seed_tokens_scratch = try gpa.alloc(u32, cfg.max_batch);
             errdefer gpa.free(seed_tokens_scratch);
             const lagged_tokens_scratch = try gpa.alloc(u32, cfg.max_batch);
@@ -126,12 +127,17 @@ pub fn Session(comptime Ops: type, comptime Model: type) type {
             return end < std.math.maxInt(u32);
         }
 
+        const turn_emitted_prealloc_cap: usize = 4096;
+
         pub fn configureTurn(self: *Self, specs: []const LaneSpec) !void {
             if (specs.len == 0 or specs.len > self.ring.layout.max_batch) return error.InvalidBatchSize;
+            var expected_emitted: usize = 0;
             for (specs) |sp| {
                 if (!headroom(sp.initial_kv_pos, sp.max_tokens) or !headroom(sp.initial_seq_len, sp.max_tokens))
                     return error.PositionOverflow;
+                expected_emitted = @min(expected_emitted +| @as(usize, sp.max_tokens), turn_emitted_prealloc_cap);
             }
+            try self.emitted.ensureTotalCapacity(self.gpa, expected_emitted);
             self.emitted.clearRetainingCapacity();
             for (specs, 0..) |sp, i| {
                 self.lanes[i] = .{
@@ -156,14 +162,10 @@ pub fn Session(comptime Ops: type, comptime Model: type) type {
         }
 
         fn buildInputs(self: *Self, batch: usize) void {
-            const blocks = self.ring.layout.max_blocks_per_seq;
             for (0..batch) |i| {
                 const lane = self.lanes[i];
                 self.positions_scratch[i] = lane.kv_pos;
                 self.seq_lens_scratch[i] = lane.seq_len;
-                for (0..blocks) |b| {
-                    self.block_table_scratch[i * blocks + b] = @intCast(i * blocks + b);
-                }
             }
         }
 

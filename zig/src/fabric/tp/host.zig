@@ -8,6 +8,8 @@ const Op = collective.Op;
 const Error = collective.Error;
 
 pub const max_ranks = 8;
+pub const fast_spins: u32 = 64;
+pub const clock_stride: u32 = 64;
 
 pub const Call = enum(u8) { none, all_reduce, all_gather, all_gather_v, exchange, barrier };
 
@@ -58,15 +60,50 @@ pub const Group = struct {
             _ = g.generation.fetchAdd(1, .acq_rel);
             return if (g.aborted.load(.acquire)) error.Aborted else {};
         }
-        const t0 = now();
-        while (g.generation.load(.acquire) == gen) {
-            if (g.aborted.load(.acquire)) return error.Aborted;
-            if (now() - t0 > g.timeout_ns) return error.Timeout;
-            std.Thread.yield() catch {};
-        }
+        const Ctx = struct {
+            g: *const Group,
+            gen: u32,
+            fn done(c: @This()) bool {
+                return c.g.generation.load(.acquire) != c.gen;
+            }
+        };
+        try waitUntil(g, Ctx{ .g = g, .gen = gen }, Ctx.done, now);
         if (g.aborted.load(.acquire)) return error.Aborted;
     }
 };
+
+/// Bounded spin-then-yield wait with deferred monotonic clock checks to avoid per-iteration syscalls.
+pub fn waitUntil(
+    g: *const Group,
+    ctx: anytype,
+    comptime ready: fn (@TypeOf(ctx)) bool,
+    comptime clockNow: fn () u64,
+) Error!void {
+    if (ready(ctx)) return;
+    if (g.aborted.load(.acquire)) return error.Aborted;
+    if (g.timeout_ns == 0) return error.Timeout;
+    var spins: u32 = 0;
+    var yields: u32 = 0;
+    var t0: ?u64 = null;
+    while (!ready(ctx)) {
+        if (g.aborted.load(.acquire)) return error.Aborted;
+        if (spins < fast_spins) {
+            spins += 1;
+            std.atomic.spinLoopHint();
+            continue;
+        }
+        if (yields % clock_stride == 0) {
+            const cur = clockNow();
+            if (t0) |start| {
+                if (cur -| start > g.timeout_ns) return error.Timeout;
+            } else {
+                t0 = cur;
+            }
+        }
+        yields +%= 1;
+        std.Thread.yield() catch {};
+    }
+}
 
 pub fn now() u64 {
     var ts: std.c.timespec = undefined;
@@ -223,13 +260,18 @@ pub const Rank = struct {
         const g = self.group;
         try collective.checkPeer(self.me, g.world, peer);
         const slot = &g.slots[peer][self.me];
-        const t0 = now();
-        var src = slot.buf.load(.acquire);
-        while (src == 0) : (src = slot.buf.load(.acquire)) {
-            if (g.aborted.load(.acquire)) return error.Aborted;
-            if (now() - t0 > g.timeout_ns) return error.Timeout;
-            std.Thread.yield() catch {};
-        }
+        var src: DevicePtr = 0;
+        const Ready = struct {
+            slot: *const Slot,
+            out: *DevicePtr,
+            fn done(c: @This()) bool {
+                const v = c.slot.buf.load(.acquire);
+                if (v == 0) return false;
+                c.out.* = v;
+                return true;
+            }
+        };
+        try waitUntil(g, Ready{ .slot = slot, .out = &src }, Ready.done, now);
         const n = count * t.size();
         if (slot.bytes != n) {
             abort(self);
@@ -240,12 +282,14 @@ pub const Rank = struct {
     }
 
     fn waitFor(g: *Group, flag: *std.atomic.Value(bool), want: bool) Error!void {
-        const t0 = now();
-        while (flag.load(.acquire) != want) {
-            if (g.aborted.load(.acquire)) return error.Aborted;
-            if (now() - t0 > g.timeout_ns) return error.Timeout;
-            std.Thread.yield() catch {};
-        }
+        const Ready = struct {
+            flag: *const std.atomic.Value(bool),
+            want: bool,
+            fn done(c: @This()) bool {
+                return c.flag.load(.acquire) == c.want;
+            }
+        };
+        try waitUntil(g, Ready{ .flag = flag, .want = want }, Ready.done, now);
     }
 
     fn barrier(ptr: *anyopaque) Error!void {

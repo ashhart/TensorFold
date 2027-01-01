@@ -3,6 +3,7 @@ const std = @import("std");
 const js = @import("core").joint_schema;
 const Driver = @import("cuda").Driver;
 const DeviceBuffer = @import("cuda").DeviceBuffer;
+const HostBuffer = @import("cuda").HostBuffer;
 const Stream = @import("cuda").Stream;
 const Fns = @import("launch.zig").Fns;
 const Blas = @import("blas.zig").Blas;
@@ -24,6 +25,8 @@ pub const Head = struct {
     table: u64,
     row_major: bool = false,
     vocab: usize,
+    /// Persistent pinned staging buffer for async D2H readout logits; quarantined via copy_source on failed wait.
+    logits_stage: ?HostBuffer = null,
 
     /// The head over uploaded weights (it owns them now), with its scratch: `plan.bytes(cfg, bounds, 0)` bytes.
     pub fn init(gpa: std.mem.Allocator, d: *const Driver, w: weights.Weights, bounds: plan.Bounds, table: u64, vocab: usize) !*Head {
@@ -40,6 +43,7 @@ pub const Head = struct {
     }
 
     pub fn deinit(h: *Head) void {
+        if (h.logits_stage) |*stage| stage.free();
         h.scratch.free();
         h.blas.deinit();
         h.fns.unload();
