@@ -137,7 +137,7 @@ pub const Metal = struct {
             .max_ctx = capacity,
         }, mtp_on);
         errdefer state.deinit();
-        var scratch = try round.Scratch.initEx(device, &c, prefillRowsEx(&c, graph.model.has_exl3), capacity, graph.model.has_exl3);
+        var scratch = try round.Scratch.initExFq2(device, &c, prefillRowsEx(&c, graph.model.has_exl3), capacity, graph.model.has_exl3, graph.model.has_fitq2);
         errdefer scratch.deinit();
         const slots = try a.alloc(Slot, streams);
         errdefer a.free(slots);
@@ -445,7 +445,7 @@ pub const Metal = struct {
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
         const m = fromPtr(ptr);
         if (windows.len != out.len or windows.len > m.slots.len) return error.NemochonkWindow;
-        if (windows.len == 1 and windows[0].rows() <= window) return tree_mod.verifyTree(m, windows[0], out[0]);
+        if (!m.graph.model.has_fitq2 and windows.len == 1 and windows[0].rows() <= window) return tree_mod.verifyTree(m, windows[0], out[0]);
         const tree_idx = try prefill_mod.findTreeWindow(windows);
         var segments: [8]round.Segment = undefined;
         var lin_wins: [8]be.Window = undefined;

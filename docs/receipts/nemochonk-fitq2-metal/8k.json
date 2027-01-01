@@ -1,0 +1,34 @@
+{
+  "cache_state": "cold",
+  "checkpoint_id": "Mia-AiLab/NemoChonk-Flash-422B-A24B-Preview-FITQ2-3.5bpw@382e7a98a2a53b4e49c1c2e84782aa638bafaaef",
+  "chip": "apple-m5-ultra",
+  "chunk": 4096,
+  "chunk_invariance": "0/262144",
+  "command": "tf-nemochonk-check --bench --chunk 4096 --prefill 8192",
+  "git": {
+    "base_sha": "95723eff10d9978374aabb627e2933ca70f19298",
+    "head_sha": "6476f8a7ae4657e5f91fb2b0ce2245e0a6bf8a81",
+    "worktree_dirty": false
+  },
+  "kl": 0.0,
+  "prefill_tokens": 8192,
+  "receipt_class": "cold-prefill",
+  "runs": [
+    {
+      "index": 1,
+      "ms": 12382.8,
+      "tok_s": 661.6
+    },
+    {
+      "index": 2,
+      "ms": 12384.4,
+      "tok_s": 661.5
+    }
+  ],
+  "summary": {
+    "index": 2,
+    "ms": 12384.4,
+    "tok_s": 661.5
+  },
+  "top1_agreement": "100%"
+}

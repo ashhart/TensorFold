@@ -112,8 +112,8 @@ pub const entries = [_]Entry{
     .{ .model_type = "bailing_moe_v3_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128", "tfq6", "exl3", "fitq" }, .drafter = true, .vision = true },
     .{ .model_type = "llada3_moe", .route = .ling, .formats = &.{ "bf16", "fp8-block128", "tfq6", "exl3", "fitq" }, .drafter = true, .vision = true },
     .{ .model_type = "llada3_moe_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128", "tfq6", "exl3", "fitq" }, .drafter = true, .vision = true },
-    .{ .model_type = "mistral_large5", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
-    .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3" } },
+    .{ .model_type = "mistral_large5", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3", "fitq" } },
+    .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "exl3", "fitq" } },
     .{ .model_type = "muse_glimmer", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
     .{ .model_type = "muse_glimmer_text", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
     .{ .model_type = "glm_loop", .route = .glm_loop, .formats = &.{ "mxfp8", "bf16" }, .vision = true },
@@ -344,8 +344,8 @@ test "Metal capabilities: Ling admits BF16, FP8 block-128, EXL3, and FITQ with d
     }
 }
 
-test "Metal capabilities: NemoChonk admits MXFP4, MXFP8, BF16, and EXL3 without unimplemented tfq6" {
-    const want: []const []const u8 = &.{ "mxfp4", "mxfp8", "bf16", "exl3" };
+test "Metal capabilities: NemoChonk admits MXFP4, MXFP8, BF16, EXL3, and FITQ without unimplemented tfq6" {
+    const want: []const []const u8 = &.{ "mxfp4", "mxfp8", "bf16", "exl3", "fitq" };
     for ([_][]const u8{ "mistral_large5", "nemochonk" }) |mt| {
         const e = find(mt).?;
         try std.testing.expectEqual(Route.nemochonk, e.route);

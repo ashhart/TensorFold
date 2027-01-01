@@ -59,6 +59,7 @@ pub const nemochonk_kernels = [_][]const u8{
     "dflash2.metal",
     "dflash2_lbf11.metal",
     "vision.metal",
+    "fitq2_bridge.metal",
 };
 
 /// GLM-5.4 (glm_loop) kernels: one metallib, sharing gl_common.h.

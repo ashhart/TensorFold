@@ -330,7 +330,8 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const use_shortlist = use_dflash2 and (env.read(bool, "TF_NEMOCHONK_DFLASH2_SHORTLIST", true) catch true);
     const prefer_lbf11_nax = env.read(bool, "TF_NEMOCHONK_DFLASH2_LBF11_NAX", true) catch true;
     const use_tree = env.read(bool, "TF_NEMOCHONK_DFLASH2_TREE", true) catch true;
-    const use_mtp = o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
+    const is_fitq2 = tf.fitq.v2.isDir(io, o.dir) catch false;
+    const use_mtp = !is_fitq2 and o.drafts and !use_dflash2 and (env.read(bool, "TF_NEMOCHONK_MTP", c.mtp != null) catch (c.mtp != null));
     const def_priv = defaultPrivateExperts();
     const private_experts = env.read(bool, "TF_NEMOCHONK_PRIVATE_EXPERTS", def_priv) catch def_priv;
 
@@ -348,18 +349,26 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         defer load_pool.pop();
         const load_q = try gpu.device.queue();
         defer load_q.deinit();
-        h.shards = try family.shards.Shards.openWith(gpa, io, gpu.device, o.dir, load_vis, private_experts);
-        h.graph = try family.graph.Graph.load(gpa, io, o.dir, gpu.device, load_q, h.shards.?.source(), .{
-            .load_mtp = use_mtp,
-            .build_shortlist = use_shortlist,
-            .load_vision = load_vis,
-            .private_experts = private_experts,
-            .compact_experts = compact_experts,
-            .lbf11_k = &gpu.k,
-        });
-        if (!h.graph.?.model.usesShards()) {
-            h.shards.?.deinit();
-            h.shards = null;
+        if (is_fitq2) {
+            h.graph = try family.graph.Graph.loadFitq2(gpa, io, o.dir, gpu.device, load_q, gpu.lib, .{
+                .load_mtp = false,
+                .load_vision = load_vis,
+                .private_experts = false,
+            });
+        } else {
+            h.shards = try family.shards.Shards.openWith(gpa, io, gpu.device, o.dir, load_vis, private_experts);
+            h.graph = try family.graph.Graph.load(gpa, io, o.dir, gpu.device, load_q, h.shards.?.source(), .{
+                .load_mtp = use_mtp,
+                .build_shortlist = use_shortlist,
+                .load_vision = load_vis,
+                .private_experts = private_experts,
+                .compact_experts = compact_experts,
+                .lbf11_k = &gpu.k,
+            });
+            if (!h.graph.?.model.usesShards()) {
+                h.shards.?.deinit();
+                h.shards = null;
+            }
         }
     }
 
@@ -412,7 +421,10 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
     const has_exl3 = h.graph.?.model.has_exl3;
-    const policy = if (has_exl3)
+    const has_fitq2 = h.graph.?.model.has_fitq2;
+    const policy = if (has_fitq2)
+        "Mistral 5 native Metal (FITQ 2.0 exact decode and prefill, exact BF16 KV)"
+    else if (has_exl3)
         "Mistral 5 native Metal (4.0/3.0 bpw EXL3 dense+pruned MoE, exact BF16 KV)"
     else if (compact_experts)
         "Mistral 5 native Metal (experimental compact experts; W2 arithmetic differs)"

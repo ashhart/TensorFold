@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemochonk(metal): add FITQ 2.0 exact Metal 3.2 decode and Metal 4.0 INT8 NAX prefill (#12868)
 - Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
 
 - CUDA UTQ: share fused dense descriptor planner and enforce shared-memory launch guards before `cuLaunchKernel` (Refs #6939, #13033).

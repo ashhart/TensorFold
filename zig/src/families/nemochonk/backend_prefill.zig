@@ -40,7 +40,7 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
     }
     const base_cap = backend.prefillRowsEx(&m.graph.c, m.graph.model.has_exl3);
     // Keep EXL3 background warm-turn passes <=256 rows so arriving foreground requests yield quickly.
-    const chunk_cap = if (m.graph.model.has_exl3 and s.yield_check != null) @min(base_cap, @as(u32, 256)) else base_cap;
+    const chunk_cap = if (m.graph.model.has_fitq2) @min(base_cap, @as(u32, 2048)) else if (m.graph.model.has_exl3 and s.yield_check != null) @min(base_cap, @as(u32, 256)) else base_cap;
     var end = @min(s.prompt_len, pos + @min(chunk_cap, if (max_rows == 0) chunk_cap else max_rows));
     for (s.chunks) |cut| if (cut > pos) {
         end = @min(end, cut);

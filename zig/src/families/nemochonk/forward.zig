@@ -5,6 +5,8 @@ const config = @import("config.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const layer = @import("layer.zig");
+const layer_fq2 = @import("layer_fitq2.zig");
+const layer_fq2_conc = @import("layer_fitq2_concurrent.zig");
 const layer_tree = @import("layer_tree.zig");
 const taps_mod = @import("taps.zig");
 const State = @import("state.zig").State;
@@ -70,6 +72,7 @@ pub fn encodeTarget(
     sync(e);
 
     const last_block: u32 = opts.stop_after_block orelse (c.num_blocks - 1);
+    var fq2_dense_idx: usize = 0;
 
     for (0..last_block + 1) |bi_usize| {
         const bi: u32 = @intCast(bi_usize);
@@ -80,11 +83,19 @@ pub fn encodeTarget(
         var last_extra: ?Ref = null;
 
         // Fast concurrent Mixer || Routed Latent Shortcut MoE path for decode & MTP verify (rows <= 15)!
-        if (is_concurrent and blk.ffn == .moe) {
+        if (is_concurrent and blk.ffn == .moe and (!m.has_fitq2 or rows <= 4)) {
             const fc = blk.ffn_conn.?;
             const fn_w = blk.ffn_norm.?;
             const moe = &blk.ffn.moe;
-            switch (blk.mixer) {
+            if (m.has_fitq2) {
+                switch (blk.mixer) {
+                    .gdp => |*g| layer_fq2_conc.runGdpMoeConcurrent(m, x, e, blk.spec.gdp_idx, g, blk.attn_conn, fc, fn_w, blk.spec.moe_idx, moe, rows),
+                    .dsa => |*d| {
+                        const arena = st.dsa[blk.spec.dsa_idx];
+                        layer_fq2_conc.runDsaMoeConcurrent(m, x, e, blk.spec.dsa_idx, d, arena.kv, arena.ix, sc.ref("mrows"), sc.max_pos, blk.spec.use_sparse, blk.attn_conn, fc, fn_w, blk.spec.moe_idx, moe, rows);
+                    },
+                }
+            } else switch (blk.mixer) {
                 .gdp => |*g| layer.runGdpMoeConcurrent(x, e, blk.spec.gdp_idx, g, blk.attn_conn, fc, fn_w, moe, wide_args),
                 .dsa => |*d| {
                     const arena = st.dsa[blk.spec.dsa_idx];
@@ -132,10 +143,10 @@ pub fn encodeTarget(
         } else {
             // Mixer (GDP or DSA)
             switch (blk.mixer) {
-                .gdp => |*g| layer.runGdp(x, e, blk.spec.gdp_idx, g),
+                .gdp => |*g| if (m.has_fitq2) layer_fq2.runGdp(m, x, e, blk.spec.gdp_idx, g) else layer.runGdp(x, e, blk.spec.gdp_idx, g),
                 .dsa => |*d| {
                     const arena = st.dsa[blk.spec.dsa_idx];
-                    layer.runDsa(x, e, d, arena.kv, arena.ix, sc.ref("mrows"), rows, sc.max_pos, blk.spec.use_sparse);
+                    if (m.has_fitq2) layer_fq2.runDsa(m, x, e, blk.spec.dsa_idx, d, arena.kv, arena.ix, sc.ref("mrows"), rows, sc.max_pos, blk.spec.use_sparse) else layer.runDsa(x, e, d, arena.kv, arena.ix, sc.ref("mrows"), rows, sc.max_pos, blk.spec.use_sparse);
                 },
             }
             sync(e);
@@ -157,12 +168,13 @@ pub fn encodeTarget(
                 sync(e);
                 switch (blk.ffn) {
                     .dense => |*df| {
-                        layer.runDenseFfn(x, e, df, rows);
+                        if (m.has_fitq2) layer_fq2.runDenseFfn(m, x, e, fq2_dense_idx, rows) else layer.runDenseFfn(x, e, df, rows);
+                        fq2_dense_idx += 1;
                         last_upd = sc.ref("f_out");
                         last_extra = null;
                     },
                     .moe => |*moe| {
-                        layer.runMoe(x, e, moe, rows);
+                        if (m.has_fitq2) layer_fq2.runMoe(m, x, e, blk.spec.moe_idx, moe, rows) else layer.runMoe(x, e, moe, rows);
                         last_upd = sc.ref("f_out");
                         last_extra = sc.ref("s_out");
                     },
@@ -179,7 +191,7 @@ pub fn encodeTarget(
             const nxt_has_sc = (nxt.ffn == .moe and nxt.ffn.moe.shortcut_read_logit != null);
             const nxt_snw: ?Ref = if (nxt_has_sc) nxt.ffn.moe.shortcut_norm else null;
             const nxt_srd: [3]f32 = if (nxt_has_sc) nxt.ffn.moe.shortcut_rd else .{ 0, 0, 0 };
-            k.wideWriteReadFast(e, sc.ref("streams"), last_upd, last_extra, nxt.attn_norm, sc.ref("x_mixer"), nxt_snw, if (nxt_has_sc) sc.ref("x_shortcut") else null, sc.ref("x_mixer_aux"), if (nxt_has_sc) sc.ref("x_shortcut_aux") else null, .{
+            const nxt_args = kernels.WideFastArgs{
                 .D = H,
                 .rows = rows,
                 .eps = c.norm_eps,
@@ -188,7 +200,12 @@ pub fn encodeTarget(
                 .rt = last_conn.rt,
                 .f1 = nxt.attn_conn.rd,
                 .f2 = nxt_srd,
-            });
+            };
+            if (m.fitq2 != null and rows <= 4 and H <= 8192 and H % 8 == 0) {
+                layer_fq2.wideWriteReadFastDec(m, e, sc.ref("streams"), last_upd, last_extra, nxt.attn_norm, sc.ref("x_mixer"), nxt_snw, if (nxt_has_sc) sc.ref("x_shortcut") else null, sc.ref("x_mixer_aux"), if (nxt_has_sc) sc.ref("x_shortcut_aux") else null, nxt_args);
+            } else {
+                k.wideWriteReadFast(e, sc.ref("streams"), last_upd, last_extra, nxt.attn_norm, sc.ref("x_mixer"), nxt_snw, if (nxt_has_sc) sc.ref("x_shortcut") else null, sc.ref("x_mixer_aux"), if (nxt_has_sc) sc.ref("x_shortcut_aux") else null, nxt_args);
+            }
             sync(e);
             if (opts.taps) |tc| if (tc.plan.slotOf(bi)) |slot_k| {
                 if (tc.raw_readout) taps_mod.encodeTapReadout(tc, e, sc.ref("streams"), m.head.read_sc, rows, H, slot_k) else taps_mod.encodeTap(tc, e, sc.ref("x_mixer"), rows, H, slot_k);
@@ -219,7 +236,11 @@ pub fn encodeTarget(
     if (lr > 0) {
         const row0 = rows - lr;
         const h_ref = sc.ref("h_final").at(@as(usize, row0) * H * 2);
-        if (opts.logits_only_argmax and lr <= 16) {
+        if (m.has_fitq2) {
+            layer_fq2.runLmHead(m, x, e, h_ref, sc.ref("logits"), lr);
+            sync(e);
+            if (!opts.skip_argmax) k.argmaxF32(e, sc.ref("logits"), sc.ref("argmax_part"), sc.ref("tokens"), lr, c.vocab);
+        } else if (opts.logits_only_argmax and lr <= 16) {
             const h_aux: ?Ref = if (use_aux and lr == rows) sc.ref("h_final_aux") else null;
             k.lmheadSampleEx(e, h_ref, h_aux, x.auxMode(lr), m.head.lm_head, sc.ref("argmax_part"), sc.ref("tokens"), lr, H, c.vocab, sc.ref("lbf11_xp"), opts.sample_args);
         } else {

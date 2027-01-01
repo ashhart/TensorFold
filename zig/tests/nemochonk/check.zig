@@ -186,17 +186,25 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingModelDir;
     };
     const cfg = try nc.config.Config.loadFromDir(gpa, io, model_dir);
-    var shards: ?nc.shards.Shards = try nc.shards.Shards.open(gpa, io, device, model_dir, private_experts);
+    var shards: ?nc.shards.Shards = null;
     defer if (shards) |*sh| sh.deinit();
-
+    const is_fitq2 = (std.Io.Dir.cwd().statFile(io, try std.fs.path.join(gpa, &.{ model_dir, "fitq_manifest.json" }), .{}) catch null) != null;
     const load_q = try device.queue();
-    var model = try nc.weights.Model.load(gpa, device, load_q, cfg, shards.?.source(), .{
-        .load_mtp = true,
-        .private_experts = private_experts,
+    var model = if (is_fitq2) try nc.weights_fitq2.load(gpa, io, model_dir, device, load_q, lib, cfg, .{
+        .load_mtp = false,
+        .private_experts = false,
         .dir = model_dir,
         .io = io,
-        .lbf11_k = &k,
-    });
+    }) else blk: {
+        shards = try nc.shards.Shards.open(gpa, io, device, model_dir, private_experts);
+        break :blk try nc.weights.Model.load(gpa, device, load_q, cfg, shards.?.source(), .{
+            .load_mtp = true,
+            .private_experts = private_experts,
+            .dir = model_dir,
+            .io = io,
+            .lbf11_k = &k,
+        });
+    };
     load_q.deinit();
     defer model.deinit();
     if (!model.usesShards()) {
@@ -231,7 +239,7 @@ pub fn main(init: std.process.Init) !void {
         .log_rows = 16,
     }, model.mtp != null);
     defer state.deinit();
-    var sc = try nc.round.Scratch.initEx(device, &cfg, rows_max, max_ctx, model.has_exl3);
+    var sc = try nc.round.Scratch.initExFq2(device, &cfg, rows_max, max_ctx, model.has_exl3, model.has_fitq2);
     defer sc.deinit();
 
     var all_bufs: std.ArrayList(mtl.Buffer) = .empty;
@@ -393,11 +401,13 @@ pub fn main(init: std.process.Init) !void {
             try sc.load(&state, &.{.{ .slot = 0, .rows = chunk, .commit = true }}, ptoks[pos .. pos + chunk]);
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
+            queue.roundBegin("nemochonk prefill");
             const cb = queue.commandBuffer();
             const enc = cb.compute(.concurrent);
             nc.forward.encodeTarget(&model, &k, &state, &sc, enc, .{ .logits_rows = if (is_last) 1 else 0 });
             enc.end();
             try runCmd(cb);
+            queue.roundEnd();
             state.advance(0, chunk, true, chunk);
             pos += chunk;
         }

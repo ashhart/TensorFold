@@ -17,6 +17,7 @@ pub const BlockSpec = struct {
     gdp_idx: u32 = 0, // dense index 0..num_gdp-1 if mixer == .gdp
     dsa_idx: u32 = 0, // dense index 0..num_dsa-1 if mixer == .dsa
     moe_idx: u32 = 0, // dense index 0..num_moe-1 if ffn == .moe
+    moe_inter: u32 = 0,
 };
 
 pub const VisionConfig = struct {
@@ -141,16 +142,28 @@ pub const Config = struct {
         return 1.0 / @sqrt(@as(f32, @floatFromInt(c.ix_dim * c.ix_heads)));
     }
 
+    pub fn blockMoeInter(c: *const Config, spec: BlockSpec) u32 {
+        return if (spec.moe_inter != 0) spec.moe_inter else c.moe_inter;
+    }
+
     pub fn loadFromDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
-        const path = try std.fs.path.join(gpa, &.{ dir, "params.json" });
-        defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(4 * 1024 * 1024));
+        const p_path = try std.fs.path.join(gpa, &.{ dir, "params.json" });
+        defer gpa.free(p_path);
+        if (std.Io.Dir.cwd().readFileAlloc(io, p_path, gpa, .limited(4 * 1024 * 1024))) |bytes| {
+            defer gpa.free(bytes);
+            return parse(gpa, bytes);
+        } else |err| if (err != error.FileNotFound) return err;
+        const c_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+        defer gpa.free(c_path);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, c_path, gpa, .limited(4 * 1024 * 1024));
         defer gpa.free(bytes);
-        return parse(gpa, bytes);
+        return @import("config_hf_ml5.zig").parseHf(gpa, bytes);
     }
 };
 
 /// True when `bytes` is a Mistral 5 / NemoChonk `params.json` (hybrid_layer_pattern + gdp).
+pub const isMistralLarge5Config = @import("config_hf_ml5.zig").isMistralLarge5Config;
+
 pub fn isMistralLarge5Params(bytes: []const u8) bool {
     return std.mem.indexOf(u8, bytes, "\"hybrid_layer_pattern\"") != null and
         std.mem.indexOf(u8, bytes, "\"gdp\"") != null;

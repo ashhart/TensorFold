@@ -132,51 +132,11 @@ const dummy_dense = DenseWeight{ .w = .{ .buf = undefined }, .N = 0, .K = 0 };
 pub const Owned = pack.Owned;
 const Packer = pack.Packer;
 
-fn fmt(buf: []u8, comptime f: []const u8, args: anytype) ![]const u8 {
-    return std.fmt.bufPrint(buf, f, args);
-}
-
-const bf16BitsToF32 = @import("bf16_round").value;
-
-fn roundToBf16F32(x: f32) f32 {
-    const bits: u32 = @bitCast(x);
-    if ((bits & 0x7F80_0000) == 0x7F80_0000) return x;
-    const lsb = (bits >> 16) & 1;
-    return @bitCast((bits +% (0x7FFF + lsb)) & 0xFFFF_0000);
-}
-
-fn sigmoidF32(x: f32) f32 {
-    return 1.0 / (1.0 + @exp(-x));
-}
-
-fn readBf16x3(t: store.Tensor) [3]f32 {
-    const raw = t.ref.buf.contents();
-    var out: [3]f32 = undefined;
-    for (0..3) |i| {
-        const b = std.mem.readInt(u16, raw[t.ref.off + i * 2 ..][0..2], .little);
-        out[i] = bf16BitsToF32(b);
-    }
-    return out;
-}
-
-fn precomputeReadSc(t: store.Tensor) [3]f32 {
-    const v = readBf16x3(t);
-    return .{ roundToBf16F32(sigmoidF32(v[0])), roundToBf16F32(sigmoidF32(v[1])), roundToBf16F32(sigmoidF32(v[2])) };
-}
-
-fn precomputeWriteSc(t: store.Tensor) [3]f32 {
-    const v = readBf16x3(t);
-    return .{ roundToBf16F32(2.0 * sigmoidF32(v[0])), roundToBf16F32(2.0 * sigmoidF32(v[1])), roundToBf16F32(2.0 * sigmoidF32(v[2])) };
-}
-
-fn precomputeRetSc(t: store.Tensor, max_forget: f32) [3]f32 {
-    const v = readBf16x3(t);
-    return .{
-        roundToBf16F32(1.0 - max_forget * sigmoidF32(-v[0])),
-        roundToBf16F32(1.0 - max_forget * sigmoidF32(-v[1])),
-        roundToBf16F32(1.0 - max_forget * sigmoidF32(-v[2])),
-    };
-}
+const helpers = @import("weights_helpers.zig");
+const fmt = helpers.fmt;
+const precomputeReadSc = helpers.precomputeReadSc;
+const precomputeWriteSc = helpers.precomputeWriteSc;
+const precomputeRetSc = helpers.precomputeRetSc;
 
 fn loadWideConn(src: store.Source, p: *Packer, sub: u32, kind: []const u8, max_forget: f32) !WideConn {
     var b: [128]u8 = undefined;
@@ -382,6 +342,8 @@ pub const Model = struct {
     owned: Owned,
     owns_all_weights: bool = false,
     has_exl3: bool = false,
+    has_fitq2: bool = false,
+    fitq2: ?*anyopaque = null,
 
     pub fn usesShards(m: *const Model) bool {
         return !m.owns_all_weights;
@@ -572,6 +534,7 @@ pub const Model = struct {
     }
 
     pub fn buffers(m: *const Model, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
+        if (m.fitq2) |p| try (@as(*@import("weights_fitq2.zig").Holder, @ptrCast(@alignCast(p)))).buffers(out, a);
         try out.appendSlice(a, m.owned.bufs.items);
         for (m.blocks[0..m.ready]) |blk| {
             if (blk.ffn == .moe) if (blk.ffn.moe.table) |t| try out.append(a, t);
@@ -586,6 +549,7 @@ pub const Model = struct {
             if (blk.ffn == .moe) if (blk.ffn.moe.table) |t| t.deinit();
         }
         if (m.head.short_to_vocab) |b| b.deinit();
+        if (m.fitq2) |p| (@as(*@import("weights_fitq2.zig").Holder, @ptrCast(@alignCast(p)))).deinit();
         m.owned.deinit();
         m.gpa.free(m.blocks);
     }

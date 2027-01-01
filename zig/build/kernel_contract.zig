@@ -187,6 +187,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step, optimize: std.builtin.O
             .{ .name = "nemochonk_wide_sources", .module = nemochonkWideSources(b) },
             .{ .name = "nemochonk_gdp_sources", .module = nemochonkGdpSources(b) },
             .{ .name = "nemochonk_exl3_sources", .module = nemochonkExl3Sources(b) },
+            .{ .name = "nemochonk_fitq2_sources", .module = @import("metal_nemochonk.zig").fitq2Sources(b) },
         },
     });
     const mapping = b.addRunArtifact(b.addTest(.{ .root_module = mapping_root }));
@@ -289,7 +290,6 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step, optimize: std.builtin.O
     const shared_gate = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4_module, .filters = &.{"shared gate stress"} }));
     b.step("test-drama-combine-stress-host", "Shared-gate stress remains discriminating after nonlinear output").dependOn(&shared_gate.step);
 }
-
 fn nemochonkWideSources(b: *std.Build) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/wide_sources.zig") });
 }
@@ -318,7 +318,6 @@ pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Bui
     root.addImport("nemochonk_metallib", b.createModule(.{ .root_source_file = b.addWriteFiles().add("nemochonk_metallib.zig", "pub const bytes = \"\";\n") }));
     for (@import("h3_image_contract.zig").sources(b)) |image| root.addImport(image.name, image.module);
 }
-
 /// macOS: tf-kernel-contract over the engine's Metal kernels; `kernel-contract` runs it on this Mac's GPU.
 pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal_mod: *std.Build.Module, engine: *std.Build.Module, sources: *std.Build.Module, kimi_metallib: *std.Build.Module, nemochonk_metallib: *std.Build.Module, test_step: *std.Build.Step) void {
     @import("qwen4.zig").utqFusedGpu(b, target, engine);
@@ -366,6 +365,8 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "nemochonk_wide_sources", .module = nemochonkWideSources(b) },
             .{ .name = "nemochonk_gdp_sources", .module = nemochonkGdpSources(b) },
             .{ .name = "nemochonk_exl3_sources", .module = nemochonkExl3Sources(b) },
+            .{ .name = "nemochonk_fitq2_sources", .module = @import("metal_nemochonk.zig").fitq2Sources(b) },
+            .{ .name = "nc_fitq2", .module = @import("metal_nemochonk.zig").fitq2ContractModule(b, target, optimize, metal_mod, engine) },
         },
     }) });
     const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{

@@ -31,6 +31,31 @@ pub fn fp8Nax41Available(device: mtl.Device) bool {
     return true;
 }
 
+pub fn fitq2Source(a: std.mem.Allocator, name: []const u8) !struct { unit: @import("nemochonk_fitq2_sources").Unit, body: []u8 } {
+    const src = @import("nemochonk_fitq2_sources");
+    const rest = name["nemochonk fitq2 ".len..];
+    const tag = rest[0 .. std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len];
+    const unit: src.Unit = if (std.mem.eql(u8, tag, "bridge"))
+        .bridge
+    else if (std.mem.eql(u8, tag, "exact_dense"))
+        .exact_dense
+    else if (std.mem.eql(u8, tag, "exact_dec_enc"))
+        .exact_dec_enc
+    else if (std.mem.eql(u8, tag, "exact_dec_fast"))
+        .exact_dec_fast
+    else if (std.mem.eql(u8, tag, "exact_moe"))
+        .exact_moe
+    else if (std.mem.eql(u8, tag, "exact_moe_rot"))
+        .exact_moe_rot
+    else if (std.mem.eql(u8, tag, "exact_nax"))
+        .exact_nax
+    else if (std.mem.eql(u8, tag, "exact_nax_fast"))
+        .exact_nax_fast
+    else
+        return error.UnknownFITQ2Unit;
+    return .{ .unit = unit, .body = try src.standalone(a, unit) };
+}
+
 /// These families' launch sources, or null for another resolver.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !?Launch {
     if (std.mem.startsWith(u8, d.name, "nemochonk wide ")) {
@@ -64,6 +89,17 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
             .here = body,
             .pre_m5 = if (is_nax) "" else body,
             .language = if (is_nax) .{ 4, 0 } else null,
+        };
+    }
+    if (std.mem.startsWith(u8, d.name, "nemochonk fitq2 ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const s = fitq2Source(a, d.name) catch return null;
+        return .{
+            .decl = d,
+            .function = fun,
+            .here = s.body,
+            .pre_m5 = if (s.unit == .bridge) s.body else "",
+            .language = if (s.unit == .bridge) .{ 3, 2 } else .{ 4, 0 },
         };
     }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 vision ")) {

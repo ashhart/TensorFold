@@ -74,6 +74,7 @@ pub const Scratch = struct {
     gdp_chunk_ok: bool = false,
     gdp_commit_nokept: bool = false,
     gdp_chunk_slot: u32 = 0,
+    // Chunked GDP is not chunk-invariant; use the sequential recurrence.
     force_seq_gdp: bool = false,
     force_rp4_moe: bool = false,
     force_scalar_dsa: bool = false,
@@ -195,6 +196,32 @@ pub const Scratch = struct {
     exl3_bpairs: mtl.Buffer,
     exl3_bcount: mtl.Buffer,
     exl3_ind: mtl.Buffer,
+    fq2_x_f32: mtl.Buffer,
+    fq2_x_rot: mtl.Buffer,
+    fq2_partial: mtl.Buffer,
+    fq2_tmp_y: mtl.Buffer,
+    fq2_moe_act_rot: mtl.Buffer,
+    fq2_dummy: mtl.Buffer,
+    fq2e_x_fb: mtl.Buffer,
+    fq2e_xs: mtl.Buffer,
+    fq2e_xi: mtl.Buffer,
+    fq2e_xlo: mtl.Buffer,
+    fq2e_xmid: mtl.Buffer,
+    fq2e_xhi: mtl.Buffer,
+    fq2e_meta: mtl.Buffer,
+    fq2e_partial: mtl.Buffer,
+    fq2e_tmp_gu: mtl.Buffer,
+    fq2e_boff: mtl.Buffer,
+    fq2e_bcnt: mtl.Buffer,
+    fq2e_rids: mtl.Buffer,
+    fq2e_cur: mtl.Buffer,
+    fq2e_y_raw: mtl.Buffer,
+    fq2e_y_i64: mtl.Buffer,
+    fq2e_peel_list: mtl.Buffer,
+    fq2e_peel_rows: mtl.Buffer,
+    fq2e_peel_meta: mtl.Buffer,
+    fq2e_ind: mtl.Buffer,
+    fq2e_aux: mtl.Buffer,
 
     pub fn init(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
         return initEx(device, c, rows_max, max_ctx, false);
@@ -224,6 +251,10 @@ pub const Scratch = struct {
     }
 
     pub fn allocAll(comptime BufferT: type, device: anytype, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool, sink: anytype) !void {
+        return allocAllFq2(BufferT, device, c, rows_max, max_ctx, has_exl3, false, sink);
+    }
+
+    pub fn allocAllFq2(comptime BufferT: type, device: anytype, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool, has_fitq2: bool, sink: anytype) !void {
         const R: usize = rows_max;
         const H: usize = c.hidden;
         const P: usize = R * c.topk;
@@ -239,6 +270,7 @@ pub const Scratch = struct {
         const exl3_dense = exl3DenseBytes(c, rows_max);
 
         const shared_specs = .{
+            .{ "fq2e_ind", 512 },
             .{ "ids", R * 4 },
             .{ "gseg", R * @sizeOf(kernels.GdpSeg) },
             .{ "mrows", R * @sizeOf(kernels.DsaRow) },
@@ -337,6 +369,31 @@ pub const Scratch = struct {
             .{ "exl3_bpairs", if (has_exl3) P * 4 else 16 },
             .{ "exl3_bcount", 16 },
             .{ "exl3_ind", 64 },
+            .{ "fq2_x_f32", if (has_fitq2) @as(usize, 4) * @max(@as(usize, c.hidden), @max(@as(usize, c.dense_inter), @max(@as(usize, c.moe_inter), @as(usize, c.dsaOutDim())))) * 4 else 16 },
+            .{ "fq2_x_rot", if (has_fitq2) @as(usize, 4) * @max(@as(usize, c.hidden), @max(@as(usize, c.dense_inter), @max(@as(usize, c.moe_inter), @as(usize, c.dsaOutDim())))) * 4 else 16 },
+            .{ "fq2_partial", if (has_fitq2) @max(@as(usize, 4) * 4 * c.vocab * 4, @as(usize, 4) * c.topk * 24 * c.latent * 4) else 16 },
+            .{ "fq2_tmp_y", if (has_fitq2) @max(@as(usize, 4) * @max(@as(usize, c.dense_inter), @as(usize, c.moe_inter)) * 4, @as(usize, 4) * c.topk * c.moe_inter * 4) else 16 },
+            .{ "fq2_moe_act_rot", if (has_fitq2) @as(usize, 4) * c.topk * c.moe_inter * 4 else 16 },
+            .{ "fq2_dummy", 256 },
+            .{ "fq2e_x_fb", if (has_fitq2) @import("layer_fitq2.zig").fq2eBuf(c, 2048) * 4 else 16 },
+            .{ "fq2e_xs", if (has_fitq2) @import("layer_fitq2.zig").fq2eBuf(c, 2048) * 5 else 16 },
+            .{ "fq2e_xi", if (has_fitq2) @as(usize, 4) * c.topk * @import("layer_fitq2.zig").fq2eDecK(c) * 4 else 16 },
+            .{ "fq2e_xlo", if (has_fitq2) @as(usize, 4) * c.topk * @import("layer_fitq2.zig").fq2eDecK(c) * 2 else 16 },
+            .{ "fq2e_xmid", if (has_fitq2) @as(usize, 4) * c.topk * @import("layer_fitq2.zig").fq2eDecK(c) * 2 else 16 },
+            .{ "fq2e_xhi", if (has_fitq2) @as(usize, 4) * c.topk * @import("layer_fitq2.zig").fq2eDecK(c) * 2 else 16 },
+            .{ "fq2e_meta", if (has_fitq2) @as(usize, 2048) * c.topk * 24 else 24 },
+            .{ "fq2e_partial", if (has_fitq2) @max(@as(usize, 4) * 64 * c.hidden * 8, @max(@as(usize, 4) * 4 * c.vocab * 8, @as(usize, 4) * c.topk * 12 * c.moe_inter * 8)) else 16 },
+            .{ "fq2e_tmp_gu", if (has_fitq2) @as(usize, 2048) * c.topk * c.moe_inter * 2 else 16 },
+            .{ "fq2e_boff", if (has_fitq2) @as(usize, c.experts) * 4 else 16 },
+            .{ "fq2e_bcnt", if (has_fitq2) @as(usize, c.experts) * 4 else 16 },
+            .{ "fq2e_rids", if (has_fitq2) @as(usize, 4096) * c.topk * 4 else 16 },
+            .{ "fq2e_cur", if (has_fitq2) @as(usize, c.experts) * 4 else 16 },
+            .{ "fq2e_y_raw", if (has_fitq2) @import("layer_fitq2.zig").fq2eBuf(c, 4096) * 4 else 16 },
+            .{ "fq2e_y_i64", if (has_fitq2) @import("layer_fitq2.zig").fq2eBuf(c, 4096) * 8 else 16 },
+            .{ "fq2e_peel_list", if (has_fitq2) @as(usize, 16777216) * 8 else 16 },
+            .{ "fq2e_peel_rows", if (has_fitq2) @as(usize, 2048) * c.topk * 4 else 16 },
+            .{ "fq2e_peel_meta", if (has_fitq2) @as(usize, 2048) * c.topk * 8 else 16 },
+            .{ "fq2e_aux", if (has_fitq2) @import("layer_fitq2.zig").fq2eAuxBytes(c) else 16 },
         };
         var shared_sizes: [shared_specs.len]usize = undefined;
         inline for (shared_specs, 0..) |b, i| shared_sizes[i] = b[1];
@@ -354,6 +411,10 @@ pub const Scratch = struct {
     }
 
     pub fn initEx(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool) !Scratch {
+        return initExFq2(device, c, rows_max, max_ctx, has_exl3, false);
+    }
+
+    pub fn initExFq2(device: mtl.Device, c: *const Config, rows_max: u32, max_ctx: u32, has_exl3: bool, has_fitq2: bool) !Scratch {
         const R: usize = rows_max;
         const P: usize = R * c.topk;
         const b_stride: u32 = @intCast(c.experts + P / 128 + 32);
@@ -371,7 +432,7 @@ pub const Scratch = struct {
         s.gdp_chunk_ok = false;
         s.gdp_commit_nokept = false;
         s.gdp_chunk_slot = 0;
-        s.force_seq_gdp = false;
+        s.force_seq_gdp = has_fitq2;
         s.force_rp4_moe = false;
         s.force_scalar_dsa = false;
         s.bucket_stride = b_stride;
@@ -385,7 +446,7 @@ pub const Scratch = struct {
                 @field(self.s, name) = buf;
             }
         };
-        try allocAll(mtl.Buffer, device, c, rows_max, max_ctx, has_exl3, Sink{ .s = &s });
+        try allocAllFq2(mtl.Buffer, device, c, rows_max, max_ctx, has_exl3, has_fitq2, Sink{ .s = &s });
         return s;
     }
 
