@@ -97,6 +97,9 @@ pub fn nativeServer(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     // the frozen server parity goldens, checked by Zig driving fake_serve
     golden_build.step(b, target, server_tests, api, tokenizer, template, engines);
     engines.addImport("lanes", api.import_table.get("lanes").?);
+    const mg_metal_tests = b.addRunArtifact(b.addTest(.{ .root_module = engines, .filters = &.{"muse_glimmer_metal"} }));
+    b.step("test-muse-glimmer-metal-host", "Muse Glimmer native Metal refusals, memory fit, cache rules and keepalive").dependOn(&mg_metal_tests.step);
+    if (target.result.os.tag == .macos) test_step.?.dependOn(&mg_metal_tests.step);
     b.step("test-draft-metal-host", "Metal draft source metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engines, .filters = &.{"draft sources:"} })).step);
     b.step("test-qwen35-chunk-startup-metal-host", "Qwen3.5 Metal startup refuses bad TF_QWEN35_CHUNK before checkpoint load").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engines, .filters = &.{"qwen35 startup: TF_QWEN35_CHUNK refuses before the checkpoint loader runs"} })).step);
     b.step("test-drafter-skip-metal-host", "Counted shared draft skips without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"zero grant:"} })).step);

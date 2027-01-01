@@ -37,6 +37,8 @@ const Gpu = struct {
     }
 };
 
+pub const Keepalive = @import("muse_glimmer_keepalive.zig").Keepalive;
+
 const Host = struct {
     a: A,
     io: std.Io,
@@ -55,6 +57,7 @@ const Host = struct {
     core: ?lanes.Engine = null,
     host: ?api.LaneHost = null,
     myelin: ?*myelin.BridgeFor(Host) = null, // --myelin: the tf-myelin bridge's LaneHost hook; null: off
+    keepalive: Keepalive = .{},
     started: bool = false,
     image_markers: [3]u32 = .{ 200080, 200092, 200081 },
     video_markers: [4]u32 = .{ 200082, 200091, 200087, 200083 },
@@ -63,6 +66,7 @@ const Host = struct {
         const h: *Host = @ptrCast(@alignCast(ptr));
         if (h.started) h.host.?.stop();
         if (h.myelin) |bridge| bridge.deinit();
+        h.keepalive.disarm(if (h.metal) |m| m.resident else null, if (h.host) |*lh| lh else null);
         if (h.cache) |*store| store.deinit();
         h.snap_pool.deinit(h.a);
         if (h.core) |*core| core.deinit();
@@ -479,6 +483,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         };
     }
 
+    try h.keepalive.arm(gpu.device, gpu.queue, m.resident, &h.host.?);
     if (o.myelin) h.myelin = try myelin.BridgeFor(Host).attach(gpa, io, h, myelin.config(o));
     try h.host.?.start();
     h.started = true;
