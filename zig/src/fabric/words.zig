@@ -55,16 +55,48 @@ fn nativeStore(_: ?*anyopaque, w: *u64, value: u64) void {
     @atomicStore(u64, w, value, .release);
 }
 
-fn nativeWait(_: ?*anyopaque, w: *const u64, seq: u32, equal: bool, spin_ns: u64, timeout_ns: u64) u64 {
-    const start = nowNs();
+/// Spins checked between monotonic clock reads inside `nativeWait` while within `spin_ns`.
+pub const spin_batch: u32 = 64;
+
+fn seqMatches(value: u64, seq: u32, equal: bool) bool {
+    const current = layout.seqOf(value);
+    return if (equal) current == seq else current != 0 and current != seq;
+}
+
+/// Wait on `w` with deferred clock entry and batched spin-loop checks (zero clock reads on immediate match).
+pub fn waitWith(
+    w: *const u64,
+    seq: u32,
+    equal: bool,
+    spin_ns: u64,
+    timeout_ns: u64,
+    comptime clockNow: fn () u64,
+    comptime sleepFn: fn (u64) void,
+) u64 {
+    const first = load(w);
+    if (seqMatches(first, seq, equal)) return first;
+    if (timeout_ns == 0) return 0;
+    const start = clockNow();
+    var elapsed: u64 = 0;
     while (true) {
-        const value = load(w);
-        const current = layout.seqOf(value);
-        if (if (equal) current == seq else current != 0 and current != seq) return value;
-        const elapsed = nowNs() - start;
+        if (elapsed < spin_ns) {
+            for (0..spin_batch) |_| {
+                std.atomic.spinLoopHint();
+                const value = load(w);
+                if (seqMatches(value, seq, equal)) return value;
+            }
+        } else {
+            sleepFn(20_000);
+            const value = load(w);
+            if (seqMatches(value, seq, equal)) return value;
+        }
+        elapsed = clockNow() -| start;
         if (elapsed >= timeout_ns) return 0;
-        if (elapsed < spin_ns) std.atomic.spinLoopHint() else pause(20_000);
     }
+}
+
+fn nativeWait(_: ?*anyopaque, w: *const u64, seq: u32, equal: bool, spin_ns: u64, timeout_ns: u64) u64 {
+    return waitWith(w, seq, equal, spin_ns, timeout_ns, nowNs, pause);
 }
 
 const AbiFn = *const fn () callconv(.c) u32;
@@ -185,4 +217,49 @@ test "a missing library is reported, not guessed" {
     std.testing.log_level = .err;
     defer std.testing.log_level = log_level;
     try std.testing.expectError(error.McdmaRpcUnavailable, Library.openPath("/nonexistent/libmcdma-rpc.dylib"));
+}
+
+test "waitWith skips clock reads on immediate match and batches spin clock checks" {
+    const t = std.testing;
+    const Clock = struct {
+        var reads: u32 = 0;
+        var sleeps: u32 = 0;
+        var ns: u64 = 10_000;
+        var step_ns: u64 = 400;
+        fn read() u64 {
+            reads += 1;
+            const cur = ns;
+            ns += step_ns;
+            return cur;
+        }
+        fn sleep(_: u64) void {
+            sleeps += 1;
+        }
+    };
+
+    // 1. Already-matched word returns immediately with zero clock reads or sleeps.
+    var w: u64 = layout.word(5, 99);
+    Clock.reads = 0;
+    Clock.sleeps = 0;
+    try t.expectEqual(w, waitWith(&w, 5, true, 1000, 2000, Clock.read, Clock.sleep));
+    try t.expectEqual(@as(u32, 0), Clock.reads);
+    try t.expectEqual(@as(u32, 0), Clock.sleeps);
+
+    // 2. Zero timeout returns 0 immediately without calling clockNow or sleep.
+    w = 0;
+    Clock.reads = 0;
+    Clock.sleeps = 0;
+    try t.expectEqual(@as(u64, 0), waitWith(&w, 5, true, 1000, 0, Clock.read, Clock.sleep));
+    try t.expectEqual(@as(u32, 0), Clock.reads);
+    try t.expectEqual(@as(u32, 0), Clock.sleeps);
+
+    // 3. Spin window runs batched spins before transitioning to sleeps and timing out.
+    Clock.reads = 0;
+    Clock.sleeps = 0;
+    Clock.ns = 10_000;
+    Clock.step_ns = 400;
+    try t.expectEqual(@as(u64, 0), waitWith(&w, 5, true, 800, 1200, Clock.read, Clock.sleep));
+    // Clock reads: t0=10000 (spin1), 10400 (spin2), 10800 (sleep1), 11200 (elapsed=1200 >= 1200 -> timeout).
+    try t.expectEqual(@as(u32, 4), Clock.reads);
+    try t.expectEqual(@as(u32, 1), Clock.sleeps);
 }

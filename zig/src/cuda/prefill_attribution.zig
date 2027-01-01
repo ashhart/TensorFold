@@ -31,6 +31,8 @@ pub const Trace = struct {
     tap_functions: [4]abi.Function = @splat(null),
     generation: u64 = 0,
     entries: std.ArrayList(Entry) = .empty,
+    /// Leading emitted-prefix cursor; advances while outer spans close (an open earlier span rescans behind it).
+    collect_cursor: usize = 0,
     stack: [24]usize = undefined,
     depth: usize = 0,
     dropped: u64 = 0,
@@ -186,7 +188,10 @@ pub const Trace = struct {
     }
     pub fn collect(t: *Trace, final: bool) void {
         if (!t.owns() or t.capturing) return;
-        for (t.entries.items) |*e| {
+        while (t.collect_cursor < t.entries.items.len and t.entries.items[t.collect_cursor].emitted) {
+            t.collect_cursor += 1;
+        }
+        for (t.entries.items[t.collect_cursor..]) |*e| {
             if (!e.ended or e.emitted) continue;
             if (e.row.event_status == .pending) {
                 if (e.pair) |p| if (e.stopped_at != null) if (p.elapsed(&t.original)) |ns| {
@@ -205,6 +210,9 @@ pub const Trace = struct {
             e.emitted = true;
             if (e.pair) |p| p.deinit(&t.original);
             e.pair = null;
+        }
+        while (t.collect_cursor < t.entries.items.len and t.entries.items[t.collect_cursor].emitted) {
+            t.collect_cursor += 1;
         }
     }
     fn memory(t: *Trace) ledger.Memory {
