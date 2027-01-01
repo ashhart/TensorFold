@@ -1,5 +1,7 @@
 //! Hy4-flash's dimensions from config.json (`text_config`), and the layouts this family refuses by name.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 const Stored = @import("../fp8_weights_nvfp4.zig").Stored;
 const eos_ids = @import("core").tokenizer.eos;
 
@@ -150,36 +152,29 @@ pub const Config = struct {
 const Obj = std.json.ObjectMap;
 
 fn int(obj: Obj, key: []const u8, why: *Why) !usize {
-    const v = obj.get(key) orelse {
+    if (!obj.contains(key)) {
         why.set("config.json's text_config has no {s}", .{key});
         return error.BadConfig;
-    };
-    if (v != .integer or v.integer <= 0) {
+    }
+    return read.int(usize, obj, key, .{ .min = 1 }) catch {
         why.set("config.json's {s} is not a positive integer", .{key});
         return error.BadConfig;
-    }
-    return @intCast(v.integer);
+    };
 }
 
 fn number(obj: Obj, key: []const u8, why: *Why) !f64 {
-    const v = obj.get(key) orelse {
+    if (!obj.contains(key)) {
         why.set("config.json's text_config has no {s}", .{key});
         return error.BadConfig;
-    };
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => {
-            why.set("config.json's {s} is not a number", .{key});
-            return error.BadConfig;
-        },
+    }
+    return read.floatField(obj, key) catch {
+        why.set("config.json's {s} is not a number", .{key});
+        return error.BadConfig;
     };
 }
 
 fn flag(obj: Obj, key: []const u8, default: bool) !bool {
-    const v = obj.get(key) orelse return default;
-    if (v != .bool) return error.BadConfig;
-    return v.bool;
+    return read.optFlag(obj, key, .refused, default);
 }
 
 fn string(v: ?std.json.Value, want: []const u8) bool {
@@ -188,9 +183,7 @@ fn string(v: ?std.json.Value, want: []const u8) bool {
 }
 
 fn optToken(obj: Obj, key: []const u8, default: u32) !u32 {
-    const v = obj.get(key) orelse return default;
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.BadConfig;
-    return @intCast(v.integer);
+    return read.optInt(u32, obj, key, .refused, .{ .min = 0, .max = std.math.maxInt(u32) }, default);
 }
 
 fn setEos(c: *Config, ids: []const u32) !void {

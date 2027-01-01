@@ -1,5 +1,7 @@
 //! Parakeet-TDT admission: encoder, LSTM prediction, TDT joint and the rules a checkpoint must meet.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 
@@ -148,38 +150,38 @@ fn parseJson(gpa: std.mem.Allocator, text: []const u8) !Config {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const doc = try std.json.parseFromSliceLeaky(Value, arena.allocator(), text, .{});
-    const root = object(doc) orelse return error.BadConfig;
+    const root = try read.object(doc);
     try checkDtype(root.get("dtype"));
     try checkDtype(root.get("torch_dtype"));
     if (root.get("quantization_config") != null) return error.UnsupportedWeightDType;
-    const enc = object(root.get("encoder_config")) orelse return error.BadConfig;
-    const d = try size(enc.get("hidden_size"));
-    const heads = try size(enc.get("num_attention_heads"));
-    const ffn = if (enc.get("intermediate_size")) |v| try size(v) else try mul(d, 4);
-    const mels = try size(enc.get("num_mel_bins"));
-    const vocab = try size(root.get("vocab_size"));
-    const blank = try size(root.get("blank_token_id"));
+    const enc = try read.object(root.get("encoder_config") orelse return error.BadConfig);
+    const d = try size(enc, "hidden_size");
+    const heads = try size(enc, "num_attention_heads");
+    const ffn = try read.maybeInt(usize, enc, "intermediate_size", .refused, .{ .min = 0 }) orelse try mul(d, 4);
+    const mels = try size(enc, "num_mel_bins");
+    const vocab = try size(root, "vocab_size");
+    const blank = try size(root, "blank_token_id");
     if (vocab > max_vocab or blank >= vocab) return error.UnsupportedGeometry;
     const c: Config = .{
         .encoder = .{
             .d = d,
-            .layers = try size(enc.get("num_hidden_layers")),
+            .layers = try size(enc, "num_hidden_layers"),
             .heads = heads,
             .ffn = ffn,
-            .conv_kernel = try size(enc.get("conv_kernel_size")),
-            .channels = try size(enc.get("subsampling_conv_channels")),
-            .subsampling = try size(enc.get("subsampling_factor")),
+            .conv_kernel = try size(enc, "conv_kernel_size"),
+            .channels = try size(enc, "subsampling_conv_channels"),
+            .subsampling = try size(enc, "subsampling_factor"),
             .mels = mels,
-            .max_positions = try size(enc.get("max_position_embeddings")),
+            .max_positions = try size(enc, "max_position_embeddings"),
         },
-        .decoder_hidden = try size(root.get("decoder_hidden_size")),
-        .decoder_layers = try size(root.get("num_decoder_layers")),
-        .joint_hidden = if (root.get("joint_hidden_size")) |v| try size(v) else try size(root.get("decoder_hidden_size")),
+        .decoder_hidden = try size(root, "decoder_hidden_size"),
+        .decoder_layers = try size(root, "num_decoder_layers"),
+        .joint_hidden = try read.maybeInt(usize, root, "joint_hidden_size", .refused, .{ .min = 0 }) orelse try size(root, "decoder_hidden_size"),
         .vocab = vocab,
         .blank = blank,
         .durations = try jsonDurations(root.get("durations")),
-        .max_symbols = try size(root.get("max_symbols_per_step")),
-        .blank_as_pad = if (root.get("blank_as_pad")) |v| try boolean(v) else false,
+        .max_symbols = try size(root, "max_symbols_per_step"),
+        .blank_as_pad = try read.optFlag(root, "blank_as_pad", .refused, false),
     };
     try c.validate();
     return c;
@@ -203,20 +205,8 @@ fn checkDtype(v: ?Value) !void {
     if (weightDType(x.string) != .f32) return error.UnsupportedWeightDType;
 }
 
-fn object(v: ?Value) ?Object {
-    const x = v orelse return null;
-    return if (x == .object) x.object else null;
-}
-
-fn size(v: ?Value) !usize {
-    const x = v orelse return error.BadConfig;
-    if (x != .integer or x.integer < 0) return error.BadConfig;
-    return std.math.cast(usize, x.integer) orelse error.BadConfig;
-}
-
-fn boolean(v: Value) !bool {
-    if (v != .bool) return error.BadConfig;
-    return v.bool;
+fn size(o: Object, key: []const u8) !usize {
+    return read.int(usize, o, key, .{ .min = 0 });
 }
 
 fn mul(a: usize, b: usize) !usize {

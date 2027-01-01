@@ -1,5 +1,7 @@
 //! gpt-oss config admission for host metadata; arithmetic details absent from the checkpoint remain unqualified.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadGptOssConfig);
 pub const max_layers = 128;
 pub const max_topk = 32;
 pub const Kind = enum { sliding, full };
@@ -60,36 +62,27 @@ pub fn field(o: std.json.ObjectMap, key: []const u8, why: *Why) !std.json.Value 
 }
 
 pub fn uint(o: std.json.ObjectMap, key: []const u8, why: *Why) !u32 {
-    const v = try field(o, key, why);
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return bad(why, key);
-    return @intCast(v.integer);
+    return read.int(u32, o, key, .{ .min = 0, .max = std.math.maxInt(u32) }) catch return bad(why, key);
 }
 
 fn positive(o: std.json.ObjectMap, key: []const u8, limit: u32, why: *Why) !u32 {
-    const n = try uint(o, key, why);
-    if (n == 0 or n > limit) return bad(why, key);
-    return n;
+    return read.int(u32, o, key, .{ .min = 1, .max = limit }) catch return bad(why, key);
 }
 
 fn number(o: std.json.ObjectMap, key: []const u8, why: *Why) !f64 {
-    const v = try field(o, key, why);
-    const n: f64 = switch (v) {
-        .integer => |x| @floatFromInt(x),
-        .float => |x| x,
-        else => return bad(why, key),
-    };
+    const n = read.floatField(o, key) catch return bad(why, key);
     if (!std.math.isFinite(n)) return bad(why, key);
     return n;
 }
 
 fn word(o: std.json.ObjectMap, key: []const u8, expected: []const u8, why: *Why) !void {
-    const v = try field(o, key, why);
-    if (v != .string or !std.mem.eql(u8, v.string, expected)) return bad(why, key);
+    const s = read.string(o, key) catch return bad(why, key);
+    if (!std.mem.eql(u8, s, expected)) return bad(why, key);
 }
 
 fn flag(o: std.json.ObjectMap, key: []const u8, expected: bool, why: *Why) !void {
-    const v = try field(o, key, why);
-    if (v != .bool or v.bool != expected) return bad(why, key);
+    const b = read.flag(o, key) catch return bad(why, key);
+    if (b != expected) return bad(why, key);
 }
 
 fn quant(o: std.json.ObjectMap, why: *Why) !void {

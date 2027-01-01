@@ -1,5 +1,7 @@
 //! Nemotron CUDA DFlash2 drafter config: qwen3_5's parser plus the drafter checkpoints' declaration shape (A5, A3).
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadDraftConfig);
 
 pub const tap_window = 2048; // qwen3_5's drafter ring-row cap; Nemotron's drafters (window 1024) fit
 
@@ -224,9 +226,7 @@ pub fn declared(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
 
 /// A size, count or divisor: positive, so a zero can't reach a remainder or an empty allocation.
 fn int(o: std.json.ObjectMap, key: []const u8) !usize {
-    const v = try whole(o, key);
-    if (v == 0) return error.BadDraftConfig;
-    return v;
+    return read.int(usize, o, key, .{ .min = 1 });
 }
 
 /// The token-id fields, each with its own refusal.
@@ -250,17 +250,11 @@ fn token(v: std.json.Value, vocab: usize, field: TokenField) !u32 {
 
 /// A size, count or divisor's whole number.
 fn whole(o: std.json.ObjectMap, key: []const u8) !usize {
-    const v = o.get(key) orelse return error.BadDraftConfig;
-    if (v != .integer or v.integer < 0) return error.BadDraftConfig;
-    return @intCast(v.integer);
+    return read.int(usize, o, key, .{ .min = 0 });
 }
 
 fn num(o: std.json.ObjectMap, key: []const u8) !f64 {
-    return switch (o.get(key) orelse return error.BadDraftConfig) {
-        .integer => |i| @as(f64, @floatFromInt(i)),
-        .float => |f| f,
-        else => error.BadDraftConfig,
-    };
+    return read.floatField(o, key);
 }
 
 const bolt_drafter_config =
