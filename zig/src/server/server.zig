@@ -337,17 +337,21 @@ pub const Server = struct {
         const required = if (f.get("tool_call_required")) |r| r.truthy() else false;
         const one_call = if (f.get("tool_call_single")) |x| x.truthy() else false;
         const all = has_tools and !required and (tool_grammar.autoAllEnv() catch return cx.fail(.server, "invalid TF_DSV41_TOOL_GRAMMAR: expected 0 or 1", .{}));
+        const spec_opt = try grammar.spec(cx, f);
         if (has_tools and required) {
             try srv.admitToolChoice(cx, f, has_tools);
             request.structure = try tool_grammar.structure(srv, cx, tools, !one_call, thinking);
-        } else if (has_tools and srv.info.capability(.structures) and tool_grammar.autoWanted(tools, all) and srv.grammarCompiler() != null) {
+        } else if (has_tools and spec_opt == null and srv.info.capability(.structures) and tool_grammar.autoWanted(tools, all) and srv.grammarCompiler() != null) {
             // auto with a strict tool (any, TENSORFOLD_TOOL_GRAMMAR=1): text or calls; no grammar library, no grammar
             request.structure = try tool_grammar.optionalStructure(srv, cx, tools, all, !one_call, thinking);
         }
-        if (try grammar.spec(cx, f)) |s| {
+        if (spec_opt) |s| {
             if (!srv.info.capability(.structures)) return cx.refuse("structured output (response_format and the guided_* fields) is not supported by this engine yet");
             if (s.text.len > grammar.max_text) return cx.fail(.request, "{s}: the grammar is {d} bytes, more than the {d} KiB a grammar may be", .{ s.field, s.text.len, grammar.max_text / 1024 });
-            const st = try @import("recipient_grammar.zig").structure(srv, cx, f, s, prompt_ids, thinking);
+            const st = if (has_tools and !required)
+                try tool_grammar.autoWithFormatStructure(srv, cx, f, s, prompt_ids, tools, all, !one_call, thinking)
+            else
+                try @import("recipient_grammar.zig").structure(srv, cx, f, s, prompt_ids, thinking);
             if (request.structure) |tool| tool.free();
             request.structure = st;
         }

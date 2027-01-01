@@ -66,15 +66,30 @@ pub fn wrapped(a: Allocator, s: grammar.Spec, place: recipient_reply.Place, thin
     return try std.mem.concat(a, u8, &.{ tag_open, sequence, before, header, try body(a, s), "]}}" });
 }
 
+/// The structural tag for a recipient reply from `place`: a thought, then either `calls_json` or header + `s`.
+pub fn wrappedWithCalls(a: Allocator, s: grammar.Spec, calls_json: []const u8, place: recipient_reply.Place, thinking: bool) Allocator.Error!?[]const u8 {
+    const before: []const u8 = switch (place) {
+        .header => if (thinking) may_think else "",
+        .thought => rest_of_thought,
+        .text => return null,
+    };
+    const answer = try std.mem.concat(a, u8, &.{ sequence, header, try body(a, s), "]}" });
+    const branch = try std.mem.concat(a, u8, &.{ "{\"type\":\"or\",\"elements\":[", calls_json, ",", answer, "]}" });
+    return try std.mem.concat(a, u8, &.{ tag_open, sequence, before, branch, "]}}" });
+}
+
 /// `s` as a structural tag's format. A schema's bytes go in as they are, so it admits what it admits alone.
-fn body(a: Allocator, s: grammar.Spec) Allocator.Error![]const u8 {
+pub fn body(a: Allocator, s: grammar.Spec) Allocator.Error![]const u8 {
     return switch (s.kind) {
         .json => schema_open ++ "{\"type\":\"object\"}" ++ schema_close,
         .json_schema => try std.mem.concat(a, u8, &.{ schema_open, s.text, schema_close }),
         .regex => try format(a, try tool_grammar.node(a, "regex", &.{.{ "pattern", .{ .string = s.text } }})),
         .grammar => try format(a, try tool_grammar.node(a, "grammar", &.{.{ "grammar", .{ .string = s.text } }})),
         .choice => try choice(a, s.text),
-        .structural_tag => unreachable, // `structure` sends it as it is
+        .structural_tag => switch (try json.parse(a, s.text)) {
+            .ok => |v| if (v.get("format")) |inner| try format(a, inner) else s.text,
+            .err => s.text,
+        },
     };
 }
 

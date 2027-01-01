@@ -175,6 +175,38 @@ test "Inkling 2 reply: a json_schema reply ends on the same token ids as before 
     }
 }
 
+test "Inkling 2 reply: auto strict tool + response_format json_object never reclassifies bare JSON answer as a tool call" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const strict_tool = ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}},\"required\":[\"q\"],\"additionalProperties\":false}}}]";
+    const extra = strict_tool ++ ",\"response_format\":{\"type\":\"json_object\"}";
+    // Bare JSON naming the offered tool without required "q" is a json_object answer, never an unvalidated tool call.
+    const bare_json = "{\"name\":\"lookup\",\"arguments\":{}}";
+    const bare_reply = try endsOwn(a, bare_json);
+    for ([_]usize{ 0, 1, 2, 8 }) |stride| {
+        const got = try h.ask(a, "release", bare_reply, extra, stride > 0, @max(stride, 1));
+        try t.expectEqualStrings("", got.names);
+        try t.expectEqualStrings(bare_json, got.content);
+        try t.expectEqualStrings("stop", got.finish);
+    }
+    // Even an embedded <tool_call> envelope inside a JSON string answer stays content on the native union.
+    const wrapped = "{\"text\":\"<tool_call>{\\\"name\\\":\\\"lookup\\\",\\\"arguments\\\":{}}</tool_call>\"}";
+    const wrapped_got = try h.ask(a, "release", try endsOwn(a, wrapped), extra, false, 1);
+    try t.expectEqualStrings("", wrapped_got.names);
+    try t.expectEqualStrings(wrapped, wrapped_got.content);
+    try t.expectEqualStrings("stop", wrapped_got.finish);
+    // A native Inkling 2 call under the same auto + response_format union still parses as a valid tool call.
+    const native_call = try endsOwn(a, "<|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"lookup\",\"args\":{\"q\":\"ok\"}}<|end_message|>");
+    for ([_]usize{ 0, 1, 3 }) |stride| {
+        const got = try h.ask(a, "release", native_call, extra, stride > 0, @max(stride, 1));
+        try t.expectEqualStrings("lookup", got.names);
+        try t.expectEqualStrings("{\"q\":\"ok\"}", got.arguments);
+        try t.expectEqualStrings("", got.content);
+        try t.expectEqualStrings("tool_calls", got.finish);
+    }
+}
+
 test {
     _ = @import("inkling2_stop_test.zig");
     _ = @import("inkling2_thinking_test.zig");
