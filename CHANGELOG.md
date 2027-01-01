@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next / Qwen4 CUDA: add opt-in 0-ULP two-pass INT8-g16 QSA block selector (`TF_FLASHNEXT_QSA_INT8=1`, default off, `sm_80+`) reducing pooled indexer VRAM by 37.5% with exact BF16 survivor rescoring.
+
 - Tests: tighten `linear_time.zig` sleep-exclusion check to time the sleep alone. Thanks to @Bizuayeu.
 
 - Stream NemoChonk CUDA MXFP4 MoE expert weights with `evict_first`, SMEM `w2` `cp.async`, `uint4` combine, and `sm_90+` PDL hooks.
@@ -241,7 +243,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 - Enable the Qwen4 NVFP4 expert reader on Linux and Android with raw `statx` file identity checks (#12823)
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
-- flashnext/qwen4: add opt-in 0-ULP two-pass INT8-g16 QSA block selector on CUDA (`TF_FLASHNEXT_QSA_INT8=1`, `sm_80+`, 160 B/block on FlashNext non-paged per-sequence pooled allocations [-37.5% vs BF16]; Qwen4 and pooled-KV lanes keep 256 B/block slots, bit-identical to BF16) (#12425, #12455).
 
 ## 1.5.2
 
