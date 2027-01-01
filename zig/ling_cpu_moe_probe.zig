@@ -1,9 +1,4 @@
-//! Host probe for issue #3622: drives the Ling CPU exact forward (`families/ling/cpu_forward.zig`)
-//! over a fabricated F32 weight source twice — once pinned to the per-(row, pick) dispatch and once
-//! grouped — and prints wall time, expert-call counts and whether the two outputs are byte-identical.
-//! Weight bytes come from a name-seeded PRNG, so both paths see the same model.
-//!
-//! usage: tf-ling-cpu-moe-probe [rows=8] [iters=10]
+//! Serial-vs-grouped Ling CPU MoE probe (#3622): tf-ling-cpu-moe-probe [rows=8] [iters=10].
 
 const std = @import("std");
 const cpu = @import("ling_cpu");
@@ -12,8 +7,7 @@ const op = cpu.rows;
 
 const hidden: usize = 256;
 
-/// Deterministic F32 tensors keyed by name, mirroring cpu_forward_test.zig's Synthetic.
-/// `calls`/`call_rows` count expert projections so the dispatch shape is visible.
+/// Deterministic F32 weight source mirroring Synthetic, counting expert projection calls and rows.
 fn Source(comptime serial: bool) type {
     return struct {
         const S = @This();

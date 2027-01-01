@@ -186,11 +186,7 @@ pub fn Forward(comptime Source: type) type {
                         for (out[t * c.hidden ..][0..c.hidden], y) |*o, v| o.* += v * pick.wt;
                     };
                 } else {
-                    // Grouped launch: sort the step's (row, pick) pairs by expert id so each
-                    // used expert runs one mlp over its whole row group instead of one mlp
-                    // per pair. `gy` keeps every pair's expert row so the weighted combine
-                    // still adds each token's contributions in pick order — the same bytes
-                    // the per-pair loop produced.
+                    // Group (row, pick) pairs by expert id; gy preserves pick-order combine for bit identity.
                     const counts = try self.a.alloc(usize, c.experts);
                     @memset(counts, 0);
                     for (sel) |pick| counts[pick.id] += 1;

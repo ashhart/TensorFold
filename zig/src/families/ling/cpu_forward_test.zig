@@ -309,8 +309,7 @@ test "stepBatch refuses a repeated session, a poisoned one and a full one withou
     try std.testing.expect(!s0.state.poisoned);
 }
 
-/// The same tensors as Synthetic but pinned to the per-(row, pick) MoE dispatch
-/// at every row count, so a grouped run can be checked against it byte for byte.
+/// Same tensors as Synthetic but pinned to per-(row, pick) MoE dispatch for byte-exact grouped checks.
 const Serial = struct {
     inner: Synthetic,
     pub const moe_serial = true;
