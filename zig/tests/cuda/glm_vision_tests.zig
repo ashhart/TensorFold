@@ -67,7 +67,8 @@ pub fn run(gpu: Gpu, model: []const u8, case: []const u8, bf16_case: []const u8,
     defer lane.unload();
     var prompt = try cuda.nvfp4.Prompt.load(gpu.d);
     defer prompt.unload();
-    var t = try glm.vision.Tower.load(a, gpu.io, gpu.d, model, .{ .lane = &lane, .nvfp4_prompt = &prompt }, &c);
+    const ql: cuda.qlinear.Linear = .{ .lane = &lane, .nvfp4_prompt = &prompt };
+    var t = try glm.vision.Tower.load(a, gpu.io, gpu.d, model, ql, &c, .device, null);
     defer t.deinit();
     var out = try cuda.DeviceBuffer.alloc(gpu.d, @as(usize, p.tokens) * c.out * 2);
     defer out.free();
@@ -105,4 +106,37 @@ pub fn run(gpu: Gpu, model: []const u8, case: []const u8, bf16_case: []const u8,
         try check.expect(fe[0] <= 1.1 * bound[0], "glm-vision: features as close to float32 as the torch tower's bf16 run", .{});
     }
     check.pass("glm-vision: the processor's patches as the reference's, the features as near float32 as torch's bf16 run", .{});
+    try fromFiles(gpu, model, ql, &c, &ru, &t, want_patches, grid, @as(usize, p.tokens) * c.out);
+}
+
+/// A tower read from the checkpoint's files as a pass runs, in lent memory full of a pattern: the loaded one's bytes.
+fn fromFiles(gpu: Gpu, model: []const u8, ql: cuda.qlinear.Linear, c: *const glm.vision_config.Config, ru: *const glm.vision.Run, loaded: *glm.vision.Tower, patches: []const f32, grid: [3]i64, values: usize) !void {
+    if (comptime @import("builtin").os.tag == .windows) return;
+    const a = gpu.gpa;
+    var out = try cuda.DeviceBuffer.alloc(gpu.d, values * 2);
+    defer out.free();
+    const want = try a.alloc(u16, values);
+    defer a.free(want);
+    try loaded.encode(ru, patches, grid, out.ptr);
+    try out.download(0, std.mem.sliceAsBytes(want));
+    const got = try a.alloc(u16, values);
+    defer a.free(got);
+    for ([_]usize{ 1766 << 20, 400 << 20, 1 << 20 }) |len| { // a prompt's buffers; the slot alone; too few for it
+        var lent = try cuda.DeviceBuffer.alloc(gpu.d, len);
+        defer lent.free();
+        var t = try glm.vision.Tower.load(a, gpu.io, gpu.d, model, ql, c, .file, .{ .ptr = lent.ptr, .len = len });
+        defer t.deinit();
+        for (0..2) |_| { // the second pass finds what a prompt left there
+            try lent.fill8(0x5a, null);
+            try out.fill8(0, null);
+            try t.encode(ru, patches, grid, out.ptr);
+            try out.download(0, std.mem.sliceAsBytes(got));
+            try check.sameBytes("glm-vision: a tower read from its files versus a loaded one", std.mem.sliceAsBytes(got), std.mem.sliceAsBytes(want));
+        }
+        try check.expect((t.bytes == 0) == (len > 1 << 20), "glm-vision: {d} bytes of its own in a room of {d}", .{ t.bytes, len });
+        const need = glm.vision.Tower.scratchBytes(grid[0] * grid[1] * grid[2], grid[1] * grid[2], c.out);
+        const left: usize = if (len > 1 << 20) t.staged.?.rest.?.len else 0;
+        try check.expect((t.staged.?.lend(need) != null) == (need <= left), "glm-vision: a pass of {d} bytes in the {d} a slot leaves of a room", .{ need, left });
+    }
+    check.pass("glm-vision: the tower read from its files a unit at a time, in memory lent and its own, gives the loaded tower's bytes", .{});
 }

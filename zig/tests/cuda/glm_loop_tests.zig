@@ -395,7 +395,7 @@ pub fn imagesRun(gpu: Gpu, checkpoint: []const u8, refs: []const u8) !void {
     set.pair = false;
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, 0, 1, .{ .capacity = 4096, .mtp = false, .settings = set });
     defer e.deinit();
-    const v = (try glm.images.Images.init(gpu.gpa, gpu.io, gpu.d, e.stream, checkpoint, .{ .image_tokens = 64, .max_images = 4 }, glm.forward.prefill_rows + 1, false, .{}, &problem)) orelse return error.NoVisionTower;
+    const v = (try glm.images.Images.init(gpu.gpa, gpu.io, gpu.d, e.stream, checkpoint, .{ .image_tokens = 64, .max_images = 4 }, glm.forward.prefill_rows + 1, false, .{}, null, &problem)) orelse return error.NoVisionTower;
     defer v.deinit();
     e.images = v;
     defer e.images = null;

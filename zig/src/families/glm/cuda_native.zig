@@ -290,7 +290,7 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     if (o.vision) |lim| { // before the rooms: the tower's bytes count against rank 0's
         var problem: []const u8 = "";
         const ql: cuda.qlinear.Linear = .{ .lane = &own.e.m.lane, .nvfp4_prompt = &own.e.m.prompt }; // the tower's MXFP8, NVFP4
-        own.e.images = (try images_mod.Images.init(gpa, io, ctx.d, own.e.stream, dir, lim, fw.prefill_rows + 1, p.rank == 0, ql, &problem)) orelse {
+        own.e.images = (try images_mod.Images.init(gpa, io, ctx.d, own.e.stream, dir, lim, fw.prefill_rows + 1, p.rank == 0, ql, if (own.e.c.kv_ranks) .{ .ptr = own.e.bp.arena.buf.ptr, .len = own.e.bp.arena.buf.len } else null, &problem)) orelse {
             std.log.err("{s}", .{problem});
             return error.NoVisionTower;
         };

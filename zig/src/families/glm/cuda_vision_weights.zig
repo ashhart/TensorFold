@@ -7,13 +7,29 @@ pub fn onHost() !bool {
     return @import("sys").environment.value(bool, "TF_GLM_VISION_HOST", @import("profile").lookup("TF_GLM_VISION_HOST"), false);
 }
 
-/// The tower's tensors: a device buffer, or pinned host memory mapped into the device's address space.
-pub const Weights = union(enum) {
+/// Where the tower's weights live between two images.
+pub const Home = enum { device, host, file };
+
+/// TF_GLM_VISION_HOST=1 on a GPU in the host's own memory: the checkpoint's files, for pinned memory saves none there.
+pub fn home(d: *const cuda.Driver) !Home {
+    if (!try onHost()) return .device;
+    if (comptime @import("builtin").os.tag != .linux) return .host;
+    var integrated: c_int = 0;
+    var dev: cuda.abi.Device = 0;
+    try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
+    try d.check(d.api.cuDeviceGetAttribute(&integrated, .integrated, dev), "cuDeviceGetAttribute");
+    return if (integrated != 0) .file else .host;
+}
+
+/// The tower's tensors: a device buffer, pinned host memory mapped into the device's address space, or none of its own.
+pub const Weights = union(Home) {
     device: cuda.DeviceBuffer,
     host: struct { buf: cuda.HostBuffer, ptr: u64 },
+    file,
 
-    pub fn alloc(d: *const cuda.Driver, len: usize, host: bool) !Weights {
-        if (!host) return .{ .device = try cuda.DeviceBuffer.alloc(d, len) };
+    pub fn alloc(d: *const cuda.Driver, len: usize, at: Home) !Weights {
+        if (at == .file) return .file;
+        if (at == .device) return .{ .device = try cuda.DeviceBuffer.alloc(d, len) };
         var buf = try cuda.HostBuffer.allocMapped(d, len);
         errdefer buf.free();
         return .{ .host = .{ .buf = buf, .ptr = try buf.device() } };
@@ -23,6 +39,7 @@ pub const Weights = union(enum) {
         return switch (w) {
             .device => |b| b.ptr,
             .host => |h| h.ptr,
+            .file => 0,
         };
     }
 
@@ -30,7 +47,7 @@ pub const Weights = union(enum) {
     pub fn deviceBytes(w: Weights) u64 {
         return switch (w) {
             .device => |b| b.len,
-            .host => 0,
+            .host, .file => 0,
         };
     }
 
@@ -38,6 +55,7 @@ pub const Weights = union(enum) {
         switch (w.*) {
             .device => |*b| b.free(),
             .host => |*h| h.buf.free(),
+            .file => {},
         }
     }
 };

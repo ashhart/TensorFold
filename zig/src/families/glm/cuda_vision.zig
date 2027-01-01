@@ -25,6 +25,9 @@ pub const EPS: f32 = 1e-5;
 const weights = @import("cuda_vision_weights.zig");
 const Lin = weights.Lin;
 const staging = @import("cuda_vision_stage.zig");
+pub const Room = staging.Room;
+const WS = 64 << 20; // cuBLASLt's workspace
+pub const home = weights.home;
 
 const Block = struct { n1: u64, n2: u64, qkv_w: Lin, qkv_b: u64, qn: u64, kn: u64, proj_w: Lin, proj_b: u64, g_w: Lin, g_b: u64, u_w: Lin, u_b: u64, d_w: Lin, d_b: u64 };
 
@@ -148,14 +151,14 @@ pub const Tower = struct {
     inv_freq: cuda.DeviceBuffer,
     linears: std.AutoHashMap(LinKey, cuda.cublaslt.Linear),
     ws: cuda.DeviceBuffer,
-    ws_len: usize = 64 << 20,
+    ws_len: usize = WS,
     bytes: u64 = 0,
-    staged: ?staging.Stage = null, // TF_GLM_VISION_HOST: the units' copies from host memory into one device slot
+    staged: ?staging.Stage = null, // TF_GLM_VISION_HOST: the units' copies from host memory or the files into one slot
     stages: ?[]f32 = null, // checks: the fp32 stream after the patch embedding and after every block, read back
     full: ?cuda.vit.Attention = null, // TF_GLM_VISION_FUSED=1: vit's full attention, no scores or weights written
 
     /// The tower's tensors (either prefix) in one allocation: bf16 as stored, MXFP8 and NVFP4 packed for ``ql``.
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, ql: cuda.qlinear.Linear, c: *const vcfg.Config) !Tower {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, ql: cuda.qlinear.Linear, c: *const vcfg.Config, at_home: weights.Home, room: ?Room) !Tower {
         var ck = try core.Checkpoint.openModelPrefixes(gpa, io, dir, &tower_names.prefixes);
         defer core.checkpoint.cache.close(&ck);
         var tally: tower_names.Tally = .{};
@@ -175,10 +178,10 @@ pub const Tower = struct {
                 total += std.mem.alignForward(u64, p.codes, 256) + std.mem.alignForward(u64, p.scales, 256);
             } else total += std.mem.alignForward(u64, (try ck.get(name)).bytes.len, 256);
         };
-        var t: Tower = .{ .gpa = gpa, .d = d, .out = c.out, .limit = c.limit, .lt = try cuda.cublaslt.Library.open(), .mem = try weights.Weights.alloc(d, total, try weights.onHost()), .ql = ql, .inv_freq = try cuda.DeviceBuffer.alloc(d, 16 * 4), .linears = .init(gpa), .ws = undefined };
+        if (at_home != .device and plans.items.len > 0) return error.VisionHostNeedsBf16;
+        var t: Tower = .{ .gpa = gpa, .d = d, .out = c.out, .limit = c.limit, .lt = try cuda.cublaslt.Library.open(), .mem = try weights.Weights.alloc(d, total, at_home), .ql = ql, .inv_freq = try cuda.DeviceBuffer.alloc(d, 16 * 4), .linears = .init(gpa), .ws = try cuda.DeviceBuffer.alloc(d, WS) };
         errdefer t.deinit();
         t.bytes = t.mem.deviceBytes();
-        t.ws = try cuda.DeviceBuffer.alloc(d, t.ws_len);
         if (try attn.wanted()) {
             t.full = try cuda.vit.Attention.load(d);
             std.log.info("glm: the image tower's attention as vit's full attention (TF_GLM_VISION_FUSED)", .{});
@@ -197,7 +200,12 @@ pub const Tower = struct {
             var bytes = ten.bytes;
             var perm: []u16 = &.{};
             defer gpa.free(perm);
-            if (try tower_names.arrangement(name[pre.len..], ten.shape[0..ten.rank], c.out)) |ab| { // a conv kernel as the tower reads it
+            const turn = try tower_names.arrangement(name[pre.len..], ten.shape[0..ten.rank], c.out);
+            if (at_home == .file) {
+                try entries.append(gpa, .{ .name = name[pre.len..], .len = bytes.len, .file = .{ .at = try ck.locate(name), .turn = turn } });
+                continue;
+            }
+            if (turn) |ab| { // a conv kernel as the tower reads it
                 const src = std.mem.bytesAsSlice(u16, @as([]align(1) const u8, bytes));
                 perm = try gpa.alloc(u16, src.len);
                 tower_names.transposeRows(perm, src, ab[0], ab[1]);
@@ -209,10 +217,9 @@ pub const Tower = struct {
             if (t.mem == .host) try entries.append(gpa, .{ .name = name[pre.len..], .at = ptr, .len = bytes.len });
             at += std.mem.alignForward(u64, bytes.len, 256);
         };
-        if (t.mem == .host) { // a pass reads them from the slot the stage copies each unit into
-            if (plans.items.len > 0) return error.VisionHostNeedsBf16;
-            t.staged = try staging.Stage.init(gpa, d, entries.items, &names, DEPTH);
-            t.bytes = t.staged.?.slot.len;
+        if (at_home != .device) { // a pass reads them from the slot the stage copies each unit into
+            t.staged = try staging.Stage.init(gpa, d, entries.items, &names, DEPTH, room);
+            t.bytes = if (t.staged.?.own) |b| b.len else 0;
         }
         const get = weights.tensor;
         const lin = weights.linear;
@@ -433,9 +440,13 @@ pub const Tower = struct {
             pos[@intCast(i * 2)] = @intCast(block_row * MERGE + in_row);
             pos[@intCast(i * 2 + 1)] = @intCast(block_col * MERGE + in_col);
         }
-        var scratch = try cuda.DeviceBuffer.alloc(d, scratchBytes(N, seg, t.out));
-        defer scratch.free();
-        var at: u64 = scratch.ptr;
+        const need = scratchBytes(N, seg, t.out);
+        const lent: ?u64 = if (t.staged) |*s| s.lend(need) else null;
+        var scratch: ?cuda.DeviceBuffer = if (lent == null) try cuda.DeviceBuffer.alloc(d, need) else null;
+        defer if (scratch) |*b| b.free();
+        errdefer cuda.completion.drainContext(d, "an image's pass stopped with its work on the GPU"); // before its memory goes back
+        if (t.staged) |*s| if (s.rest != null) try d.synchronize(); // lent room: a prompt step's side streams too
+        var at: u64 = lent orelse scratch.?.ptr;
         const take = struct {
             fn f(p: *u64, n: i64) u64 {
                 const r = p.*;
@@ -525,7 +536,7 @@ pub const Tower = struct {
             try t.swiglu(ru, xn + @as(u64, @intCast(r * OUT * 2)), t.m_gate, 0, t.m_up, 0, big, acc, acc2, rows, PROJ, OUT);
             try t.project(ru, big, t.m_down, out + @as(u64, @intCast(r * OUT * 2)), rows, OUT, PROJ, false);
         }
-        try ru.stream.synchronize(); // the scratch is freed on return
+        try ru.stream.synchronize(); // the scratch is freed, or a prompt step's again, on return
     }
 };
 
