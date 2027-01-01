@@ -11,6 +11,22 @@ pub fn statsSnapshot(a: Allocator, status: api.Status, memory: ?api.Memory, prom
     try o.put(a, "waiting", try json.intValue(a, status.waiting));
     try o.put(a, "decode_tokens_per_second", .{ .float = status.decode_tokens_per_second });
     try o.put(a, "prefill_tokens_per_second", .{ .float = status.prefill_tokens_per_second });
+    const h = &status.prefill_history;
+    if (h.len() != 0) {
+        const series = try a.alloc(Value, h.len());
+        for (series, 0..) |*slot, i| {
+            const sample = h.get(i);
+            const item = try json.newObject(a);
+            try item.put(a, "tokens", try json.intValue(a, sample.tokens));
+            try item.put(a, "seconds", .{ .float = sample.seconds() });
+            try item.put(a, "tokens_per_second", .{ .float = sample.rate() });
+            slot.* = .{ .object = item };
+        }
+        try o.put(a, "prefill_history", .{ .array = series });
+        try o.put(a, "prefill_samples_total", try json.intValue(a, h.count));
+        try o.put(a, "prefill_average_tokens_per_second", .{ .float = h.average() });
+        try o.put(a, "prefill_last_tokens_per_second", .{ .float = h.get(h.len() - 1).rate() });
+    }
     try o.put(a, "generation_tokens_running", try json.intValue(a, status.generation_tokens));
     if (status.fill_prompt_tokens != null) {
         try o.put(a, "fill_prompt_tokens", try json.intValue(a, status.fill_prompt_tokens.?));
@@ -284,4 +300,17 @@ test "stats snapshot hides absent caches and the reuse ratio when nothing is cou
     try std.testing.expect(o.get("prefill_reuse") == null);
     try std.testing.expect(o.get("latency_p50_ms") == null);
     try std.testing.expect(o.get("ttft_p50_ms") == null);
+}
+
+test "stats snapshot retains completed prefill speed after live gauge expires" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var status: api.Status = .{};
+    status.prefill_history.record(50, 1_000_000_000);
+    status.prefill_history.record(300, 2_000_000_000);
+    const result = try statsSnapshot(arena.allocator(), status, null, 0, 0, 0, 0, 0, 0, 0, 0, null, "m", "v", "b", "d", null, null);
+    const o = result.object;
+    try std.testing.expectEqual(2, o.get("prefill_history").?.array.len);
+    try std.testing.expectEqual(150.0, o.get("prefill_last_tokens_per_second").?.float);
+    try std.testing.expectApproxEqAbs(@as(f64, 350.0 / 3.0), o.get("prefill_average_tokens_per_second").?.float, 1e-9);
 }

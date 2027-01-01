@@ -24,6 +24,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Validate Kimi K3 AttnRes block/layer bounds in explicit and default config paths before scratch allocation (#12996)
 
+- Dashboard: retain completed prefill rates and weighted throughput (#13034).
+
 - Read full EXL3 dense linear and Engram packs for Hy4-flash on Metal (#12963)
 
 - Adopt shared config_fields helpers across six family config parsers (#12957)

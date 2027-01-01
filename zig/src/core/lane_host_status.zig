@@ -51,6 +51,7 @@ pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
         .waiting = @intCast(s.waiting),
         .decode_tokens_per_second = @as(f64, @floatFromInt(tokens)) / 2.0,
         .prefill_tokens_per_second = if (now - s.prefill_at <= window_ns) s.prefill_rate else 0,
+        .prefill_history = s.prefill_history,
         .streams = n,
         .generation_tokens = s.generation_tokens,
         .prompt_cache = s.cache_status,
@@ -79,6 +80,7 @@ pub const State = struct {
     engine_running: std.atomic.Value(bool) = .init(false),
     prefill_rate: f64 = 0,
     prefill_at: i96 = 0,
+    prefill_history: api.Status.PrefillHistory = .{},
 };
 
 /// The engine thread's id, so its lock acquisitions can be told from the others'.
@@ -122,6 +124,7 @@ pub const Snapshot = struct {
     waiting: usize = 0,
     prefill_rate: f64 = 0,
     prefill_at: i96 = 0,
+    prefill_history: api.Status.PrefillHistory = .{},
     generation_tokens: u64 = 0,
     cache_status: ?api.Status.PromptCache = null,
     disk_status: ?api.Status.DiskCache = null,
@@ -162,6 +165,7 @@ pub fn publishLocked(h: *LaneHost) void {
         .waiting = h.queued.items.len,
         .prefill_rate = h.st.prefill_rate,
         .prefill_at = h.st.prefill_at,
+        .prefill_history = h.st.prefill_history,
         .generation_tokens = h.st.live_generated,
         .cache_status = h.st.cache_status,
         .disk_status = h.st.disk_status,

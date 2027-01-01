@@ -499,6 +499,7 @@ pub const LaneHost = struct {
         h.lock();
         if (done > began) h.st.prefill_rate = @as(f64, @floatFromInt(filled_new)) / (@as(f64, @floatFromInt(done - began)) / 1e9);
         h.st.prefill_at = done;
+        h.st.prefill_history.record(filled_new, done - began);
         job.prefilled = done;
         const prompt_ns = load.credit(h, job);
         h.unlock();
