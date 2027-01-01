@@ -1,5 +1,7 @@
 //! RadixArk/Qwen4-35B-A3B-Dflash2 drafter config (z-lab/dflash DFlash2DraftModel) for the FlashNext XPU engine.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.MissingField);
 
 pub const DConfig = struct {
     hidden: usize, // 2048: the target's
@@ -131,27 +133,19 @@ pub const max_window: usize = 2048;
 pub const max_layers: usize = 8;
 
 fn str(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
-    const v = o.get(k) orelse return null;
-    return if (v == .string) v.string else null;
+    return read.optString(o, k);
 }
 fn int(o: std.json.ObjectMap, k: []const u8) ?usize {
-    const v = o.get(k) orelse return null;
-    return if (v == .integer and v.integer >= 0) @intCast(v.integer) else null;
+    return read.maybeInt(usize, o, k, .absent, .{ .min = 0 }) catch null;
 }
 fn need(o: std.json.ObjectMap, k: []const u8) !usize {
-    return int(o, k) orelse error.MissingField;
+    return read.int(usize, o, k, .{ .min = 0 });
 }
 fn num(v: std.json.Value) f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        .number_string => |s| std.fmt.parseFloat(f64, s) catch 0,
-        else => 0,
-    };
+    return read.float(v) catch if (v == .number_string) std.fmt.parseFloat(f64, v.number_string) catch 0 else 0;
 }
 fn boolean(o: std.json.ObjectMap, k: []const u8) bool {
-    const v = o.get(k) orelse return false;
-    return v == .bool and v.bool;
+    return read.optFlag(o, k, .absent, false) catch false;
 }
 /// dflash_config->key first, then the top level (the reference's _draft_value).
 fn pick(df: ?std.json.ObjectMap, top: std.json.ObjectMap, k: []const u8) !usize {

@@ -1,5 +1,7 @@
 //! Nemotron-Labs Dory's dimensions from config.json: a looped nGPT stack, its loop count, and the layouts refused.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 const eos_ids = @import("core").tokenizer.eos;
 
 pub const max_sublayers = 128;
@@ -141,27 +143,22 @@ pub const Config = struct {
 pub const Factors = struct { alpha: f32, sqk: f32, gate: f32, suv: f32, logit: f32, attn: f32 };
 
 fn int(obj: std.json.ObjectMap, key: []const u8, why: *Why) !usize {
-    const v = obj.get(key) orelse {
+    if (!obj.contains(key)) {
         why.set("config.json has no {s}", .{key});
         return error.BadConfig;
-    };
-    if (v != .integer or v.integer <= 0) {
+    }
+    return read.int(usize, obj, key, .{ .min = 1 }) catch {
         why.set("config.json's {s} is not a positive integer", .{key});
         return error.BadConfig;
-    }
-    return @intCast(v.integer);
+    };
 }
 
 fn number(obj: std.json.ObjectMap, key: []const u8, why: *Why) !f64 {
-    const v = obj.get(key) orelse {
+    if (!obj.contains(key)) {
         why.set("config.json has no {s}", .{key});
         return error.BadConfig;
-    };
-    const f: f64 = switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => 0,
-    };
+    }
+    const f = read.floatField(obj, key) catch 0;
     if (!(f > 0) or !std.math.isFinite(f)) {
         why.set("config.json's {s} is not a positive number", .{key});
         return error.BadConfig;
@@ -170,8 +167,7 @@ fn number(obj: std.json.ObjectMap, key: []const u8, why: *Why) !f64 {
 }
 
 fn flag(obj: std.json.ObjectMap, key: []const u8) bool {
-    const v = obj.get(key) orelse return false;
-    return v == .bool and v.bool;
+    return read.optFlag(obj, key, .absent, false) catch false;
 }
 
 fn setEos(c: *Config, ids: []const u32) !void {
