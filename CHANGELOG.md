@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (FITQ 2.0): add exact-rounded core and Metal 4.0 NAX path with host CPU reference tests and split-K bounds. Thanks to @EugeneClaw.
+
 - Living weights: harden durable folded-delete recovery with bank-directory sync and unavailable-graph refusal. Thanks to @Haki0x.
 
 - Qwen4 CUDA: skip unused final-layer post-attention MLP during prefill chunks while preserving bit-exact decision and readout consumers (#13059).
