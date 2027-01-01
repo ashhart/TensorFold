@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enforce full prompt-cache key and state integrity checks on restore, rewind, and offloaded lookup (#12976)
+
 - Install libtfgrammar beside every development server layout in zig build grammar (#12966)
 
 - Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
