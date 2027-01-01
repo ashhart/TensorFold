@@ -225,7 +225,7 @@ pub const Full = struct {
     write_unroped: IndexWrite,
     write_axes: IndexWrite,
     write_axes_late: IndexWrite,
-    ropes: [3]axes_.Rope,
+    ropes: [5]axes_.Rope,
 
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, fns: glm.glue.Kernels, kernels: *std.ArrayList(g.Kernel)) !*Full {
         const self = try a.create(Full);
@@ -250,14 +250,14 @@ pub const Full = struct {
             .write_unroped = .{ .rig = r, .f = fns.index_write, .name = "control: GLM index write leaves full GLM-5.3's keys unroped", .fault = .unroped },
             .write_axes = .{ .rig = r, .f = fns.index_write_axes, .axes = true, .name = "cuda glm tf_glm_index_write_axes, each pair at its row's time, height or width" },
             .write_axes_late = .{ .rig = r, .f = fns.index_write_axes, .axes = true, .name = "control: GLM-5.4 index write takes each image row's axes a row late", .fault = .late },
-            .ropes = .{ .{ .rig = r, .ops = ops, .fused = false }, .{ .rig = r, .ops = ops, .fused = true }, .{ .rig = r, .ops = ops, .fused = false, .late = true } },
+            .ropes = .{ .{ .rig = r, .ops = ops, .use = .keys }, .{ .rig = r, .ops = ops, .use = .queries }, .{ .rig = r, .ops = ops, .use = .indexer }, .{ .rig = r, .ops = ops, .use = .queries, .fault = .late }, .{ .rig = r, .ops = ops, .use = .queries, .fault = .packed_heads } },
         };
-        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped, &self.write_axes, &self.write_axes_late, &self.ropes[0], &self.ropes[1], &self.ropes[2] }) |x| try kernels.append(a, x.kernel());
+        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped, &self.write_axes, &self.write_axes_late, &self.ropes[0], &self.ropes[1], &self.ropes[2], &self.ropes[3], &self.ropes[4] }) |x| try kernels.append(a, x.kernel());
         return self;
     }
 
     pub fn destroy(self: *Full, a: std.mem.Allocator) void {
-        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped, &self.write_axes, &self.write_axes_late, &self.ropes[0], &self.ropes[1], &self.ropes[2] }) |x| x.deinit();
+        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped, &self.write_axes, &self.write_axes_late, &self.ropes[0], &self.ropes[1], &self.ropes[2], &self.ropes[3], &self.ropes[4] }) |x| x.deinit();
         self.ops.unload();
         self.idx.unload();
         a.destroy(self);
