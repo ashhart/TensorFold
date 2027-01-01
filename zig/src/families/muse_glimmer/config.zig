@@ -217,11 +217,11 @@ fn needU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
 }
 
 fn numF32(v: std.json.Value) !f32 {
-    return @floatCast(try cf.float(v));
+    return cf.float32(v);
 }
 
 fn optF32(obj: std.json.ObjectMap, key: []const u8) ?f32 {
-    return if (cf.maybeFloat(obj, key, .absent) catch null) |x| @floatCast(x) else null;
+    return cf.maybeFloat32(obj, key, .absent) catch null;
 }
 
 test "Config.parse reads Muse Glimmer 1.5 30B config" {

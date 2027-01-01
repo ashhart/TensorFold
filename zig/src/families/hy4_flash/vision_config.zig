@@ -341,6 +341,6 @@ fn optToken(o: std.json.ObjectMap, k: []const u8, d: u32) !u32 {
 fn parseVec3(v: std.json.Value) ![3]f32 {
     if (v != .array or v.array.items.len != 3) return error.BadVisionConfig;
     var out: [3]f32 = undefined;
-    for (v.array.items, 0..) |x, i| out[i] = @floatCast(try cf.float(x));
+    for (v.array.items, 0..) |x, i| out[i] = try cf.float32(x);
     return out;
 }

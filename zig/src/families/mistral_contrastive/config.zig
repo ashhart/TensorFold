@@ -104,7 +104,7 @@ fn getU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) !u32 {
 }
 
 fn getF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) !f32 {
-    return @floatCast(try cf.optFloat(obj, key, .refused, fallback));
+    return cf.optFloat32(obj, key, .refused, fallback);
 }
 
 fn parseTransform(obj: std.json.ObjectMap, key: []const u8, fallback: Transform) !Transform {
