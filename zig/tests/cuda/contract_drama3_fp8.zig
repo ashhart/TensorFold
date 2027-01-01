@@ -1,10 +1,11 @@
-//! Drama 3's routed FP8 expert down (drama3_fp8.cu on fp8_experts_parts.cuh): FP8 rows with 128-group scales.
+//! Drama 3's routed FP8 experts (drama3_fp8.cu on fp8_experts_parts.cuh): the down, and the set its contract runs.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const check = @import("check.zig");
 const Rig = @import("contract_rig.zig").Rig;
 const modelopt = @import("contract_flashnext_modelopt.zig");
+const routed = @import("contract_drama3_fp8_routed.zig");
 const c = core.contract.spec;
 const g = core.contract.gates;
 const Dense = core.contract.dense.Dense;
@@ -15,10 +16,16 @@ fn depth(s: c.Shape) usize {
     return s.k / 16 + s.k / 128 + 24;
 }
 
-/// drama3_fp8.cu's down instances, [decode, prompt]: the names drama3/cuda/kernels.zig resolves.
-const symbols = [2][:0]const u8{
-    "_ZN9tf_d3_fp817fp8_expert_kernelILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_PvifiS8_",
-    "_ZN9tf_d3_fp824fp8_expert_prompt_kernelILi1ELi0ELi4ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_PvifiS8_",
+/// drama3_fp8.cu's instances, [decode, prompt][gate-up, down]: the names drama3/cuda/kernels.zig resolves.
+const symbols = [2][2][:0]const u8{
+    .{
+        "_ZN9tf_d3_fp817fp8_expert_kernelILi2ELi4ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_PvifiS8_",
+        "_ZN9tf_d3_fp817fp8_expert_kernelILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_PvifiS8_",
+    },
+    .{
+        "_ZN9tf_d3_fp824fp8_expert_prompt_kernelILi2ELi4ELi2ELi2EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_PvifiS8_",
+        "_ZN9tf_d3_fp824fp8_expert_prompt_kernelILi1ELi0ELi4ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_PvifiS8_",
+    },
 };
 
 const experts = 4; // routed experts in the fixture; every pair picks `target`, the rest hold NaN codes
@@ -132,29 +139,12 @@ pub const Down = struct {
         return true;
     }
 
-    /// The router's plan, then the down launch as drama3/cuda/kernels.zig's `experts` makes it (pair rows, no slots).
+    /// The router's plan, then the down over pair rows (no slots).
     pub fn run(self: *Down) !void {
         const s = self.d.?.shape;
         const tile: usize = if (self.prompt) ex.promptTile(.fp8g) else 16;
         try self.set.router.route(self.rig.s, self.picks, s.rows, experts, tile, self.plan);
-        const items = grouped.maxItems(s.rows, experts, tile);
-        const pi: usize = @intFromBool(self.prompt);
-        const nb = s.n / 32;
-        const grid = if (self.prompt) @min(items * (nb / 4), self.set.resident[pi]) else @min((items * nb + 3) / 4, self.set.resident[pi]);
-        var a: cuda.Args = .{};
-        a.add(self.x);
-        a.add(@as(i32, @intCast(s.k)));
-        a.add(@as(i32, 0));
-        a.add(self.w);
-        a.add(self.scale);
-        a.add(@as(i32, @intCast(s.k / 32)));
-        a.add(@as(i32, @intCast(nb)));
-        for ([_]u64{ self.plan.items, self.plan.counts, self.plan.members, self.out }) |v| a.add(v);
-        a.add(@as(i32, @intCast(s.n)));
-        a.add(@as(f32, 0.0));
-        a.add(@as(i32, -1));
-        a.add(self.xsc);
-        try cuda.launch.launch(self.set.down[pi], .{ .grid = .{ .x = @intCast(grid) }, .block = .{ .x = 128 } }, self.rig.s, &a);
+        try self.set.launch(self.rig.s, .{ .up = false, .prompt = self.prompt, .x = self.x, .slots = 0, .xsc = self.xsc, .w = self.w, .scale = self.scale, .n = s.n, .k = s.k, .plan = self.plan, .items = grouped.maxItems(s.rows, experts, tile), .out = self.out });
         try self.rig.s.synchronize();
     }
 
@@ -169,15 +159,19 @@ pub const Down = struct {
     }
 };
 
-/// The drama3_fp8 image's down forms and a control each, appended to `list`.
+/// One expert launch: `n` outputs a pair over `k` inputs, from token rows (`slots` pairs each) or pair rows (0).
+pub const Call = struct { up: bool, prompt: bool, x: u64, slots: usize, xsc: u64, w: u64, scale: u64, n: usize, k: usize, plan: grouped.Plan, items: usize, out: u64 };
+
+/// The drama3_fp8 image's four kernels, their byte comparisons and their controls, appended to `list`.
 pub const Set = struct {
     gpa: std.mem.Allocator,
     mod: cuda.Module,
     plan_mod: cuda.Module,
     router: grouped.Router = undefined,
-    down: [2]cuda.Function = undefined,
-    resident: [2]usize = undefined,
+    fns: [2][2]cuda.Function = undefined,
+    resident: [2][2]usize = undefined,
     kernels: [4]Down = undefined,
+    routed: [routed.entries.len]routed.Routed = undefined,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
@@ -189,10 +183,10 @@ pub const Set = struct {
         set.* = .{ .gpa = gpu.gpa, .mod = mod, .plan_mod = plan_mod };
         set.router = try grouped.Router.resolve(set.plan_mod);
         const sms: usize = @intCast(try gpu.ctx.attribute(.multiprocessor_count));
-        for (symbols, &set.down, &set.resident) |name, *f, *r| {
+        for (symbols, &set.fns, &set.resident) |names, *fns, *most| for (names, fns, most) |name, *f, *r| {
             f.* = try set.mod.function(name);
             r.* = @max(1, try f.occupancy(128, 0)) * sms;
-        }
+        };
         const r: Rig = .{ .gpu = gpu, .s = s };
         set.kernels = .{
             .{ .rig = r, .set = set, .prompt = false },
@@ -200,11 +194,36 @@ pub const Set = struct {
             .{ .rig = r, .set = set, .prompt = false, .control = true },
             .{ .rig = r, .set = set, .prompt = true, .control = true },
         };
+        for (&set.routed, routed.entries) |*x, e| x.* = .{ .rig = r, .set = set, .entry = e };
         for (&set.kernels) |*x| try list.append(a, x.kernel());
+        for (&set.routed) |*x| try list.append(a, x.kernel());
         return set;
     }
 
+    /// A launch with the grid and arguments of drama3/cuda/kernels.zig's `experts`.
+    pub fn launch(set: *const Set, s: cuda.Stream, call: Call) !void {
+        const pi: usize = @intFromBool(call.prompt);
+        const ei: usize = @intFromBool(!call.up);
+        const nb = call.n / 32;
+        const blocks = if (call.prompt) call.items * (nb / @as(usize, if (call.up) 2 else 4)) else (call.items * nb + 3) / 4;
+        var a: cuda.Args = .{};
+        a.add(call.x);
+        a.add(@as(i32, @intCast(call.k)));
+        a.add(@as(i32, @intCast(call.slots)));
+        a.add(call.w);
+        a.add(call.scale);
+        a.add(@as(i32, @intCast(call.k / 32)));
+        a.add(@as(i32, @intCast(nb)));
+        for ([_]u64{ call.plan.items, call.plan.counts, call.plan.members, call.out }) |v| a.add(v);
+        a.add(@as(i32, @intCast(call.n)));
+        a.add(@as(f32, 0.0));
+        a.add(@as(i32, -1));
+        a.add(call.xsc);
+        try cuda.launch.launch(set.fns[pi][ei], .{ .grid = .{ .x = @intCast(@min(blocks, set.resident[pi][ei])) }, .block = .{ .x = 128 } }, s, &a);
+    }
+
     pub fn deinit(set: *Set) void {
+        for (&set.routed) |*x| x.deinit();
         for (&set.kernels) |*x| x.deinit();
         set.plan_mod.unload();
         set.mod.unload();

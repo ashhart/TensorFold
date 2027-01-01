@@ -190,7 +190,7 @@ pub const Mix = struct {
     }
 };
 
-/// The drama3 images' registrations onto `kernels`: norm rows, compact router and CFG mix, FP8 expert downs; controls.
+/// The drama3 images' registrations onto `kernels`: norm rows, compact router and CFG mix, FP8 experts; controls.
 pub const Group = struct {
     a: std.mem.Allocator,
     mod: cuda.Module,
