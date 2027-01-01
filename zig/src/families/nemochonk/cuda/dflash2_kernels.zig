@@ -146,7 +146,11 @@ pub fn convAddNorm(f: *const Funcs, s: Stream, resid: Ref, x: Ref, d_dyn: Ref, b
     try launch(f.conv_add_norm, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
 }
 
-pub fn prep(f: *const Funcs, s: Stream, x: Ref, qw: Ref, kw: Ref, q: Ref, k: Ref, v: Ref, a: PrepArgs) !void {
+pub fn prepConfig(a: PrepArgs) cuda.Config {
+    return .{ .grid = .{ .x = a.heads + a.kv_heads, .y = a.rows }, .block = .{ .x = 32 } };
+}
+
+pub fn prepArgs(x: Ref, qw: Ref, kw: Ref, q: Ref, k: Ref, v: Ref, a: PrepArgs) Args {
     var args = Args{};
     args.add(x.ptr);
     args.add(qw.ptr);
@@ -155,11 +159,20 @@ pub fn prep(f: *const Funcs, s: Stream, x: Ref, qw: Ref, kw: Ref, q: Ref, k: Ref
     args.add(q.ptr);
     args.add(k.ptr);
     args.add(v.ptr);
-    try launch(f.prep, .{ .grid = .{ .x = a.heads + a.kv_heads, .y = a.rows }, .block = .{ .x = 32 } }, s, &args);
+    return args;
 }
 
-pub fn attend(f: *const Funcs, s: Stream, q: Ref, k: Ref, v: Ref, pm: Ref, pl: Ref, po: Ref, a: VecArgs) !void {
+pub fn prep(f: *const Funcs, s: Stream, x: Ref, qw: Ref, kw: Ref, q: Ref, k: Ref, v: Ref, a: PrepArgs) !void {
+    var args = prepArgs(x, qw, kw, q, k, v, a);
+    try launch(f.prep, prepConfig(a), s, &args);
+}
+
+pub fn attendConfig(a: VecArgs) cuda.Config {
     const g: u32 = a.heads / a.groups;
+    return .{ .grid = .{ .x = a.groups, .y = a.rows, .z = a.blocks }, .block = .{ .x = 32, .y = g } };
+}
+
+pub fn attendArgs(q: Ref, k: Ref, v: Ref, pm: Ref, pl: Ref, po: Ref, a: VecArgs) Args {
     var args = Args{};
     args.add(q.ptr);
     args.add(k.ptr);
@@ -168,17 +181,31 @@ pub fn attend(f: *const Funcs, s: Stream, q: Ref, k: Ref, v: Ref, pm: Ref, pl: R
     args.add(pm.ptr);
     args.add(pl.ptr);
     args.add(po.ptr);
-    try launch(f.attend, .{ .grid = .{ .x = a.groups, .y = a.rows, .z = a.blocks }, .block = .{ .x = 32, .y = g } }, s, &args);
+    return args;
 }
 
-pub fn attendMerge(f: *const Funcs, s: Stream, pm: Ref, pl: Ref, po: Ref, o: Ref, a: VecArgs) !void {
+pub fn attend(f: *const Funcs, s: Stream, q: Ref, k: Ref, v: Ref, pm: Ref, pl: Ref, po: Ref, a: VecArgs) !void {
+    var args = attendArgs(q, k, v, pm, pl, po, a);
+    try launch(f.attend, attendConfig(a), s, &args);
+}
+
+pub fn attendMergeConfig(a: VecArgs) cuda.Config {
+    return .{ .grid = .{ .x = a.heads, .y = a.rows }, .block = .{ .x = 32 } };
+}
+
+pub fn attendMergeArgs(pm: Ref, pl: Ref, po: Ref, o: Ref, a: VecArgs) Args {
     var args = Args{};
     args.add(pm.ptr);
     args.add(pl.ptr);
     args.add(po.ptr);
     args.add(a);
     args.add(o.ptr);
-    try launch(f.attend_merge, .{ .grid = .{ .x = a.heads, .y = a.rows }, .block = .{ .x = 32 } }, s, &args);
+    return args;
+}
+
+pub fn attendMerge(f: *const Funcs, s: Stream, pm: Ref, pl: Ref, po: Ref, o: Ref, a: VecArgs) !void {
+    var args = attendMergeArgs(pm, pl, po, o, a);
+    try launch(f.attend_merge, attendMergeConfig(a), s, &args);
 }
 
 pub fn silu(f: *const Funcs, s: Stream, gu: Ref, act: Ref, rows: u32, width: u32) !void {
@@ -210,7 +237,11 @@ pub fn topk32Join(f: *const Funcs, s: Stream, pval: Ref, pid: Ref, tval: Ref, ti
     try launch(f.topk32_join, .{ .grid = .{ .x = a.rows }, .block = .{ .x = 256 } }, s, &args);
 }
 
-pub fn walk(f: *const Funcs, s: Stream, tval: Ref, tid: Ref, hid: Ref, pred_cb: Ref, succ_cb: Ref, seq: Ref, probs: Ref, a: WalkArgs) !void {
+pub fn walkConfig() cuda.Config {
+    return .{ .grid = .{ .x = 1 }, .block = .{ .x = 1024 } };
+}
+
+pub fn walkArgs(tval: Ref, tid: Ref, hid: Ref, pred_cb: Ref, succ_cb: Ref, seq: Ref, probs: Ref, a: WalkArgs) Args {
     var args = Args{};
     args.add(tval.ptr);
     args.add(tid.ptr);
@@ -220,10 +251,15 @@ pub fn walk(f: *const Funcs, s: Stream, tval: Ref, tid: Ref, hid: Ref, pred_cb: 
     args.add(a);
     args.add(seq.ptr);
     args.add(probs.ptr);
-    try launch(f.walk, .{ .grid = .{ .x = 1 }, .block = .{ .x = 1024 } }, s, &args);
+    return args;
 }
 
-pub fn treeWalk(f: *const Funcs, s: Stream, tval: Ref, tid: Ref, hid: Ref, pred_cb: Ref, succ_cb: Ref, seq: Ref, probs: Ref, parents: Ref, a: TreeWalkArgs) !void {
+pub fn walk(f: *const Funcs, s: Stream, tval: Ref, tid: Ref, hid: Ref, pred_cb: Ref, succ_cb: Ref, seq: Ref, probs: Ref, a: WalkArgs) !void {
+    var args = walkArgs(tval, tid, hid, pred_cb, succ_cb, seq, probs, a);
+    try launch(f.walk, walkConfig(), s, &args);
+}
+
+pub fn treeWalkArgs(tval: Ref, tid: Ref, hid: Ref, pred_cb: Ref, succ_cb: Ref, seq: Ref, probs: Ref, parents: Ref, a: TreeWalkArgs) Args {
     var args = Args{};
     args.add(tval.ptr);
     args.add(tid.ptr);
@@ -234,7 +270,12 @@ pub fn treeWalk(f: *const Funcs, s: Stream, tval: Ref, tid: Ref, hid: Ref, pred_
     args.add(seq.ptr);
     args.add(probs.ptr);
     args.add(parents.ptr);
-    try launch(f.tree_walk, .{ .grid = .{ .x = 1 }, .block = .{ .x = 1024 } }, s, &args);
+    return args;
+}
+
+pub fn treeWalk(f: *const Funcs, s: Stream, tval: Ref, tid: Ref, hid: Ref, pred_cb: Ref, succ_cb: Ref, seq: Ref, probs: Ref, parents: Ref, a: TreeWalkArgs) !void {
+    var args = treeWalkArgs(tval, tid, hid, pred_cb, succ_cb, seq, probs, parents, a);
+    try launch(f.tree_walk, walkConfig(), s, &args);
 }
 
 test "NemoChonk CUDA DFlash2 kernel ABI sizes match CUDA structs" {
