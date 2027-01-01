@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs: add DGX Spark (sm_121) and Blackwell (sm_120) first-run preflight commands and verified receipt tables (#13060).
+
 - Tools: add `tools/cuda_roofline_check.py` SKU-aware receipt exactness and bandwidth roofline verifier (#13045).
 
 - Tools: add `tools/spark_roce_doctor.py` ConnectX-7 RoCE preflight diagnostic helper for multi-Spark serving (#13044).
