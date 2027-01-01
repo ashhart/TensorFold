@@ -283,4 +283,25 @@ pub fn cudaHostCompile(
     const step = b.step("compile-exl3-quant-cuda", "Cross-compile CUDA EXL3 quantizer library and tests without NVCC");
     step.dependOn(&lib.step);
     step.dependOn(&gpu_test.step);
+
+    const host_cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
+    const host_core = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+    });
+    const dispatch_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_quant/cuda_dispatch.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = host_cuda },
+            .{ .name = "exl3_format", .module = exl3FormatShim(b, b.graph.host, .debug, host_core) },
+        },
+    });
+    attachQuantFatbins(dispatch_mod, ops_stub, vit_stub, beam_stub);
+    const dispatch_run = b.addRunArtifact(b.addTest(.{ .root_module = dispatch_mod }));
+    b.step("test-exl3-quant-cuda-host", "Host mock-driver tests for CUDA EXL3 quantizer dispatch (no GPU)").dependOn(&dispatch_run.step);
 }

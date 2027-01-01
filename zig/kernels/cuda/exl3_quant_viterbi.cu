@@ -42,7 +42,7 @@ __device__ __forceinline__ uint32_t tf_exl3q_reduce_warps_argmin(const float* sh
 // One single-buffered exact DP step for integer width K in 1..3 (FP16 cost storage, L2-cached LUT).
 template <uint32_t TgThreads, uint32_t K, bool RecordPred>
 __device__ __forceinline__ void tf_exl3q_sram_lowk_step(
-    __half* sh_cost, float* sh_warp_min, uint8_t* pred_row, const float* __restrict__ lut,
+    __half* sh_cost, float* sh_warp_min, uint8_t* pred_row, const float* lut,
     float target, float sqrt_w, float& prev_min, uint32_t warp, uint32_t lane, uint32_t pshift) {
   constexpr uint32_t Q = 1u << (16u - K);
   constexpr uint32_t Branch = 1u << K;
@@ -109,7 +109,7 @@ __device__ __forceinline__ void tf_exl3q_sram_lowk_step(
 // One single-buffered exact DP step for integer width K in 4..8 (exact FP32 cost storage, L2-cached LUT).
 template <uint32_t TgThreads, uint32_t K, bool RecordPred>
 __device__ __forceinline__ void tf_exl3q_sram_highk_step(
-    float* sh_cost, float* sh_warp_min, uint8_t* pred_row, const float* __restrict__ lut,
+    float* sh_cost, float* sh_warp_min, uint8_t* pred_row, const float* lut,
     float target, float sqrt_w, float& prev_min, uint32_t warp, uint32_t lane) {
   constexpr uint32_t Q = 1u << (16u - K);
   constexpr uint32_t Branch = 1u << K;
@@ -199,8 +199,8 @@ __device__ __forceinline__ void tf_exl3q_sram_highk_step(
 
 template <uint32_t TgThreads, uint32_t K>
 __device__ __forceinline__ void tf_exl3q_sram_fixed_impl(
-    const float* __restrict__ w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out,
-    const float* __restrict__ lut, uint8_t* __restrict__ pred_buf, const float* __restrict__ row_weights,
+    const float* w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out,
+    const float* lut, uint8_t* __restrict__ pred_buf, const float* row_weights,
     const TfExl3qViterbiArgs& a) {
   const uint32_t bid = blockIdx.x;
   if (bid >= a.batch_tiles) return;
@@ -425,8 +425,8 @@ __device__ __forceinline__ void tf_exl3q_sram_half_step(
 
 template <uint32_t TgThreads, uint32_t Halves>
 __device__ __forceinline__ void tf_exl3q_sram_half_impl(
-    const float* __restrict__ w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out,
-    uint8_t* __restrict__ pred_buf, const float* __restrict__ row_weights, const TfExl3qViterbiArgs& a) {
+    const float* w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out,
+    uint8_t* __restrict__ pred_buf, const float* row_weights, const TfExl3qViterbiArgs& a) {
   const uint32_t bid = blockIdx.x;
   if (bid >= a.batch_tiles) return;
   const uint32_t tid = threadIdx.x;
@@ -565,17 +565,19 @@ __device__ __forceinline__ void tf_exl3q_sram_half_impl(
 
 #define TF_EXL3Q_DEF_FIXED(NAME, THREADS, K) \
   extern "C" __global__ void __launch_bounds__(THREADS) NAME( \
-      const float* __restrict__ w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out, \
-      const float* __restrict__ lut, uint8_t* __restrict__ pred_buf, const float* __restrict__ row_weights, \
+      const float* w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out, \
+      const float* lut, uint8_t* __restrict__ pred_buf, const float* row_weights, \
       TfExl3qViterbiArgs a) { \
+    tf_exl3q_pdl_enter(); \
     tf_exl3q_sram_fixed_impl<THREADS, K>(w_in, w_hat, trellis_out, lut, pred_buf, row_weights, a); \
   }
 
 #define TF_EXL3Q_DEF_HALF(NAME, THREADS, HALVES) \
   extern "C" __global__ void __launch_bounds__(THREADS) NAME( \
-      const float* __restrict__ w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out, \
-      const float* __restrict__ lut, uint8_t* __restrict__ pred_buf, const float* __restrict__ row_weights, \
+      const float* w_in, float* __restrict__ w_hat, int16_t* __restrict__ trellis_out, \
+      const float* lut, uint8_t* __restrict__ pred_buf, const float* row_weights, \
       TfExl3qViterbiArgs a) { \
+    tf_exl3q_pdl_enter(); \
     (void)lut; \
     tf_exl3q_sram_half_impl<THREADS, HALVES>(w_in, w_hat, trellis_out, pred_buf, row_weights, a); \
   }
