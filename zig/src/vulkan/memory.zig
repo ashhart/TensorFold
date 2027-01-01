@@ -81,8 +81,10 @@ pub const Buffer = struct {
             try check(dev.api.vkMapMemory(dev.handle, memory, 0, whole_size, 0, &p));
             mapped = @as([*]u8, @ptrCast(p orelse return error.VulkanFailed));
         }
+        // Materialize the atomic before the flag: Zig 0.17 x86 self-hosted can reuse flags across xadd.
+        const serial = next_serial.fetchAdd(1, .monotonic);
         const coherent = dev.memory.memoryTypes[index].propertyFlags & host_coherent != 0;
-        return .{ .dev = dev, .handle = handle, .serial = next_serial.fetchAdd(1, .monotonic), .memory = memory, .len = len, .kind = kind, .mapped = mapped, .coherent = coherent };
+        return .{ .dev = dev, .handle = handle, .serial = serial, .memory = memory, .len = len, .kind = kind, .mapped = mapped, .coherent = coherent };
     }
 
     /// Frees the buffer; call only when no submission using it can still be pending.
