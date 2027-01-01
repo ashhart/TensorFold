@@ -8,6 +8,8 @@ struct DownItemArgs {
 
 template <int CB, int LOAD>
 __device__ __forceinline__ void down_item_body(const DownItemArgs& b) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int NT = 8, W = 4, M = 16;
     const GroupedArgs& a = b.g;
     const int u = blockIdx.x, nblock = blockIdx.y;
@@ -141,6 +143,8 @@ __device__ __forceinline__ void fold_split(const uint32_t* T, int ntiles, int pe
 
 template <int CB, int LOAD>
 __device__ __forceinline__ void gateup_fold_body(const GroupedArgs& a, int first) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int NT = 8, W = 4, M = 16;
     const int u = first + blockIdx.x, nblock = blockIdx.y, mat = blockIdx.z;
     if (u >= a.ucount[0]) return;

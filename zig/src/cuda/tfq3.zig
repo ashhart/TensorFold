@@ -1,5 +1,7 @@
 //! Shared CUDA TFQ3 (3/4/5-bit 2D-AffineCoset/half4 + 2D FWHT-128) dense & MoE runtime.
 const std = @import("std");
+const builtin = @import("builtin");
+const abi = @import("abi.zig");
 const fmt = @import("tfq3_format.zig");
 const driver = @import("driver.zig");
 const module = @import("module.zig");
@@ -89,6 +91,7 @@ pub const Kernels = struct {
     act_rot_elems: usize = 0,
     /// Opt-in grouped MoE, fused SwiGLU and PDL prefill image: null until `loadOpt` (TF_GLM_TFQ3_GROUPED_MOE=1).
     opt: ?Opt = null,
+    pdl: bool = false,
 
     pub const Opt = prefill.Opt;
     pub const loadOpt = prefill.loadOpt;
@@ -97,6 +100,14 @@ pub const Kernels = struct {
     pub const denseSwiglu = prefill.denseSwiglu;
     pub const moeGrouped = prefill.moeGrouped;
     pub const reservePlan = prefill.reservePlan;
+
+    fn pdlSupported(d: *const Driver) bool {
+        if (builtin.is_test) return false;
+        var dev: abi.Device = 0;
+        if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+        var major: c_int = 0;
+        return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+    }
 
     pub fn load(d: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -125,6 +136,7 @@ pub const Kernels = struct {
             .moe4_gu = try mod_tfq4.function("tf_tfq4_moe_gu_swiglu"),
             .moe4_gu_softcap = try mod_tfq4.function("tf_tfq4_moe_gu_softcap"),
             .moe4_down = try mod_tfq4.function("tf_tfq4_moe_down"),
+            .pdl = pdlSupported(d),
         };
         inline for ([_]u8{ 3, 4, 5 }, 0..) |b, i| {
             const sb = std.fmt.comptimePrint("{d}b", .{b});
@@ -204,6 +216,7 @@ pub const Kernels = struct {
         const use_sk8 = plan.split;
         const cap_rows = plan.cap;
 
+        const use_pdl = if (builtin.is_test) false else k.pdl;
         var done: usize = 0;
         while (done < rows) {
             const take: usize = @min(rows - done, cap_rows);
@@ -215,7 +228,7 @@ pub const Kernels = struct {
                 a.add(xrot.ptr);
                 a.add(w.k);
                 a.add(@as(u32, @intCast(ldx)));
-                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 } }, stream, &a);
+                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 }, .pdl = use_pdl }, stream, &a);
             }
             if (use_sk8) {
                 const yr = k.yr.?.ptr;
@@ -228,7 +241,7 @@ pub const Kernels = struct {
                 a.add(@as(u32, @intCast(take)));
                 a.add(w.n);
                 a.add(w.k);
-                try launch_.launch(k.wmma_sk8[bi], .{ .grid = .{ .x = w.n / 64, .y = 8, .z = @intCast((take + 15) / 16) }, .block = .{ .x = 128 } }, stream, &a);
+                try launch_.launch(k.wmma_sk8[bi], .{ .grid = .{ .x = w.n / 64, .y = 8, .z = @intCast((take + 15) / 16) }, .block = .{ .x = 128 }, .pdl = use_pdl }, stream, &a);
 
                 var b: launch_.Args = .{};
                 b.add(yr);
@@ -240,7 +253,7 @@ pub const Kernels = struct {
                 b.add(w.row_off);
                 b.add(@as(u32, 8));
                 b.add(f32_flag);
-                try launch_.launch(k.fwht_y, .{ .grid = .{ .x = w.n / 128, .y = @intCast(take) }, .block = .{ .x = 32 } }, stream, &b);
+                try launch_.launch(k.fwht_y, .{ .grid = .{ .x = w.n / 128, .y = @intCast(take) }, .block = .{ .x = 32 }, .pdl = use_pdl }, stream, &b);
             } else {
                 var a: launch_.Args = .{};
                 a.add(w.words);
@@ -255,9 +268,9 @@ pub const Kernels = struct {
                 a.add(w.row_off);
                 a.add(f32_flag);
                 if (take >= 48) {
-                    try launch_.launch(k.wmma_prefill64[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 63) / 64) }, .block = .{ .x = 256 } }, stream, &a);
+                    try launch_.launch(k.wmma_prefill64[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 63) / 64) }, .block = .{ .x = 256 }, .pdl = use_pdl }, stream, &a);
                 } else {
-                    try launch_.launch(k.wmma_fused[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 } }, stream, &a);
+                    try launch_.launch(k.wmma_fused[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 }, .pdl = use_pdl }, stream, &a);
                 }
             }
             done += take;
@@ -276,6 +289,7 @@ pub const Kernels = struct {
         const cap_rows: usize = @min(@as(usize, 512), k.xrot_elems / w.k);
         if (cap_rows == 0) return error.Tfq3ScratchNotReserved;
 
+        const use_pdl = if (builtin.is_test) false else k.pdl;
         var done: usize = 0;
         while (done < rows) {
             const take: usize = @min(rows - done, cap_rows);
@@ -287,7 +301,7 @@ pub const Kernels = struct {
                 a.add(xrot.ptr);
                 a.add(w.k);
                 a.add(@as(u32, @intCast(ldx)));
-                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 } }, stream, &a);
+                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 }, .pdl = use_pdl }, stream, &a);
             }
             {
                 var a: launch_.Args = .{};
@@ -303,9 +317,9 @@ pub const Kernels = struct {
                 a.add(w.row_off);
                 a.add(f32_flag);
                 if (take > 16) {
-                    try launch_.launch(k.wmma_prefill64[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 63) / 64) }, .block = .{ .x = 256 } }, stream, &a);
+                    try launch_.launch(k.wmma_prefill64[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 63) / 64) }, .block = .{ .x = 256 }, .pdl = use_pdl }, stream, &a);
                 } else {
-                    try launch_.launch(k.wmma_fused[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 } }, stream, &a);
+                    try launch_.launch(k.wmma_fused[bi], .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 }, .pdl = use_pdl }, stream, &a);
                 }
             }
             done += take;
@@ -334,6 +348,7 @@ pub const Kernels = struct {
         const act_rot = k.act_rot orelse return error.Tfq3ScratchNotReserved;
         const cap_rows: usize = @min(k.xrot_elems / l.dims, k.act_rot_elems / (@as(usize, top_k) * l.inter));
         if (cap_rows == 0) return error.Tfq3ScratchNotReserved;
+        const use_pdl = if (builtin.is_test) false else k.pdl;
         const ey_elem: usize = if (out_f32) 4 else 2;
         var done: usize = 0;
         while (done < rows) {
@@ -347,7 +362,7 @@ pub const Kernels = struct {
                 a.add(xrot.ptr);
                 a.add(l.dims);
                 a.add(@as(u32, @intCast(x_stride)));
-                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = l.dims >> 7, .y = @intCast(take) }, .block = .{ .x = 32 } }, stream, &a);
+                try launch_.launch(k.fwht_x, .{ .grid = .{ .x = l.dims >> 7, .y = @intCast(take) }, .block = .{ .x = 32 }, .pdl = use_pdl }, stream, &a);
             }
             {
                 var a: launch_.Args = .{};

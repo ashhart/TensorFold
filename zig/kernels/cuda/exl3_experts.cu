@@ -58,6 +58,8 @@ struct GroupArgs {
 };
 
 extern "C" __global__ void __launch_bounds__(GROUP_THREADS) tf_exl3_group(const GroupArgs a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     extern __shared__ int sh_pick[];
     __shared__ int warp_tot[GROUP_THREADS / 32];
     const int n = a.rows * a.slots;
@@ -123,6 +125,8 @@ struct RotInArgs {
 };
 
 extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int p = blockIdx.x, blk = blockIdx.y, mat = blockIdx.z;
     const int e = a.pick[p];
     if (e < 0 || e >= a.experts) return;
@@ -148,6 +152,8 @@ extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
 
 // Multi-warp fused gate+up rot_in: 8 warps/block (1024 dims), reads x once for both gate and up, 16x fewer CTAs.
 extern "C" __global__ void __launch_bounds__(256) tf_exl3_experts_rot_in_fused(const RotInArgs a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int p = blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int e = a.pick[p];
     if (e < 0 || e >= a.experts) return;
@@ -228,6 +234,8 @@ __device__ __forceinline__ void gateup_store(const GateUpArgs& a, int p, int n, 
 }
 
 extern "C" __global__ void tf_exl3_gateup_epilogue(const GateUpArgs a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int p = blockIdx.x, blk = blockIdx.y;
     const int e = a.pick[p];
     if (e < 0 || e >= a.experts) return;
@@ -262,6 +270,8 @@ struct CappedArgs {
 };
 
 extern "C" __global__ void tf_exl3_gateup_capped(const CappedArgs c) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const GateUpArgs& a = c.g;
     const int p = blockIdx.x, blk = blockIdx.y;
     const int e = a.pick[p];
@@ -295,6 +305,8 @@ struct DownArgs {
 };
 
 extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ float4 part[32][32]; // [slot][lane]: the slot's 4 outputs of the lane
     const int r = blockIdx.x, blk = blockIdx.y;
     const int k = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -345,6 +357,8 @@ extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
 #include "exl3_fitq_experts.cuh"
 
 extern "C" __global__ void tf_exl3_plan_rotate(const PlanStage a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int it = blockIdx.x, blk = blockIdx.y, mat = blockIdx.z;
     if (it >= a.counts[0]) return;
     const int e = a.items[3 * it], first = a.items[3 * it + 1], count = a.items[3 * it + 2];
@@ -369,15 +383,20 @@ extern "C" __global__ void tf_exl3_plan_finish_after(const PlanStage a) { tf_exl
 #include "exl3_prompt.cuh"
 #include "exl3_prompt_exact.cuh"
 using namespace tf_exl3_prompt;
-extern "C" __global__ void tf_exl3_prompt_rotate(const __nv_bfloat16* __restrict__ x, int x_stride, const half* __restrict__ suh,
+extern "C" __global__ void tf_exl3_prompt_rotate(const __nv_bfloat16* x, int x_stride, const half* __restrict__ suh,
         half* __restrict__ out, int K) {
+    qmm_frag::grid_launch();
     const int row = blockIdx.x, blk = blockIdx.y;
     const int lane = threadIdx.x;
     const half* sh = suh + blk * 128 + 4 * lane;
+    float sv[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) sv[j] = __half2float(__ldg(sh + j));
+    qmm_frag::grid_wait();
     const __nv_bfloat16* xr = x + (size_t)row * x_stride + blk * 128 + 4 * lane;
     float v[4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xr[j]) * __half2float(sh[j]);
+    for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xr[j]) * sv[j];
     fwht128(v, lane);
     half* o = out + (size_t)row * K + blk * 128 + 4 * lane;
 #pragma unroll
@@ -386,9 +405,9 @@ extern "C" __global__ void tf_exl3_prompt_rotate(const __nv_bfloat16* __restrict
 
 // Gate and up of one width K2 (8: 4 bits, 6: 3 bits), the shared expert skipped before any payload read.
 template <int K2>
-__device__ __forceinline__ void prompt_gu(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
-        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+__device__ __forceinline__ void prompt_gu(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items, const int* counts,
+        const int* members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip) {
 
     const int item = blockIdx.y;
@@ -402,32 +421,34 @@ __device__ __forceinline__ void prompt_gu(const half* __restrict__ Xg, const hal
     else tgateup<2 * TPM, K2>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, 1, limit, act_mode, smem_raw, rows_sh);
 }
 
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
-        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items, const int* counts,
+        const int* members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     prompt_gu<8>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
 }
 
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_mul1(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
-        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_mul1(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items, const int* counts,
+        const int* members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip) {
     prompt_gu_exact<8, CB_MUL1>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
 }
 
 // The same at 3 bits: gate and up both 3-bit mcg (tile_words<6>: 96-byte tiles), the arguments tf_exl3_prompt_gu's.
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_k6(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
-        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_k6(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items, const int* counts,
+        const int* members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     prompt_gu<6>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
 }
 
 // Block (256 model-width columns, item): y[row][slot][:] = the down epilogue of the item's pairs (this rank's share).
 template <int K2>
-__device__ __forceinline__ void prompt_down(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+__device__ __forceinline__ void prompt_down(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip) {
 
     __shared__ __align__(16) unsigned char smem_raw[tsmem_bytes<K2>()];
@@ -464,28 +485,30 @@ __device__ __forceinline__ void prompt_down(const half* __restrict__ Xd, const u
     }
 }
 
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     prompt_down<8>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
 
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_mul1(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_mul1(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip) {
     tdown_exact<8, CB_MUL1>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
 
 // The same at 3 bits (3-bit mcg down), the arguments tf_exl3_prompt_down's.
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_k6(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_k6(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     prompt_down<6>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
 
 // Mixed widths (a K2 an expert: full GLM-5.3's EXL3): one launch a width over every item, the others' items left alone.
 template <int K2>
-__device__ __forceinline__ bool other_width(const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ k2, int skip) {
+__device__ __forceinline__ bool other_width(const int* items, const int* counts, const int* __restrict__ k2, int skip) {
     const int item = blockIdx.y;
     if (item >= counts[0]) return false;
     const int e = items[3 * item];
@@ -493,47 +516,53 @@ __device__ __forceinline__ bool other_width(const int* __restrict__ items, const
 }
 
 // Gate and up of the layer's 2-bit experts (tf_exl3_prompt_gu's arguments, then each expert's width).
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_m4(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
-        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_m4(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items, const int* counts,
+        const int* members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip, const int* __restrict__ k2) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     if (!other_width<4>(items, counts, k2, skip)) prompt_gu<4>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
 }
 
 // Gate and up of the layer's 3-bit experts (tf_exl3_prompt_gu's arguments, then each expert's width).
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_m6(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
-        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_m6(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items, const int* counts,
+        const int* members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip, const int* __restrict__ k2) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     if (!other_width<6>(items, counts, k2, skip)) prompt_gu<6>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
 }
 
 // Gate and up of the layer's 4-bit experts (tf_exl3_prompt_gu's arguments, then each expert's width).
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_m8(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
-        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_m8(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items, const int* counts,
+        const int* members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip, const int* __restrict__ k2) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     if (!other_width<8>(items, counts, k2, skip)) prompt_gu<8>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
 }
 
 // Down of the layer's 2-bit experts (tf_exl3_prompt_down's arguments, then each expert's width).
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_m4(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_m4(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip, const int* __restrict__ k2) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     if (!other_width<4>(items, counts, k2, skip)) prompt_down<4>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
 
 // Down of the layer's 3-bit experts (tf_exl3_prompt_down's arguments, then each expert's width).
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_m6(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_m6(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip, const int* __restrict__ k2) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     if (!other_width<6>(items, counts, k2, skip)) prompt_down<6>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
 
 // Down of the layer's 4-bit experts (tf_exl3_prompt_down's arguments, then each expert's width).
-extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_m8(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_m8(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip, const int* __restrict__ k2) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     if (!other_width<8>(items, counts, k2, skip)) prompt_down<8>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
 

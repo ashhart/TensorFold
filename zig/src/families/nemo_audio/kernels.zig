@@ -1,5 +1,6 @@
 //! nemo_audio.cu's launches: mel features, their norm, q/k norm and rotary, head-64 attention, speaker head, fusion.
 const std = @import("std");
+const builtin = @import("builtin");
 const cuda = @import("cuda");
 
 /// The most rows one head-64 attention call takes (the kernel's score row in shared memory).
@@ -23,6 +24,15 @@ pub const Kernels = struct {
     relu_fn: cuda.Function,
     preds_fn: cuda.Function,
     fuse_fn: cuda.Function,
+    pdl: bool = false,
+
+    fn pdlSupported(d: *const cuda.Driver) bool {
+        if (builtin.is_test) return false;
+        var dev: cuda.abi.Device = 0;
+        if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+        var major: c_int = 0;
+        return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+    }
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -38,7 +48,12 @@ pub const Kernels = struct {
             .relu_fn = try mod.function("tf_nemo_relu"),
             .preds_fn = try mod.function("tf_nemo_preds"),
             .fuse_fn = try mod.function("tf_nemo_fuse"),
+            .pdl = pdlSupported(d),
         };
+    }
+
+    fn usePdl(k: *const Kernels) bool {
+        return if (builtin.is_test) false else k.pdl;
     }
 
     pub fn unload(k: *Kernels) void {
@@ -56,7 +71,7 @@ pub const Kernels = struct {
         a.add(int(valid));
         a.add(preemph);
         a.add(guard);
-        try go(k.mel_fn, s, .{ .x = @intCast(frames) }, &a);
+        try go(k.mel_fn, s, .{ .x = @intCast(frames) }, &a, k.usePdl());
     }
 
     /// y bf16 [frames][128]: each feature of x normalised over its first `valid` frames, zeros after them.
@@ -68,7 +83,7 @@ pub const Kernels = struct {
         a.add(int(frames));
         a.add(int(valid));
         a.add(eps);
-        try go(k.norm_fn, s, .{ .x = 128 / 32 }, &a);
+        try go(k.norm_fn, s, .{ .x = 128 / 32 }, &a, k.usePdl());
     }
 
     /// qkv [rows][3 heads dim] in place: q and k heads LayerNormed (with `qk_norm`), then turned.
@@ -81,7 +96,7 @@ pub const Kernels = struct {
         a.add(sn);
         for ([_]usize{ rows, heads, dim }) |v| a.add(int(v));
         a.add(eps);
-        try go(k.qk_fn, s, .{ .x = @intCast(rows), .y = ceil(2 * heads, 8) }, &a);
+        try go(k.qk_fn, s, .{ .x = @intCast(rows), .y = ceil(2 * heads, 8) }, &a, k.usePdl());
     }
 
     /// out [rows][heads 64] = softmax(q k^T scale) v of qkv [rows][3 heads 64].
@@ -94,7 +109,7 @@ pub const Kernels = struct {
         a.add(int(rows));
         a.add(int(heads));
         a.add(scale);
-        try go(k.attn_fn, s, .{ .x = ceil(rows, 8), .y = @intCast(heads) }, &a);
+        try go(k.attn_fn, s, .{ .x = ceil(rows, 8), .y = @intCast(heads) }, &a, k.usePdl());
     }
 
     /// y [rows][3 width]: each row's three taps (the row before, itself, the row after) channel-major.
@@ -104,14 +119,14 @@ pub const Kernels = struct {
         a.add(y);
         a.add(int(rows));
         a.add(int(width));
-        try go(k.taps_fn, s, .{ .x = @intCast(rows) }, &a);
+        try go(k.taps_fn, s, .{ .x = @intCast(rows) }, &a, k.usePdl());
     }
 
     pub fn relu(k: *const Kernels, s: cuda.Stream, x: u64, count: usize) !void {
         var a: cuda.Args = .{};
         a.add(x);
         a.add(@as(i64, @intCast(count)));
-        try go(k.relu_fn, s, .{ .x = ceil(count, 256) }, &a);
+        try go(k.relu_fn, s, .{ .x = ceil(count, 256) }, &a, k.usePdl());
     }
 
     /// preds f32 [rows][spk]: the mean of each row's `sub` sigmoids of logits bf16 [rows sub][spk].
@@ -120,7 +135,7 @@ pub const Kernels = struct {
         a.add(logits);
         a.add(out);
         for ([_]usize{ rows, spk, sub }) |v| a.add(int(v));
-        try go(k.preds_fn, s, .{ .x = ceil(rows * spk, 256) }, &a);
+        try go(k.preds_fn, s, .{ .x = ceil(rows * spk, 256) }, &a, k.usePdl());
     }
 
     /// out [rows][width] = an + LN(preds > thr) . kernel; sn (optional) [rows][8] the normed activity.
@@ -131,13 +146,13 @@ pub const Kernels = struct {
         a.add(int(width));
         a.add(thr);
         a.add(eps);
-        try go(k.fuse_fn, s, .{ .x = @intCast(rows) }, &a);
+        try go(k.fuse_fn, s, .{ .x = @intCast(rows) }, &a, k.usePdl());
     }
 };
 
-fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, a: *cuda.Args) !void {
+fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, a: *cuda.Args, pdl: bool) !void {
     if (grid.x == 0) return;
-    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = 256 } }, s, a);
+    try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = 256 }, .pdl = pdl }, s, a);
 }
 
 test "nemo audio launch geometry" {

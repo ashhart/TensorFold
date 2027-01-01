@@ -1,5 +1,6 @@
 //! CUDA TFQ3/TFQ4 Tensor Parallel (`Col-TP`, `Row-TP`, and Expert-Range TP=2/4/8) slicers and launchers.
 const std = @import("std");
+const builtin = @import("builtin");
 const fmt = @import("tfq3_format.zig");
 const tp = fmt.tfq_tp;
 const tfq3 = @import("tfq3.zig");
@@ -292,6 +293,7 @@ pub fn denseRowTp(
     const f32_flag: u32 = @intFromBool(out_f32);
     const n_bc: u32 = w.k >> 7;
 
+    const use_pdl = if (builtin.is_test) false else k.pdl;
     var done: usize = 0;
     while (done < rows) {
         const take: usize = @min(rows - done, cap_rows);
@@ -304,7 +306,7 @@ pub fn denseRowTp(
             a.add(w.k);
             a.add(@as(u32, @intCast(ldx)));
             a.add(w.k_sign_off);
-            try launch_.launch(k.fwht_x_off, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 } }, stream, &a);
+            try launch_.launch(k.fwht_x_off, .{ .grid = .{ .x = n_bc, .y = @intCast(take) }, .block = .{ .x = 32 }, .pdl = use_pdl }, stream, &a);
         }
         {
             var a: launch_.Args = .{};
@@ -322,7 +324,7 @@ pub fn denseRowTp(
             a.add(f32_flag);
             try launch_.launch(
                 k.wmma_rowtp[bi],
-                .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 } },
+                .{ .grid = .{ .x = w.n / 128, .y = @intCast((take + 15) / 16) }, .block = .{ .x = 256 }, .pdl = use_pdl },
                 stream,
                 &a,
             );
