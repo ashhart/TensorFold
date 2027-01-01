@@ -93,7 +93,7 @@ fn sequence(h: *kg.Hash, r: fw.Rank, st: anytype, rows: usize) void {
             h.fixed(dsa_block.denseRows(a, st.pos, rows)); // rows the dense kernel takes, not only if it runs
             const scored = dsa_block.sparseRows(a, st.pos, rows);
             h.fixed(@intFromBool(scored));
-            if (!scored) continue;
+            if (!scored or !a.index.own) continue;
             const g = a.index.geom;
             const np_max = sparse.poolBucket(st.pos, rows, c.pk_rows - 2, g);
             h.fixed(np_max);

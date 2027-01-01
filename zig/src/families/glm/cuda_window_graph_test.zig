@@ -20,6 +20,7 @@ const Model = struct {
     fn init(m: *Model) void {
         var mla: dsa_block.Layer = undefined;
         mla.dense_limit = dense_limit;
+        mla.index.own = true;
         mla.index.geom = .{};
         m.layers[0].mixer = .{ .kda = undefined };
         m.layers[1].mixer = .{ .mla = mla };
@@ -236,4 +237,19 @@ test "GLM graphs: TF_GLM_KV_HOST's gather buffers are part of the key" {
     kv_host.active.?.slots.ptr -= 0x100000;
     kv_host.active.?.cap = 2048;
     try t.expect(!sameSlot(host, key(&m, &s, 0, 3)));
+}
+
+test "GLM graphs: shared indexer layers (index.own == false, pk_rows == 0) skip poolBucket past dense_limit" {
+    var m: Model = undefined;
+    m.init();
+    m.layers[1].mixer.mla.index.own = false;
+    m.layers[1].mixer.mla.index.geom = .{ .pool = 1, .topk = 2048, .rope = 64, .inv = 0x1000 };
+    var s: Seq = undefined;
+    s.init(0x10000, 9000);
+    s.caches[0].pk = 0;
+    s.caches[0].pk_rows = 0;
+    const past = key(&m, &s, 0, 3);
+    try t.expectEqual(past, key(&m, &s, 0, 3));
+    s.st.pos = 100;
+    try t.expect(!sameSlot(past, key(&m, &s, 0, 3)));
 }
