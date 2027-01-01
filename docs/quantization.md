@@ -181,12 +181,13 @@ tensor in another code, or another rotation, is refused when its layer loads.
 
 The same engine, within the same limits, serves GLM-5.4 from a folder with one of its releases' `config.json` (BF16 or
 MXFP8), that release's tensors without the routed experts, and the routed experts as TFQ v6 files: `moe_L03.tffp6` to
-`moe_L77.tffp6`, and `moe_L78.tffp6` for the MTP layer. `o_proj_L00.tffp6` to `o_proj_L77.tffp6` may hold each layer's
-`o_proj` too. Expert files marked A8, and every `o_proj` file, take their inputs in 8 bits.
+`moe_L77.tffp6`, and `moe_L78.tffp6` for the MTP layer. Activations stay in floating point: the experts take BF16 inputs
+whether or not their files are marked A8. `o_proj_L*.tffp6` files, which take their inputs in 8 bits, are not read:
+`o_proj` comes from the release's own tensors, which the folder keeps.
 
 - A release's own routed experts are not read: without layer 3's file it is refused before any layer loads, unless
   `TF_GLM_LAYERS` stops before layer 3.
-- A later body layer without its file, or a gap in the `o_proj` files, is refused by that layer's name.
+- A later body layer without its file is refused by that layer's name.
 - Without layer 78's file, the MTP layer's experts must be in the safetensors: NVFP4, or BF16, which the load turns into
   NVFP4. `--no-drafts` leaves that layer unread.
 

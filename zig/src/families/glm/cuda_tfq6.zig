@@ -78,6 +78,13 @@ pub fn upload(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, path: [
     return cuda.tfq6.moe_width.uploadFrom(gpa, d, path, p, words, readers, @intCast(c.experts), c.hidden, c.moe_inter, @intCast(cut.lo), @intCast(cut.len()));
 }
 
+/// The layer as `c` runs it: GLM-5.4's experts take bf16 inputs, also from a shard marked A8.
+fn admitted(layer: cuda.tfq6.MoeLayer, c: *const cfg.Config) cuda.tfq6.MoeLayer {
+    var l = layer;
+    if (c.loop.body > 0) l.prefers_a8 = false;
+    return l;
+}
+
 /// Layer `i`'s experts at the rank's width `cut`; null without a source, or for an MTP layer that keeps its own.
 pub fn load(L: anytype, i: u32, cut: shard.Span) !?cuda.tfq6.MoeLayer {
     const from: Source = L.tfq6 orelse return null;
@@ -88,7 +95,7 @@ pub fn load(L: anytype, i: u32, cut: shard.Span) !?cuda.tfq6.MoeLayer {
     }) orelse return null;
     defer L.gpa.free(path);
     const own = try upload(L.gpa, from.io, L.d, path, c, cut, try @import("cuda_load_pack.zig").setting());
-    const layer = own.layer;
+    const layer = admitted(own.layer, c);
     var kept: usize = 0;
     var parts = [_]?cuda.DeviceBuffer{ own.words, own.scales, own.metas, own.su_sv };
     errdefer for (parts[kept..]) |*p| if (p.*) |*b| b.free();
@@ -109,6 +116,19 @@ test "GLM TFQ6: a prompt launch quantizes its inputs once at every rank's width"
             for ([_]usize{ 17, 64, 512, prefill_rows, cuda.tfq6.moe_rt.default_batch_slots / topk }) |take| try std.testing.expectEqual(plan.MoeDispatchKind.a8_32_pre, plan.planMoeDispatch(l, take, topk, moeFloats(at) * 4, true, true).kind);
         }
     };
+}
+
+test "GLM TFQ6: GLM-5.4's experts run on bf16 inputs whatever their shard's mark, a prompt chunk in one launch; GLM-5.3's as marked" {
+    const plan = cuda.tfq6.moe_plan;
+    const marked: cuda.tfq6.MoeLayer = .{ .words = 1, .scales = 1, .su_sv = 1, .metas = 1, .dims = 6144, .inter = 768, .experts = 256, .has_gate = true, .prefers_a8 = true };
+    try std.testing.expect(admitted(marked, &.{ .dsa = true }).prefers_a8);
+    const l = admitted(marked, &.{ .dsa = true, .loop = .{ .prelude = 26, .body = 28, .coda = 24 } });
+    const room = moeFloats(.{ .width = l.inter, .dims = l.dims, .topk = 8 });
+    try std.testing.expect(room / (8 * l.inter) >= prefill_rows);
+    for ([_]usize{ 1, 4, 5, 64, prefill_rows }) |take| {
+        const p = plan.planMoeDispatch(l, take, 8, room * 4, true, take >= 2);
+        try std.testing.expectEqual(if (take < 5) plan.MoeDispatchKind.solo else .batch_a16, p.kind);
+    }
 }
 
 test "GLM TFQ6: a tensor's words come from its place in the file, wherever that starts, and a file that ends early is refused" {
