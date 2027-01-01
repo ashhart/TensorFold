@@ -148,8 +148,8 @@ test "a drafter copies a bf16 head where its family asks for it, and drafts on t
 
 test "every matrix of a drafter rounds in its upload buffer, down to one tap and up to a wide selector" {
     var c = wide;
-    for ([_][4]u32{ .{ 2688, 7168, 1, 256 }, .{ 2688, 7168, 5, 256 }, .{ 2688, 1344, 1, 4096 }, .{ 512, 64, 1, 256 } }) |s| {
-        c.hidden, c.intermediate, c.tap_count, c.rank = s;
+    for ([_][5]u32{ .{ 2688, 7168, 1, 256, 32 }, .{ 2688, 7168, 5, 256, 32 }, .{ 2560, 64, 1, 256, 32 }, .{ 2688, 1344, 1, 4096, 16 }, .{ 512, 64, 1, 256, 4 } }) |s| {
+        c.hidden, c.intermediate, c.tap_count, c.rank, c.heads = s;
         for ([_]u32{ 2 * c.intermediate, c.tapWidth(), c.qWidth(), c.kvWidth(), c.dynamicWidth(), c.rank, 1024 }) |other| {
             try t.expect(@import("nvfp4_draft.zig").stageBytes(c.hidden, other) <= dense.stageBytes(c));
         }
