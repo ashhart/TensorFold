@@ -1,5 +1,7 @@
 //! Inkling 2 Small and Mini shapes from config.json, refusing every layout the engine does not run.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 const mini_base = @import("base_eos.zig");
 
 pub const Variant = enum { instruct, base };
@@ -160,39 +162,28 @@ fn get(o: std.json.ObjectMap, key: []const u8, why: *Why) !std.json.Value {
 }
 
 fn object(o: std.json.ObjectMap, key: []const u8, why: *Why) !std.json.ObjectMap {
-    const v = try get(o, key, why);
-    if (v != .object) {
+    return read.object(try get(o, key, why)) catch {
         why.set("config.json's {s} is not an object", .{key});
         return error.BadConfig;
-    }
-    return v.object;
+    };
 }
 
 fn int(o: std.json.ObjectMap, key: []const u8, why: *Why) !u32 {
-    const v = try get(o, key, why);
-    if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) {
+    return read.intValue(u32, try get(o, key, why), config_fields.positive_u32) catch {
         why.set("config.json's {s} is not a positive whole number", .{key});
         return error.BadConfig;
-    }
-    return @intCast(v.integer);
+    };
 }
 
 fn index(o: std.json.ObjectMap, key: []const u8, why: *Why) !u32 {
-    const v = try get(o, key, why);
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) {
+    return read.intValue(u32, try get(o, key, why), .{ .min = 0, .max = std.math.maxInt(u32) }) catch {
         why.set("config.json's {s} is not a non-negative whole number", .{key});
         return error.BadConfig;
-    }
-    return @intCast(v.integer);
+    };
 }
 
 fn float(o: std.json.ObjectMap, key: []const u8, why: *Why) !f32 {
-    const v = try get(o, key, why);
-    const x: f64 = switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => std.math.nan(f64),
-    };
+    const x = read.float(try get(o, key, why)) catch std.math.nan(f64);
     if (!std.math.isFinite(x) or x <= 0) {
         why.set("config.json's {s} is not a positive number", .{key});
         return error.BadConfig;
@@ -209,8 +200,7 @@ fn fixed(o: std.json.ObjectMap, key: []const u8, want: bool, why: *Why) !void {
 }
 
 fn text(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
-    const v = o.get(key) orelse return null;
-    return if (v == .string) v.string else null;
+    return read.optString(o, key);
 }
 
 fn heads(o: std.json.ObjectMap, prefix: []const u8, why: *Why) !Heads {

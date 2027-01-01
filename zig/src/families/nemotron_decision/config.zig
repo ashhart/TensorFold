@@ -1,5 +1,7 @@
 //! Nemotron 3.5 Decision's config.json (a bidirectional Ministral 3) and decision.json, refused with every reason.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadNemotronDecisionConfig);
 const quant = @import("quant.zig");
 
 pub const architecture = "NemotronForDecision";
@@ -59,24 +61,24 @@ pub const Config = struct {
         const rp = if (o.get("rope_parameters")) |r| (if (r == .object) r.object else null) else null;
         if (rp == null or !eqlStr(rp.?.get("rope_type"), "yarn")) try bad.append(aa, "a rope type other than yarn");
         const c: Config = .{
-            .hidden = int(o.get("hidden_size")),
-            .ffn = int(o.get("intermediate_size")),
-            .layers = int(o.get("num_hidden_layers")),
-            .heads = int(o.get("num_attention_heads")),
-            .kv_heads = int(o.get("num_key_value_heads")),
-            .dim = int(o.get("head_dim")),
-            .eps = @floatCast(float(o.get("rms_norm_eps"), 0)),
-            .vocab = int(o.get("vocab_size")),
-            .positions = int(o.get("max_position_embeddings")),
+            .hidden = int(o, "hidden_size"),
+            .ffn = int(o, "intermediate_size"),
+            .layers = int(o, "num_hidden_layers"),
+            .heads = int(o, "num_attention_heads"),
+            .kv_heads = int(o, "num_key_value_heads"),
+            .dim = int(o, "head_dim"),
+            .eps = @floatCast(float(o, "rms_norm_eps", 0)),
+            .vocab = int(o, "vocab_size"),
+            .positions = int(o, "max_position_embeddings"),
             .rope = if (rp) |r| .{
-                .theta = float(r.get("rope_theta"), 0),
-                .factor = float(r.get("factor"), 1),
-                .original_max = int(r.get("original_max_position_embeddings")),
-                .beta_fast = float(r.get("beta_fast"), 32),
-                .beta_slow = float(r.get("beta_slow"), 1),
-                .mscale = float(r.get("mscale"), 0),
-                .mscale_all_dim = float(r.get("mscale_all_dim"), 0),
-                .llama4_beta = float(r.get("llama_4_scaling_beta"), 0),
+                .theta = float(r, "rope_theta", 0),
+                .factor = float(r, "factor", 1),
+                .original_max = int(r, "original_max_position_embeddings"),
+                .beta_fast = float(r, "beta_fast", 32),
+                .beta_slow = float(r, "beta_slow", 1),
+                .mscale = float(r, "mscale", 0),
+                .mscale_all_dim = float(r, "mscale_all_dim", 0),
+                .llama4_beta = float(r, "llama_4_scaling_beta", 0),
                 .truncate = if (r.get("truncate")) |t| t == .bool and t.bool else true,
             } else undefined,
         };
@@ -137,11 +139,11 @@ pub const Decision = struct {
         }
         const o = doc.object;
         const d: Decision = .{
-            .readout = @intCast(int(o.get("readout_token_id"))),
-            .state_end = @intCast(int(o.get("state_end_token_id"))),
-            .max_input_tokens = int(o.get("max_input_tokens")),
-            .max_questions = int(o.get("max_questions")),
-            .max_candidates = int(o.get("max_candidates_per_read")),
+            .readout = @intCast(int(o, "readout_token_id")),
+            .state_end = @intCast(int(o, "state_end_token_id")),
+            .max_input_tokens = int(o, "max_input_tokens"),
+            .max_questions = int(o, "max_questions"),
+            .max_candidates = int(o, "max_candidates_per_read"),
             .layout_shared = eqlStr(o.get("decision_attention_layout"), "state_sees_no_questions"),
         };
         if (d.readout == 0 or d.state_end == 0 or d.max_input_tokens == 0 or d.max_questions == 0 or d.max_candidates == 0) {
@@ -180,18 +182,12 @@ fn truthy(v: ?std.json.Value) bool {
 }
 
 /// A positive integer under 2^32, else 0 (missing, another JSON type or out of range), which the checks refuse.
-fn int(v: ?std.json.Value) usize {
-    const x = v orelse return 0;
-    return if (x == .integer and x.integer > 0 and x.integer <= std.math.maxInt(u32)) @intCast(x.integer) else 0;
+fn int(o: std.json.ObjectMap, key: []const u8) usize {
+    return read.optInt(usize, o, key, .absent, config_fields.positive_u32, 0) catch 0;
 }
 
-fn float(v: ?std.json.Value, default: f64) f64 {
-    const x = v orelse return default;
-    return switch (x) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => default,
-    };
+fn float(o: std.json.ObjectMap, key: []const u8, default: f64) f64 {
+    return read.optFloat(o, key, .absent, default) catch default;
 }
 
 test "config: the checkpoint's own fields admit; a causal or quantized one is refused with its reasons" {
