@@ -28,7 +28,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_lbf11(
 
   const uint32_t sg = threadIdx.x >> 5;
   const uint32_t lane = threadIdx.x & 31u;
-  const uint32_t lane_mask = (1u << lane) - 1u;
   const uint32_t G = K >> 8;
 
   for (uint32_t idx = blockIdx.x; idx < ucount; idx += gridDim.x) {
@@ -68,14 +67,12 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_lbf11(
 
         float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         for (uint32_t g = 0u; g < G; ++g) {
-          float w[8];
-          hs_lbf11_decode8(sm, bp, eo, es, b_base + g, lane, lane_mask, eb, w);
+          const uint4 wv = hs_lbf11_decode8_u4(sm, bp, eo, es, b_base + g, lane, eb);
 #pragma unroll
           for (uint32_t c = 0u; c < 4u; ++c) {
             if (c < cnt) {
               const uint4* xq = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(r_id[c]) * x_stride);
-              const uint4 xv = __ldg(xq + g * 32u + lane);
-              acc[c] = hs_dot8_f(nc_bf16x4(make_uint2(xv.x, xv.y)), nc_bf16x4(make_uint2(xv.z, xv.w)), w, acc[c]);
+              acc[c] = hs_bf16_dot8(__ldg(xq + g * 32u + lane), wv, acc[c]);
             }
           }
         }
@@ -272,7 +269,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_fallback_lbf11(
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
-  const uint32_t lane_mask = (1u << lane) - 1u;
   const uint32_t G = K >> 8;
 
   const uint32_t blk_rows = (V + gridDim.x - 1u) / gridDim.x;
@@ -287,7 +283,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_fallback_lbf11(
     for (uint32_t n = row_beg + sg; n < row_end; n += 4u) {
       const float v = hs_exact_lbf11_row(
           xr, sm_lo, bp_lo, eo_lo, es_lo, eb_lo, lo_N,
-          sm_hi, bp_hi, eo_hi, es_hi, eb_hi, n, G, lane, lane_mask);
+          sm_hi, bp_hi, eo_hi, es_hi, eb_hi, n, G, lane);
       if (lane == 0u && hs_better(v, n, bv, bi)) { bv = v; bi = n; }
     }
     if (lane == 0u) { s_bv[sg] = bv; s_bi[sg] = bi; }

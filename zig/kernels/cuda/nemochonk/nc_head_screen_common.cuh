@@ -33,75 +33,48 @@ __device__ __forceinline__ uint32_t hs_unpack_id(unsigned long long key) {
   return ~static_cast<uint32_t>(key & 0xFFFFFFFFULL);
 }
 
-// Exact LBF11 8-weight warp decode — bit-identical to nc_lbf11_gemv.cu / nc_lbf11_sk.cu.
-__device__ __forceinline__ void hs_lbf11_decode8(
+// Exact lane-local LBF11 8-weight decode into packed uint4 (zero bitplane shuffles, low register pressure).
+__device__ __forceinline__ uint4 hs_lbf11_decode8_u4(
     const uint8_t* __restrict__ sm,
     const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ esc_off,
     const uint8_t* __restrict__ esc,
     uint64_t blk,
     uint32_t lane,
-    uint32_t lane_mask,
-    uint32_t e_base,
-    float (&w)[8]) {
+    uint32_t e_base) {
   const uint2 sm2 = __ldg(reinterpret_cast<const uint2*>(sm + blk * 256u + lane * 8u));
-  const uint32_t my_bp = (lane < 24u) ? __ldg(bp + blk * 24u + lane) : 0u;
-  const uint8_t* ep = esc + __ldg(esc_off + blk);
-#pragma unroll
-  for (uint32_t e = 0u; e < 8u; ++e) {
-    const uint32_t b0 = __shfl_sync(0xFFFFFFFFu, my_bp, e * 3u + 0u);
-    const uint32_t b1 = __shfl_sync(0xFFFFFFFFu, my_bp, e * 3u + 1u);
-    const uint32_t b2 = __shfl_sync(0xFFFFFFFFu, my_bp, e * 3u + 2u);
-    const uint32_t esc_mask = b0 & b1 & b2;
-    const uint32_t ec = ((b0 >> lane) & 1u) | (((b1 >> lane) & 1u) << 1) | (((b2 >> lane) & 1u) << 2);
-    const uint32_t exp = (ec == 7u)
-        ? static_cast<uint32_t>(__ldg(ep + __popc(esc_mask & lane_mask)))
-        : (e_base + ec);
-    ep += __popc(esc_mask);
-    const uint32_t word = (e < 4u) ? sm2.x : sm2.y;
-    const uint32_t smb = (word >> ((e & 3u) * 8u)) & 0xFFu;
-    const uint32_t f_bits = ((smb & 0x80u) << 24) | (exp << 23) | ((smb & 0x7Fu) << 16);
-    w[e] = __uint_as_float(f_bits);
-  }
-}
+  const uint32_t* bp_blk = bp + blk * 24u;
+  const uint32_t bits24 = static_cast<uint32_t>(__ldg(reinterpret_cast<const uint16_t*>(bp_blk) + lane))
+      | (static_cast<uint32_t>(__ldg(reinterpret_cast<const uint8_t*>(bp_blk + 16u) + lane)) << 16);
 
-__device__ __forceinline__ float hs_dot8_f(float4 x0, float4 x1, const float (&w)[8], float acc) {
-  acc = fmaf(x0.x, w[0], acc);
-  acc = fmaf(x0.y, w[1], acc);
-  acc = fmaf(x0.z, w[2], acc);
-  acc = fmaf(x0.w, w[3], acc);
-  acc = fmaf(x1.x, w[4], acc);
-  acc = fmaf(x1.y, w[5], acc);
-  acc = fmaf(x1.z, w[6], acc);
-  acc = fmaf(x1.w, w[7], acc);
-  return acc;
-}
+  const uint32_t m7 = bits24 & (bits24 >> 1) & (bits24 >> 2) & 0x00249249u;
+  const uint32_t b24 = bits24 ^ (m7 * 7u);
+  const uint32_t base_pair = (e_base << 7) | (e_base << 23);
 
-__device__ __forceinline__ float hs_exact_lbf11_row(
-    const __nv_bfloat16* __restrict__ xr,
-    const uint8_t* __restrict__ sm_lo, const uint32_t* __restrict__ bp_lo,
-    const uint32_t* __restrict__ eo_lo, const uint8_t* __restrict__ es_lo, uint32_t eb_lo, uint32_t lo_N,
-    const uint8_t* __restrict__ sm_hi, const uint32_t* __restrict__ bp_hi,
-    const uint32_t* __restrict__ eo_hi, const uint8_t* __restrict__ es_hi, uint32_t eb_hi,
-    uint32_t n, uint32_t G, uint32_t lane, uint32_t lane_mask) {
-  const bool in_lo = (n < lo_N);
-  const uint8_t* sm = in_lo ? sm_lo : sm_hi;
-  const uint32_t* bp = in_lo ? bp_lo : bp_hi;
-  const uint32_t* eo = in_lo ? eo_lo : eo_hi;
-  const uint8_t* es = in_lo ? es_lo : es_hi;
-  const uint32_t eb = in_lo ? eb_lo : eb_hi;
-  const uint64_t b_base = static_cast<uint64_t>(in_lo ? n : (n - lo_N)) * G;
-  const uint4* xq = reinterpret_cast<const uint4*>(xr);
-  float acc = 0.0f;
-  for (uint32_t g = 0u; g < G; ++g) {
-    float w[8];
-    hs_lbf11_decode8(sm, bp, eo, es, b_base + g, lane, lane_mask, eb, w);
-    const uint4 xv = __ldg(xq + g * 32u + lane);
-    const float4 x0 = nc_bf16x4(make_uint2(xv.x, xv.y));
-    const float4 x1 = nc_bf16x4(make_uint2(xv.z, xv.w));
-    acc = hs_dot8_f(x0, x1, w, acc);
+  uint32_t b01 = ((sm2.x & 0x00800080u) << 8) | (sm2.x & 0x007F007Fu)
+      | (base_pair + ((b24 & 0x000007u) << 7) + ((b24 & 0x000038u) << 20));
+  uint32_t b23 = (sm2.x & 0x80008000u) | ((sm2.x >> 8) & 0x007F007Fu)
+      | (base_pair + ((b24 & 0x0001C0u) << 1) + ((b24 & 0x000E00u) << 14));
+  uint32_t b45 = ((sm2.y & 0x00800080u) << 8) | (sm2.y & 0x007F007Fu)
+      | (base_pair + ((b24 & 0x007000u) >> 5) + ((b24 & 0x038000u) << 8));
+  uint32_t b67 = (sm2.y & 0x80008000u) | ((sm2.y >> 8) & 0x007F007Fu)
+      | (base_pair + ((b24 & 0x1C0000u) >> 11) + ((b24 & 0xE00000u) << 2));
+
+  if (__ballot_sync(0xFFFFFFFFu, m7 != 0u) != 0u) {
+    const uint32_t pfx = nc_warp_excl_scan_u32(__popc(m7), lane);
+    if (m7 != 0u) {
+      const uint8_t* ep = esc + static_cast<uint64_t>(__ldg(esc_off + blk)) + pfx;
+      if (m7 & 0x000001u) b01 = (b01 & 0xFFFF807Fu) | (static_cast<uint32_t>(__ldg(ep++)) << 7);
+      if (m7 & 0x000008u) b01 = (b01 & 0x807FFFFFu) | (static_cast<uint32_t>(__ldg(ep++)) << 23);
+      if (m7 & 0x000040u) b23 = (b23 & 0xFFFF807Fu) | (static_cast<uint32_t>(__ldg(ep++)) << 7);
+      if (m7 & 0x000200u) b23 = (b23 & 0x807FFFFFu) | (static_cast<uint32_t>(__ldg(ep++)) << 23);
+      if (m7 & 0x001000u) b45 = (b45 & 0xFFFF807Fu) | (static_cast<uint32_t>(__ldg(ep++)) << 7);
+      if (m7 & 0x008000u) b45 = (b45 & 0x807FFFFFu) | (static_cast<uint32_t>(__ldg(ep++)) << 23);
+      if (m7 & 0x040000u) b67 = (b67 & 0xFFFF807Fu) | (static_cast<uint32_t>(__ldg(ep++)) << 7);
+      if (m7 & 0x200000u) b67 = (b67 & 0x807FFFFFu) | (static_cast<uint32_t>(__ldg(ep++)) << 23);
+    }
   }
-  return nc_warp_sum(acc);
+  return make_uint4(b01, b23, b45, b67);
 }
 
 __device__ __forceinline__ float hs_bf16_dot8(uint4 xv, uint4 wv, float acc) {
@@ -118,6 +91,29 @@ __device__ __forceinline__ float hs_bf16_dot8(uint4 xv, uint4 wv, float acc) {
   acc = fmaf(x1.z, w1.z, acc);
   acc = fmaf(x1.w, w1.w, acc);
   return acc;
+}
+
+__device__ __forceinline__ float hs_exact_lbf11_row(
+    const __nv_bfloat16* __restrict__ xr,
+    const uint8_t* __restrict__ sm_lo, const uint32_t* __restrict__ bp_lo,
+    const uint32_t* __restrict__ eo_lo, const uint8_t* __restrict__ es_lo, uint32_t eb_lo, uint32_t lo_N,
+    const uint8_t* __restrict__ sm_hi, const uint32_t* __restrict__ bp_hi,
+    const uint32_t* __restrict__ eo_hi, const uint8_t* __restrict__ es_hi, uint32_t eb_hi,
+    uint32_t n, uint32_t G, uint32_t lane) {
+  const bool in_lo = (n < lo_N);
+  const uint8_t* sm = in_lo ? sm_lo : sm_hi;
+  const uint32_t* bp = in_lo ? bp_lo : bp_hi;
+  const uint32_t* eo = in_lo ? eo_lo : eo_hi;
+  const uint8_t* es = in_lo ? es_lo : es_hi;
+  const uint32_t eb = in_lo ? eb_lo : eb_hi;
+  const uint64_t b_base = static_cast<uint64_t>(in_lo ? n : (n - lo_N)) * G;
+  const uint4* xq = reinterpret_cast<const uint4*>(xr);
+  float acc = 0.0f;
+  for (uint32_t g = 0u; g < G; ++g) {
+    const uint4 wv = hs_lbf11_decode8_u4(sm, bp, eo, es, b_base + g, lane, eb);
+    acc = hs_bf16_dot8(__ldg(xq + g * 32u + lane), wv, acc);
+  }
+  return nc_warp_sum(acc);
 }
 
 __device__ __forceinline__ float hs_exact_bf16_row(
@@ -264,7 +260,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_pack_lbf11(
     float* __restrict__ err_norm_out) {
   const uint32_t sg = threadIdx.x >> 5;
   const uint32_t lane = threadIdx.x & 31u;
-  const uint32_t lane_mask = (1u << lane) - 1u;
   const uint32_t sub_g = lane >> 3;
   const uint32_t n = blockIdx.x * 4u + sg;
   if (n >= N) return;
@@ -275,8 +270,10 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_pack_lbf11(
   double err_sq = 0.0, w_sq = 0.0, sq_sq = 0.0, b_sq = 0.0;
   bool bad = false;
   for (uint32_t g = 0u; g < G; ++g) {
-    float w[8];
-    hs_lbf11_decode8(sm, bp, esc_off, esc, b_base + g, lane, lane_mask, e_base, w);
+    const uint4 wv = hs_lbf11_decode8_u4(sm, bp, esc_off, esc, b_base + g, lane, e_base);
+    const float4 w0 = nc_bf16x4(make_uint2(wv.x, wv.y));
+    const float4 w1 = nc_bf16x4(make_uint2(wv.z, wv.w));
+    float w[8] = { w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w };
     hs_pack_block_w8(
         w, lane, sub_g,
         q4_out + (dst_row * G + g) * 32u + lane,
