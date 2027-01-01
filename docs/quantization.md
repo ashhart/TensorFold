@@ -182,8 +182,10 @@ tensor in another code, or another rotation, is refused when its layer loads.
 The same engine, within the same limits, serves GLM-5.4 from a folder with one of its releases' `config.json` (BF16 or
 MXFP8), that release's tensors without the routed experts, and the routed experts as TFQ v6 files: `moe_L03.tffp6` to
 `moe_L77.tffp6`, and `moe_L78.tffp6` for the MTP layer. Activations stay in floating point: the experts take BF16 inputs
-whether or not their files are marked A8. `o_proj_L*.tffp6` files, which take their inputs in 8 bits, are not read:
-`o_proj` comes from the release's own tensors, which the folder keeps.
+whether or not their files are marked A8. Beside the MXFP8 release, an input turned by its matrix's signs and Hadamard
+blocks is rounded once to FP16 for the tensor cores, as EXL3's is, and the sums are FP32. Beside the BF16 release it
+stays FP32, which reads a prompt more slowly. `o_proj_L*.tffp6` files, which take their inputs in 8 bits, are not
+read: `o_proj` comes from the release's own tensors, which the folder keeps.
 
 - A release's own routed experts are not read: without layer 3's file it is refused before any layer loads, unless
   `TF_GLM_LAYERS` stops before layer 3.

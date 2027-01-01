@@ -185,7 +185,7 @@ pub const Engine = struct {
         errdefer gpa.free(spans);
         for (spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&c, q, held.total)).vocab;
         const block32 = if (@import("cuda_admit.zig").modelOpt(gpa, text, is_tfq3)) try @import("cuda_experts.zig").wantsBlock32(gpa, text) else null;
-        var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) .{ .width = share.moeMost(&c), .dims = c.hidden, .topk = c.topk } else null);
+        var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) .{ .width = share.moeMost(&c), .dims = c.hidden, .topk = c.topk, .fp16 = @import("cuda_tfq6.zig").halves(&c) } else null);
         errdefer m.deinit();
         if (c.oproj) try @import("cuda_oproj.zig").reserve(&m.tfq6.?, share.mla.len() * c.v_dim, c.hidden);
         if (c.kv_ranks) m.kv_ranks = try @import("cuda_kv_ranks.zig").Kernels.load(d, o.settings.kv_ranks_poison);

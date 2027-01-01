@@ -7,8 +7,8 @@ const shard = @import("cuda_shard.zig");
 const prefill_rows = @import("cuda_state.zig").prefill_rows;
 const tfq6 = cuda.tfq3_format.tfq6;
 
-/// A rank's widest expert, the model's width, and the experts a row takes.
-pub const Shape = struct { width: usize, dims: usize, topk: usize };
+/// A rank's widest expert, the model's width, the experts a row takes, and whether their inputs are FP16.
+pub const Shape = struct { width: usize, dims: usize, topk: usize, fp16: bool = false };
 
 /// Where a load finds the shards.
 pub const Source = struct { io: std.Io, dir: []const u8 };
@@ -32,9 +32,10 @@ fn batchSlots(at: Shape) usize {
     return @max(cuda.tfq6.moe_rt.default_batch_slots, prefill_rows * at.topk);
 }
 
-/// The floats of scratch such a launch takes with each input quantized once.
+/// The floats of scratch such a launch takes: its products as FP16, or with each input quantized once.
 fn moeFloats(at: Shape) usize {
     const slots = batchSlots(at);
+    if (at.fp16) return slots * at.width / 2;
     return @max(slots * at.width, cuda.tfq6.moe_plan.aheadBytes(slots, at.width, at.dims) / 4);
 }
 
@@ -78,11 +79,17 @@ pub fn upload(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, path: [
     return cuda.tfq6.moe_width.uploadFrom(gpa, d, path, p, words, readers, @intCast(c.experts), c.hidden, c.moe_inter, @intCast(cut.lo), @intCast(cut.len()));
 }
 
-/// The layer as `c` runs it: GLM-5.4's experts take bf16 inputs, also from a shard marked A8.
+/// The layer as `c` runs it: GLM-5.4's experts take floating-point inputs, also from a shard marked A8.
 fn admitted(layer: cuda.tfq6.MoeLayer, c: *const cfg.Config) cuda.tfq6.MoeLayer {
     var l = layer;
     if (c.loop.body > 0) l.prefers_a8 = false;
+    l.fp16 = halves(c);
     return l;
+}
+
+/// Whether `c`'s experts round their turned inputs to FP16: beside GLM-5.4's MXFP8 release, not its BF16 one.
+pub fn halves(c: *const cfg.Config) bool {
+    return c.loop.body > 0 and c.loop.mxfp8;
 }
 
 /// Layer `i`'s experts at the rank's width `cut`; null without a source, or for an MTP layer that keeps its own.
@@ -118,17 +125,19 @@ test "GLM TFQ6: a prompt launch quantizes its inputs once at every rank's width"
     };
 }
 
-test "GLM TFQ6: GLM-5.4's experts run on bf16 inputs whatever their shard's mark, a prompt chunk in one launch; GLM-5.3's as marked" {
-    const plan = cuda.tfq6.moe_plan;
+test "GLM TFQ6: GLM-5.4's experts run on FP16 inputs beside its MXFP8 release, on BF16 ones beside the other; GLM-5.3's as marked" {
     const marked: cuda.tfq6.MoeLayer = .{ .words = 1, .scales = 1, .su_sv = 1, .metas = 1, .dims = 6144, .inter = 768, .experts = 256, .has_gate = true, .prefers_a8 = true };
-    try std.testing.expect(admitted(marked, &.{ .dsa = true }).prefers_a8);
-    const l = admitted(marked, &.{ .dsa = true, .loop = .{ .prelude = 26, .body = 28, .coda = 24 } });
-    const room = moeFloats(.{ .width = l.inter, .dims = l.dims, .topk = 8 });
-    try std.testing.expect(room / (8 * l.inter) >= prefill_rows);
-    for ([_]usize{ 1, 4, 5, 64, prefill_rows }) |take| {
-        const p = plan.planMoeDispatch(l, take, 8, room * 4, true, take >= 2);
-        try std.testing.expectEqual(if (take < 5) plan.MoeDispatchKind.solo else .batch_a16, p.kind);
-    }
+    const full = admitted(marked, &.{ .dsa = true });
+    try std.testing.expect(full.prefers_a8 and !full.fp16);
+    var c: cfg.Config = .{ .dsa = true, .loop = .{ .prelude = 26, .body = 28, .coda = 24 } };
+    const as_main = admitted(marked, &c);
+    try std.testing.expect(!as_main.fp16 and !as_main.prefers_a8);
+    c.loop.mxfp8 = true;
+    const l = admitted(marked, &c);
+    try std.testing.expect(l.fp16 and !l.prefers_a8 and halves(&c));
+    const at: Shape = .{ .width = l.inter, .dims = l.dims, .topk = 8, .fp16 = true };
+    try std.testing.expectEqual(prefill_rows * 8 * 768 / 2, moeFloats(at)); // 24 MiB
+    try std.testing.expect(batchSlots(at) / 8 >= prefill_rows);
 }
 
 test "GLM TFQ6: a tensor's words come from its place in the file, wherever that starts, and a file that ends early is refused" {

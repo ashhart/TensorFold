@@ -15,6 +15,7 @@ pub const Loop = struct {
     coda: u32 = 0,
     cycles: u32 = 2,
     window: u32 = 128, // the newest keys a later cycle adds to the first cycle's
+    mxfp8: bool = false, // the MXFP8 release, whose config.json names its codes; the BF16 one names none
 
     /// Layer runs a token takes: 106 for the 78 stored layers of the release.
     pub fn runs(l: Loop) u32 {
@@ -100,6 +101,13 @@ fn perLayer(r: fields.Reader, key: []const u8, layers: u32, either: [2][]const u
     }
 }
 
+/// Whether the config's quantization block is by `method`.
+fn named(root: std.json.ObjectMap, method: []const u8) bool {
+    const q = cfg.quantBlock(root) orelse return false;
+    const v = q.get("quant_method") orelse return false;
+    return v == .string and std.mem.eql(u8, v.string, method);
+}
+
 fn eos(r: fields.Reader, vocab: u32) !void {
     const ids = try array(r, "eos_token_id");
     if (ids.len == 0 or ids.len > 3) return refuse(r, "eos_token_id", "has {d} ids, not 1 to 3", .{ids.len});
@@ -149,6 +157,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8, problem: *fields.Problem)
         .prelude = try t.requiredInt(u32, "loop_prelude_layers", part),
         .body = try t.requiredInt(u32, "loop_layers", part),
         .coda = try t.requiredInt(u32, "loop_coda_layers", part),
+        .mxfp8 = named(root.object, "mxfp8"),
     };
     if (loop.prelude + loop.body + loop.coda != layers)
         return refuse(t, "loop_layers", "and its prelude and coda hold {d} layers, not num_hidden_layers' {d}", .{ loop.prelude + loop.body + loop.coda, layers });
