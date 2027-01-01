@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Protect shared system-prompt and branch-point slots from cache eviction while preserving longest pre-edit checkpoints (#12997)
+
 - core: adopt `config_fields` across Ergo, GLM Metal DFlash, Inkling 2 Semi-AR, and Nemotron DFlash2 config parsers (#12999, @lxman)
 
 - Qwen4 CUDA: skip unused final-layer post-attention MLP during prefill chunks while preserving bit-exact decision and readout consumers (#13059).
