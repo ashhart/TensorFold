@@ -142,14 +142,17 @@ pub fn clipAudio(cx: *errors.Cx, value: json.Value, comptime name: []const u8, c
 /// A clip at 44.1 kHz for the codec, and as sent (`source` at `rate`) for the speaker encoder and aligner to resample.
 pub const Clip = struct { audio: []const f32, source: []const f32, rate: u32 };
 
-fn resampleInputCap(from: u32, to: u32, max_out: usize) usize {
+pub fn resampleInputCap(from: u32, to: u32, max_out: usize) usize {
+    if (max_out == 0 or from == 0 or to == 0) return 0;
     if (from == to) return max_out;
     const g = std.math.gcd(from, to);
     const orig: usize = from / g;
     const new: usize = to / g;
     const base_freq: f64 = @as(f64, @floatFromInt(@min(orig, new))) * 0.99;
-    const width: usize = @intFromFloat(@ceil(6.0 * @as(f64, @floatFromInt(orig)) / base_freq));
-    return ((max_out - 1) / new + 1) * orig + width;
+    const w_f = @ceil(6.0 * @as(f64, @floatFromInt(orig)) / base_freq);
+    const width: usize = if (!std.math.isFinite(w_f) or w_f >= @as(f64, 0x1p63)) std.math.maxInt(usize) else @intFromFloat(@max(0.0, w_f));
+    const blocks = (max_out - 1) / new + 1;
+    return (blocks *| orig) +| width;
 }
 
 pub fn clipSourced(cx: *errors.Cx, value: json.Value, comptime name: []const u8, cut: bool) errors.Refused!Clip {
@@ -449,4 +452,13 @@ test "security: zonos clipSourced caps resampling before cut, stays bit-exact, a
     try t.expectError(error.Refused, clipSourced(&nan_cx, .{ .string = nan_b64 }, "ref_audio", true));
     const full_clip = try clipSourced(&ref_cx, .{ .string = try testWav(sa, 1, 8, 14700, long_pcm[0..14700]) }, "audio_base64", false);
     try t.expectEqual(@as(usize, 14700), full_clip.source.len);
+}
+
+test "panic hardening: zonos_speech resampleInputCap survives zero rates, zero cap and extreme rates" {
+    const t = std.testing;
+    try t.expectEqual(@as(usize, 0), resampleInputCap(0, 44100, 100));
+    try t.expectEqual(@as(usize, 0), resampleInputCap(44100, 0, 100));
+    try t.expectEqual(@as(usize, 0), resampleInputCap(16000, 44100, 0));
+    try t.expectEqual(@as(usize, 100), resampleInputCap(44100, 44100, 100));
+    try t.expect(resampleInputCap(std.math.maxInt(u32), 44100, 60 * 44100) > 0);
 }

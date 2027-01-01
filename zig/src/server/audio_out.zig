@@ -50,11 +50,13 @@ pub const Error = error{ NonFinite, TooLarge, OutOfMemory, EncodeFailed };
 
 /// The speech route's quantization, (clip(x, -1, 1) * 32767) truncated toward zero.
 pub fn quantize16(x: f32) i16 {
+    if (!std.math.isFinite(x)) return 0;
     return @intFromFloat(std.math.clamp(x, -1.0, 1.0) * 32767.0);
 }
 
 /// The same at 24 bits: clip(x, -1, 1) * 8388607, truncated toward zero.
 pub fn quantize24(x: f32) i24 {
+    if (!std.math.isFinite(x)) return 0;
     return @intFromFloat(std.math.clamp(x, -1.0, 1.0) * 8388607.0);
 }
 
@@ -170,4 +172,16 @@ test "security: audio_out wavHeader saturates extreme rate, channel, and byte co
     try std.testing.expectEqual(std.math.maxInt(u32), std.mem.readInt(u32, h2[4..8], .little));
     const h3 = wavHeader(44100, 0x8000, 16, false, 0);
     try std.testing.expectEqual(std.math.maxInt(u16), std.mem.readInt(u16, h3[32..34], .little));
+}
+
+test "panic hardening: audio_out quantize16, quantize24 and wavHeader survive NaN, Inf and u32 max" {
+    const t = std.testing;
+    try t.expectEqual(@as(i16, 0), quantize16(std.math.nan(f32)));
+    try t.expectEqual(@as(i16, 0), quantize16(std.math.inf(f32)));
+    try t.expectEqual(@as(i24, 0), quantize24(std.math.nan(f32)));
+    try t.expectEqual(@as(i24, 0), quantize24(-std.math.inf(f32)));
+    try t.expectEqual(@as(i16, 32767), quantize16(2.0));
+    try t.expectEqual(@as(i24, -8388607), quantize24(-2.0));
+    const h = wavHeader(44100, 1, 16, false, std.math.maxInt(u32));
+    try t.expectEqual(std.math.maxInt(u32), std.mem.readInt(u32, h[4..8], .little));
 }
