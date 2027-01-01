@@ -4,7 +4,7 @@
 // Single-row LBF11 GEMV: 2 rows/warp overlapped + g+1 pipelined streaming decode (identical reduction to r=2..8).
 template <typename OutT>
 __device__ __forceinline__ void nc_lbf11_gemv_r1_impl(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm,
     const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ esc_off,
@@ -12,27 +12,33 @@ __device__ __forceinline__ void nc_lbf11_gemv_r1_impl(
     OutT* __restrict__ Y,
     DenseArgs a,
     uint32_t e_base) {
+  qmm_frag::grid_launch();
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 2u;
-  if (n0 >= a.N) return;
-  const bool h1 = (n0 + 1u < a.N);
+  const bool live = (n0 < a.N);
+  const bool h1 = live && (n0 + 1u < a.N);
   const uint32_t G = a.K >> 8;
-  const uint64_t b0_base = static_cast<uint64_t>(n0) * G;
-  const uint64_t b1_base = static_cast<uint64_t>(h1 ? (n0 + 1u) : n0) * G;
+  const uint64_t b0_base = static_cast<uint64_t>(live ? n0 : 0u) * G;
+  const uint64_t b1_base = static_cast<uint64_t>(h1 ? (n0 + 1u) : (live ? n0 : 0u)) * G;
+  NcLbf11Raw r0, r1;
+  if (live && G > 0u) {
+    r0 = nc_lbf11_fetch_raw(sm, bp, b0_base, lane);
+    r1 = h1 ? nc_lbf11_fetch_raw(sm, bp, b1_base, lane) : r0;
+  }
+  qmm_frag::grid_wait();
+  if (!live) return;
   const uint4* xq = reinterpret_cast<const uint4*>(X);
   float a0 = 0.0f, a1 = 0.0f;
   if (G > 0u) {
-    uint4 xv = __ldg(xq + lane);
-    NcLbf11Raw r0 = nc_lbf11_fetch_raw(sm, bp, b0_base, lane);
-    NcLbf11Raw r1 = h1 ? nc_lbf11_fetch_raw(sm, bp, b1_base, lane) : r0;
+    uint4 xv = xq[lane];
     for (uint32_t g = 0u; g < G; ++g) {
       uint4 xv_n;
       NcLbf11Raw r0_n, r1_n;
       const bool has_nxt = (g + 1u < G);
       if (has_nxt) {
-        xv_n = __ldg(xq + (g + 1u) * 32u + lane);
+        xv_n = xq[(g + 1u) * 32u + lane];
         r0_n = nc_lbf11_fetch_raw(sm, bp, b0_base + g + 1u, lane);
         if (h1) r1_n = nc_lbf11_fetch_raw(sm, bp, b1_base + g + 1u, lane);
       }
@@ -66,7 +72,7 @@ __device__ __forceinline__ void nc_lbf11_gemv_r1_impl(
 // Multi-row LBF11 GEMV (r=2,3,4,5): 2 rows/warp overlapped streaming decode, exact same reduction order as r=1.
 template <typename OutT, int RB>
 __device__ __forceinline__ void nc_lbf11_gemv_2rw_impl(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm,
     const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ esc_off,
@@ -74,10 +80,12 @@ __device__ __forceinline__ void nc_lbf11_gemv_2rw_impl(
     OutT* __restrict__ Y,
     DenseArgs a,
     uint32_t e_base) {
+  qmm_frag::grid_launch();
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 2u;
+  qmm_frag::grid_wait();
   if (n0 >= a.N) return;
   const bool h1 = (n0 + 1u < a.N);
   const uint32_t G = a.K >> 8;
@@ -104,7 +112,7 @@ __device__ __forceinline__ void nc_lbf11_gemv_2rw_impl(
       const float4 w1b = h1 ? nc_bf16x4(make_uint2(wv1.z, wv1.w)) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 #pragma unroll
       for (int r = 0; r < RB; ++r) {
-        const uint4 xv = __ldg(xp[r] + g * 32u + lane);
+        const uint4 xv = xp[r][g * 32u + lane];
         const float4 x0 = nc_bf16x4(make_uint2(xv.x, xv.y));
         const float4 x1 = nc_bf16x4(make_uint2(xv.z, xv.w));
         a0[r] = nc_lbf11_dot8_f4(x0, x1, w0a, w0b, a0[r]);
@@ -131,7 +139,7 @@ __device__ __forceinline__ void nc_lbf11_gemv_2rw_impl(
 // Wide multi-row LBF11 GEMV (r=6..15, tree verify M=7..12): 1 row/warp = 4 rows/block, g+1 pipelined.
 template <typename OutT, int RB>
 __device__ __forceinline__ void nc_lbf11_gemv_1rw_impl(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm,
     const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ esc_off,
@@ -139,10 +147,12 @@ __device__ __forceinline__ void nc_lbf11_gemv_1rw_impl(
     OutT* __restrict__ Y,
     DenseArgs a,
     uint32_t e_base) {
+  qmm_frag::grid_launch();
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t n = blockIdx.x * 4u + sg;
+  qmm_frag::grid_wait();
   if (n >= a.N) return;
   const uint32_t G = a.K >> 8;
   const uint64_t b_base = static_cast<uint64_t>(n) * G;
@@ -167,7 +177,7 @@ __device__ __forceinline__ void nc_lbf11_gemv_1rw_impl(
         const float4 w1 = nc_bf16x4(make_uint2(wv.z, wv.w));
 #pragma unroll
         for (int r = 0; r < RB; ++r) {
-          const uint4 xv = __ldg(xp[r] + g * 32u + lane);
+          const uint4 xv = xp[r][g * 32u + lane];
           const float4 x0 = nc_bf16x4(make_uint2(xv.x, xv.y));
           const float4 x1 = nc_bf16x4(make_uint2(xv.z, xv.w));
           acc[r] = nc_lbf11_dot8_f4(x0, x1, w0, w1, acc[r]);
@@ -187,18 +197,18 @@ __device__ __forceinline__ void nc_lbf11_gemv_1rw_impl(
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_lbf11_gemv_bf16_r1(
-    const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
+    const __nv_bfloat16* X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, __nv_bfloat16* __restrict__ Y,
     DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_r1_impl<__nv_bfloat16>(X, sm, bp, eo, esc, Y, a, e_base); }
 
 extern "C" __global__ void __launch_bounds__(128) nc_lbf11_gemv_f32_r1(
-    const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
+    const __nv_bfloat16* X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, float* __restrict__ Y,
     DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_r1_impl<float>(X, sm, bp, eo, esc, Y, a, e_base); }
 
 #define NC_LBF11_2RW_DEF(SYM, T, RB) \
   extern "C" __global__ void __launch_bounds__(128) SYM( \
-      const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
+      const __nv_bfloat16* X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
       const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, T* __restrict__ Y, \
       DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_2rw_impl<T, RB>(X, sm, bp, eo, esc, Y, a, e_base); }
 NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r2, __nv_bfloat16, 2) NC_LBF11_2RW_DEF(nc_lbf11_gemv_bf16_r3, __nv_bfloat16, 3)
@@ -208,7 +218,7 @@ NC_LBF11_2RW_DEF(nc_lbf11_gemv_f32_r4, float, 4) NC_LBF11_2RW_DEF(nc_lbf11_gemv_
 
 #define NC_LBF11_1RW_DEF(SYM, T, RB) \
   extern "C" __global__ void __launch_bounds__(128) SYM( \
-      const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
+      const __nv_bfloat16* X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
       const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, T* __restrict__ Y, \
       DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_1rw_impl<T, RB>(X, sm, bp, eo, esc, Y, a, e_base); }
 NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r1, __nv_bfloat16, 1) NC_LBF11_1RW_DEF(nc_lbf11_gemv1_bf16_r2, __nv_bfloat16, 2)
@@ -219,12 +229,12 @@ NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r3, float, 3) NC_LBF11_1RW_DEF(nc_lbf11_gemv
 NC_LBF11_1RW_DEF(nc_lbf11_gemv1_f32_r5, float, 5)
 
 extern "C" __global__ void __launch_bounds__(128) nc_lbf11_gemv_bf16_r8(
-    const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
+    const __nv_bfloat16* X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, __nv_bfloat16* __restrict__ Y,
     DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_1rw_impl<__nv_bfloat16, 8>(X, sm, bp, eo, esc, Y, a, e_base); }
 
 extern "C" __global__ void __launch_bounds__(128) nc_lbf11_gemv_f32_r8(
-    const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
+    const __nv_bfloat16* X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, float* __restrict__ Y,
     DenseArgs a, uint32_t e_base) { nc_lbf11_gemv_1rw_impl<float, 8>(X, sm, bp, eo, esc, Y, a, e_base); }
 
@@ -240,16 +250,18 @@ __device__ __forceinline__ void nc_lbf11_gd_store(
 
 template <int RB>
 __device__ __forceinline__ void nc_lbf11_gd_impl(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc,
     float* __restrict__ Y_gate, __nv_bfloat16* __restrict__ Y_down,
     GateDownArgs a, uint32_t e_base) {
+  qmm_frag::grid_launch();
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t total_N = a.N_gate + a.N_down;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 2u;
+  qmm_frag::grid_wait();
   if (n0 >= total_N) return;
   const bool h1 = (n0 + 1u < total_N);
   const uint32_t G = a.K >> 8;
@@ -276,7 +288,7 @@ __device__ __forceinline__ void nc_lbf11_gd_impl(
       const float4 w1b = h1 ? nc_bf16x4(make_uint2(wv1.z, wv1.w)) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 #pragma unroll
       for (int r = 0; r < RB; ++r) {
-        const uint4 xv = __ldg(xp[r] + g * 32u + lane);
+        const uint4 xv = xp[r][g * 32u + lane];
         const float4 x0 = nc_bf16x4(make_uint2(xv.x, xv.y));
         const float4 x1 = nc_bf16x4(make_uint2(xv.z, xv.w));
         a0[r] = nc_lbf11_dot8_f4(x0, x1, w0a, w0b, a0[r]);
@@ -298,7 +310,7 @@ __device__ __forceinline__ void nc_lbf11_gd_impl(
 
 #define NC_LBF11_GD_DEF(SYM, RB) \
   extern "C" __global__ void __launch_bounds__(128) SYM( \
-      const __nv_bfloat16* __restrict__ X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
+      const __nv_bfloat16* X, const uint8_t* __restrict__ sm, const uint32_t* __restrict__ bp, \
       const uint32_t* __restrict__ eo, const uint8_t* __restrict__ esc, \
       float* __restrict__ Y_gate, __nv_bfloat16* __restrict__ Y_down, \
       GateDownArgs a, uint32_t e_base) { nc_lbf11_gd_impl<RB>(X, sm, bp, eo, esc, Y_gate, Y_down, a, e_base); }
@@ -316,7 +328,7 @@ __device__ __forceinline__ bool nc_lbf11_better(float v, uint32_t i, float bv, u
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_lbf11_lmhead_argmax_r1(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm,
     const uint32_t* __restrict__ bp,
     const uint32_t* __restrict__ esc_off,
@@ -326,6 +338,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_lbf11_lmhead_argmax_r1(
     DenseArgs a,
     uint32_t e_base,
     uint32_t row_off) {
+  qmm_frag::grid_launch();
   __shared__ float s_bv[4];
   __shared__ uint32_t s_bi[4];
 
@@ -338,6 +351,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_lbf11_lmhead_argmax_r1(
   const uint32_t blk_rows = (a.N + gridDim.x - 1u) / gridDim.x;
   const uint32_t row_beg = blockIdx.x * blk_rows;
   const uint32_t row_end = (row_beg + blk_rows < a.N) ? (row_beg + blk_rows) : a.N;
+  qmm_frag::grid_wait();
 
   float bv = -INFINITY;
   uint32_t bi = 0xFFFFFFFFu;
@@ -349,7 +363,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_lbf11_lmhead_argmax_r1(
     const uint64_t b1_base = static_cast<uint64_t>(h1 ? n1 : n0) * G;
     float acc0 = 0.0f, acc1 = 0.0f;
     if (G > 0u) {
-      uint4 xv = __ldg(xq + lane);
+      uint4 xv = xq[lane];
       NcLbf11Raw r0 = nc_lbf11_fetch_raw(sm, bp, b0_base, lane);
       NcLbf11Raw r1 = h1 ? nc_lbf11_fetch_raw(sm, bp, b1_base, lane) : r0;
       for (uint32_t g = 0u; g < G; ++g) {
@@ -357,7 +371,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_lbf11_lmhead_argmax_r1(
         NcLbf11Raw r0_n, r1_n;
         const bool has_nxt = (g + 1u < G);
         if (has_nxt) {
-          xv_n = __ldg(xq + (g + 1u) * 32u + lane);
+          xv_n = xq[(g + 1u) * 32u + lane];
           r0_n = nc_lbf11_fetch_raw(sm, bp, b0_base + g + 1u, lane);
           if (h1) r1_n = nc_lbf11_fetch_raw(sm, bp, b1_base + g + 1u, lane);
         }
@@ -401,14 +415,16 @@ extern "C" __global__ void __launch_bounds__(128) nc_lbf11_lmhead_argmax_r1(
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_lbf11_lmhead_argmax_join(
-    const ArgmaxPartOut* __restrict__ parts,
+    const ArgmaxPartOut* parts,
     uint32_t* __restrict__ out_tok,
     uint32_t n_parts) {
+  qmm_frag::grid_launch();
   __shared__ float s_v[8];
   __shared__ uint32_t s_i[8];
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
+  qmm_frag::grid_wait();
   float bv = -INFINITY;
   uint32_t bi = 0xFFFFFFFFu;
   for (uint32_t i = tid; i < n_parts; i += 256u) {
@@ -452,11 +468,12 @@ __device__ __forceinline__ void nc_top4_insert(float (&tv)[4], uint32_t (&ti)[4]
 
 // Exact top-4 softmax over ASCII_32K draft logits for `rows` parallel tree nodes (grid.x = rows).
 extern "C" __global__ void __launch_bounds__(256) nc_draft_top4_softmax(
-    const float* __restrict__ logits,
+    const float* logits,
     const uint32_t* __restrict__ row_lut,
     DraftTop4Out* __restrict__ out,
     uint32_t V,
     uint32_t stride) {
+  qmm_frag::grid_launch();
   __shared__ float s_tv[256][4];
   __shared__ uint32_t s_ti[256][4];
   __shared__ float s_sum[8];
@@ -467,11 +484,12 @@ extern "C" __global__ void __launch_bounds__(256) nc_draft_top4_softmax(
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const float* row = logits + static_cast<uint64_t>(r) * stride;
+  qmm_frag::grid_wait();
 
   float tv[4] = { -INFINITY, -INFINITY, -INFINITY, -INFINITY };
   uint32_t ti[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
   for (uint32_t i = tid; i < V; i += 256u) {
-    const float v = __ldg(row + i);
+    const float v = row[i];
     const uint32_t id = (row_lut != nullptr) ? __ldg(row_lut + i) : i;
     nc_top4_insert(tv, ti, v, id);
   }
@@ -494,7 +512,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_draft_top4_softmax(
   const float mv = s_max;
   float sum = 0.0f;
   for (uint32_t i = tid; i < V; i += 256u) {
-    sum += expf(__ldg(row + i) - mv);
+    sum += expf(row[i] - mv);
   }
   sum = nc_warp_sum(sum);
   if (lane == 0u) s_sum[sg] = sum;

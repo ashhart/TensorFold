@@ -42,7 +42,7 @@ __device__ __forceinline__ uint4 hs_lbf11_decode8_u4(
     uint64_t blk,
     uint32_t lane,
     uint32_t e_base) {
-  const uint2 sm2 = __ldg(reinterpret_cast<const uint2*>(sm + blk * 256u + lane * 8u));
+  const uint2 sm2 = tf_common::ld_u2_nc_evict_first(sm + blk * 256u + lane * 8u);
   const uint32_t* bp_blk = bp + blk * 24u;
   const uint32_t bits24 = static_cast<uint32_t>(__ldg(reinterpret_cast<const uint16_t*>(bp_blk) + lane))
       | (static_cast<uint32_t>(__ldg(reinterpret_cast<const uint8_t*>(bp_blk + 16u) + lane)) << 16);
@@ -94,7 +94,7 @@ __device__ __forceinline__ float hs_bf16_dot8(uint4 xv, uint4 wv, float acc) {
 }
 
 __device__ __forceinline__ float hs_exact_lbf11_row(
-    const __nv_bfloat16* __restrict__ xr,
+    const __nv_bfloat16* xr,
     const uint8_t* __restrict__ sm_lo, const uint32_t* __restrict__ bp_lo,
     const uint32_t* __restrict__ eo_lo, const uint8_t* __restrict__ es_lo, uint32_t eb_lo, uint32_t lo_N,
     const uint8_t* __restrict__ sm_hi, const uint32_t* __restrict__ bp_hi,
@@ -111,13 +111,13 @@ __device__ __forceinline__ float hs_exact_lbf11_row(
   float acc = 0.0f;
   for (uint32_t g = 0u; g < G; ++g) {
     const uint4 wv = hs_lbf11_decode8_u4(sm, bp, eo, es, b_base + g, lane, eb);
-    acc = hs_bf16_dot8(__ldg(xq + g * 32u + lane), wv, acc);
+    acc = hs_bf16_dot8(xq[g * 32u + lane], wv, acc);
   }
   return nc_warp_sum(acc);
 }
 
 __device__ __forceinline__ float hs_exact_bf16_row(
-    const __nv_bfloat16* __restrict__ xr,
+    const __nv_bfloat16* xr,
     const __nv_bfloat16* __restrict__ w_lo, uint32_t lo_N,
     const __nv_bfloat16* __restrict__ w_hi,
     uint32_t n, uint32_t K, uint32_t lane) {
@@ -125,12 +125,13 @@ __device__ __forceinline__ float hs_exact_bf16_row(
   const __nv_bfloat16* wr = (in_lo ? w_lo : w_hi) + static_cast<uint64_t>(in_lo ? n : (n - lo_N)) * K;
   const uint4* xq = reinterpret_cast<const uint4*>(xr);
   const uint4* wq = reinterpret_cast<const uint4*>(wr);
+  const uint64_t pol = tf_common::ld_nc_evict_pol();
   if (K <= 768u) {
     const uint32_t blocks = K >> 3;
     float acc = 0.0f;
     if (lane < 8u) {
       for (uint32_t b = lane; b < blocks; b += 8u) {
-        acc = hs_bf16_dot8(__ldg(xq + b), __ldg(wq + b), acc);
+        acc = hs_bf16_dot8(xq[b], tf_common::ld_nc_evict(wq + b, pol), acc);
       }
     }
     return nc_tree8(acc);
@@ -139,7 +140,7 @@ __device__ __forceinline__ float hs_exact_bf16_row(
   float acc = 0.0f;
   for (uint32_t g = 0u; g < G; ++g) {
     const uint32_t b = g * 32u + lane;
-    acc = hs_bf16_dot8(__ldg(xq + b), __ldg(wq + b), acc);
+    acc = hs_bf16_dot8(xq[b], tf_common::ld_nc_evict(wq + b, pol), acc);
   }
   return nc_warp_sum(acc);
 }
@@ -322,7 +323,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_pack_bf16(
 
 // 2. Compute outward-rounded row L2 norm x_norm[r] = sqrt_ru(sum x_k^2) and reset step metadata.
 extern "C" __global__ void __launch_bounds__(256) nc_hs_xnorm(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     uint32_t K,
     uint32_t x_stride,
     uint32_t rows,
@@ -332,10 +333,12 @@ extern "C" __global__ void __launch_bounds__(256) nc_hs_xnorm(
     uint32_t* __restrict__ ucount,
     unsigned long long* __restrict__ best_u64,
     uint32_t* __restrict__ sample_cnt) {
+  qmm_frag::grid_launch();
   __shared__ double s_sq[8];
   __shared__ uint32_t s_bad;
   const uint32_t r = blockIdx.x;
   const uint32_t tid = threadIdx.x;
+  qmm_frag::grid_wait();
   if (r == 0u && tid == 0u) {
     *fallback_any = 0u;
     *ucount = 0u;
@@ -353,7 +356,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_hs_xnorm(
   double sq = 0.0;
   uint32_t bad = 0u;
   for (uint32_t i = tid; i < vecs; i += 256u) {
-    const uint4 xv = __ldg(xq + i);
+    const uint4 xv = xq[i];
     const float4 a = nc_bf16x4(make_uint2(xv.x, xv.y));
     const float4 b = nc_bf16x4(make_uint2(xv.z, xv.w));
     if (!isfinite(a.x) || !isfinite(a.y) || !isfinite(a.z) || !isfinite(a.w) ||

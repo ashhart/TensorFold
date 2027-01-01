@@ -25,7 +25,7 @@ struct RouteArgs {
 
 // Barrierless 32-thread top-k router (float4 coalesced fast path for E=512, bias preload + PDL).
 extern "C" __global__ void __launch_bounds__(32) nc_router_topk(
-    const float* __restrict__ logits,
+    const float* logits,
     const float* __restrict__ bias,
     uint32_t* __restrict__ topk_ids,
     float* __restrict__ topk_w,
@@ -36,11 +36,13 @@ extern "C" __global__ void __launch_bounds__(32) nc_router_topk(
   const float* lr = logits + static_cast<uint64_t>(r) * a.experts;
   const bool vec512 = (a.experts == 512u) && (((reinterpret_cast<uintptr_t>(lr) | reinterpret_cast<uintptr_t>(bias)) & 15u) == 0u);
   float keys[16], scores[16];
+  float4 bv4[4];
   if (vec512) {
-    float4 bv4[4];
 #pragma unroll
     for (uint32_t c = 0u; c < 4u; ++c) bv4[c] = __ldg(reinterpret_cast<const float4*>(bias) + c * 32u + lane);
-    qmm_frag::grid_wait();
+  }
+  qmm_frag::grid_wait();
+  if (vec512) {
 #pragma unroll
     for (uint32_t c = 0u; c < 4u; ++c) {
       const float4 lv = reinterpret_cast<const float4*>(lr)[c * 32u + lane];
@@ -56,7 +58,6 @@ extern "C" __global__ void __launch_bounds__(32) nc_router_topk(
       }
     }
   } else {
-    qmm_frag::grid_wait();
 #pragma unroll
     for (uint32_t j = 0; j < 16u; ++j) {
       const uint32_t id = lane + (j << 5);
@@ -117,7 +118,7 @@ extern "C" __global__ void __launch_bounds__(32) nc_router_topk(
 
 // 2-stage 128-block parallel FP32 argmax over V = 262144 (lower id wins tie, NaN ignored). Grid: (128, rows, 1)
 extern "C" __global__ void __launch_bounds__(256) nc_argmax_f32_part(
-    const float* __restrict__ logits,
+    const float* logits,
     uint2* __restrict__ parts,
     uint32_t V) {
   qmm_frag::grid_launch();
@@ -160,7 +161,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_argmax_f32_part(
 
 // Grid: (rows, 1, 1), Block: (128, 1, 1).
 extern "C" __global__ void __launch_bounds__(128) nc_argmax_f32_join(
-    const uint2* __restrict__ parts,
+    const uint2* parts,
     uint32_t* __restrict__ out) {
   qmm_frag::grid_launch();
   __shared__ float sg_val[4];
@@ -194,10 +195,10 @@ extern "C" __global__ void __launch_bounds__(128) nc_argmax_f32_join(
 
 // Fused MTP input prep: embed(ids) + rms_norm(e, norm_e) + rms_norm(h, norm_h) -> concat [e_n, h_n]. Grid: (rows, 1
 extern "C" __global__ void __launch_bounds__(256) nc_mtp_prep(
-    const uint32_t* __restrict__ ids,
+    const uint32_t* ids,
     const __nv_bfloat16* __restrict__ tok_emb_lo,
     const __nv_bfloat16* __restrict__ tok_emb_hi,
-    const __nv_bfloat16* __restrict__ h_in,
+    const __nv_bfloat16* h_in,
     const __nv_bfloat16* __restrict__ norm_e,
     const __nv_bfloat16* __restrict__ norm_h,
     __nv_bfloat16* __restrict__ cat_out,
@@ -253,14 +254,16 @@ extern "C" __global__ void __launch_bounds__(256) nc_mtp_prep(
 
 // Compact accepted non-contiguous speculative tree path rows in exact BF16 DSA KV + FP8 IX caches. Grid: 1, Block: 256.
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_compact_path(
-    __nv_bfloat16* __restrict__ kv_cache,
-    uint8_t* __restrict__ ix_cache,
+    __nv_bfloat16* kv_cache,
+    uint8_t* ix_cache,
     uint32_t slot,
     uint32_t slot_keys,
     uint32_t base_pos,
     uint32_t kept,
     uint64_t keep_path,
     uint32_t has_ix) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const uint32_t t = threadIdx.x;
   const uint64_t sbase = static_cast<uint64_t>(slot) * slot_keys + base_pos;
   for (uint32_t k = 1u; k < kept; ++k) {
@@ -285,15 +288,16 @@ struct Df2TreeWalkArgs {
 
 // GPU best-first CandidateSelector tree builder (32 warps, parent[m] < m, cum_p desc); parents_out[15] = count.
 extern "C" __global__ void __launch_bounds__(1024) nc_df2_tree_walk(
-    const float* __restrict__ UV,
-    const uint32_t* __restrict__ UI,
-    const __nv_bfloat16* __restrict__ H,
+    const float* UV,
+    const uint32_t* UI,
+    const __nv_bfloat16* H,
     const __nv_bfloat16* __restrict__ A,
     const __nv_bfloat16* __restrict__ B,
     Df2TreeWalkArgs a,
-    uint32_t* __restrict__ seq,
+    uint32_t* seq,
     float* __restrict__ probs_out,
     int32_t* __restrict__ parents_out) {
+  qmm_frag::grid_launch();
   constexpr uint32_t FMAX = 64u;
   __shared__ float ah[256], cscore[32], cprob[32], f_cp[FMAX];
   __shared__ uint32_t f_tok[FMAX], f_dep[FMAX], f_used[FMAX];
@@ -302,6 +306,7 @@ extern "C" __global__ void __launch_bounds__(1024) nc_df2_tree_walk(
   __shared__ int32_t exp_idx;
   __shared__ float exp_cp;
   const uint32_t t = threadIdx.x, sg = t >> 5, lane = t & 31u;
+  qmm_frag::grid_wait();
   if (t == 0u) {
     exp_tok = seq[0]; exp_idx = -1; exp_slot = 0u; exp_cp = 1.0f;
     f_len = 0u; emitted = 0u;
@@ -413,12 +418,12 @@ extern "C" __global__ void __launch_bounds__(1024) nc_df2_tree_walk(
 // Adaptive top-k after nc_router_topk: folded slots ride pick 0 at weight 0 (nc_route_adaptive.cuh).
 #include "nc_route_adaptive.cuh"
 extern "C" __global__ void __launch_bounds__(32) nc_router_topk_adaptive(
-    uint32_t* __restrict__ topk_ids,
-    float* __restrict__ topk_w,
+    uint32_t* topk_ids,
+    float* topk_w,
     nc_adaptive::Args a) {
   qmm_frag::grid_launch();
   const uint64_t r = blockIdx.x;
-  if (threadIdx.x != 0u) return;
   qmm_frag::grid_wait();
+  if (threadIdx.x != 0u) return;
   nc_adaptive::fold(topk_ids + r * a.topk, topk_w + r * a.topk, a);
 }

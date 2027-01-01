@@ -42,11 +42,11 @@ __device__ __forceinline__ void nc_bf16_gemv_k768_impl(
   const uint32_t tid = threadIdx.x;
   const uint32_t n = blockIdx.x * 16u + (tid >> 3);
   const uint32_t sl = tid & 7u;
-  if (n >= a.N) return;
-  const uint4* wr = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n) * a.K);
+  const uint4* wr = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n < a.N ? n : 0u) * a.K);
   const uint32_t blocks = a.K >> 3;
   const uint64_t pol = tf_common::ld_nc_evict_pol();
   qmm_frag::grid_wait();
+  if (n >= a.N) return;
   for (uint32_t r0 = 0; r0 < a.rows; r0 += RB) {
     const uint4* xp[RB];
 #pragma unroll
@@ -89,24 +89,25 @@ __device__ __forceinline__ void nc_bf16_gemv_r1_impl(
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 4u;
-  if (n0 >= a.N) return;
+  const bool live = (n0 < a.N);
   const uint32_t blocks = a.K >> 3;
   const uint4* xq = reinterpret_cast<const uint4*>(X);
-  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n0) * a.K);
-  const bool h1 = (n0 + 1u < a.N), h2 = (n0 + 2u < a.N), h3 = (n0 + 3u < a.N);
-  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : n0) * a.K);
-  const uint4* w2 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h2 ? (n0 + 2u) : n0) * a.K);
-  const uint4* w3 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h3 ? (n0 + 3u) : n0) * a.K);
+  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(live ? n0 : 0u) * a.K);
+  const bool h1 = live && (n0 + 1u < a.N), h2 = live && (n0 + 2u < a.N), h3 = live && (n0 + 3u < a.N);
+  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : (live ? n0 : 0u)) * a.K);
+  const uint4* w2 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h2 ? (n0 + 2u) : (live ? n0 : 0u)) * a.K);
+  const uint4* w3 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h3 ? (n0 + 3u) : (live ? n0 : 0u)) * a.K);
   const uint64_t pol = tf_common::ld_nc_evict_pol();
   float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
   uint4 q0, q1, q2, q3;
-  if (lane < blocks) {
+  if (live && lane < blocks) {
     q0 = tf_common::ld_nc_evict(w0 + lane, pol);
     if (h1) q1 = tf_common::ld_nc_evict(w1 + lane, pol);
     if (h2) q2 = tf_common::ld_nc_evict(w2 + lane, pol);
     if (h3) q3 = tf_common::ld_nc_evict(w3 + lane, pol);
   }
   qmm_frag::grid_wait();
+  if (!live) return;
   for (uint32_t b = lane; b < blocks; b += 32u) {
     const uint4 xv = xq[b];
     const uint32_t bn = b + 32u;
@@ -159,13 +160,13 @@ __device__ __forceinline__ void nc_bf16_gemv_2rw_impl(
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 2u;
-  if (n0 >= a.N) return;
-  const bool h1 = (n0 + 1u < a.N);
   const uint32_t blocks = a.K >> 3;
-  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n0) * a.K);
-  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : n0) * a.K);
   const uint64_t pol = tf_common::ld_nc_evict_pol();
   qmm_frag::grid_wait();
+  if (n0 >= a.N) return;
+  const bool h1 = (n0 + 1u < a.N);
+  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n0) * a.K);
+  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : n0) * a.K);
   for (uint32_t r0 = 0; r0 < a.rows; r0 += RB) {
     const uint4* xp[RB];
 #pragma unroll
@@ -221,11 +222,11 @@ __device__ __forceinline__ void nc_bf16_gemv_1rw_impl(
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t n = blockIdx.x * 4u + sg;
-  if (n >= a.N) return;
   const uint32_t blocks = a.K >> 3;
-  const uint4* wr = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n) * a.K);
   const uint64_t pol = tf_common::ld_nc_evict_pol();
   qmm_frag::grid_wait();
+  if (n >= a.N) return;
+  const uint4* wr = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n) * a.K);
   for (uint32_t r0 = 0; r0 < a.rows; r0 += RB) {
     const uint4* xp[RB];
 #pragma unroll
@@ -302,24 +303,25 @@ extern "C" __global__ void __launch_bounds__(128) nc_bf16_gate_down_r1(
   const uint32_t lane = tid & 31u;
   const uint32_t total_N = a.N_gate + a.N_down;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 4u;
-  if (n0 >= total_N) return;
+  const bool live = (n0 < total_N);
   const uint32_t blocks = a.K >> 3;
   const uint4* xq = reinterpret_cast<const uint4*>(X);
-  const bool h1 = (n0 + 1u < total_N), h2 = (n0 + 2u < total_N), h3 = (n0 + 3u < total_N);
-  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n0) * a.K);
-  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : n0) * a.K);
-  const uint4* w2 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h2 ? (n0 + 2u) : n0) * a.K);
-  const uint4* w3 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h3 ? (n0 + 3u) : n0) * a.K);
+  const bool h1 = live && (n0 + 1u < total_N), h2 = live && (n0 + 2u < total_N), h3 = live && (n0 + 3u < total_N);
+  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(live ? n0 : 0u) * a.K);
+  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : (live ? n0 : 0u)) * a.K);
+  const uint4* w2 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h2 ? (n0 + 2u) : (live ? n0 : 0u)) * a.K);
+  const uint4* w3 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h3 ? (n0 + 3u) : (live ? n0 : 0u)) * a.K);
   const uint64_t pol = tf_common::ld_nc_evict_pol();
   float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
   uint4 q0, q1, q2, q3;
-  if (lane < blocks) {
+  if (live && lane < blocks) {
     q0 = tf_common::ld_nc_evict(w0 + lane, pol);
     if (h1) q1 = tf_common::ld_nc_evict(w1 + lane, pol);
     if (h2) q2 = tf_common::ld_nc_evict(w2 + lane, pol);
     if (h3) q3 = tf_common::ld_nc_evict(w3 + lane, pol);
   }
   qmm_frag::grid_wait();
+  if (!live) return;
   for (uint32_t b = lane; b < blocks; b += 32u) {
     const uint4 xv = xq[b];
     const uint32_t bn = b + 32u;
@@ -363,13 +365,13 @@ __device__ __forceinline__ void nc_bf16_gd_2rw_impl(
   const uint32_t lane = tid & 31u;
   const uint32_t total_N = a.N_gate + a.N_down;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 2u;
-  if (n0 >= total_N) return;
-  const bool h1 = (n0 + 1u < total_N);
   const uint32_t blocks = a.K >> 3;
-  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n0) * a.K);
-  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : n0) * a.K);
   const uint64_t pol = tf_common::ld_nc_evict_pol();
   qmm_frag::grid_wait();
+  if (n0 >= total_N) return;
+  const bool h1 = (n0 + 1u < total_N);
+  const uint4* w0 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(n0) * a.K);
+  const uint4* w1 = reinterpret_cast<const uint4*>(W + static_cast<uint64_t>(h1 ? (n0 + 1u) : n0) * a.K);
   for (uint32_t r0 = 0; r0 < a.rows; r0 += RB) {
     const uint4* xp[RB];
 #pragma unroll
@@ -515,8 +517,8 @@ extern "C" __global__ void __launch_bounds__(256) nc_clamped_relu2_inplace(
   qmm_frag::grid_launch();
   const uint32_t vec_idx = blockIdx.x * 256u + threadIdx.x;
   const uint32_t vec_n = total_elems >> 3;
-  if (vec_idx >= vec_n) return;
   qmm_frag::grid_wait();
+  if (vec_idx >= vec_n) return;
   uint4* p = reinterpret_cast<uint4*>(Y) + vec_idx;
   const uint4 v = *p;
   float4 a = nc_bf16x4(make_uint2(v.x, v.y));

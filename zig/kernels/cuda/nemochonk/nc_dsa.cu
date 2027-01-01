@@ -14,12 +14,12 @@ struct DsaArgs { uint32_t rows, slot_keys, topk, use_sparse, splits, qkv_stride,
 
 // Fused exact BF16 KV cache write + optional checkpoint-native FP8 Indexer K write in 1 launch.
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_kv_ix_write(
-    const __nv_bfloat16* __restrict__ qkv,
-    __nv_bfloat16* __restrict__ kv_cache,
+    const __nv_bfloat16* qkv,
+    __nv_bfloat16* kv_cache,
     const __nv_bfloat16* __restrict__ ln_w,
     const __nv_bfloat16* __restrict__ ln_b,
-    uint8_t* __restrict__ ix_cache,
-    const DsaRow* __restrict__ mrows,
+    uint8_t* ix_cache,
+    const DsaRow* mrows,
     DsaArgs a) {
   // One shared array per reduction (sum, variance, amax): no warp overwrites a partial another warp may read.
   qmm_frag::grid_launch();
@@ -28,13 +28,13 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_kv_ix_write(
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
-  if (r >= a.rows) return;
   float lw = 0.0f, lb = 0.0f;
-  if (a.has_ix && t < IDX_DIM) {
+  if (r < a.rows && a.has_ix && t < IDX_DIM) {
     lw = __bfloat162float(__ldg(ln_w + t));
     lb = __bfloat162float(__ldg(ln_b + t));
   }
   qmm_frag::grid_wait();
+  if (r >= a.rows) return;
   const DsaRow mr = mrows[r];
   const uint64_t entry = static_cast<uint64_t>(mr.slot) * a.slot_keys + mr.pos;
   const __nv_bfloat16* qkv_row = qkv + static_cast<uint64_t>(r) * a.qkv_stride;
@@ -88,19 +88,19 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_kv_ix_write(
 
 // Compute indexer scores for sub-batch row r_loc (global row = a.row_base + r_loc).
 extern "C" __global__ void __launch_bounds__(128) nc_dsa_ix_scores(
-    const __nv_bfloat16* __restrict__ q_ix,
-    const __nv_bfloat16* __restrict__ w_ix,
-    const uint8_t* __restrict__ ix_cache,
-    const DsaRow* __restrict__ mrows,
+    const __nv_bfloat16* q_ix,
+    const __nv_bfloat16* w_ix,
+    const uint8_t* ix_cache,
+    const DsaRow* mrows,
     float* __restrict__ scores,
     DsaArgs a) {
   qmm_frag::grid_launch();
   __shared__ float sq[IDX_HEADS * IDX_DIM];
   __shared__ float sw[IDX_HEADS];
   const uint32_t r_loc = blockIdx.y;
+  qmm_frag::grid_wait();
   if (r_loc >= a.rows) return;
   const uint32_t r = a.row_base + r_loc;
-  qmm_frag::grid_wait();
   const DsaRow mr = mrows[r];
   const uint32_t c_end = mr.pos + 1u;
   if (c_end <= a.topk) return;
@@ -147,17 +147,17 @@ extern "C" __global__ void __launch_bounds__(128) nc_dsa_ix_scores(
 
 // Exact top-2048 selection using 256-bin IEEE float radix threshold.
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_ix_topk(
-    const float* __restrict__ scores,
-    const DsaRow* __restrict__ mrows,
+    const float* scores,
+    const DsaRow* mrows,
     uint32_t* __restrict__ topk_idx,
     DsaArgs a) {
   qmm_frag::grid_launch();
   __shared__ uint32_t hist[256], w_cnt[8], eq_quota, thresh_prefix;
   const uint32_t r_loc = blockIdx.x;
   const uint32_t t = threadIdx.x;
+  qmm_frag::grid_wait();
   if (r_loc >= a.rows) return;
   const uint32_t r = a.row_base + r_loc;
-  qmm_frag::grid_wait();
   const uint32_t c_end = mrows[r].pos + 1u;
   uint32_t* dst = topk_idx + static_cast<uint64_t>(r) * a.topk;
   if (c_end <= a.topk) {
@@ -232,10 +232,10 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_ix_topk(
 
 // Tiled BF16 Tensor Core MMA MQA prefill attention (16 Q heads x BK=32 keys/tile, unioned smem ~30 KiB).
 extern "C" __global__ void __launch_bounds__(128) nc_dsa_mqa_prefill_mma(
-    const __nv_bfloat16* __restrict__ qkv,
-    const __nv_bfloat16* __restrict__ kv_cache,
-    const DsaRow* __restrict__ mrows,
-    const uint32_t* __restrict__ topk_idx,
+    const __nv_bfloat16* qkv,
+    const __nv_bfloat16* kv_cache,
+    const DsaRow* mrows,
+    const uint32_t* topk_idx,
     __nv_bfloat16* __restrict__ out,
     DsaArgs a) {
   qmm_frag::grid_launch();
@@ -253,13 +253,13 @@ extern "C" __global__ void __launch_bounds__(128) nc_dsa_mqa_prefill_mma(
   __shared__ float sm_l[16];
 
   const uint32_t r = blockIdx.x, h_base = blockIdx.y * 16u;
-  if (r >= a.rows || h_base >= a.n_heads) return;
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
   const uint32_t gq = lane >> 2;
   const uint32_t tl = lane & 3u;
   qmm_frag::grid_wait();
+  if (r >= a.rows || h_base >= a.n_heads) return;
 
   const DsaRow mr = mrows[r];
   const uint32_t c_end = (mr.anc_mask != 0u) ? (mr.base_pos + static_cast<uint32_t>(__popc(mr.anc_mask))) : (mr.pos + 1u);
@@ -408,15 +408,15 @@ __device__ __forceinline__ uint32_t nc_tree_key(DsaRow mr, uint32_t idx) {
 // 3-stage cp.async TILE_K=8 exact BF16 MQA core (1 barrier/8 keys, 0-ULP ascending + PDL).
 template <bool SPLIT>
 __device__ __forceinline__ void nc_dsa_mqa_run(
-    const __nv_bfloat16* __restrict__ qkv, const __nv_bfloat16* __restrict__ kv_cache,
-    const DsaRow* __restrict__ mrows, const uint32_t* __restrict__ topk_idx,
+    const __nv_bfloat16* qkv, const __nv_bfloat16* kv_cache,
+    const DsaRow* mrows, const uint32_t* topk_idx,
     __nv_bfloat16* __restrict__ out, float* __restrict__ partial,
     uint32_t r, uint32_t split, DsaArgs a) {
   qmm_frag::grid_launch();
   __shared__ uint4 sm_k[3][8][32], sm_v[3][8][32];
   const uint32_t t = threadIdx.x, sg = t >> 5, lane = t & 31u;
-  if (r >= a.rows || (SPLIT && split >= a.splits)) return;
   qmm_frag::grid_wait();
+  if (r >= a.rows || (SPLIT && split >= a.splits)) return;
   const DsaRow mr = mrows[r];
   const uint32_t c_end = (mr.anc_mask != 0u) ? (mr.base_pos + static_cast<uint32_t>(__popc(mr.anc_mask))) : (mr.pos + 1u);
   const bool sparse = (a.use_sparse != 0u && c_end > a.topk);
@@ -534,30 +534,30 @@ __device__ __forceinline__ void nc_dsa_mqa_run(
 
 // Direct single-pass exact BF16 MQA attention (splits == 1, small rows).
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_direct(
-    const __nv_bfloat16* __restrict__ qkv, const __nv_bfloat16* __restrict__ kv_cache,
-    const DsaRow* __restrict__ mrows, const uint32_t* __restrict__ topk_idx,
+    const __nv_bfloat16* qkv, const __nv_bfloat16* kv_cache,
+    const DsaRow* mrows, const uint32_t* topk_idx,
     __nv_bfloat16* __restrict__ out, DsaArgs a) {
   nc_dsa_mqa_run<false>(qkv, kv_cache, mrows, topk_idx, out, nullptr, blockIdx.x, 0u, a);
 }
 
 // Split-K exact BF16 MQA attention (splits > 1): long-context decode & CUDA-graph friendly.
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_attend(
-    const __nv_bfloat16* __restrict__ qkv, const __nv_bfloat16* __restrict__ kv_cache,
-    const DsaRow* __restrict__ mrows, const uint32_t* __restrict__ topk_idx,
+    const __nv_bfloat16* qkv, const __nv_bfloat16* kv_cache,
+    const DsaRow* mrows, const uint32_t* topk_idx,
     float* __restrict__ partial, DsaArgs a) {
   nc_dsa_mqa_run<true>(qkv, kv_cache, mrows, topk_idx, nullptr, partial, blockIdx.y, blockIdx.x, a);
 }
 
 // Merge split-K partials into output [rows, n_heads * 256] bf16.
 extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_merge(
-    const float* __restrict__ partial,
+    const float* partial,
     __nv_bfloat16* __restrict__ out,
     DsaArgs a) {
   qmm_frag::grid_launch();
   const uint32_t h = blockIdx.x, r = blockIdx.y;
   const uint32_t t = threadIdx.x;
-  if (h >= a.n_heads || r >= a.rows) return;
   qmm_frag::grid_wait();
+  if (h >= a.n_heads || r >= a.rows) return;
   const uint64_t p_stride = HEAD_DIM + 2u;
   const float* base = partial + (static_cast<uint64_t>(r) * a.n_heads + h) * a.splits * p_stride;
   float mmax = -INFINITY;

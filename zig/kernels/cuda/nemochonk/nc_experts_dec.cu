@@ -76,15 +76,14 @@ __device__ __forceinline__ void nc_xp_w2_1row_run(
 
 // Single-token MXFP4 w1: streaming evict-first weights, K-prefetch, vectorized stores, PDL. Grid: ((N+31)/32, topk).
 extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_r1(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ topk_ids,
+    const uint32_t* topk_ids,
     __nv_bfloat16* __restrict__ act,
     XpArgs a) {
   qmm_frag::grid_launch();
   __shared__ uint4 sm_x[96];
   const uint32_t k_idx = blockIdx.y;
-  if (k_idx >= a.topk) return;
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
   const uint32_t lane = tid & 31u;
@@ -98,6 +97,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_r1(
   const uint64_t ev_pol = tf_common::ld_nc_evict_pol();
 
   qmm_frag::grid_wait();
+  if (k_idx >= a.topk) return;
   const ExpertPtrs w = table[topk_ids[k_idx]];
   const uint8_t* wp0 = w.w1p + static_cast<uint64_t>(live0 ? n0 : 0u) * rowb;
   const uint8_t* ws0 = w.w1s + static_cast<uint64_t>(live0 ? n0 : 0u) * groups;
@@ -139,21 +139,21 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_r1(
 
 // Single-token MXFP4 w2: streaming evict-first weights, SMEM act cp.async, K-prefetch, PDL.
 extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_r1(
-    const __nv_bfloat16* __restrict__ act,
+    const __nv_bfloat16* act,
     const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ topk_ids,
+    const uint32_t* topk_ids,
     __nv_bfloat16* __restrict__ xout,
     XpArgs a) {
   qmm_frag::grid_launch();
   __shared__ uint4 sm_x[512];
   const uint32_t k_idx = blockIdx.y;
-  if (k_idx >= a.topk) return;
   const uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u;
   const uint32_t n0 = (blockIdx.x * 4u + sg) * 2u, n1 = n0 + 1u;
   const bool live0 = n0 < a.N, has1 = n1 < a.N;
   const uint32_t rowb = a.K >> 1, groups = a.K >> 5;
   const uint64_t ev_pol = tf_common::ld_nc_evict_pol();
   qmm_frag::grid_wait();
+  if (k_idx >= a.topk) return;
   const ExpertPtrs w = table[topk_ids[k_idx]];
   const uint8_t* wp0 = w.w2p + static_cast<uint64_t>(live0 ? n0 : 0u) * rowb;
   const uint8_t* ws0 = w.w2s + static_cast<uint64_t>(live0 ? n0 : 0u) * groups;
@@ -165,8 +165,8 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_r1(
 
 // Single-token combine + RMSNorm 768 (uint4 vectorized + norm_w preload + 0-ULP + PDL).
 extern "C" __global__ void __launch_bounds__(256) nc_xp_combine_norm_r1(
-    const __nv_bfloat16* __restrict__ xout,
-    const float* __restrict__ tw,
+    const __nv_bfloat16* xout,
+    const float* tw,
     const __nv_bfloat16* __restrict__ norm_w,
     __nv_bfloat16* __restrict__ ynorm,
     XpArgs a) {
@@ -240,7 +240,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_xp_combine_norm_r1(
 
 // Route plan: groups pairs by expert ID into slots, nslots, pairs, where, and 32-row MMA tiles.
 extern "C" __global__ void __launch_bounds__(512) nc_route_plan(
-    const uint32_t* __restrict__ ids,
+    const uint32_t* ids,
     uint32_t* __restrict__ slots,
     uint32_t* __restrict__ nslots,
     uint32_t* __restrict__ pairs,
@@ -377,11 +377,11 @@ __device__ __forceinline__ void nc_w1_rp4_smem_run(
 // Batched MXFP4 w1 (MTP verify): MAX_M=4 skips count>4 for concurrent MMA16; MAX_M=0 handles arbitrary count.
 template <uint32_t MAX_M>
 __device__ __forceinline__ void nc_xp_w1_rp4_impl(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ slots,
-    const uint32_t* __restrict__ nslots,
-    const uint32_t* __restrict__ pairs,
+    const uint32_t* slots,
+    const uint32_t* nslots,
+    const uint32_t* pairs,
     __nv_bfloat16* __restrict__ act,
     XpArgs a) {
   qmm_frag::grid_launch();
@@ -429,16 +429,16 @@ __device__ __forceinline__ void nc_xp_w1_rp4_impl(
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4(
-    const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
-    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ act, XpArgs a) {
+    const __nv_bfloat16* X, const ExpertPtrs* __restrict__ table,
+    const uint32_t* slots, const uint32_t* nslots,
+    const uint32_t* pairs, __nv_bfloat16* __restrict__ act, XpArgs a) {
   nc_xp_w1_rp4_impl<0u>(X, table, slots, nslots, pairs, act, a);
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_rp4_m4(
-    const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
-    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ act, XpArgs a) {
+    const __nv_bfloat16* X, const ExpertPtrs* __restrict__ table,
+    const uint32_t* slots, const uint32_t* nslots,
+    const uint32_t* pairs, __nv_bfloat16* __restrict__ act, XpArgs a) {
   nc_xp_w1_rp4_impl<4u>(X, table, slots, nslots, pairs, act, a);
 }
 
@@ -504,11 +504,11 @@ __device__ __forceinline__ void nc_w2_rp4_2row_run(
 // Batched MXFP4 w2 (MTP verify): MAX_M=4 skips count>4 for concurrent MMA16; MAX_M=0 handles arbitrary count.
 template <uint32_t MAX_M>
 __device__ __forceinline__ void nc_xp_w2_rp4_impl(
-    const __nv_bfloat16* __restrict__ act,
+    const __nv_bfloat16* act,
     const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ slots,
-    const uint32_t* __restrict__ nslots,
-    const uint32_t* __restrict__ pairs,
+    const uint32_t* slots,
+    const uint32_t* nslots,
+    const uint32_t* pairs,
     __nv_bfloat16* __restrict__ xout,
     XpArgs a) {
   qmm_frag::grid_launch();
@@ -560,15 +560,15 @@ __device__ __forceinline__ void nc_xp_w2_rp4_impl(
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4(
-    const __nv_bfloat16* __restrict__ act, const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
-    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ xout, XpArgs a) {
+    const __nv_bfloat16* act, const ExpertPtrs* __restrict__ table,
+    const uint32_t* slots, const uint32_t* nslots,
+    const uint32_t* pairs, __nv_bfloat16* __restrict__ xout, XpArgs a) {
   nc_xp_w2_rp4_impl<0u>(act, table, slots, nslots, pairs, xout, a);
 }
 
 extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_rp4_m4(
-    const __nv_bfloat16* __restrict__ act, const ExpertPtrs* __restrict__ table,
-    const uint32_t* __restrict__ slots, const uint32_t* __restrict__ nslots,
-    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ xout, XpArgs a) {
+    const __nv_bfloat16* act, const ExpertPtrs* __restrict__ table,
+    const uint32_t* slots, const uint32_t* nslots,
+    const uint32_t* pairs, __nv_bfloat16* __restrict__ xout, XpArgs a) {
   nc_xp_w2_rp4_impl<4u>(act, table, slots, nslots, pairs, xout, a);
 }

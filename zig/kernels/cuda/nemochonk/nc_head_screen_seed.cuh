@@ -2,25 +2,27 @@
 
 // 4a. Fused Seed Select + Exact LBF11 Seed Eval. Grid: (rows), Block: 256.
 extern "C" __global__ void __launch_bounds__(256) nc_hs_seed_lbf11(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm_lo, const uint32_t* __restrict__ bp_lo,
     const uint32_t* __restrict__ eo_lo, const uint8_t* __restrict__ es_lo, uint32_t eb_lo, uint32_t lo_N,
     const uint8_t* __restrict__ sm_hi, const uint32_t* __restrict__ bp_hi,
     const uint32_t* __restrict__ eo_hi, const uint8_t* __restrict__ es_hi, uint32_t eb_hi,
-    const float* __restrict__ b_proxy_max,
-    const uint32_t* __restrict__ b_seed_row,
+    const float* b_proxy_max,
+    const uint32_t* b_seed_row,
     uint32_t NB,
     uint32_t K,
     uint32_t x_stride,
     uint32_t rows,
     float* __restrict__ seed_val,
     unsigned long long* __restrict__ best_u64,
-    uint32_t* __restrict__ row_fallback,
+    uint32_t* row_fallback,
     uint32_t* __restrict__ fallback_any) {
+  qmm_frag::grid_launch();
   __shared__ float s_v[8];
   __shared__ uint32_t s_i[8];
   __shared__ uint32_t s_pick;
   const uint32_t r = blockIdx.x;
+  qmm_frag::grid_wait();
   if (r >= rows) return;
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
@@ -30,8 +32,8 @@ extern "C" __global__ void __launch_bounds__(256) nc_hs_seed_lbf11(
   float bv = -INFINITY;
   uint32_t bi = 0xFFFFFFFFu;
   for (uint32_t b = tid; b < NB; b += 256u) {
-    const float v = __ldg(b_proxy_max + base + b);
-    const uint32_t id = __ldg(b_seed_row + base + b);
+    const float v = b_proxy_max[base + b];
+    const uint32_t id = b_seed_row[base + b];
     if (hs_better(v, id, bv, bi)) { bv = v; bi = id; }
   }
 #pragma unroll
@@ -75,23 +77,25 @@ extern "C" __global__ void __launch_bounds__(256) nc_hs_seed_lbf11(
 
 // 4b. Fused Seed Select + Exact BF16 Seed Eval. Grid: (rows), Block: 256.
 extern "C" __global__ void __launch_bounds__(256) nc_hs_seed_bf16(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ w_lo, uint32_t lo_N,
     const __nv_bfloat16* __restrict__ w_hi,
-    const float* __restrict__ b_proxy_max,
-    const uint32_t* __restrict__ b_seed_row,
+    const float* b_proxy_max,
+    const uint32_t* b_seed_row,
     uint32_t NB,
     uint32_t K,
     uint32_t x_stride,
     uint32_t rows,
     float* __restrict__ seed_val,
     unsigned long long* __restrict__ best_u64,
-    uint32_t* __restrict__ row_fallback,
+    uint32_t* row_fallback,
     uint32_t* __restrict__ fallback_any) {
+  qmm_frag::grid_launch();
   __shared__ float s_v[8];
   __shared__ uint32_t s_i[8];
   __shared__ uint32_t s_pick;
   const uint32_t r = blockIdx.x;
+  qmm_frag::grid_wait();
   if (r >= rows) return;
   const uint32_t tid = threadIdx.x;
   const uint32_t sg = tid >> 5;
@@ -101,8 +105,8 @@ extern "C" __global__ void __launch_bounds__(256) nc_hs_seed_bf16(
   float bv = -INFINITY;
   uint32_t bi = 0xFFFFFFFFu;
   for (uint32_t b = tid; b < NB; b += 256u) {
-    const float v = __ldg(b_proxy_max + base + b);
-    const uint32_t id = __ldg(b_seed_row + base + b);
+    const float v = b_proxy_max[base + b];
+    const uint32_t id = b_seed_row[base + b];
     if (hs_better(v, id, bv, bi)) { bv = v; bi = id; }
   }
 #pragma unroll
@@ -142,20 +146,21 @@ extern "C" __global__ void __launch_bounds__(256) nc_hs_seed_bf16(
 
 // 5. Certified filter + ascending block compaction + fail-closed cap check.
 extern "C" __global__ void __launch_bounds__(1024) nc_hs_filter_compact(
-    const float* __restrict__ b_ub_max,
-    const float* __restrict__ seed_val,
-    const float* __restrict__ inv_t_arr,   // nullable, defaults to 1.0f
-    const float* __restrict__ min_log_arr, // nullable, defaults to 0.0f
+    const float* b_ub_max,
+    const float* seed_val,
+    const float* inv_t_arr,                // nullable, defaults to 1.0f
+    const float* min_log_arr,              // nullable, defaults to 0.0f
     uint32_t NB,
     uint32_t rows,
     uint32_t cap_blocks,
     float never_span,                      // 24.0f matching lanes.gpu_full.never
-    uint32_t* __restrict__ row_fallback,
+    uint32_t* row_fallback,
     uint32_t* __restrict__ fallback_any,
     float* __restrict__ lo_scaled_out,
     uint32_t* __restrict__ uni,
     uint32_t* __restrict__ umask,
     uint32_t* __restrict__ ucount) {
+  qmm_frag::grid_launch();
   __shared__ float s_inv_t[kHsMaxRows];
   __shared__ float s_lo[kHsMaxRows];
   __shared__ uint32_t s_fb[kHsMaxRows];
@@ -164,6 +169,7 @@ extern "C" __global__ void __launch_bounds__(1024) nc_hs_filter_compact(
   const uint32_t tid = threadIdx.x;
   const uint32_t lane = tid & 31u;
   const uint32_t warp = tid >> 5;
+  qmm_frag::grid_wait();
 
   if (tid < rows) {
     const uint32_t fb = row_fallback[tid];
@@ -201,7 +207,7 @@ extern "C" __global__ void __launch_bounds__(1024) nc_hs_filter_compact(
     uint32_t m = 0u;
     for (uint32_t r = 0u; r < rows; ++r) {
       if (s_fb[r]) continue;
-      const float ub = __ldg(b_ub_max + static_cast<uint64_t>(r) * NB + b);
+      const float ub = b_ub_max[static_cast<uint64_t>(r) * NB + b];
       const float ubs = (!isfinite(ub)) ? INFINITY : ((s_inv_t[r] == 1.0f) ? ub : __fmul_ru(ub, s_inv_t[r]));
       if (!(ubs < s_lo[r])) m |= (1u << r);
     }
@@ -242,7 +248,7 @@ extern "C" __global__ void __launch_bounds__(1024) nc_hs_filter_compact(
     uint32_t m = 0u;
     for (uint32_t r = 0u; r < rows; ++r) {
       if (s_fb[r]) continue;
-      const float ub = __ldg(b_ub_max + static_cast<uint64_t>(r) * NB + b);
+      const float ub = b_ub_max[static_cast<uint64_t>(r) * NB + b];
       const float ubs = (!isfinite(ub)) ? INFINITY : ((s_inv_t[r] == 1.0f) ? ub : __fmul_ru(ub, s_inv_t[r]));
       if (!(ubs < s_lo[r])) m |= (1u << r);
     }

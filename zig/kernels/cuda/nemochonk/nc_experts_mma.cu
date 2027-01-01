@@ -1,13 +1,13 @@
 #include "nc_experts_common.cuh"
 
 extern "C" __global__ void __launch_bounds__(128) nc_xp_gather_x(
-    const __nv_bfloat16* __restrict__ X, const uint32_t* __restrict__ pairs,
+    const __nv_bfloat16* X, const uint32_t* pairs,
     __nv_bfloat16* __restrict__ X_sorted, XpArgs a) {
   qmm_frag::grid_launch();
   const uint32_t sg = threadIdx.x >> 5, lane = threadIdx.x & 31u;
   const uint32_t pos = blockIdx.x * 4u + sg;
-  if (pos >= a.rows * a.topk) return;
   qmm_frag::grid_wait();
+  if (pos >= a.rows * a.topk) return;
   const uint32_t src_row = pairs[pos] / a.topk;
   const uint32_t K8 = a.K >> 3;
   const uint4* src = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(src_row) * a.K);
@@ -17,7 +17,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_xp_gather_x(
 
 // Contiguous multi-tile allocation per expert in bucket 2 so L2 cache stays warm across chunks of hot experts!
 extern "C" __global__ void __launch_bounds__(512) nc_route_plan_buckets(
-    const uint32_t* __restrict__ ids, uint32_t* __restrict__ slots, uint32_t* __restrict__ nslots,
+    const uint32_t* ids, uint32_t* __restrict__ slots, uint32_t* __restrict__ nslots,
     uint32_t* __restrict__ pairs, uint32_t* __restrict__ where, uint4* __restrict__ tiles_b, PlanBucketArgs a) {
   qmm_frag::grid_launch();
   __shared__ uint32_t count[512], cursor[512], start[512];
@@ -86,9 +86,9 @@ extern "C" __global__ void __launch_bounds__(512) nc_route_plan_buckets(
 // Single-buffered XOR-swizzled ldmatrix + cp.async X (ZERO extra SMEM, <=64 regs -> MAX OCCUPANCY!)
 template <uint32_t TM, uint32_t NTH, bool IS_W1, uint32_t B_IDX>
 __device__ __forceinline__ void nc_xp_mma_fast_impl(
-    const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ table,
-    const uint4* __restrict__ tiles, const uint32_t* __restrict__ nslots,
-    const uint32_t* __restrict__ pairs, __nv_bfloat16* __restrict__ Y, XpArgs a) {
+    const __nv_bfloat16* X, const ExpertPtrs* __restrict__ table,
+    const uint4* tiles, const uint32_t* nslots,
+    const uint32_t* pairs, __nv_bfloat16* __restrict__ Y, XpArgs a) {
   qmm_frag::grid_launch();
   qmm_frag::grid_wait();
   if (blockIdx.y >= nslots[1u + B_IDX]) return;
@@ -211,26 +211,26 @@ __device__ __forceinline__ void nc_xp_mma_fast_impl(
   }
 }
 
-extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_mma16(const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ t, const uint4* __restrict__ tl, const uint32_t* __restrict__ ns, const uint32_t* __restrict__ p, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<16u, 128u, true, 0u>(X, t, tl, ns, p, y, a); }
-extern "C" __global__ void __launch_bounds__(256) nc_xp_w1_mma32(const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ t, const uint4* __restrict__ tl, const uint32_t* __restrict__ ns, const uint32_t* __restrict__ p, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<32u, 256u, true, 1u>(X, t, tl, ns, p, y, a); }
-extern "C" __global__ void __launch_bounds__(256) nc_xp_w1_mma64(const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ t, const uint4* __restrict__ tl, const uint32_t* __restrict__ ns, const uint32_t* __restrict__ p, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<64u, 256u, true, 2u>(X, t, tl, ns, p, y, a); }
-extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_mma16(const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ t, const uint4* __restrict__ tl, const uint32_t* __restrict__ ns, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<16u, 128u, false, 0u>(X, t, tl, ns, nullptr, y, a); }
-extern "C" __global__ void __launch_bounds__(256) nc_xp_w2_mma32(const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ t, const uint4* __restrict__ tl, const uint32_t* __restrict__ ns, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<32u, 256u, false, 1u>(X, t, tl, ns, nullptr, y, a); }
-extern "C" __global__ void __launch_bounds__(256) nc_xp_w2_mma64(const __nv_bfloat16* __restrict__ X, const ExpertPtrs* __restrict__ t, const uint4* __restrict__ tl, const uint32_t* __restrict__ ns, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<64u, 256u, false, 2u>(X, t, tl, ns, nullptr, y, a); }
+extern "C" __global__ void __launch_bounds__(128) nc_xp_w1_mma16(const __nv_bfloat16* X, const ExpertPtrs* __restrict__ t, const uint4* tl, const uint32_t* ns, const uint32_t* p, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<16u, 128u, true, 0u>(X, t, tl, ns, p, y, a); }
+extern "C" __global__ void __launch_bounds__(256) nc_xp_w1_mma32(const __nv_bfloat16* X, const ExpertPtrs* __restrict__ t, const uint4* tl, const uint32_t* ns, const uint32_t* p, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<32u, 256u, true, 1u>(X, t, tl, ns, p, y, a); }
+extern "C" __global__ void __launch_bounds__(256) nc_xp_w1_mma64(const __nv_bfloat16* X, const ExpertPtrs* __restrict__ t, const uint4* tl, const uint32_t* ns, const uint32_t* p, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<64u, 256u, true, 2u>(X, t, tl, ns, p, y, a); }
+extern "C" __global__ void __launch_bounds__(128) nc_xp_w2_mma16(const __nv_bfloat16* X, const ExpertPtrs* __restrict__ t, const uint4* tl, const uint32_t* ns, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<16u, 128u, false, 0u>(X, t, tl, ns, nullptr, y, a); }
+extern "C" __global__ void __launch_bounds__(256) nc_xp_w2_mma32(const __nv_bfloat16* X, const ExpertPtrs* __restrict__ t, const uint4* tl, const uint32_t* ns, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<32u, 256u, false, 1u>(X, t, tl, ns, nullptr, y, a); }
+extern "C" __global__ void __launch_bounds__(256) nc_xp_w2_mma64(const __nv_bfloat16* X, const ExpertPtrs* __restrict__ t, const uint4* tl, const uint32_t* ns, __nv_bfloat16* __restrict__ y, XpArgs a) { nc_xp_mma_fast_impl<64u, 256u, false, 2u>(X, t, tl, ns, nullptr, y, a); }
 
 extern "C" __global__ void __launch_bounds__(256) nc_xp_combine_norm(
-    const __nv_bfloat16* __restrict__ xout, const uint32_t* __restrict__ where, const float* __restrict__ tw,
+    const __nv_bfloat16* xout, const uint32_t* where, const float* tw,
     const __nv_bfloat16* __restrict__ norm_w, __nv_bfloat16* __restrict__ ynorm, XpArgs a) {
   qmm_frag::grid_launch();
   __shared__ uint32_t sm_pos[16]; __shared__ float sm_w[16]; __shared__ float part[8]; __shared__ float sm_v[768];
   const uint32_t r = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
-  if (r >= a.rows) return;
   __nv_bfloat16* ydst = ynorm + static_cast<uint64_t>(r) * a.N;
   const bool vec768 = (a.N == 768u) &&
       (((reinterpret_cast<uintptr_t>(xout) | reinterpret_cast<uintptr_t>(norm_w) | reinterpret_cast<uintptr_t>(ydst)) & 15u) == 0u);
   uint4 nwv = make_uint4(0u, 0u, 0u, 0u);
-  if (vec768 && t < 96u) nwv = __ldg(reinterpret_cast<const uint4*>(norm_w) + t);
+  if (r < a.rows && vec768 && t < 96u) nwv = __ldg(reinterpret_cast<const uint4*>(norm_w) + t);
   qmm_frag::grid_wait();
+  if (r >= a.rows) return;
   if (t < a.topk) { sm_pos[t] = where[static_cast<uint64_t>(r) * a.topk + t]; sm_w[t] = tw[static_cast<uint64_t>(r) * a.topk + t]; }
   __syncthreads();
   if (vec768) {
