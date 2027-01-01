@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Compose a union grammar when `tool_choice: "auto"` is combined with `response_format` so tool calls remain reachable (#13009, Closes #12837)
+
 - Add River1 Day-0 Phase-1 config parser, 2,949-tensor layout validation, and host test suite (#13008)
 
 - glm(cuda): serve GLM-5.4 FITQ 2.0 checkpoints with mul1 projections and scoped local MTP (#12724, @ajensenwaud)
