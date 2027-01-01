@@ -103,6 +103,19 @@ pub fn Weights(comptime M: type, comptime U: type, comptime utq: type) type {
         few: M.Buffer,
         max_rows: usize,
         in_verify: bool = false,
+        sharing: bool = false,
+        rotation: ?U.dense.Rotation = null,
+
+        /// The graph delimits sibling reads. A later span may reuse the same address for different data.
+        pub fn shareInput(s: *Self, on: bool) void {
+            s.sharing = on;
+            s.rotation = null;
+        }
+
+        pub fn overwriteScratch(s: *Self) Ref {
+            s.rotation = null;
+            return .{ .buf = s.scratch };
+        }
 
         pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, device: M.Device, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !Self {
             try @import("moe_quant.zig").geometry(c);

@@ -40,7 +40,7 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
     const enc = try g.encoder();
     var rot: ?W.Ref = null;
     if (shape == .quick) if (rotated) |m| {
-        rot = .{ .buf = u.scratch };
+        rot = u.overwriteScratch();
         try u.dense.rotate(enc, m, from, rot.?, x.rows);
     };
     try u.fused.encodeMulti(enc, all, from, u.lut(), x.width, x.rows, 1, shape, rot);
