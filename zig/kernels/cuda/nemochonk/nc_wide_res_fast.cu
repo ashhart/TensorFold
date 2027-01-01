@@ -26,6 +26,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm_fast(
     const __nv_bfloat16* __restrict__ norm_w2,
     __nv_bfloat16* __restrict__ out2,
     WideFastArgs a) {
+  qmm_frag::grid_launch();
   __shared__ float part1[8], part2[8];
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
@@ -36,15 +37,25 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm_fast(
   const bool has_read2 = (a.flags & 2u) != 0u;
   const uint32_t D = a.D;
   const uint32_t D8 = D >> 3;
+  const bool w1_16 = ((reinterpret_cast<uintptr_t>(norm_w1) & 15u) == 0u);
+  const bool w2_16 = has_read2 && ((reinterpret_cast<uintptr_t>(norm_w2) & 15u) == 0u);
+  uint4 nw1_v[2], nw2_v[2];
+  uint32_t pcnt = 0u;
+  for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
+    if (w1_16) nw1_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w1) + d8);
+    if (w2_16) nw2_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w2) + d8);
+    pcnt++;
+  }
+  qmm_frag::grid_wait();
   const uint4* base = reinterpret_cast<const uint4*>(streams + static_cast<uint64_t>(r) * 3u * D);
 
   float4 m1a[2], m1b[2], m2a[2], m2b[2];
   float ss1 = 0.0f, ss2 = 0.0f;
   uint32_t cnt = 0u;
   for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
-    const uint4 b0 = __ldg(base + 0u * D8 + d8);
-    const uint4 b1 = __ldg(base + 1u * D8 + d8);
-    const uint4 b2 = __ldg(base + 2u * D8 + d8);
+    const uint4 b0 = base[0u * D8 + d8];
+    const uint4 b1 = base[1u * D8 + d8];
+    const uint4 b2 = base[2u * D8 + d8];
     const float4 s0a = nc_bf16x4(make_uint2(b0.x, b0.y)), s0b = nc_bf16x4(make_uint2(b0.z, b0.w));
     const float4 s1a = nc_bf16x4(make_uint2(b1.x, b1.y)), s1b = nc_bf16x4(make_uint2(b1.z, b1.w));
     const float4 s2a = nc_bf16x4(make_uint2(b2.x, b2.y)), s2b = nc_bf16x4(make_uint2(b2.z, b2.w));
@@ -89,14 +100,14 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm_fast(
   uint4* o2 = reinterpret_cast<uint4*>(out2 + static_cast<uint64_t>(r) * D);
   cnt = 0u;
   for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
-    const float4 nw1a = nc_load_bf16x4(norm_w1 + d8 * 8u);
-    const float4 nw1b = nc_load_bf16x4(norm_w1 + d8 * 8u + 4u);
+    const float4 nw1a = w1_16 ? nc_bf16x4(make_uint2(nw1_v[cnt].x, nw1_v[cnt].y)) : nc_load_bf16x4(norm_w1 + d8 * 8u);
+    const float4 nw1b = w1_16 ? nc_bf16x4(make_uint2(nw1_v[cnt].z, nw1_v[cnt].w)) : nc_load_bf16x4(norm_w1 + d8 * 8u + 4u);
     o1[d8] = nc_pack_bf8(
         make_float4(m1a[cnt].x * rstd1 * nw1a.x, m1a[cnt].y * rstd1 * nw1a.y, m1a[cnt].z * rstd1 * nw1a.z, m1a[cnt].w * rstd1 * nw1a.w),
         make_float4(m1b[cnt].x * rstd1 * nw1b.x, m1b[cnt].y * rstd1 * nw1b.y, m1b[cnt].z * rstd1 * nw1b.z, m1b[cnt].w * rstd1 * nw1b.w));
     if (has_read2) {
-      const float4 nw2a = nc_load_bf16x4(norm_w2 + d8 * 8u);
-      const float4 nw2b = nc_load_bf16x4(norm_w2 + d8 * 8u + 4u);
+      const float4 nw2a = w2_16 ? nc_bf16x4(make_uint2(nw2_v[cnt].x, nw2_v[cnt].y)) : nc_load_bf16x4(norm_w2 + d8 * 8u);
+      const float4 nw2b = w2_16 ? nc_bf16x4(make_uint2(nw2_v[cnt].z, nw2_v[cnt].w)) : nc_load_bf16x4(norm_w2 + d8 * 8u + 4u);
       o2[d8] = nc_pack_bf8(
           make_float4(m2a[cnt].x * rstd2 * nw2a.x, m2a[cnt].y * rstd2 * nw2a.y, m2a[cnt].z * rstd2 * nw2a.z, m2a[cnt].w * rstd2 * nw2a.w),
           make_float4(m2b[cnt].x * rstd2 * nw2b.x, m2b[cnt].y * rstd2 * nw2b.y, m2b[cnt].z * rstd2 * nw2b.z, m2b[cnt].w * rstd2 * nw2b.w));
@@ -115,6 +126,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read_fast(
     const __nv_bfloat16* __restrict__ norm_w2,
     __nv_bfloat16* __restrict__ out2,
     WideFastArgs a) {
+  qmm_frag::grid_launch();
   __shared__ float part1[8], part2[8];
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
@@ -126,6 +138,16 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read_fast(
   const bool has_read2 = (a.flags & 2u) != 0u;
   const uint32_t D = a.D;
   const uint32_t D8 = D >> 3;
+  const bool w1_16 = ((reinterpret_cast<uintptr_t>(norm_w1) & 15u) == 0u);
+  const bool w2_16 = has_read2 && ((reinterpret_cast<uintptr_t>(norm_w2) & 15u) == 0u);
+  uint4 nw1_v[2], nw2_v[2];
+  uint32_t pcnt = 0u;
+  for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
+    if (w1_16) nw1_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w1) + d8);
+    if (w2_16) nw2_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w2) + d8);
+    pcnt++;
+  }
+  qmm_frag::grid_wait();
   uint4* base = reinterpret_cast<uint4*>(streams + static_cast<uint64_t>(r) * 3u * D);
   const uint4* upd = reinterpret_cast<const uint4*>(update + static_cast<uint64_t>(r) * D);
   const uint4* ext = reinterpret_cast<const uint4*>(extra_update + static_cast<uint64_t>(r) * D);
@@ -134,11 +156,11 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read_fast(
   float ss1 = 0.0f, ss2 = 0.0f;
   uint32_t cnt = 0u;
   for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
-    const uint4 uv = __ldg(upd + d8);
+    const uint4 uv = upd[d8];
     float4 ua = nc_bf16x4(make_uint2(uv.x, uv.y));
     float4 ub = nc_bf16x4(make_uint2(uv.z, uv.w));
     if (has_extra) {
-      const uint4 ev = __ldg(ext + d8);
+      const uint4 ev = ext[d8];
       const float4 ea = nc_bf16x4(make_uint2(ev.x, ev.y));
       const float4 eb = nc_bf16x4(make_uint2(ev.z, ev.w));
       ua = nc_round_bf4(make_float4(ua.x + ea.x, ua.y + ea.y, ua.z + ea.z, ua.w + ea.w));
@@ -212,14 +234,14 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read_fast(
   uint4* o2 = reinterpret_cast<uint4*>(out2 + static_cast<uint64_t>(r) * D);
   cnt = 0u;
   for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
-    const float4 nw1a = nc_load_bf16x4(norm_w1 + d8 * 8u);
-    const float4 nw1b = nc_load_bf16x4(norm_w1 + d8 * 8u + 4u);
+    const float4 nw1a = w1_16 ? nc_bf16x4(make_uint2(nw1_v[cnt].x, nw1_v[cnt].y)) : nc_load_bf16x4(norm_w1 + d8 * 8u);
+    const float4 nw1b = w1_16 ? nc_bf16x4(make_uint2(nw1_v[cnt].z, nw1_v[cnt].w)) : nc_load_bf16x4(norm_w1 + d8 * 8u + 4u);
     o1[d8] = nc_pack_bf8(
         make_float4(m1a[cnt].x * rstd1 * nw1a.x, m1a[cnt].y * rstd1 * nw1a.y, m1a[cnt].z * rstd1 * nw1a.z, m1a[cnt].w * rstd1 * nw1a.w),
         make_float4(m1b[cnt].x * rstd1 * nw1b.x, m1b[cnt].y * rstd1 * nw1b.y, m1b[cnt].z * rstd1 * nw1b.z, m1b[cnt].w * rstd1 * nw1b.w));
     if (has_read2) {
-      const float4 nw2a = nc_load_bf16x4(norm_w2 + d8 * 8u);
-      const float4 nw2b = nc_load_bf16x4(norm_w2 + d8 * 8u + 4u);
+      const float4 nw2a = w2_16 ? nc_bf16x4(make_uint2(nw2_v[cnt].x, nw2_v[cnt].y)) : nc_load_bf16x4(norm_w2 + d8 * 8u);
+      const float4 nw2b = w2_16 ? nc_bf16x4(make_uint2(nw2_v[cnt].z, nw2_v[cnt].w)) : nc_load_bf16x4(norm_w2 + d8 * 8u + 4u);
       o2[d8] = nc_pack_bf8(
           make_float4(m2a[cnt].x * rstd2 * nw2a.x, m2a[cnt].y * rstd2 * nw2a.y, m2a[cnt].z * rstd2 * nw2a.z, m2a[cnt].w * rstd2 * nw2a.w),
           make_float4(m2b[cnt].x * rstd2 * nw2b.x, m2b[cnt].y * rstd2 * nw2b.y, m2b[cnt].z * rstd2 * nw2b.z, m2b[cnt].w * rstd2 * nw2b.w));
