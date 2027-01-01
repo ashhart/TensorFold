@@ -37,4 +37,5 @@ test {
     _ = @import("prompt_cache_ram_prod_test.zig");
     _ = @import("rows_compress_bounds_test.zig");
     _ = @import("prompt_cache_anchors_test.zig");
+    _ = @import("prompt_cache_shared_tail_test.zig");
 }

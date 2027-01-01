@@ -8,8 +8,11 @@ const Entry = tree_mod.Entry;
 const Found = tree_mod.Found;
 const Key = tree_mod.Key;
 
-/// Whether `x` is a less valuable state than `y`: one never resumed before one that was, then the older.
+/// Whether `x` is a less valuable state than `y`: unshared leaves before shared/branched cuts, then unhit, then older.
 fn worse(x: *const Entry, y: *const Entry) bool {
+    const xp = x.shared or x.branched;
+    const yp = y.shared or y.branched;
+    if (xp != yp) return !xp;
     if (x.hit != y.hit) return !x.hit;
     return x.used < y.used;
 }
