@@ -225,9 +225,33 @@ pub const isUnavailableErrno = pread.isUnavailableErrno;
 pub fn dirAvailable(dir: []const u8) bool {
     var buf: [1200]u8 = undefined;
     const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{dir}, 0) catch return false;
+    if (builtin.os.tag == .windows) {
+        const fd = platform.c.open(z, .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, @as(platform.c.mode_t, 0));
+        if (fd < 0) return false;
+        _ = platform.c.close(fd);
+        return true;
+    }
     const d = platform.c.opendir(z) orelse return false;
     _ = platform.c.closedir(d);
     return true;
+}
+
+/// Whether an open failure hit a non-dir, unavailable, or vanished ancestor (Windows maps ENOTDIR to ENOENT).
+pub fn ancestorUnavailable(file: []const u8) bool {
+    var cur = std.fs.path.dirname(file) orelse return false;
+    var buf: [1200]u8 = undefined;
+    while (true) {
+        const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{cur}, 0) catch return true;
+        const fd = platform.c.open(z, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, @as(platform.c.mode_t, 0));
+        if (fd >= 0) {
+            _ = platform.c.close(fd);
+            return false;
+        }
+        if (isUnavailableErrno(platform.c.errno(fd))) return true;
+        const next = std.fs.path.dirname(cur) orelse return true;
+        if (next.len == cur.len) return true;
+        cur = next;
+    }
 }
 
 /// `file` opened past the page cache, its trailer read and checked against its size, kind and (when given) its name.
@@ -235,7 +259,10 @@ pub fn open(file: [:0]const u8, kind: Kind, name: ?Name) !Opened {
     var fd: c_int = -1;
     if (builtin.os.tag == .linux) fd = platform.c.open(file, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true, .DIRECT = true }, @as(platform.c.mode_t, 0));
     if (fd < 0) fd = platform.c.open(file, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0));
-    if (fd < 0) return if (isUnavailableErrno(platform.c.errno(fd))) error.RowsUnavailable else error.RowsMissing;
+    if (fd < 0) {
+        if (isUnavailableErrno(platform.c.errno(fd)) or ancestorUnavailable(file)) return error.RowsUnavailable;
+        return error.RowsMissing;
+    }
     errdefer _ = platform.c.close(fd);
     if (builtin.os.tag == .macos) _ = platform.c.fcntl(fd, platform.c.F.NOCACHE, @as(c_int, 1));
     const end = platform.c.lseek(fd, 0, platform.c.SEEK.END);
@@ -515,4 +542,37 @@ test "a file shortened after open stops its payload or metadata read with RowsRe
         try std.testing.expectEqualSlices(u8, body, try payload(&o, s));
         try std.testing.expectError(error.RowsRead, meta(&o, a));
     }
+}
+
+test "rows file open distinguishes missing file or subdir in live dir from non-dir ancestor blocker" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+
+    var pbuf: [1200]u8 = undefined;
+    const missing_in_dir = try path(&pbuf, root, "absent", ".st", false);
+    try std.testing.expect(dirAvailable(root));
+    try std.testing.expect(!ancestorUnavailable(missing_in_dir));
+    try std.testing.expectError(error.RowsMissing, open(missing_in_dir, .state, null));
+
+    // A missing subdirectory under a live root stays RowsMissing (e.g. another identity reclaimed its subdir).
+    var dbuf: [1200]u8 = undefined;
+    const missing_sub = try std.fmt.bufPrint(&dbuf, "{s}/reclaimed-subdir", .{root});
+    const in_missing_sub = try path(&pbuf, missing_sub, "absent", ".st", false);
+    try std.testing.expect(!ancestorUnavailable(in_missing_sub));
+    try std.testing.expectError(error.RowsMissing, open(in_missing_sub, .state, null));
+
+    // A regular file replacing an ancestor (1 or 2 levels up) is RowsUnavailable on POSIX and Windows alike.
+    var fbuf: [1200]u8 = undefined;
+    const file_parent = try std.fmt.bufPrintSentinel(&fbuf, "{s}/regular-file", .{root}, 0);
+    const fd = platform.c.open(file_parent, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(platform.c.mode_t, 0o600));
+    try std.testing.expect(fd >= 0);
+    _ = platform.c.close(fd);
+    defer _ = platform.c.unlink(file_parent);
+    try std.testing.expect(!dirAvailable(file_parent));
+    const nested_under_file = try std.fmt.bufPrint(&dbuf, "{s}/nested", .{file_parent});
+    const under_file = try path(&pbuf, nested_under_file, "absent", ".st", false);
+    try std.testing.expect(ancestorUnavailable(under_file));
+    try std.testing.expectError(error.RowsUnavailable, open(under_file, .state, null));
 }
