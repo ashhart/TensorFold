@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Native LTX-2.5 audio-video serving (`/v1/videos`)** (#12908): adds native Metal and CUDA distilled two-stage LTX-2.5 video and 48 kHz stereo audio generation behind `/v1/videos` with `/v1/models` `capabilities.limits.video` discovery.
+
 - **Muse Glimmer CUDA tensor parallelism (`--tp 2`)** (#10514): adds two-rank CUDA tensor parallelism over NCCL for ModelOpt NVFP4 Muse Glimmer checkpoints with cross-platform rank environment filtering.
 
 - **CUDA TFQ v6 batch-invariant A8 decode split-K selection** (#12944, refs #6939): selects A8 decode split-K strictly by `(n, k)` shape across rows 1..8 with fail-closed partials reservation checks while keeping A16 decode unchanged.
@@ -59,8 +61,6 @@ cuda: read TFQ v6 expert width cuts directly on load threads with per-tensor che
 - Clef-2 CUDA: spread the opt-in fused gated delta-net across 1, 2, or 4 CTAs per value head to fill all GB10 SMs bit-identically (#9158)
 
 - Core checkpoints: open multi-shard safetensors checkpoints in parallel with deterministic plan order and lowest-index error precedence.
-
-- LTX-2.5 (Metal and CUDA): add native `LTX2Pipeline` audio-video engine (Gemma 4 12B text encoder, 22B dual-stream DiT, 2x spatial upsampler, Diffusion/Conv Video VAEs, Audio VAE, 48 kHz stereo vocoder, and `libtfvideo` MP4/AAC muxing) behind `/v1/videos` (#12908).
 
 - Sanitized XML tool-call schema string bounds and non-tag-safe formats (\#12870, fixes #12838).
 
