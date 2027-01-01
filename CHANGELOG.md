@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk CUDA: enable graph-captured MoE overlap with exact NCCL/RoCE guards and remove redundant decode sync (#13070).
+
 - NemoChonk: fail closed on invalid `num_residuals`, non-finite float parameters, and unknown `router_bias_space` values during config loading (#13047).
 
 - glm: GLM-5.4's CUDA server opens one stream over a cache its ranks divide (#13011). Thanks to @Bizuayeu.
