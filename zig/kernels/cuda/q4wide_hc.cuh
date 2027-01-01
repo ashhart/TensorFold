@@ -7,7 +7,16 @@
 #define TF_HC_SILU tf_glue::tf_silu
 #include "../metal/core/hc_activation.h"
 
-extern "C" __global__ void __launch_bounds__(256) tf_q4wide_hc_norm(
+namespace q4wide {
+// A contract control sets bf16_sums: every add of the squares then rounds to BF16, which gate 4 must catch.
+template <bool bf16_sums>
+__device__ __forceinline__ float hc_sum_round(float x) {
+    if constexpr (bf16_sums) return __bfloat162float(__float2bfloat16_rn(x));
+    return x;
+}
+
+template <bool bf16_sums>
+__device__ __forceinline__ void hc_norm(
     unsigned short* h, const unsigned short* branch, const unsigned short* injection,
     const float* scale, unsigned short* norm, float eps, int round_mid) {
     constexpr int width = 2048, streams = 4;
@@ -25,18 +34,29 @@ extern "C" __global__ void __launch_bounds__(256) tf_q4wide_hc_norm(
         const unsigned short bits = tf_hc_branch(h[at + d], branch[row * width + t + d], gate, round_mid);
         h[at + d] = bits;
         v[c] = tf_wo_bf(bits);
-        const float ss = tf_common::warp_sum(__fmul_rn(v[c], v[c]));
+        float ss = hc_sum_round<bf16_sums>(__fmul_rn(v[c], v[c]));
+        if constexpr (bf16_sums) {
+            for (int o = 16; o > 0; o >>= 1) ss = hc_sum_round<true>(ss + __shfl_xor_sync(0xffffffffu, ss, o));
+        } else {
+            ss = tf_common::warp_sum(ss);
+        }
         if ((t & 31) == 0) partial[t >> 5][c] = ss;
     }
     __syncthreads();
     // Match fn_hc_writeback0's eight ordered warp sums, then fn_hc_normalize_cols' ordered slice sums.
     if (t < 32) {
         float slice = 0.0f;
-        if (t < 8) slice = tf_common::sum_rn<8>(8, [&](int w) { return partial[w][t]; });
+        if (t < 8) {
+            if constexpr (bf16_sums) {
+                for (int w = 0; w < 8; ++w) slice = hc_sum_round<true>(__fadd_rn(slice, partial[w][t]));
+            } else {
+                slice = tf_common::sum_rn<8>(8, [&](int w) { return partial[w][t]; });
+            }
+        }
         float total = 0.0f;
 #pragma unroll
         for (int c = 0; c < 8; ++c)
-            total = __fadd_rn(total, __shfl_sync(0xffffffffu, slice, c));
+            total = hc_sum_round<bf16_sums>(__fadd_rn(total, __shfl_sync(0xffffffffu, slice, c)));
         if (t == 0) rinv = tf_common::rms_scale(total, width, eps);
     }
     __syncthreads();
@@ -47,3 +67,4 @@ extern "C" __global__ void __launch_bounds__(256) tf_q4wide_hc_norm(
         norm[at + d] = __bfloat16_as_ushort(__float2bfloat16_rn(y));
     }
 }
+}  // namespace q4wide

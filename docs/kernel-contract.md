@@ -1757,12 +1757,21 @@ cover nvcc 13.0.88 only. All three specializations have zero stack and spill byt
 
 ## Qwen4 CUDA prompt HC writeback and norm on sm_121
 
-`tf_q4wide_hc_norm` (`zig/kernels/cuda/q4wide_hc.cuh`, in the `q4wide_dense` image) writes a prompt's attention
-residual and the next MLP's HC norm in one launch, one block per row and stream. It replaces `qwen4_hc_pointwise`
-(branch), `fn_hc_writeback0` and `fn_hc_normalize_cols`, which the prompt path runs in 128-row tiles. The suite
-(`zig/tests/cuda/contract_q4wide_hc.zig`) loads it only on sm_121 and compares the written residual and the
-normalized rows byte for byte with those launches over 17 to 2,048 rows, in both mid-rounding modes, with planted
-non-finite rows. Its controls use eps 1e-2 or skip the last row; both are red at shapes.
+`tf_q4wide_hc_norm` (body in `zig/kernels/cuda/q4wide_hc.cuh`, entry in the `q4wide_dense` image) writes a prompt's
+attention residual and the next MLP's HC norm in one launch, one block per row and stream. It replaces
+`qwen4_hc_pointwise` (branch), `fn_hc_writeback0` and `fn_hc_normalize_cols`, which the prompt path runs in 128-row
+tiles. The suite (`zig/tests/cuda/contract_q4wide_hc.zig`) loads it only on sm_121 and compares the written residual
+and the normalized rows byte for byte with those launches over 17 to 2,048 rows, in both mid-rounding modes, with
+planted non-finite rows. Its controls use eps 1e-2 or skip the last row; both are red at shapes.
+
+It declares FP32 sums of depth 22 (a square, five warp adds, eight ordered warp sums, eight slice sums) and six FP32
+operations after them. Gate 4 fills each (row, stream) with 2,048 alternating BF16 residuals of 1.0 and 0.0625 and
+gamma 1.015625. FP32 sums of the squares give 1,028 in any order, and BF16 sums give 1,024. After the root that gap
+moves each output by about one BF16 step, under the 100x margin the generic check asks for, so the spec sets both
+margins to zero. Instead, each output's signed interval holds only the BF16 values that FP32 sums plus six FP32
+roundings can reach: one value on these inputs, which a host test checks in all three orders. A third control,
+`tf_ctl_q4wide_hc_norm_bf16_sums` (the same body with every add of the squares rounded to BF16), must be red at
+gate 4.
 
 The Gate 5 record is 256 threads, 40 registers and 260 B static shared memory (an 8 by 8 `float` array of warp sums and
 one scale), with zero stack and spill bytes ([receipt](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections),
