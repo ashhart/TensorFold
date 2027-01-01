@@ -11,7 +11,10 @@ const inkling = @import("tool_grammar_inkling.zig");
 const atem = @import("tool_grammar_atem.zig");
 const hy4 = @import("tool_grammar_hy4.zig");
 const xml_schema = @import("tool_grammar_xml_schema.zig");
-const max_text = @import("grammar.zig").max_text;
+const grammar = @import("grammar.zig");
+const recipient_grammar = @import("recipient_grammar.zig");
+const recipient_reply = @import("recipient_reply.zig");
+const max_text = grammar.max_text;
 const Server = @import("server.zig").Server;
 const Value = json.Value;
 const Cx = errors.Cx;
@@ -114,6 +117,60 @@ pub fn optionalStructure(srv: *Server, cx: *Cx, tools: []const Value, all: bool,
     return st;
 }
 
+/// Auto tools alongside response_format / guided_*: admit either valid tool calls or the formatted answer (or 400).
+pub fn autoWithFormatStructure(srv: *Server, cx: *Cx, f: Value, s: grammar.Spec, prompt_ids: []const u32, tools: []const Value, all: bool, parallel: bool, thinking: bool) errors.Refused!api.Structure {
+    const rendered = try probed(srv, cx);
+    if (srv.recipients and prompt_ids.len > 0) return recipientWithFormat(srv, cx, f, s, prompt_ids, rendered, tools, all, parallel, thinking);
+    if (lfm2.isStyle(rendered, probe, key)) {
+        return cx.fail(.request, "{s} cannot be combined with tools under tool_choice \"auto\" on LFM2: set tool_choice \"none\" or drop {s}", .{ s.field, s.field });
+    }
+    if (@import("chat_inkling2.zig").enabled(srv) and inkling.isNative(rendered, probe)) {
+        const once_json = try json.stringify(cx.a, try inkling.callsFormat(cx.a, tools, all, false), .{ .ascii = false, .compact = true });
+        try fits(cx, once_json);
+        const calls_json = if (!parallel) once_json else try json.stringify(cx.a, try inkling.callsFormat(cx.a, tools, all, true), .{ .ascii = false, .compact = true });
+        const text = try wrapOr(cx.a, calls_json, try recipient_grammar.body(cx.a, s));
+        if (text.len > max_text) return cx.fail(.request, "{s}: the grammar is {d} bytes, more than the {d} KiB a grammar may be", .{ s.field, text.len, max_text / 1024 });
+        return srv.compiledStructure(cx, .structural_tag, text, s.field, thinking);
+    }
+    const is_hy4 = hy4.isNative(srv.text, rendered, probe, key);
+    if (is_hy4) if (try hy4.buildFormat(cx.a, tools, all, false)) |once_fmt| {
+        const once_json = try json.stringify(cx.a, once_fmt, .{ .ascii = false, .compact = true });
+        try fits(cx, once_json);
+        const calls_json = if (!parallel) once_json else blk: {
+            const par_fmt = (try hy4.buildFormat(cx.a, tools, all, true)) orelse once_fmt;
+            break :blk try json.stringify(cx.a, par_fmt, .{ .ascii = false, .compact = true });
+        };
+        const text = try wrapOr(cx.a, calls_json, try recipient_grammar.body(cx.a, s));
+        if (text.len > max_text) return cx.fail(.request, "{s}: the grammar is {d} bytes, more than the {d} KiB a grammar may be", .{ s.field, text.len, max_text / 1024 });
+        return srv.compiledStructure(cx, .structural_tag, text, s.field, thinking);
+    };
+    const st_style = if (is_hy4) .json else style(rendered) orelse .json;
+    const once_calls = try json.stringify(cx.a, try autoCallFormat(cx.a, st_style, tools, all, false), .{ .ascii = false, .compact = true });
+    try fits(cx, once_calls);
+    const text = try buildWithFormat(cx.a, st_style, tools, all, parallel, s);
+    if (text.len > max_text) return cx.fail(.request, "{s}: the grammar is {d} bytes, more than the {d} KiB a grammar may be", .{ s.field, text.len, max_text / 1024 });
+    return srv.compiledStructure(cx, .structural_tag, text, s.field, thinking);
+}
+
+/// A recipient reply: a thought, then ATEM calls or the answer in `s` (structural tags too); else 400.
+fn recipientWithFormat(srv: *Server, cx: *Cx, f: Value, s: grammar.Spec, prompt_ids: []const u32, rendered: []const u8, tools: []const Value, all: bool, parallel: bool, thinking: bool) errors.Refused!api.Structure {
+    const place = recipient_reply.placeAfter((try recipient_reply.Reading.of(cx.a, srv.text, prompt_ids, &.{}, thinking)).lead);
+    const last = recipient_grammar.thoughtIsLast(srv);
+    // No room for a call (open answer, closing thought) or no ATEM calls: `s` as without tools.
+    if (place == .text or (last and place == .thought) or !atem.isNative(rendered, probe, key)) return recipient_grammar.structure(srv, cx, f, s, prompt_ids, thinking);
+    if (if (f.get("grammar_budget")) |b| b.truthy() else false) return cx.fail(.request, "grammar_budget holds the answer alone and cannot hold tool calls under tool_choice \"auto\": set tool_choice \"none\" or drop grammar_budget", .{});
+    const once_fmt = (try atem.callsFormat(cx.a, tools, all, false)) orelse
+        return cx.fail(.request, "{s} cannot be combined with tools under tool_choice \"auto\" on backend '{s}': a strict tool's parameters use schema keywords its ATEM grammar cannot hold; set tool_choice \"none\" or drop {s}", .{ s.field, srv.backendName(), s.field });
+    try fits(cx, try json.stringify(cx.a, once_fmt, .{ .ascii = false, .compact = true }));
+    const calls_fmt = if (parallel) (try atem.callsFormat(cx.a, tools, all, true)).? else once_fmt;
+    const calls_json = try json.stringify(cx.a, calls_fmt, .{ .ascii = false, .compact = true });
+    const text = (try recipient_grammar.wrappedWithCalls(cx.a, s, calls_json, place, thinking and !last)).?;
+    if (text.len > max_text) return cx.fail(.request, "{s}: the grammar is {d} bytes, more than the {d} KiB a grammar may be", .{ s.field, text.len, max_text / 1024 });
+    var st = try srv.compiledStructure(cx, .structural_tag, text, s.field, false);
+    st.holds = .messages;
+    return st;
+}
+
 /// The template's rendering of an assistant turn that calls `probe`; empty when it renders no such turn.
 fn probed(srv: *Server, cx: *Cx) errors.Refused![]const u8 {
     const probe_turn = (try json.parse(cx.a, "[{\"role\": \"user\", \"content\": \"x\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"" ++ probe ++ "\", \"arguments\": {\"" ++ key ++ "\": \"v\"}}}]}]")).ok;
@@ -190,7 +247,7 @@ pub fn autoWanted(tools: []const Value, all: bool) bool {
 }
 
 /// OpenAI's function.strict (or a bare tool's strict) is true.
-fn strict(tool: Value) bool {
+pub fn strict(tool: Value) bool {
     const function = if (tool.get("function")) |f| (if (f == .object) f else tool) else tool;
     const s = function.get("strict") orelse return false;
     return s == .bool and s.bool;
@@ -198,15 +255,38 @@ fn strict(tool: Value) bool {
 
 /// The structural tag's JSON text (xgrammar's form).
 pub fn build(a: Allocator, s: Style, tools: []const Value, parallel: bool) Allocator.Error![]const u8 {
-    const one = try anyCall(a, s, tools, true);
+    const format = try buildFormat(a, s, tools, true, parallel);
+    return json.stringify(a, try node(a, "structural_tag", &.{.{ "format", format }}), .{ .ascii = false, .compact = true });
+}
+
+/// Structural tag admitting either valid tool call(s) under `auto` or an answer matching `spec`.
+pub fn buildWithFormat(a: Allocator, s: Style, tools: []const Value, all: bool, parallel: bool, spec: grammar.Spec) Allocator.Error![]const u8 {
+    const calls_json = try json.stringify(a, try autoCallFormat(a, s, tools, all, parallel), .{ .ascii = false, .compact = true });
+    const answer_json = try recipient_grammar.body(a, spec);
+    return wrapOr(a, calls_json, answer_json);
+}
+
+fn wrapOr(a: Allocator, left_json: []const u8, right_json: []const u8) Allocator.Error![]const u8 {
+    return std.mem.concat(a, u8, &.{ "{\"type\":\"structural_tag\",\"format\":{\"type\":\"or\",\"elements\":[", left_json, ",", right_json, "]}}" });
+}
+
+fn autoCallFormat(a: Allocator, s: Style, tools: []const Value, all: bool, parallel: bool) Allocator.Error!Value {
+    const primary = try buildFormat(a, s, tools, all, parallel);
+    if (s == .mistral) {
+        return node(a, "or", &.{.{ "elements", try list(a, &.{ primary, try buildFormat(a, .json, tools, all, parallel) }) }});
+    }
+    return primary;
+}
+
+fn buildFormat(a: Allocator, s: Style, tools: []const Value, all: bool, parallel: bool) Allocator.Error!Value {
+    const one = try anyCall(a, s, tools, all);
     const ws = try node(a, "regex", &.{.{ "pattern", .{ .string = blanks } }});
     if (s == .minimax) { // one block: its invokes back to back, as the template writes parallel calls
         var inner: std.ArrayList(Value) = .empty;
         try inner.appendSlice(a, &.{ ws, try constant(a, mm ++ "<tool_call>\n"), one });
         if (parallel) try inner.append(a, try node(a, "star", &.{.{ "content", one }}));
         try inner.appendSlice(a, &.{ try constant(a, mm ++ "</tool_call>"), ws });
-        const block = try node(a, "sequence", &.{.{ "elements", .{ .array = inner.items } }});
-        return json.stringify(a, try node(a, "structural_tag", &.{.{ "format", block }}), .{ .ascii = false, .compact = true });
+        return node(a, "sequence", &.{.{ "elements", .{ .array = inner.items } }});
     }
     var parts: std.ArrayList(Value) = .empty;
     try parts.append(a, ws);
@@ -215,8 +295,7 @@ pub fn build(a: Allocator, s: Style, tools: []const Value, parallel: bool) Alloc
     if (parallel) try parts.append(a, try more(a, ws, one));
     try parts.append(a, ws);
     if (s == .deepseek) try parts.appendSlice(a, &.{ try constant(a, dsml_close), ws });
-    const format = try node(a, "sequence", &.{.{ "elements", .{ .array = parts.items } }});
-    return json.stringify(a, try node(a, "structural_tag", &.{.{ "format", format }}), .{ .ascii = false, .compact = true });
+    return node(a, "sequence", &.{.{ "elements", .{ .array = parts.items } }});
 }
 
 /// The auto structural tag: any text; the call opener starts a call tag, after which text may resume (`parallel`).
@@ -310,11 +389,11 @@ fn call(a: Allocator, s: Style, name: []const u8, schema: Value, constrained: bo
             try whole.put(a, "required", try list(a, &.{ .{ .string = "name" }, .{ .string = "arguments" } }));
             break :blk try list(a, &.{ try constant(a, "<tool_call>"), ws, try arguments(a, .{ .object = whole }, "json"), ws, try constant(a, "</tool_call>") });
         },
-        .minimax => try list(a, &.{
+        .minimax => if (constrained) try list(a, &.{
             try constant(a, try std.fmt.allocPrint(a, mm ++ "<invoke name=\"{s}\">", .{name})),
-            if (constrained) try arguments(a, schema, "minimax_m3_xml") else try node(a, "regex", &.{.{ "pattern", .{ .string = "[\\s\\S]*" } }}),
+            try arguments(a, schema, "minimax_m3_xml"),
             try constant(a, mm ++ "</invoke>\n"),
-        }),
+        }) else try list(a, &.{try looseInvoke(a, name)}),
         // GLM's template writes NAME<arg_key>K</arg_key><arg_value>V</arg_value>... with no blanks: xgrammar's glm_xml
         .glm => try list(a, &.{
             try constant(a, try std.fmt.allocPrint(a, "<tool_call>{s}", .{name})), try arguments(a, schema, "glm_xml"),
@@ -328,6 +407,13 @@ fn call(a: Allocator, s: Style, name: []const u8, schema: Value, constrained: bo
     return node(a, "sequence", &.{.{ "elements", elements }});
 }
 
+/// A loose MiniMax invoke: free text up to its own close, never another invoke or block marker.
+fn looseInvoke(a: Allocator, name: []const u8) Allocator.Error!Value {
+    const excludes = try list(a, &.{ .{ .string = mm ++ "<invoke" }, .{ .string = mm ++ "<tool_call>" }, .{ .string = mm ++ "</tool_call>" } });
+    const begin = try std.fmt.allocPrint(a, mm ++ "<invoke name=\"{s}\">", .{name});
+    return node(a, "tag", &.{ .{ "begin", .{ .string = begin } }, .{ "content", try node(a, "any_text", &.{.{ "excludes", excludes }}) }, .{ "end", .{ .string = mm ++ "</invoke>\n" } } });
+}
+
 /// The tool's parameter schema (OpenAI's function.parameters, a bare tool's parameters or input_schema).
 pub fn parameters(a: Allocator, tool: Value) Allocator.Error!Value {
     const function = if (tool.get("function")) |f| (if (f == .object) f else tool) else tool;
@@ -339,7 +425,7 @@ pub fn parameters(a: Allocator, tool: Value) Allocator.Error!Value {
 }
 
 /// A tool that is not strict takes any JSON object, open explicitly: structural tags compile schemas in strict mode.
-fn anyObject(a: Allocator) Allocator.Error!Value {
+pub fn anyObject(a: Allocator) Allocator.Error!Value {
     return node(a, "object", &.{.{ "additionalProperties", .{ .bool = true } }});
 }
 

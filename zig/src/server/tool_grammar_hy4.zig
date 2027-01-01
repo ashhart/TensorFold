@@ -45,14 +45,19 @@ pub fn isNative(text: anytype, rendered: []const u8, comptime probe: []const u8,
 
 /// Required/named structural tag in Hy4-flash's native special tokens; null if a schema needs fallback.
 pub fn build(a: Allocator, tools: []const Value, parallel: bool) Allocator.Error!?[]const u8 {
-    const one = (try anyCall(a, tools, true)) orelse return null;
+    const format = (try buildFormat(a, tools, true, parallel)) orelse return null;
+    return try json.stringify(a, try tg.node(a, "structural_tag", &.{.{ "format", format }}), .{ .ascii = false, .compact = true });
+}
+
+/// Native Hy4-flash call-block format node for required calls (`all=true`) or auto calls alongside a response format.
+pub fn buildFormat(a: Allocator, tools: []const Value, all: bool, parallel: bool) Allocator.Error!?Value {
+    const one = (try anyCall(a, tools, all)) orelse return null;
     var elems: std.ArrayList(Value) = .empty;
     try elems.append(a, try tg.constant(a, calls_open));
     try elems.append(a, one);
     if (parallel) try elems.append(a, try tg.node(a, "star", &.{.{ "content", one }}));
     try elems.append(a, try tg.constant(a, calls_close));
-    const format = try tg.node(a, "sequence", &.{.{ "elements", .{ .array = elems.items } }});
-    return try json.stringify(a, try tg.node(a, "structural_tag", &.{.{ "format", format }}), .{ .ascii = false, .compact = true });
+    return try tg.node(a, "sequence", &.{.{ "elements", .{ .array = elems.items } }});
 }
 
 /// Optional (tool_choice "auto") structural tag triggered on `<tool_calls:opensource>` with native tokens.

@@ -472,6 +472,82 @@ test "xgrammar: XML string parameters with minLength, maxLength, or unknown form
     };
 }
 
+test "xgrammar: auto tools alongside response_format admit both tool calls and formatted JSON while rejecting prose" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const l = try Lib.open(a);
+    defer l.f.close(l.h);
+    const tools = (try json.parse(a, offered)).ok.array;
+    const specs = [_]@import("grammar.zig").Spec{
+        .{ .kind = .json },
+        .{ .kind = .json_schema, .text = "{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}},\"required\":[\"ok\"],\"additionalProperties\":false}" },
+    };
+    const call_xml = "<tool_call>\n<function=lookup>\n<parameter=q>hi</parameter>\n<parameter=n>2</parameter>\n</function>\n</tool_call>";
+    const two_calls_xml = call_xml ++ "\n" ++ call_xml;
+    const good_json = "{\"ok\":true}";
+    for (specs) |sp| {
+        const text = try tool_grammar.buildWithFormat(a, .xml, tools, false, true, sp);
+        var err: [512]u8 = undefined;
+        const g = l.f.compile(l.h, @backingInt(lanes.grammar.Kind.structural_tag), text.ptr, text.len, &err, err.len) orelse return error.Compile;
+        defer l.f.free(g);
+        try std.testing.expect(try l.admits(g, call_xml));
+        try std.testing.expect(try l.admits(g, two_calls_xml));
+        try std.testing.expect(try l.admits(g, good_json));
+        try std.testing.expect(!try l.admits(g, "plain prose answer"));
+        if (sp.kind == .json_schema) try std.testing.expect(!try l.admits(g, "{\"bad\":1}"));
+    }
+    const single = try tool_grammar.buildWithFormat(a, .xml, tools, false, false, specs[0]);
+    var err: [512]u8 = undefined;
+    const gs = l.f.compile(l.h, @backingInt(lanes.grammar.Kind.structural_tag), single.ptr, single.len, &err, err.len) orelse return error.Compile;
+    defer l.f.free(gs);
+    try std.testing.expect(try l.admits(gs, call_xml));
+    try std.testing.expect(!try l.admits(gs, two_calls_xml));
+    try std.testing.expect(try l.admits(gs, good_json));
+}
+
+test "xgrammar: loose MiniMax and ATEM calls stay one call in single-call mode, and loose ATEM calls skip schema parameters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const l = try Lib.open(a);
+    defer l.f.close(l.h);
+    const json_spec: @import("grammar.zig").Spec = .{ .kind = .json };
+    const inv = "]<]minimax[>[<invoke name=\"now\">" ++ comptime mp("tz", "UTC") ++ "]<]minimax[>[</invoke>\n";
+    const block = "]<]minimax[>[<tool_call>\n";
+    const shut = "]<]minimax[>[</tool_call>";
+    const tools = (try json.parse(a, offered)).ok.array;
+    for ([_]bool{ false, true }) |parallel| {
+        const text = try tool_grammar.buildWithFormat(a, .minimax, tools, false, parallel, json_spec);
+        var err: [512]u8 = undefined;
+        const g = l.f.compile(l.h, @backingInt(lanes.grammar.Kind.structural_tag), text.ptr, text.len, &err, err.len) orelse return error.Compile;
+        defer l.f.free(g);
+        try std.testing.expect(try l.admits(g, block ++ inv ++ shut));
+        try std.testing.expectEqual(parallel, try l.admits(g, block ++ inv ++ inv ++ shut));
+        try std.testing.expect(try l.admits(g, "{\"ok\":true}"));
+    }
+    const atem = @import("tool_grammar_atem.zig");
+    const mixed = (try json.parse(a, "[{\"name\":\"clock\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}},{\"name\":\"now\",\"parameters\":{\"type\":\"object\",\"properties\":{\"tz\":{\"type\":\"string\"}},\"required\":[\"tz\"],\"additionalProperties\":true}}]")).ok.array;
+    const loose = " to=now<|message|><atem:function_calls>\n<atem:invoke name=\"now\">\n<atem:parameter name=\"extra\">1</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+    const doubled = " to=now<|message|><atem:function_calls>\n<atem:invoke name=\"now\">\n</atem:invoke>\n<atem:invoke name=\"now\">\n</atem:invoke>\n</atem:function_calls>";
+    const clock = " to=clock<|message|><atem:function_calls>\n<atem:invoke name=\"clock\">\n</atem:invoke>\n</atem:function_calls>";
+    const specs = [_]@import("grammar.zig").Spec{ json_spec, .{ .kind = .structural_tag, .text = "{\"type\":\"structural_tag\",\"format\":{\"type\":\"const_string\",\"value\":\"done\"}}" } };
+    const answers = [_][]const u8{ " to=user<|message|>{}", " to=user<|message|>done" };
+    for (specs, answers) |sp, answer| for ([_]bool{ false, true }) |parallel| {
+        const calls = try json.stringify(a, (try atem.callsFormat(a, mixed, false, parallel)).?, .{ .ascii = false, .compact = true });
+        const text = (try @import("recipient_grammar.zig").wrappedWithCalls(a, sp, calls, .header, false)).?;
+        var err: [512]u8 = undefined;
+        const g = l.f.compile(l.h, @backingInt(lanes.grammar.Kind.structural_tag), text.ptr, text.len, &err, err.len) orelse return error.Compile;
+        defer l.f.free(g);
+        try std.testing.expect(try l.admits(g, loose));
+        try std.testing.expect(try l.admits(g, clock));
+        try std.testing.expect(!try l.admits(g, doubled));
+        try std.testing.expectEqual(parallel, try l.admits(g, clock ++ "<|eom|><|start|>assistant" ++ loose));
+        try std.testing.expect(try l.admits(g, answer));
+        try std.testing.expect(!try l.admits(g, "plain prose"));
+    };
+}
+
 test {
     _ = @import("recipient_grammar_xgrammar_test.zig");
     _ = @import("structural_tag_xgrammar_test.zig");
