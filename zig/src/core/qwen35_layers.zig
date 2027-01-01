@@ -33,16 +33,18 @@ pub fn read(full: []bool, tower: std.json.ObjectMap) Error!void {
 
 /// Whether layer `i` is full attention when every `n`-th layer is.
 pub fn every(n: usize, i: usize) bool {
-    return (i + 1) % n == 0;
+    if (n == 0) return false;
+    return (i % n) == n - 1;
 }
 
 /// A positive whole number (4 or 4.0) is an interval; null, 0 and false leave it unset; anything else is refused.
 fn intervalOf(v: ?std.json.Value) Error!Interval {
+    const max_float: f64 = @floatFromInt(std.math.maxInt(u32));
     return switch (v orelse return .absent) {
         .null => .unset,
         .bool => |b| if (b) error.BadFullAttentionInterval else .unset,
         .integer => |i| if (i == 0) .unset else if (i > 0) .{ .every = std.math.cast(usize, i) orelse return error.BadFullAttentionInterval } else error.BadFullAttentionInterval,
-        .float => |f| if (f == 0) .unset else if (f >= 1 and f <= 1 << 32 and f == @floor(f)) .{ .every = @intFromFloat(f) } else error.BadFullAttentionInterval,
+        .float => |f| if (f == 0) .unset else if (std.math.isFinite(f) and f >= 1 and f <= max_float and f == @floor(f)) .{ .every = @intFromFloat(f) } else error.BadFullAttentionInterval,
         else => error.BadFullAttentionInterval,
     };
 }
@@ -110,4 +112,14 @@ test "layer_types that are not a list of the layers' kinds: the wrong length, a 
     for ([_][]const u8{ "sliding_attention", "indexed_attention", "Full_attention", "" }) |kind| {
         try t.expectError(error.UnsupportedLayerTypes, pattern(&b, "\"layer_types\":[\"linear_attention\",\"{s}\"]", .{kind}, 2));
     }
+}
+
+test "every handles zero interval and maxInt(usize) index without trap, and float interval caps at u32" {
+    try t.expect(!every(0, 0));
+    try t.expect(!every(0, std.math.maxInt(usize)));
+    try t.expect(every(1, std.math.maxInt(usize)));
+    try t.expect(every(4, 3));
+    try t.expect(!every(4, 2));
+    var b: [64]bool = undefined;
+    try t.expectError(error.BadFullAttentionInterval, pattern(&b, "\"full_attention_interval\":4294967296.0", .{}, 4));
 }
