@@ -1,5 +1,6 @@
 //! A Qwen3 dense checkpoint's config.json: the geometry the HIP forward runs, and refusals of what it does not.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.InvalidConfig);
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{ InvalidConfig, UnsupportedConfig } || Allocator.Error;
@@ -73,29 +74,19 @@ fn unsupported(key: []const u8, why: []const u8) error{UnsupportedConfig} {
 
 /// A positive integer key.
 fn count(o: std.json.ObjectMap, key: []const u8) Error!usize {
-    const v = o.get(key) orelse return invalid(key, "is missing");
-    if (v != .integer or v.integer < 1) return invalid(key, "is not a positive integer");
-    return @intCast(v.integer);
+    if (!o.contains(key)) return invalid(key, "is missing");
+    return cf.int(usize, o, key, .{ .min = 1 }) catch invalid(key, "is not a positive integer");
 }
 
 /// A number key, integer or float.
 fn number(o: std.json.ObjectMap, key: []const u8) Error!f64 {
-    const v = o.get(key) orelse return invalid(key, "is missing");
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => invalid(key, "is not a number"),
-    };
+    if (!o.contains(key)) return invalid(key, "is missing");
+    return cf.floatField(o, key) catch invalid(key, "is not a number");
 }
 
 /// A boolean key, `default` when absent or null.
 fn flag(o: std.json.ObjectMap, key: []const u8, default: bool) Error!bool {
-    const v = o.get(key) orelse return default;
-    return switch (v) {
-        .null => default,
-        .bool => |b| b,
-        else => invalid(key, "is not a boolean"),
-    };
+    return cf.optFlag(o, key, .absent, default) catch invalid(key, "is not a boolean");
 }
 
 /// Qwen3-Embedding-8B's config.json (the reranker's differs only in vocab_size 151669).

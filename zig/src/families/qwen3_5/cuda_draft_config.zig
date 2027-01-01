@@ -1,5 +1,6 @@
 //! DFlash2 configuration and validated kernel widths.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadDraftConfig);
 const engine = @import("cuda_engine.zig");
 const lp_top = 20;
 pub const Config = struct {
@@ -148,17 +149,11 @@ pub fn int(o: std.json.ObjectMap, key: []const u8) !usize {
 
 /// A token id: any whole number.
 pub fn whole(o: std.json.ObjectMap, key: []const u8) !usize {
-    const v = o.get(key) orelse return error.BadDraftConfig;
-    if (v != .integer or v.integer < 0) return error.BadDraftConfig;
-    return @intCast(v.integer);
+    return cf.int(usize, o, key, .{});
 }
 
 pub fn num(o: std.json.ObjectMap, key: []const u8) !f64 {
-    return switch (o.get(key) orelse return error.BadDraftConfig) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadDraftConfig,
-    };
+    return cf.floatField(o, key);
 }
 
 test "a drafter directory is DFlash2's by its config's dflash_config; a checkpoint's own config or none is not" {
