@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "common/qmm_frag.cuh"
 #include "common/router_tiles.cuh"
 
 namespace {
@@ -17,9 +18,11 @@ constexpr int KC = 256;   // inputs a shared-memory chunk holds
 }  // namespace
 
 // OUT[r][e] = fp32 x[r] . w[e] in index order (an fma chain a pair), grid (R / 16, E / 16); skips rows >= P[2].
-extern "C" __global__ void __launch_bounds__(256) tf_moe_router(const __nv_bfloat16* __restrict__ X, int x_stride,
+extern "C" __global__ void __launch_bounds__(256) tf_moe_router(const __nv_bfloat16* X, int x_stride,
                                                                   const __nv_bfloat16* __restrict__ W, float* __restrict__ OUT,
-                                                                  int R, int D, int E, const int* __restrict__ P) {
+                                                                  int R, int D, int E, const int* P) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (P != nullptr) R = min(R, P[2]);
     if (static_cast<int>(blockIdx.x) * TILE >= R) return;
     __shared__ __nv_bfloat16 xs[TILE][KC + 2];
@@ -33,7 +36,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_moe_router(const __nv_bfloa
             const int r = c / KC, k = c % KC;
             const bool kin = k0 + k < D;
             xs[r][k] = kin && row0 + r < R ? X[static_cast<int64_t>(row0 + r) * x_stride + k0 + k] : __float2bfloat16_rn(0.0f);
-            ws[r][k] = kin && e0 + r < E ? W[static_cast<int64_t>(e0 + r) * D + k0 + k] : __float2bfloat16_rn(0.0f);
+            ws[r][k] = kin && e0 + r < E ? __ldg(W + static_cast<int64_t>(e0 + r) * D + k0 + k) : __float2bfloat16_rn(0.0f);
         }
         __syncthreads();
         const int kn = min(KC, D - k0);
@@ -52,9 +55,11 @@ __device__ __forceinline__ bool beats(float v, int i, float bv, int bi) { return
 }  // namespace
 
 // Row r by a warp: TOPK experts by logit (ties to lower id), bf16(exp(l - top) / sum), shared slot; r < P[2].
-extern "C" __global__ void __launch_bounds__(32) tf_moe_topk(const float* __restrict__ L, int* __restrict__ PICK,
+extern "C" __global__ void __launch_bounds__(32) tf_moe_topk(const float* L, int* __restrict__ PICK,
                                                               float* __restrict__ WT, int NE, int TOPK,
-                                                              const int* __restrict__ P) {
+                                                              const int* P) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int64_t r = blockIdx.x;
     if (P != nullptr && r >= P[2]) return;
     const int lane = threadIdx.x;
@@ -104,9 +109,11 @@ extern "C" __global__ void __launch_bounds__(32) tf_moe_topk(const float* __rest
 }
 
 // OUT[r][d] = bf16(sum over slots in order of fma(w[r][s], y[r][s][d])), y fp32 or bf16; rows >= P[2] skipped.
-extern "C" __global__ void __launch_bounds__(256) tf_moe_combine(const void* __restrict__ Y, int y_f32, const float* __restrict__ WT,
+extern "C" __global__ void __launch_bounds__(256) tf_moe_combine(const void* Y, int y_f32, const float* WT,
                                                                    __nv_bfloat16* __restrict__ OUT, int S, int D,
-                                                                   const int* __restrict__ P) {
+                                                                   const int* P) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int64_t r = blockIdx.x;
     if (P != nullptr && r >= P[2]) return;
     for (int d = blockIdx.y * 256 + threadIdx.x; d < D; d += gridDim.y * 256) {

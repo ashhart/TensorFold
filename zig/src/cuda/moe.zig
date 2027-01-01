@@ -1,12 +1,21 @@
 //! Softmax top-k routing with a sigmoid-gated shared expert (moe.cu), by the rules of tensorfold/cuda/moe.py.
 
 const std = @import("std");
+const abi = @import("abi.zig");
+const driver = @import("driver.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
+
+fn dependentLaunches(d: *const driver.Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
 
 /// Routed experts a row may pick from (a lane holds eight), and the picks a row may hold (a lane a slot).
 pub const max_experts = 256;
@@ -17,10 +26,11 @@ pub const Fns = struct {
     topk_fn: Function,
     combine_fn: Function,
     router_tiles_fn: Function,
+    pdl: bool = false,
 
     /// From the loaded moe module (kernels.moe).
     pub fn resolve(mod: Module) !Fns {
-        return .{ .router_fn = try mod.function("tf_moe_router"), .topk_fn = try mod.function("tf_moe_topk"), .combine_fn = try mod.function("tf_moe_combine"), .router_tiles_fn = try mod.function("tf_moe_router_tiles") };
+        return .{ .router_fn = try mod.function("tf_moe_router"), .topk_fn = try mod.function("tf_moe_topk"), .combine_fn = try mod.function("tf_moe_combine"), .router_tiles_fn = try mod.function("tf_moe_router_tiles"), .pdl = dependentLaunches(mod.d) };
     }
 
     /// logits[r][e] = fp32 x[r] . w[e], the gate last; `params` word 2 caps rows; wide calls on the same-bits tiles.
@@ -33,7 +43,7 @@ pub const Fns = struct {
         a.add(logits);
         for ([_]usize{ rows, dims, count }) |v| a.add(int(v));
         a.add(params);
-        const cfg: launch_.Config = .{ .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((count + 15) / 16), .z = 1 }, .block = .{ .x = 256 } };
+        const cfg: launch_.Config = .{ .grid = .{ .x = @intCast((rows + 15) / 16), .y = @intCast((count + 15) / 16), .z = 1 }, .block = .{ .x = 256 }, .pdl = f.pdl };
         try launch_.launch(f.router_fn, cfg, s, &a);
     }
 
@@ -47,7 +57,7 @@ pub const Fns = struct {
         a.add(int(experts));
         a.add(int(top_k));
         a.add(params);
-        try launch_.launch(f.topk_fn, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 32 } }, s, &a);
+        try launch_.launch(f.topk_fn, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = 1 }, .block = .{ .x = 32 }, .pdl = f.pdl }, s, &a);
     }
 
     /// out[r] = bf16(sum of w[r][s] * y[r][s]) over the slots in order; y fp32 (decode rows) or bf16 (prompt rows).
@@ -61,7 +71,7 @@ pub const Fns = struct {
         a.add(int(dims));
         a.add(params);
         const blocks = @min((dims + 255) / 256, 16);
-        try launch_.launch(f.combine_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(blocks), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        try launch_.launch(f.combine_fn, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(blocks), .z = 1 }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &a);
     }
 
     /// tf_moe_router_tiles over `rows` (tiled() holds: rows `dims` apart): the same logits, 128 rows by 128 a block.

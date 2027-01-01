@@ -4,12 +4,15 @@
 
 #include "common/mla.cuh"
 #include "common/mla_occ.cuh"
+#include "common/qmm_frag.cuh"
 
 // The 16-head chunk tiles over 576-wide q and keys (the latent, then 64 roped columns), in wide_smem<16, 64>() bytes.
 extern "C" __global__ void __launch_bounds__(256)
     tf_mla_chunks_r16(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, const int* tok, const int* cnt,
                       float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w, float scale, int sparse,
                       const int* pt, int64_t pstep) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   glm_attn::chunks_wide<16, false, 64>(qa, lc, pos, tok, cnt, po, pm, pl, rows, heads, w, scale, sparse, pt, pstep);
 }
 
@@ -18,6 +21,8 @@ extern "C" __global__ void __launch_bounds__(256)
     tf_mla_chunks_r16_wp(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, const int* tok,
                          const int* cnt, float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w,
                          float scale, int sparse, const int* pt, int64_t pstep) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   glm_attn::chunks_wide<16, false, 64, false, false, true>(qa, lc, pos, tok, cnt, po, pm, pl, rows, heads, w, scale,
                                                            sparse, pt, pstep);
 }
@@ -26,6 +31,8 @@ extern "C" __global__ void __launch_bounds__(256)
 extern "C" __global__ void __launch_bounds__(256)
     tf_mla_chunks_split_r16(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, float* po, float* pm,
                             float* pl, int64_t rows, int64_t heads, float scale, int world, int rank) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   glm_attn::chunks_wide<16, false, 64, true>(qa, lc, pos, nullptr, nullptr, po, pm, pl, rows, heads, 0, scale, 0,
                                              nullptr, 0, nullptr, world, rank);
 }
@@ -48,6 +55,8 @@ extern "C" __global__ void __launch_bounds__(32)
 extern "C" __global__ void __launch_bounds__(128)
     tf_mla_merge_part(const float* po, const float* pm, const float* pl, float* qo, float* qm, float* ql, int64_t rows,
                       int64_t heads, int nch) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::merge_part(po, pm, pl, qo, qm, ql, rows, heads, nch);
 }
 
@@ -55,6 +64,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_mla_absorb_q_128(const __nv_bfloat16* q, const __nv_bfloat16* wk, __nv_bfloat16* qa, int64_t rows,
                         int64_t heads, int64_t rb, int64_t qs, int64_t qaw) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::absorb_q<128>(q, wk, qa, rows, heads, rb, qs, qaw);
 }
 
@@ -62,6 +73,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_mla_absorb_q_192(const __nv_bfloat16* q, const __nv_bfloat16* wk, __nv_bfloat16* qa, int64_t rows,
                         int64_t heads, int64_t rb, int64_t qs, int64_t qaw) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::absorb_q<192>(q, wk, qa, rows, heads, rb, qs, qaw);
 }
 
@@ -69,6 +82,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_mla_expand_v_128(const __nv_bfloat16* ol, const __nv_bfloat16* wv, __nv_bfloat16* out, int64_t rows,
                         int64_t heads, int64_t rb) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::expand_v<128>(ol, wv, out, rows, heads, rb);
 }
 
@@ -76,6 +91,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_mla_expand_v_256(const __nv_bfloat16* ol, const __nv_bfloat16* wv, __nv_bfloat16* out, int64_t rows,
                         int64_t heads, int64_t rb) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::expand_v<256>(ol, wv, out, rows, heads, rb);
 }
 
@@ -83,6 +100,8 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(128)
     tf_mla_merge_sink(const float* po, const float* pm, const float* pl, const float* sinks, __nv_bfloat16* out,
                       int64_t rows, int64_t heads, int nch) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::merge_sink(po, pm, pl, sinks, out, rows, heads, nch, threadIdx.x * 4);
 }
 
@@ -90,10 +109,14 @@ extern "C" __global__ void __launch_bounds__(128)
 extern "C" __global__ void __launch_bounds__(32)
     tf_mla_rope(const __nv_bfloat16* x, int64_t xs, int64_t xh, __nv_bfloat16* out, int64_t os, int64_t oh,
                 const int* pos, const float* inv_freq, float scale) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::rope(x, xs, xh, out, os, oh, pos, inv_freq, scale);
 }
 
 // The head-wise output gate, block (row, head) of dv threads.
 extern "C" __global__ void tf_mla_gate(__nv_bfloat16* o, int64_t heads, const __nv_bfloat16* g, int64_t gs) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   tf_mla::gate(o, heads, g, gs);
 }

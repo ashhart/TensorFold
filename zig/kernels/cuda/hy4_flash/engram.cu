@@ -3,6 +3,7 @@
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <stdint.h>
+#include "../common/qmm_frag.cuh"
 #include "../common/reduce.cuh"
 
 namespace {
@@ -22,8 +23,12 @@ __device__ __forceinline__ float e4m3(float x) {
 // One warp per (head, row): optional FP8 round trip of the gathered row, then the head's RMSNorm.
 extern "C" __global__ void __launch_bounds__(32) tf_hy4_engram_lookup(
     const __nv_bfloat16 *raw, const __nv_bfloat16 *gamma, __nv_bfloat16 *out, uint32_t fp8) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t head = blockIdx.x, lane = threadIdx.x;
     const uint64_t start = (uint64_t(blockIdx.y) * heads + head) * head_width;
+    float g[3];
+    for (uint32_t i = 0; i < 3; ++i) g[i] = __bfloat162float(__ldg(gamma + head * head_width + lane + 32 * i));
     float x[3], maximum = 0.0f;
     for (uint32_t i = 0; i < 3; ++i) {
         x[i] = __bfloat162float(raw[start + lane + i * 32]);
@@ -41,7 +46,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_hy4_engram_lookup(
     const float inv = 1.0f / sqrtf(sum / float(head_width) + rms_epsilon);
     for (uint32_t i = 0; i < 3; ++i) {
         const uint32_t col = lane + 32 * i;
-        out[start + col] = __float2bfloat16_rn((x[i] * inv) * __bfloat162float(gamma[head * head_width + col]));
+        out[start + col] = __float2bfloat16_rn((x[i] * inv) * g[i]);
     }
 }
 
@@ -63,6 +68,8 @@ extern "C" __global__ void __launch_bounds__(128) tf_hy4_engram_apply(
     const uint32_t *media_mask, __nv_bfloat16 *out, uint32_t rows, uint32_t h) {
     __shared__ float parts[4];
     __shared__ float gate;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t stream = blockIdx.x, row = blockIdx.y, t = threadIdx.x;
     const uint64_t base = (uint64_t(row) * streams + stream) * h;
     if (media_mask[row] != 0) {
@@ -73,9 +80,9 @@ extern "C" __global__ void __launch_bounds__(128) tf_hy4_engram_apply(
     const uint32_t gain = stream * h;
     float sq_key = 0.0f, sq_query = 0.0f, sq_value = 0.0f;
     for (uint32_t j = t; j < h; j += threads) {
-        const float k = bf(__bfloat162float(keys[kbase + j]) + __bfloat162float(key_bias[gain + j]));
+        const float k = bf(__bfloat162float(keys[kbase + j]) + __bfloat162float(__ldg(key_bias + gain + j)));
         const float q = __bfloat162float(state[base + j]);
-        const float v = bf(__bfloat162float(value[vbase + j]) + __bfloat162float(value_bias[j]));
+        const float v = bf(__bfloat162float(value[vbase + j]) + __bfloat162float(__ldg(value_bias + j)));
         sq_key = __fmaf_rn(k, k, sq_key);
         sq_query = __fmaf_rn(q, q, sq_query);
         sq_value = __fmaf_rn(v, v, sq_value);
@@ -88,10 +95,10 @@ extern "C" __global__ void __launch_bounds__(128) tf_hy4_engram_apply(
     const float norm_value = 1.0f / sqrtf(value_sum / float(h) + rms_epsilon);
     float dot = 0.0f;
     for (uint32_t j = t; j < h; j += threads) {
-        const float k = bf(__bfloat162float(keys[kbase + j]) + __bfloat162float(key_bias[gain + j]));
+        const float k = bf(__bfloat162float(keys[kbase + j]) + __bfloat162float(__ldg(key_bias + gain + j)));
         const float q = __bfloat162float(state[base + j]);
-        const float key = bf((k * norm_key) * __bfloat162float(key_gain[gain + j]));
-        const float query = bf((q * norm_query) * __bfloat162float(query_gain[gain + j]));
+        const float key = bf((k * norm_key) * __bfloat162float(__ldg(key_gain + gain + j)));
+        const float query = bf((q * norm_query) * __bfloat162float(__ldg(query_gain + gain + j)));
         dot += bf(key * query);
     }
     const float sum = four_warps(dot, parts);
@@ -102,9 +109,9 @@ extern "C" __global__ void __launch_bounds__(128) tf_hy4_engram_apply(
     }
     __syncthreads();
     for (uint32_t j = t; j < h; j += threads) {
-        const float v = bf(__bfloat162float(value[vbase + j]) + __bfloat162float(value_bias[j]));
-        const float signal = bf(bf(v * norm_value) * __bfloat162float(value_gain[j]));
-        const float delta = bf(bf(gate * signal) + bf(__bfloat162float(delta_gain[gain + j]) * signal));
+        const float v = bf(__bfloat162float(value[vbase + j]) + __bfloat162float(__ldg(value_bias + j)));
+        const float signal = bf(bf(v * norm_value) * __bfloat162float(__ldg(value_gain + j)));
+        const float delta = bf(bf(gate * signal) + bf(__bfloat162float(__ldg(delta_gain + gain + j)) * signal));
         out[base + j] = __float2bfloat16_rn(__bfloat162float(state[base + j]) + delta);
     }
 }
