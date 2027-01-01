@@ -220,6 +220,10 @@ When four GB10 hosts are cabled as a switchless ring (each linked only to its pr
 # Startup tests every pair of ranks; on a ring, test with collectives only (point to point can't reach every rank):
 export TF_CUDA_PEER_RING=1
 export TF_GLM_PREFILL_REDUCE=gather
+# gather's graph for this rank, and each port its own device: see "More ranks" in glm-5.3-flash-cuda.md
+export NCCL_GRAPH_FILE=/path/to/this-ranks-graph.xml NCCL_IB_MERGE_NICS=0
+# Or, for cold prompts in about a fifth less time (NCCL 2.30.7), in place of those two settings on every rank:
+# export TF_GLM_PREFILL_REDUCE=bi; unset NCCL_GRAPH_FILE NCCL_IB_MERGE_NICS
 export NCCL_CUMEM_ENABLE=1
 export NCCL_RUNTIME_CONNECT=1
 export NCCL_ALGO=Ring
