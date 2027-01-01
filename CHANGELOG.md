@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Save DeepSeek V4.1 Metal prompt cache on release when the final linear window kept all rows (#12765)
+
 - Enable world-4 default CUDA admission for DeepSeek-V4.1-Flash-1214 release weights while keeping TFQ world-4 refusal (#11774)
 
 - Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
