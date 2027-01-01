@@ -26,6 +26,10 @@ pub const Stage = struct {
 
     /// The round's rows through this stage; a later stage takes over prefix, delta and the block planes.
     pub fn encode(s: Stage, x: layer.Ctx, e: mtl.ComputeEncoder, taps: ?Taps) !void {
+        try x.c.validateAttnRes();
+        if (s.first > s.last or s.last > x.c.layers or s.layers.len < s.last - s.first)
+            return error.AttnResBlockOutOfRange;
+        if (s.head != null) _ = try x.c.headAttnResBlocks(s.last);
         const sc = x.sc;
         if (x.c.dsa != null) for (sc.mrows.slice(kernels.MlaRow, sc.rows)) |r| try x.c.checkEnd(r.pos, 1);
         if (taps) |t| if (t.layout.rows_max != sc.rows_max or t.layout.hidden != x.c.hidden) return error.KimiTapLayout;
