@@ -11,6 +11,8 @@ pub const flint_tap_ids = [max_taps]u32{ 5, 15, 26, 36, 46, 0, 0, 0 };
 pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
 /// incoai/Qwen3.8-Flash-Next-DFlash2: five layers over Flash Next's 48, averaged over four streams.
 pub const flashnext_tap_ids = [max_taps]u32{ 5, 15, 25, 35, 45, 0, 0, 0 };
+/// Dyluhn/Agnes-3.1-Pro-DFlash2: the Flash Next drafter retuned over Agnes's 56 layers.
+pub const agnes_tap_ids = [max_taps]u32{ 5, 15, 33, 43, 53, 0, 0, 0 };
 /// Nanbeige/Nanbeige4.3-3B-Dflash2: five full-attention layers over 44 logical steps (22 layers, two passes).
 pub const nanbeige_tap_ids = [max_taps]u32{ 1, 10, 22, 32, 40, 0, 0, 0 };
 /// The Kimi K3.1 drafter's five layer outputs over the target's 93 (families/kimi_k3/taps.zig `dflash2`).
@@ -137,7 +139,7 @@ pub const Config = struct {
         const sliding = c.head_dim == 128 and c.window == 2048 and c.group == 16 and c.conv == 2 and c.rank == 256 and c.topk == 16 and c.eps == 1e-6;
         if (flint and sliding) return;
         if (c.allFull() or std.mem.indexOfScalar(bool, &c.full, true) != null) return c.requireNanbeige();
-        const flashnext = c.hidden == 2560 and c.intermediate == 7680 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 48 and c.vocab == 248320 and c.mask == 248077 and c.block == 8 and c.theta == 10000 and std.mem.eql(u32, c.tapIds(), flashnext_tap_ids[0..5]);
+        const flashnext = c.hidden == 2560 and c.intermediate == 7680 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.vocab == 248320 and c.mask == 248077 and c.block == 8 and c.theta == 10000 and if (flashnextTaps(c.target_layers)) |taps| std.mem.eql(u32, c.tapIds(), taps) else false;
         if (flashnext and sliding) return;
         if (c.vocab != 248320 or c.head_dim != 128 or c.window != 2048 or c.group != 16 or c.conv != 2 or c.rank != 256 or c.topk != 16 or c.eps != 1e-6 or c.theta != 10000000 or !(stock or ornith)) return error.NotStockDFlash2;
     }
@@ -147,6 +149,14 @@ pub const Config = struct {
         if (!std.meta.eql(c, pinned)) return error.NotStockDFlash2;
     }
 };
+/// The five layers a Flash Next drafter reads, by its target's layer count; null for a target no drafter was made for.
+pub fn flashnextTaps(target_layers: usize) ?[]const u32 {
+    return switch (target_layers) {
+        48 => flashnext_tap_ids[0..5],
+        56 => agnes_tap_ids[0..5],
+        else => null,
+    };
+}
 const object = cf.object;
 fn integer(o: std.json.ObjectMap, name: []const u8) !u32 {
     return cf.int(u32, o, name, .{});
@@ -455,6 +465,11 @@ test "Flash Next DFlash2 requires the published completed-layer taps" {
     var bad = c;
     bad.taps[0] = 6;
     try std.testing.expectError(error.NotStockDFlash2, bad.requireStock());
+    bad = c;
+    bad.target_layers = 56;
+    try std.testing.expectError(error.NotStockDFlash2, bad.requireStock());
+    bad.taps = agnes_tap_ids;
+    try bad.requireStock();
     c.full[0] = true;
     try std.testing.expectError(error.NotStockDFlash2, c.requireStock());
 }

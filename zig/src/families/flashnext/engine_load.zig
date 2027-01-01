@@ -15,7 +15,6 @@ const tfq3 = @import("tfq3.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const WIDE = fz.WIDE;
-const LAYERS = fz.LAYERS;
 const VOCAB = fz.VOCAB;
 const PLE_TAIL = fz.PLE_TAIL;
 const GROUPS = fz.GROUPS;
@@ -474,10 +473,10 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     if (r.sb_index) { // before the prompt kernels compile: they read the routed experts through the index too
         var widths = try @import("widths.zig").Widths.init(arena, &cfg);
         defer widths.deinit();
-        var tfq3_l: [LAYERS]bool = @splat(false);
+        var tfq3_l: [fz.MAX_LAYERS]bool = @splat(false);
         for (m.activeLayers(), 0..) |*L, i| tfq3_l[i] = L.tfq3 != null;
         const ws = try @import("engine_widths.zig").readFor(&cfg, &widths, r.text_root, r.ngram, ngram_count, tfq3_l[0..s.layers], m.has_mtp and m.mtp.tfq3 != null, m.has_mtp);
-        var sets: [LAYERS + 1]@import("scale_index.zig").Set = undefined;
+        var sets: [fz.MAX_LAYERS + 1]@import("scale_index.zig").Set = undefined;
         for (m.activeLayers(), 0..) |*L, i| sets[i] = .{ .ex = &L.ex, .xw = ws.layers[i], .tfq3 = L.tfq3 != null };
         var n_sets = s.layers;
         if (m.has_mtp) {

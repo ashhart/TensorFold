@@ -7,7 +7,7 @@ const Shape = shape_mod.Shape;
 
 /// `e` as launched at shape `s`: the recorded entry for 125B, else its role's grid and threadgroup from the shape.
 pub fn entryFor(s: Shape, e: roles_gen.Entry) roles_gen.Entry {
-    if (s.id == .flashnext_125b) return e;
+    if (s.recorded()) return e;
     return derived(s, e);
 }
 

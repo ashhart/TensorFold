@@ -11,7 +11,7 @@ pub const problem = "Flash Next runtime kernels read MLX affine 2- to 8-bit weig
 pub const stored_problem = "the checkpoint's stored weights contradict the widths its config declares, or a layout one kernel reads at one width differs; the log names the first one";
 pub const speed_up_problem = "speed-up mode (two Macs) splits the 6-bit group-32 kernels only; serve this checkpoint on one Mac";
 pub const scale_problem = "an n-gram table scale must be one finite, nonzero value; the log names it";
-pub const shape_problem = "Flash Next Metal supports the 125B and Qwen4-35B-A3B checkpoint shapes only; the log names the first mismatched field";
+pub const shape_problem = "Flash Next Metal supports the 125B, Qwen4-35B-A3B and Agnes 3.1 Pro checkpoint shapes only; the log names the first mismatched field";
 pub const runtime_shape_problem = "Qwen4-35B-A3B geometry is recognized and budgeted, but Metal execution is not enabled yet";
 
 pub fn problemFor(err: anyerror) ?[]const u8 {
@@ -25,6 +25,7 @@ pub fn problemFor(err: anyerror) ?[]const u8 {
         error.UnsupportedFlashShapeRuntime => runtime_shape_problem,
         error.BareTextSsdExpertsUnsupported => "--ssd-experts is not supported for the bare text tensor layout; serve without --ssd-experts",
         error.BareTextFsrTraceUnsupported => "--fsr-route-trace is not supported for the bare text tensor layout; serve without --fsr-route-trace",
+        error.AgnesSsdExpertsUnsupported => "--ssd-experts and its trace are not supported for Agnes 3.1 Pro; serve without them",
         error.FlashNext35BSsdExpertsUnsupported => "--ssd-experts is not supported for Qwen4-35B-A3B; serve without --ssd-experts",
         error.FlashNext35BFsrTraceUnsupported => "--fsr-route-trace is not supported for Qwen4-35B-A3B; serve without --fsr-route-trace",
         error.FsrNeedsSingleMetalDevice => "FSR SSD residency requires one Metal device; --speed-up and TF_FLASHNEXT_TP are unsupported",
@@ -85,9 +86,10 @@ pub fn checkFsr(admitted: Admitted, settings: @import("window_config.zig").Setti
         if (settings.ssd_experts != null) return error.FlashNext35BSsdExpertsUnsupported;
         if (settings.fsr_trace != null) return error.FlashNext35BFsrTraceUnsupported;
     }
+    if (admitted.shape.id == .agnes_198b and (settings.ssd_experts != null or settings.fsr_trace != null)) return error.AgnesSsdExpertsUnsupported;
 }
 
-/// Admits both supported Flash Next checkpoint geometries (125B and Qwen4-35B-A3B).
+/// Admits the supported Flash Next checkpoint geometries (125B, Qwen4-35B-A3B and Agnes 3.1 Pro).
 pub fn checkWith(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusal: *index.Refusal) !void {
     _ = try checkWithAdmitted(gpa, io, directory, refusal);
 }
@@ -101,6 +103,10 @@ pub fn openRefusal(admitted: Admitted, paired: bool, has_learn: bool, mtp_drafts
     if (admitted.shape.id == .qwen4_35b) {
         if (paired) return "--speed-up (two Macs) is not supported for Qwen4-35B-A3B on Metal; serve on one Mac";
         if (has_learn) return "--learn is not supported for Qwen4-35B-A3B on Metal yet; serve without --learn or --learn-conversations";
+    }
+    if (admitted.shape.id == .agnes_198b) {
+        if (paired) return "--speed-up (two Macs) is not supported for Agnes 3.1 Pro on Metal; serve on one Mac";
+        if (has_learn) return "--learn is not supported for Agnes 3.1 Pro on Metal yet; serve without --learn or --learn-conversations";
     }
     if (!admitted.has_mtp and ((mtp_drafts orelse 0) > 0 or mtp_confidence != null)) {
         return "this Flash Next checkpoint has no MTP draft head; serve without --mtp-drafts or --mtp-confidence";

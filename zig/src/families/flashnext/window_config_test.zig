@@ -360,3 +360,14 @@ test "Flash Next context: session and snapshot sizes follow the shape and keep t
     try t.expectEqual(@as(usize, 10), small.layers);
     try t.expectEqual(@as(usize, 147_456), small.tail);
 }
+
+test "Flash Next context: Agnes 3.1 Pro runs YaRN at every length, up to its own 1,000,000 tokens" {
+    const s = @import("flashnext_memory").shape.agnes_198b;
+    for ([_]i64{ 0, 32_768, 262_144, 300_000, 1_000_000 }) |window| {
+        const got = (try w.planForShape(s, window, 32, false)).settings;
+        try t.expectEqual(@as(f64, 4), got.factor);
+        try w.validateForShape(s, got, false);
+    }
+    try t.expectError(error.ContextTooLong, w.planForShape(s, 1_000_001, 64, false));
+    try t.expectError(error.BadRotaryPolicy, w.validateForShape(s, .{ .capacity = 32_768 }, false));
+}

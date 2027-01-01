@@ -54,7 +54,7 @@ pub fn compileChecked(r: *Run) !void {
     for (&roles_gen.entries) |*e| if (std.mem.indexOf(u8, e.file, "qa_expert_gateup") != null) {
         if (r.variants.get(e.function)) |v| gateup_text = v.text;
     };
-    if (r.shape.id != .flashnext_125b) {
+    if (!r.shape.recorded()) {
         // 6/32-only fast-path expert and HC kernels stay off on non-125B shapes; keep shared header for GDN/prompt.
         const text = gateup_text orelse return error.NoGateup;
         const cut = std.mem.indexOf(u8, text, "[[kernel]]") orelse return error.NoKernel;
