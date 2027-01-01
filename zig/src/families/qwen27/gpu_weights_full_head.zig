@@ -12,7 +12,7 @@ pub const FullHead = struct { linear: projection.Linear, owned: std.ArrayList(mt
 
 pub fn fullHead(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, w: widths.Width) !FullHead {
     const g = s.global;
-    const prefix: []const u8 = if (checkpoint.has("language_model.lm_head.weight")) "language_model." else "";
+    const prefix: []const u8 = @import("checkpoint_config").minicpmo.textNamespace(cp.Checkpoint.has, checkpoint, "lm_head.weight") catch "";
     var owned: std.ArrayList(mtl.Buffer) = .empty;
     errdefer {
         for (owned.items) |*b| b.deinit();

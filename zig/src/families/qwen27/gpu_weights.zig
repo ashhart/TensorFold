@@ -404,8 +404,7 @@ pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const
         return error.UnqualifiedQwenFormat;
     }
     const g = s.global;
-    const prefix: []const u8 = if (checkpoint.has("language_model.model.embed_tokens.weight")) "language_model." else if (checkpoint.has("model.embed_tokens.weight")) "" else return error.MissingTextNamespace;
-    if (checkpoint.has("language_model.model.embed_tokens.weight") and checkpoint.has("model.embed_tokens.weight")) return error.AmbiguousTextNamespace;
+    const prefix = try @import("checkpoint_config").minicpmo.textNamespace(cp.Checkpoint.has, checkpoint, "model.embed_tokens.weight");
     var owned: std.ArrayList(mtl.Buffer) = .empty;
     errdefer {
         for (owned.items) |b| b.deinit();
@@ -442,7 +441,7 @@ pub fn loadMtp(w: *Weights, device: mtl.Device, checkpoint: *const cp.Checkpoint
     if (s.ranks != 1) return error.MtpNeedsOneRank;
     if (s.global.tied_head) return error.MtpNeedsUntiedHead;
     const c = s.local;
-    const prefix: []const u8 = if (checkpoint.has("language_model.mtp.norm.weight")) "language_model." else if (checkpoint.has("mtp.norm.weight")) "" else return error.MissingMtpHead;
+    const prefix: []const u8 = @import("checkpoint_config").minicpmo.textNamespace(cp.Checkpoint.has, checkpoint, "mtp.norm.weight") catch return error.MissingMtpHead;
     var stage = cp.Stage{ .device = device };
     defer stage.deinit();
     const ws: widths.Widths = .{ .allocator = w.allocator, .layers = &.{}, .embed = widths.uniform, .head = widths.uniform };

@@ -32,9 +32,9 @@ pub fn put(a: std.mem.Allocator, out: *json.Object, model_type: []const u8) !voi
 /// Qwen 3.5, 3.6, 27B, SenseNova-Loop, Qwen 4 and Flash-Next: thinking set (generation_config) and instruct set.
 pub fn hasInstruct(model_type: []const u8) bool {
     for ([_][]const u8{
-        "qwen3_5",   "qwen3_5_text",   "qwen3_5_moe",        "qwen3_5_moe_text",
-        "qwen4",     "qwen4_text",     "qwen4_exp",          "qwen4_exp_text",
-        "qwen4_moe", "qwen4_moe_text", "qwen3_8_flash_next", "sensenova_loop",
+        "qwen3_5",        "qwen3_5_text",       "qwen3_5_moe",    "qwen3_5_moe_text", "minicpmo",
+        "qwen4",          "qwen4_text",         "qwen4_exp",      "qwen4_exp_text",   "qwen4_moe",
+        "qwen4_moe_text", "qwen3_8_flash_next", "sensenova_loop",
     }) |t| {
         if (std.mem.eql(u8, model_type, t)) return true;
     }
