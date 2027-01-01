@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server & templates: harden tool-schema `$ref` cycle/sibling handling, triple-quoted tool call streaming, and Unicode Jinja `lower`/`upper` filters.
+
 - LoRA merge: support dense model merging with language_model prefix rewrite and exact-pair priority. Thanks to @mrv777.
 
 - Metal (FITQ 2.0): add exact-rounded core and Metal 4.0 NAX path with host CPU reference tests and split-K bounds. Thanks to @EugeneClaw.
