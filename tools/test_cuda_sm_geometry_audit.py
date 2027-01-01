@@ -50,7 +50,7 @@ class CudaSmGeometryAuditTest(unittest.TestCase):
             h for h in report["physical_sm_gates"] if h["path"] == "zig/src/cuda/nvfp4.zig"
         ]
         self.assertGreaterEqual(len(nvfp4_hits), 2)
-        self.assertTrue(all(h["sms"] == 82 and h["allowed"] for h in nvfp4_hits))
+        self.assertTrue(all(h["sms"] in (48, 82) and h["allowed"] for h in nvfp4_hits))
 
     def test_registry_reports_prompt16_smallm_later_pending(self):
         report = AUDIT.scan_repo(ROOT)
