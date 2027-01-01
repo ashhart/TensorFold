@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enforce full prompt-cache key and state integrity checks on restore, rewind, and offloaded lookup (#12976)
+
 - build: install the grammar shared library beside dev server binaries
 
 - CUDA CI: add MoE grouped-launch audit tool across model families (#13056).
