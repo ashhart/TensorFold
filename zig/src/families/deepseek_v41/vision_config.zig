@@ -1,5 +1,6 @@
 //! Backend-neutral DeepSeek-V4.1 vision config, tensor manifest budget, and text-only draft fallback.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadConfig);
 const Pack = @import("pack.zig").Pack;
 const DType = @import("pack.zig").DType;
 const prep = @import("vision_prep.zig");
@@ -92,13 +93,8 @@ fn optU32(obj: std.json.ObjectMap, key: []const u8) !?u32 {
 }
 
 fn optF64(obj: std.json.ObjectMap, key: []const u8) !?f64 {
-    const val = obj.get(key) orelse return null;
-    return switch (val) {
-        .null => null,
-        .integer => |i| @floatFromInt(i),
-        .float => |f| if (std.math.isFinite(f)) f else error.BadConfig,
-        else => error.BadConfig,
-    };
+    const out = (try cf.maybeFloat(obj, key, .absent)) orelse return null;
+    return if (std.math.isFinite(out)) out else error.BadConfig;
 }
 
 /// Device byte budget and tensor count for a validated DeepSeek-V4.1 vision tower pack.

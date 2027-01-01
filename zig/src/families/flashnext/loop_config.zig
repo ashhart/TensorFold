@@ -1,5 +1,6 @@
 //! Loop adapter sidecar parsing and validation.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadLoopConfig);
 pub const Error = error{ BadLoopConfig, UnsupportedLoopMode, BadLoopCdOmega, BadLoopCdRef, BadLoopCdRmsMatch, BadLoopCdThinking };
 
 /// The base model's widths the overlay is checked against (Flash Next: 48 layers, 2,560 wide, 4 streams).
@@ -74,11 +75,7 @@ pub fn uintOf(v: std.json.Value) ?usize {
 }
 
 fn floatOf(v: std.json.Value) ?f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => null,
-    };
+    return cf.float(v) catch null;
 }
 
 fn readInto(o: std.json.ObjectMap, c: *Config) Error!void {
@@ -88,10 +85,7 @@ fn readInto(o: std.json.ObjectMap, c: *Config) Error!void {
     if (o.get("lora_alpha")) |v| c.lora_alpha = @floatCast(floatOf(v) orelse return error.BadLoopConfig);
     if (o.get("t_max")) |v| c.t_max = if (v == .null) null else uintOf(v) orelse return error.BadLoopConfig;
     if (o.get("num_passes")) |v| c.num_passes = if (v == .null) null else uintOf(v) orelse return error.BadLoopConfig;
-    if (o.get("per_pass_conditioning")) |v| c.per_pass = switch (v) {
-        .bool => |b| b,
-        else => return error.BadLoopConfig,
-    };
+    c.per_pass = try cf.optFlag(o, "per_pass_conditioning", .refused, c.per_pass);
     if (o.get("mode")) |v| {
         if (v != .string or !std.mem.eql(u8, v.string, "gated_workspace")) return error.UnsupportedLoopMode;
     }
@@ -103,14 +97,8 @@ fn readInto(o: std.json.ObjectMap, c: *Config) Error!void {
         if (v != .string) return error.BadLoopCdRef;
         c.cd_ref_first = if (std.mem.eql(u8, v.string, "first")) true else if (std.mem.eql(u8, v.string, "prev")) false else return error.BadLoopCdRef;
     }
-    if (o.get("loop_cd_rms_match")) |v| c.cd_rms_match = switch (v) {
-        .bool => |b| b,
-        else => return error.BadLoopCdRmsMatch,
-    };
-    if (o.get("loop_cd_thinking")) |v| c.cd_thinking = switch (v) {
-        .bool => |b| b,
-        else => return error.BadLoopCdThinking,
-    };
+    c.cd_rms_match = cf.optFlag(o, "loop_cd_rms_match", .refused, c.cd_rms_match) catch return error.BadLoopCdRmsMatch;
+    c.cd_thinking = cf.optFlag(o, "loop_cd_thinking", .refused, c.cd_thinking) catch return error.BadLoopCdThinking;
 }
 
 /// The sidecar `<ckpt>.json`, keys top-level (Strata) or under `loop_config` (published; nested wins).
