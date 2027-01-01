@@ -7,6 +7,7 @@ const wts = @import("cuda_weights.zig");
 const kern = @import("cuda_kernels.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
+const l2_persist = cuda.memory_receipt.l2_persist;
 
 /// Rows a prompt chunk takes.
 pub const prompt_rows = 1024;
@@ -210,7 +211,14 @@ pub const Model = struct {
         @memset(m.caps, if (m.paged) 0 else m.context);
         try m.d.check(m.d.api.cuMemcpyHtoDAsync_v2(m.table, m.ids.ptr, m.ids.len * 4, s.handle), "cuMemcpyHtoDAsync");
         try (DeviceBuffer{ .d = m.d, .ptr = m.states, .len = m.slots * slot_elems * 2, .borrowed = true }).fill8(0, s.handle);
+        const span = m.recurrentSpan();
+        _ = l2_persist.apply(m.d, s, span.ptr, span.bytes);
         try s.synchronize();
+    }
+
+    /// Contiguous short-conv recurrent state span across all active slots (240 KiB/slot).
+    pub fn recurrentSpan(m: *const Model) l2_persist.Span {
+        return l2_persist.slotSpan(m.states, slot_elems * 2, m.slots);
     }
 
     fn build(m: *Model, s: cuda.Stream) !void {
@@ -349,4 +357,24 @@ test "leases map a slot's pages in position order; its reach ends at them; an id
     try std.testing.expect(pool.idle() and pool.available() == 16);
     try std.testing.expectError(error.BadChain, m.note(0, &.{16}, 0));
     try std.testing.expectError(error.BadChain, m.note(0, &.{ 1, 2, 3, 4, 5 }, 0));
+}
+
+test "LFM2.5-MoE L2 persistence: multi-slot conv states pin on both sm_120 and sm_121 GB10" {
+    const MiB: usize = 1024 * 1024;
+    const rtx: l2_persist.Caps = .{ .l2_bytes = 96 * MiB, .max_persisting = 64 * MiB, .max_window = 128 * MiB };
+    const spark: l2_persist.Caps = .{ .l2_bytes = 24 * MiB, .max_persisting = 18 * MiB, .max_window = 64 * MiB };
+    var m: Model = undefined;
+    m.states = 0x6000_0000;
+    for ([_]usize{ 1, 16, 32 }) |slots| {
+        m.slots = slots;
+        const sp = m.recurrentSpan();
+        try std.testing.expectEqual(slots * slot_elems * 2, sp.bytes);
+        try std.testing.expectEqual(@as(f32, 1.0), l2_persist.computePlan(rtx, sp.ptr, sp.bytes).?.hit_ratio);
+        try std.testing.expectEqual(@as(f32, 1.0), l2_persist.computePlan(spark, sp.ptr, sp.bytes).?.hit_ratio);
+    }
+    // 64 slots (~15 MiB) exceeds GB10's 12 MiB cap, while RTX 6000 pins whole.
+    m.slots = 64;
+    const wide = m.recurrentSpan();
+    try std.testing.expectEqual(@as(f32, 1.0), l2_persist.computePlan(rtx, wide.ptr, wide.bytes).?.hit_ratio);
+    try std.testing.expectEqual(l2_persist.Outcome.skipped_oversized_for_small_l2, l2_persist.classify(spark, wide.ptr, wide.bytes).outcome);
 }

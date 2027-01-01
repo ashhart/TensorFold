@@ -7,6 +7,7 @@ const platform = @import("sys");
 
 const Engine = engine.Engine;
 const DeviceBuffer = cuda.DeviceBuffer;
+const l2_persist = cuda.memory_receipt.l2_persist;
 const recurrent = @import("cuda_recurrent.zig");
 const kept_rows = @import("cuda_keep.zig");
 const lane = @import("cuda_cache_lane.zig");
@@ -242,6 +243,7 @@ pub const Cache = struct {
         if (!adaptive) try log.fill8(0, e.stream.handle);
         if (tap) |t| try t.fill8(0, e.stream.handle);
         try e.stream.synchronize();
+        _ = l2_persist.apply(e.d, e.stream, state.ptr, state.len);
         const scratch = if (adaptive) recurrent.bound(e) else 0;
         e.rec_scratch.cap += scratch;
         var c: Cache = .{ .owner = if (adaptive) &e.rec_scratch else null, .scratch = scratch, .state = state, .before = before, .kv = kv, .paged = paged, .tap = tap, .states = states, .log = log, .cap = cap, .logits = logits };
@@ -267,6 +269,13 @@ pub const Cache = struct {
         self.delta = 0;
         if (self.pieces) |x| return lane.zero(x, e);
         try self.state.fill8(0, e.stream.handle);
+        _ = l2_persist.apply(e.d, e.stream, self.state.ptr, self.state.len);
+    }
+
+    /// Contiguous device span of this cache's hot GDN recurrent and conv slab (empty when split across pieces).
+    pub fn recurrentSpan(self: *const Cache) l2_persist.Span {
+        if (self.pieces != null or self.state.ptr == 0 or self.state.len == 0) return .{};
+        return .{ .ptr = self.state.ptr, .bytes = self.state.len };
     }
 
     pub fn deinit(self: *Cache, gpa: std.mem.Allocator) void {
@@ -461,4 +470,31 @@ test "Qwen share faults: a forward joins only when two parts' paged caches start
     try std.testing.expect(anyShares(all[0..]) and anyShares(all[0..2]));
     // a later page in common, no table, or the first page's holder alone in the forward: no join
     try std.testing.expect(!anyShares(all[1..]) and !anyShares(all[0..1]) and !anyShares(&[_]P{ all[0], all[2], all[3] }));
+}
+
+test "Qwen3.5 L2 persistence: contiguous GDN state spans pin on sm_120 and compact models pin on sm_121" {
+    const MiB: usize = 1024 * 1024;
+    const rtx: l2_persist.Caps = .{ .l2_bytes = 96 * MiB, .max_persisting = 64 * MiB, .max_window = 128 * MiB };
+    const spark: l2_persist.Caps = .{ .l2_bytes = 24 * MiB, .max_persisting = 18 * MiB, .max_window = 64 * MiB };
+
+    // Compact Qwen3.5 (e.g. 9B, 8 MiB GDN state): pins on both RTX PRO 6000 and DGX Spark GB10.
+    var compact: Cache = undefined;
+    compact.pieces = null;
+    compact.state = .{ .d = undefined, .ptr = 0x1000_0000, .len = 8 * MiB, .borrowed = true };
+    const cs = compact.recurrentSpan();
+    try std.testing.expectEqual(@as(usize, 8 * MiB), cs.bytes);
+    try std.testing.expectEqual(@as(f32, 1.0), l2_persist.computePlan(rtx, cs.ptr, cs.bytes).?.hit_ratio);
+    try std.testing.expectEqual(@as(f32, 1.0), l2_persist.computePlan(spark, cs.ptr, cs.bytes).?.hit_ratio);
+
+    // Large Qwen3.5-35B-A3B (60 MiB GDN state): pins whole on RTX PRO 6000, skips on GB10 24 MiB L2.
+    var moe35b = compact;
+    moe35b.state.len = 60 * MiB;
+    const ms = moe35b.recurrentSpan();
+    try std.testing.expectEqual(@as(usize, 60 * MiB), l2_persist.computePlan(rtx, ms.ptr, ms.bytes).?.persist_bytes);
+    try std.testing.expectEqual(l2_persist.Outcome.skipped_oversized_for_small_l2, l2_persist.classify(spark, ms.ptr, ms.bytes).outcome);
+
+    // Paged piece-backed lane has no single contiguous state slab to pin.
+    var pieced = compact;
+    pieced.pieces = .{ .base = 0x2000_0000, .ids = &.{}, .page = 4096 };
+    try std.testing.expectEqual(l2_persist.Span{}, pieced.recurrentSpan());
 }
