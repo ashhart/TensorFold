@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Build zig_cache_restat test fixtures for Zig baseline CPU so cache keys stay deterministic across heterogeneous cores (#12951)
+
 - Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)
 
 - Place alignas before __shared__ in HIP DFlash2 kernels and add a source-tree order check (#12960)
