@@ -122,9 +122,9 @@ FQ_DEV void fwht_hi(float (&x)[E], int t, int nt, float* bsm) {
 
 // Row `row` of in[ldi] (signs isign + sidx[row] sstride) by threads tid < nt (named barrier 1) -> xq, xamax, xsum.
 template <int E, int BS>
-FQ_DEV void rot_row(size_t row, int tid, int nt, const uint16_t* in, int ldi, int D, const uint32_t* __restrict__ isign,
-                    const int* __restrict__ sidx, int sstride, int8_t* __restrict__ xq, int ldq, float* __restrict__ xamax,
-                    int* __restrict__ xsum) {
+FQ_DEV void rot_row(size_t row, int tid, int nt, const uint16_t* in, int ldi, int D, const uint32_t* isign,
+                    const int* sidx, int sstride, int8_t* xq, int ldq, float* xamax,
+                    int* xsum) {
     static_assert(E >= 8 && E % 8 == 0, "rotation geometry");
     constexpr bool TX = rot_tx<E, BS>();
     // HX: thread t of block b ends holding the block's values 32 E k + t (fwht_hi); D is whole blocks, nt * E = D
@@ -320,8 +320,8 @@ constexpr int ROT_SPREAD_SLOTS = 32;
 
 // rot_row's bits for row `row` of D = nb BS values spread over nb CTAs, one a Hadamard block (`blk`; BS / E threads,
 template <int E, int BS>
-FQ_DEV void rot_spread(int row, int blk, int nb, int tid, const uint16_t* in, int ldi, const uint32_t* __restrict__ isign,
-                       int8_t* __restrict__ xq, int ldq, float* __restrict__ xamax, int* __restrict__ xsum, unsigned* scr) {
+FQ_DEV void rot_spread(int row, int blk, int nb, int tid, const uint16_t* in, int ldi, const uint32_t* isign,
+                       int8_t* xq, int ldq, float* xamax, int* xsum, unsigned* scr) {
     static_assert(E >= 8 && E % 8 == 0 && !rot_tx<E, BS>(), "spread geometry");
     constexpr int NT = BS / E, NW = (NT + 31) / 32, W = 32 * E;
     constexpr bool HX = rot_hx<E, BS>();

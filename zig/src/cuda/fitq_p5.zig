@@ -1,5 +1,6 @@
 //! Extended FITQ CUDA kernels: pipelined plain8, M=1 fused rot+decode, 4-warp prefill, multi-sign rot.
 const std = @import("std");
+const abi = @import("abi.zig");
 const Driver = @import("driver.zig").Driver;
 const Module = @import("module.zig").Module;
 const Function = @import("module.zig").Function;
@@ -42,9 +43,17 @@ pub fn pre4w64Splits(ntiles: u32, kt: u32, sms: u32, max_slices: u32) u32 {
     return @max(sp, 1);
 }
 
+fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     sms: u32 = 0,
     smem_optin: u32 = 0,
+    pdl: bool = false,
     plain8_hp_fns: [2]Function = undefined,
     plain8_hp_grid: [2]u32 = .{ 0, 0 },
     rot_multi_512_fn: Function = undefined,
@@ -71,6 +80,7 @@ pub const Kernels = struct {
         var p: Kernels = undefined;
         p.sms = sms;
         p.smem_optin = smem_optin;
+        p.pdl = dependentLaunches(d);
         inline for (.{ "", "_sums" }, 0..) |suffix, v| {
             const f = try dec_mod.function("tf_fitq_dec_plain8_hp_1" ++ suffix);
             p.plain8_hp_fns[v] = f;
@@ -118,7 +128,7 @@ pub const Kernels = struct {
     pub fn produceMulti512(p: *const Kernels, s: Stream, m: host.RotMulti256, rows: u32) !void {
         if (rows == 0 or m.n <= 0 or m.n > 4) return;
         const d: u32 = @intCast(m.d);
-        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = @intCast(m.n), .z = 1 }, .block = .{ .x = host.rotThreads(d, 8) }, .shared = host.rotShared(d, 512, 8) };
+        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = @intCast(m.n), .z = 1 }, .block = .{ .x = host.rotThreads(d, 8) }, .shared = host.rotShared(d, 512, 8), .pdl = p.pdl };
         var a: launch.Args = .{};
         a.add(m);
         try launch.launch(p.rot_multi_512_fn, cfg, s, &a);
@@ -129,7 +139,7 @@ pub const Kernels = struct {
         if (rows == 0) return;
         var a: launch.Args = .{};
         inline for (.{ in, @as(i32, @intCast(ldi)), @as(i32, 4096), signs, @as(u64, 0), @as(i32, 0), x.xq, @as(i32, @intCast(x.ldx)), x.amax, x.sum }) |v| a.add(v);
-        try launch.launch(p.rot_2048_16_4k_fn, .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = 256 }, .shared = 16384 }, s, &a);
+        try launch.launch(p.rot_2048_16_4k_fn, .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = 256 }, .shared = 16384, .pdl = p.pdl }, s, &a);
     }
 
     pub fn launchPlain8Hp(p: *const Kernels, s: Stream, v: usize, total_units: u32, a: *launch.Args) !void {
@@ -289,4 +299,45 @@ test "fitq_p5: pre4w64Splits scales dynamically across 74 / 82 / 108 SMs" {
     try t.expectEqual(@as(u32, 1), pre4w64Splits(96, 32, 74, 384));
     try t.expectEqual(@as(u32, 1), pre4w64Splits(128, 32, 82, 492));
     try t.expectEqual(@as(u32, 1), pre4w64Splits(192, 32, 108, 648));
+}
+
+test "fitq_p5: multi-512 and 2048-4k producers emit PDL only when enabled" {
+    const Mock = struct {
+        var plain: usize = 0;
+        var pdl: usize = 0;
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.attrs) |attrs| for (attrs[0..cfg.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const s: Stream = .{ .d = &d, .handle = null };
+    var p: Kernels = .{};
+    p.rot_multi_512_fn = f;
+    p.rot_2048_16_4k_fn = f;
+    const rm: host.RotMulti256 = .{ .in = .{ 16, 0, 0, 0 }, .isign = .{ 32, 0, 0, 0 }, .xq = .{ 64, 0, 0, 0 }, .xamax = .{ 128, 0, 0, 0 }, .xsum = .{ 192, 0, 0, 0 }, .n = 1, .ldi = 512, .d = 512, .ldq = 512 };
+    const x: host.Rows = .{ .xq = 64, .ldx = 4096, .amax = 128, .sum = 192 };
+
+    Mock.plain = 0;
+    Mock.pdl = 0;
+    p.pdl = true;
+    try p.produceMulti512(s, rm, 1);
+    try p.produce2048_4k(s, 16, 4096, 32, x, 1);
+    try std.testing.expectEqual(@as(usize, 2), Mock.pdl);
+    try std.testing.expectEqual(@as(usize, 0), Mock.plain);
+
+    p.pdl = false;
+    try p.produceMulti512(s, rm, 1);
+    try p.produce2048_4k(s, 16, 4096, 32, x, 1);
+    try std.testing.expectEqual(@as(usize, 2), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 2), Mock.pdl);
 }

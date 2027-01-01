@@ -1,5 +1,6 @@
 //! FITQ A8 CUDA kernels (fitq_*.cu): repack, produce, decode (1..128 rows), prompt, expandRows, fuse.
 const std = @import("std");
+const abi = @import("abi.zig");
 const Driver = @import("driver.zig").Driver;
 const Module = @import("module.zig").Module;
 const Function = @import("module.zig").Function;
@@ -89,6 +90,14 @@ pub fn rowsBytes(rows: usize, k: u32) usize {
     return rows * host.rowPitch(k) + 2 * rows * 4;
 }
 
+/// Whether the current context's device supports Hopper+ programmatic dependent launches (sm_90+).
+pub fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     load_mod: Module,
     rot_mod: Module,
@@ -133,6 +142,7 @@ pub const Kernels = struct {
     sms: u32,
     smem_optin: u32,
     rot_static_max: u32,
+    pdl: bool = false,
     p5k: p5.Kernels,
 
     /// Loads the five embedded FITQ images (owned: call unload), resolves all kernels, and configures opt-in smem.
@@ -185,13 +195,13 @@ pub const Kernels = struct {
             const nb = d / rot_in;
             var a: launch.Args = .{};
             inline for (.{ in, @as(i32, @intCast(ldi)), @as(i32, @intCast(nb)), signs, x.xq, @as(i32, @intCast(x.ldx)), x.amax, x.sum, spread }) |v| a.add(v);
-            const cfg: launch.Config = .{ .grid = .{ .x = rows * nb, .y = 1, .z = 1 }, .block = .{ .x = rot_in / se }, .shared = host.rotSpreadShared(rot_in, se) };
+            const cfg: launch.Config = .{ .grid = .{ .x = rows * nb, .y = 1, .z = 1 }, .block = .{ .x = rot_in / se }, .shared = host.rotSpreadShared(rot_in, se), .pdl = k.pdl };
             return launch.launch(k.rot_spread_fns[@intFromBool(rot_in == 2048)], cfg, s, &a);
         }
         const f = k.rot_fns[b][slot(e)] orelse return error.FitqShape;
         var a: launch.Args = .{};
         inline for (.{ in, @as(i32, @intCast(ldi)), @as(i32, @intCast(d)), signs, sidx, @as(i32, @intCast(sstride)), x.xq, @as(i32, @intCast(x.ldx)), x.amax, x.sum }) |v| a.add(v);
-        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = host.rotThreads(d, e) }, .shared = host.rotShared(d, rot_in, e) };
+        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = host.rotThreads(d, e) }, .shared = host.rotShared(d, rot_in, e), .pdl = k.pdl };
         try launch.launch(f, cfg, s, &a);
     }
 
@@ -202,7 +212,7 @@ pub const Kernels = struct {
         if (d % 256 != 0 or m.ldi < m.d or m.ldq < @as(i32, @intCast(host.rowPitch(d)))) return error.FitqShape;
         var a: launch.Args = .{};
         a.add(m);
-        try launch.launch(k.rot_multi_256_fn, .{ .grid = .{ .x = rows, .y = @intCast(m.n), .z = 1 }, .block = .{ .x = host.rotThreads(d, 8) } }, s, &a);
+        try launch.launch(k.rot_multi_256_fn, .{ .grid = .{ .x = rows, .y = @intCast(m.n), .z = 1 }, .block = .{ .x = host.rotThreads(d, 8) }, .pdl = k.pdl }, s, &a);
     }
 
     pub fn splitShape(k: *const Kernels, code: Code, ntx: u32) struct { slots: u32, min_kts: u32 } {
@@ -509,6 +519,75 @@ test "fitq: every wrapper entry point compiles against the launch API" {
     _ = fuse;
     _ = moe;
     _ = dense;
+    _ = p5;
     _ = p5.rf;
     std.testing.refAllDecls(Kernels);
+}
+
+test "fitq: producer launches emit PDL only when enabled on sm_90+" {
+    const Mock = struct {
+        var ctx_res: abi.Result = abi.success;
+        var major: c_int = 12;
+        var plain: usize = 0;
+        var pdl: usize = 0;
+        fn ctxDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev.* = 0;
+            return ctx_res;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.attrs) |attrs| for (attrs[0..cfg.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    try std.testing.expect(dependentLaunches(&d));
+    Mock.major = 8;
+    try std.testing.expect(!dependentLaunches(&d));
+    Mock.ctx_res = abi.error_not_ready;
+    try std.testing.expect(!dependentLaunches(&d));
+
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const s: Stream = .{ .d = &d, .handle = null };
+    var k: Kernels = undefined;
+    k.rot_fns = @splat(@splat(null));
+    k.sms = 48;
+    k.smem_optin = 98304;
+    k.rot_static_max = 0;
+    k.pdl = false;
+    k.rot_fns[std.math.log2_int(u32, 2048)][slot(16)] = f;
+    k.rot_spread_fns = .{ f, f };
+    k.rot_multi_256_fn = f;
+    const x: Rows = .{ .xq = 64, .ldx = 2048, .amax = 128, .sum = 192 };
+    const x6: Rows = .{ .xq = 64, .ldx = 6144, .amax = 128, .sum = 192 };
+    const rm: host.RotMulti256 = .{ .in = .{ 16, 0, 0, 0 }, .isign = .{ 32, 0, 0, 0 }, .xq = .{ 64, 0, 0, 0 }, .xamax = .{ 128, 0, 0, 0 }, .xsum = .{ 192, 0, 0, 0 }, .n = 1, .ldi = 256, .d = 256, .ldq = 256 };
+
+    Mock.plain = 0;
+    Mock.pdl = 0;
+    k.pdl = true;
+    try k.produce(s, 16, 2048, 2048, 2048, 32, 0, 0, x, 1, 0);
+    try k.produce(s, 16, 6144, 6144, 2048, 32, 0, 0, x6, 1, 256);
+    try k.produceMulti256(s, rm, 1);
+    try std.testing.expectEqual(@as(usize, 3), Mock.pdl);
+    try std.testing.expectEqual(@as(usize, 0), Mock.plain);
+
+    k.pdl = false;
+    try k.produce(s, 16, 2048, 2048, 2048, 32, 0, 0, x, 1, 0);
+    try k.produce(s, 16, 6144, 6144, 2048, 32, 0, 0, x6, 1, 256);
+    try k.produceMulti256(s, rm, 1);
+    try std.testing.expectEqual(@as(usize, 3), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 3), Mock.pdl);
 }
