@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: reject corrupt media job records and fix result-byte accounting
+
 - web,docs: remove retired lossy settings references and scrub legacy keys on load
 
 - tools: add NemoChonk CUDA roofline bandwidth gap analyzer with chip-tier peak lookup
