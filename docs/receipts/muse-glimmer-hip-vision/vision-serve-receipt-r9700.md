@@ -1,7 +1,7 @@
 # Muse Glimmer 1.5 HIP `--vision` Live Server Receipt (`r9700-gfx1201`)
 
 Machine-readable record: [`vision-serve-receipt-r9700.json`](./vision-serve-receipt-r9700.json).
-Text serving non-regression & DFlash-2 speedup receipt: [`perf-receipt-r9700.json`](./perf-receipt-r9700.json).
+Text serving non-regression & DFlash-2 speedup receipt: [`vision-dflash-receipt-r9700.json`](./vision-dflash-receipt-r9700.json).
 
 ## Exact-Head Provenance
 
