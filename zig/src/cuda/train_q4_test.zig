@@ -19,6 +19,7 @@ const Rig = struct {
         const f: Module.Function = .{ .d = &x.d, .handle = @ptrFromInt(16) };
         x.k.fq = @splat(f);
         x.k.ft = @splat(f);
+        x.k.pdl = false;
         launches = 0;
     }
     fn ops(x: *Rig) q.Ops {

@@ -15,6 +15,7 @@ test "GDN gate launch: default sigmoid and explicit SiLU retain their C argument
     var k: gt.Kernels = undefined;
     const f: Function = .{ .d = &d, .handle = @ptrFromInt(16) };
     k.fns = @splat(f);
+    k.pdl = false;
     const ops: gt.Ops = .{ .k = &k, .s = .{ .d = &d, .handle = null } };
     const sc = gt.Scratch.carve(4096, 2, 16, 48, 5120);
     try ops.normBack(1, 2, sc, .init(2, 16, 48), 1e-6);

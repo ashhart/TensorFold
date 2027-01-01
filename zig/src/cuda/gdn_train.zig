@@ -1,5 +1,6 @@
 //! Shared Gated DeltaNet backward for Living Weights, with each family's output gate (gdn_train.cu).
 const std = @import("std");
+const abi = @import("abi.zig");
 const driver = @import("driver.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -77,15 +78,24 @@ fn index(comptime list: []const [:0]const u8, comptime name: []const u8) usize {
     @compileError("no kernel " ++ name);
 }
 
+/// Whether the current context's device supports Hopper+ programmatic dependent launches (sm_90+).
+pub fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     module: Module,
     train: Module,
     fns: [names.len]Function,
     train_fns: [train_names.len]Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
-        var k: Kernels = .{ .module = try Module.load(d, kernels.gdn_train), .train = undefined, .fns = undefined, .train_fns = undefined };
+        var k: Kernels = .{ .module = try Module.load(d, kernels.gdn_train), .train = undefined, .fns = undefined, .train_fns = undefined, .pdl = dependentLaunches(d) };
         errdefer k.module.unload();
         k.train = try Module.load(d, kernels.train);
         errdefer k.train.unload();
@@ -189,7 +199,7 @@ pub const Ops = struct {
     q4: ?Product = null, // backwardAll's projections through the family's own product (null: productWith)
 
     fn go(o: Ops, comptime name: []const u8, grid: [3]u32, block: u32, args: *Args) !void {
-        try launch_.launch(o.k.fns[index(&names, name)], .{ .grid = .{ .x = grid[0], .y = grid[1], .z = grid[2] }, .block = .{ .x = block } }, o.s, args);
+        try launch_.launch(o.k.fns[index(&names, name)], .{ .grid = .{ .x = grid[0], .y = grid[1], .z = grid[2] }, .block = .{ .x = block }, .pdl = o.k.pdl }, o.s, args);
     }
 
     fn goTrain(o: Ops, comptime name: []const u8, grid: [3]u32, block: u32, args: *Args) !void {
@@ -387,6 +397,57 @@ test "Trainer admission: one shared GDN descriptor accepts both group sizes and 
     layer.nk = 16;
     layer.out_proj.group = 63;
     try std.testing.expectError(error.BadGdnShape, validate(layer, 512));
+}
+
+test "gdn_train: PDL wires gdn_train.cu launches on sm_90+ while keeping train.cu launches plain" {
+    const Mock = struct {
+        var ctx_res: abi.Result = abi.success;
+        var major: c_int = 12;
+        var plain: usize = 0;
+        var pdl: usize = 0;
+        fn ctxDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev.* = 0;
+            return ctx_res;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg.attrs) |attrs| for (attrs[0..cfg.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    try std.testing.expect(dependentLaunches(&d));
+    Mock.major = 8;
+    try std.testing.expect(!dependentLaunches(&d));
+    Mock.ctx_res = abi.error_not_ready;
+    try std.testing.expect(!dependentLaunches(&d));
+
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var k: Kernels = .{ .module = .{ .d = &d, .handle = null }, .train = .{ .d = &d, .handle = null }, .fns = @splat(f), .train_fns = @splat(f), .pdl = true };
+    const o: Ops = .{ .k = &k, .s = .{ .d = &d, .handle = null } };
+    const sc = Scratch.carve(4096, 2, 16, 48, 5120);
+    Mock.plain = 0;
+    Mock.pdl = 0;
+    try o.normBack(1, 2, sc, .init(2, 16, 48), 1e-6);
+    try std.testing.expectEqual(@as(usize, 1), Mock.pdl);
+    try std.testing.expectEqual(@as(usize, 0), Mock.plain);
+    k.pdl = false;
+    try o.normBack(1, 2, sc, .init(2, 16, 48), 1e-6);
+    try std.testing.expectEqual(@as(usize, 1), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 1), Mock.pdl);
 }
 
 test {

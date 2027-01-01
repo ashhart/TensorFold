@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "common/reduce.cuh"
 #include "common/act.cuh"
+#include "common/l2_policy.cuh"
 #include "common/qmm_frag.cuh"
 
 typedef __nv_bfloat16 bf16;
@@ -27,8 +28,8 @@ using tf_common::silu_grad;
 
 // C [M, N] (+)= A [M, K] W, W 4-bit [K, N]: tf_train_gemm's tiles, A and W in bf16; split z writes partial C + z M N.
 template <typename TA>
-__device__ __forceinline__ void gemm_q4(const TA* __restrict__ A, const unsigned* __restrict__ W, const bf16* __restrict__ S,
-                                        const bf16* __restrict__ B, float* __restrict__ C, int M, int N, int K, int lda, int ldc,
+__device__ __forceinline__ void gemm_q4(const TA* A, const unsigned* W, const bf16* S,
+                                        const bf16* B, float* C, int M, int N, int K, int lda, int ldc,
                                         int accumulate, int kchunk) {
     __shared__ __align__(16) bf16 As[64][40];
     __shared__ __align__(16) bf16 Bs[64][40];  // W's tile transposed: [n][k]
@@ -117,6 +118,8 @@ __device__ __forceinline__ void gemm_q4(const TA* __restrict__ A, const unsigned
 extern "C" __global__ void __launch_bounds__(128) tf_q4_back(const float* A, const unsigned* W, const bf16* S, const bf16* B,
                                                                float* C, int M, int N, int K, int lda, int ldc, int accumulate,
                                                                int kchunk) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     gemm_q4<float>(A, W, S, B, C, M, N, K, lda, ldc, accumulate, kchunk);
 }
 
@@ -124,11 +127,15 @@ extern "C" __global__ void __launch_bounds__(128) tf_q4_back(const float* A, con
 extern "C" __global__ void __launch_bounds__(128) tf_q4_back_bf(const bf16* A, const unsigned* W, const bf16* S, const bf16* B,
                                                                   float* C, int M, int N, int K, int lda, int ldc, int accumulate,
                                                                   int kchunk) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     gemm_q4<bf16>(A, W, S, B, C, M, N, K, lda, ldc, accumulate, kchunk);
 }
 
 // C [M, N] (rows ldc apart) (+)= the split products' partials [splits, M, N], summed in split order.
 extern "C" __global__ void tf_q4_sum_parts(const float* parts, int splits, int M, int N, float* C, int ldc, int accumulate) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (long long)M * N) return;
     float s = 0;
@@ -155,6 +162,8 @@ extern "C" __global__ void __launch_bounds__(64) tf_q4_experts_mm(const float* x
                                                                  const unsigned* w2, const bf16* s2, const bf16* b2,
                                                                  const unsigned* tiles, const int* offsets, float* y, int pairs,
                                                                  int n_in, int k_out, int routed, int accumulate) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     __shared__ float xs[16][33];
     __shared__ __align__(16) float ws[32][64];
     const int e = (int)tiles[2 * blockIdx.y], r0 = (int)tiles[2 * blockIdx.y + 1];
@@ -210,6 +219,8 @@ extern "C" __global__ void __launch_bounds__(64) tf_q4_experts_nt(const bf16* x,
                                                                  const unsigned* w2, const bf16* s2, const bf16* b2,
                                                                  const unsigned* tiles, const int* offsets, float* y, int ldy,
                                                                  int col0, int pairs, int k_in, int n_out, int routed) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     __shared__ float xs[16][33];
     __shared__ __align__(16) float ws[32][68];  // [k][n]
     const int e = (int)tiles[2 * blockIdx.y], r0 = (int)tiles[2 * blockIdx.y + 1];
@@ -281,6 +292,8 @@ extern "C" __global__ void __launch_bounds__(64) tf_q4_experts_nt_packed(const b
                                                                         const unsigned* w, int stack, int half,
                                                                         const unsigned* tiles, const int* offsets, float* y, int ldy,
                                                                         int col0, int pairs, int k_in, int n_out, int routed) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     __shared__ float xs[16][33];
     __shared__ __align__(16) float ws[32][68];  // [k][n]
     const int e = (int)tiles[2 * blockIdx.y], r0 = (int)tiles[2 * blockIdx.y + 1];
@@ -327,6 +340,8 @@ extern "C" __global__ void __launch_bounds__(64) tf_q4_experts_mm_packed(const f
                                                                         const unsigned* w, int stack, int half,
                                                                         const unsigned* tiles, const int* offsets, float* y, int pairs,
                                                                         int n_in, int k_out, int routed, int accumulate) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     __shared__ float xs[16][33];
     __shared__ __align__(16) float ws[32][64];
     const int e = (int)tiles[2 * blockIdx.y], r0 = (int)tiles[2 * blockIdx.y + 1];
@@ -378,6 +393,8 @@ extern "C" __global__ void __launch_bounds__(64) tf_q4_experts_mm_packed(const f
 // Pair s's SwiGLU undone from dact: a[p] = dact . act (dL/d its weight), dgu = wt[p] (dact u silu'(g), dact silu(g)).
 extern "C" __global__ void __launch_bounds__(128) tf_q4_swiglu_back(const float* gu, const float* dact, const int* order,
                                                                    const float* wts, float* a, float* dgu, int width) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     __shared__ float scratch[32];
     const int s = blockIdx.x, t = threadIdx.x, p = order[s];
     const float wt = wts[p];
@@ -401,6 +418,8 @@ extern "C" __global__ void __launch_bounds__(128) tf_q4_swiglu_back(const float*
 extern "C" __global__ void __launch_bounds__(256) tf_q4_route_back(const float* logits, int nl, const int* ids, int slots,
                                                                   const float* a, const bf16* router, float* dx, int top_k,
                                                                   int shared, int dim, float* dlog) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     __shared__ float dl[17];
     __shared__ int at[17];
     const int r = blockIdx.x, t = threadIdx.x;
@@ -435,6 +454,8 @@ extern "C" __global__ void __launch_bounds__(256) tf_q4_route_back(const float* 
 
 // y[i] += x[i] for n floats.
 extern "C" __global__ void tf_q4_axpy(float* y, const float* x, int n) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const int i = blockIdx.x * 256 + threadIdx.x;
     if (i < n) y[i] += x[i];
 }

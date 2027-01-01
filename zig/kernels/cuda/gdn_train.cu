@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "common/reduce.cuh"
 #include "common/act.cuh"
+#include "common/l2_policy.cuh"
 
 typedef __nv_bfloat16 bf16;
 
@@ -85,11 +86,13 @@ __device__ __forceinline__ void update(float (&s)[4][4], const float (&kk)[4], c
 // ---- the forward for training --------------------------------------------------------------------------------------
 
 // Block (row, head), gdn_io.cu's front: heads < nk conv q and k and L2-norm them (q times DK^-0.5).
-extern "C" __global__ void __launch_bounds__(128) tf_gdn_front(const bf16* __restrict__ P, const bf16* __restrict__ hist,
-                                                               const bf16* __restrict__ cw, const float* __restrict__ a_log,
-                                                               const float* __restrict__ dt_bias, bf16* __restrict__ act,
-                                                               float* __restrict__ q, float* __restrict__ k,
-                                                               float* __restrict__ g, float* __restrict__ beta, GdnShape s) {
+extern "C" __global__ void __launch_bounds__(128) tf_gdn_front(const bf16* P, const bf16* hist,
+                                                               const bf16* cw, const float* a_log,
+                                                               const float* dt_bias, bf16* act,
+                                                               float* q, float* k,
+                                                               float* g, float* beta, GdnShape s) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const int r = blockIdx.x, head = blockIdx.y, t = threadIdx.x, warp = t >> 5, lane = t & 31;
     __shared__ float xs[2][DK];
     if (head < s.nk) {
@@ -125,10 +128,12 @@ extern "C" __global__ void __launch_bounds__(128) tf_gdn_front(const bf16* __res
 }
 
 // One value head's chain from init [nv][DV][DK] (null: zeros), SPLIT blocks of 256 threads a head.
-extern "C" __global__ void __launch_bounds__(256) tf_gdn_scan_fwd(const bf16* __restrict__ act, const float* __restrict__ q,
-                                                                  const float* __restrict__ k, const float* __restrict__ g,
-                                                                  const float* __restrict__ beta, const float* __restrict__ init,
-                                                                  bf16* __restrict__ y, float* __restrict__ ckpt, GdnShape s) {
+extern "C" __global__ void __launch_bounds__(256) tf_gdn_scan_fwd(const bf16* act, const float* q,
+                                                                  const float* k, const float* g,
+                                                                  const float* beta, const float* init,
+                                                                  bf16* y, float* ckpt, GdnShape s) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const int h = blockIdx.x / SPLIT, rb = (blockIdx.x % SPLIT) * ROWS, hk = h / (s.nv / s.nk);
     const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
     const size_t size = (size_t)DV * DK;
@@ -162,10 +167,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_gdn_scan_fwd(const bf16* __
 // ---- the backward ---------------------------------------------------------------------------------------------------
 
 // Block (row, value head): the gated RMS norm undone. dout [rows.
-extern "C" __global__ void __launch_bounds__(128) tf_gdn_norm_back(const bf16* __restrict__ y, const bf16* __restrict__ P,
-                                                                   const bf16* __restrict__ norm_w, const float* __restrict__ dout,
-                                                                   float* __restrict__ dy, float* __restrict__ dproj, GdnShape s,
+extern "C" __global__ void __launch_bounds__(128) tf_gdn_norm_back(const bf16* y, const bf16* P,
+                                                                   const bf16* norm_w, const float* dout,
+                                                                   float* dy, float* dproj, GdnShape s,
                                                                    float eps, int gate) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const int r = blockIdx.x, h = blockIdx.y, t = threadIdx.x, warp = t >> 5, lane = t & 31;
     __shared__ float ys[DV], scratch[32];
     __shared__ float rinv;
@@ -197,13 +204,15 @@ extern "C" __global__ void __launch_bounds__(128) tf_gdn_norm_back(const bf16* _
 }
 
 // One value head's chain backward, SPLIT blocks of 256 threads a head as the forward (each its 32 state rows).
-extern "C" __global__ void __launch_bounds__(256) tf_gdn_scan_back(const bf16* __restrict__ act, const float* __restrict__ q,
-                                                                   const float* __restrict__ k, const float* __restrict__ g,
-                                                                   const float* __restrict__ beta, const float* __restrict__ ckpt,
-                                                                   const float* __restrict__ dy, float* __restrict__ work,
-                                                                   float* __restrict__ dqp, float* __restrict__ dkp,
-                                                                   float* __restrict__ dact, float* __restrict__ dg,
-                                                                   float* __restrict__ dbeta, GdnShape s, int from) {
+extern "C" __global__ void __launch_bounds__(256) tf_gdn_scan_back(const bf16* act, const float* q,
+                                                                   const float* k, const float* g,
+                                                                   const float* beta, const float* ckpt,
+                                                                   const float* dy, float* work,
+                                                                   float* dqp, float* dkp,
+                                                                   float* dact, float* dg,
+                                                                   float* dbeta, GdnShape s, int from) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     constexpr int WARPS = ROWS / 4;
     __shared__ float qs[DK], ks[DK], vs[ROWS], dos[ROWS];
     __shared__ float red_q[WARPS][DK], red_k[WARPS][DK];
@@ -351,9 +360,11 @@ extern "C" __global__ void __launch_bounds__(256) tf_gdn_scan_back(const bf16* _
 }
 
 // Block (row, key head): the value heads' dq and dk shares summed in head and block order.
-extern "C" __global__ void __launch_bounds__(128) tf_gdn_qk_back(const bf16* __restrict__ act, const float* __restrict__ dqp,
-                                                                 const float* __restrict__ dkp, float* __restrict__ dact,
+extern "C" __global__ void __launch_bounds__(128) tf_gdn_qk_back(const bf16* act, const float* dqp,
+                                                                 const float* dkp, float* dact,
                                                                  GdnShape s) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     __shared__ float scratch[32];
     const int r = blockIdx.x, hk = blockIdx.y, t = threadIdx.x, per = s.nv / s.nk;
     for (int which = 0; which < 2; ++which) {
@@ -371,10 +382,12 @@ extern "C" __global__ void __launch_bounds__(128) tf_gdn_qk_back(const bf16* __r
 }
 
 // Block r, thread h: dg and dbeta (the chain blocks' shares summed) back to dproj's a and b columns.
-extern "C" __global__ void tf_gdn_gates_back(const bf16* __restrict__ P, const float* __restrict__ a_log,
-                                             const float* __restrict__ dt_bias, const float* __restrict__ g,
-                                             const float* __restrict__ dg, const float* __restrict__ dbeta,
-                                             float* __restrict__ dproj, GdnShape s) {
+extern "C" __global__ void tf_gdn_gates_back(const bf16* P, const float* a_log,
+                                             const float* dt_bias, const float* g,
+                                             const float* dg, const float* dbeta,
+                                             float* dproj, GdnShape s) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const int h = threadIdx.x, r = blockIdx.x;
     if (h >= s.nv || r >= s.rows) return;
     const size_t at = (size_t)r * s.proj + s.conv + s.nv * DV;
@@ -390,9 +403,11 @@ extern "C" __global__ void tf_gdn_gates_back(const bf16* __restrict__ P, const f
 }
 
 // The depthwise causal conv and its SiLU undone into dproj's qkv columns.
-extern "C" __global__ void tf_gdn_conv_back(const bf16* __restrict__ P, const bf16* __restrict__ hist,
-                                            const bf16* __restrict__ cw, const float* __restrict__ dact,
-                                            float* __restrict__ dproj, GdnShape s) {
+extern "C" __global__ void tf_gdn_conv_back(const bf16* P, const bf16* hist,
+                                            const bf16* cw, const float* dact,
+                                            float* dproj, GdnShape s) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const int c = blockIdx.x * 256 + threadIdx.x, r = blockIdx.y;
     if (c >= s.conv || r >= s.rows) return;
     float acc = 0.0f;
@@ -407,8 +422,10 @@ extern "C" __global__ void tf_gdn_conv_back(const bf16* __restrict__ P, const bf
 }
 
 // A 4-bit [N, K] MLX affine matrix (8 codes a word, a bf16 scale and bias every `group`) as bf16 [N, K], in order.
-extern "C" __global__ void tf_gdn_dequant(const unsigned* __restrict__ w, const bf16* __restrict__ scales,
-                                          const bf16* __restrict__ biases, bf16* __restrict__ out, long long count, int group) {
+extern "C" __global__ void tf_gdn_dequant(const unsigned* w, const bf16* scales,
+                                          const bf16* biases, bf16* out, long long count, int group) {
+    tf_common::pdl_launch();
+    tf_common::pdl_wait();
     const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     const unsigned qv = (w[i / 8] >> (4 * (i % 8))) & 0xfu;
