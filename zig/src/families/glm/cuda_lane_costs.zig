@@ -311,7 +311,7 @@ test "GLM cost identity: the consumed key includes drafter precision and all tim
             19 => e.settings.kv_split = true, // the timing stream books its pages from one owner's class
             20 => e.settings.mtp_chain = true,
             21 => e.settings.kv_ranks = true, // a window then gathers its latent rows
-            22 => e.w.table = .{ .map = &.{}, .rows = &.{}, .row = 0 }, // the host then sends each window's token rows
+            22 => e.w.table = .{ .map = &.{}, .rows = &.{}, .row = 0 }, // the host sends each window's token rows
             else => unreachable,
         }
         var changed: [512]u8 = undefined;
