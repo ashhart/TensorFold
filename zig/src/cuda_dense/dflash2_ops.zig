@@ -36,9 +36,9 @@ pub fn ringRows(c: dcfg.Config) usize {
     return @as(usize, c.span()) - 1 + @as(usize, if (c.allFull()) df.drafter.chunk else absorb_rows);
 }
 
-/// The upload buffer: the widest matrix's bf16 rows (gate and up stacked, fusion, or attention's) and what rounding adds.
+/// The upload buffer: the most bf16 rows a matrix has (gate and up stacked, fusion, attention) and what rounding adds.
 pub fn stageBytes(c: dcfg.Config) usize {
-    return nvfp4.stageBytes(c.hidden, @max(2 * c.intermediate, c.tapWidth(), c.qWidth(), c.dynamicWidth()));
+    return nvfp4.stageBytes(c.hidden, @max(2 * c.intermediate, c.tapWidth(), c.qWidth(), c.dynamicWidth(), c.rank, nvfp4.copy_rows));
 }
 
 /// A view's rows on the device: `stride` columns apart, bf16.
@@ -139,10 +139,7 @@ pub const Ops = struct {
     }
 
     fn own(o: *Self, n: usize) !Buffer {
-        try o.buffers.list.ensureUnusedCapacity(o.a, 1);
-        const b = try Buffer.alloc(o.t.d, n);
-        o.buffers.list.appendAssumeCapacity(b);
-        return b;
+        return o.buffers.alloc(o.a, o.t.d, n);
     }
 
     fn key(t: dw.Tensor) usize {
