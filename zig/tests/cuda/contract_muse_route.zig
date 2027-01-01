@@ -8,9 +8,15 @@ const mu = @import("contract_muse_util.zig");
 const c = core.contract.spec;
 const g = core.contract.gates;
 const dense = core.contract.dense;
+const rows = core.contract.rows;
 
 fn noSums(_: c.Shape) usize {
     return 0;
+}
+
+/// world - 1 sequential fp32 additions in rank order.
+fn foldDepth(s: c.Shape) usize {
+    return s.k;
 }
 
 /// A lane's k / 32 products in order, then the warp's 32 lanes by halves.
@@ -18,12 +24,13 @@ fn laneChain(s: c.Shape) usize {
     return (s.k + 31) / 32 + 5;
 }
 
-pub const Kind = enum { router, topk, argmax, softcap, rope };
+pub const Kind = enum { router, topk, argmax, argmax_n, parts_fold, softcap, rope };
 
 const topk_rule = "the top 8 of sigmoid(logit * mult) + bias, ties to the lower expert, in expert order; weights " ++
     "s / (sum s + 1e-15) * scale within 2^-20 of float64; a NaN score at expert e never leaves its tree node: e = 0 is " ++
     "picked first (every weight NaN), any other e is never picked and hides the experts j = e mod 2^ceil(log2(e + 1))";
 const argmax_rule = "the first NaN, else the first maximum, over both ranks' slices up to the vocabulary";
+const argmax_n_rule = "the first NaN, else the first maximum, across four ranks' head slices up to the vocabulary";
 
 const top = 8;
 const mult: f32 = 0.17677669529663687; // output_multiplier
@@ -35,6 +42,8 @@ pub fn spec(kind: Kind) c.Spec {
         .router => .{ .name = "cuda muse muse_router (fp32 rows times bf16 weights)", .accum = .f32, .depth = laneChain, .out = .f32, .tiles = .{ .{}, .{ .size = 2 }, .{ .size = 256 } }, .served = &.{ .{ .rows = 8, .n = 256, .k = 8192 }, .{ .rows = 1, .n = 256, .k = 8192 } } },
         .topk => .{ .name = "cuda muse muse_topk (sigmoid top 8 of 256)", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = topk_rule }, .tiles = .{ .{}, .{ .size = 256, .step = 32, .min = 32 }, .{} }, .served = &.{ .{ .rows = 8, .n = 256, .k = top }, .{ .rows = 128, .n = 256, .k = top } } },
         .argmax => .{ .name = "cuda muse muse_argmax (two ranks' head slices)", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = argmax_rule }, .tiles = .{ .{}, .{ .size = 256 }, .{} }, .served = &.{ .{ .rows = 8, .n = 202048, .k = 101120 }, .{ .rows = 1, .n = 202048, .k = 101120 } } },
+        .argmax_n => .{ .name = "cuda muse muse_argmax_n (four ranks' head slices)", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = argmax_n_rule }, .tiles = .{ .{}, .{ .size = 256 }, .{} }, .served = &.{ .{ .rows = 8, .n = 202048, .k = 202112 }, .{ .rows = 1, .n = 202048, .k = 202112 } } },
+        .parts_fold => .{ .name = "cuda muse muse_parts_fold (four ranks' fp32 partials in rank order)", .accum = .f32, .depth = foldDepth, .out = .f32, .in_place = true, .tiles = .{ .{}, .{ .size = 256 }, .{} }, .served = &.{ .{ .rows = 8, .n = 8192, .k = 4 }, .{ .rows = 1, .n = 4096, .k = 4 } } },
         .softcap => .{ .name = "cuda muse muse_softcap (in place)", .accum = .none, .depth = noSums, .ops = 8, .out = .f32, .in_place = true, .tiles = .{ .{}, .{ .size = 256 }, .{} }, .served = &.{ .{ .rows = 8, .n = 101120, .k = 1 }, .{ .rows = 1, .n = 101120, .k = 1 } } },
         .rope => .{ .name = "cuda muse muse_rope_tables (fp64 then fp32)", .accum = .none, .depth = noSums, .out = .f32, .tiles = .{ .{ .size = 65536 }, .{}, .{} }, .served = &.{ .{ .rows = 471040, .n = 64, .k = 1 }, .{ .rows = 8192, .n = 128, .k = 1 } } },
     };
@@ -67,7 +76,7 @@ pub const Route = struct {
     const vt_rule = g.hooks(Route);
 
     pub fn kernel(self: *Route) g.Kernel {
-        const ruled = self.kind == .topk or self.kind == .argmax;
+        const ruled = self.kind == .topk or self.kind == .argmax or self.kind == .argmax_n;
         return .{ .spec = spec(self.kind), .ctx = self, .vt = if (ruled) &vt_rule else &vt_ref };
     }
 
@@ -141,6 +150,70 @@ pub const Route = struct {
                 self.dev[0] = try mu.put(&self.rig, ga, f32, lay);
                 self.dev[1] = try self.rig.output(shape.rows * 4);
             },
+            .argmax_n => {
+                if (shape.k < shape.n or shape.k < 512 or shape.k % 128 != 0) return false;
+                const blocks = shape.k / 128;
+                const q = blocks / 4;
+                const rem = blocks % 4;
+                const w_big = (q + @intFromBool(rem > 0)) * 128;
+                const w_small = if (rem == 0) w_big else q * 128;
+                const big_ranks: usize = if (rem == 0) 4 else rem;
+                const part = shape.rows * w_big;
+                self.x = try a.alloc(f64, shape.rows * shape.n);
+                for (self.x) |*v| v.* = mu.int(rng, -1024, 1024) / 16;
+                if (nf) {
+                    const n = shape.n;
+                    self.x[n / 2] = std.math.nan(f64);
+                    self.x[n - 1] = std.math.nan(f64);
+                    if (shape.rows > 1) self.x[n + n / 3] = std.math.inf(f64);
+                    if (shape.rows > 2) self.x[2 * n + @min(7, n - 1)] = -std.math.inf(f64);
+                    if (shape.rows > 3 and n > 2) self.x[3 * n + n - 2] = std.math.nan(f64);
+                }
+                const lay = try a.alloc(f64, 4 * part);
+                @memset(lay, std.math.nan(f64));
+                for (0..shape.rows) |r| {
+                    var base: usize = 0;
+                    for (0..4) |rk| {
+                        const wr = if (rk < big_ranks) w_big else w_small;
+                        const lim = @min(shape.n -| base, wr);
+                        for (0..lim) |lc| lay[rk * part + r * wr + lc] = self.x[r * shape.n + base + lc];
+                        base += wr;
+                    }
+                }
+                self.dev[0] = try mu.put(&self.rig, ga, f32, lay);
+                self.dev[1] = try self.rig.output(shape.rows * 4);
+            },
+            .parts_fold => {
+                if (shape.k < 2 or shape.k > 8) return false;
+                const elems = shape.rows * shape.n;
+                self.x = try a.alloc(f64, shape.k * elems);
+                if (fill == .stress) {
+                    const h = shape.k / 2;
+                    for (0..elems) |i| {
+                        for (0..h) |rk| {
+                            const big: f64 = @floatFromInt((@as(u32, 1) << 19) + (rng.uintLessThan(u32, 1 << 18) * 2 + 1));
+                            self.x[rk * elems + i] = big;
+                            self.x[(rk + h) * elems + i] = -big + @as(f64, @floatFromInt(1 + rng.uintLessThan(u32, 8)));
+                        }
+                        if (shape.k % 2 == 1) self.x[(shape.k - 1) * elems + i] = @floatFromInt(1 + rng.uintLessThan(u32, 8));
+                    }
+                } else {
+                    for (self.x) |*v| v.* = mu.uni(rng, f32, -4, 4);
+                }
+                if (nf) {
+                    const n = shape.n;
+                    self.x[n / 3] = std.math.nan(f64);
+                    if (shape.rows > 1) self.x[(shape.k - 1) * elems + n + n / 2] = std.math.inf(f64);
+                    if (shape.rows > 2) self.x[elems + 2 * n + n - 1] = -std.math.inf(f64);
+                    if (shape.rows > 3) {
+                        self.x[3 * n] = std.math.inf(f64);
+                        self.x[(shape.k - 1) * elems + 3 * n] = -std.math.inf(f64);
+                    }
+                }
+                self.dev[0] = try mu.put(&self.rig, ga, f32, self.x);
+                self.dev[1] = try self.rig.output(elems * 4);
+                self.dev[2] = try self.rig.scratch(self.x.len * 4);
+            },
             .softcap => {
                 self.x = try a.alloc(f64, shape.rows * shape.n);
                 for (self.x) |*v| v.* = mu.uni(rng, f32, -400, 400);
@@ -193,6 +266,26 @@ pub const Route = struct {
                 a.add(@as(i64, @intCast(sh.rows * sh.k)));
                 a.add(@as(c_int, @intCast(sh.n)));
             },
+            .argmax_n => {
+                const blocks = sh.k / 128;
+                const q = blocks / 4;
+                const rem = blocks % 4;
+                const w_big = (q + @intFromBool(rem > 0)) * 128;
+                const w_small = if (rem == 0) w_big else q * 128;
+                const big_ranks: usize = if (rem == 0) 4 else rem;
+                inline for (.{ self.dev[0], self.dev[1] }) |p| a.add(p);
+                inline for (.{ w_big, w_small, big_ranks, @as(usize, 4) }) |v| a.add(@as(c_int, @intCast(v)));
+                a.add(@as(i64, @intCast(sh.rows * w_big)));
+                a.add(@as(c_int, @intCast(sh.n)));
+            },
+            .parts_fold => {
+                const elems = sh.rows * sh.n;
+                try mu.copy(&self.rig, self.dev[2], self.dev[0], sh.k * elems * 4);
+                a.add(self.dev[2]);
+                a.add(@as(i64, @intCast(elems)));
+                a.add(@as(c_int, @intCast(sh.k)));
+                grid = .{ @intCast(@min((elems + 255) / 256, 4096)), 1 };
+            },
             .softcap => {
                 const n = sh.rows * sh.n;
                 try mu.copy(&self.rig, self.dev[1], self.dev[0], n * 4);
@@ -213,21 +306,36 @@ pub const Route = struct {
             },
         }
         try cuda.launch.launch(self.f, .{ .grid = .{ .x = grid[0], .y = grid[1], .z = 1 }, .block = .{ .x = block } }, s, &a);
+        if (self.kind == .parts_fold) try mu.copy(&self.rig, self.dev[1], self.dev[2], sh.rows * sh.n * 4);
         try s.synchronize();
     }
 
     pub fn count(self: *Route) usize {
         const sh = self.shape;
         return switch (self.kind) {
-            .router, .softcap, .rope => sh.rows * sh.n,
+            .router, .softcap, .rope, .parts_fold => sh.rows * sh.n,
             .topk => sh.rows * top * 8,
-            .argmax => sh.rows * 4,
+            .argmax, .argmax_n => sh.rows * 4,
         };
     }
 
     pub fn reference(self: *Route, want: []f64, mag: []f64) !void {
         switch (self.kind) {
             .router => return self.d.?.reference(want, mag),
+            .parts_fold => {
+                const elems = self.shape.rows * self.shape.n;
+                for (want, mag, 0..) |*w, *m, i| {
+                    var s: f64 = 0;
+                    var ab: f64 = 0;
+                    for (0..self.shape.k) |rk| {
+                        const v = self.x[rk * elems + i];
+                        s += v;
+                        ab += @abs(v);
+                    }
+                    w.* = s;
+                    m.* = ab;
+                }
+            },
             .softcap => for (want, mag, self.x) |*w, *m, x| {
                 const v = x * mult;
                 w.* = std.math.tanh(v / cap) * cap;
@@ -244,7 +352,7 @@ pub const Route = struct {
                     mag[nh + i] = 0;
                 }
             },
-            .topk, .argmax => return error.StatedRule, // gates 1 and 3 run check; no sums for gate 4
+            .topk, .argmax, .argmax_n => return error.StatedRule, // gates 1 and 3 run check; no sums for gate 4
         }
     }
 
@@ -264,8 +372,14 @@ pub const Route = struct {
     }
 
     pub fn simulate(self: *Route, acc: c.Accum, order: g.Order, out: []f64) !void {
-        if (self.kind != .router) return error.NoSums;
-        return self.d.?.simulate(acc, order, out);
+        if (self.kind == .router) return self.d.?.simulate(acc, order, out);
+        if (self.kind != .parts_fold) return error.NoSums;
+        const elems = self.shape.rows * self.shape.n;
+        var buf: [8]f64 = undefined;
+        for (out, 0..) |*o, i| {
+            for (buf[0..self.shape.k], 0..) |*b, rk| b.* = self.x[rk * elems + i];
+            o.* = rows.sumIn(acc, order, buf[0..self.shape.k]);
+        }
     }
 
     /// Expert e's sigmoid and rank score under the stated NaN rule (expert 0 first; a NaN node hides its leaves).

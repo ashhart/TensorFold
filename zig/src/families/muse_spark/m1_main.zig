@@ -97,7 +97,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("usage: tf-muse m1 MODEL IN_DIR OUT_DIR   (knobs: MUSE_ROWS, MUSE_SLOTS, MUSE_LAYERS, MUSE_CONTEXT, MUSE_GREEDY, MUSE_CAPTURE, MUSE_TEACHER, MUSE_GRAPHS)\n" ++
             "       tf-muse dflash|drafted MODEL IN_DIR OUT_DIR   (the DFlash2 drafter's gates, TF_MUSE_DRAFTER: draft_main.zig)\n" ++
             "       tf-muse prompt MODEL IN_DIR OUT_DIR   (the prompt path against decode rows: prompt_main.zig)\n" ++
-            "       tf-muse follow MODEL [DRAFTER]   (TP rank 1 behind tensorfold-native serve on rank 0; TF_TP_* as rank 0's;\n" ++
+            "       tf-muse follow MODEL [DRAFTER]   (TP followers behind tensorfold-native serve on rank 0; TF_TP_* as rank 0's;\n" ++
             "                                        DRAFTER: rank 0's --drafter, else MODEL/dflash2)\n", .{});
         return 2;
     }
@@ -147,10 +147,10 @@ pub fn main(init: std.process.Init) !u8 {
     // a failed rank only closes: its hang-up fails the peer fast (exit 70) instead of leaving it in a collective
     defer if (world > 1) session.close();
     try runRank(gpa, ar, io, &driver, args, rank, world, if (world > 1) session.comm() else null, kn);
-    if (world > 1) { // the stop: rank 0 (dumps written) announces it, then both meet, so neither close fails the other
+    if (world > 1) { // the stop: rank 0 (dumps written) announces it, then all ranks meet cleanly
         if (rank == 0) session.announceStop();
         try session.comm().barrier();
-        std.debug.print("STOPPED rank {d}: both ranks done\n", .{rank});
+        std.debug.print("STOPPED rank {d}: all {d} ranks done\n", .{ rank, world });
     }
     return 0;
 }
@@ -280,7 +280,7 @@ fn runRank(gpa: std.mem.Allocator, ar: std.mem.Allocator, io: std.Io, driver: *c
     std.debug.print("DONE m1 rank {d}\n", .{rank});
 }
 
-/// Rank 1 behind the native server: the model rank 0 announces (hello), then every step rank 0 sends, until it stops.
+/// Follower rank behind the native server: the model rank 0 announces (hello), then every step until stop.
 fn follow(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, drafter: ?[]const u8) !u8 {
     const cfg = try tp.Config.fromEnv();
     if (cfg.world < 2 or cfg.rank == 0) return error.FollowNeedsRankOne;

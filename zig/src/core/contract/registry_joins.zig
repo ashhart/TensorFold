@@ -155,7 +155,8 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("gdn_vsplit_records.zig").records ++
     @import("tfq6_records.zig").pending ++
     @import("tfq3_grouped_pending.zig").records ++
-    @import("muse_glimmer_cuda_records.zig").pending;
+    @import("muse_glimmer_cuda_records.zig").pending ++
+    @import("muse_cuda_records.zig").pending;
 pub const metal_before = @import("fitq_metal_records.zig").metal ++
     @import("fitq2_metal_records.zig").metal ++
     @import("fitq_metal_records.zig").v2_metal ++
@@ -374,5 +375,6 @@ test {
     _ = @import("nemochonk_head_screen_cuda_records.zig");
     _ = @import("nemochonk_vision_cuda_records.zig");
     _ = @import("muse_glimmer_cuda_records.zig");
+    _ = @import("muse_cuda_records.zig");
     _ = @import("utq_metal_records.zig");
 }

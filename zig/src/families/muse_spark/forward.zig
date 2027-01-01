@@ -1,8 +1,9 @@
-//! Muse Spark's decode forward: windows of decode rows (any slots, any positions), four all-gathers a layer at TP=2.
+//! Muse Spark's decode forward: windows of decode rows (any slots, any positions), four all-gathers a layer at TP=2/4.
 
 const std = @import("std");
 const cuda = @import("cuda");
 const tp = @import("tp");
+const config = @import("config.zig");
 const load_ = @import("load.zig");
 const dflash2 = @import("dflash2.zig");
 const ops = @import("ops.zig");
@@ -110,6 +111,8 @@ pub const Model = struct {
     f_esum: cuda.Function,
     f_softcap: cuda.Function,
     f_argmax: cuda.Function,
+    f_argmax_n: ?cuda.Function = null,
+    f_fold: ?cuda.Function = null,
     f_prep: cuda.Function,
     f_rows: cuda.Function,
     f_merge: cuda.Function,
@@ -187,6 +190,9 @@ pub const Model = struct {
         m.f_esum = try m.glue.function("muse_expert_sum");
         m.f_softcap = try m.glue.function("muse_softcap");
         m.f_argmax = try m.glue.function("muse_argmax");
+        const tp4 = try resolveTp4Glue(m.glue, w.world);
+        m.f_argmax_n = tp4.argmax_n;
+        m.f_fold = tp4.fold;
         m.f_prep = try m.attn.function("muse_qk_prep");
         m.f_rows = try m.attn.function("muse_attn_rows");
         m.f_merge = try m.attn.function("muse_attn_merge");
@@ -424,6 +430,7 @@ pub const Model = struct {
 
     pub const norm = ops.norm;
     pub const normParts = ops.normParts;
+    pub const foldParts = ops.foldParts;
     pub const gateNormAt = ops.gateNormAt;
     pub const qkvg = ops.qkvg;
     pub const rowLaunch = ops.rowLaunch;
@@ -476,24 +483,58 @@ pub const Model = struct {
         if (m.comm) |c| try c.allGather(m.b.head, m.b.recv, n * m.w.head_stride, .f32, s.handle);
     }
 
-    /// Where the rows' head slices are: (rank 0's [n, w0], rank 1's [n, w1] offset in elements, w0, w1).
-    fn heads(m: *const Model, n: usize) struct { base: u64, part: usize, w0: usize, w1: usize } {
-        if (m.comm == null) return .{ .base = m.b.head, .part = 0, .w0 = m.w.head.n, .w1 = 0 };
-        const st = m.w.head_stride;
-        return .{ .base = m.b.recv, .part = n * st, .w0 = st, .w1 = m.w.head_rows - st }; // rank 1: the padded head's rest
+    pub const Tp4Glue = struct {
+        argmax_n: ?cuda.Function = null,
+        fold: ?cuda.Function = null,
+    };
+
+    /// Resolves TP=4 multi-shard glue symbols only when `world == 4` so TP=1/2 works with older `-Dfatbins`.
+    pub fn resolveTp4Glue(glue: cuda.Module, world: usize) !Tp4Glue {
+        if (world != 4) return .{};
+        return .{
+            .argmax_n = (try glue.optionalFunction("muse_argmax_n")) orelse return error.MissingTp4Kernel,
+            .fold = (try glue.optionalFunction("muse_parts_fold")) orelse return error.MissingTp4Kernel,
+        };
+    }
+
+    pub const HeadLayout = config.HeadLayout;
+    pub const headLayout = config.headLayout;
+
+    fn headBase(m: *const Model) u64 {
+        return if (m.comm == null) m.b.head else m.b.recv;
+    }
+
+    fn headSpec(m: *const Model, n: usize) HeadLayout {
+        if (m.comm == null) return headLayout(m.w.head.n, 1, n);
+        return headLayout(m.w.head_rows, m.w.world, n);
     }
 
     /// Each row's argmax over the real vocabulary on the device; only the ids reach the host.
     pub fn argmaxTo(m: *Model, s: Stream, n: usize, out: []i32) !void {
-        const h = m.heads(n);
+        const hl = m.headSpec(n);
+        const base = m.headBase();
         var a: cuda.Args = .{};
-        a.add(h.base);
-        a.add(m.b.am);
-        a.add(ci(h.w0));
-        a.add(ci(h.w1));
-        a.add(@as(i64, @intCast(h.part)));
-        a.add(ci(m.w.full.vocab));
-        try cuda.launch.launch(m.f_argmax, .{ .grid = .{ .x = u(n), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+        if (hl.world <= 2) {
+            const w1 = if (hl.world == 2) hl.slice(1).width else 0;
+            a.add(base);
+            a.add(m.b.am);
+            a.add(ci(hl.w_big));
+            a.add(ci(w1));
+            a.add(@as(i64, @intCast(hl.part)));
+            a.add(ci(m.w.full.vocab));
+            try cuda.launch.launch(m.f_argmax, .{ .grid = .{ .x = u(n), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+        } else {
+            a.add(base);
+            a.add(m.b.am);
+            a.add(ci(hl.w_big));
+            a.add(ci(hl.w_small));
+            a.add(ci(hl.big_ranks));
+            a.add(ci(hl.world));
+            a.add(@as(i64, @intCast(hl.part)));
+            a.add(ci(m.w.full.vocab));
+            const f_argmax_n = m.f_argmax_n orelse return error.MissingTp4Kernel;
+            try cuda.launch.launch(f_argmax_n, .{ .grid = .{ .x = u(n), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+        }
         try s.synchronize();
         try m.d.check(m.d.api.cuMemcpyDtoH_v2(@ptrCast(out.ptr), m.b.am, n * 4), "argmax");
     }
@@ -501,12 +542,16 @@ pub const Model = struct {
     /// The window's logits on the host: [n, vocab] (the head's padding rows dropped).
     pub fn logitsTo(m: *Model, s: Stream, n: usize, out: []f32) !void {
         const V = m.w.full.vocab;
-        const h = m.heads(n);
+        const base = m.headBase();
+        const hl = m.headSpec(n);
         try s.synchronize();
         for (0..n) |r| {
-            const c0 = @min(V, h.w0);
-            try m.d.check(m.d.api.cuMemcpyDtoH_v2(@ptrCast(out[r * V ..].ptr), h.base + r * h.w0 * 4, c0 * 4), "logits");
-            if (V > c0) try m.d.check(m.d.api.cuMemcpyDtoH_v2(@ptrCast(out[r * V + c0 ..].ptr), h.base + (h.part + r * h.w1) * 4, (V - c0) * 4), "logits");
+            for (0..hl.world) |rank| {
+                const sl = hl.slice(rank);
+                if (sl.lo >= V) break;
+                const take = @min(V - sl.lo, sl.width);
+                try m.d.check(m.d.api.cuMemcpyDtoH_v2(@ptrCast(out[r * V + sl.lo ..].ptr), base + (sl.offset + r * sl.width) * 4, take * 4), "logits");
+            }
         }
     }
 };

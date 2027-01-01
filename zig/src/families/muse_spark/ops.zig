@@ -35,11 +35,25 @@ pub fn normParts(m: *Model, s: Stream, x: u64, x_half: bool, w: u64, out: u64, n
     try cuda.launch.launch(m.f_rms, .{ .grid = .{ .x = u(n), .y = 1, .z = 1 }, .block = .{ .x = NORM_THREADS, .y = 1, .z = 1 } }, s, &a);
 }
 
-/// The ranks' fp32 partials [n, count]: all-gathered into recv (rank-major); returns (rank 0's, rank 1's or 0).
+/// Fold `world` gathered fp32 partials [world, count] in rank order (0 + 1 + ... + W-1) into recv[0..count].
+pub fn foldParts(m: *const Model, s: Stream, recv: u64, count: usize) !void {
+    if (count == 0 or m.w.world <= 1) return;
+    const f_fold = m.f_fold orelse return error.MissingTp4Kernel;
+    var a: cuda.Args = .{};
+    a.add(recv);
+    a.add(@as(i64, @intCast(count)));
+    a.add(ci(m.w.world));
+    const gx = @min((count + 255) / 256, 4096);
+    try cuda.launch.launch(f_fold, .{ .grid = .{ .x = u(gx), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 } }, s, &a);
+}
+
+/// The ranks' fp32 partials [count]: all-gathered into recv; TP=2 returns (r0, r1), TP>2 folds in rank order.
 fn gather(m: *Model, s: Stream, part: u64, count: usize) ![2]u64 {
     const c = m.comm orelse return .{ part, 0 };
     try c.allGather(part, m.b.recv, count, .f32, s.handle);
-    return .{ m.b.recv, m.b.recv + count * 4 };
+    if (m.w.world == 2) return .{ m.b.recv, m.b.recv + count * 4 };
+    try foldParts(m, s, m.b.recv, count);
+    return .{ m.b.recv, 0 };
 }
 
 /// res = res * alpha + rms(y') * beta (y the ranks' partials in rank order), then x = half(rms(res) * w_next).
