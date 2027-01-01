@@ -272,6 +272,7 @@ pub fn Cache(comptime Key: type) type {
                 try c.captureFailed(stream);
                 return c.eager(stream, body);
             }
+            const after = c.avail();
             while (c.entries.count() >= c.cap) try c.evictOldest(stream);
             c.failures = 0;
             c.entries.putAssumeCapacityNoClobber(key, .{ .exec = exec.?, .used = c.tick });
@@ -279,7 +280,7 @@ pub fn Cache(comptime Key: type) type {
             try c.engine.launch(c.engine.ctx, exec.?, stream);
             c.stats.captured += 1;
             // what a graph really costs this rank (the room rule prices it)
-            if (before) |b| if (c.avail()) |a| {
+            if (before) |b| if (after) |a| {
                 c.stats.capture_mib = (b - a) * 1024;
                 if (!quiet) std.log.info("graph cache {s}: captured, {d} held: MemAvailable {d:.2} -> {d:.2} GiB ({d:.0} MiB)", .{ c.name, c.entries.count(), b, a, c.stats.capture_mib });
             };

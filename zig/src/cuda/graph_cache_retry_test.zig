@@ -20,6 +20,7 @@ const Fake = struct {
     fail_refresh: bool = false,
     fail_wait: bool = false,
     capturing: bool = false, // the last vote was the room's, so the next one is the capture's
+    meter_enabled: bool = false,
     slot: u8 = 0,
 
     fn start(f: *Fake) cache.Cache(u32) {
@@ -39,6 +40,7 @@ const Fake = struct {
         const f = of(p);
         if (f.fail_here) return error.CaptureFailed;
         f.live += 1;
+        if (f.meter_enabled) fake_avail_gib -= 0.25;
         return &f.slot;
     }
     fn refresh(p: *anyopaque, exec: *anyopaque, _: Stream, _: cache.Body) !*anyopaque {
@@ -56,6 +58,7 @@ const Fake = struct {
         if (f.first_free_saw_wait == null) f.first_free_saw_wait = f.waits > 0;
         f.frees += 1;
         f.live -= 1;
+        if (f.meter_enabled) fake_avail_gib += 0.25;
     }
     fn all(p: *anyopaque, ok: bool) !bool {
         const f = of(p);
@@ -223,4 +226,22 @@ test "graph cache retry: wait failure during eviction after capture frees the ne
     try equal(@as(usize, 1), f.live);
     try equal(@as(usize, 1), c.count());
     try std.testing.expect(c.has(1));
+}
+
+var fake_avail_gib: f64 = 10.0;
+fn fakeMeter() ?f64 {
+    return fake_avail_gib;
+}
+
+test "graph cache retry: capture_mib samples MemAvailable before post-capture eviction" {
+    fake_avail_gib = 10.0;
+    var f: Fake = .{ .meter_enabled = true };
+    var c = f.startWith(.{ .max = 1, .min_keep = 1 }, false);
+    c.meter = fakeMeter;
+    defer c.deinit();
+    try equal(Outcome.captured, try f.step(&c, 1));
+    try equal(@as(f64, 256.0), c.stats.capture_mib);
+    try equal(Outcome.captured, try f.step(&c, 2));
+    try equal(@as(u64, 1), c.stats.evicted);
+    try equal(@as(f64, 256.0), c.stats.capture_mib);
 }
