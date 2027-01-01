@@ -1,5 +1,6 @@
 """Which compile steps reach each Zig source, from `zig build -Denv-graph`: the release server, tools or tests."""
-import os
+import ntpath
+import posixpath
 import re
 import subprocess
 import tempfile
@@ -32,13 +33,25 @@ def graph_text(root: Path) -> str:
     return f"\n{SECTION}\n".join(texts)
 
 
+def source_path(path: str, directory: str = "") -> str | None:
+    """A repository-relative source key with forward slashes, or None for paths outside the repository."""
+    path = path.replace("\\", "/")
+    if ntpath.splitdrive(path)[0]:
+        return None
+    path = posixpath.normpath(posixpath.join(directory, path))
+    if path in (".", "..") or path.startswith(("/", "../")) or ntpath.splitdrive(path)[0]:
+        return None
+    return path
+
+
 def parse(text: str) -> tuple[dict[int, str], dict[int, dict[str, int]], list[tuple[str, str, int, bool]]]:
     """The graph's module roots, each module's imports by name, and compile steps as (kind, name, module, in dist)."""
     roots, imports, compiles = {}, {}, []
     for line in text.splitlines():
         f = line.split("\t")
         if f[0] == "M":
-            roots[int(f[1])] = f[2]
+            if (path := source_path(f[2])) is not None:
+                roots[int(f[1])] = path
             imports.setdefault(int(f[1]), {})
         elif f[0] == "I":
             imports.setdefault(int(f[1]), {})[f[2]] = int(f[3])
@@ -112,7 +125,10 @@ def reach_section(text: str, files: "Imports", scopes: tuple[str, ...], found: d
             found.setdefault(rel, set()).add(scope)
             for target in files.of(rel, tests):
                 if target.endswith(".zig"):
-                    nxt = (module, os.path.normpath(os.path.join(os.path.dirname(rel), target)))
+                    path = source_path(target, posixpath.dirname(rel))
+                    if path is None:
+                        continue
+                    nxt = (module, path)
                 elif target in imports.get(module, {}) and roots.get(imports[module][target], "-") != "-":
                     dep = imports[module][target]
                     nxt = (dep, roots[dep])

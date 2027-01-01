@@ -309,6 +309,41 @@ test "test inputs need no row" {
 
 @mock.patch.object(env_names, "GATES", {("zig/src/server/main.zig", "hook"): "slide_test_hooks"})
 class Scopes(unittest.TestCase):
+    def test_build_graph_paths_use_the_same_keys_on_windows_and_posix(self):
+        windows_graph = "\n".join((
+            "M\t0\t" r"zig\src\server\main.zig", "M\t1\t" r"zig/src\lib/./root.zig", "I\t0\tlib\t1",
+            "C\texe\ttensorfold-native\t0\tdist", "C\ttest\ttest\t1\t-",
+        ))
+        files = {
+            "zig/src/server/main.zig": 'const lib = @import("lib");\nconst helper = @import("./helper.zig");\n',
+            "zig/src/server/helper.zig": "",
+            "zig/src/lib/root.zig": 'const sys = @import("../platform/sys.zig");\n',
+            "zig/src/platform/sys.zig": "",
+        }
+        expected = {
+            "zig/src/server/main.zig": {"release"},
+            "zig/src/server/helper.zig": {"release"},
+            "zig/src/lib/root.zig": {"release", "test"},
+            "zig/src/platform/sys.zig": {"release", "test"},
+        }
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            preloaded = {s.rel: s for s in tree(root, files)}
+            for graph in (windows_graph, windows_graph.replace("\\", "/")):
+                with self.subTest(graph=graph):
+                    self.assertEqual(env_scope.reach(root, graph, preloaded), expected)
+
+    def test_build_graph_ignores_roots_and_imports_outside_the_repo(self):
+        source = "zig/src/main.zig"
+        outside = ("../../../outside.zig", "/outside.zig", r"C:\outside.zig", "C:outside.zig",
+                   r"\\server\share\outside.zig")
+        graph = [f"M\t0\t{source}", "C\texe\ttensorfold-native\t0\tdist"]
+        for module, path in enumerate((*outside, "./C:/outside.zig"), 1):
+            graph += [f"M\t{module}\t{path}", f"C\ttest\ttest\t{module}\t-"]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(env_scope.Imports, "of") as imports:
+            imports.side_effect = lambda rel, _: (*outside, "../../C:outside.zig") if rel == source else []
+            self.assertEqual(env_scope.reach(Path(d), "\n".join(graph)), {source: {"release"}})
+
     def test_build_roots_test_blocks_and_gates_set_scopes(self):
         files = {"zig/src/server.zig": 'const lib = @import("lib");\ntest {\n    _ = @import("helper.zig");\n}\n',
                  "zig/src/tool.zig": 'const lib = @import("lib");\nconst t = @import("tool_only.zig");\n',
