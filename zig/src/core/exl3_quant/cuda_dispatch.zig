@@ -98,7 +98,7 @@ pub fn launchBuildLut(pipes: *const cuda_pipelines.Pipelines, stream: cuda.Strea
     var args: cuda.Args = .{};
     args.add(lut_ptr);
     args.add(codebookId(cb));
-    try cuda.launch.launch(pipes.build_lut, .{ .grid = .{ .x = 256 }, .block = .{ .x = 256 } }, stream, &args);
+    try cuda.launch.launch(pipes.build_lut, .{ .grid = .{ .x = 256 }, .block = .{ .x = 256 }, .pdl = pipes.pdl }, stream, &args);
 }
 
 pub fn launchFwhtRows(
@@ -120,6 +120,7 @@ pub fn launchFwhtRows(
     const cfg: cuda.Config = .{
         .grid = .{ .x = @intCast(n / params.hadamard_dim), .y = @intCast((k + 7) / 8) },
         .block = .{ .x = 256 },
+        .pdl = pipes.pdl,
     };
     try cuda.launch.launch(pipes.fwht_rows, cfg, stream, &args);
 }
@@ -143,6 +144,7 @@ pub fn launchFwhtCols(
     const cfg: cuda.Config = .{
         .grid = .{ .x = @intCast((n + 31) / 32), .y = @intCast(k / params.hadamard_dim) },
         .block = .{ .x = 256 },
+        .pdl = pipes.pdl,
     };
     try cuda.launch.launch(pipes.fwht_cols, cfg, stream, &args);
 }
@@ -180,7 +182,7 @@ pub fn launchViterbi(
             7 => pipes.beam_h7,
             else => unreachable,
         };
-        try cuda.launch.launch(func, .{ .grid = .{ .x = vargs.batch_tiles }, .block = .{ .x = 256 } }, stream, &args);
+        try cuda.launch.launch(func, .{ .grid = .{ .x = vargs.batch_tiles }, .block = .{ .x = 256 }, .pdl = pipes.pdl }, stream, &args);
         return;
     }
 
@@ -196,6 +198,7 @@ pub fn launchViterbi(
         .grid = .{ .x = vargs.batch_tiles },
         .block = .{ .x = sramThreads(halves) },
         .shared = sramSharedBytes(halves),
+        .pdl = pipes.pdl,
     };
     try cuda.launch.launch(func, cfg, stream, &args);
 }
@@ -265,6 +268,7 @@ pub fn launchLdlqUpdate(
     const cfg: cuda.Config = .{
         .grid = .{ .x = @intCast((n_pad + 31) / 32), .y = @intCast((rows + 31) / 32) },
         .block = .{ .x = 256 },
+        .pdl = pipes.pdl,
     };
     try cuda.launch.launch(pipes.ldlq_update, cfg, stream, &args);
 }
@@ -297,6 +301,7 @@ pub fn launchLdlqUpdate128(
     const cfg: cuda.Config = .{
         .grid = .{ .x = @intCast((n_pad + 63) / 64), .y = @intCast((block_k + 63) / 64) },
         .block = .{ .x = 256 },
+        .pdl = pipes.pdl,
     };
     try cuda.launch.launch(pipes.ldlq_update_128, cfg, stream, &args);
 }
@@ -329,6 +334,7 @@ pub fn launchSgemmPair(
     const cfg: cuda.Config = .{
         .grid = .{ .x = @intCast((n_pad + 63) / 64), .y = @intCast((k_pad + 63) / 64) },
         .block = .{ .x = 256 },
+        .pdl = pipes.pdl,
     };
     try cuda.launch.launch(pipes.sgemm_nn_pair, cfg, stream, &args);
 }
@@ -419,4 +425,88 @@ pub fn launchDataFreeAll(
         }, opts.fast_sram);
         t0 += cnt;
     }
+}
+
+test "exl3_quant cuda_dispatch: Hopper+ PDL gate and launch attribute dispatch across all ops" {
+    const abi = cuda.abi;
+    const Mock = struct {
+        var ctx_res: abi.Result = abi.success;
+        var major: c_int = 8;
+        var plain: usize = 0;
+        var pdl_ex: usize = 0;
+        fn ctxDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev.* = 0;
+            return ctx_res;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg_l: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg_l.attrs) |attrs| for (attrs[0..cfg_l.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl_ex += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    Mock.ctx_res = abi.success;
+    Mock.major = 8;
+    try std.testing.expect(!cuda_pipelines.dependentLaunches(&d));
+    Mock.major = 9;
+    try std.testing.expect(cuda_pipelines.dependentLaunches(&d));
+    Mock.major = 12;
+    try std.testing.expect(cuda_pipelines.dependentLaunches(&d));
+    Mock.ctx_res = abi.error_not_ready;
+    try std.testing.expect(!cuda_pipelines.dependentLaunches(&d));
+
+    const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const m: cuda.Module = .{ .d = &d, .handle = null };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    var pipes: cuda_pipelines.Pipelines = .{
+        .ops_mod = m,
+        .vit_mod = m,
+        .beam_mod = m,
+        .build_lut = f,
+        .fwht_rows = f,
+        .fwht_cols = f,
+        .ldlq_update = f,
+        .ldlq_update_128 = f,
+        .sgemm_nn_pair = f,
+        .sram_k = @splat(f),
+        .sram_h3 = f,
+        .sram_h5 = f,
+        .sram_h7 = f,
+        .beam_h4 = f,
+        .beam_h5 = f,
+        .beam_h6 = f,
+        .beam_h7 = f,
+        .beam_h8 = f,
+        .beam_h10 = f,
+    };
+    try std.testing.expect(!pipes.pdl);
+    const va: ViterbiArgs = .{ .n = 128, .strip_row = 0, .hat_row = 0, .tile_n_start = 0, .batch_tiles = 8, .halves = 4, .q_stride = 16384, .trellis_base = 0, .write_deq = 1, .codebook = 2, .pred_pack_shift = 2 };
+    Mock.plain = 0;
+    Mock.pdl_ex = 0;
+    for ([_]bool{ false, true }) |en| {
+        pipes.pdl = en;
+        try launchBuildLut(&pipes, s, 1, .mul1);
+        try launchFwhtRows(&pipes, s, 1, 2, 3, 128, 128, 0);
+        try launchFwhtCols(&pipes, s, 1, 2, 3, 128, 128, 0);
+        try launchViterbi(&pipes, s, 1, 2, null, 3, 4, 5, va, true);
+        try launchViterbi(&pipes, s, 1, 2, null, 3, 4, 5, va, false);
+        try launchLdlqUpdate(&pipes, s, 1, 2, 3, 4, 256, 128, 32, 0);
+        try launchLdlqUpdate128(&pipes, s, 1, 2, 3, 4, 256, 128, 128);
+        try launchSgemmPair(&pipes, s, 1, 2, 3, 4, 5, 128, 128);
+    }
+    try std.testing.expectEqual(@as(usize, 8), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 8), Mock.pdl_ex);
 }
