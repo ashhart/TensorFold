@@ -1,6 +1,7 @@
 //! Muse-Glimmer ranks at --tp: their NCCL group, the identity every rank must share, and the other ranks' loop.
 const std = @import("std");
 const cuda = @import("cuda");
+const sys = @import("sys");
 const cfg_mod = @import("cuda_config.zig");
 const fwd = @import("cuda_forward.zig");
 const snap = @import("cuda_snapshot.zig");
@@ -161,11 +162,17 @@ fn hostOwn(setting: []const u8) bool {
     return false;
 }
 
-/// This process's environment, "NAME=value" each: libc's `environ`, or on Windows, which lacks it, the system's own.
+/// Each "NAME=value" here: libc's `environ`, or Windows's own block, its names in capitals as any case finds them.
 fn environment(a: std.mem.Allocator) ![:null]const ?[*:0]const u8 {
-    if (!@import("sys").windows) return std.mem.span(std.c.environ);
+    if (!sys.windows) return std.mem.span(std.c.environ);
     const map = try std.process.Environ.createMap(.{ .block = .global }, a);
-    return (try map.createPosixBlock(a, .{})).slice;
+    const block = try a.allocSentinel(?[*:0]const u8, map.count(), null);
+    for (map.keys(), map.values(), block) |name, value, *entry| {
+        const line = try std.fmt.allocPrintSentinel(a, "{s}={s}", .{ name, value }, 0);
+        _ = std.ascii.upperString(line[0..name.len], name);
+        entry.* = line;
+    }
+    return block;
 }
 
 /// Every other TF_* setting, sorted: one may change a kernel's sums.
@@ -197,7 +204,7 @@ fn envDigest(a: std.mem.Allocator) ![32]u8 {
 
 /// TF_MUSE_GLIMMER_CVEC's file bytes (the setting's text is in the TF_* digest), or nothing when unset.
 fn cvecDigest(a: std.mem.Allocator, io: std.Io) ![32]u8 {
-    const env = @import("sys").environment;
+    const env = sys.environment;
     const path = (try env.path("TF_MUSE_GLIMMER_CVEC", env.rawText("TF_MUSE_GLIMMER_CVEC"))) orelse return @splat(0);
     if (path.len == 0) return @splat(0);
     return fileHash(a, io, path);
@@ -266,22 +273,50 @@ test "tp identity: the key's path, NCCL's library and the GPU may differ between
     for ([_][]const u8{ "TF_QMMF_HALF_BELOW=32", "TF_NCCL_LIBRARY=/b", "TF_CUDA_PEER_RING=1" }) |s| try std.testing.expect(!hostOwn(s));
 }
 
-test "tp identity: the settings digest reads this process's environment, but not the host's own settings" {
-    const env = @import("sys").env;
+/// A setting as a test found it, unset until `restore`.
+const Held = struct {
+    name: [:0]const u8,
+    value: ?[:0]const u8,
+
+    fn take(a: std.mem.Allocator, name: [:0]const u8, now: ?[]const u8) !Held {
+        const value = if (now) |raw| try a.dupeSentinel(u8, raw, 0) else null;
+        try std.testing.expectEqual(@as(c_int, 0), sys.env.unsetenv(name));
+        return .{ .name = name, .value = value };
+    }
+
+    fn restore(h: Held) void {
+        _ = if (h.value) |value| sys.env.setenv(h.name, value, 1) else sys.env.unsetenv(h.name);
+    }
+};
+
+test "tp identity: the settings digest reads every TF_* setting but the host's own, by any case of its name on Windows" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const With = struct {
+        fn digest(al: std.mem.Allocator, name: [:0]const u8, value: [:0]const u8) ![32]u8 {
+            try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv(name, value, 1));
+            return envDigest(al);
+        }
+    };
+    const half: Held = try .take(a, "TF_QMMF_HALF_BELOW", sys.environment.rawText("TF_QMMF_HALF_BELOW"));
+    defer half.restore();
+    const gpu: Held = try .take(a, "TF_CUDA_DEVICE", sys.environment.rawText("TF_CUDA_DEVICE"));
+    defer gpu.restore();
     const none = try envDigest(a);
-    defer _ = env.unsetenv("TF_QMMF_HALF_BELOW");
-    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_QMMF_HALF_BELOW", "31", 1));
-    const set = try envDigest(a);
-    try std.testing.expect(!std.mem.eql(u8, &none, &set));
-    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_QMMF_HALF_BELOW", "33", 1));
-    try std.testing.expect(!std.mem.eql(u8, &set, &try envDigest(a)));
-    defer _ = env.unsetenv("TF_CUDA_DEVICE");
-    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_QMMF_HALF_BELOW", "31", 1));
-    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_CUDA_DEVICE", "1", 1));
-    try std.testing.expectEqualSlices(u8, &set, &try envDigest(a));
+    const upper = try With.digest(a, "TF_QMMF_HALF_BELOW", "X");
+    const lower = try With.digest(a, "TF_QMMF_HALF_BELOW", "x");
+    try std.testing.expect(!std.mem.eql(u8, &none, &upper) and !std.mem.eql(u8, &none, &lower));
+    try std.testing.expect(!std.mem.eql(u8, &upper, &lower));
+    try std.testing.expectEqualSlices(u8, &lower, &try With.digest(a, "TF_CUDA_DEVICE", "1"));
+    _ = sys.env.unsetenv("TF_QMMF_HALF_BELOW");
+    _ = sys.env.unsetenv("TF_CUDA_DEVICE");
+    // another case of a name is the same setting on Windows, and elsewhere one that nothing reads
+    const same: *const [32]u8 = if (sys.windows) &lower else &none;
+    defer _ = sys.env.unsetenv("tf_qmmf_half_below");
+    try std.testing.expectEqualSlices(u8, same, &try With.digest(a, "tf_qmmf_half_below", "x"));
+    defer _ = sys.env.unsetenv("tf_cuda_device");
+    try std.testing.expectEqualSlices(u8, same, &try With.digest(a, "tf_cuda_device", "1"));
 }
 
 test "tp identity: equal identities agree, and the first differing field is named" {
