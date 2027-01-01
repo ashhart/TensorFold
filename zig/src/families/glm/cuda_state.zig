@@ -30,8 +30,9 @@ pub const solo_rows = index_ring;
 const b16Shapes = @import("cuda_state_shapes.zig").b16Shapes;
 const loop_mod = @import("cuda_loop.zig");
 const kv_ranks = @import("cuda_kv_ranks.zig");
-const Arena = @import("cuda_state_arena.zig").Arena;
-const arena = @import("cuda_state_arena.zig").arena;
+const state_arena = @import("cuda_state_arena.zig");
+const Arena = state_arena.Arena;
+const arena = state_arena.arena;
 /// Rows a KV page holds: one dense latent chunk (latent.chunk), and the keys of its 128 pools.
 pub const page_rows = @import("cuda_cache_shape.zig").page_rows;
 
@@ -146,6 +147,7 @@ test "GLM buffers: a paired chunk keeps its own token lists, which its shared in
 test {
     _ = @import("cuda_state_fused_test.zig");
     _ = @import("cuda_state_shapes.zig");
+    _ = state_arena;
 }
 /// The partials' row count: dense calls, or one sparse call; a fused launch reads none, roped rows never fuse.
 pub fn partialRows(latent_row: usize, width: usize, rows: usize, prefill: bool, seg: usize, capacity: usize, fuse_rows: usize) usize {
@@ -501,6 +503,7 @@ pub const State = struct {
         const d = st.arena.buf.d;
         try d.check(d.api.cuMemsetD8Async(st.conv, 0, st.kda_layers * 3 * st.conv_c * 2, stream.handle), "cuMemsetD8Async");
         try d.check(d.api.cuMemsetD8Async(st.rec, 0, 2 * st.kda_layers * st.rec_layer, stream.handle), "cuMemsetD8Async");
+        _ = state_arena.pinKda(d, stream, st.conv, st.rec, st.kda_layers, st.rec_layer);
         @memset(st.cur, 0);
         st.pending = 0;
         st.setBases(0, 0);
