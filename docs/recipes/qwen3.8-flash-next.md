@@ -192,17 +192,16 @@ context that fits the checkpoint. The checkpoint gate separately checks prompt a
 On CUDA Flash Next serves NVFP4 and EXL3 checkpoints, and the MLX 4-bit checkpoint as the portable option: the same
 files a Mac serves, and the only format two ranks and `--ple-on-ssd` read. `tensorfold serve` loads the checkpoint
 you name; it picks none by itself. Use the [Python CUDA setup](cuda.md#python-06-cuda-families)
-for the container and pinned 0.6.6 installation. Prompts
-take bf16 activations by default; what that costs against the FP8 prompt path (`--prefill-fp8`) depends on the
-format ([prompt precision](cuda.md#prompt-precision)):
+for the container and pinned 0.6.6 installation. Native prompts always take exact bf16 activations
+([prompt precision](cuda.md#prompt-precision)):
 
-| Checkpoint | Weights | bf16 prompts against `--prefill-fp8` |
+| Checkpoint | Weights | Prompt precision |
 | --- | --- | --- |
-| `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (`925d7be6`), a mirror of local-inference-lab's export | NVFP4 routed experts, MXFP8 elsewhere and in the n-gram table | the next row's kernels; not timed on its own |
-| `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` (`7c4f1bc1`) | NVFP4 routed experts, MXFP8 elsewhere | 0.94-1.03x from 2k to 64k |
-| `RadixArk/Qwen3.8-Flash-Next-NVFP4` (`7b719225`) | NVFP4 routed experts, bf16 elsewhere | unchanged: no FP8 prompt kernel |
-| `turboderp/Qwen3.8-Flash-Next-exl3` (`3.05bpw_h5_ng5`) | EXL3 | unchanged: EXL3 prompts never took FP8 activations |
-| `TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP` | MLX affine 4-bit | unchanged: its prompts were already bf16 |
+| `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (`925d7be6`), a mirror of local-inference-lab's export | NVFP4 routed experts, MXFP8 elsewhere and in the n-gram table | Exact bf16 activations |
+| `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` (`7c4f1bc1`) | NVFP4 routed experts, MXFP8 elsewhere | Exact bf16 activations |
+| `RadixArk/Qwen3.8-Flash-Next-NVFP4` (`7b719225`) | NVFP4 routed experts, bf16 elsewhere | Exact bf16 activations |
+| `turboderp/Qwen3.8-Flash-Next-exl3` (`3.05bpw_h5_ng5`) | EXL3 | Exact bf16 activations |
+| `TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP` | MLX affine 4-bit | Exact bf16 activations |
 
 TensorFold finds Mia-AiLab's export by its `model_type` (`qwen3_8_flash_next`) and serves it like
 local-inference-lab's.
@@ -227,8 +226,8 @@ The loader reads each linear by its tensors. An NVFP4 weight is an E2M1 code tim
 inputs) times the tensor's fp32 `weight_scale_2`; an MXFP8 weight is an e4m3 byte times a power of two (a block of
 32). Both products fit bf16 exactly, so decode multiplies them in bf16 MMAs, adds each block's products times its
 scale in block order and applies the tensor's scale once; the K split depends on the shape alone, so drafted
-windows keep serial decoding's bits. Prompts run the MXFP8 linears on bf16 rows and the stored bytes, each byte
-times its power of two exact in bf16 and one fp32 sum over the inputs (`--prefill-fp8`: the FP8 prompt matmul).
+windows keep serial decoding's bits. Prompts run the MXFP8 linears on exact bf16 rows and the stored bytes, each byte
+times its power of two exact in bf16 and one fp32 sum over the inputs.
 Tests check the kernels against an fp64 reference built by an independent numpy dequantizer
 ([`src/tensorfold/cuda/nvfp4/format.py`](https://github.com/ashhart/TensorFold/blob/v0.6.6/src/tensorfold/cuda/nvfp4/format.py)
 at the `v0.6.6` tag; the native engine's fp64 reference is `zig/src/core/quant/nvfp4.zig`). Both exports store their
@@ -242,8 +241,8 @@ ported them to the native CUDA engine (`zig/src/cuda/fp8.zig`).
 Decode keeps the e4m3 bytes in the FP8 GEMM's fragment order and each (64 inputs,
 column)'s block scale as fp32; the lane matmul multiplies a 64-input stage in bf16 MMAs (e4m3 fits bf16 exactly) and
 adds the stage's products times its scale in stage order, so the stored weight is exact and rows stay independent of
-the row count, as for the other formats. Prompts take the same lane matmul (bf16 activations, the stored bytes, fp32
-sums); `--prefill-fp8` runs the FP8 prompt matmul over the same bytes with the block scales as bf16 group scales. A
+the row count, as for the other formats. Prompts take the same lane matmul (exact bf16 activations, the stored bytes, fp32
+sums). A
 projection stack that mixes block FP8 with bf16 (`in_proj_b` and `in_proj_a` beside `in_proj_qkv` and `in_proj_z`;
 the indexer's projection beside q/k/v) runs each part on its own kernel into its columns. A block-FP8 `lm_head`
 stays on the lane matmul with its stored bytes, for decode rows and a prompt's head rows; the draft head's rows are
@@ -470,31 +469,9 @@ On an M3 Ultra, each flag was held to a smaller Mac's budget and compared on the
 
 ### KV cache
 
-@vcruz305 added these caches and `--mtp-confidence` below to the Python engine in
-[#47](https://github.com/ashhart/TensorFold/pull/47). The native binary refuses `--kv-dtype` and `--mtp-confidence`.
+Native serving keeps exact verbatim `bf16` KV caches only (30,784 bytes per token including the MTP head's cache). Under TensorFold's 100% Bit-Exact / Zero-Lossy Pledge, no quantized KV caches (`int8`, `int4`, `fp8`) are supported anywhere; the native binary refuses `--kv-dtype` and `--mtp-confidence` (legacy Python 0.6.6 flags from [#47](https://github.com/ashhart/TensorFold/pull/47)).
 
-`--kv-dtype bf16` is the default. `--kv-dtype int8` and `--kv-dtype int4` store each attention layer's keys and
-values as codes with one fp16 scale per 32 values, the arithmetic of ExLlamaV3's `-cq 8` and `-cq 4` (the
-non-companded grid): each group of 32 is rotated by a 32-point Hadamard, its absmax is the scale, and the codes sit
-on the midpoint grid. 8-bit stores `q - 128` as int8; 4-bit stores two unsigned codes a byte, low nibble first. The
-query is rotated the same way and the merged attention output is rotated back, so the stored keys and values stay
-rotated. Indexer keys and pooled block keys stay bf16.
-
-A token costs 30,784 bytes in bf16, 18,304 in int8 and 11,648 in int4, counting the scales and the MTP head's own
-cache: 1.68x and 2.64x smaller (the keys and values alone shrink 1.88x and 3.56x). The startup admission counts
-those bytes, so an omitted `--context` admits a longer window at int8 and int4, and an explicit `--context` is
-checked against the quantized cache. The dtype holds on every path: prompt chunks and decode windows, the MTP head,
-`"draft": false` requests, `--parallel N` streams and their kept prompt states, and both ranks of `--tp 2`, which
-refuse to start with different `--kv-dtype` values.
-
-A quantized cache changes the output, so its replies differ from bf16's. Drafted output still equals
-`"draft": false` output at the same dtype, and a resumed prompt equals a fresh one. The MLX path and the other
-families refuse `--kv-dtype` before any download.
-
-`--mtp-confidence P`, from 0 to 1, sets the probability under which a chain stops before a later draft; the CUDA
-default is 0.70, for one stream and for concurrent rounds. The native HIP engine defaults to 0.80 for Flash Next on one
-RDNA 3.5 GPU (the Strix Halo and other gfx115x iGPUs) and to 0.3 on other cards, across several GPUs, and for Qwen 3.5,
-3.6 and 3.8. The MLX path refuses it.
+The native HIP engine defaults to a 0.80 MTP chain cut for Flash Next on one RDNA 3.5 GPU (the Strix Halo and other gfx115x iGPUs) and to 0.3 on other cards, across several GPUs, and for Qwen 3.5, 3.6 and 3.8. The target always verifies every drafted token against the exact target logits.
 
 ## Native HIP on a Strix Halo iGPU
 

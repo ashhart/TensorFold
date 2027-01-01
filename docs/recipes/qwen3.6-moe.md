@@ -74,9 +74,8 @@ The chat template thinks by default, as on vLLM: replies reason in `reasoning_co
 ## CUDA execution
 
 In 0.6.6, CUDA read this model's MLX 4-bit checkpoint only; the native CUDA engine also reads EXL3 exports and
-[NVIDIA's NVFP4 export](#nvidias-nvfp4-checkpoint-native-cuda). Prompts take bf16
-activations by default: 0.90-0.96x the FP8 prompt path from 2k to 128k, and 1.23-1.89x vLLM on NVIDIA's NVFP4 export
-from 2k to 64k. `--prefill-fp8` restores the FP8 path ([prompt precision](cuda.md#prompt-precision)).
+[NVIDIA's NVFP4 export](#nvidias-nvfp4-checkpoint-native-cuda). Prompts always take exact bf16
+activations: 1.23-1.89x vLLM on NVIDIA's NVFP4 export from 2k to 64k ([prompt precision](cuda.md#prompt-precision)).
 
 Verify windows run the 27B's shared kernels (4-bit matmul, DeltaNet tree and replay, tree attention) with
 routed experts from

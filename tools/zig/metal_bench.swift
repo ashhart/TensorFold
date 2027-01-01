@@ -1,5 +1,5 @@
 // GPU time per dispatch (command-buffer timestamps) of Metal kernels from a .metal source (compiled as MLX compiles
-// its run-time kernels and the Zig engine will: safe math, fast fp32 functions, Metal 4.0) or a .metallib, plus each
+// its run-time kernels and the Zig engine will: safe math, precise fp32 functions, Metal 4.0) or a .metallib, plus each
 // run's output bytes. Dev-time only.
 // usage: metal_bench SPEC.json   (the spec format is written by tools/zig/check_mlx_ops.py)
 import Foundation
@@ -29,7 +29,7 @@ func library(_ lib: Run.Lib) throws -> MTLLibrary {
     if let path = lib.source {
         let options = MTLCompileOptions()
         options.mathMode = .safe
-        options.mathFloatingPointFunctions = .fast
+        options.mathFloatingPointFunctions = .precise
         options.languageVersion = .version4_0
         made = try device.makeLibrary(source: String(contentsOfFile: path, encoding: .utf8), options: options)
     } else {

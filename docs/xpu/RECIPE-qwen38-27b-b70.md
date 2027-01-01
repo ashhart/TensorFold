@@ -93,7 +93,7 @@ rather than serving wrong output.
   `dt_bias`) may be bf16 or fp16; fp16 RMSNorm weights are taken as stored with the `gamma − 1` convention (the engine
   adds 1). Our checkpoint has them in fp16 because gptqmodel loaded the model in float16 (its `config.json` dtype) and
   wrote every unquantized tensor in that dtype (checked: `embed_tokens`, `lm_head`, `in_proj_a`, `in_proj_b` are F16).
-- The output head is requantized at load to affine int4 (groups of 64) with MLX's algorithm; the embedding stays fp16.
+- Target weights and `lm_head` stay at their checkpoint storage format under TensorFold's Zero-Lossy Pledge (no online load-time requantization of target `lm_head`; legacy XPU load-time requantization is retired pending XPU kernel-wave removal). The embedding stays fp16.
 - The MTP tensors stay in the checkpoint but the XPU engine does not read them.
 
 ## 3. The tokenizer: keep the checkpoint's files
@@ -145,9 +145,7 @@ The script copies the GPTQ directory's non-weight files, tokenizer included. Nee
 > output silently**. Do not publish a rotated checkpoint under the name of the model, label it clearly, and keep the
 > `hadamard128` marker with it: without the marker this engine would also read the weights as ordinary ones.
 
-The W4A4 prompt path (`XPU_PREFILL_INT4=1`, together with `XPU_PREFILL_INT8=1`) requires rotated weights and refuses to
-start without them (`Int4NeedsRotatedWeightsAndInt8`). It and the W4A8 option are local options: see
-[README.md](README.md) for what they trade.
+Runtime W4A4 (`XPU_PREFILL_INT4=1`) and W4A8 (`XPU_PREFILL_INT8=1`) activation quantization options are banned under TensorFold's Zero-Lossy Pledge and retired pending removal in the XPU kernel wave; serve prompts with exact fp16 activations only.
 
 ## 6. Build and serve
 
@@ -171,9 +169,8 @@ Serve:
   slots is capped by the memory left after loading; the server logs the number of streams it got.
 - With one active stream the engine drafts DFlash2 trees; with several it shares rounds between them, for any
   `--parallel` value.
-- Environment options (`XPU_PREFILL_INT8`, `XPU_KV_INT8`, `XPU_TREE`, …) are listed in [README.md](README.md) and
-  [NAVIGATION.md](NAVIGATION.md#9-environment-variables). The defaults are the validated configuration; the others are
-  options.
+- Exact environment options (`XPU_TREE`, `XPU_BLOCK`, `XPU_CHUNK`) are listed in [README.md](README.md) and
+  [NAVIGATION.md](NAVIGATION.md#9-environment-variables). Keep exact bf16 KV caches and fp16 prompt activations; no quantized KV or online activation-quantization switches are permitted.
 
 ### Structured output
 
@@ -228,9 +225,8 @@ python3 tools/bench_openai.py http://127.0.0.1:8081 <model name>
 checks the alone runs against `"draft": false`. Both greedy and sampled requests are covered by default. Run it before
 and after any change to a kernel or to the quantization.
 
-If you made rotated weights, run the same checks on that directory, and compare perplexity on raw text against the GPTQ
-checkpoint with the studies in [`tools/xpu/`](../../tools/xpu). Do not measure on chat-formatted prompts: in a user turn
-the model predicts the next token badly, so perplexities there mean nothing.
+Run the same exactness checks on any checkpoint directory before reporting results. Do not measure perplexity on
+chat-formatted user turns: in a user turn the model predicts the next token badly, so perplexities there mean nothing.
 
 ## 8. Results
 

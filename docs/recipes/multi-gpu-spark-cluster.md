@@ -60,7 +60,7 @@ Key budgeting rules verified against `zig/src/native/cuda_memory.zig` and `zig/s
 - **Available allocation room:** `room = min(free - reserve, limit - held)` when `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` is set, otherwise `free - reserve`.
 - **Stream sizing (`--parallel`):** Omitting `--parallel` uses `--parallel auto`, admitting as many streams as fit up to the engine ceiling. An explicit `--parallel N` refuses startup if `N` streams do not fit, rather than silently dropping concurrency.
 - **Prompt cache (`--prompt-cache-gib`):** After reserving stream KV and recurrent states, the automatic device prompt cache takes `min(left, max(16 GiB, left / 2))`. Pass `--prompt-cache-gib N` to pin an explicit budget, or `--prompt-cache-gib 0` to reclaim all remaining room for longer `--context` or more streams.
-- **KV cache precision (`--kv-cache`):** Defaults to `bf16` (the only qualified exact mode). `--kv-cache fp8` is opt-in and lossy (it reduces per-token KV bytes by ~47% on GLM/Qwen families, but changes output tokens relative to BF16).
+- **KV cache precision:** Serves verbatim `bf16` KV caches only (the sole qualified exact mode under TensorFold's Zero-Lossy Pledge; no quantized or low-bit KV cache modes are permitted).
 - **WSL2 / container override (`TENSORFOLD_UNIFIED_HOST_COUNTS`):** Native Linux on GB10 reads `/proc/meminfo` by default; WSL2 reads the CUDA pool by default. Set `TENSORFOLD_UNIFIED_HOST_COUNTS=0` to force CUDA pool queries or `1` to force `/proc/meminfo`.
 
 ### Recommended configurations by hardware class
@@ -280,7 +280,7 @@ See [multi-rank-receipts.md](../multi-rank-receipts.md) for full multi-rank meas
 ## 8. Troubleshooting
 
 - **`--rank-secret` refused (`chmod 600`):** The rank secret file is readable by group or world, or does not exist. Run `chmod 600 rank.key` on every host and confirm identical file contents (`sha256sum rank.key`).
-- **Startup refuses with a setting, model, or build mismatch across ranks:** Every rank must run the same TensorFold binary build, identical checkpoint revision, and matching `--context`, `--parallel`, `--precision`, `--kv-cache`, `--vision`, and draft flags.
+- **Startup refuses with a setting, model, or build mismatch across ranks:** Every rank must run the same TensorFold binary build, identical checkpoint revision, and matching `--context`, `--parallel`, `--precision`, `--vision`, and draft flags.
 - **GB10 or RTX 5090 refuses startup for insufficient memory:**
   - Read the exact `model ... GiB; ... left after a ... reserve` startup line.
   - Lower `--prompt-cache-gib` (or set `--prompt-cache-gib 0`), reduce `--parallel` or `--context`, or stop competing processes consuming host RAM (on unified GB10) or VRAM (on RTX 5090).

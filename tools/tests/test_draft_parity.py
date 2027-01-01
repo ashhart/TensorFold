@@ -360,6 +360,11 @@ class ParityTests(unittest.TestCase):
         self.assertNotIn(secret, output.getvalue())
         self.assertIn("TimeoutError", output.getvalue())
 
+    def test_kv_cache_flag_is_refused(self):
+        for bad in ("fp8", "bf16"):
+            with self.assertRaisesRegex(ValueError, "invalid command line arguments"):
+                self.options(("--kv-cache", bad))
+
 
 class ObservationTests(unittest.TestCase):
     def setUp(self):

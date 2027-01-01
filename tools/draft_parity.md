@@ -44,7 +44,7 @@ For a chat reproduction, use its already rendered prompt IDs so the two arms see
 python3 -B tools/draft_parity.py "$MODEL" --binary "$BIN" --prompts prompts.json --context 32768 --tokens 256 --seeds 17,23,1234 --require-mtp --output parity-long
 ```
 
-`--kv-cache TYPE` and `--drafter LOCAL_DIRECTORY` pass the same settings to both processes when needed. Defaults otherwise remain the native server's. There is no switch to waive equality or accepted-draft evidence. `--startup-timeout` and `--timeout` bound startup and each request. Startup labels, health backend/device/version, binary SHA-256, config/index/tokenizer hashes and root weight metadata are recorded. The weight guard is metadata, not a full checkpoint-content hash; freeze the checkpoint and runtime environment for the run.
+`--drafter LOCAL_DIRECTORY` passes the same drafter setting to both processes when needed. Defaults otherwise remain the native server's exact BF16 KV path. There is no switch to waive equality or accepted-draft evidence. `--startup-timeout` and `--timeout` bound startup and each request. Startup labels, health backend/device/version, binary SHA-256, config/index/tokenizer hashes and root weight metadata are recorded. The weight guard is metadata, not a full checkpoint-content hash; freeze the checkpoint and runtime environment for the run.
 
 The registered tool entry is:
 
