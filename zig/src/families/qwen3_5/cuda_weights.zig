@@ -90,6 +90,7 @@ pub fn total(g: Geometry) usize {
         }
     }
     t += g.looped_bytes;
+    t += g.lora_bytes;
     return t;
 }
 

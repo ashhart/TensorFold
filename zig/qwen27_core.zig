@@ -63,3 +63,4 @@ pub const sensenova_loop = @import("src/families/sensenova_loop/sensenova_loop.z
 pub const exlr8 = @import("src/core/exlr8.zig");
 pub const exlr8_projection = @import("src/core/exlr8_projection.zig");
 pub const exlr8_dense_gpu = @import("src/core/exlr8_dense_gpu.zig");
+pub const qwen_peft_lora = @import("src/core/qwen_peft_lora.zig");

@@ -42,6 +42,8 @@ pub const Model = struct {
     share_pending: bool = false,
     /// The control vector in force, when one was loaded at open; null: the model runs unsteered.
     steer: ?*steer.Plan = null,
+    /// Optional runtime PEFT LoRA overlay (--lora); null leaves all forward dispatches unchanged.
+    lora: ?@import("lora_gpu.zig").Runtime = null,
     /// widths.Widths.tag: 0 for a uniform 4-bit g64 checkpoint.
     widths_tag: u64 = 0,
     /// An EXLR8 folder storing several widths: the chosen manifest's fingerprint, bound into disk state keys.
@@ -149,11 +151,15 @@ pub const Model = struct {
         if (ex) |r| try @import("exlr8_weights.zig").admitRelease(c, ranks, r.plan.dims);
         if (c.tied_head and ranks != 1) return error.TiedHeadNeedsOneRank;
         if (ex != null) c.shift_norms = true;
+        var ws = if (ex != null) try @import("exlr8_weights.zig").scaffold(a, c) else try widths.Widths.resolveModel(a, text, c);
+        defer ws.deinit();
+        if (ex == null and !c.looped and !c.exl3 and !c.moe() and ws.head.kind == .bf16) {
+            c.bf16 = true;
+            c.shift_norms = true;
+        }
         var local = c;
         const shard = if (ranks == 1) cfg.Shard{ .rank = 0, .ranks = 1, .global = c, .local = local } else try cfg.split(&local, rank, ranks, mode);
         try supported(shard.global);
-        var ws = if (ex != null) try @import("exlr8_weights.zig").scaffold(a, shard.local) else try widths.Widths.resolveModel(a, text, shard.local);
-        defer ws.deinit();
         const m = try idle_release.createModel(Model, a);
         errdefer a.destroy(m);
         m.allocator = a;
@@ -184,9 +190,10 @@ pub const Model = struct {
         m.checkpoint = core.checkpoint_metal.Checkpoint.init(a);
         errdefer m.checkpoint.deinit();
         const headers = timing.span(.checkpoint_headers);
+        const use_sn = shard.local.looped or shard.local.bf16;
         const sn_prefixes = [_][]const u8{ "model.language_model.", "language_model.", "model.layers.", "model.embed_tokens.", "model.norm.", "lm_head." };
-        const repacked: *const fn ([]const u8, usize) bool = if (!shard.local.looped) wts.repacked else if (ws.head.kind == .affine) @import("loop_affine.zig").repackedAffine else @import("loop.zig").repackedSenseNova;
-        const prefixes: []const []const u8 = if (shard.local.looped) &sn_prefixes else &.{"language_model."};
+        const repacked: *const fn ([]const u8, usize) bool = if (!use_sn) wts.repacked else if (ws.head.kind == .affine) @import("loop_affine.zig").repackedAffine else @import("loop.zig").repackedSenseNova;
+        const prefixes: []const []const u8 = if (use_sn) &sn_prefixes else &.{"language_model."};
         // projections stay in the files until load repacks them: the weights live once, in their lane layouts
         if (bound) |b| {
             for (0..b.shardCount()) |i| try m.checkpoint.addBoundSplitPrefixes(m.device, b, i, "", prefixes, repacked);
@@ -194,7 +201,7 @@ pub const Model = struct {
             const files = try @import("exlr8_weights.zig").shardFiles(a, io, dir, ex != null);
             defer core.checkpoint_host.freeShardFiles(a, files);
             for (files) |file| {
-                if (shard.local.looped) {
+                if (use_sn) {
                     try m.checkpoint.addFileSplitPrefixes(m.device, file, "", &sn_prefixes, repacked);
                 } else if (shard.local.exl3) {
                     if (comptime @hasDecl(core, "exl3_projection")) {
@@ -221,7 +228,7 @@ pub const Model = struct {
         packing.end();
         const pipelines = timing.span(.weight_pipelines);
         const inline_sums = m.device.tensorUnits() and try platform.environment.read(bool, "TF_Q27_INLINE_SUMS", false);
-        m.kernels = .{ .inline_sums = inline_sums, .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .stack_rows = try platform.environment.read(bool, "TF_Q27_STACK_ROWS", @import("quant_runs.zig").share_prompt_rows), .staged = if (ex == null) ws.staged(shard.local, m.device.tensorUnits()) else 0, .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (shard.local.looped) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq, .exl3 = if (comptime @hasDecl(core, "exl3_projection")) (if (shard.local.exl3) try @import("exl3.zig").Gpu.init(m.device, shard.local) else null) else null };
+        m.kernels = .{ .inline_sums = inline_sums, .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .stack_rows = try platform.environment.read(bool, "TF_Q27_STACK_ROWS", @import("quant_runs.zig").share_prompt_rows), .staged = if (ex == null) ws.staged(shard.local, m.device.tensorUnits()) else 0, .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (use_sn) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq, .exl3 = if (comptime @hasDecl(core, "exl3_projection")) (if (shard.local.exl3) try @import("exl3.zig").Gpu.init(m.device, shard.local) else null) else null };
         errdefer m.kernels.deinit();
         if (comptime @hasDecl(core, "exl3_projection")) if (m.kernels.exl3) |*ex3| try ex3.repackWeights(a, m.device, &m.weights);
         if (ex) |r| {
@@ -241,6 +248,12 @@ pub const Model = struct {
         const geometry = try @import("attention_plan.zig").Geometry.fromConfig(shard.local, try @import("simd_attention.zig").sharedPrefix(m.device.tensorUnits()));
         m.frame = try Frame.init(m.device, shard.local, @max(rows, promptRows(shard.local, if (later) 0 else m.device.generation(), geometry)));
         errdefer m.frame.deinit();
+        m.lora = null;
+        if (opts.lora) |lora_dir| {
+            m.lora = try @import("lora_gpu.zig").Runtime.load(a, io, m.device, shard.local, lora_dir, m.frame.capacity);
+            m.widths_tag = m.lora.?.mixTag(m.widths_tag);
+        }
+        errdefer if (m.lora) |*l| l.deinit();
         allocation.end();
         m.ane = null;
         m.steer = null;
@@ -273,7 +286,7 @@ pub const Model = struct {
         const c = m.config;
         const columns = try ane_policy.columns((platform.environment.Process{}).get("TF_ANE_COLUMNS"));
         // The share is every layer's whole MLP: tensor parallel ranks and stages hold less and run prompts on the GPU.
-        const share = m.shard.ranks == 1 and m.weights.stage == null and ane_policy.requestedOnChip(columns, m.device.tensorUnits()) and !c.moe() and mtl.ane.available() and m.weights.uniformMlp();
+        const share = m.shard.ranks == 1 and m.weights.stage == null and m.lora == null and ane_policy.requestedOnChip(columns, m.device.tensorUnits()) and !c.moe() and mtl.ane.available() and m.weights.uniformMlp();
         if (m.shard.ranks != 1) std.log.info("qwen27: tensor parallel rank {d}/{d} runs prompts on the GPU alone", .{ m.shard.rank, m.shard.ranks });
         // the share and its overhead bound are qualified on the dense 27B's MLP alone: routed prompts stay on the GPU
         if (columns > 0 and c.moe()) std.log.info("qwen27: the Neural Engine share is not qualified for routed checkpoints; prompts run on the GPU alone", .{});
@@ -308,6 +321,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.lora) |*l| l.deinit();
         if (m.steer) |plan| plan.deinit();
         if (m.metal4) |q| q.deinit();
         if (m.ane) |share| share.deinit();

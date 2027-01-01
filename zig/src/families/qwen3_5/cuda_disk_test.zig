@@ -60,6 +60,7 @@ const Fixture = struct {
         f.d = .{ .lib = undefined, .api = a };
         f.e = undefined;
         f.e.lp = null;
+        f.e.lora = null;
         f.e.exlr8 = null;
         f.e.kit = null;
         f.e.gpa = std.testing.allocator;
@@ -346,6 +347,7 @@ test "looped states: saved-state facts bind depth, core range and adapter; a pla
     f.e.lp.?.identity = ident.describe(moved, 2, digest);
     try std.testing.expect(two[3] != disk.facts(&f.t)[3]);
     f.e.lp = null;
+    f.e.lora = null;
     try std.testing.expectEqualSlices(u64, &plain, &disk.facts(&f.t));
 }
 

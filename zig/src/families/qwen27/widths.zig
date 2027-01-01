@@ -141,6 +141,13 @@ pub const Widths = struct {
         if (!c.looped) {
             var formats = try affine.Formats.init(a, json);
             defer formats.deinit();
+            if (formats.quant == null and !c.moe()) {
+                if (comptime !@hasDecl(@import("core"), "sensenova_loop")) return error.UnqualifiedQwenFormat;
+                const bf16: Width = .{ .bits = 16, .group = 0, .kind = .bf16 };
+                const layers = try a.alloc([members]Width, c.physicalLayers());
+                for (layers) |*l| l.* = @splat(bf16);
+                return .{ .allocator = a, .layers = layers, .embed = bf16, .head = bf16 };
+            }
             return Widths.resolve(a, &formats, c);
         }
         if (comptime !@hasDecl(@import("core"), "sensenova_loop")) return error.UnsupportedLoopedWidths;

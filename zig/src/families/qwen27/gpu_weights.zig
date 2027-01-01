@@ -396,7 +396,7 @@ fn decayLog(t: Tensor, shape: []const usize) !Tensor {
 /// Graph from `checkpoint`, each Linear staged, repacked, dropped; `s` the rank's share; `owned_layers` a stage's only.
 pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, ws: *const widths.Widths, owned_layers: ?[2]usize) !Weights {
     const c = s.local;
-    if (c.looped) return @import("loop.zig").loadWeights(allocator, device, checkpoint, c, ws);
+    if (c.looped or c.bf16) return @import("loop.zig").loadWeights(allocator, device, checkpoint, c, ws);
     if (c.exl3) {
         if (comptime @hasDecl(@import("core"), "exl3_projection")) {
             return @import("exl3.zig").loadWeights(allocator, device, checkpoint, s);

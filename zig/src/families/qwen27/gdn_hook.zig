@@ -18,6 +18,7 @@ pub const Hook = struct {
     skip_upload: bool = false,
     entry: ?@import("path_b.zig").Entry = null,
     out_sums: ?@import("quant_gpu.zig").Sums = null,
+    lora: ?*const @import("lora_gpu.zig").Runtime = null,
 
     pub fn forward(ptr: *anyopaque, e: metal.ComputeEncoder, block: usize, weight: Weights.Gdn, frame: *Frame, rows: u32) !void {
         const hook: *Hook = @ptrCast(@alignCast(ptr));
@@ -28,13 +29,23 @@ pub const Hook = struct {
             if (weight.zba.n == 0) {
                 const c = frame.config;
                 const qkv_dim: u32 = @intCast(c.gdnQkvDim());
+                const zba_dim: u32 = @intCast(c.zbaDim());
                 const mixed = frame.get(.mixed);
-                try @import("loop.zig").quantSplit(hook.quant, e, weight.qkv, frame.get(.input), try hook.pool.projected(layer), rows, qkv_dim, .{
+                const projected = try hook.pool.projected(layer);
+                try @import("loop.zig").quantSplit(hook.quant, e, weight.qkv, frame.get(.input), projected, rows, qkv_dim, .{
                     .split1 = qkv_dim,
                     .y1 = .{ .buf = mixed.buffer, .off = mixed.offset },
-                    .ldy1 = @intCast(c.zbaDim()),
+                    .ldy1 = zba_dim,
                 });
                 e.barrier();
+                if (hook.lora) |lora| {
+                    try lora.applyGroup(e, block, &.{
+                        .{ .slot = .qkv, .x = frame.get(.input), .y = projected, .stride = qkv_dim, .col0 = 0, .rows = rows },
+                        .{ .slot = .z, .x = frame.get(.input), .y = mixed, .stride = zba_dim, .col0 = 0, .rows = rows },
+                        .{ .slot = .b, .x = frame.get(.input), .y = mixed, .stride = zba_dim, .col0 = @intCast(c.zbaB()), .rows = rows },
+                        .{ .slot = .a, .x = frame.get(.input), .y = mixed, .stride = zba_dim, .col0 = @intCast(c.zbaA()), .rows = rows },
+                    });
+                }
                 if (hook.accepted_chain) try hook.pool.forwardChain(layer, devicePlan(hook.plan.*, frame, hook.skip_upload), try refs(weight, frame), e, hook.quant.prompt) else try hook.pool.forward(layer, devicePlan(hook.plan.*, frame, false), try refs(weight, frame), e);
                 return;
             }
@@ -55,6 +66,18 @@ pub const Hook = struct {
             if (!qkv_fused) try hook.quant.quant(e, weight.qkv, frame.get(.input), sums, frame.get(.dims), projected, rows);
             if (!zba_fused) try hook.quant.quant(e, weight.zba, frame.get(.input), sums, frame.get(.dims), frame.get(.mixed), rows);
             e.barrier();
+            if (hook.lora) |lora| {
+                const c = frame.config;
+                const qkv_dim: u32 = @intCast(c.gdnQkvDim());
+                const zba_dim: u32 = @intCast(c.zbaDim());
+                const mixed = frame.get(.mixed);
+                try lora.applyGroup(e, block, &.{
+                    .{ .slot = .qkv, .x = frame.get(.input), .y = projected, .stride = qkv_dim, .col0 = 0, .rows = rows },
+                    .{ .slot = .z, .x = frame.get(.input), .y = mixed, .stride = zba_dim, .col0 = 0, .rows = rows },
+                    .{ .slot = .b, .x = frame.get(.input), .y = mixed, .stride = zba_dim, .col0 = @intCast(c.zbaB()), .rows = rows },
+                    .{ .slot = .a, .x = frame.get(.input), .y = mixed, .stride = zba_dim, .col0 = @intCast(c.zbaA()), .rows = rows },
+                });
+            }
         } else if (frame.nrm_ctx) |nc| {
             frame.nrm_ctx = null;
             try hook.quant.normShift(e, nc.h, nc.r, nc.wt, nc.eps, frame.get(.dims), nc.ho, frame.get(.input), frame.get(.sums), nc.width, nc.rows, nc.shift);

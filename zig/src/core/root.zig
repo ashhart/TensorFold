@@ -82,6 +82,7 @@ pub const affine4_fold = @import("affine4_fold.zig");
 pub const shard_edit = @import("shard_edit.zig");
 pub const lora_merge = @import("lora_merge_dir.zig");
 pub const runtime_lora = @import("runtime_lora.zig"); // exact PEFT overlays, never merged; MOSS-Image serves them
+pub const qwen_peft_lora = @import("qwen_peft_lora.zig"); // dense Qwen3.5 runtime PEFT LoRA overlays (Metal + CUDA)
 pub const quant = @import("quant/quant.zig");
 /// Diffusion host primitives every image and video family shares: seeded latents, FP32 schedulers and CFG.
 pub const diffusion = @import("diffusion/root.zig");
@@ -278,6 +279,7 @@ test {
     _ = state_walk;
     _ = vision_embed_cache;
     _ = kv_compress_lossless;
+    _ = qwen_peft_lora;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");

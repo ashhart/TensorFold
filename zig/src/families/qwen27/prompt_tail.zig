@@ -99,14 +99,17 @@ pub fn keysForward(ptr: *anyopaque, e: mtl.ComputeEncoder, attn_block: usize, we
     var views: [attn.planning.max_streams]attn.Cache = undefined;
     const caches = r.layerCaches(layer, r.current_round orelse return error.RoundNotReady, &views);
     try r.bindings[layer].upload(plan, caches);
-    const looped = r.model.config.looped;
-    if (!looped) {
-        try r.model.kernels.quant(e, weights.kv, f.get(.input), forward.sums(f, .sums, rows), f.get(.dims), f.get(.mixed), rows);
-        e.barrier();
-    } else {
-        try r.model.kernels.quant(e, weights.kv, f.get(.input), forward.sums(f, .sums, rows), f.get(.dims), f.get(.mixed), rows);
-        e.barrier();
-        const kv: u32 = @intCast(r.model.config.kvDim());
+    const looped = r.model.config.looped or r.model.config.bf16;
+    const kv: u32 = @intCast(r.model.config.kvDim());
+    try r.model.kernels.quant(e, weights.kv, f.get(.input), forward.sums(f, .sums, rows), f.get(.dims), f.get(.mixed), rows);
+    e.barrier();
+    if (r.model.lora) |*lora| {
+        try lora.applyGroup(e, attn_block, &.{
+            .{ .slot = .k, .x = f.get(.input), .y = f.get(.mixed), .stride = 2 * kv, .col0 = 0, .rows = rows },
+            .{ .slot = .v, .x = f.get(.input), .y = f.get(.mixed), .stride = 2 * kv, .col0 = kv, .rows = rows },
+        });
+    }
+    if (looped) {
         try r.model.glue.unstack(e, f.get(.mixed), f.get(.key), .{ .rows = rows, .width = kv, .stride = 2 * kv, .offset = 0 });
         try r.model.glue.unstack(e, f.get(.mixed), f.get(.value), .{ .rows = rows, .width = kv, .stride = 2 * kv, .offset = kv });
         e.barrier();

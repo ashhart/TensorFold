@@ -27,8 +27,8 @@ pub fn check(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, asked: Asked) 
     if (!g.bf16) return if (head) error.QwenHeadNeedsBf16 else false;
     if (!head) {
         if (!try chat(gpa, io, dir, g.hidden)) return error.QwenBf16DecisionOnly;
-        // a BF16 chat checkpoint is qualified on its own drafts, bf16 caches and bf16 prompts only
-        if (asked.drafter) return error.QwenBf16ChatDrafter;
+        // a BF16 chat checkpoint drafts only when it ships an indexed MTP head, on bf16 caches and prompts
+        if (asked.drafter and !@import("cuda_mtp_weights.zig").hasHead(gpa, io, dir)) return error.QwenBf16ChatDrafter;
         if (asked.slide) return error.QwenBf16ChatSlide;
         if (asked.kv8) return error.QwenBf16ChatKv8;
         if (asked.prompt_int8) return error.QwenBf16ChatPromptInt8;

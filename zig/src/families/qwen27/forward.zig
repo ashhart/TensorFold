@@ -187,7 +187,7 @@ pub const Stages = struct {
                 .attention => |a| a.kv.n != 0,
                 .linear => |g| g.zba.n != 0,
             };
-            if (s.reduce == null and s.hooks.tap == null and !stage_planes.on and mixer_scalar and s.rows <= 2) {
+            if (s.reduce == null and s.hooks.tap == null and !stage_planes.on and m.lora == null and mixer_scalar and s.rows <= 2) {
                 f.nrm_ctx = .{ .h = s.hidden, .r = s.pending, .wt = wts.ref(layer.norm), .eps = f.get(.eps), .ho = s.residual, .width = h, .rows = s.rows, .shift = m.config.shift_norms };
             }
             if (f.nrm_ctx == null) try m.kernels.normShift(e, s.hidden, s.pending, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), h, s.rows, m.config.shift_norms);
@@ -248,6 +248,10 @@ pub const Stages = struct {
         const product = if (split_attention) s.reduce.?.next() else null;
         if (product) |sm| try m.kernels.quant(lane.enc, out, out_in, out_sums, f.get(.dims), sm.ref, s.rows) else try m.kernels.quant(lane.enc, out, out_in, out_sums, t.dims, t.at(f.get(.output), h), t.n);
         lane.enc.barrier();
+        if (m.lora) |*lora| {
+            const out_slot: @import("lora_gpu.zig").Slot = if (layer.mixer == .linear) .out else .o;
+            try lora.apply(lane.enc, index, out_slot, out_in, t.at(f.get(.output), h), h, 0, t.n);
+        }
         if (product) |sm| {
             s.reduce.?.rowsOut(&e, sm, f.get(.output), s.rows, out.n, h);
             lane.enc = e;
@@ -261,7 +265,7 @@ pub const Stages = struct {
             try @import("loop.zig").postMhcMid(&m.mhc.?, &m.kernels, m.config, layer, m.weights.mhc[m.config.exec_phys[index]], f, s.rows, e);
         } else {
             // post_norm's only dense-path reader is gate_up: tf_sq_nrm stages the norm in its GEMV and writes HO.
-            fused_nrm = !shared and layer.moe == null and s.reduce == null and
+            fused_nrm = !shared and layer.moe == null and s.reduce == null and m.lora == null and
                 try m.kernels.nrmQuant(e, layer.gu, t.at(s.hidden, h), t.at(f.get(.output), h), wts.ref(layer.post_norm), f.get(.eps), t.at(s.residual, h), t.at(f.get(.mixed), layer.gu.n), h, t.n, m.config.shift_norms);
             if (!fused_nrm) try m.kernels.normShift(e, t.at(s.hidden, h), t.at(f.get(.output), h), wts.ref(layer.post_norm), f.get(.eps), t.dims, t.at(s.residual, h), t.at(f.get(.input), h), t.sums(f.get(.sums)), h, t.n, m.config.shift_norms);
             e.barrier();
@@ -329,12 +333,20 @@ pub const Stages = struct {
             return;
         } else {
             const in_sums: @import("quant_gpu.zig").Sums = .{ .ref = t.sums(f.get(.sums)), .stride = sums(f, .sums, s.rows).stride };
-            if (!fused_nrm) try m.kernels.quant(e, layer.gu, t.at(f.get(.input), h), in_sums, t.dims, t.at(f.get(.mixed), layer.gu.n), t.n);
+            const gu_in = t.at(f.get(.input), h);
+            const gu_out = t.at(f.get(.mixed), layer.gu.n);
+            if (!fused_nrm) try m.kernels.quant(e, layer.gu, gu_in, in_sums, t.dims, gu_out, t.n);
             e.barrier();
-            glu_done = s.reduce == null and try m.kernels.gluDown(e, layer.down, t.at(f.get(.mixed), layer.gu.n), t.at(up, layer.gu.n), t.at(f.get(.output), h), width, t.n);
+            if (m.lora) |*lora| {
+                try lora.applyGroup(e, index, &.{
+                    .{ .slot = .gate, .x = gu_in, .y = gu_out, .stride = layer.gu.n, .col0 = 0, .rows = t.n },
+                    .{ .slot = .up, .x = gu_in, .y = gu_out, .stride = layer.gu.n, .col0 = width, .rows = t.n },
+                });
+            }
+            glu_done = s.reduce == null and m.lora == null and try m.kernels.gluDown(e, layer.down, gu_out, t.at(up, layer.gu.n), t.at(f.get(.output), h), width, t.n);
             if (!glu_done) {
                 const act = t.at(f.get(.activated), width);
-                try m.kernels.mlp(e, t.at(f.get(.mixed), layer.gu.n), t.at(up, layer.gu.n), t.dims, act, t.sums(f.get(.act_sums)), width, t.n);
+                try m.kernels.mlp(e, gu_out, t.at(up, layer.gu.n), t.dims, act, t.sums(f.get(.act_sums)), width, t.n);
             }
         }
         lane.enc.barrier();
@@ -357,6 +369,9 @@ pub const Stages = struct {
             const down_sums: ?@import("quant_gpu.zig").Sums = if (s.reduce == null) act_sums else null;
             if (seam_b) |sm| try m.kernels.quant(lane.enc, layer.down, down_in, down_sums, f.get(.dims), sm.ref, s.rows) else try m.kernels.quant(lane.enc, layer.down, down_in, down_sums, t.dims, t.at(f.get(.output), h), t.n);
             lane.enc.barrier();
+            if (m.lora) |*lora| {
+                try lora.apply(lane.enc, index, .down, down_in, t.at(f.get(.output), h), h, 0, t.n);
+            }
             if (seam_b) |sm| {
                 s.reduce.?.rowsOut(&e, sm, f.get(.output), s.rows, layer.down.n, h);
                 lane.enc = e;

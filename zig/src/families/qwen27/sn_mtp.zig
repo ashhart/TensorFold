@@ -58,9 +58,9 @@ pub const Mtp = struct {
     tap_layer: [1]u32,
     residency: ?mtl.ResidencySet.Follow = null,
 
-    /// True when this SenseNova-Loop checkpoint has a companion `mtp.safetensors`.
+    /// True when this SenseNova-Loop or dense BF16 Qwen3.5 checkpoint has a companion `mtp.safetensors`.
     pub fn available(io: std.Io, dir: []const u8, cfg: Config) bool {
-        return cfg.looped and cfg.mhc_iterations > 0 and mtp_weights.Weights.hasFile(io, dir);
+        return ((cfg.looped and cfg.mhc_iterations > 0) or cfg.bf16) and mtp_weights.Weights.hasFile(io, dir);
     }
 
     /// Per-stream device KV and speculative chain bytes (capacity tokens).

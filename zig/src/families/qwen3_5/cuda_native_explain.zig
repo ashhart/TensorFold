@@ -6,8 +6,13 @@ const stage = @import("stage").served;
 
 /// A request this engine refuses, in words, or with no engine (null) its open; null: none of its own.
 pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
+    if (ctx == null) if (@import("core").qwen_peft_lora.explain(err)) |why| return why;
     if (ctx == null) if (decide.explain(err)) |why| return why;
     if (ctx == null) return switch (err) {
+        error.LoraUnsupportedModel => "--lora: PEFT LoRA is supported on dense single-rank Qwen3.5 checkpoints only",
+        error.LoraWithLoopAdapter => "--lora cannot be combined with --loop-adapter: serve with one adapter at a time",
+        error.LoraWithSlide => "--lora cannot be combined with --slide: serve without --slide or without --lora",
+        error.LoraWithJointHead => "--lora cannot be combined with a joint schema decision head: serve without --lora",
         error.NoQwenVision => "--vision: this checkpoint has no image tower (no vision_config): serve it without --vision",
         error.QwenPagesNoLearner => "TF_QWEN_KV_PAGES: the learner reads whole windows, not pages; drop --slide or unset it",
         error.QwenShareNeedsPages => "TF_QWEN_KV_SHARE keeps prompts as pool pages: set TF_QWEN_KV_PAGES to a positive page size",

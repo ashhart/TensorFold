@@ -77,7 +77,7 @@ pub const Start = struct {
         try stage.config.parse(stage.config.Env{}, &s.set);
         const mine = s.set.layout()[s.set.rank];
         const span: E.stage_fwd.Span = .{ .first = mine.first, .end = mine.end, .heads = s.set.rank == 0 };
-        const e = try E.Engine.initFull(s.gpa, s.io, s.ctx, s.dir, s.kv8, s.fit, @min(s.context, E.grid_rows), span, s.loops, s.variant, s.bound, null);
+        const e = try E.Engine.initFull(s.gpa, s.io, s.ctx, s.dir, s.kv8, s.fit, @min(s.context, E.grid_rows), span, s.loops, s.variant, s.bound, null, null);
         e.rollback_capable = false; // as one served engine without --slide
         s.e = e;
     }

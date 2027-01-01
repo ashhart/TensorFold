@@ -40,7 +40,7 @@ pub const formats: []const []const u8 = &.{ "mlx-q4g64", "exl3", "tfq3", "tfq5",
 pub const default_context: i64 = 32768;
 /// A plain BF16 checkpoint's preflight counts its text tensors, not the tower and MTP in its shards.
 pub const textWeightBytes = @import("cuda_bf16_bytes.zig").textWeightBytes;
-pub const adapterWeightBytes = @import("looped_memory.zig").familyBytes;
+pub const adapterWeightBytes = @import("cuda_lora.zig").familyBytes;
 pub const visionBytes = @import("cuda_bf16_bytes.zig").visionBytes;
 /// BF16 serves decisions with a joint head, chat with a tower and no head (cuda_decide.chat); text-only is refused.
 pub const decision_formats: []const []const u8 = &.{"bf16"};
@@ -82,7 +82,7 @@ pub const explains_open = true;
 /// The server's reading of the room left now; null if unreadable.
 pub const Room = @import("cuda_mtp.zig").Room;
 /// `room`, speculative mode and embedding residency size EXL3/ModelOpt loads before weights are allocated.
-pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, bound: ?*const @import("core").checkpoint_identity.Bound = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null, variant: ?[]const u8 = null, loop_adapter: ?[]const u8 = null, stage: ?ring_mod.Ask = null };
+pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, bound: ?*const @import("core").checkpoint_identity.Bound = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null, variant: ?[]const u8 = null, loop_adapter: ?[]const u8 = null, lora: ?[]const u8 = null, stage: ?ring_mod.Ask = null };
 /// The window --context may ask for: the config's, or the YaRN window its block or --rope-yarn makes.
 pub const contextCeiling = plan.contextCeiling;
 
@@ -150,6 +150,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     var o = o_in;
     const looped = try @import("cuda_looped.zig").admit(&o);
     const clef = try decide.check(gpa, io, dir, .{ .drafter = o.drafter != null, .slide = o.slide, .vision = o.vision != null, .kv8 = o.kv8, .prompt_int8 = o.prompt_int8 });
+    try @import("cuda_lora.zig").admit(o.lora, looped, o.slide, o.stage != null, clef);
     var asked = o;
     if (asked.stage) |*st| st.readout = clef; // a ring refuses the joint head before anything loads
     var loaded = try openLanes(gpa, io, ctx, dir, kernels, asked);
@@ -191,7 +192,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     errdefer if (attribution) |x| x.deinit();
     var ring_start: ring_mod.Start = .{ .gpa = gpa, .io = io, .ctx = ctx, .dir = dir, .kv8 = o.kv8, .fit = fitOf(o), .lanes = if (o.stage) |s| s.lanes else 0, .context = @intCast(o.context), .loops = o.loops, .variant = o.variant, .bound = o.bound };
     if (o.stage) |ask| try ring_start.lead(ask); // TF_STAGE_*: each refusal by name, then rank 0's layers and the ring
-    const e = ring_start.e orelse try E.Engine.initFull(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, null, o.loops, o.variant, o.bound, o.loop_adapter);
+    const e = ring_start.e orelse try E.Engine.initFull(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, null, o.loops, o.variant, o.bound, o.loop_adapter, o.lora);
     e.rollback_capable = o.slide;
     errdefer e.deinit();
     errdefer if (ring_start.ring) |r| r.deinit(gpa);
@@ -593,7 +594,5 @@ pub const Lanes = struct {
     }
 };
 test {
-    _ = @import("cuda_admit_test.zig");
-    _ = @import("cuda_mtp_budget.zig");
-    _ = @import("cuda_native_test.zig");
+    _ = .{ @import("cuda_admit_test.zig"), @import("cuda_mtp_budget.zig"), @import("cuda_native_test.zig"), @import("cuda_lora.zig") };
 }
