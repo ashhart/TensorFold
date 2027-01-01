@@ -34,7 +34,10 @@ NCCL_COMM_ID=<host A address>:29600 tensorfold-native serve <pack> --tp 2 --rank
 ```
 
 With RoCE between the hosts set `NCCL_IB_GID_INDEX` (and `TF_ROCE_GID_INDEX`) to the link's RoCE v2 GID; the ranks'
-small gathers then go by RoCE writes, the rest by NCCL, with the same bits either way.
+small gathers then go by RoCE writes, the rest by NCCL, with the same bits either way. Before starting ranks 1 and 0,
+you can validate ConnectX-7 link state, RoCE v2 GID index, uniform MTU, dual-HCA pairing, and `chmod 600` key
+permissions with `python3 tools/spark_roce_doctor.py --tp 2 --rank <R> --rank-secret "$PWD/rank.key"`. KV cache stays
+verbatim BF16 (zero lossy KV quantization).
 
 - `--context` up to 1,048,576 at `--parallel 1` (about 52.7 GiB of device memory a rank at 1M with a 5.0-bit pack);
   256K at `--parallel 4` holds the same cache bytes.
