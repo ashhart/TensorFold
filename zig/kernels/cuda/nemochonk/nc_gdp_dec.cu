@@ -8,26 +8,15 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
     GdpState base,
     GdpWeights w,
     GdpArgs a) {
+  qmm_frag::grid_launch();
   __shared__ __nv_bfloat16 t_qkv[HEAD_CH]; // 1408 B
   __shared__ float t_u[DV];                // 256 B
   __shared__ float t_gb[4];                // 16 B
 
   const uint32_t h = blockIdx.x;
-  const GdpSeg seg = segs[blockIdx.y];
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
-  const uint64_t slot = seg.slot;
-  const uint64_t lr = a.log_rows;
-  const bool commit = (seg.flags & SEG_COMMIT) != 0u;
-  const bool is_tree = (seg.flags & SEG_TREE) != 0u;
-
-  float* S_head = base.S + (slot * H_NUM + h) * (DV * DK);
-  __nv_bfloat16* conv_head = base.conv + (slot * H_NUM + h) * (3u * HEAD_CH);
-  float* lg_slot = base.log_g + slot * lr * H_NUM;
-  float* lk_slot = base.log_k + slot * lr * H_NUM * NH * DK;
-  float* lu_slot = base.log_u + slot * lr * H_NUM * NH * DV;
-  __nv_bfloat16* lx_slot = base.log_x + slot * lr * H_NUM * HEAD_CH;
 
   uint32_t ch_qkv[2], ch_lc[2];
   float cw[2][TAPS], win[2][TAPS - 1];
@@ -48,10 +37,30 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
       ch_qkv[c] = V_OFF + h * (NH * DV) + vo;
       cwp = w.conv_v + (h * (NH * DV) + vo) * TAPS;
     }
-    cw[c][0] = __bfloat162float(cwp[0]);
-    cw[c][1] = __bfloat162float(cwp[1]);
-    cw[c][2] = __bfloat162float(cwp[2]);
-    cw[c][3] = __bfloat162float(cwp[3]);
+    const float4 cwf = nc_load_bf16x4(cwp);
+    cw[c][0] = cwf.x; cw[c][1] = cwf.y; cw[c][2] = cwf.z; cw[c][3] = cwf.w;
+  }
+  const float neg_A = -expf(__bfloat162float(__ldg(w.A_log + h)));
+  const float dt_b = __bfloat162float(__ldg(w.dt_bias + h));
+  const float on0 = (sg == 0u) ? __bfloat162float(__ldg(w.o_norm + h * DV + lane)) : 0.0f;
+  const float on1 = (sg == 0u) ? __bfloat162float(__ldg(w.o_norm + h * DV + 32u + lane)) : 0.0f;
+
+  qmm_frag::grid_wait();
+  const GdpSeg seg = segs[blockIdx.y];
+  const uint64_t slot = seg.slot;
+  const uint64_t lr = a.log_rows;
+  const bool commit = (seg.flags & SEG_COMMIT) != 0u;
+  const bool is_tree = (seg.flags & SEG_TREE) != 0u;
+
+  float* S_head = base.S + (slot * H_NUM + h) * (DV * DK);
+  __nv_bfloat16* conv_head = base.conv + (slot * H_NUM + h) * (3u * HEAD_CH);
+  float* lg_slot = base.log_g + slot * lr * H_NUM;
+  float* lk_slot = base.log_k + slot * lr * H_NUM * NH * DK;
+  float* lu_slot = base.log_u + slot * lr * H_NUM * NH * DV;
+  __nv_bfloat16* lx_slot = base.log_x + slot * lr * H_NUM * HEAD_CH;
+
+  for (uint32_t c = 0; c < nch; ++c) {
+    const uint32_t lc = ch_lc[c];
     win[c][0] = __bfloat162float(conv_head[0u * HEAD_CH + lc]);
     win[c][1] = __bfloat162float(conv_head[1u * HEAD_CH + lc]);
     win[c][2] = __bfloat162float(conv_head[2u * HEAD_CH + lc]);
@@ -105,9 +114,6 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
     // Replay reads log rows ri that the main loop rewrites from r = 0 (thread 0, warp 0, lane 0): order them.
     __syncthreads();
   }
-
-  const float neg_A = -expf(__bfloat162float(w.A_log[h]));
-  const float dt_b = __bfloat162float(w.dt_bias[h]);
 
   for (uint32_t r = 0; r < seg.rows; ++r) {
     if (is_tree && r > 0u) {
@@ -191,10 +197,18 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
     qn.x *= iq; qn.y *= iq; qn.z *= iq; qn.w *= iq;
 
     const __nv_bfloat16* g_ptr = qkvg_row + G_OFF + h * DV + sg * 4u;
+    float gv_arr[4];
+    if (lane == 0u) {
+      const float4 gv4 = ((reinterpret_cast<uintptr_t>(g_ptr) & 7u) == 0u)
+          ? nc_bf16x4(*reinterpret_cast<const uint2*>(g_ptr))
+          : make_float4(__bfloat162float(g_ptr[0]), __bfloat162float(g_ptr[1]),
+                        __bfloat162float(g_ptr[2]), __bfloat162float(g_ptr[3]));
+      gv_arr[0] = gv4.x; gv_arr[1] = gv4.y; gv_arr[2] = gv4.z; gv_arr[3] = gv4.w;
+    }
 #pragma unroll
     for (uint32_t j = 0; j < 4u; ++j) {
       const float oj = nc_bf16_round(nc_warp_sum(nc_dot4(st[j], qn)));
-      if (lane == 0u) t_u[sg * 4u + j] = oj * nc_silu(__bfloat162float(g_ptr[j]));
+      if (lane == 0u) t_u[sg * 4u + j] = oj * nc_silu(gv_arr[j]);
     }
     __syncthreads();
 
@@ -204,8 +218,8 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
       const float tot = nc_warp_sum(fmaf(u0, u0, u1 * u1));
       const float rstd = rsqrtf(tot / static_cast<float>(DV) + a.eps);
       __nv_bfloat16* yr = y + static_cast<uint64_t>(row) * (H_NUM * DV) + h * DV;
-      yr[lane] = __float2bfloat16(u0 * rstd * __bfloat162float(w.o_norm[h * DV + lane]));
-      yr[32u + lane] = __float2bfloat16(u1 * rstd * __bfloat162float(w.o_norm[h * DV + 32u + lane]));
+      yr[lane] = __float2bfloat16(u0 * rstd * on0);
+      yr[32u + lane] = __float2bfloat16(u1 * rstd * on1);
     }
     if (is_tree) {
       const uint32_t ms = static_cast<uint32_t>((seg.save_nibbles >> (r * 4u)) & 0xFu);
@@ -246,18 +260,22 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_dec4_commit(
     GdpState base,
     GdpWeights w,
     GdpArgs a) {
+  qmm_frag::grid_launch();
   __shared__ __nv_bfloat16 t_qkv[4u * HEAD_CH]; // 5632 B
   __shared__ float t_gb[16u];                   // 64 B
 
   const uint32_t h = blockIdx.x >> 2;
   const uint32_t tile = blockIdx.x & 3u;
   const uint32_t v_base = tile * 16u;
-  const GdpSeg seg = segs[blockIdx.y];
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
-  const uint64_t slot = seg.slot;
+  const float neg_A = (t < 4u) ? -expf(__bfloat162float(__ldg(w.A_log + h))) : 0.0f;
+  const float dt_b = (t < 4u) ? __bfloat162float(__ldg(w.dt_bias + h)) : 0.0f;
 
+  qmm_frag::grid_wait();
+  const GdpSeg seg = segs[blockIdx.y];
+  const uint64_t slot = seg.slot;
   const __nv_bfloat16* conv_head = base.conv + (slot * H_NUM + h) * (3u * HEAD_CH);
 
   for (uint32_t lc = t; lc < HEAD_CH; lc += 128u) {
@@ -275,22 +293,19 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_dec4_commit(
       ch_qkv = V_OFF + h * (NH * DV) + vo;
       cwp = w.conv_v + (h * (NH * DV) + vo) * TAPS;
     }
-    const float c0 = __bfloat162float(cwp[0]), c1 = __bfloat162float(cwp[1]);
-    const float c2 = __bfloat162float(cwp[2]), c3 = __bfloat162float(cwp[3]);
+    const float4 cwf = nc_load_bf16x4(cwp);
     float w0 = __bfloat162float(conv_head[0u * HEAD_CH + lc]);
     float w1 = __bfloat162float(conv_head[1u * HEAD_CH + lc]);
     float w2 = __bfloat162float(conv_head[2u * HEAD_CH + lc]);
     for (uint32_t r = 0; r < seg.rows; ++r) {
       const float x = __bfloat162float(qkvg[static_cast<uint64_t>(seg.first + r) * QKVG_STRIDE + ch_qkv]);
-      const float acc = fmaf(x, c3, fmaf(w2, c2, fmaf(w1, c1, w0 * c0)));
+      const float acc = fmaf(x, cwf.w, fmaf(w2, cwf.z, fmaf(w1, cwf.y, w0 * cwf.x)));
       t_qkv[r * HEAD_CH + lc] = __float2bfloat16(nc_silu(acc));
       w0 = w1; w1 = w2; w2 = x;
     }
   }
 
   if (t < seg.rows) {
-    const float neg_A = -expf(__bfloat162float(w.A_log[h]));
-    const float dt_b = __bfloat162float(w.dt_bias[h]);
     const __nv_bfloat16* qkvg_row = qkvg + static_cast<uint64_t>(seg.first + t) * QKVG_STRIDE;
     t_gb[t * 4u + 0u] = expf(neg_A * nc_softplus(__bfloat162float(qkvg_row[D_OFF + h]) + dt_b));
     t_gb[t * 4u + 1u] = nc_sigmoid(__bfloat162float(qkvg_row[B_OFF + h * NH + 0u]));
@@ -343,10 +358,24 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_dec4_commit(
 
     const __nv_bfloat16* g_ptr = qkvg + static_cast<uint64_t>(row) * QKVG_STRIDE + G_OFF + h * DV + v_base + sg * 4u;
     float* u_dst = gdp_u + static_cast<uint64_t>(row) * (H_NUM * DV) + h * DV + v_base + sg * 4u;
-#pragma unroll
-    for (uint32_t j = 0; j < 4u; ++j) {
-      const float oj = nc_bf16_round(nc_warp_sum(nc_dot4(st[j], qn)));
-      if (lane == 0u) u_dst[j] = oj * nc_silu(__bfloat162float(g_ptr[j]));
+    float4 gv4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (lane == 0u) {
+      gv4 = ((reinterpret_cast<uintptr_t>(g_ptr) & 7u) == 0u)
+          ? nc_bf16x4(*reinterpret_cast<const uint2*>(g_ptr))
+          : make_float4(__bfloat162float(g_ptr[0]), __bfloat162float(g_ptr[1]),
+                        __bfloat162float(g_ptr[2]), __bfloat162float(g_ptr[3]));
+    }
+    const float o0 = nc_bf16_round(nc_warp_sum(nc_dot4(st[0], qn)));
+    const float o1 = nc_bf16_round(nc_warp_sum(nc_dot4(st[1], qn)));
+    const float o2 = nc_bf16_round(nc_warp_sum(nc_dot4(st[2], qn)));
+    const float o3 = nc_bf16_round(nc_warp_sum(nc_dot4(st[3], qn)));
+    if (lane == 0u) {
+      const float4 u4 = make_float4(o0 * nc_silu(gv4.x), o1 * nc_silu(gv4.y), o2 * nc_silu(gv4.z), o3 * nc_silu(gv4.w));
+      if ((reinterpret_cast<uintptr_t>(u_dst) & 15u) == 0u) {
+        *reinterpret_cast<float4*>(u_dst) = u4;
+      } else {
+        u_dst[0] = u4.x; u_dst[1] = u4.y; u_dst[2] = u4.z; u_dst[3] = u4.w;
+      }
     }
   }
 
@@ -365,11 +394,15 @@ extern "C" __global__ void __launch_bounds__(64) nc_gdp_onorm_tail(
     const GdpSeg* __restrict__ segs,
     GdpState base,
     GdpArgs a) {
+  qmm_frag::grid_launch();
   const uint32_t h = blockIdx.x >> 2;
   const uint32_t tile = blockIdx.x & 3u;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
+  const float on0 = (tile == 0u && sg == 0u) ? __bfloat162float(__ldg(o_norm + h * DV + lane)) : 0.0f;
+  const float on1 = (tile == 0u && sg == 0u) ? __bfloat162float(__ldg(o_norm + h * DV + 32u + lane)) : 0.0f;
+  qmm_frag::grid_wait();
   const GdpSeg seg = segs[0];
   if (tile == 0u && sg == 0u) {
     for (uint32_t r = 0; r < seg.rows; ++r) {
@@ -380,8 +413,8 @@ extern "C" __global__ void __launch_bounds__(64) nc_gdp_onorm_tail(
       const float tot = nc_warp_sum(fmaf(u0, u0, u1 * u1));
       const float rstd = rsqrtf(tot / static_cast<float>(DV) + a.eps);
       __nv_bfloat16* yr = y + static_cast<uint64_t>(row) * (H_NUM * DV) + h * DV;
-      yr[lane] = __float2bfloat16(u0 * rstd * __bfloat162float(o_norm[h * DV + lane]));
-      yr[32u + lane] = __float2bfloat16(u1 * rstd * __bfloat162float(o_norm[h * DV + 32u + lane]));
+      yr[lane] = __float2bfloat16(u0 * rstd * on0);
+      yr[32u + lane] = __float2bfloat16(u1 * rstd * on1);
     }
   }
   if (t < 44u) {
@@ -412,15 +445,9 @@ extern "C" __global__ void __launch_bounds__(256) nc_gdp_conv(
     GdpState base,
     GdpWeights w,
     GdpArgs a) {
+  qmm_frag::grid_launch();
   const uint32_t h = blockIdx.x;
-  const GdpSeg seg = segs[blockIdx.y];
   const uint32_t t = threadIdx.x;
-  const uint64_t slot = seg.slot;
-  const uint64_t lr = a.log_rows;
-  const bool commit = (seg.flags & SEG_COMMIT) != 0u;
-
-  __nv_bfloat16* conv_head = base.conv + (slot * H_NUM + h) * (3u * HEAD_CH);
-  __nv_bfloat16* lx_slot = base.log_x + slot * lr * H_NUM * HEAD_CH;
 
   uint32_t ch_qkv[3], ch_lc[3];
   float cw[3][TAPS], win[3][TAPS - 1];
@@ -441,8 +468,21 @@ extern "C" __global__ void __launch_bounds__(256) nc_gdp_conv(
       ch_qkv[c] = V_OFF + h * (NH * DV) + vo;
       cwp = w.conv_v + (h * (NH * DV) + vo) * TAPS;
     }
-    cw[c][0] = __bfloat162float(cwp[0]); cw[c][1] = __bfloat162float(cwp[1]);
-    cw[c][2] = __bfloat162float(cwp[2]); cw[c][3] = __bfloat162float(cwp[3]);
+    const float4 cwf = nc_load_bf16x4(cwp);
+    cw[c][0] = cwf.x; cw[c][1] = cwf.y; cw[c][2] = cwf.z; cw[c][3] = cwf.w;
+  }
+  const float neg_A = -expf(__bfloat162float(__ldg(w.A_log + h)));
+  const float dt_b = __bfloat162float(__ldg(w.dt_bias + h));
+
+  qmm_frag::grid_wait();
+  const GdpSeg seg = segs[blockIdx.y];
+  const uint64_t slot = seg.slot;
+  const uint64_t lr = a.log_rows;
+  const bool commit = (seg.flags & SEG_COMMIT) != 0u;
+  __nv_bfloat16* conv_head = base.conv + (slot * H_NUM + h) * (3u * HEAD_CH);
+  __nv_bfloat16* lx_slot = base.log_x + slot * lr * H_NUM * HEAD_CH;
+  for (uint32_t c = 0; c < nch; ++c) {
+    const uint32_t lc = ch_lc[c];
     win[c][0] = __bfloat162float(conv_head[0u * HEAD_CH + lc]);
     win[c][1] = __bfloat162float(conv_head[1u * HEAD_CH + lc]);
     win[c][2] = __bfloat162float(conv_head[2u * HEAD_CH + lc]);
@@ -462,9 +502,6 @@ extern "C" __global__ void __launch_bounds__(256) nc_gdp_conv(
       conv_head[2u * HEAD_CH + ch_lc[c]] = __float2bfloat16(win[c][2]);
     }
   }
-
-  const float neg_A = -expf(__bfloat162float(w.A_log[h]));
-  const float dt_b = __bfloat162float(w.dt_bias[h]);
 
   for (uint32_t r = 0; r < seg.rows; ++r) {
     const uint32_t row = seg.first + r;
