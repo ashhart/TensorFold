@@ -405,6 +405,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (comptime @hasField(@TypeOf(e.reader.stats), "routed")) switch (e.reader.stats.routed) {
                 .nvfp4 => return "Qwen4 MoE, ModelOpt NVFP4 routed experts with bf16 activations",
                 .fp8_block128 => return "Qwen4 MoE, Block-FP8 routed experts with bf16 activations",
+                .mlx4_stacked => return "Qwen4 MoE, MLX affine 4-bit routed experts with bf16 activations",
                 .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => return "Qwen4 MoE, BF16 routed experts with bf16 activations",
                 .none => {},
             };

@@ -14,6 +14,7 @@ pub const Format = enum {
     none,
     nvfp4,
     fp8_block128,
+    mlx4_stacked,
     bf16_stacked,
     bf16_stacked_weight,
     bf16_per_expert,
@@ -40,6 +41,11 @@ fn scalarF32(map: st.Header, name: []const u8, p: *cfg.Problem) !void {
 
 pub fn detectLayer(prefix: []const u8, map: st.Header) Format {
     var b: [320]u8 = undefined;
+    if (std.mem.endsWith(u8, prefix, ".experts")) {
+        const mlp_prefix = prefix[0 .. prefix.len - ".experts".len];
+        const sw = std.fmt.bufPrint(&b, "{s}.switch_mlp.gate_proj.weight", .{mlp_prefix}) catch return .none;
+        if (map.get(sw)) |e| if (e.dtype == .u32) return .mlx4_stacked;
+    }
     if (map.contains(std.fmt.bufPrint(&b, "{s}.gate_up_proj", .{prefix}) catch return .none)) return .bf16_stacked;
     if (map.contains(std.fmt.bufPrint(&b, "{s}.gate_up_proj.weight", .{prefix}) catch return .none)) return .bf16_stacked_weight;
     const first = std.fmt.bufPrint(&b, "{s}.0.gate_proj.weight", .{prefix}) catch return .none;
@@ -68,6 +74,7 @@ pub fn detect(c: *const cfg.Config, ns_prefix: []const u8, map: st.Header, p: *c
         switch (fmt) {
             .nvfp4 => if (c.quant.mode != .modelopt or recipe.format != .nvfp4 or recipe.group != 16) return p.reject(pre),
             .fp8_block128 => if (c.quant.mode != .fp8_block or recipe.format != .fp8 or recipe.group != 128) return p.reject(pre),
+            .mlx4_stacked => if (c.quant.mode != .mlx or c.quant.default.format != .mlx4 or c.quant.default.group != 64 or c.hidden % 64 != 0 or c.intermediate % 64 != 0) return p.reject(pre),
             .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => if (recipe.format != .bf16) return p.reject(pre),
             .none => unreachable,
         }
@@ -108,6 +115,23 @@ pub fn admit(c: *const cfg.Config, ns_prefix: []const u8, fmt: Format, map: st.H
                 };
             },
             .fp8_block128 => try admitFp8Block128(c, pre, map, sink, p),
+            .mlx4_stacked => {
+                const mlp_pre = pre[0 .. pre.len - ".experts".len];
+                _ = @import("vulkan_mlx4.zig").validateStackedExpertsLayer(map, mlp_pre, c.experts, c.hidden, c.intermediate) catch return p.reject(mlp_pre);
+                inline for (projections) |proj| {
+                    const w_name = try std.fmt.bufPrint(&b, "{s}.switch_mlp.{s}.weight", .{ mlp_pre, proj });
+                    const w_idx = map.getIndex(w_name) orelse return p.reject(w_name);
+                    const stored = map.keys()[w_idx];
+                    const stem = stored[0 .. stored.len - ".weight".len];
+                    const r = try c.quant.of(stem, p);
+                    if (r.format != .mlx4 or r.group != 64) return p.reject(stem);
+                    try sink.recordProjection(stem);
+                    for ([_][]const u8{ "weight", "scales", "biases" }) |tail| {
+                        try sink.mark(try std.fmt.bufPrint(&b, "{s}.switch_mlp.{s}.{s}", .{ mlp_pre, proj, tail }));
+                    }
+                    sink.stats.matrices += 1;
+                }
+            },
             .nvfp4 => {
                 if (c.hidden % 32 != 0 or c.intermediate % 32 != 0) return p.reject(pre);
                 const first_name = try std.fmt.bufPrint(&b, "{s}.0.gate_proj.weight", .{pre});
