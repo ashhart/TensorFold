@@ -19,15 +19,19 @@ pub const Names = struct {
 
     pub const mlx: Names = .{ .text = prefix, .head = "language_model.lm_head" };
     pub const hf: Names = .{ .text = "model.language_model.", .head = "lm_head" };
+    pub const minicpmo: Names = .{ .text = "llm.model.", .head = "llm.lm_head" };
 
-    /// HF's names when the table holds HF's embedding, else MLX's.
+    /// HF's names when the table holds HF's embedding, MiniCPM-o's when it holds llm.model.*, else MLX's.
     pub fn of(t: *const Table) Names {
-        return if (t.has(hf.text ++ "embed_tokens.weight")) hf else mlx;
+        if (t.has(hf.text ++ "embed_tokens.weight")) return hf;
+        if (t.has(minicpmo.text ++ "embed_tokens.weight")) return minicpmo;
+        return mlx;
     }
 
-    /// Why these names cannot go with the format: HF's checkpoints are bf16 and bf16's are HF's (MLX's carry the 1).
+    /// Why these names cannot go with the format: HF's and MiniCPM-o's checkpoints are bf16; MLX's carry the 1.
     pub fn refusal(n: Names, bf16: bool) ?[]const u8 {
-        if (bf16 == std.mem.eql(u8, n.text, hf.text)) return null;
+        const raw_bf16 = std.mem.eql(u8, n.text, hf.text) or std.mem.eql(u8, n.text, minicpmo.text);
+        if (bf16 == raw_bf16) return null;
         if (bf16) return "a bf16 checkpoint carries HF's names (model.language_model.*); an MLX one's norms already hold 1 + w";
         return "HF's names (model.language_model.*) are read only from an unquantized bf16 checkpoint";
     }
@@ -223,6 +227,7 @@ pub const Checkpoint = struct {
         if (c.config.tied) c.main.skip(c.names.head);
         c.main.skip("model.visual."); // the image tower's own reader (openModelPrefix) takes these
         c.main.skip("vision_tower.");
+        for (@import("checkpoint_config").minicpmo.non_text_prefixes) |p| c.main.skip(p);
         return c.main.unused();
     }
 };

@@ -338,17 +338,24 @@ pub fn parseWithOptionsWhy(gpa: std.mem.Allocator, json: []const u8, generation:
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
     const root = try object(parsed.value);
-    const t = if (root.get("text_config")) |v| try object(v) else root;
+    const minicpmo = @import("checkpoint_config").minicpmo;
+    const is_minicpmo = minicpmo.isMiniCpmO(root);
+    const t = if (is_minicpmo) (minicpmo.resolveTextRoute(root) catch |err| return switch (err) {
+        error.InvalidMiniCpmOConfig, error.OverflowMiniCpmOConfig => error.BadConfig,
+        else => error.NotQwenDense,
+    }).text_tower else if (root.get("text_config")) |v| try object(v) else root;
     const tower: fields.Reader = .{ .object = t, .source = if (root.get("text_config") == null) "config.json" else "config.json text_config", .problem = p };
     const root_model = root.get("model_type");
     if (root_model) |rm| if (rm == .string and std.mem.eql(u8, rm.string, "sensenova_loop_text")) return error.NotQwenDense;
     const looped = root_model != null and root_model.? == .string and std.mem.eql(u8, root_model.?.string, "sensenova_loop");
-    const model = if (looped) root_model.? else (t.get("model_type") orelse root_model orelse return error.BadConfig);
-    const kinds_of = [_][]const u8{ "qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text" };
-    if (model != .string) return error.NotQwenDense;
-    const routed = if (looped) false else for (kinds_of, 0..) |k, i| {
-        if (std.mem.eql(u8, model.string, k)) break i >= 2;
-    } else return error.NotQwenDense;
+    const routed = if (is_minicpmo) true else if (looped) false else blk: {
+        const model = t.get("model_type") orelse root_model orelse return error.BadConfig;
+        const kinds_of = [_][]const u8{ "qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text" };
+        if (model != .string) return error.NotQwenDense;
+        break :blk for (kinds_of, 0..) |k, i| {
+            if (std.mem.eql(u8, model.string, k)) break i >= 2;
+        } else return error.NotQwenDense;
+    };
     const experts = if (t.get("num_experts")) |v| try integer(v, true, tower.at("num_experts"), p) else 0;
     if (routed != (experts != 0)) return error.NotQwenDense;
     const tied_head = try rules.tied(root, t, .metal27);

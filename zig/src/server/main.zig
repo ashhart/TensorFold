@@ -537,8 +537,7 @@ fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]cons
     };
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return "unknown";
     if (doc != .object) return "unknown";
-    const t = doc.object.get("model_type") orelse return "unknown";
-    return if (t == .string) @import("checkpoint_config").canonicalModelType(t.string) else "unknown";
+    return @import("checkpoint_config").canonicalModelTypeForObject(doc.object);
 }
 
 /// The family's defaults, generation_config.json's sampling and thinking overlay, then the serve flags.

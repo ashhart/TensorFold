@@ -20,6 +20,7 @@ const titles = [_]struct { model_type: []const u8, title: []const u8 }{
     .{ .model_type = "sensenova_loop", .title = "SenseNova Loop" },
     .{ .model_type = "qwen3_5", .title = "Qwen3.5-2B or Qwen3.8-27B" },
     .{ .model_type = "qwen3_5_moe", .title = "Qwen3.5-MoE (Ornith-1.5-122B or Qwen3.6-35B-A3B)" },
+    .{ .model_type = "minicpmo", .title = "MiniCPM-o 5.5 (Phase 1 text-only)" },
     .{ .model_type = "gemma4", .title = "Gemma 4 31B" },
     .{ .model_type = "gemma4_unified", .title = "Gemma 4 12B" },
     .{ .model_type = "step5_vl", .title = "Step-5-Preview" },
@@ -211,9 +212,7 @@ pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
     var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return "unknown";
     defer parsed.deinit();
     if (parsed.value != .object) return "unknown";
-    const t = parsed.value.object.get("model_type") orelse return "unknown";
-    if (t != .string) return "unknown";
-    return a.dupe(u8, @import("checkpoint_config").canonicalModelType(t.string)) catch "unknown";
+    return a.dupe(u8, @import("checkpoint_config").canonicalModelTypeForObject(parsed.value.object)) catch "unknown";
 }
 
 const ConfigDetails = struct { is_bolt: bool, modelopt_formats: ?[]const []const u8 = null };

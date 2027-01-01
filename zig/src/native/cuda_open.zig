@@ -96,6 +96,14 @@ pub fn isSpecial(a: Allocator, io: std.Io, o: api.Open) bool {
 
 /// Drama's, ZONOS3's, Qwen4's and LFM2's own engines by model type, using `on_volta` for Volta routing.
 pub fn specialOn(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, on_volta: bool, problem: *[]const u8) !Answer {
+    if (o.vision != null and (std.mem.eql(u8, o.model_type, "minicpmo") or @import("checkpoint_config").minicpmo.isMiniCpmODir(io, o.dir))) {
+        problem.* = @import("checkpoint_config").minicpmo.multimodalRefusal();
+        return .{ .opened = null };
+    }
+    if (@import("checkpoint_config").minicpmo.cudaUnquantizedRefusalForDir(io, o.dir)) |why| {
+        problem.* = why;
+        return .{ .opened = null };
+    }
     if (std.mem.eql(u8, o.model_type, "fish_omni")) return .{ .opened = try @import("drama_open.zig").open(a, gpa, io, o, problem) };
     if (std.mem.eql(u8, o.model_type, "zonos3")) return .{ .opened = try @import("zonos_open.zig").open(a, gpa, io, o, problem) };
     if (isQwen4On(gpa, io, o, on_volta))

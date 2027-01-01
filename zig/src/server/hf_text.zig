@@ -142,7 +142,7 @@ pub const HfText = struct {
             // Inkling 2's model types (families/inkling2/config.zig): an override keeps the model's reply blocks
             t.native_inkling2 = kind == .string and
                 (std.mem.eql(u8, kind.string, "inkling2") or std.mem.eql(u8, kind.string, "inkling2_loop") or std.mem.eql(u8, kind.string, "inkling2_loop_text"));
-            const canonical = if (kind == .string) @import("checkpoint_config").canonicalModelType(kind.string) else "";
+            const canonical = @import("checkpoint_config").canonicalModelTypeForObject(model_config.object);
             t.positional_without_tools = std.mem.eql(u8, canonical, "qwen4_exp");
             t.positional_with_tools = t.positional_without_tools;
             t.muse_schema = kind == .string and @import("muse_schema.zig").named(kind.string);
