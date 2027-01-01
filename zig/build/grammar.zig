@@ -33,7 +33,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, dir: ?[]const u8, 
         tools.dependOn(&fail.step);
         return;
     };
-    step.dependOn(&installNative(b, lib).step);
+    for (installDevelopment(b, lib)) |install| step.dependOn(&install.step);
     const host = if (hostCompatible(target, b.graph.host)) lib else library(b, b.graph.host, root).?;
     const options = b.addOptions();
     options.addOptionPath("library", host.getEmittedBin());
@@ -72,23 +72,37 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, dir: ?[]const u8, 
     } })).step);
 }
 
-fn installNative(b: *std.Build, lib: *std.Build.Step.Compile) *std.Build.Step.InstallArtifact {
-    return b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "native/lib" } } });
+const development_lib_dirs = [_][]const u8{ "native/lib", "native-hip/lib", "native-cpu/lib", "xpu/lib" };
+
+fn installDevelopment(b: *std.Build, lib: *std.Build.Step.Compile) [development_lib_dirs.len]*std.Build.Step.InstallArtifact {
+    var installs: [development_lib_dirs.len]*std.Build.Step.InstallArtifact = undefined;
+    for (development_lib_dirs, &installs, 0..) |dir, *install, i| {
+        install.* = b.addInstallArtifact(lib, .{
+            .dest_dir = .{ .override = .{ .custom = dir } },
+            .implib_dir = if (i == 0) .default else .disabled,
+            .pdb_dir = if (i == 0) .default else .disabled,
+        });
+    }
+    return installs;
 }
 
-/// Host checks with no grammar library or its sources: the production installers and the compile runner.
-pub fn hostTests(b: *std.Build, all: *std.Build.Step, lanes: *std.Build.Module) void {
+/// Layout and compiler checks without xgrammar, plus an installed-library check when xgrammar is built for the host.
+pub fn hostTests(b: *std.Build, all: *std.Build.Step, lanes: *std.Build.Module, optimize: std.builtin.OptimizeMode, with_hip: bool) void {
     const options = b.addOptions();
-    var server_dir: ?std.Build.InstallDir = null;
-    if (b.top_level_steps.get("native")) |native| for (native.step.dependencies.items) |dep| {
-        if (dep.cast(std.Build.Step.InstallArtifact)) |install| server_dir = install.dest_dir;
+    const server_dirs = [_][]const u8{
+        serverDir(b, "native", "native/bin"),
+        serverDir(b, "native-hip", if (with_hip) null else "native-hip/bin"),
+        serverDir(b, "native-cpu", null),
+        serverDir(b, "xpu-native", null),
     };
-    options.addOption([]const u8, "server_dir", relativeDir(server_dir orelse .bin));
+    options.addOption([]const []const u8, "server_dirs", &server_dirs);
     inline for (.{ .linux, .macos, .windows }) |os| {
         const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = os });
         const lib = b.addLibrary(.{ .name = "grammar-layout", .linkage = .dynamic, .root_module = b.createModule(.{ .target = target }) });
-        const install = installNative(b, lib);
-        options.addOption([]const u8, @tagName(os), relativeDir(install.dest_dir.?));
+        const installs = installDevelopment(b, lib);
+        var dirs: [installs.len][]const u8 = undefined;
+        for (installs, &dirs) |install, *dir| dir.* = relativeDir(install.dest_dir.?);
+        options.addOption([]const []const u8, @tagName(os), &dirs);
     }
     const v3 = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 } });
     const v4 = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v4 } });
@@ -100,11 +114,27 @@ pub fn hostTests(b: *std.Build, all: *std.Build.Step, lanes: *std.Build.Module) 
     options.addOption(bool, "v3_matches_v3", hostCompatible(v3, v3));
     options.addOption(bool, "v4_matches_v3", hostCompatible(v4, v3));
     options.addOption(bool, "v3_matches_v4", hostCompatible(v3, v4));
-    const root = b.createModule(.{ .root_source_file = b.path("zig/grammar_install_host.zig"), .target = b.graph.host });
+    const root = b.createModule(.{ .root_source_file = b.path("zig/grammar_install_host.zig"), .target = b.graph.host, .optimize = optimize });
     root.addOptions("grammar_layout", options);
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
-    b.step("test-grammar-install-host", "Grammar installs beside the native server on every OS and prefix").dependOn(&run.step);
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "grammar install:", "grammar cpu:" } }));
+    const layout = b.step("test-grammar-install-host", "Grammar installs beside the development servers on every OS and prefix");
+    layout.dependOn(&run.step);
     all.dependOn(&run.step);
+    const grammar = &b.top_level_steps.get("grammar").?.step;
+    for (grammar.dependencies.items) |dep| {
+        const install = dep.cast(std.Build.Step.InstallArtifact) orelse continue;
+        if (hostCompatible(install.artifact.root_module.resolved_target.?, b.graph.host)) {
+            const installed = b.createModule(.{ .root_source_file = root.root_source_file, .target = b.graph.host, .optimize = optimize, .link_libc = true });
+            installed.addImport("lanes", lanes);
+            installed.addOptions("grammar_layout", options);
+            const check = b.addRunArtifact(b.addTest(.{ .root_module = installed, .filters = &.{"grammar installed:"} }));
+            check.step.dependOn(grammar);
+            check.setCwd(.{ .relative = .{ .base = .install_prefix, .sub_path = "" } });
+            check.has_side_effects = true;
+            layout.dependOn(&check.step);
+        }
+        break;
+    }
     const runner = b.createModule(.{ .root_source_file = b.path("zig/grammar_compile_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
     runner.addCSourceFile(.{ .file = b.path("zig/src/grammar/tf_compile_test.cc"), .flags = &.{ "-std=c++17", "-fexceptions" } });
     const compiles = b.addRunArtifact(b.addTest(.{ .root_module = runner }));
@@ -187,6 +217,15 @@ fn relativeDir(dir: std.Build.InstallDir) []const u8 {
         .header => "include",
         .prefix => "",
     };
+}
+
+fn serverDir(b: *std.Build, name: []const u8, fallback: ?[]const u8) []const u8 {
+    const server = b.top_level_steps.get(name) orelse return fallback orelse std.debug.panic("missing build step: {s}", .{name});
+    for (server.step.dependencies.items) |dep| {
+        const install = dep.cast(std.Build.Step.InstallArtifact) orelse continue;
+        if (install.dest_dir) |dir| return relativeDir(dir);
+    }
+    std.debug.panic("missing server install destination: {s}", .{name});
 }
 
 /// Whether `target` matches `host` closely enough for host grammar tests to reuse `lib` directly.

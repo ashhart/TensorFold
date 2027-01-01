@@ -528,7 +528,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&warning_run.step);
     b.step("test-learn-warning", "CPU production-log refusal, backoff and recovery test").dependOn(&warning_run.step);
     grammar_build.steps(b, target, xgrammar, lanes_cpu);
-    grammar_build.hostTests(b, test_step, lanes_cpu);
     contract_build.hostTests(b, gemma4_contract_host, selected_optimize orelse .Debug);
     @import("zig/build/startup_states_timing.zig").step(b);
     // the CPU-only fake server and engine-less CLI (zig build server-cpu), behind zig/tests/server/build.sh
@@ -544,6 +543,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cuda_round_attribution_host.zig").wire(b, test_step);
     @import("zig/build/template_prefix.zig").add(b, test_step);
     @import("zig/build/cpu.zig").steps(b, target, optimize, build_options, cuda_options.strip, test_step);
+    grammar_build.hostTests(b, test_step, lanes_cpu, selected_optimize orelse .debug, with_hip);
     @import("zig/build/peer_fabric.zig").steps(b);
     myelin_opt.steps(b, optimize, test_step);
     @import("zig/build/mem_governor_host.zig").wire(b);
