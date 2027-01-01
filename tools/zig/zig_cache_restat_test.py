@@ -12,15 +12,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools/zig/zig_cache_restat.zig"
+# One fixed CPU: a compile's cache key carries the CPU of the core Zig runs on, and a GB10 has two kinds of core.
 BUILD = """const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const from_c = b.addObject(.{ .name = "from_c", .root_module = b.createModule(.{ .target = b.graph.host }) });
+    const target = b.resolveTargetQuery(.{ .cpu_model = .baseline });
+    const from_c = b.addObject(.{ .name = "from_c", .root_module = b.createModule(.{ .target = target }) });
     from_c.root_module.addCSourceFile(.{ .file = b.path("src/hello.c") });
     b.getInstallStep().dependOn(&from_c.step);
     const from_zig = b.addExecutable(.{ .name = "from_zig", .root_module = b.createModule(.{
         .root_source_file = b.path("src/hello.zig"),
-        .target = b.graph.host,
+        .target = target,
     }) });
     const run = b.addRunArtifact(from_zig);
     run.addFileInput(b.path("src/input.txt"));
@@ -35,9 +37,10 @@ LINKED = BUILD.replace("    const run = b.addRunArtifact",
 BLOB_BUILD = """const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const target = b.resolveTargetQuery(.{ .cpu_model = .baseline });
     const tool = b.addExecutable(.{ .name = "blob", .root_module = b.createModule(.{
         .root_source_file = b.path("src/blob.zig"),
-        .target = b.graph.host,
+        .target = target,
     }) });
     const make = b.addRunArtifact(tool);
     make.setName("make blob");
