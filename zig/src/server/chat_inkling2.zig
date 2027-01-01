@@ -27,6 +27,13 @@ pub fn callEnd(srv: anytype, required: bool, structure: ?api.Structure) bool {
     return st.kind == .structural_tag and std.mem.eql(u8, st.field, "tool_choice");
 }
 
+/// Under an Inkling 2 auto+format union grammar, valid tool calls use native blocks, so bare replies stay content.
+pub fn bareFormat(srv: anytype, required: bool, structure: ?api.Structure) bool {
+    if (!enabled(srv) or required) return false;
+    const st = structure orelse return false;
+    return st.kind == .structural_tag and !std.mem.eql(u8, st.field, "tool_choice") and std.mem.indexOf(u8, st.text, @import("tool_grammar_inkling.zig").invoke) != null;
+}
+
 /// Whether `t` ends a required call's bare reply: only after complete calls, with nothing open or refused after them.
 pub fn endsBare(g: anytype, t: u32) Allocator.Error!bool {
     if (!g.call_end or !g.chat or g.ignore_eos) return false;
@@ -147,6 +154,11 @@ fn single(g: anytype) bool {
     return if (comptime @hasField(@TypeOf(g.*), "single")) g.single else false;
 }
 
+/// Whether an Inkling 2 auto+format union grammar is active (bare replies are formatted answers, not tool calls).
+fn bareFormatActive(g: anytype) bool {
+    return if (comptime @hasField(@TypeOf(g.*), "bare_format")) g.bare_format else false;
+}
+
 /// A bare reply's calls in the shared route's order: parsed calls, cut recovery at the cap, then the one-call filter.
 fn bareCalls(g: anytype, result: *native_reply.Result) Allocator.Error!void {
     const policy: @import("tool_policy.zig").Policy = .{ .single = single(g) };
@@ -212,7 +224,7 @@ pub fn read(g: anytype, ids: []const u32, finished: bool) Allocator.Error!native
         }
     }
     // a bare reply's calls are the shared parser's; bare as the shown parse reads it, past a stop the cut's
-    if (finished and result.bare and g.tools.len > 0) try bareCalls(g, &result);
+    if (finished and result.bare and g.tools.len > 0 and !bareFormatActive(g)) try bareCalls(g, &result);
     // calls in a reply the token cap ended keep finish_reason length: the reply may have gone on
     if (finished and result.calls != null and atLength(g)) result.cut_calls = true;
     return result;
@@ -229,7 +241,7 @@ pub fn stream(g: anytype, sink: chat.Sink) chat.Failure!void {
         try g.emit(sink, try reply_text.deltaOf(g.a, "reasoning_content", reason));
     }
     // a bare reply offering tools may be a grammar's call envelope: its text waits for the finished reply
-    if (g.chat and g.tools.len > 0 and result.bare) return;
+    if (g.chat and g.tools.len > 0 and result.bare and !bareFormatActive(g)) return;
     const delta = g.streamed.after(result.content, true);
     if (delta.len > 0) {
         try g.streamed.set(g.a, result.content, delta);

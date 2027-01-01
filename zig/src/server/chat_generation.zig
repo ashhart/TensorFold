@@ -49,6 +49,7 @@ pub const Generation = struct {
     loop_guard: bool = false,
     required: bool = false, // tool_choice "required" or a named function: the reply must call a tool
     call_end: bool = false, // Inkling 2's required call grammar: its end of message after a complete call ends the turn
+    bare_format: bool = false, // Inkling 2 auto+format union: bare replies are formatted answers, not tool calls
     token_ids: bool, // "return_token_ids": the response's tensorfold block carries the reply's token ids
     keep_s: u32 = 0, // the request's keep_seconds under --confidential-keep-seconds (0: none asked)
     return_progress: bool = false, // the engine sends prompt progress and the sink shows it

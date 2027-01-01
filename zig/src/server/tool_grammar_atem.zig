@@ -18,15 +18,22 @@ pub fn isNative(rendered: []const u8, comptime probe: []const u8, comptime key: 
         std.mem.indexOf(u8, rendered, "<atem:parameter name=\"" ++ key ++ "\">") != null;
 }
 
-/// Native ATEM structural tag for required/named tool calls; null when a schema needs JSON fallback.
-pub fn build(a: Allocator, tools: []const Value, parallel: bool, thinking: bool) Allocator.Error!?[]const u8 {
+/// ATEM call block: strict (or `all`) tools hold their schema, loose ones any parameters; null past ATEM.
+pub fn callsFormat(a: Allocator, tools: []const Value, all: bool, parallel: bool) Allocator.Error!?Value {
     const calls = try a.alloc(Value, tools.len);
     for (tools, calls) |tool, *c| {
         const name = try tool_specs.toolName(a, tool);
-        const schema = try tg.parameters(a, tool);
-        c.* = (try call(a, name, schema)) orelse return null;
+        c.* = if (all or tg.strict(tool)) (try call(a, name, try tg.parameters(a, tool))) orelse return null else try looseCall(a, name);
     }
     const one = if (calls.len == 1) calls[0] else try tg.node(a, "or", &.{.{ "elements", .{ .array = calls } }});
+    if (!parallel) return one;
+    const repeat = try tg.node(a, "sequence", &.{.{ "elements", try tg.list(a, &.{ try tg.constant(a, eom ++ next_asst), one }) }});
+    return try tg.node(a, "sequence", &.{.{ "elements", try tg.list(a, &.{ one, try tg.node(a, "star", &.{.{ "content", repeat }}) }) }});
+}
+
+/// Native ATEM structural tag for required/named tool calls; null when a schema needs JSON fallback.
+pub fn build(a: Allocator, tools: []const Value, parallel: bool, thinking: bool) Allocator.Error!?[]const u8 {
+    const body_fmt = (try callsFormat(a, tools, true, parallel)) orelse return null;
     var elems: std.ArrayList(Value) = .empty;
     if (thinking) {
         const thought = try tg.node(a, "sequence", &.{.{ "elements", try tg.list(a, &.{
@@ -39,11 +46,7 @@ pub fn build(a: Allocator, tools: []const Value, parallel: bool, thinking: bool)
         }) }});
         try elems.append(a, try tg.node(a, "or", &.{.{ "elements", try tg.list(a, &.{ try tg.constant(a, ""), thought }) }}));
     }
-    try elems.append(a, one);
-    if (parallel) {
-        const repeat = try tg.node(a, "sequence", &.{.{ "elements", try tg.list(a, &.{ try tg.constant(a, eom ++ next_asst), one }) }});
-        try elems.append(a, try tg.node(a, "star", &.{.{ "content", repeat }}));
-    }
+    try elems.append(a, body_fmt);
     const format = if (elems.items.len == 1) elems.items[0] else try tg.node(a, "sequence", &.{.{ "elements", .{ .array = elems.items } }});
     return try json.stringify(a, try tg.node(a, "structural_tag", &.{.{ "format", format }}), .{ .ascii = false, .compact = true });
 }
@@ -105,6 +108,22 @@ fn paramRule(a: Allocator, prop_name: []const u8, prop: Value, ws: Value) Alloca
     }) }});
 }
 
+/// A loose tool's call: any parameter text, one invoke in one block (no second opener, no message markers inside).
+fn looseCall(a: Allocator, name: []const u8) Allocator.Error!Value {
+    const excludes = try tg.list(a, &.{ .{ .string = "<atem:invoke" }, .{ .string = "<atem:function_calls>" }, .{ .string = "<|start|>" }, .{ .string = "<|eot|>" }, .{ .string = eom } });
+    return try tg.node(a, "tag", &.{
+        .{ "begin", .{ .string = try head(a, name) } },
+        .{ "content", try tg.node(a, "any_text", &.{.{ "excludes", excludes }}) },
+        .{ "end", .{ .string = tail } },
+    });
+}
+
+const tail = "</atem:invoke>\n</atem:function_calls>";
+
+fn head(a: Allocator, name: []const u8) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(a, " to={s}<|message|><atem:function_calls>\n<atem:invoke name=\"{s}\">\n", .{ name, name });
+}
+
 fn call(a: Allocator, name: []const u8, schema: Value) Allocator.Error!?Value {
     if (!onlyAllowedKeys(schema, &allowed_root_keys)) return null;
     if (schema.get("type")) |ty| if (ty != .string or !std.mem.eql(u8, ty.string, "object")) return null;
@@ -119,8 +138,7 @@ fn call(a: Allocator, name: []const u8, schema: Value) Allocator.Error!?Value {
     }
     const ws = try tg.node(a, "regex", &.{.{ "pattern", .{ .string = blanks } }});
     var elems: std.ArrayList(Value) = .empty;
-    const head = try std.fmt.allocPrint(a, " to={s}<|message|><atem:function_calls>\n<atem:invoke name=\"{s}\">\n", .{ name, name });
-    try elems.append(a, try tg.constant(a, head));
+    try elems.append(a, try tg.constant(a, try head(a, name)));
     if (props_val) |pv| {
         if (pv != .object) return null;
         for (pv.object.keys(), pv.object.values()) |prop_key, prop_val| {
@@ -132,7 +150,7 @@ fn call(a: Allocator, name: []const u8, schema: Value) Allocator.Error!?Value {
             }
         }
     }
-    try elems.append(a, try tg.constant(a, "</atem:invoke>\n</atem:function_calls>"));
+    try elems.append(a, try tg.constant(a, tail));
     return try tg.node(a, "sequence", &.{.{ "elements", .{ .array = elems.items } }});
 }
 
