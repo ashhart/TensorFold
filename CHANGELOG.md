@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: wire coherent sm_90+ PDL across MLA, MoE, GigaChat4, and Hy4-flash kernels (#13134).
+
 - NemoChonk CUDA: add coherent PDL loads, direct GPU lane fork, and pinned boot loaders (#13130).
 
 - NemoChonk CUDA: accelerate head-screen scan, 4-stream cuBLAS overlap, and vision scratch reuse (#13129).
