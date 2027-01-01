@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: add capacity-gated L2 persistence for hot recurrent states across Qwen3.5, Nemotron, GLM, LFM3, and LFM2.5-MoE.
+
 - Muse Glimmer HIP: add vision tower and multimodal image serving support. Thanks to @jayleaton.
 
 - Tests: tighten `linear_time.zig` sleep-exclusion check to time the sleep alone. Thanks to @Bizuayeu.
