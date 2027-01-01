@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Config parsers: guard unchecked integer casts, float conversions, and overflow arithmetic across six model family loaders.
+
 - Core parsers: harden manifest, EXLR8 codec, tokenizer, and snapshot bounds against overflow and malformed binary headers.
 
 - Cache persistence: drain async DMA on snapshot error paths, fail closed on confidential disk spill, and bind topology/stage/steering keys across CUDA and HIP disk caches.
