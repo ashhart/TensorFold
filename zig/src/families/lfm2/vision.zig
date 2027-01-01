@@ -199,9 +199,15 @@ test "a position table with a NaN or an infinity is refused" {
     }
 }
 
+const stack_f64: usize = 2048;
+
+fn f64Scratch(a: Allocator, stack: []f64, count: usize) !struct { buf: []f64, heap: bool } {
+    if (count <= stack.len) return .{ .buf = stack[0..count], .heap = false };
+    return .{ .buf = try a.alloc(f64, count), .heap = true };
+}
+
 /// torch's antialiased bilinear weights from `from` samples to `to` (align_corners false), [to][from].
-fn weights(a: Allocator, from: usize, to: usize) ![]f64 {
-    const out = try a.alloc(f64, to * from);
+fn fillWeights(from: usize, to: usize, out: []f64) void {
     @memset(out, 0);
     const scale = @as(f64, @floatFromInt(from)) / @as(f64, @floatFromInt(to));
     const support = @max(scale, 1.0);
@@ -220,19 +226,34 @@ fn weights(a: Allocator, from: usize, to: usize) ![]f64 {
             x.* /= total;
         };
     }
+}
+
+fn weights(a: Allocator, from: usize, to: usize) ![]f64 {
+    const out = try a.alloc(f64, to * from);
+    fillWeights(from, to, out);
     return out;
 }
 
 /// F.interpolate(bilinear, antialias) [side, side, c] -> [h, w, c]: a column at a time, zero weights skipped.
 fn resize(a: Allocator, table: []const f32, side: usize, c: usize, h: usize, w: usize, out: []f32) !void {
-    const wy = try weights(a, side, h);
-    defer a.free(wy);
-    const wx = try weights(a, side, w);
-    defer a.free(wx);
-    const across = try a.alloc(f64, side * c);
-    defer a.free(across);
-    const sum = try a.alloc(f64, c);
-    defer a.free(sum);
+    var wy_stack: [stack_f64]f64 = undefined;
+    var wx_stack: [stack_f64]f64 = undefined;
+    var across_stack: [stack_f64]f64 = undefined;
+    var sum_stack: [stack_f64]f64 = undefined;
+    const wy_s = try f64Scratch(a, &wy_stack, h * side);
+    defer if (wy_s.heap) a.free(wy_s.buf);
+    const wx_s = try f64Scratch(a, &wx_stack, w * side);
+    defer if (wx_s.heap) a.free(wx_s.buf);
+    const across_s = try f64Scratch(a, &across_stack, side * c);
+    defer if (across_s.heap) a.free(across_s.buf);
+    const sum_s = try f64Scratch(a, &sum_stack, c);
+    defer if (sum_s.heap) a.free(sum_s.buf);
+    const wy = wy_s.buf;
+    const wx = wx_s.buf;
+    const across = across_s.buf;
+    const sum = sum_s.buf;
+    fillWeights(side, h, wy);
+    fillWeights(side, w, wx);
     for (0..w) |x| {
         @memset(across, 0);
         for (0..side) |i| for (wx[x * side ..][0..side], 0..) |f, j| {
@@ -301,4 +322,16 @@ test "position rows: a column at a time, zero weights skipped, bit for bit as ev
             try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, @floatCast(sum)))), @as(u32, @bitCast(got[(y * w + x) * c + k])));
         };
     }
+}
+
+test "position rows: bounded resize runs with zero heap allocations via failing_allocator" {
+    const side = 16;
+    const c = 3;
+    var table: [side * side * c]f32 = undefined;
+    for (0..table.len) |i| table[i] = @as(f32, @floatFromInt(i % 29)) * 0.01;
+    var out: [8 * 34 * c]f32 = undefined;
+    try resize(std.testing.failing_allocator, &table, side, c, 8, 34, &out);
+    var ref: [8 * 34 * c]f32 = undefined;
+    try resize(std.testing.allocator, &table, side, c, 8, 34, &ref);
+    try std.testing.expectEqualSlices(u32, std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&ref)), std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&out)));
 }

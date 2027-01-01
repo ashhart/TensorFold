@@ -24,6 +24,7 @@ pub const Tower = struct {
     acc: u64, // an unfused GEMM's f32 sums
     zero: u64, // the bias of a Linear without one
     sink: ?Dump = null,
+    waiter: cuda.host_wait.Waiter = .{},
 
     /// Kernels and scratch for `group` chunks a conv pass and up to `max_rows` rows.
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, a: cfg.Audio, group: usize, max_rows: usize, st: *store.Store) !Tower {
@@ -54,6 +55,7 @@ pub const Tower = struct {
     }
 
     pub fn deinit(t: *Tower) void {
+        t.waiter.deinit();
         t.att.unload();
         t.g.deinit();
         t.vk.unload();
@@ -110,6 +112,60 @@ pub const Tower = struct {
     }
 
     pub fn sync(t: *Tower) !void {
-        try t.s.synchronize();
+        try t.waiter.synchronize(t.s);
     }
 };
+
+test "qwen3_asr cuda tower: sync routes through waiter and drains pending marker before stream teardown" {
+    const t = std.testing;
+    const Fake = struct {
+        var stream_destroyed: bool = false;
+        var host_freed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var sync_calls: usize = 0;
+        var marker: [64]u8 align(16) = @splat(0);
+
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &marker;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            if (stream_destroyed) sync_after_destroy += 1;
+            host_freed = true;
+            return 0;
+        }
+        fn streamDestroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            stream_destroyed = true;
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (stream_destroyed) sync_after_destroy += 1;
+            sync_calls += 1;
+            return 0;
+        }
+    };
+    Fake.stream_destroyed = false;
+    Fake.host_freed = false;
+    Fake.sync_after_destroy = 0;
+    Fake.sync_calls = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuStreamDestroy_v2 = Fake.streamDestroy;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x202) };
+    var tw: Tower = undefined;
+    tw.d = &d;
+    tw.s = stream;
+    tw.waiter = .{};
+    try tw.sync();
+    try t.expectEqual(@as(usize, 1), Fake.sync_calls);
+    tw.waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+    tw.waiter.pending = stream;
+    tw.waiter.deinit();
+    try t.expect(Fake.host_freed);
+    try t.expectEqual(@as(usize, 2), Fake.sync_calls);
+    try t.expect(!Fake.stream_destroyed);
+    stream.deinit();
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+}

@@ -73,6 +73,7 @@ pub const Backend = struct {
     copy_drafts: bool = true, // CLI --drafts / --no-drafts toggle for core lanes.SuffixLookup prompt copies
     sink: ?be.FeatureSink = null,
     vision: ?*cuda_vision.Vision = null,
+    waiter: cuda.host_wait.Waiter = .{},
 
     const be = lanes.backend;
 
@@ -118,6 +119,7 @@ pub const Backend = struct {
                 l.rows.deinit(b.gpa);
             }
         }
+        b.waiter.deinit();
         for (b.slot[0..b.held]) |*pair| for (pair) |*x| x.free();
         if (b.bits) |*bits| bits.free();
         b.words.free();
@@ -125,6 +127,10 @@ pub const Backend = struct {
         b.logits16.free();
         b.tokens.free();
         b.* = undefined;
+    }
+
+    fn waitStream(b: *Backend) !void {
+        try b.waiter.synchronize(b.s);
     }
 
     fn prepareFeatures(ptr: *anyopaque, taps: []const u32) anyerror!void {
@@ -278,7 +284,7 @@ pub const Backend = struct {
                 try round.forwardWithImages(b.m, b.k, b.s, &chain, end - at - 1, @intFromBool(done), false, im);
             } else try b.m.forward(b.k, b.s, prompt[at..end], at, end - at - 1, @intFromBool(done), false);
             if (done) {
-                try b.s.synchronize(); // the last chunk read them
+                try b.waitStream(); // the last chunk read them
                 l.clearImages(b.s);
             }
         } else try b.m.forward(b.k, b.s, prompt[at..end], at, end - at - 1, @intFromBool(done), false);
@@ -312,7 +318,7 @@ pub const Backend = struct {
         const b = self(ptr);
         if (h >= b.next or b.next - h > token_ring) return error.NoSuchToken;
         var out: [1]u32 = undefined;
-        try b.s.synchronize();
+        try b.waitStream();
         try b.tokens.download(@intCast((h % token_ring) * 4), std.mem.sliceAsBytes(&out));
         return out[0];
     }
@@ -366,9 +372,11 @@ pub const Backend = struct {
         if (s.logprobs) |k| {
             try b.wordRows(l, l.last, 1, at, k, 0);
             var w: [row_words]u32 = undefined;
-            try b.s.synchronize();
+            var out: [1]u32 = undefined;
+            try b.waitStream();
             try b.words.download(0, std.mem.sliceAsBytes(&w));
-            l.first = LogRow.fromWords(&w, try read(b, h), k);
+            try b.tokens.download(@intCast((h % token_ring) * 4), std.mem.sliceAsBytes(&out));
+            l.first = LogRow.fromWords(&w, out[0], k);
         }
         return h;
     }
@@ -441,7 +449,7 @@ pub const Backend = struct {
         }
         var got: [round_rows]u32 = undefined;
         var words: [round_rows * row_words]u32 = undefined;
-        try b.s.synchronize();
+        try b.waitStream();
         try b.tokens.download(token_ring * 4, std.mem.sliceAsBytes(got[0..total]));
         if (any_rows) try b.words.download(0, std.mem.sliceAsBytes(words[0 .. total * row_words]));
         at = 0;
@@ -544,4 +552,8 @@ pub const Backend = struct {
 
 test "Inkling grammar: Mini CUDA exposes the native host structures capability through first_masked" {
     try std.testing.expect(Backend.vtable.first_masked != null);
+}
+
+test {
+    _ = @import("loop_backend_wait_test.zig");
 }
