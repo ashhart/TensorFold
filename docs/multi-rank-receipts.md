@@ -40,7 +40,10 @@ enabling its optional RoCE gather. On the `fabric/tp` harness, `TF_COMM_BACKEND`
 `TF_TP_ROCE_FALLBACK` decides what a failed setup or probe does: `nccl` permits fallback to NCCL, while `error`
 refuses. A harness run that reports the RoCE path sets `error`, so a silent fallback cannot
 pass as the transport it names. The boot line is the evidence for which transport ran, and the harness prints it as
-`tp: rank N of M up` beside the transport kind and the library version it opened: keep it with the output.
+`tp: rank N of M up` beside the transport kind and the library version it opened: keep it with the output. On
+ConnectX-7 DGX Spark / RTX Spark (`sm_121`) clusters, run
+`python3 tools/spark_roce_doctor.py --tp <N> --rank <R> --rank-secret "$PWD/rank.key"` before capturing receipts to
+verify ACTIVE RDMA links, RoCE v2 IPv4 GID indices, uniform MTU, GB10 dual-HCA pairing, and `TF_ROCE_HCA <= 2`.
 
 ## Prompt and decode numbers
 
