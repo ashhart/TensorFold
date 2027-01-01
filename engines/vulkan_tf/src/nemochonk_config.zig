@@ -329,8 +329,15 @@ fn parseActivation(root: std.json.ObjectMap) !FfnActivation {
     return error.UnsupportedNemochonkActivation;
 }
 
-fn isSupportedQuantMethod(m: []const u8) bool {
-    return std.mem.eql(u8, m, "mxfp4") or std.mem.eql(u8, m, "bf16") or std.mem.eql(u8, m, "none");
+fn isSupportedQuantField(root: std.json.ObjectMap, section: []const u8, key: []const u8, value: []const u8) bool {
+    if (std.mem.eql(u8, value, "mxfp4") or std.mem.eql(u8, value, "bf16") or std.mem.eql(u8, value, "none")) return true;
+
+    // Nano retains the FP8 weight tag after conversion to BF16 dense weights and packed MXFP4 routed experts.
+    if (!std.mem.eql(u8, section, "quantization") or !std.mem.eql(u8, key, "qformat_weight") or
+        !std.mem.eql(u8, value, "fp8_e4m3")) return false;
+    const converted = root.get("converted") orelse return false;
+    if (converted != .object) return false;
+    return getBool(converted.object, "PackMxfp4RoutedExperts", false) catch false;
 }
 
 fn validateQuantConfig(root: std.json.ObjectMap) !void {
@@ -342,7 +349,7 @@ fn validateQuantConfig(root: std.json.ObjectMap) !void {
         var saw_supported = false;
         for ([_][]const u8{ "quant_method", "qformat_weight" }) |key| {
             if (qv.object.get(key)) |mv| {
-                if (mv != .string or !isSupportedQuantMethod(mv.string)) {
+                if (mv != .string or !isSupportedQuantField(root, qkey, key, mv.string)) {
                     return error.UnsupportedNemochonkQuant;
                 }
                 saw_supported = true;
@@ -423,7 +430,9 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {
                     if (rbv != .string) return error.BadNemochonkConfig;
                     if (std.mem.eql(u8, rbv.string, "logit")) {
                         c.router_bias_on_logits = true;
-                    } else if (std.mem.eql(u8, rbv.string, "sigmoid") or std.mem.eql(u8, rbv.string, "prob")) {
+                    } else if (std.mem.eql(u8, rbv.string, "score") or
+                        std.mem.eql(u8, rbv.string, "sigmoid") or std.mem.eql(u8, rbv.string, "prob"))
+                    {
                         c.router_bias_on_logits = false;
                     } else {
                         return error.BadNemochonkConfig;
@@ -554,7 +563,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Config {
     return c;
 }
 
-test "parse NemoChonk-Nano-95B pattern" {
+test "parse NemoChonk-Nano-95B pattern with packed MXFP4 experts and score-space routing" {
     const sample =
         \\{
         \\  "dim": 3072, "n_layers": 72, "head_dim": 256, "hidden_dim": 12288,
@@ -563,7 +572,10 @@ test "parse NemoChonk-Nano-95B pattern" {
         \\  "hybrid_layer_pattern": "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-",
         \\  "gdp": {"n_qk_heads": 24, "n_v_heads": 24, "qk_head_dim": 128, "v_head_dim": 64, "conv_kernel_size": 4, "num_householder": 3},
         \\  "residual": {"wide_residual": {"num_residuals": 3, "retention": {"max_forget": 0.1}}},
-        \\  "moe": {"num_experts": 512, "num_experts_per_tok": 10, "routed_scale": 3.16, "expert_hidden_dim": 4096, "num_shared_experts": 1, "expert_latent_dim": 768, "shortcut_moe_pos1": true},
+        \\  "quantization": {"qformat_weight": "fp8_e4m3", "use_ue8m0_for_qscales": true},
+        \\  "converted": {"PackMxfp4RoutedExperts": true},
+        \\  "moe": {"num_experts": 512, "num_experts_per_tok": 10, "routed_scale": 3.16, "expert_hidden_dim": 4096,
+        \\          "num_shared_experts": 1, "expert_latent_dim": 768, "shortcut_moe_pos1": true, "router_bias_space": "score"},
         \\  "dsa": {"topk": 2048, "n_heads": 4, "head_dim": 128, "norm_eps": 1e-6, "fp8_indexer": true, "fp8_kv_cache": true},
         \\  "mtp": {"n_layers": 1, "depth": 3, "is_moe": true, "shortcut_moe": true}
         \\}
@@ -581,5 +593,7 @@ test "parse NemoChonk-Nano-95B pattern" {
     try std.testing.expectEqual(MixerKind.dsa, c.blocks()[3].mixer);
     try std.testing.expectEqual(FfnKind.moe, c.blocks()[3].ffn);
     try std.testing.expectEqual(@as(u32, 5), c.blocks()[3].ffn_sub);
+    try std.testing.expect(!c.router_bias_on_logits);
     try std.testing.expect(c.mtp != null);
+    try std.testing.expectEqual(@as(u32, 3), c.mtp.?.depth);
 }
