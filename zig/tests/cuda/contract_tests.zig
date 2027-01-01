@@ -531,12 +531,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     const glm_fns = try glm.glue.Kernels.load(glm_glue);
     const glm_wide = try @import("contract_glm_wide_expert.zig").Suite.create(gpu, s, &kernels);
     defer glm_wide.destroy();
-    var glm_lat = glm_pages_k.LatWrite{ .rig = .{ .gpu = gpu, .s = s }, .f = glm_fns.lat_write };
-    defer glm_lat.deinit();
-    try kernels.append(a, glm_lat.kernel());
-    var glm_pool = glm_pages_k.PoolKeys{ .rig = .{ .gpu = gpu, .s = s }, .f = glm_fns.pool_keys };
-    defer glm_pool.deinit();
-    try kernels.append(a, glm_pool.kernel());
+    const glm_pages_suite = try glm_pages_k.Pages.create(a, gpu, s, glm_fns, &kernels);
+    defer glm_pages_suite.destroy(a);
     var glm_index = glm_index_k.Index.init(gpu, s, glm_fns);
     defer glm_index.deinit();
     try glm_index.append(a, &kernels);
@@ -544,6 +540,9 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer glm_fast.destroy(a);
     const glm_top1 = try @import("contract_glm_top1.zig").Top1.create(a, gpu, s, glm_fns, &kernels);
     defer glm_top1.destroy(a);
+    var glm_p2p = try @import("contract_glm_p2p.zig").pair(.{ .gpu = gpu, .s = s }, glm_glue);
+    defer for (&glm_p2p) |*x| x.deinit();
+    for (&glm_p2p) |*x| try kernels.append(a, x.kernel());
     var glm_ops = try cuda.Module.load(gpu.d, kk.glm_ops);
     defer glm_ops.unload();
     var glm_tokens = glm_index_k.Tokens{ .rig = .{ .gpu = gpu, .s = s }, .f = try glm_ops.function("tf_glm_dsa_tokens") };

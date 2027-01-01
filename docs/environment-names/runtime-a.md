@@ -222,6 +222,9 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GLM_OVERLAP_PIECES` | release, tool, test | other |
 | `TF_GLM_OVN_MLA_FUSEMERGE` | release, tool, test | other |
 | `TF_GLM_PAIR_EXPERTS` | release, tool, test | other |
+| `TF_GLM_P2P_GATHER` | release, tool, test | other |
+| `TF_GLM_P2P_GATHER_MAX_KB` | release, tool, test | other |
+| `TF_GLM_P2P_GATHER_TIMEOUT_S` | release, tool, test | other |
 | `TF_GLM_PDL` | release, tool, test | other |
 | `TF_GLM_PREFILL_OVERLAP` | release, tool, test | other |
 | `TF_GLM_PREFILL_REDUCE` | release, tool, test | other |

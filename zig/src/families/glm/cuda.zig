@@ -103,6 +103,7 @@ test {
     _ = @import("cuda_follow_split_test.zig");
     _ = @import("cuda_regions_test.zig");
     _ = @import("cuda_ranks_test.zig");
+    _ = @import("cuda_p2p.zig");
     _ = @import("cuda_witness.zig");
     _ = @import("cuda_bi_test.zig");
     _ = @import("cuda_ranks_roce_test.zig");

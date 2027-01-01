@@ -7,6 +7,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 CUDA: skip unused final-layer post-attention MLP during prefill chunks while preserving bit-exact decision and readout consumers (#13059).
 
 - Qwen4 CUDA: carry fused prompt norm output directly into next attention and readout (`q4wide 10`) with FP32 Gate 4 interval proof, BF16-sum control, and GB10 `sm_121` contract receipts.
+- `glm` (CUDA): the engine stream's small all-gathers between two ranks on one host go by one-shot peer stores over CUDA IPC (`TF_GLM_P2P_GATHER=0` keeps NCCL), byte-identical outputs, decode +2.25% (#12811).
 
 - Tests: stabilize linear-time server and parser checks against timing jitter while preserving quadratic failure bounds.
 

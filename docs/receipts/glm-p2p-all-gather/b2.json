@@ -1,0 +1,116 @@
+{
+  "arch": "x86_64",
+  "arm": "base",
+  "binary_sha256": "23dfcfdd6eb3ecb1d4ba338a64e8b718e7688ab9abdd81863cab3c04f26f2af4",
+  "checkpoint_id": "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold@76c0b5173166d2795dd48860f45d8224817f894c",
+  "chip": "rtx-pro-6000-blackwell-maxq",
+  "claim": "one-shot P2P all-gather decodes GLM faster at TP=2 on one host, tokens unchanged",
+  "control": {
+    "alt_token_sha256": "47f2ad2db7b4f024a9d1ab3b4b84f94ce972d3ef0c5397d167126233ebefd08c",
+    "base_token_sha256": "ed70b7f70c75db2b4909cd344dd2bca89ae33b6cab0e1d1558b4713cda9402dc",
+    "diverged": true,
+    "prompt_id": "prose_seeded"
+  },
+  "generated_at_utc": "2027-01-01T22:27:46Z",
+  "git": {
+    "base_sha": "c21ece67a9f27a85894be9ec3f566777b5040d62",
+    "head_sha": "8ca48f3a25276b0ac785f3af1abbdd30399a2960"
+  },
+  "os": "linux",
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "prompts": {
+    "code_greedy": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "21c35099be72b17714cf6d4721be8eac3cd7222cfed07c9778faedc1e8c7f9a8",
+      "prompt_tokens": 32,
+      "tok_s": 109.271,
+      "token_sha": "c458486c3513",
+      "token_sha256": "c458486c35137af02c6fd6a5eaa1ee9d158699690ec6a2ff3d1db220bac4a23a",
+      "tokens": 128,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.0531,
+      "wall_s": 1.2245
+    },
+    "logprobs_long": {
+      "skipped": "skipped: logprobs are not supported by this model or backend"
+    },
+    "prose_greedy": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "d967498e694d9e161f898a0c1bf01cb094f75fed4db87c796243375c83975c74",
+      "prompt_tokens": 26,
+      "tok_s": 109.301,
+      "token_sha": "10a598fa6316",
+      "token_sha256": "10a598fa6316089023fc80d842e5e3ff0e8a2fd67e04b0666d16e8b9a70329fb",
+      "tokens": 128,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.055,
+      "wall_s": 1.226
+    },
+    "prose_seeded": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "93c91864eff8664483c2f01f1fd2ca1c77834bc1e0d8918987f71a5210da0476",
+      "prompt_tokens": 19,
+      "tok_s": 110.138,
+      "token_sha": "ed70b7f70c75",
+      "token_sha256": "ed70b7f70c75db2b4909cd344dd2bca89ae33b6cab0e1d1558b4713cda9402dc",
+      "tokens": 64,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.0431,
+      "wall_s": 0.6242
+    },
+    "reasoning_greedy": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "5131b977ac451a44bb9adb2cce5e1d92e8887d3c183efb2eb935f2fddab8f13e",
+      "prompt_tokens": 41,
+      "tok_s": 109.168,
+      "token_sha": "b2a789860b82",
+      "token_sha256": "b2a789860b82b9ccd436f934cab63528d952554d51198e60db9edc9084699873",
+      "tokens": 128,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.0576,
+      "wall_s": 1.2301
+    }
+  },
+  "rank_group": "glm53-2x-rtx-pro-6000",
+  "record_sha256": "043652f6e40fe8b04d71af06eb83c7521a2cb644f82b3c21d929f8878ca26a90",
+  "rounds": [
+    {
+      "agg_tok_s": 103.9829,
+      "arm": "base",
+      "index": 0,
+      "median_ttft_s": 0.05405,
+      "prefill_tok_s": 27.3884,
+      "started_at_utc": "2027-01-01T22:27:41.552009Z",
+      "wall_s": 4.308399
+    }
+  ],
+  "schema": "tf-receipt-rank-group-v1",
+  "topology": "2x-RTX-PRO-6000-one-host",
+  "workload": {
+    "cold_cache": true,
+    "concurrency": 1,
+    "draft": false,
+    "profile": "default",
+    "prompt_lengths": {
+      "code_greedy": 32,
+      "logprobs_long": 0,
+      "prose_greedy": 26,
+      "prose_seeded": 19,
+      "reasoning_greedy": 41
+    }
+  },
+  "world_size": 2
+}
