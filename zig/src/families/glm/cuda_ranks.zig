@@ -156,6 +156,7 @@ pub const Settings = struct {
         if (get("TF_GLM_KEEP_SEQS")) |v| try readFlag(v, &s.keep_seqs, "TF_GLM_KEEP_SEQS: 0 or 1", problem);
         s.kept_slot = try keptSlot(get, problem);
         if (get("TF_GLM_EMBED_FILE")) |v| try readFlag(v, &s.embed_file, "TF_GLM_EMBED_FILE: 0 or 1", problem);
+        if (s.mtp_chain) s.embed_file = false; // its ids stay on the GPU, where no host can send their rows
         if (get("TF_GLM_PAIR_EXPERTS")) |v| try readFlag(v, &s.pair_experts, "TF_GLM_PAIR_EXPERTS: 0 or 1", problem);
         if (get("TF_GLM_PREFILL_OVERLAP")) |v| try readFlag(v, &s.prefill_overlap, "TF_GLM_PREFILL_OVERLAP: 0 or 1", problem);
         if (get("TF_GLM_DSA_COLUMNS")) |v| try readFlag(v, &s.dsa_columns, "TF_GLM_DSA_COLUMNS: 0 or 1", problem);

@@ -1,4 +1,4 @@
-//! TF_GLM_EMBED_FILE: the token table stays in its checkpoint file, and the host sends the GPU each pass's rows from it.
+//! TF_GLM_EMBED_FILE: the token table stays in its checkpoint file; the host sends the GPU each pass's rows from it.
 const std = @import("std");
 const builtin = @import("builtin");
 const cuda = @import("cuda");

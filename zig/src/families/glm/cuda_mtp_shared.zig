@@ -37,6 +37,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
     if (at0 != n) return error.BadWindow;
     if (!f.ranks[0].b.prefill and k_prop > engine.max_shared) return error.WindowTooWide;
     const c = &f.ranks[0].w.config;
+    try fw.checkTokenIds(ids, c.vocab);
     const D: usize = c.hidden;
     for (f.ranks, hidden) |r, h| {
         if (r.w.mtp == null) return error.NoMtpHead;

@@ -56,3 +56,20 @@ test "GLM DSA columns: settings are default-off, parsed exactly and agreed befor
     const all = [_]ranks.Fingerprint{ ranks.Fingerprint.of(2, 0, .{}, 8192, true, @splat(0), @splat(0), @splat(0)), ranks.Fingerprint.of(2, 1, on, 8192, true, @splat(0), @splat(0), @splat(0)) };
     try std.testing.expectEqual(ranks.Mismatch{ .field = .dsa_columns, .rank = 1 }, ranks.mismatch(&all).?);
 }
+
+test "TF_GLM_MTP_CHAIN=1, whose ids only the GPU has, loads the token table, and every rank must agree on it" {
+    const Reader = struct {
+        fn absent(_: [:0]const u8) ?[]const u8 {
+            return null;
+        }
+        fn both(key: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, "TF_GLM_MTP_CHAIN") or std.mem.eql(u8, key, "TF_GLM_EMBED_FILE")) "1" else null;
+        }
+    };
+    var problem: []const u8 = "";
+    try std.testing.expect((try ranks.Settings.read(Reader.absent, &problem)).embed_file);
+    const chained = try ranks.Settings.read(Reader.both, &problem);
+    try std.testing.expect(chained.mtp_chain and !chained.embed_file);
+    const all = [_]ranks.Fingerprint{ ranks.Fingerprint.of(2, 0, chained, 8192, true, @splat(0), @splat(0), @splat(0)), ranks.Fingerprint.of(2, 1, .{}, 8192, true, @splat(0), @splat(0), @splat(0)) };
+    try std.testing.expectEqual(ranks.Mismatch{ .field = .mtp_chain, .rank = 1 }, ranks.mismatch(&all).?);
+}

@@ -207,6 +207,7 @@ pub const Engine = struct {
         e.keep_seqs = o.settings.keep_seqs; // release keeps a slot's sequence with TF_GLM_KEEP_SEQS=1
         if (o.settings.mtp_chain and e.mtpHead() and world == 2 and !c.dsa)
             e.mtp_pick = try m.mods[6].function("tf_glm_mtp_pick");
+        if (e.mtp_pick != null and rank == 0) std.log.info("glm: TF_GLM_MTP_CHAIN=1, greedy MTP IDs stay on device between drafts", .{});
         const has_packs = o.settings.dense_bits != 16 or o.settings.head_bits != 16;
         if (has_packs and !o.settings.tiled) return error.PackedNeedsGlmMm;
         if (held.count > 1) try held_shares.refused(&o, o.drafter, o.vision != null or has_packs);
@@ -215,8 +216,6 @@ pub const Engine = struct {
         tools.embed_file = o.settings.embed_file;
         e.w = try @import("cuda_load_owner.zig").finish(try weights.load(gpa, io, d, stream, tools, checkpoint, c, share, layers, mtp_load), tiler, tile.Tiler.apply);
         errdefer e.w.deinit();
-        if (e.w.table != null) e.mtp_pick = null; // the host sends each row, so it has to know each id
-        if (e.mtp_pick != null and rank == 0) std.log.info("glm: TF_GLM_MTP_CHAIN=1, greedy MTP IDs stay on device between drafts", .{});
         errdefer {
             gpa.free(e.packs.ptrs);
             gpa.free(e.packs.bits);
