@@ -124,7 +124,7 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
             try ts.send(b.plan_buf.items);
         }
         try b.m.draftDfly(b.k, b.s, items[off..][0..batch_n], max_d);
-        try b.s.synchronize();
+        try b.waiter.synchronize(b.s);
         if (b.m.prof) |*p| p.finish(b.s);
         if (b.m.tp_sess) |ts| try ts.check();
         const dsc = if (b.m.dfly_sc) |*p| p else return error.NoDraftHead;
@@ -208,12 +208,12 @@ pub fn saveState(b: *Backend, owner: ?*anyopaque, at: u32) !*snap.Saved {
             if (saved_opt) |sv| snap.drop(b.gpa, &b.spares, b.s, sv);
             return error.OutOfDeviceMemory;
         }
-        try b.s.synchronize();
+        try b.waiter.synchronize(b.s);
         saved_opt.?.synced_peers = true;
         return saved_opt.?;
     }
     const sv = try snap.save(b.gpa, &b.spares, b.m, b.s, l.slot, id, at);
-    try b.s.synchronize();
+    try b.waiter.synchronize(b.s);
     return sv;
 }
 
@@ -243,12 +243,12 @@ fn saveShareState(b: *Backend, slot: usize, id: u64, at: u32) !*snap.Saved {
             }
             return error.OutOfDeviceMemory;
         }
-        try b.s.synchronize();
+        try b.waiter.synchronize(b.s);
         saved_opt.?.synced_peers = true;
         return saved_opt.?;
     }
     const sv = try snap.saveShare(b.gpa, b.m, b.s, slot, id, at, from, blob);
-    try b.s.synchronize();
+    try b.waiter.synchronize(b.s);
     return sv;
 }
 
@@ -259,7 +259,7 @@ fn syncRecalledState(b: *Backend, k: *snap.Saved) !void {
     const all_ok = try ts.agreeOk(b.m.d, b.s, b.m.vote_dev.ptr, true);
     if (!all_ok) return error.OutOfDeviceMemory;
     try ts.broadcastFrom0(b.s, k.buf.ptr, k.buf.len);
-    try b.s.synchronize();
+    try b.waiter.synchronize(b.s);
     try ts.check();
     k.synced_peers = true;
 }
@@ -268,7 +268,7 @@ pub fn restoreSlot(b: *Backend, slot: usize, k: *const snap.Saved) !void {
     try syncRecalledState(b, @constCast(k));
     if (b.m.tp_sess) |ts| try ts.send(&.{ @backingInt(Op.snap_restore), @intCast(k.id), @intCast(slot) });
     try snap.restore(b.m, b.s, slot, k);
-    try b.s.synchronize();
+    try b.waiter.synchronize(b.s);
 }
 
 pub fn restoreState(b: *Backend, owner: ?*anyopaque, k: *const snap.Saved) !void {

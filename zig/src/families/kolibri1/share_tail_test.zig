@@ -140,3 +140,23 @@ test "Kolibri tail: pending restore survives root reclaim and releases on failur
     pool.finish(&cancelled);
     try t.expect(pool.idle() and pool.available() == 2);
 }
+
+test "Kolibri read waits through host_wait.Waiter and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var x: Kolibri = undefined;
+    x.s = .{ .d = &d, .handle = null };
+    x.waiter = .{};
+    defer x.waiter.deinit();
+    x.next = 1;
+    try t.expectError(error.NotReady, x.backend().vtable.read(&x, 0));
+    try t.expectEqual(@as(usize, 1), Fake.syncs);
+}

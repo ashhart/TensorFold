@@ -111,6 +111,7 @@ pub fn Backend(comptime F: type) type {
             m: *mdl.Model,
             k: *const kern.Kernels,
             s: cuda.Stream,
+            waiter: cuda.host_wait.Waiter = .{},
             lanes: std.AutoHashMapUnmanaged(*const Stream, Lane) = .empty,
             free: []bool, // slot i is free
             tok: cuda.DeviceBuffer, // drawn tokens (u32): the handle ring, then a round's rows
@@ -174,6 +175,7 @@ pub fn Backend(comptime F: type) type {
                 x.tok.free();
                 x.picks.free();
                 x.meta.free();
+                x.waiter.deinit();
             }
 
             pub fn backend(x: *Liquid) be.Backend {
@@ -208,8 +210,8 @@ pub fn Backend(comptime F: type) type {
             }
 
             /// Entries [at, at + out.len) as tokens, after the stream's work; a non-finite pick is an error.
-            fn tokens(x: *Liquid, at: usize, out: []u32) !void {
-                try x.s.synchronize();
+            pub fn tokens(x: *Liquid, at: usize, out: []u32) !void {
+                try x.waiter.synchronize(x.s);
                 var picks: [round_rows]Pick = undefined;
                 try x.tok.download(at * 4, std.mem.sliceAsBytes(out));
                 try x.picks.download(at * @sizeOf(Pick), std.mem.sliceAsBytes(picks[0..out.len]));

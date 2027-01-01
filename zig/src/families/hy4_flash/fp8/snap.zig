@@ -156,9 +156,11 @@ pub fn each(
                 const pt: usize = cuda_pages.page_tokens;
                 var q = from;
                 while (q < at) {
-                    const pid = ids[q / pt];
-                    const rem_in_page = pt - (q % pt);
-                    const run = @min(at - q, rem_in_page);
+                    const p0 = q / pt;
+                    const pid = ids[p0];
+                    var end = (p0 + 1) * pt;
+                    while (end < at and @as(usize, ids[end / pt]) == @as(usize, pid) + (end / pt - p0)) end += pt;
+                    const run = @min(at, end) - q;
                     try f(ctx, pg.mlaRowPtr(ord, pid, q % pt), off, run * rb);
                     off += run * rb;
                     q += run;
@@ -180,9 +182,11 @@ pub fn each(
                     const pg_g = cuda_pages.page_groups;
                     var g = g_from;
                     while (g < g_end) {
-                        const pid = ids[g / pg_g];
-                        const rem_g = pg_g - (g % pg_g);
-                        const run_g = @min(g_end - g, rem_g);
+                        const p0 = g / pg_g;
+                        const pid = ids[p0];
+                        var end = (p0 + 1) * pg_g;
+                        while (end < g_end and @as(usize, ids[end / pg_g]) == @as(usize, pid) + (end / pg_g - p0)) end += pg_g;
+                        const run_g = @min(g_end, end) - g;
                         const len_b = run_g * cuda_index.dim * 2;
                         try f(ctx, pg.gkRowPtr(ord, pid, g % pg_g), off, len_b);
                         off += len_b;
@@ -372,4 +376,62 @@ test "Spares retains up to two buffers, reuses exact sizes, and trims largest fi
     try std.testing.expect(!sp.fits(4096) and sp.fits(2048));
     sp.deinit();
     try std.testing.expectEqual(@as(usize, 0), Fake.live);
+}
+
+test "paged each coalesces consecutive page ids for MLA and group keys while splitting jumps" {
+    const t = std.testing;
+    const Rec = struct {
+        runs: *std.ArrayList([3]usize),
+        fn add(r: @This(), dev: u64, off: usize, len: usize) anyerror!void {
+            try r.runs.append(t.allocator, .{ @intCast(dev), off, len });
+        }
+    };
+    var cfg: config.Config = undefined;
+    cfg.layers = 1;
+    cfg.window = 512;
+    cfg.kind[0] = .indexed;
+    var pg: cuda_pages.Pages = undefined;
+    pg.n_indexed = 1;
+    pg.kv8 = false;
+    pg.mla_bases[0] = 0x1000_0000;
+    pg.gk_bases[0] = 0x8000_0000;
+    pg.leases[0] = .{};
+    const ids = [_]u32{ 4, 5, 6, 9, 10 };
+    try pg.leases[0].ids.appendSlice(t.allocator, &ids);
+    defer pg.leases[0].ids.deinit(t.allocator);
+
+    var layer_ids = [_]usize{0};
+    var sq: fwd.Seq = undefined;
+    sq.cache = .{ .buf = undefined, .capacity = 4096, .mode = .linear };
+    sq.cache.views[0] = .{ .kind = .indexed, .mla = 0, .index_keys = 0x3000_0000, .capacity = 4096 };
+    var m: Model = undefined;
+    m.c = cfg;
+    m.kv8 = false;
+    m.active_layers = 1;
+    m.layer_ids = &layer_ids;
+    m.n_indexed = 1;
+    m.indexed_ord[0] = 0;
+    m.pages = &pg;
+    m.seqs[0] = sq;
+
+    const pt: usize = cuda_pages.page_tokens;
+    const pg_g: usize = cuda_pages.page_groups;
+    const rb: usize = cuda_cache.mlaRowBytes(false);
+    const gb: usize = cuda_index.dim * 2;
+    const from: usize = 64;
+    const at: usize = 4 * pt + 12;
+    var runs: std.ArrayList([3]usize) = .empty;
+    defer runs.deinit(t.allocator);
+    try each(&m, 0, at, from, Rec{ .runs = &runs }, Rec.add);
+    try t.expectEqual(@as(usize, 4), runs.items.len);
+    const mla0 = 3 * pt - from;
+    const mla1 = pt + 12;
+    try t.expectEqual([3]usize{ @intCast(pg.mlaRowPtr(0, 4, from)), 0, mla0 * rb }, runs.items[0]);
+    try t.expectEqual([3]usize{ @intCast(pg.mlaRowPtr(0, 9, 0)), mla0 * rb, mla1 * rb }, runs.items[1]);
+    const g_off = (at - from) * rb;
+    const g0 = 3 * pg_g - from / cuda_index.ratio;
+    const g1 = pg_g + 12 / cuda_index.ratio;
+    try t.expectEqual([3]usize{ @intCast(pg.gkRowPtr(0, 4, from / cuda_index.ratio)), g_off, g0 * gb }, runs.items[2]);
+    try t.expectEqual([3]usize{ @intCast(pg.gkRowPtr(0, 9, 0)), g_off + g0 * gb, g1 * gb }, runs.items[3]);
+    try t.expectEqual(copiedDeviceBytes(&m, @intCast(at), @intCast(from)), @as(u64, g_off + (g0 + g1) * gb));
 }

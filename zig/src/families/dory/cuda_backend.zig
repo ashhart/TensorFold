@@ -56,6 +56,7 @@ pub const Dory = struct {
     m: *fwd.Model,
     k: *const Kernels,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     lanes: std.AutoHashMapUnmanaged(*const Stream, Lane) = .empty,
     free: []bool, // slot i is free
     logits16: cuda.DeviceBuffer, // a round's logits as bf16 for keyed draws
@@ -124,6 +125,7 @@ pub const Dory = struct {
         x.logits16.free();
         x.tok.free();
         x.meta.free();
+        x.waiter.deinit();
     }
 
     pub fn backend(x: *Dory) be.Backend {
@@ -400,7 +402,7 @@ pub const Dory = struct {
         const x = self(ptr);
         if (h >= x.next or x.next - h > ring) return error.NoSuchToken;
         var out: [1]u32 = undefined;
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         try x.tok.download(@intCast((h % ring) * 4), std.mem.sliceAsBytes(&out));
         return out[0];
     }
@@ -433,7 +435,7 @@ pub const Dory = struct {
             at += l.rows.items.len;
         }
         var got: [round_rows]u32 = undefined;
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         try x.tok.download(ring * 4, std.mem.sliceAsBytes(got[0..total]));
         at = 0;
         for (windows, out) |w, o| {
@@ -501,4 +503,24 @@ test "Dory queued upload: Dory inputs survive caller mutation until stream compl
         }
     };
     try @import("cuda_upload_test.zig").check(Send.send);
+}
+
+test "Dory read waits through host_wait.Waiter and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var x: Dory = undefined;
+    x.s = .{ .d = &d, .handle = null };
+    x.waiter = .{};
+    defer x.waiter.deinit();
+    x.next = 1;
+    try std.testing.expectError(error.NotReady, Dory.read(&x, 0));
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
 }

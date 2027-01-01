@@ -51,6 +51,7 @@ pub const Ripple = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     m: *fwd.Model, // mutable for setTaps (prepare_features)
+    waiter: cuda.host_wait.Waiter = .{},
     st: fwd.Seq = .{}, // slot 0's positions when the CLI drives the forward itself (cli/cuda_ricursive.zig)
     tok: cuda.DeviceBuffer, // int32 drawn tokens: the handle ring, then a round's rows
     meta: cuda.DeviceBuffer, // a draw's first position minus one, a window each
@@ -109,6 +110,7 @@ pub const Ripple = struct {
         x.words.free();
         x.meta.free();
         x.tok.free();
+        x.waiter.deinit();
         x.* = undefined;
     }
 
@@ -263,7 +265,7 @@ pub const Ripple = struct {
             try x.upload(x.picks.ptr, std.mem.sliceAsBytes(next));
             try x.draws.logprobRows(x.m.s, x.m.b.rows, v, x.picks.ptr, k, true, x.words.ptr, n);
             var words: [fwd.head_rows * row_words]u32 = undefined;
-            try x.m.download(x.words.ptr, std.mem.sliceAsBytes(words[0 .. n * row_words]));
+            try x.m.downloadWith(&x.waiter, x.words.ptr, std.mem.sliceAsBytes(words[0 .. n * row_words]));
             for (next, 0..) |t, i| try s.prompt_rows.append(x.gpa, LogRow.fromWords(words[i * row_words ..][0..row_words], t, k));
         }
     }
@@ -346,7 +348,7 @@ pub const Ripple = struct {
         if (s.logprobs) |k| {
             try x.draws.logprobRows(x.m.s, l.last, x.m.c.vocab, x.tokAt(h % ring), k, false, x.words.ptr, 1);
             var w: [row_words]u32 = undefined;
-            try x.m.download(x.words.ptr, std.mem.sliceAsBytes(&w));
+            try x.m.downloadWith(&x.waiter, x.words.ptr, std.mem.sliceAsBytes(&w));
             l.first = LogRow.fromWords(&w, try read(x, h), k);
         }
         return h;
@@ -383,7 +385,7 @@ pub const Ripple = struct {
         const x = self(ptr);
         if (h >= x.next or x.next - h > ring) return error.NoSuchToken;
         var out: [1]u32 = undefined;
-        try x.m.download(x.tokAt(h % ring), std.mem.sliceAsBytes(&out));
+        try x.m.downloadWith(&x.waiter, x.tokAt(h % ring), std.mem.sliceAsBytes(&out));
         return out[0];
     }
 
@@ -430,9 +432,9 @@ pub const Ripple = struct {
             at += n;
         }
         var got: [round_rows]u32 = undefined;
-        try x.m.download(x.tokAt(ring), std.mem.sliceAsBytes(got[0..total]));
+        try x.m.downloadWith(&x.waiter, x.tokAt(ring), std.mem.sliceAsBytes(got[0..total]));
         var words: [round_rows * row_words]u32 = undefined;
-        if (scored) try x.m.download(x.words.ptr, std.mem.sliceAsBytes(words[0 .. total * row_words]));
+        if (scored) try x.m.downloadWith(&x.waiter, x.words.ptr, std.mem.sliceAsBytes(words[0 .. total * row_words]));
         at = 0;
         for (windows, out) |w, o| {
             const l = x.lanes.getPtr(w.stream).?;

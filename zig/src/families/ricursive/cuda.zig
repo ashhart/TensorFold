@@ -36,3 +36,61 @@ test {
     _ = dflash2_weights;
     _ = dflash2_select;
 }
+
+test "ricursive downloadWith uses host_wait and pinned bounce on integrated GPUs" {
+    const std = @import("std");
+    const cuda = @import("cuda");
+    const Fake = struct {
+        var sync_rc: cuda.abi.Result = 0;
+        var allocs: usize = 0;
+        var dst_ptr: usize = 0;
+        var bounce: [64]u8 align(16) = undefined;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            return sync_rc;
+        }
+        fn ctxDev(dev: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            dev.* = 0;
+            return 0;
+        }
+        fn attr(out: *c_int, which: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = @intFromBool(which == .integrated);
+            return 0;
+        }
+        fn hostAlloc(p: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            allocs += 1;
+            p.* = @ptrCast(&bounce);
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn dtoh(dst: ?*anyopaque, _: cuda.abi.DevicePtr, n: usize) callconv(.c) cuda.abi.Result {
+            dst_ptr = @intFromPtr(dst.?);
+            @memset(@as([*]u8, @ptrCast(dst.?))[0..n], 0x5a);
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuCtxGetDevice = Fake.ctxDev;
+    d.api.cuDeviceGetAttribute = Fake.attr;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuMemcpyDtoH_v2 = Fake.dtoh;
+    var m: model.Model = undefined;
+    m.d = &d;
+    m.s = .{ .d = &d, .handle = null };
+    var w: cuda.host_wait.Waiter = .{};
+    defer w.deinit();
+    var out = [_]u8{ 0, 0, 0, 0 };
+    Fake.sync_rc = cuda.abi.error_not_ready;
+    try std.testing.expectError(error.NotReady, m.downloadWith(&w, 0x1000, &out));
+    Fake.sync_rc = 0;
+    Fake.allocs = 0;
+    cuda.download_stage.closeDriver(&d);
+    defer cuda.download_stage.closeDriver(&d);
+    try m.downloadWith(&w, 0x1000, &out);
+    try std.testing.expectEqual(@as(usize, 1), Fake.allocs);
+    try std.testing.expectEqual(@intFromPtr(&Fake.bounce), Fake.dst_ptr);
+    try std.testing.expectEqualSlices(u8, &.{ 0x5a, 0x5a, 0x5a, 0x5a }, &out);
+}

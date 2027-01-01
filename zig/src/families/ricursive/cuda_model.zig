@@ -509,10 +509,16 @@ pub const Model = struct {
         try m.k.argmaxRows(m.s, m.b.rows, rows, m.c.vocab, m.c.vocab, out);
     }
 
-    /// Device bytes at `ptr` into `out`, after the stream's work.
+    /// Device bytes at `ptr` into `out`, after `w` waits for the stream's work (pinned bounce on integrated GPUs).
+    pub fn downloadWith(m: *const Model, w: *cuda.host_wait.Waiter, ptr: u64, out: []u8) !void {
+        try w.synchronize(m.s);
+        try cuda.memory.download(m.d, ptr, out);
+    }
+
+    /// Device bytes at `ptr` into `out`, after the stream's work (pinned bounce on integrated GPUs).
     pub fn download(m: *const Model, ptr: u64, out: []u8) !void {
         try m.s.synchronize();
-        try m.d.check(m.d.api.cuMemcpyDtoH_v2(out.ptr, ptr, out.len), "cuMemcpyDtoH");
+        try cuda.memory.download(m.d, ptr, out);
     }
 };
 

@@ -244,6 +244,7 @@ fn maxCorrPartBytes(m: *const graph.Modules, cw: ?*const CorrWeights) usize {
 pub const SelfSpec = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
+    waiter: cuda.host_wait.Waiter = .{},
     corr_w: ?CorrWeights,
     arena: cuda.DeviceBuffer,
     kp: u64, // bf16 [16, kda_stride]
@@ -290,11 +291,9 @@ pub const SelfSpec = struct {
         const max_tok: usize = 2 + (max_n - 2) * corr.pool_size;
         const max_key: usize = (max_n - 1) * corr.pool_size;
         const kda_stride: usize = state.kdaStride(w);
-
         var cw = try CorrWeights.load(gpa, d, stream, pack, ck, c);
         errdefer if (cw) |*x| x.deinit(gpa);
         const part_bytes = maxCorrPartBytes(m, if (cw) |*x| x else null);
-
         const sizes = [_]usize{
             state.window_rows * kda_stride * 2, // kp
             16, // pos_end
@@ -350,6 +349,7 @@ pub const SelfSpec = struct {
 
     pub fn deinit(ss: *SelfSpec) void {
         const a = ss.gpa;
+        ss.waiter.deinit();
         ss.host.deinit(a);
         ss.arena.free();
         if (ss.corr_w) |*cw| cw.deinit(a);
@@ -360,8 +360,8 @@ pub const SelfSpec = struct {
         try ss.d.check(ss.d.api.cuMemcpyHtoDAsync_v2(dst, src.ptr, src.len, s.handle), "cuMemcpyHtoDAsync");
     }
 
-    fn copyDtoH(ss: *const SelfSpec, s: cuda.Stream, dst: []u8, src: u64) !void {
-        try ss.d.check(ss.d.api.cuMemcpyDtoHAsync_v2(dst.ptr, src, dst.len, s.handle), "cuMemcpyDtoHAsync");
+    pub fn download(ss: *const SelfSpec, src: u64, dst: []u8) !void {
+        try cuda.memory.download(ss.d, src, dst);
     }
 
     fn blockKdaBidir(ss: *const SelfSpec, o: Ops, b: *const state.Buffers, st: *const state.State, a: weights.Kda, c: *const Config, li: usize, rows: usize) !void {
@@ -489,15 +489,14 @@ pub const SelfSpec = struct {
         try o.llada3Shortlist(b.logits, ss.shortlist_ids, ss.shortlist_lp, n_mask, c.vocab);
 
         const sl_n = n_mask * corr.pool_size;
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.sl_ids[0..sl_n]), ss.shortlist_ids);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.sl_lp[0..sl_n]), ss.shortlist_lp);
+        try ss.waiter.synchronize(f.s);
+        try ss.download(ss.shortlist_ids, std.mem.sliceAsBytes(ss.host.sl_ids[0..sl_n]));
+        try ss.download(ss.shortlist_lp, std.mem.sliceAsBytes(ss.host.sl_lp[0..sl_n]));
         if (!plan.use_corr) {
-            try f.s.synchronize();
             for (0..want) |i| out_drafts[i] = ss.host.sl_ids[i * corr.pool_size];
             return;
         }
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.hidden[0 .. n_mask * D]), b.normed + D * 2);
-        try f.s.synchronize();
+        try ss.download(b.normed + D * 2, std.mem.sliceAsBytes(ss.host.hidden[0 .. n_mask * D]));
 
         // 3. Gather needed embeddings on GPU (2 + (n_mask - 1) * 20 rows), prepare inputs, run 4 GEMMs.
         const cw = &ss.corr_w.?;
@@ -515,8 +514,8 @@ pub const SelfSpec = struct {
         }
         try ss.copyHtoD(f.s, ss.gather_ids, std.mem.sliceAsBytes(g_ids[0..n_gather]));
         try glue.embedB16(o.set(), f.s, ss.gather_ids, g.w.embed, ss.gather_emb, n_gather, D, 1);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.emb[0 .. n_gather * D]), ss.gather_emb);
-        try f.s.synchronize();
+        try ss.waiter.synchronize(f.s);
+        try ss.download(ss.gather_emb, std.mem.sliceAsBytes(ss.host.emb[0 .. n_gather * D]));
 
         corr.prepareGathered(
             D,
@@ -531,7 +530,6 @@ pub const SelfSpec = struct {
         try ss.copyHtoD(f.s, ss.ctx_in, std.mem.sliceAsBytes(ss.host.ctx_in[0 .. (n_mask - 1) * D]));
         try ss.copyHtoD(f.s, ss.tok_in, std.mem.sliceAsBytes(ss.host.tok_in[0 .. n_tok * D]));
         try ss.copyHtoD(f.s, ss.key_in, std.mem.sliceAsBytes(ss.host.key_in[0 .. n_key * D]));
-
         var co = o;
         co.prompt = false;
         co.part = ss.part;
@@ -539,16 +537,15 @@ pub const SelfSpec = struct {
         try co.mm(cw.token_w, ss.tok_in, D, n_tok, ss.tok_out);
         try co.mm(cw.gate_w, b.normed + 2 * D * 2, D, n_mask - 1, ss.gate_out);
         try co.mm(cw.key_w, ss.key_in, D, n_key, ss.key_out);
-
         const ctx_n = (n_mask - 1) * 3 * corr.gru_hidden;
         const tok_n = n_tok * 3 * corr.gru_hidden;
         const gate_n = (n_mask - 1) * corr.key_dim;
         const key_n = n_key * corr.key_dim;
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.ctx_bf[0..ctx_n]), ss.ctx_out);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.tok_bf[0..tok_n]), ss.tok_out);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.gate_bf[0..gate_n]), ss.gate_out);
-        try ss.copyDtoH(f.s, std.mem.sliceAsBytes(ss.host.key_bf[0..key_n]), ss.key_out);
-        try f.s.synchronize();
+        try ss.waiter.synchronize(f.s);
+        try ss.download(ss.ctx_out, std.mem.sliceAsBytes(ss.host.ctx_bf[0..ctx_n]));
+        try ss.download(ss.tok_out, std.mem.sliceAsBytes(ss.host.tok_bf[0..tok_n]));
+        try ss.download(ss.gate_out, std.mem.sliceAsBytes(ss.host.gate_bf[0..gate_n]));
+        try ss.download(ss.key_out, std.mem.sliceAsBytes(ss.host.key_bf[0..key_n]));
 
         for (ss.host.ctx_bf[0..ctx_n], ss.host.ctx_f32[0..ctx_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);
         for (ss.host.tok_bf[0..tok_n], ss.host.tok_f32[0..tok_n]) |hv, *fv| fv.* = corr.bf16ToF32(hv);

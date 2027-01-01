@@ -229,7 +229,7 @@ pub fn follow(l: *tp.Link, e: *fwd.Engine) !void {
         switch (std.enums.fromInt(tp.Op, h.op) orelse return error.TpBadStep) {
             .stop => {
                 try l.ack(); // rank 0 waits for this before it frees the communicator
-                return l.s.synchronize();
+                return l.waiter.synchronize(l.s);
             },
             .idle => cuda.tp_watch.sleep(l.io),
             .forward => {

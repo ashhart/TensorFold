@@ -46,13 +46,19 @@ fn transfer(m: *const mdl.Model, stream: cuda.Stream, slot: usize, saved: *const
     if (slot >= m.slots or at == 0 or at > m.context or at > m.caps[slot]) return error.NotAtMark;
     const table = m.ids[slot * m.perSlot() ..][0..pages.pagesOf(at)];
     const page_bytes = m.pageBytes();
-    for (table, 0..) |id, page| {
-        const dev = m.arena + id * page_bytes;
-        const kept = saved.buf.ptr + page * page_bytes;
+    var page: usize = 0;
+    while (page < table.len) {
+        const id = table[page];
+        const dev = m.arena + @as(u64, id) * page_bytes;
+        const kept = saved.buf.ptr + @as(u64, page) * page_bytes;
         const src, const dst = if (outward) .{ dev, kept } else .{ kept, dev };
         const rows = @min(pages.page_rows, at - page * pages.page_rows);
         if (rows == pages.page_rows) {
-            try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(dst, src, page_bytes, stream.handle), "cuMemcpyDtoDAsync");
+            var n: usize = 1;
+            while (page + n < table.len and (page + n + 1) * pages.page_rows <= at and
+                @as(usize, table[page + n]) == @as(usize, id) + n) n += 1;
+            try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(dst, src, n * page_bytes, stream.handle), "cuMemcpyDtoDAsync");
+            page += n;
         } else {
             const row = m.g.kvWidth() * 2;
             const full = pages.page_rows * row;
@@ -66,6 +72,7 @@ fn transfer(m: *const mdl.Model, stream: cuda.Stream, slot: usize, saved: *const
                 .height = 2 * m.g.layers,
             };
             try m.d.check(m.d.api.cuMemcpy2DAsync_v2(&cp, stream.handle), "cuMemcpy2DAsync");
+            page += 1;
         }
     }
 }
@@ -204,4 +211,54 @@ test "snapshots compact the tail of every K/V plane and restore into a different
     try std.testing.expectEqual(@as(usize, 512 * 2048), Fake.tail.dst_pitch);
     caps[1] = 512;
     try std.testing.expectError(error.NotAtMark, restore(&m, stream, 1, &kept));
+}
+
+test "snapshots coalesce consecutive full pages into one async copy while keeping partial tail compact" {
+    const Fake = struct {
+        var bulks: [4][3]u64 = undefined;
+        var n_bulks: usize = 0;
+        var tails: usize = 0;
+        var last_tail: cuda.abi.Memcpy2D = undefined;
+
+        fn whole(dst: u64, src: u64, len: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            bulks[n_bulks] = .{ dst, src, len };
+            n_bulks += 1;
+            return 0;
+        }
+
+        fn partial(copy: *const cuda.abi.Memcpy2D, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            last_tail = copy.*;
+            tails += 1;
+            return 0;
+        }
+    };
+    Fake.n_bulks = 0;
+    Fake.tails = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuMemcpyDtoDAsync_v2 = Fake.whole;
+    d.api.cuMemcpy2DAsync_v2 = Fake.partial;
+    var ids = [_]u32{ 4, 5, 6, 9, 2 };
+    var caps = [_]usize{5 * 512};
+    var m: mdl.Model = undefined;
+    m.d = &d;
+    m.context = 5 * 512;
+    m.slots = 1;
+    m.g.layers = 4;
+    m.g.head_dim = 128;
+    m.g.kv_heads = 2;
+    m.ids = &ids;
+    m.caps = &caps;
+    m.arena = 0x100000;
+    const stream: cuda.Stream = .{ .d = &d, .handle = null };
+    const storage: u64 = 0x40000000;
+    const b = m.pageBytes();
+    const at: u32 = 4 * 512 + 7;
+    const kept: Saved = .{ .at = at, .buf = .{ .d = &d, .ptr = storage, .len = stateBytes(&m, at) } };
+    try transfer(&m, stream, 0, &kept, true);
+    try std.testing.expectEqual(@as(usize, 2), Fake.n_bulks);
+    try std.testing.expectEqual([_]u64{ storage, m.arena + 4 * b, 3 * b }, Fake.bulks[0]);
+    try std.testing.expectEqual([_]u64{ storage + 3 * b, m.arena + 9 * b, b }, Fake.bulks[1]);
+    try std.testing.expectEqual(@as(usize, 1), Fake.tails);
+    try std.testing.expectEqual(m.arena + 2 * b, Fake.last_tail.src);
+    try std.testing.expectEqual(storage + 4 * b, Fake.last_tail.dst);
 }

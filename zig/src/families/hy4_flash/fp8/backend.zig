@@ -90,6 +90,7 @@ pub const Backend = struct {
     m: *fwd.Model,
     k: *const fwd.AllKernels,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     priority_copies: bool = false,
     lanes_map: std.AutoHashMapUnmanaged(*const Stream, Lane) = .empty,
     free: [fwd.max_slots]bool = @splat(true),
@@ -142,6 +143,7 @@ pub const Backend = struct {
         while (sit.next()) |sv| snap.drop(b.gpa, null, b.s, sv.*);
         b.follower_snaps.deinit(b.gpa);
         b.spares.deinit();
+        b.waiter.deinit();
         var it = b.lanes_map.valueIterator();
         while (it.next()) |l| {
             l.rows.deinit(b.gpa);
@@ -259,7 +261,7 @@ pub const Backend = struct {
     }
 
     fn downloadArgmax(b: *Backend, rows: usize, dst: []u32) !void {
-        try b.s.synchronize();
+        try b.waiter.synchronize(b.s);
         if (b.m.prof) |*p| p.finish(b.s);
         if (b.m.tp_sess) |ts| try ts.check();
         const world = b.m.at.world;
@@ -300,7 +302,7 @@ pub const Backend = struct {
     }
 
     fn downloadLogits(b: *Backend, rows: usize, dst: []f32) !void {
-        try b.s.synchronize();
+        try b.waiter.synchronize(b.s);
         if (b.m.prof) |*p| p.finish(b.s);
         if (b.m.tp_sess) |ts| try ts.check();
         const bytes = rows * b.m.c.vocab * 4;
@@ -559,4 +561,26 @@ pub const Backend = struct {
 
 test "cuda_backend declarations compile on host" {
     std.testing.refAllDecls(@This());
+}
+
+test "hy4_flash backend downloadArgmax and downloadLogits wait through host_wait.Waiter" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var b: Backend = undefined;
+    b.s = .{ .d = &d, .handle = null };
+    b.waiter = .{};
+    defer b.waiter.deinit();
+    var argmax_out = [_]u32{0};
+    var logits_out = [_]f32{0};
+    try std.testing.expectError(error.NotReady, b.downloadArgmax(1, &argmax_out));
+    try std.testing.expectError(error.NotReady, b.downloadLogits(1, &logits_out));
+    try std.testing.expectEqual(@as(usize, 2), Fake.syncs);
 }

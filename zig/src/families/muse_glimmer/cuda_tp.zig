@@ -45,6 +45,7 @@ pub const Link = struct {
     d: *const cuda.Driver,
     group: *cuda.tp_group.Group,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     dev: DeviceBuffer,
     host: []align(8) u8,
     next_id: u64 = 1,
@@ -60,6 +61,7 @@ pub const Link = struct {
     }
 
     pub fn deinit(l: *Link) void {
+        l.waiter.deinit();
         l.dropped.deinit(l.gpa);
         l.gpa.free(l.host);
         l.dev.free();
@@ -111,7 +113,7 @@ pub const Link = struct {
     }
 
     fn put(l: *Link, h0: Header, parts: []const []const u8, at: usize) !void {
-        try l.s.synchronize(); // the frame's last broadcast has read it
+        try l.waiter.synchronize(l.s); // the frame's last broadcast has read it
         var off: usize = @sizeOf(Header);
         for (parts) |p| {
             @memcpy(l.host[off..][0..p.len], p);
@@ -135,7 +137,7 @@ pub const Link = struct {
     /// Another rank: rank 0's next step, its payload valid until the next receive.
     pub fn receive(l: *Link) !struct { h: Header, payload: []align(8) const u8 } {
         try l.broadcast(0, frame_bytes);
-        try l.s.synchronize();
+        try l.waiter.synchronize(l.s);
         try l.dev.download(0, l.host[0..frame_bytes]);
         var h: Header = undefined;
         @memcpy(std.mem.asBytes(&h), l.host[0..@sizeOf(Header)]);
@@ -143,7 +145,7 @@ pub const Link = struct {
         if (total > frame_bytes + max_payload or @as(usize, h.drops) * 8 > h.payload) return error.TpBadStep;
         if (total > frame_bytes) {
             try l.broadcast(frame_bytes, total - frame_bytes);
-            try l.s.synchronize();
+            try l.waiter.synchronize(l.s);
             try l.dev.download(frame_bytes, l.host[frame_bytes..total]);
         }
         return .{ .h = h, .payload = @alignCast(l.host[@sizeOf(Header)..total]) };
@@ -247,4 +249,23 @@ test "tp wire: header and chain layouts, and the step bound holds a full prompt 
     try std.testing.expectEqual(@as(usize, 64), @sizeOf(Header));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(ChainWire));
     try std.testing.expect(@sizeOf(Header) + 1024 * 4 + max_chains * @sizeOf(ChainWire) <= frame_bytes);
+}
+
+test "muse_glimmer tp link put waits through host_wait.Waiter and propagates sync failure" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.error_not_ready;
+        }
+    };
+    Fake.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var l: Link = undefined;
+    l.s = .{ .d = &d, .handle = null };
+    l.waiter = .{};
+    defer l.waiter.deinit();
+    try std.testing.expectError(error.NotReady, l.put(.{ .op = @backingInt(Op.idle) }, &.{}, @sizeOf(Header)));
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
 }
