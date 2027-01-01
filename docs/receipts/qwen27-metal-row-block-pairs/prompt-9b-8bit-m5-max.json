@@ -1,0 +1,35 @@
+{
+ "tool": "bench_xpu_context.py --lengths 2048 8192 --tokens 16, no drafter, --prompt-cache-gib 0 --parallel 1 --context 16384",
+ "order": [
+  "base",
+  "head",
+  "head",
+  "base"
+ ],
+ "ttft_s": {
+  "2048": {
+   "base": [
+    1.128303625038825,
+    1.1251144589623436
+   ],
+   "head": [
+    0.9538957079639658,
+    0.9543223339715041
+   ]
+  },
+  "8192": {
+   "base": [
+    4.415492374973837,
+    4.416147874959279
+   ],
+   "head": [
+    3.7256528330035508,
+    3.7258722920087166
+   ]
+  }
+ },
+ "token_sha256": [
+  "273e99d80e7416b1106fb7d25db9a82bedcef063bee5d9d8acfb640dbe0de414",
+  "8a1b5cc13fdeefb5f5fda2d36a71a9c2d61cf42bc73e1eb1c214b3ac78fd3699"
+ ]
+}
