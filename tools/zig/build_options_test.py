@@ -1,4 +1,4 @@
-"""Every option the build declares is declared for every target, so one build script fits every OS."""
+"""Build options are listed and accepted on the hosts that register them."""
 import os
 import re
 import shutil
@@ -19,6 +19,16 @@ PLATFORM_ONLY = {"metal-std", "step5-filter", "persistence-identity-filter", "me
 NOT_PASSED = {"version", "slide-test-hooks"}
 # the options whose value the build reads while it configures, with a value it accepts
 VALUES = {"hip-arch": "gfx1151", "sm": "121", "optimize": "fast", "fuzz-optimize": "safe", "stream-scan-optimize": "safe", "mem-governor-budget": "0"}
+
+
+def unavailable_on_host(platform: str) -> set[str]:
+    """Options whose registration in cuda.zig or startup_states_timing.zig excludes this host."""
+    unavailable = set()
+    if platform == "win32":
+        unavailable.add("h3-cuda-filter")
+    if platform not in ("linux", "darwin"):
+        unavailable.update(("startup-states-counts", "imprint-ops-counts"))
+    return unavailable
 
 
 def declared() -> dict[str, list[str]]:
@@ -92,17 +102,22 @@ class BuildOptionTests(unittest.TestCase):
         self.assertIn("compile-kernels-all", build_help("-Dtarget=aarch64-macos"))
 
     def test_every_declared_option_is_available_here(self):
-        """Every option the build declares anywhere is in this target's option list."""
+        """The help lists options for this host and omits options gated out on this host."""
         listed = self.listed()
-        missing = {n: w for n, w in declared().items() if n not in listed and n not in PLATFORM_ONLY}
+        unavailable = unavailable_on_host(sys.platform)
+        excluded = PLATFORM_ONLY | unavailable
+        missing = {n: w for n, w in declared().items() if n not in listed and n not in excluded}
         self.assertEqual({}, missing, f"options this target does not declare: {missing}")
+        unexpected = listed.keys() & unavailable
+        self.assertFalse(unexpected, f"options unexpectedly declared on {sys.platform}: {sorted(unexpected)}")
 
     def test_every_declared_option_is_accepted(self):
-        """Passing every declared option at once is not refused, the way -Dnvcc was on macOS."""
+        """The build accepts the options it registers for this host together."""
         listed = self.listed()
+        excluded = PLATFORM_ONLY | NOT_PASSED | unavailable_on_host(sys.platform)
         args = []
         for name in declared():
-            if name in PLATFORM_ONLY or name in NOT_PASSED:
+            if name in excluded:
                 continue
             kind = listed.get(name, "string")
             if kind == "enum":
@@ -163,6 +178,30 @@ class AndroidStepTests(unittest.TestCase):
 
 
 class BuildOptionHarnessTests(unittest.TestCase):
+    def test_unavailable_options_match_host_registration_guards(self):
+        timing = {"startup-states-counts", "imprint-ops-counts"}
+        for platform, expected in (
+            ("win32", timing | {"h3-cuda-filter"}),
+            ("linux", set()),
+            ("darwin", set()),
+            ("freebsd", timing),
+        ):
+            with self.subTest(platform=platform):
+                self.assertEqual(expected, unavailable_on_host(platform))
+
+    def test_unregistered_option_is_detected_on_windows(self):
+        gate = BuildOptionTests("test_every_declared_option_is_available_here")
+        gated = ("h3-cuda-filter", "startup-states-counts", "imprint-ops-counts")
+        options = {name: [] for name in (*gated, "unregistered-option")}
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(gate, "listed", return_value={}), \
+                patch(__name__ + ".declared", return_value=options):
+            with self.assertRaises(AssertionError) as error:
+                gate.test_every_declared_option_is_available_here()
+        self.assertIn("unregistered-option", str(error.exception))
+        for name in gated:
+            self.assertNotIn(name, str(error.exception))
+
     def test_failed_acceptance_command_is_rejected(self):
         """A failed command without the words invalid option must still fail the acceptance test."""
         listing = subprocess.CompletedProcess([], 0, "  -Dfuzz-optimize=[enum]\n", "")
