@@ -23,6 +23,9 @@ pub const Modules = struct {
     copy_rows: cuda.Function,
     add_i32: cuda.Function,
     add: cuda.Function,
+    reduce: cuda.Function,
+    reduce_add: cuda.Function,
+    ep_filter: cuda.Function,
     combine: cuda.Function,
     pattn: cuda.Function, // tf_ling_pattn: MLA prompt rows in the expanded form
     csa_update_keys: cuda.Function,
@@ -76,6 +79,9 @@ pub const Modules = struct {
         m.add_i32 = try m.mods[2].function("tf_glm_add_i32");
         m.router = try cuda.grouped.Router.resolve(m.mods[3]);
         m.add = try m.mods[4].function("tf_ling_add");
+        m.reduce = try m.mods[4].function("tf_ling_reduce");
+        m.reduce_add = try m.mods[4].function("tf_ling_reduce_add");
+        m.ep_filter = try m.mods[4].function("tf_ling_ep_filter");
         m.combine = try m.mods[4].function("tf_ling_combine");
         m.pattn = try m.mods[4].function("tf_ling_pattn");
         try m.pattn.allowDynamicShared(@import("block_mla_prompt.zig").smem);
@@ -253,6 +259,33 @@ pub const Ops = struct {
         var args: cuda.Args = .{};
         inline for (.{ logits, out_ids, out_lp, @as(i64, @intCast(rows)), @as(i64, @intCast(vocab)) }) |v| args.add(v);
         try cuda.launch.launch(o.m.llada3_shortlist, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, o.s, &args);
+    }
+
+    /// Multi-rank TP gather reduce: out[i] = bf16(sum_{r=0..world-1} bf(xg[r * n + i])).
+    pub fn reduce(o: Ops, xg: u64, out: u64, n: usize, world: usize) !void {
+        if (n == 0) return;
+        if (world == 0 or world > 8 or xg == 0 or out == 0) return error.BadWorld;
+        var a: cuda.Args = .{};
+        inline for (.{ xg, out, @as(i64, @intCast(n)), @as(c_int, @intCast(world)) }) |v| a.add(v);
+        try cuda.launch.launch(o.m.reduce, .{ .grid = .{ .x = cdiv(n, 256) }, .block = .{ .x = 256 } }, o.s, &a);
+    }
+
+    /// Fused multi-rank TP reduce + residual add: x[i] = bf16(bf(x[i]) + bf16(sum_r xg[r * n + i])).
+    pub fn reduceAdd(o: Ops, xg: u64, x: u64, n: usize, world: usize) !void {
+        if (n == 0) return;
+        if (world == 0 or world > 8 or xg == 0 or x == 0) return error.BadWorld;
+        var a: cuda.Args = .{};
+        inline for (.{ xg, x, @as(i64, @intCast(n)), @as(c_int, @intCast(world)) }) |v| a.add(v);
+        try cuda.launch.launch(o.m.reduce_add, .{ .grid = .{ .x = cdiv(n, 256) }, .block = .{ .x = 256 } }, o.s, &a);
+    }
+
+    /// Remap global expert picks into local EP [0, local_e) or skip sentinel local_e.
+    pub fn epFilter(o: Ops, pick: u64, out: u64, n: usize, e_lo: usize, local_e: usize) !void {
+        if (n == 0) return;
+        if (local_e == 0 or pick == 0 or out == 0) return error.TpShape;
+        var a: cuda.Args = .{};
+        inline for (.{ pick, out, @as(c_int, @intCast(n)), @as(c_int, @intCast(e_lo)), @as(c_int, @intCast(local_e)) }) |v| a.add(v);
+        try cuda.launch.launch(o.m.ep_filter, .{ .grid = .{ .x = cdiv(n, 256) }, .block = .{ .x = 256 } }, o.s, &a);
     }
 
     /// The head-wise gate: v [rows][heads][dv] times bf16 sigmoid of g [rows][g_stride] column h (cuda.mla).

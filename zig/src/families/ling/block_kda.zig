@@ -29,7 +29,22 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Kda, c: *const @import(
     const H: usize = c.kda_heads;
     const n = H * kda.dk;
     const ps = segs[0].st.stride;
-    for ([_]weights.Proj{ a.q, a.k, a.v, a.b }, [_]usize{ 0, n, 2 * n, 3 * n }) |w, col0| {
+    if (a.qkv) |qkv| {
+        if (rows == 1) {
+            try o.mm(qkv, b.normed, D, 1, place(b, segs[0], li).p);
+        } else {
+            try o.mm(qkv, b.normed, D, rows, b.tmp);
+            const w3 = 3 * n;
+            for (segs) |sg| try o.copy(b.tmp + sg.row0 * w3 * 2, w3 * 2, place(b, sg, li).p, ps * 2, sg.rows, w3 * 2);
+        }
+        if (rows == 1) {
+            try o.mm(a.b, b.normed, D, 1, place(b, segs[0], li).p + 3 * n * 2);
+        } else {
+            try o.mm(a.b, b.normed, D, rows, b.tmp);
+            const bn = a.b.outputs();
+            for (segs) |sg| try o.copy(b.tmp + sg.row0 * bn * 2, bn * 2, place(b, sg, li).p + 3 * n * 2, ps * 2, sg.rows, bn * 2);
+        }
+    } else for ([_]weights.Proj{ a.q, a.k, a.v, a.b }, [_]usize{ 0, n, 2 * n, 3 * n }) |w, col0| {
         if (rows == 1) { // one row is its own columns: no copy
             try o.mm(w, b.normed, D, 1, place(b, segs[0], li).p + col0 * 2);
             continue;
@@ -38,8 +53,14 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Kda, c: *const @import(
         const w_n = w.outputs();
         for (segs) |sg| try o.copy(b.tmp + sg.row0 * w_n * 2, w_n * 2, place(b, sg, li).p + col0 * 2, ps * 2, sg.rows, w_n * 2);
     }
-    try o.mm(a.f, b.normed, D, rows, b.ka);
-    try o.mm(a.g, b.normed, D, rows, b.kg);
+    const fg_fused = a.fg != null;
+    if (a.fg) |fg| {
+        try o.mm(fg, b.normed, D, rows, b.ka);
+    } else {
+        try o.mm(a.f, b.normed, D, rows, b.ka);
+        try o.mm(a.g, b.normed, D, rows, b.kg);
+    }
+    const fg_stride = if (fg_fused) 2 * n else n;
     for (segs) |sg| {
         const st = sg.st;
         const at = place(b, sg, li);
@@ -48,10 +69,10 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Kda, c: *const @import(
             .p = at.p,
             .p_stride = ps,
             .b_off = 3 * n,
-            .a = b.ka + sg.row0 * n * 2,
-            .a_stride = n,
-            .g = b.kg + sg.row0 * n * 2,
-            .g_stride = n,
+            .a = b.ka + sg.row0 * fg_stride * 2,
+            .a_stride = fg_stride,
+            .g = if (fg_fused) b.ka + (sg.row0 * fg_stride + n) * 2 else b.kg + sg.row0 * n * 2,
+            .g_stride = fg_stride,
             .conv_state = st.convAt(li),
             .conv_w = a.conv,
             .state_in = st.recAt(cur, li),

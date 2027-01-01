@@ -13,8 +13,8 @@ const Tensor = core.checkpoint.Tensor;
 /// One projection in the format its checkpoint stores: a lane matmul view (bf16) or main's EXL3 arm.
 pub const Proj = cuda.qlinear.Weight;
 
-/// Gate, up and down: the dense MLP, the shared expert, and one bf16 routed expert.
-pub const Mlp = struct { gate: Proj, up: Proj, down: Proj };
+/// Gate, up and down: the dense MLP, the shared expert, and one bf16 routed expert (gate_up optional fused).
+pub const Mlp = struct { gate: Proj, up: Proj, down: Proj, gate_up: ?Proj = null };
 
 /// Routed experts: grouped kernels (exl3/fp8), bf16 lanes, or FITQ 2.0 expert-partitioned kernels.
 pub const Routed = union(enum) { grouped: cuda.experts.Layer, lanes: []Mlp, fitq2: cuda_fitq2.Layer };
@@ -341,11 +341,16 @@ pub const Reader = struct {
         return r.store.keep(host.items, out_name);
     }
 
-    /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span.
+    /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span (null for EP).
     pub fn experts(r: *Reader, i: u32, count: usize, width: usize, dims: usize, limit: f32, cut: ?Span, rank: u32, world: u32) !Routed {
         if (r.c.quant == .fitq2 and r.ck.fitq != null) {
             return .{ .fitq2 = try cuda_fitq2.loadLayer(r, i, count, width, dims, limit, rank, world) };
         }
+        const ep = cuts.epRouted(r.c.*, world);
+        if (ep and (count == 0 or count % world != 0)) return error.TpShape;
+        const local_e = if (ep) count / world else count;
+        const e_lo = if (ep) @as(usize, rank) * local_e else 0;
+        const eff_cut: ?Span = if (ep) null else cut;
         const names = @import("names.zig");
         var b: [192]u8 = undefined;
         var pb: [224]u8 = undefined;
@@ -356,23 +361,23 @@ pub const Reader = struct {
                 return .bf16;
             }
         }.of;
-        const f = try detect(r, try names.moduleName(&b, i, .expert_gate, 0), &pb);
-        for (0..count) |e| for ([_]names.Role{ .expert_gate, .expert_up, .expert_down }) |role| {
-            const mod = try names.moduleName(&b, i, role, @intCast(e));
+        const f = try detect(r, try names.moduleName(&b, i, .expert_gate, @intCast(e_lo)), &pb);
+        for (0..local_e) |el| for ([_]names.Role{ .expert_gate, .expert_up, .expert_down }) |role| {
+            const mod = try names.moduleName(&b, i, role, @intCast(e_lo + el));
             const g = try detect(r, mod, &pb);
             if (g != f) {
-                std.log.err("{s} is {t}, expert 0's gate {t}: the grouped kernels take one format a layer", .{ mod, g, f });
+                std.log.err("{s} is {t}, expert {d}'s gate {t}: the grouped kernels take one format a layer", .{ mod, g, e_lo, f });
                 return error.MixedExperts;
             }
         };
         var prefix: [96]u8 = undefined;
         switch (f) {
             .bf16 => {
-                const lanes = try r.gpa.alloc(Mlp, count);
+                const lanes = try r.gpa.alloc(Mlp, local_e);
                 errdefer r.gpa.free(lanes);
-                for (lanes, 0..) |*m, e| {
-                    const pfx = try std.fmt.bufPrint(&prefix, "model.layers.{d}.mlp.experts.{d}.", .{ i, e });
-                    if (cut) |s| {
+                for (lanes, 0..) |*m, el| {
+                    const pfx = try std.fmt.bufPrint(&prefix, "model.layers.{d}.mlp.experts.{d}.", .{ i, e_lo + el });
+                    if (eff_cut) |s| {
                         var nb: [192]u8 = undefined;
                         m.* = .{
                             .gate = try cuts.linear(r, try std.fmt.bufPrint(&nb, "{s}gate_proj", .{pfx}), width, dims, .{ .out = &.{s} }),
@@ -384,14 +389,14 @@ pub const Reader = struct {
                 try r.store.lanes.append(r.gpa, lanes);
                 return .{ .lanes = lanes };
             },
-            .fp8_block128 => return .{ .grouped = try r.fp8Experts(i, count, width, dims, limit, cut) },
+            .fp8_block128 => return .{ .grouped = try r.fp8Experts(i, e_lo, local_e, width, dims, limit, eff_cut) },
             .nvfp4, .fitq2 => return error.LingFormat,
-            .exl3 => return .{ .grouped = try r.exl3Experts(i, count, width, dims, limit, cut) },
+            .exl3 => return .{ .grouped = try r.exl3Experts(i, e_lo, local_e, width, dims, limit, eff_cut) },
         }
     }
 
-    /// experts.Layer fp8g form (Fp8Experts): block-128 E4M3 gate/up paired and down packed per expert.
-    fn fp8Experts(r: *Reader, i: u32, count: usize, ni: usize, d: usize, limit: f32, cut: ?Span) !cuda.experts.Layer {
+    /// experts.Layer fp8g form (Fp8Experts): block-128 E4M3 gate/up paired and down packed per local expert.
+    fn fp8Experts(r: *Reader, i: u32, e_lo: usize, count: usize, ni: usize, d: usize, limit: f32, cut: ?Span) !cuda.experts.Layer {
         // Fp8Experts clamps g before silu; in bf16 this is bit-identical to clamp-after for limit == 0 or >= 8.
         if (limit > 0 and limit < 8.0) return error.OptionNotBuilt;
         const w = if (cut) |s| s.len() else ni;
@@ -417,11 +422,11 @@ pub const Reader = struct {
         var b: [192]u8 = undefined;
         var sb: [224]u8 = undefined;
         for (0..count) |e| {
-            const gm = try expertModule(&b, i, e, "gate_proj");
+            const gm = try expertModule(&b, i, e_lo + e, "gate_proj");
             const gw = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight", .{gm}));
             const gs = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_inv", .{gm}));
             if (!gw.is(.f8_e4m3, &.{ ni, d }) or !gs.is(.f32, &.{ nb_ni, nb_d })) return wrong(gm, .fp8_block128, gw, ni, d);
-            const um = try expertModule(&b, i, e, "up_proj");
+            const um = try expertModule(&b, i, e_lo + e, "up_proj");
             const uw = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight", .{um}));
             const us = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_inv", .{um}));
             if (!uw.is(.f8_e4m3, &.{ ni, d }) or !us.is(.f32, &.{ nb_ni, nb_d })) return wrong(um, .fp8_block128, uw, ni, d);
@@ -448,7 +453,7 @@ pub const Reader = struct {
         const d_tmp = try r.gpa.alloc(u8, d * w);
         defer r.gpa.free(d_tmp);
         for (0..count) |e| {
-            const dm = try expertModule(&b, i, e, "down_proj");
+            const dm = try expertModule(&b, i, e_lo + e, "down_proj");
             const dw = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight", .{dm}));
             const ds = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_inv", .{dm}));
             if (!dw.is(.f8_e4m3, &.{ d, ni }) or !ds.is(.f32, &.{ nb_d, nb_ni })) return wrong(dm, .fp8_block128, dw, d, ni);
@@ -472,8 +477,8 @@ pub const Reader = struct {
         return .{ .format = .fp8g, .up = up_ptr, .down = dn_ptr, .up_scale = up_sc_ptr, .down_scale = dn_sc_ptr, .width = w, .dims = d, .experts = count, .limit = limit, .after = false };
     }
 
-    /// experts.Layer exl3 form (exl3_grouped): stored trellises, pointers, and half-bit widths per expert.
-    fn exl3Experts(r: *Reader, i: u32, count: usize, ni: usize, d: usize, limit: f32, cut: ?Span) !cuda.experts.Layer {
+    /// experts.Layer exl3 form (exl3_grouped): stored trellises, pointers, and half-bit widths per local expert.
+    fn exl3Experts(r: *Reader, i: u32, e_lo: usize, count: usize, ni: usize, d: usize, limit: f32, cut: ?Span) !cuda.experts.Layer {
         const w = if (cut) |s| s.len() else ni; // a rank's width: gate and up by tile columns, down by tile rows
         var arena = std.heap.ArenaAllocator.init(r.gpa);
         defer arena.deinit();
@@ -496,7 +501,7 @@ pub const Reader = struct {
             defer r.gpa.free(parts);
             var at: usize = 0;
             for (0..count) |e| {
-                const g = try Reader.exl3Group(r.ck, try expertModule(&b, i, e, proj), n, k, r.c.codebook);
+                const g = try Reader.exl3Group(r.ck, try expertModule(&b, i, e_lo + e, proj), n, k, r.c.codebook);
                 if (codebook) |c| (if (c != g.codebook) return error.MixedExperts) else codebook = g.codebook;
                 parts[e] = if (cut) |s| try cuts.expertTrellis(arena.allocator(), g, k, m < 2, s) else g.trellis.bytes;
                 ptrs[e] = at; // offsets until the one upload below

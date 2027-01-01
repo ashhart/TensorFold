@@ -10,10 +10,13 @@ namespace ling_dspark {
 
 using tf_common::warp_sum;
 
-struct PickPair {
+struct alignas(16) PickPair {
   float val;
   int id;
+  int pad0;
+  int pad1;
 };
+static_assert(sizeof(PickPair) == 16, "ling_dspark::PickPair must be 16 bytes for RoCE gather");
 
 __device__ __forceinline__ float bf(__nv_bfloat16 x) { return __bfloat162float(x); }
 
@@ -23,25 +26,27 @@ __device__ __forceinline__ bool better(float v, int id, float bv, int bi) {
 
 }  // namespace ling_dspark
 
-// Write bf16 [rows][576] latent+rope rows into ring[(pos0 + r) % ring_cap][576]; block (256), grid (rows).
+// Write bf16 [rows][576] latent+rope rows into ring[(p0 + r) % ring_cap][576]; block (256), grid (rows).
 extern "C" __global__ void __launch_bounds__(256)
     tf_ling_dspark_kv_ring_write(const __nv_bfloat16* __restrict__ lat, __nv_bfloat16* __restrict__ ring, int rows,
-                                 int pos0, int ring_cap) {
+                                 int pos0, int ring_cap, const int* __restrict__ pos_ptr) {
   const int r = blockIdx.x;
   const int tid = threadIdx.x;
   if (r >= rows || tid >= 72 || ring_cap <= 0) return;
-  const int p = pos0 + r;
+  const int p0 = (pos_ptr != nullptr) ? pos_ptr[0] : pos0;
+  const int p = p0 + r;
   if (p < 0) return;
   const int slot = p % ring_cap;
   reinterpret_cast<uint4*>(ring + (size_t)slot * 576)[tid] =
       reinterpret_cast<const uint4*>(lat + (size_t)r * 576)[tid];
 }
 
-// Bidirectional SWA-2048 absorbed MLA split-K attention over ring[lo..hi); grid (heads, splits, rows), block (256).
+// Bidirectional SWA-2048 absorbed MLA split-K over ring[lo..hi); grid (heads, splits, rows), block (256).
 extern "C" __global__ void __launch_bounds__(256)
     tf_ling_dspark_mla_attn(const __nv_bfloat16* __restrict__ qa, const __nv_bfloat16* __restrict__ ring,
                             float* __restrict__ po, float* __restrict__ pm, float* __restrict__ pl, int rows,
-                            int heads, int lo, int hi, int ring_cap, int splits, float scale) {
+                            int heads, int lo, int hi, int ring_cap, int splits, float scale,
+                            const int* __restrict__ bounds) {
   using namespace ling_dspark;
   const int h = blockIdx.x;
   const int sp = blockIdx.y;
@@ -50,6 +55,8 @@ extern "C" __global__ void __launch_bounds__(256)
   const int warp = tid >> 5;
   const int lane = tid & 31;
   if (h >= heads || sp >= splits || r >= rows || ring_cap <= 0) return;
+  const int lo_v = (bounds != nullptr) ? bounds[1] : lo;
+  const int hi_v = (bounds != nullptr) ? bounds[2] : hi;
 
   __shared__ float sq[576];
   __shared__ float wsum[8];
@@ -61,10 +68,10 @@ extern "C" __global__ void __launch_bounds__(256)
   if (tid < 64) sq[512 + tid] = bf(qp[512 + tid]);
   __syncthreads();
 
-  const int n_keys = hi > lo ? (hi - lo) : 0;
+  const int n_keys = hi_v > lo_v ? (hi_v - lo_v) : 0;
   const int chunk = (n_keys + splits - 1) / splits;
-  const int k0 = lo + sp * chunk;
-  const int k1 = (k0 + chunk < hi) ? (k0 + chunk) : hi;
+  const int k0 = lo_v + sp * chunk;
+  const int k1 = (k0 + chunk < hi_v) ? (k0 + chunk) : hi_v;
 
   float m = -INFINITY;
   float l = 0.0f;
@@ -183,7 +190,7 @@ extern "C" __global__ void __launch_bounds__(256)
       }
     }
   }
-  if (lane == 0) w_best[warp] = {bv, bi};
+  if (lane == 0) w_best[warp] = {bv, bi, 0, 0};
   __syncthreads();
   if (tid == 0) {
     float rv = -INFINITY;
@@ -195,7 +202,7 @@ extern "C" __global__ void __launch_bounds__(256)
         ri = w_best[w].id;
       }
     }
-    blk_pairs[blockIdx.x] = {rv, ri};
+    blk_pairs[blockIdx.x] = {rv, ri, 0, 0};
   }
 }
 
@@ -227,7 +234,7 @@ extern "C" __global__ void __launch_bounds__(256)
       bi = oi;
     }
   }
-  if (lane == 0) w_best[warp] = {bv, bi};
+  if (lane == 0) w_best[warp] = {bv, bi, 0, 0};
   __syncthreads();
   if (tid == 0) {
     float rv = -INFINITY;
@@ -239,7 +246,7 @@ extern "C" __global__ void __launch_bounds__(256)
         ri = w_best[w].id;
       }
     }
-    if (out_pair != nullptr) out_pair[0] = {rv, ri};
+    if (out_pair != nullptr) out_pair[0] = {rv, ri, 0, 0};
     if (seq_out != nullptr) seq_out[step + 1] = ri;
   }
 }

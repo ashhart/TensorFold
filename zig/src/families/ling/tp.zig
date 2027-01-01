@@ -13,13 +13,14 @@ pub const Kind = enum(u32) { begin = 1, restore, chunk, verify, shared, keep, ke
 /// This rank's place: TF_LING_RANK of TF_LING_WORLD (both unset: one GPU).
 pub const Place = struct { rank: u32, world: u32 };
 
-/// The place the environment gives (platform/environment.zig's rows); worlds other than 1 and 2 are refused.
+/// The place the environment gives (platform/environment.zig's rows); worlds 1, 2, 4, 8 only.
 pub fn place(get: *const fn ([*:0]const u8) ?[:0]const u8) !Place {
     const environment = @import("sys").environment;
     const rank = environment.value(?u32, "TF_LING_RANK", get("TF_LING_RANK"), null) catch return error.NoRank;
     const world = environment.value(?u32, "TF_LING_WORLD", get("TF_LING_WORLD"), null) catch return error.TpWorld;
     if (rank == null and world == null) return .{ .rank = 0, .world = 1 };
     const p: Place = .{ .rank = rank orelse return error.NoRank, .world = world orelse return error.NoRank };
+    if (p.world != 1 and p.world != 2 and p.world != 4 and p.world != 8) return error.TpWorld;
     if (p.rank >= p.world) return error.NoRank;
     return p;
 }
@@ -111,7 +112,7 @@ pub fn follow(e: *engine.Engine, io: std.Io) !void {
     }
 }
 
-test "TF_LING_RANK and TF_LING_WORLD: unset is one GPU; worlds 1 and 2 only; a rank inside its world" {
+test "TF_LING_RANK and TF_LING_WORLD: unset is one GPU; worlds 1, 2, 4, 8 only; rank inside world" {
     const F = struct {
         var r: ?[:0]const u8 = null;
         var w: ?[:0]const u8 = null;
@@ -123,10 +124,14 @@ test "TF_LING_RANK and TF_LING_WORLD: unset is one GPU; worlds 1 and 2 only; a r
     F.r = "1";
     F.w = "2";
     try std.testing.expectEqual(Place{ .rank = 1, .world = 2 }, try place(F.get));
+    F.r = "3";
+    F.w = "4";
+    try std.testing.expectEqual(Place{ .rank = 3, .world = 4 }, try place(F.get));
+    F.r = "1";
     F.w = "3";
     try std.testing.expectError(error.TpWorld, place(F.get));
-    F.r = "2";
-    F.w = "2";
+    F.r = "4";
+    F.w = "4";
     try std.testing.expectError(error.NoRank, place(F.get));
     F.r = null;
     try std.testing.expectError(error.NoRank, place(F.get));

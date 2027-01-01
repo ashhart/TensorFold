@@ -5,6 +5,7 @@ const cuda = @import("cuda");
 const config = @import("config.zig");
 const names = @import("names.zig");
 const cuts = @import("weights_cut.zig");
+const fuse = @import("weights_fuse.zig");
 const cuda_fitq2 = @import("cuda_fitq2.zig");
 
 const Config = config.Config;
@@ -82,7 +83,7 @@ pub fn Walk(comptime Sink: type) type {
             try w.put(try std.fmt.bufPrint(&w.nbuf, "{s}.weight_scale_inv", .{m}), cuda.fp8.padded(rows) * (cols / cuda.fp8.group) * 4);
         }
 
-        /// Reader.linear: an EXL3 group, FP8 block-128 codes + scales, else bf16 lane weight padded to 128-row blocks.
+        /// Reader.linear: EXL3 group, FP8 block-128 codes + scales, else bf16 padded to 128-row blocks.
         fn linear(w: *W, m: []const u8, n: usize, k: usize) !void {
             if (try w.group(m)) |g| return w.exl3Parts(m, .{ .trellis = g.bytes, .suh = k * 2, .svh = g.np * 2 });
             if (try w.isFp8(m)) return w.fp8Parts(m, n, k);
@@ -120,25 +121,71 @@ pub fn Walk(comptime Sink: type) type {
             try w.put(if (bare) m else try std.fmt.bufPrint(&w.nbuf, "{s}.weight", .{m}), names.numel(w.c, role) * size);
         }
 
-        /// Loader.mlp under `prefix`: gate and up by output rows, down by input columns at TP.
-        fn mlp(w: *W, prefix: []const u8, gate: Role) !void {
+        /// Fused row-concatenated linear (weights_fuse.loadFused); returns true when fused.
+        fn fusedOut(w: *W, label: []const u8, mods: []const []const u8, n: usize, k: usize, cut: ?Span) !bool {
+            const rows = mods.len * (if (cut) |s| s.len() else n);
+            return switch (try fuse.fuseKind(w.ck, w.c, mods, n, k, cut)) {
+                .none => false,
+                .fp8 => blk: {
+                    try w.fp8Parts(label, rows, k);
+                    break :blk true;
+                },
+                .bf16 => blk: {
+                    try w.put(label, plain(rows, k));
+                    break :blk true;
+                },
+            };
+        }
+
+        /// Loader.mlp under `prefix`: fused gate+up when possible, down split on input cols at TP (uncut rank 0).
+        fn mlp(w: *W, prefix: []const u8, gate: Role, uncut: bool) !void {
             const nk = names.dims(w.c, gate).linear;
-            inline for (.{ "gate_proj", "up_proj", "down_proj" }, 0..) |p, j| {
-                var b: [192]u8 = undefined;
-                const m = try std.fmt.bufPrint(&b, "{s}{s}", .{ prefix, p });
-                if (w.share(nk[0])) |s| {
-                    if (j < 2) try w.cutLinear(m, nk[0], nk[1], &.{s}, null) else try w.cutLinear(m, nk[1], nk[0], &.{}, s);
-                } else if (j < 2) try w.linear(m, nk[0], nk[1]) else try w.linear(m, nk[1], nk[0]);
+            const s: ?Span = if (uncut) null else w.share(nk[0]);
+            var gb: [192]u8 = undefined;
+            var ub: [192]u8 = undefined;
+            var db: [192]u8 = undefined;
+            var lb: [192]u8 = undefined;
+            const gm = try std.fmt.bufPrint(&gb, "{s}gate_proj", .{prefix});
+            const um = try std.fmt.bufPrint(&ub, "{s}up_proj", .{prefix});
+            const dm = try std.fmt.bufPrint(&db, "{s}down_proj", .{prefix});
+            if (s) |sp| try w.cutLinear(dm, nk[1], nk[0], &.{}, sp) else try w.linear(dm, nk[1], nk[0]);
+            if (try w.fusedOut(try std.fmt.bufPrint(&lb, "{s}gate_up_proj", .{prefix}), &.{ gm, um }, nk[0], nk[1], s)) return;
+            if (s) |sp| {
+                try w.cutLinear(gm, nk[0], nk[1], &.{sp}, null);
+                try w.cutLinear(um, nk[0], nk[1], &.{sp}, null);
+            } else {
+                try w.linear(gm, nk[0], nk[1]);
+                try w.linear(um, nk[0], nk[1]);
             }
         }
 
         fn kda(w: *W, i: u32) !void {
             const n = names.dims(w.c, .kda_q_conv).conv[0];
+            const d: usize = w.c.hidden;
             var b: [96]u8 = undefined;
             const qkv_t = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.qkv_proj.trellis", .{i});
             if (!(w.c.quant == .exl3 and w.ck.has(qkv_t))) {
                 const h = n / w.world;
-                for ([_]Role{ .kda_q, .kda_k, .kda_v, .kda_b, .kda_f, .kda_g }) |r| try w.cutLin(i, r, true);
+                const s = w.share(n);
+                var qb: [192]u8 = undefined;
+                var kb: [192]u8 = undefined;
+                var vb: [192]u8 = undefined;
+                var fb: [192]u8 = undefined;
+                var gb: [192]u8 = undefined;
+                var lb: [192]u8 = undefined;
+                const qn = try names.moduleName(&qb, i, .kda_q, null);
+                const kn = try names.moduleName(&kb, i, .kda_k, null);
+                const vn = try names.moduleName(&vb, i, .kda_v, null);
+                const fn_ = try names.moduleName(&fb, i, .kda_f, null);
+                const gn = try names.moduleName(&gb, i, .kda_g, null);
+                const pfx = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.", .{i});
+                if (!try w.fusedOut(try std.fmt.bufPrint(&lb, "{s}qkv_fused", .{pfx}), &.{ qn, kn, vn }, n, d, s)) {
+                    for ([_]Role{ .kda_q, .kda_k, .kda_v }) |r| try w.cutLin(i, r, true);
+                }
+                if (!try w.fusedOut(try std.fmt.bufPrint(&lb, "{s}fg_fused", .{pfx}), &.{ fn_, gn }, n, d, s)) {
+                    for ([_]Role{ .kda_f, .kda_g }) |r| try w.cutLin(i, r, true);
+                }
+                try w.cutLin(i, .kda_b, true);
                 try w.cutLin(i, .kda_o, false);
                 try w.put(try std.fmt.bufPrint(&b, "model.layers.{d}.attention.conv", .{i}), 3 * h * w.c.conv * 4);
                 if (w.world > 1) {
@@ -222,23 +269,27 @@ pub fn Walk(comptime Sink: type) type {
                 try w.put(try std.fmt.bufPrint(&w.nbuf, "ling.{d}.fq2.descs", .{i}), sz.descs);
                 return;
             }
-            const cut = w.share(ni);
+            const ep = cuts.epRouted(c.*, w.world);
+            if (ep and (c.experts == 0 or c.experts % w.world != 0)) return error.TpShape;
+            const local_e = if (ep) c.experts / w.world else c.experts;
+            const e_lo = if (ep) @as(usize, w.rank) * local_e else 0;
+            const cut: ?Span = if (ep) null else w.share(ni);
             const rw = if (cut) |s| s.len() else ni;
             var eb: [192]u8 = undefined;
-            const e0g = try names.moduleName(&eb, i, .expert_gate, 0);
+            const e0g = try names.moduleName(&eb, i, .expert_gate, @intCast(e_lo));
             if (try w.group(e0g) == null) {
                 if (try w.isFp8(e0g)) {
                     const nb_w = rw / 128;
                     const nb_d = d / 128;
-                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.up.fp8", .{i}), c.experts * 2 * rw * d);
-                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.up.scale", .{i}), c.experts * 2 * nb_w * nb_d * 4);
-                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.down.fp8", .{i}), c.experts * d * rw);
-                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.down.scale", .{i}), c.experts * nb_d * nb_w * 4);
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.up.fp8", .{i}), local_e * 2 * rw * d);
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.up.scale", .{i}), local_e * 2 * nb_w * nb_d * 4);
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.down.fp8", .{i}), local_e * d * rw);
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.down.scale", .{i}), local_e * nb_d * nb_w * 4);
                     return;
                 }
-                for (0..c.experts) |e| {
+                for (0..local_e) |el| {
                     var pb: [96]u8 = undefined;
-                    const pfx = try std.fmt.bufPrint(&pb, "model.layers.{d}.mlp.experts.{d}.", .{ i, e });
+                    const pfx = try std.fmt.bufPrint(&pb, "model.layers.{d}.mlp.experts.{d}.", .{ i, e_lo + el });
                     if (cut) |s| {
                         var mb: [192]u8 = undefined;
                         try w.cutLinear(try std.fmt.bufPrint(&mb, "{s}gate_proj", .{pfx}), ni, d, &.{s}, null);
@@ -253,8 +304,8 @@ pub fn Walk(comptime Sink: type) type {
                 var trellis: usize = 0;
                 var suh: usize = 0;
                 var svh: usize = 0;
-                for (0..c.experts) |e| {
-                    const g = (try w.group(try std.fmt.bufPrint(&eb, "model.layers.{d}.mlp.experts.{d}." ++ proj, .{ i, e }))) orelse return error.MixedExperts;
+                for (0..local_e) |el| {
+                    const g = (try w.group(try std.fmt.bufPrint(&eb, "model.layers.{d}.mlp.experts.{d}." ++ proj, .{ i, e_lo + el }))) orelse return error.MixedExperts;
                     // gate and up cut by tile columns, down by tile rows (cuts.expertTrellis); uncut: as stored
                     const p: Parts = if (cut) |s| (if (m < 2) exl3Cut(k, g.np, g.tile, s.len(), null) else exl3Cut(k, g.np, g.tile, null, s.len())) else .{ .trellis = g.bytes, .suh = k * 2, .svh = g.np * 2 };
                     trellis += p.trellis;
@@ -263,8 +314,8 @@ pub fn Walk(comptime Sink: type) type {
                 }
                 const base = "model.layers.{d}.mlp.experts." ++ proj;
                 try w.put(try std.fmt.bufPrint(&w.nbuf, base ++ ".trellis", .{i}), trellis);
-                try w.put(try std.fmt.bufPrint(&w.nbuf, base ++ ".trellis_ptrs", .{i}), c.experts * 8);
-                try w.put(try std.fmt.bufPrint(&w.nbuf, base ++ ".k2", .{i}), c.experts * 4);
+                try w.put(try std.fmt.bufPrint(&w.nbuf, base ++ ".trellis_ptrs", .{i}), local_e * 8);
+                try w.put(try std.fmt.bufPrint(&w.nbuf, base ++ ".k2", .{i}), local_e * 4);
                 try w.put(try std.fmt.bufPrint(&w.nbuf, base ++ ".suh", .{i}), suh);
                 try w.put(try std.fmt.bufPrint(&w.nbuf, base ++ ".svh", .{i}), svh);
             }
@@ -288,11 +339,12 @@ pub fn Walk(comptime Sink: type) type {
                 .mla => try w.mla(i),
             }
             var b: [64]u8 = undefined;
-            if (!c.isMoe(i)) return w.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.", .{i}), .dense_gate);
+            if (!c.isMoe(i)) return w.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.", .{i}), .dense_gate, false);
             try w.small(i, .router, 2);
             if (c.expert_bias) try w.small(i, .router_bias, 4);
             try w.experts(i);
-            if (c.shared_inter > 0) try w.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.shared_experts.", .{i}), .shared_gate);
+            const sh_r0 = cuts.sharedRank0Only(c.*, w.world);
+            if (c.shared_inter > 0 and (!sh_r0 or w.rank == 0)) try w.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.shared_experts.", .{i}), .shared_gate, sh_r0);
         }
 
         /// Every backbone layer (the MTP layer is never loaded), then the embeddings, final norm and head.
