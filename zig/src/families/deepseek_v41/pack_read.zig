@@ -19,10 +19,10 @@ pub const Scratch = struct {
     }
 };
 
-/// Opens a persistent O_DIRECT descriptor when supported by the OS and filesystem; null otherwise.
+/// Keep an aligned reader for O_DIRECT or a successful macOS F_NOCACHE request.
 pub fn openDirect(path: [:0]const u8) !?direct.File {
     var f = try direct.File.open(path);
-    if (f.direct) return f;
+    if (f.direct or f.nocache) return f;
     f.close();
     return null;
 }
@@ -51,9 +51,19 @@ pub fn readDirect(gpa: std.mem.Allocator, f: direct.File, scratch: *direct.Buffe
     }
 }
 
+// Darwin rejects positional reads larger than INT_MAX before transferring even the first byte.
+fn readBuffered(io: Io, file: Io.File, out: []u8, offset: u64) !void {
+    var done: usize = 0;
+    while (done < out.len) {
+        const n = @min(out.len - done, limit);
+        if (try file.readPositionalAll(io, out[done..][0..n], offset + done) != n) return error.ShortRead;
+        done += n;
+    }
+}
+
 fn readRaw(gpa: std.mem.Allocator, io: Io, df: ?direct.File, bf: Io.File, scratch: *direct.Buffer, out: []u8, offset: u64) !void {
     if (df) |f| return readDirect(gpa, f, scratch, out, offset);
-    if (try bf.readPositionalAll(io, out, offset) != out.len) return error.ShortRead;
+    try readBuffered(io, bf, out, offset);
     if (@import("builtin").os.tag == .linux) core.checkpoint.cache.range(bf, offset, out.len);
 }
 
@@ -153,9 +163,7 @@ pub const Reader = struct {
     pub fn read(r: *Reader, out: []u8, offset: u64) !void {
         if (out.len == 0) return;
         switch (r.file) {
-            .buffered => |f| {
-                if (try f.readPositionalAll(r.io, out, offset) != out.len) return error.ShortRead;
-            },
+            .buffered => |f| try readBuffered(r.io, f, out, offset),
             .direct => |f| try readDirect(r.gpa, f, &r.scratch, out, offset),
         }
     }
