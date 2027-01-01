@@ -173,6 +173,23 @@ class Cli(unittest.TestCase):
                 self.assertEqual(cm.exception.code, 2)
                 self.assertIn("--pack", err.getvalue())
 
+    def test_launch_refuses_lossy_args_and_env_before_starting_server(self):
+        for extra in (
+            ["--opt-args=--kv-cache fp8", "--opt-switch", "kv-fp8"],
+            ["--opt-args=--allow-lossy", "--opt-switch", "lossy"],
+            ["--opt-env", "TF_NEMOCHONK_MOE_COMPACT=1"],
+            ["--ref-env", "TF_TEST_LOSSY=1"],
+        ):
+            with self.subTest(extra=extra):
+                out = self.tmp / f"lossy-{abs(hash(tuple(extra)))}"
+                code, err = self.main(
+                    "run", "--out", out, "--bin", sys.executable, "--model", "toy",
+                    "--head", "a" * 40, "--device", "gb10", "--checkpoint", "org/model@rev",
+                    *extra,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("refused", err)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -553,9 +553,9 @@ def main(argv=None):
     if args.cmd == "run":
         if not ((args.base_url and args.head_url) or (args.base_bin and args.head_bin and args.model)):
             parser.error("supply either (--base-url and --head-url) or (--base-bin, --head-bin and --model)")
+        perf_receipt_server.check_cli_args(parser, args.serve_arg)
         args.base_sha = args.base_sha or subprocess.run(
-            ["git", "merge-base", "origin/main", "HEAD"], stdout=subprocess.PIPE, text=True, check=True
-        ).stdout.strip()
+            ["git", "merge-base", "origin/main", "HEAD"], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
         args.head_sha = args.head_sha or _git_sha("HEAD")
         receipt = build_receipt(args)
         Path(args.out).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
