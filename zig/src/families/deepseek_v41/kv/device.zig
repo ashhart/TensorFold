@@ -52,6 +52,8 @@ pub const DevicePool = struct {
     carve: ?*cuda.Carveout = null,
     carved: u64 = 0,
     skip_clean_sync: bool = false,
+    waiter: cuda.host_wait.Waiter = .{},
+    io_waiter: cuda.host_wait.Waiter = .{},
 
     /// Allocates every family's tensor (zeroed), from `carve` first when it is given, and the tables for `slots` slots.
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, ctx: *const cuda.Context, pool: *Pool, compute: cuda.Stream, slots: u32, max_pages: u32, carve: ?*cuda.Carveout) !DevicePool {
@@ -122,16 +124,18 @@ pub const DevicePool = struct {
 
     /// Waits for all queued H2D and D2H page-store transfers to finish.
     pub fn drainIo(p: *DevicePool) !void {
-        try p.io.synchronize();
+        try p.io_waiter.synchronize(p.io);
         if (p.read_io) |s| try s.synchronize();
     }
 
     pub fn close(p: *DevicePool) !void {
-        try p.compute.synchronize();
+        try p.waiter.synchronize(p.compute);
         try p.drainIo();
         p.deinit();
     }
     pub fn deinit(p: *DevicePool) void {
+        p.waiter.deinit();
+        p.io_waiter.deinit();
         if (p.staging) |*h| h.free();
         if (p.h2d_staging2) |*h| h.free();
         if (p.read_staging) |*h| h.free();
@@ -157,7 +161,7 @@ pub const DevicePool = struct {
             }
             if (!dirty) return;
         }
-        try p.compute.synchronize();
+        try p.waiter.synchronize(p.compute);
         for (p.pool.slots.items) |s| {
             if (s.id >= p.slots) return error.TooManySlots;
             const r = s.takeDirty() orelse continue;
@@ -284,7 +288,7 @@ pub const DevicePool = struct {
     fn publish(ptr: *anyopaque) anyerror!void {
         const p: *DevicePool = @ptrCast(@alignCast(ptr));
         try p.ctx.makeCurrent();
-        try p.io.synchronize();
+        try p.io_waiter.synchronize(p.io);
     }
 };
 
@@ -310,4 +314,92 @@ test "the pool's families go to the display carveout first-fit, in family order,
     try t.expectEqual(2 * comp + 2 * ik, DevicePool.carvedBytes(&pool, &c));
     c.spans = .{ .size = ik - 1 };
     try t.expectEqual(@as(u64, 0), DevicePool.carvedBytes(&pool, &c));
+}
+
+test "dsv41 kv DevicePool: deinit drains pending compute and io WFE waiters before stream destroy" {
+    const t = std.testing;
+    const Fake = struct {
+        const compute_h: cuda.abi.Stream = @ptrFromInt(0x11);
+        const io_h: cuda.abi.Stream = @ptrFromInt(0x22);
+        var mem: [2][64]u8 align(16) = .{ @splat(0), @splat(0) };
+        var slot: usize = 0;
+        var compute_destroyed: bool = false;
+        var io_destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var syncs: usize = 0;
+        var freed: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &mem[slot & 1];
+            slot += 1;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            freed += 1;
+            return 0;
+        }
+        fn sync(s: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if ((s == compute_h and compute_destroyed) or (s == io_h and io_destroyed)) sync_after_destroy += 1;
+            syncs += 1;
+            return 0;
+        }
+        fn destroyStream(s: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (s == compute_h) compute_destroyed = true;
+            if (s == io_h) io_destroyed = true;
+            return 0;
+        }
+        fn destroyEvent(_: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn freeDev(_: u64) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+    };
+    Fake.slot = 0;
+    Fake.compute_destroyed = false;
+    Fake.io_destroyed = false;
+    Fake.sync_after_destroy = 0;
+    Fake.syncs = 0;
+    Fake.freed = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuStreamDestroy_v2 = Fake.destroyStream;
+    d.api.cuEventDestroy_v2 = Fake.destroyEvent;
+    d.api.cuMemFree_v2 = Fake.freeDev;
+    const ctx: cuda.Context = .{ .d = &d, .device = 0, .handle = null };
+    const fams = [_]sessions.Family{.{ .name = "comp.L2", .ratio = 1, .row_bytes = 584, .split = false }};
+    var pool = try Pool.init(t.allocator, .{ .families = &fams }, 16 * 256, 1, 0);
+    defer pool.deinit();
+    var compute: cuda.Stream = .{ .d = &d, .handle = Fake.compute_h };
+    const io_s: cuda.Stream = .{ .d = &d, .handle = Fake.io_h };
+    const evs: [fences]cuda.Event = @splat(.{ .d = &d, .handle = null });
+    var p: DevicePool = .{
+        .gpa = t.allocator,
+        .d = &d,
+        .ctx = &ctx,
+        .pool = &pool,
+        .tensors = try t.allocator.alloc(cuda.DeviceBuffer, 0),
+        .table = .{ .d = &d, .ptr = 0, .len = 0, .borrowed = true },
+        .local = .{ .d = &d, .ptr = 0, .len = 0, .borrowed = true },
+        .host_table = try t.allocator.alloc(i32, 0),
+        .host_local = try t.allocator.alloc(i32, 0),
+        .pts = 1,
+        .slots = 1,
+        .io = io_s,
+        .events = evs,
+        .compute = compute,
+    };
+    p.waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+    p.waiter.pending = compute;
+    p.io_waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+    p.io_waiter.pending = io_s;
+    p.deinit();
+    try t.expect(Fake.io_destroyed and !Fake.compute_destroyed);
+    try t.expectEqual(@as(usize, 3), Fake.syncs);
+    compute.deinit();
+    try t.expect(Fake.compute_destroyed);
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+    try t.expectEqual(@as(usize, 4), Fake.syncs);
+    try t.expectEqual(@as(usize, 2), Fake.freed);
 }
