@@ -1,5 +1,6 @@
 //! qk_rows.cu's attention inputs for every CUDA family: QK norm, RoPE (rotate-half, partial) and the cache write.
 const std = @import("std");
+const abi = @import("abi.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -57,6 +58,13 @@ pub const Out = struct {
 /// qk_rows.cu's QkDst.
 const Dst = extern struct { q: u64, q_ld: i64, q_hs: i64, k: u64, k_ld: i64, k_hs: i64, v: u64, v_ld: i64, v_hs: i64 };
 
+pub fn dependentLaunches(d: *const Driver) bool {
+    var dev: abi.Device = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    var major: c_int = 0;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+}
+
 pub const QkRows = struct {
     mod: Module,
     fn_: Function,
@@ -67,12 +75,13 @@ pub const QkRows = struct {
     round_fn: Function,
     /// tf_qk_rows_l2: Dory's attention inputs.
     l2_fn: Function,
+    pdl: bool = false,
 
     pub fn load(d: *const Driver) !QkRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.qk_rows);
         errdefer mod.unload();
-        return .{ .mod = mod, .fn_ = try mod.function("tf_qk_rows"), .warp_fn = try mod.function("tf_qk_rows_w"), .once_fn = try mod.function("tf_qk_rows_once"), .round_fn = try mod.function("tf_qk_rows_round"), .l2_fn = try mod.function("tf_qk_rows_l2") };
+        return .{ .mod = mod, .fn_ = try mod.function("tf_qk_rows"), .warp_fn = try mod.function("tf_qk_rows_w"), .once_fn = try mod.function("tf_qk_rows_once"), .round_fn = try mod.function("tf_qk_rows_round"), .l2_fn = try mod.function("tf_qk_rows_l2"), .pdl = dependentLaunches(d) };
     }
 
     pub fn unload(g: *QkRows) void {
@@ -128,14 +137,14 @@ pub const QkRows = struct {
         if (f != null or hs.dim > 256 or shape.round or shape.v_norm) {
             a.add(if (f != null) last else @as(i32, @intFromBool(shape.v_norm)));
             const grid: launch_.Dim3 = .{ .x = @intCast(n), .y = @intCast(heads), .z = 1 };
-            return launch_.launch(f orelse if (shape.round) g.round_fn else g.once_fn, .{ .grid = grid, .block = .{ .x = @intCast(hs.dim) } }, s, &a);
+            return launch_.launch(f orelse if (shape.round) g.round_fn else g.once_fn, .{ .grid = grid, .block = .{ .x = @intCast(hs.dim) }, .pdl = if (f == null) g.pdl else false }, s, &a);
         }
         if (hs.dim == 128 and (!roped or shape.rot == 128)) {
             const grid: launch_.Dim3 = .{ .x = @intCast(n), .y = @intCast((heads + 3) / 4), .z = 1 };
-            return launch_.launch(g.warp_fn, .{ .grid = grid, .block = .{ .x = 128 } }, s, &a);
+            return launch_.launch(g.warp_fn, .{ .grid = grid, .block = .{ .x = 128 }, .pdl = g.pdl }, s, &a);
         }
         const grid: launch_.Dim3 = .{ .x = @intCast(n), .y = @intCast(heads), .z = 1 };
-        try launch_.launch(g.fn_, .{ .grid = grid, .block = .{ .x = @intCast(hs.dim) } }, s, &a);
+        try launch_.launch(g.fn_, .{ .grid = grid, .block = .{ .x = @intCast(hs.dim) }, .pdl = g.pdl }, s, &a);
     }
 
     /// tf_qk_rows_l2 (or `f`, a control with its arguments) on the shape's RoPE, q scale and caches.
@@ -165,6 +174,90 @@ pub const QkRows = struct {
         a.add(shape.eps);
         const heads = hs.h + (if (src.v != 0) 2 * hs.hk else hs.hk);
         const grid: launch_.Dim3 = .{ .x = @intCast(n), .y = @intCast(heads), .z = 1 };
-        try launch_.launch(f orelse g.l2_fn, .{ .grid = grid, .block = .{ .x = @intCast(hs.dim) } }, s, &a);
+        try launch_.launch(f orelse g.l2_fn, .{ .grid = grid, .block = .{ .x = @intCast(hs.dim) }, .pdl = if (f == null) g.pdl else false }, s, &a);
     }
 };
+
+test "qk_rows: dependentLaunches gates sm_90+, production paths propagate pdl, external controls stay plain" {
+    const Mock = struct {
+        var major: c_int = 12;
+        var plain: usize = 0;
+        var dependent: usize = 0;
+        var last_fn: ?abi.Function = null;
+
+        fn reset() void {
+            plain = 0;
+            dependent = 0;
+            last_fn = null;
+        }
+
+        fn dev(out: *abi.Device) callconv(.c) abi.Result {
+            out.* = 0;
+            return abi.success;
+        }
+
+        fn attr(out: *c_int, key: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (key == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+
+        fn run(f: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            last_fn = f;
+            return abi.success;
+        }
+
+        fn ex(c: *const abi.LaunchConfig, f: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            last_fn = f;
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| if (at.id == .programmatic_stream_serialization and at.value.int == 1) {
+                dependent += 1;
+                return abi.success;
+            };
+            plain += 1;
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined, .func_name = null };
+    d.api.cuCtxGetDevice = Mock.dev;
+    d.api.cuDeviceGetAttribute = Mock.attr;
+    d.api.cuLaunchKernel = Mock.run;
+    d.api.cuLaunchKernelEx = Mock.ex;
+    for ([_]c_int{ 7, 8 }) |m| {
+        Mock.major = m;
+        try std.testing.expect(!dependentLaunches(&d));
+    }
+    for ([_]c_int{ 9, 10, 12 }) |m| {
+        Mock.major = m;
+        try std.testing.expect(dependentLaunches(&d));
+    }
+    const f_gen: Function = .{ .d = &d, .handle = @ptrFromInt(0x11) };
+    const f_warp: Function = .{ .d = &d, .handle = @ptrFromInt(0x12) };
+    const f_once: Function = .{ .d = &d, .handle = @ptrFromInt(0x13) };
+    const f_round: Function = .{ .d = &d, .handle = @ptrFromInt(0x14) };
+    const f_l2: Function = .{ .d = &d, .handle = @ptrFromInt(0x15) };
+    const f_ctl: Function = .{ .d = &d, .handle = @ptrFromInt(0x16) };
+    const s: Stream = .{ .d = &d, .handle = null };
+    var qk: QkRows = .{ .mod = undefined, .fn_ = f_gen, .warp_fn = f_warp, .once_fn = f_once, .round_fn = f_round, .l2_fn = f_l2 };
+    const out: Out = .{ .q = 0x4000, .k = 0x5000, .v = 0x6000 };
+    inline for (.{ false, true }) |pdl| {
+        qk.pdl = pdl;
+        Mock.reset();
+        try qk.rows(s, 0x1000, .{ .h = 8, .hk = 2, .dim = 128 }, .{}, 0x2000, null, out, 2);
+        try std.testing.expectEqual(f_warp.handle, Mock.last_fn.?);
+        try qk.rows(s, 0x1000, .{ .h = 8, .hk = 2, .dim = 64 }, .{}, 0x2000, null, out, 2);
+        try std.testing.expectEqual(f_gen.handle, Mock.last_fn.?);
+        try qk.rows(s, 0x1000, .{ .h = 8, .hk = 2, .dim = 128 }, .{ .round = true }, 0x2000, null, out, 2);
+        try std.testing.expectEqual(f_round.handle, Mock.last_fn.?);
+        try qk.rows(s, 0x1000, .{ .h = 8, .hk = 2, .dim = 128 }, .{ .l2 = true }, 0x2000, null, out, 2);
+        try std.testing.expectEqual(f_l2.handle, Mock.last_fn.?);
+        try std.testing.expectEqual(@as(usize, if (pdl) 0 else 4), Mock.plain);
+        try std.testing.expectEqual(@as(usize, if (pdl) 4 else 0), Mock.dependent);
+    }
+    qk.pdl = true;
+    Mock.reset();
+    const src: Src = .{ .q = 0x1000, .q_ld = 1024, .q_hs = 128, .k = 0x2000, .k_ld = 256, .k_hs = 128 };
+    try qk.rowsVia(f_ctl, 0, s, src, .{ .h = 8, .hk = 2, .dim = 128 }, .{}, 0x3000, null, out, 2);
+    try qk.rowsVia(f_ctl, 0, s, src, .{ .h = 8, .hk = 2, .dim = 128 }, .{ .l2 = true }, 0x3000, null, out, 2);
+    try std.testing.expectEqual(@as(usize, 2), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 0), Mock.dependent);
+}

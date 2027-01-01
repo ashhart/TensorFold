@@ -58,9 +58,9 @@ using tf_common::group_sum8;
 
 // out[r, i] = bf16(act(gate[r * g_ld + i], up[r * u_ld + i])) for i < n (n % 64 == 0), GEGLU or not; xs its sums.
 template <bool GEGLU>
-__device__ __forceinline__ void rows(const __nv_bfloat16* __restrict__ gate, long long g_ld,
-                                     const __nv_bfloat16* __restrict__ up, long long u_ld, __nv_bfloat16* __restrict__ out,
-                                     float* __restrict__ xs, int n, int keep) {
+__device__ __forceinline__ void rows(const __nv_bfloat16* gate, long long g_ld,
+                                     const __nv_bfloat16* up, long long u_ld, __nv_bfloat16* out,
+                                     float* xs, int n, int keep) {
     const int64_t r = blockIdx.x;
     const int c = blockIdx.y * blockDim.x + threadIdx.x; // 8 values
     const bool live = 8 * c < n;
@@ -86,9 +86,9 @@ __device__ __forceinline__ float gelu_erf(float x, float up, int keep) {
 }
 
 // out[r, i] = bf16(gelu_erf(gate[r * g_ld + i], up[r * u_ld + i])) for i < n (n % 64 == 0); xs (or null) its sums.
-__device__ __forceinline__ void gelu_erf_rows(const __nv_bfloat16* __restrict__ gate, long long g_ld,
-                                              const __nv_bfloat16* __restrict__ up, long long u_ld,
-                                              __nv_bfloat16* __restrict__ out, float* __restrict__ xs, int n, int keep) {
+__device__ __forceinline__ void gelu_erf_rows(const __nv_bfloat16* gate, long long g_ld,
+                                              const __nv_bfloat16* up, long long u_ld,
+                                              __nv_bfloat16* out, float* xs, int n, int keep) {
     const int64_t r = blockIdx.x;
     const int c = blockIdx.y * blockDim.x + threadIdx.x; // 8 values
     const bool live = 8 * c < n;
@@ -108,8 +108,8 @@ __device__ __forceinline__ void gelu_erf_rows(const __nv_bfloat16* __restrict__ 
 }
 
 // out[r, h d + e] = bf16(o * bf16(1 / (1 + expf(-g[r * g_ld + h])))), o packed (d % 64 == 0); xs (or null) its sums.
-__device__ __forceinline__ void head_gate_rows(const __nv_bfloat16* __restrict__ o, const __nv_bfloat16* __restrict__ g,
-                                               long long g_ld, __nv_bfloat16* __restrict__ out, float* __restrict__ xs,
+__device__ __forceinline__ void head_gate_rows(const __nv_bfloat16* o, const __nv_bfloat16* g,
+                                               long long g_ld, __nv_bfloat16* out, float* xs,
                                                int heads, int d, int keep) {
     const int64_t r = blockIdx.x;
     const int c = blockIdx.y * blockDim.x + threadIdx.x; // 8 values, all of one head

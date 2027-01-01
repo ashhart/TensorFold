@@ -67,6 +67,7 @@ fn acts(d: *const cuda.Driver) cuda.act_rows.ActRows {
     a.geglu_fn = f(d, 24);
     a.swiglu_round_fn = f(d, 25);
     a.softcap_fn = f(d, 26);
+    a.pdl = false;
     return a;
 }
 test "shared row launches retain the release argument bytes and geometry" {
@@ -82,6 +83,7 @@ test "shared row launches retain the release argument bytes and geometry" {
     q.warp_fn = f(&d, 31);
     q.once_fn = f(&d, 32);
     q.round_fn = f(&d, 33);
+    q.pdl = false;
     var dense: cuda.dense_rows.DenseRows = undefined;
     for (&dense.fns, 0..) |*v, i| v.* = f(&d, 40 + i);
     for ([_]usize{ 1, 16, 17, 128 }) |rows| {
