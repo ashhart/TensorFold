@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Unwired module cleanup batch 3** (#12952): removes four zero-caller modules (`multi_stream_spec`, `warm_pool`, `hetero_tp_plan`, `weight_readout`) and lowers the unwired-island baseline ratchet to 99.
+
 - **CUDA TFQ v6 batch-invariant A8 decode split-K selection** (#12944, refs #6939): selects A8 decode split-K strictly by `(n, k)` shape across rows 1..8 with fail-closed partials reservation checks while keeping A16 decode unchanged.
 
 - **DeepSeek-V4.1 shared vision config, preprocessing, and pack validator** (#12943, refs #12859): extracts backend-neutral vision config parsing (with checked integer bounds), patch preprocessing, and 259-tensor vision safetensors layout validation for DeepSeek-V4.1 while keeping Metal output bit-identical.
