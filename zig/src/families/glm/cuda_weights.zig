@@ -40,7 +40,7 @@ pub const MtpLoad = enum { none, draft_only, full };
 pub const Mtp = struct { enorm: u64, hnorm: u64, eh: projection.Proj, norm: u64, layer: Layer, draft: @import("cuda_tfq3.zig").DraftHead };
 
 /// The kernels a load runs: affine4_pack's tf_pack_dense, the FP8 lane, and the MTP head's quantizers and 4-bit tiling.
-pub const Tools = struct { pack_dense: cuda.Function, lane: *const cuda.qmmf.Lane, quant: ?*const quant.Kernels = null, q4: ?*const q4.Kernels = null, mul1: ?*@import("cuda_mul1.zig").Runtime = null };
+pub const Tools = struct { pack_dense: cuda.Function, lane: *const cuda.qmmf.Lane, quant: ?*const quant.Kernels = null, q4: ?*const q4.Kernels = null, mul1: ?*@import("cuda_mul1.zig").Runtime = null, embed_file: bool = false };
 
 /// A loaded tensor by the Python family's attribute path, for digests against its weights.
 pub const Named = struct { name: []u8, ptr: u64, len: usize };
@@ -49,6 +49,7 @@ pub const Weights = struct {
     config: cfg.Config,
     share: shard.Share,
     embed: u64 = 0, // bf16 [vocab][dims]
+    table: ?@import("cuda_embed_file.zig").Table = null, // left in its file: `embed` is its address
     layers: []Layer = &.{},
     norm: glue.Norm = .{ .bf16 = 0 },
     head: projection.Proj = .{ .bf16 = 0 }, // [share.vocab][dims]: bf16, or MXFP8 for the lane
@@ -63,6 +64,7 @@ pub const Weights = struct {
     pub fn deinit(w: *Weights) void {
         if (w.tfq3) |t| t.deinit(w.gpa);
         for (w.buffers.items) |*b| b.free();
+        if (w.table) |*t| t.close(); // after the frees, which wait for the GPU
         for (w.named.items) |n| w.gpa.free(n.name);
         w.buffers.deinit(w.gpa);
         w.named.deinit(w.gpa);
@@ -507,8 +509,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     try @import("cuda_load_ahead.zig").layers(&L, prefix, layers, w.layers);
     const embedding = try L.get("embed_tokens.weight", .{});
     try validateEmbedding(embedding, L.w.config);
-    try L.whole(embedding, .bf16);
-    w.embed = try L.put("embed", .{});
+    if (tools.embed_file) w.table = @import("cuda_embed_file.zig").find(d, L.ck, L.last, embedding);
+    if (w.table) |*t| w.embed = t.address() else {
+        try L.whole(embedding, .bf16);
+        w.embed = try L.put("embed", .{});
+    }
     w.norm = try L.norm("norm.weight", .{}, "norm");
     try @import("cuda_loop.zig").loadGates(&L, io, dir);
     const vocab: formats.Part = .{ .rel = "lm_head", .rows = .{ share.vocab.lo, share.vocab.hi } };

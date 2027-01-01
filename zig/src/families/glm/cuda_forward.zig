@@ -533,6 +533,7 @@ pub const Forward = struct {
         const layer_stamp = trace.span(f.stream, .mtp_layer);
         defer layer_stamp.end();
         try checkTokenIds(ids, f.ranks[0].w.config.vocab);
+        for (f.ranks) |r| if (r.w.table) |*t| t.ahead(ids);
         const c = &f.ranks[0].w.config;
         const D: usize = c.hidden;
         // every rank shares this buffer and this row count, so every rank takes the same path and the gathers match

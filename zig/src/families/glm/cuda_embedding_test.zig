@@ -20,6 +20,7 @@ fn check(comptime mtp: bool, id: i32, expected: anyerror, expect_upload: bool) !
     var w: weights.Weights = undefined;
     w.config = .{ .vocab = 128 };
     w.mtp = null;
+    w.table = null;
     var b: forward.Buffers = undefined;
     b.rows = 1;
     b.prefill = false;

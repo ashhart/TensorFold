@@ -162,6 +162,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_METAL_EARLY_DRAFT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1: commit built-in MTP drafts early and reuse one-stream absorb outputs; default 0)" },
     .{ .name = "TF_GLM_PREFILL_OVERLAP", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_DSA_COLUMNS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 shards DSA output columns: Flash's BF16 or MXFP8 q_a|kv_a and BF16 indexer.qb over exactly two tiled ranks, full GLM's q_a|kv_a over exactly three; unset or blank keeps replicated weights)" },
+    .{ .name = "TF_GLM_EMBED_FILE", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1: a bf16 token table stays in its checkpoint file where the GPU can read it there; 0 loads it)" },
     .{ .name = "TF_GLM_KV_RANKS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 puts one sequence's latent rows over full GLM's ranks; unset or blank keeps them on every rank)" },
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },

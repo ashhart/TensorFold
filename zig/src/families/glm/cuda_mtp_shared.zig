@@ -44,6 +44,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
             if (g.row0 != g0.row0 or g.rows != g0.rows or g.propose != g0.propose) return error.BadWindow;
             try g.st.readyMtp(f.stream, g.rows);
         }
+        if (r.w.table) |*t| t.ahead(ids);
         try cuda.copy_source.enqueue(f.d, r.b.ids, std.mem.sliceAsBytes(ids), f.stream);
         if (h != r.b.hin) try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.hin, h, n * D * 2, f.stream.handle), "cuMemcpyDtoDAsync");
         const m = r.w.mtp.?;
