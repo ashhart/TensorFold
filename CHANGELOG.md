@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Enable world-4 default CUDA admission for DeepSeek-V4.1-Flash-1214 release weights while keeping TFQ world-4 refusal (#11774)
+
 - Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
 
 - Remove four unwired prototype islands (25 dead files) and ratchet unwired-island baseline to 95 (#12978)
