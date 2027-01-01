@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fix silent tool-call drops on malformed or split streaming envelopes while preserving exact prose and tool output (#12981)
+
 - Wire five previously unreferenced CPU unit test suites into CI (#12972)
 
 - Dispatch mixed Qwen4 UTQ expert rates in one grid and reuse dense weight tiles across decode rows on SM120 CUDA (#12882).
