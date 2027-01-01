@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Cache persistence: drain async DMA on snapshot error paths, fail closed on confidential disk spill, and bind topology/stage/steering keys across CUDA and HIP disk caches.
+
 - Cache & router: isolate SSD KV state by TP world/rank/layer split, distinguish unsalted from `cache_salt=0`, and refuse confidential flags in router child tables.
 
 - Ling (Metal, CUDA): add lossless BF16 LLaDA3.0-Air-Preview support, row-invariant Metal 4 NAX BF16 MoE, and native BiKDA/TVCE self-spec with exact global top-20 shortlist (#12821).
