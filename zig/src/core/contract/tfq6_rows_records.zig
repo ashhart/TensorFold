@@ -26,11 +26,13 @@ const projected = [_]Row{
     .{ "tf_tfq6_project_a8_m7", .{ .{ .regs = 80, .static = 0, .bound = 128 }, .{ .regs = 80, .static = 0, .bound = 128 }, .{ .regs = 80, .static = 0, .bound = 128 }, .{ .regs = 84, .static = 0, .bound = 128 }, .{ .regs = 84, .static = 0, .bound = 128 } } },
     .{ "tf_tfq6_project_a8_m8", .{ .{ .regs = 79, .static = 0, .bound = 128 }, .{ .regs = 79, .static = 0, .bound = 128 }, .{ .regs = 79, .static = 0, .bound = 128 }, .{ .regs = 84, .static = 0, .bound = 128 }, .{ .regs = 84, .static = 0, .bound = 128 } } },
 };
-/// A 6-bit matrix on FP16 inputs (tfq6_f16_rows.cuh): nvcc 13.0's usage, later compilers' pending.
+/// A 6-bit matrix on FP16 inputs (tfq6_f16_rows.cuh, tfq6_f16_heads.cuh): nvcc 13.0's usage, later compilers' pending.
 const halves = [_]Row{
     .{ "tf_tfq6_f16_rotate", .{ .{ .regs = 18, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 }, .{ .regs = 20, .static = 0, .bound = 256 }, .{ .regs = 20, .static = 0, .bound = 256 } } },
     .{ "tf_tfq6_f16_rows", .{ .{ .regs = 116, .static = 8704, .bound = 256 }, .{ .regs = 116, .static = 8704, .bound = 256 }, .{ .regs = 116, .static = 8704, .bound = 256 }, .{ .regs = 116, .static = 9728, .bound = 256 }, .{ .regs = 116, .static = 9728, .bound = 256 } } },
     .{ "tf_tfq6_f16_prompt", .{ .{ .regs = 128, .static = 34816, .bound = 256 }, .{ .regs = 128, .static = 34816, .bound = 256 }, .{ .regs = 128, .static = 34816, .bound = 256 }, .{ .regs = 128, .static = 35840, .bound = 256 }, .{ .regs = 128, .static = 35840, .bound = 256 } } },
+    .{ "tf_tfq6_f16_heads_16", .{ .{ .regs = 128, .static = 19648, .bound = 256 }, .{ .regs = 128, .static = 19648, .bound = 256 }, .{ .regs = 128, .static = 19648, .bound = 256 }, .{ .regs = 127, .static = 20672, .bound = 256 }, .{ .regs = 127, .static = 20672, .bound = 256 } } },
+    .{ "tf_tfq6_f16_heads_64", .{ .{ .regs = 128, .static = 33024, .bound = 256 }, .{ .regs = 128, .static = 33024, .bound = 256 }, .{ .regs = 128, .static = 33024, .bound = 256 }, .{ .regs = 118, .static = 34048, .bound = 256 }, .{ .regs = 118, .static = 34048, .bound = 256 } } },
 };
 pub const cuda = blk: {
     var out: [measured.len + projected.len + halves.len]reg.CudaRecord = undefined;

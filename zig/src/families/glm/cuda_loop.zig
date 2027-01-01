@@ -239,7 +239,7 @@ fn second(k: dsa_block.Kernels, stream: cuda.Stream, layer: dsa_block.Layer, r: 
     try dsa_block.ropeQueries(k.set, stream, l, s, rows, st.pos_dev);
     try keyLists(k, stream, r, j, rows);
     try attend(k.set, stream, s, first, c.keyWidth() + c.loop.window, rows, l.heads, l.row(), l.scale());
-    try latent.expandV(k.set, stream, s.ol, l.wv, s.vn, rows, l.heads, l.dv, l.lw);
+    try dsa_block.expand(k.set, stream, l, s.ol, s.vn, rows);
 }
 
 /// The second cycle's absorbed queries over keyLists' lists of `w` rows from `first`: fp32 softmax weights.

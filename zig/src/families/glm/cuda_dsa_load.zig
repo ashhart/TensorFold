@@ -60,13 +60,8 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const kv_norm = try L.put("layers.{d}.dsa.kv_norm", .{i});
     const qh = qk + c.rope; // a q head's rows: its latent-path dims, then its roped ones
     const q_b: projection.Proj = if (c.exl3_mul1) .{ .exl3 = try mul1.cut(L, "layers.{d}.self_attn.q_b_proj", .{i}, c.q_lora, c.mla_heads * qh, .{ .lo = 0, .hi = c.q_lora }, .{ .lo = h.lo * qh, .hi = h.hi * qh }) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.q_b_proj", .rows = .{ h.lo * qh, h.hi * qh } }}, wants, "layers.{d}.dsa.q_b");
-    const kv_b = try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i});
-    const per = qk + c.v_dim; // a head's kv_b rows: its keys, then its values
-    const total = c.mla_heads * per;
-    for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per, head * per + qk, total);
-    const wk = try L.put("layers.{d}.dsa.absorb.wk", .{i});
-    for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per + qk, (head + 1) * per, total);
-    const wv = try L.put("layers.{d}.dsa.absorb.wv", .{i});
+    const kv6 = try @import("cuda_tfq6_mats.zig").headed(L, i, h);
+    const wk, const wv = if (kv6 == null) try absorbed(L, i, kv_wide, kv_name, h) else [2]u64{ 0, 0 };
     const o6 = try @import("cuda_oproj.zig").load(L, i, .{ .lo = h.lo * c.v_dim, .hi = h.hi * c.v_dim });
     const o: projection.Proj = if (o6) |q| .{ .tfq6 = q } else if (c.exl3_mul1) .{ .exl3 = try mul1.cut(L, "layers.{d}.self_attn.o_proj", .{i}, c.mla_heads * c.v_dim, c.hidden, .{ .lo = h.lo * c.v_dim, .hi = h.hi * c.v_dim }, .{ .lo = 0, .hi = c.hidden }) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.o_proj", .cols = .{ h.lo * c.v_dim, h.hi * c.v_dim } }}, wants, "layers.{d}.dsa.o");
     const inv = try ropeInv(L);
@@ -78,6 +73,7 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
         .q_b = q_b,
         .wk = wk,
         .wv = wv,
+        .kv6 = kv6,
         .o = o,
         .index = if (c.shared.isSet(i)) shared(c) else try index(L, i, mtp, inv),
         .heads = h.len(),
@@ -92,6 +88,19 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
         .dense_limit = c.keyWidth(),
     };
 }
+
+/// kv_b of heads `h` in bf16: every head's keys at the first address, every head's values at the second.
+fn absorbed(L: anytype, i: u32, wide: ?formats.mxfp8.Mxfp8, name: []const u8, h: shard.Span) ![2]u64 {
+    const c = &L.w.config;
+    const t = try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i});
+    const per = c.nope + c.v_dim; // a head's kv_b rows: its keys, then its values
+    const total = c.mla_heads * per;
+    for (h.lo..h.hi) |head| try absorbRows(L, wide, t, name, head * per, head * per + c.nope, total);
+    const wk = try L.put("layers.{d}.dsa.absorb.wk", .{i});
+    for (h.lo..h.hi) |head| try absorbRows(L, wide, t, name, head * per + c.nope, (head + 1) * per, total);
+    return .{ wk, try L.put("layers.{d}.dsa.absorb.wv", .{i}) };
+}
+
 /// The stored row cuts for one rank's `[q_a | kv_a]` outputs; null keeps the replicated pair.
 fn projectionParts(ps: ?shard.Span, q_lora: usize, parts: *[2]formats.Part) usize {
     const sp = ps orelse {

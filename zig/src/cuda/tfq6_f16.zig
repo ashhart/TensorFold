@@ -16,9 +16,10 @@ pub const Fns = struct {
     rotate: Function,
     rows: Function,
     prompt: Function,
+    heads: [2]Function,
 
     pub fn load(mod: *Module) !Fns {
-        return .{ .rotate = try mod.function("tf_tfq6_f16_rotate"), .rows = try mod.function("tf_tfq6_f16_rows"), .prompt = try mod.function("tf_tfq6_f16_prompt") };
+        return .{ .rotate = try mod.function("tf_tfq6_f16_rotate"), .rows = try mod.function("tf_tfq6_f16_rows"), .prompt = try mod.function("tf_tfq6_f16_prompt"), .heads = .{ try mod.function("tf_tfq6_f16_heads_16"), try mod.function("tf_tfq6_f16_heads_64") } };
     }
 };
 
@@ -58,6 +59,24 @@ pub fn project(k: *const tfq6.Kernels, s: Stream, w: tfq6.DenseWeight, x: u64, l
     }
 }
 
+/// A 6-bit matrix a head, `n` x `k` blocks each and one after another; su and sv step `su_head` and `sv_head` a head.
+pub const Heads = struct { words: u64, scales: u64, su: u64, sv: u64, n: u32, k: u32, orig_k: u32, su_head: u32, sv_head: u32 };
+
+/// Where a head's columns lie: rows `row` bf16 elements apart, heads `head` apart.
+pub const Place = struct { at: u64, row: usize, head: usize };
+
+/// `rows` rows of `count` heads, each head's own `orig_k` columns by its own matrix into `n` columns: bf16 in and out.
+pub fn heads(k: *const tfq6.Kernels, s: Stream, w: Heads, x: Place, out: Place, rows: usize, count: usize) !void {
+    if (rows == 0 or count == 0 or w.n == 0 or w.k == 0 or w.n % 128 != 0 or w.k % 128 != 0 or w.orig_k > w.k or w.orig_k + 127 < w.k) return error.InvalidTfq6Geometry;
+    if (x.head < w.orig_k or out.head < w.n or x.row < x.head * count or out.row < out.head * count) return error.InvalidTfq6Geometry;
+    const fns = k.f16 orelse return error.BuiltWithoutKernels;
+    const bm: usize = if (rows <= few) few else many;
+    var a: launch.Args = .{};
+    inline for (.{ w.words, w.scales, w.su, w.sv, x.at, out.at }) |v| a.add(v);
+    inline for (.{ rows, w.n, w.k, w.orig_k, x.row, x.head, out.row, out.head, w.su_head, w.sv_head }) |v| a.add(@as(u32, @intCast(v)));
+    try launch.launch(fns.heads[@intFromBool(bm == many)], .{ .grid = .{ .x = @intCast((rows + bm - 1) / bm), .y = w.n / 128, .z = @intCast(count) }, .block = .{ .x = 256 } }, s, &a);
+}
+
 /// A 6-bit matrix under A8 or on 16-bit inputs, as its flag says.
 pub fn dense(k: *const tfq6.Kernels, s: Stream, w: tfq6.DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, in_f32: bool, out_f32: bool) !void {
     return if (w.prefersA8()) k.projectA8(s, w, x, ldx, out, ldo, rows, in_f32, out_f32) else project(k, s, w, x, ldx, out, ldo, rows, in_f32, out_f32);
@@ -86,7 +105,7 @@ test "CUDA TFQ v6: on FP16 inputs rows are rotated once; up to 16 take a block a
     d.api.cuLaunchKernel = Device.launched;
     var k: tfq6.Kernels = undefined;
     k.d = &d;
-    k.f16 = .{ .rotate = .{ .d = &d, .handle = @ptrFromInt(16) }, .rows = .{ .d = &d, .handle = @ptrFromInt(32) }, .prompt = .{ .d = &d, .handle = @ptrFromInt(48) } };
+    k.f16 = .{ .rotate = .{ .d = &d, .handle = @ptrFromInt(16) }, .rows = .{ .d = &d, .handle = @ptrFromInt(32) }, .prompt = .{ .d = &d, .handle = @ptrFromInt(48) }, .heads = .{ .{ .d = &d, .handle = @ptrFromInt(80) }, .{ .d = &d, .handle = @ptrFromInt(96) } } };
     k.reduce_sv = .{ .d = &d, .handle = @ptrFromInt(64) };
     k.partials = .{ .d = &d, .ptr = 0x20000, .len = 0 };
     k.partials_floats = 16 * 640 * 8;
@@ -124,4 +143,37 @@ test "CUDA TFQ v6: on FP16 inputs rows are rotated once; up to 16 take a block a
     try t.expectError(error.Tfq6ScratchNotReserved, project(&k, s, w, 0x1000, 1280, 0x2000, 640, 64, false, false));
     k.x_i8 = null;
     try t.expectError(error.Tfq6ScratchNotReserved, project(&k, s, w, 0x1000, 1280, 0x2000, 640, 1, false, false));
+}
+
+test "CUDA TFQ v6: a matrix a head takes one launch, a head a layer of its grid, 16 or 64 rows a block" {
+    const t = std.testing;
+    const driver = @import("driver.zig");
+    const abi = @import("abi.zig");
+    const Device = struct {
+        var seen: [4]c_uint = undefined;
+        var held: [10]u32 = undefined;
+        fn launched(f: abi.Function, x: c_uint, y: c_uint, z: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            seen = .{ @intCast(@intFromPtr(f.?) / 16), x, y, z };
+            for (&held, 6..) |*v, i| v.* = std.mem.bytesToValue(u32, @as([*]const u8, @ptrCast(params.?[i].?))[0..4]);
+            return abi.success;
+        }
+    };
+    var d: driver.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuLaunchKernel = Device.launched;
+    var k: tfq6.Kernels = undefined;
+    k.f16 = .{ .rotate = undefined, .rows = undefined, .prompt = undefined, .heads = .{ .{ .d = &d, .handle = @ptrFromInt(16) }, .{ .d = &d, .handle = @ptrFromInt(32) } } };
+    const s: Stream = .{ .d = &d, .handle = null };
+    const keys: Heads = .{ .words = 1, .scales = 1, .su = 1, .sv = 1, .n = 512, .k = 256, .orig_k = 192, .su_head = 256, .sv_head = 0 };
+    const q: Place = .{ .at = 0x1000, .row = 22 * 256, .head = 256 };
+    const qa: Place = .{ .at = 0x2000, .row = 22 * 576, .head = 576 };
+    for ([_]usize{ 1, 16, 17, 2048 }, [_][2]c_uint{ .{ 1, 1 }, .{ 1, 1 }, .{ 2, 1 }, .{ 2, 32 } }) |rows, want| {
+        try heads(&k, s, keys, q, qa, rows, 22);
+        try t.expectEqual([4]c_uint{ want[0], want[1], 4, 22 }, Device.seen);
+        try t.expectEqual([10]u32{ @intCast(rows), 512, 256, 192, 22 * 256, 256, 22 * 576, 576, 256, 0 }, Device.held);
+    }
+    try t.expectError(error.InvalidTfq6Geometry, heads(&k, s, keys, .{ .at = 0, .row = 22 * 128, .head = 128 }, qa, 1, 22)); // narrower than its inputs
+    try t.expectError(error.InvalidTfq6Geometry, heads(&k, s, keys, q, .{ .at = 0, .row = 22 * 256, .head = 256 }, 1, 22));
+    try t.expectError(error.InvalidTfq6Geometry, heads(&k, s, keys, q, qa, 1, 23)); // a head past the row
+    k.f16 = null;
+    try t.expectError(error.BuiltWithoutKernels, heads(&k, s, keys, q, qa, 1, 22));
 }

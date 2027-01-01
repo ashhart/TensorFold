@@ -91,7 +91,7 @@ pub fn mixer(f: *const fw.Forward, r: fw.Rank, l: weights.Layer, li: usize, di: 
                 }
                 try dsa_block.attend(.{ .set = f.set(), .ops = f.m.ops(), .columns = f.dsaColumns(r) }, f.stream, a, g.st.caches[di], ds, g.row0, g.rows, g.st.pos_dev, g.st.pos, nch, b.part_rows);
             }
-            try latent.expandV(f.set(), f.stream, b.dsa.ol, a.wv, b.dsa.vn, rows, a.heads, a.dv, a.lw);
+            try dsa_block.expand(f.set(), f.stream, a, b.dsa.ol, b.dsa.vn, rows);
             if (out) |o| try dsa_block.fill(f.set(), f.stream, a, b.dsa, 0, rows, o);
         },
     }

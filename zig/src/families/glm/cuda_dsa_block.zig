@@ -40,6 +40,7 @@ pub const Layer = struct {
     q_b: projection.Proj,
     wk: u64,
     wv: u64,
+    kv6: ?[2]cuda.tfq6_f16.Heads = null, // kv_b's keys and values in 6 bits a head, in wk's and wv's place
     o: projection.Proj,
     index: Index,
     heads: usize,
@@ -144,7 +145,21 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, x:
     try attend(k, stream, l, c, s, 0, rows, pos, host_pos, nch, part_rows);
     const stamp = prof.span(k.prof, stream, .projections);
     defer stamp.end();
-    try latent.expandV(k.set, stream, s.ol, l.wv, s.vn, rows, l.heads, l.dv, l.lw);
+    try expand(k.set, stream, l, s.ol, s.vn, rows);
+}
+
+/// Every head's q_nope through its keys' half of kv_b into the latent, as the layer holds it.
+fn absorb(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, rows: usize) !void {
+    const m = l.kv6 orelse return latent.absorbQ(set, stream, s.q, l.wk, s.qa, rows, l.heads, l.qk, l.rope, l.lw);
+    const k = set.tfq6 orelse return error.FormatNotLoaded;
+    try cuda.tfq6_f16.heads(k, stream, m[0], .{ .at = s.q, .row = l.heads * l.qHead(), .head = l.qHead() }, .{ .at = s.qa, .row = l.heads * l.row(), .head = l.row() }, rows, l.heads);
+}
+
+/// Every head's latent output at `ol` through its values' half of kv_b into `vn`, as the layer holds it.
+pub fn expand(set: glue.Set, stream: cuda.Stream, l: Layer, ol: u64, vn: u64, rows: usize) !void {
+    const m = l.kv6 orelse return latent.expandV(set, stream, ol, l.wv, vn, rows, l.heads, l.dv, l.lw);
+    const k = set.tfq6 orelse return error.FormatNotLoaded;
+    try cuda.tfq6_f16.heads(k, stream, m[1], .{ .at = ol, .row = l.heads * l.lw, .head = l.lw }, .{ .at = vn, .row = l.heads * l.dv, .head = l.dv }, rows, l.heads);
 }
 
 /// Whether a sequence at `host_pos` has rows past the dense limit among its next `rows` (the sparse pass).
@@ -256,7 +271,7 @@ fn prepareMode(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
     if (ix.own) try projection.matmul(set, stream, ix.kw, x, x_stride, s.ikr, s.mm_part, rows, ix.d + ix.heads, l.dims, false);
     if (ix.own and ix.gate != 0) try glue.router(set, stream, x, x_stride, ix.gate, s.igr, s.router_part, rows, l.dims, ix.d);
     if (!keys_only) {
-        try latent.absorbQ(set, stream, s.q, l.wk, s.qa, rows, l.heads, l.qk, l.rope, l.lw);
+        try absorb(set, stream, l, s, rows);
         if (qc) |columns| {
             try columnMatmul(set, stream, ix.qb, s.qr, l.q_lora, s.qi, s.q, s.mm_part, rows, ix.heads * ix.d, l.q_lora, columns);
         } else if (!keys_only and qi and ix.own) {
@@ -336,7 +351,7 @@ pub fn blockLastRow(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scr
     const pstamp = prof.span(k.prof, stream, .projections);
     defer pstamp.end();
     const off = (rows - 1) * l.heads * l.lw * 2;
-    try latent.expandV(k.set, stream, s.ol + off, l.wv, s.vn, 1, l.heads, l.dv, l.lw); // its o, into vn's row 0
+    try expand(k.set, stream, l, s.ol + off, s.vn, 1); // its o, into vn's row 0
     try fill(k.set, stream, l, s, 0, 1, out);
 }
 

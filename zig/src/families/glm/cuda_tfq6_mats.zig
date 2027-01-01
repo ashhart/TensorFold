@@ -112,6 +112,48 @@ pub fn cut(L: anytype, i: u32, parts: []const formats.Part, comptime name: []con
     return .{ .tfq6_pair = .{ first, try one(L, &L.mats, parts[1], name ++ ".tfq6.second") } };
 }
 
+/// Layer `i`'s kv_b for heads `h`: `keys` as [latent][heads][q_nope in blocks], `values` as [heads][v][latent].
+pub fn headed(L: anytype, i: u32, h: share_.Span) !?[2]cuda.tfq6_f16.Heads {
+    if (!@hasField(std.meta.Child(@TypeOf(L)), "mats")) return null;
+    const from: Source = L.tfq6 orelse return null;
+    if (!try L.mats.turn(L.gpa, from, i)) return null;
+    const c = &L.w.config;
+    const keys = try L.mats.find("self_attn.kv_b_proj.keys") orelse return null;
+    const values = try L.mats.find("self_attn.kv_b_proj.values") orelse return error.MissingTfq6Shard;
+    const wide = std.mem.alignForward(usize, c.nope, 128);
+    if (keys.r != c.kv_lora or keys.c != c.mla_heads * wide or values.r != c.mla_heads * c.v_dim or values.c != c.kv_lora or c.v_dim % 128 != 0) return error.InvalidTfq6Geometry;
+    const all: [3]usize = .{ 0, c.kv_lora / 128, 0 };
+    return .{
+        try perHead(L, keys, "layers.{d}.dsa.absorb.keys", h, wide, all, null, .{ .n = @intCast(c.kv_lora), .k = @intCast(wide), .orig_k = @intCast(c.nope), .su_head = @intCast(wide), .sv_head = 0 }),
+        try perHead(L, values, "layers.{d}.dsa.absorb.values", h, c.v_dim, null, all, .{ .n = @intCast(c.v_dim), .k = @intCast(c.kv_lora), .orig_k = @intCast(c.kv_lora), .su_head = 0, .sv_head = @intCast(c.v_dim) }),
+    };
+}
+
+/// A head in a matrix of heads side by side: its blocks' shape, and how far its vectors lie from the last one's.
+const Cut = struct { n: u32, k: u32, orig_k: u32, su_head: u32, sv_head: u32 };
+
+/// `m`'s blocks for heads `h`, each `step` wide along the axis whose blocks are null, head by head onto the device.
+fn perHead(L: anytype, m: *align(1) const tfq6.Tfp6TensorMeta, comptime name: []const u8, h: share_.Span, step: usize, rows: ?[3]usize, cols: ?[3]usize, w: Cut) !cuda.tfq6_f16.Heads {
+    if (m.rate_x2 != 12 or !m.hasSu() or !m.hasSv() or (m.hasA8() and L.w.config.loop.body == 0)) return error.InvalidTfq6Geometry;
+    const s = &L.mats;
+    const words = std.mem.sliceAsBytes(s.parsed.tensorWords(m));
+    try tfq6.checkWords(m, words);
+    var at: [2]u64 = undefined;
+    inline for (.{ words, std.mem.sliceAsBytes(s.parsed.tensorScales(m)) }, .{ block, 2 }, .{ ".words", ".scales" }, 0..) |from, size, part, q| {
+        for (h.lo..h.hi) |head| {
+            const own = [3]usize{ head * step / 128, (head + 1) * step / 128, 0 };
+            try gather(L.gpa, &L.host, from, size, m.c / 128, rows orelse own, cols orelse own);
+        }
+        at[q] = try L.put(name ++ part, .{s.layer.?});
+    }
+    const su = s.parsed.su_sv[m.su_off..][0..m.c];
+    try L.host.appendSlice(L.gpa, std.mem.sliceAsBytes(if (w.su_head == 0) su else su[h.lo * step .. h.hi * step]));
+    const d_su = try L.put(name ++ ".su", .{s.layer.?});
+    const sv = s.parsed.su_sv[m.sv_off..][0..m.r];
+    try L.host.appendSlice(L.gpa, std.mem.sliceAsBytes(if (w.sv_head == 0) sv else sv[h.lo * step .. h.hi * step]));
+    return .{ .words = at[0], .scales = at[1], .su = d_su, .sv = try L.put(name ++ ".sv", .{s.layer.?}), .n = w.n, .k = w.k, .orig_k = w.orig_k, .su_head = w.su_head, .sv_head = w.sv_head };
+}
+
 /// Dense layer `i` from its shard: gate and up by the rank's rows, down by its columns; null where it has none.
 pub fn dense(L: anytype, i: u32) !?mlp.Layer {
     const c = &L.w.config;
@@ -220,4 +262,54 @@ test "GLM TFQ6: a layer's projections come from its shard, cut to a rank's block
     try std.testing.expectError(error.MissingTfq6Shard, cut(&L, 1, &.{ pair[0], .{ .rel = "self_attn.q_b_proj" } }, "layers.{d}.dsa.proj"));
     for ([_][2]usize{ .{ 64, 256 }, .{ 0, 64 }, .{ 128, 384 }, .{ 128, 128 } }) |r| try std.testing.expectError(error.InvalidTfq6Geometry, cut(&L, 1, &.{.{ .rel = "self_attn.o_proj", .rows = r }}, "layers.{d}.dsa.o"));
     try std.testing.expectEqual(null, try cut(&L, 2, &pair, "layers.{d}.dsa.proj"));
+}
+
+test "GLM TFQ6: kv_b's heads come from its shard, each head's blocks together, with the vectors that are its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const Mock = struct {
+        gpa: std.mem.Allocator,
+        tfq6: ?Source,
+        mats: Shard = .{},
+        w: struct { config: cfg.Config },
+        host: std.ArrayList(u8) = .empty,
+        puts: std.ArrayList([]const u8) = .empty,
+        fn put(L: *@This(), comptime _: []const u8, _: anytype) !u64 {
+            try L.puts.append(L.gpa, try L.gpa.dupe(u8, L.host.items));
+            L.host.clearRetainingCapacity();
+            return L.puts.items.len - 1;
+        }
+        fn at(L: *@This(), which: u64, comptime T: type, byte: usize) T {
+            return std.mem.readInt(T, L.puts.items[@intCast(which)][byte..][0..@sizeOf(T)], .little);
+        }
+    };
+    var L: Mock = .{ .gpa = a, .tfq6 = .{ .io = io, .dir = dir }, .w = .{ .config = .{ .layers = 2, .mla_heads = 4, .nope = 192, .v_dim = 256, .kv_lora = 512, .loop = .{ .prelude = 1, .body = 1, .coda = 1 } } } };
+    defer L.mats.close();
+    const keys = "model.layers.1.self_attn.kv_b_proj.keys";
+    const values = "model.layers.1.self_attn.kv_b_proj.values";
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj_L01.tffp6", .data = try shardOf(a, &.{ keys, values }, &.{ .{ 512, 1024 }, .{ 1024, 512 } }) });
+    const h: share_.Span = .{ .lo = 1, .hi = 3 };
+    const k, const v = (try headed(&L, 1, h)).?;
+    try std.testing.expectEqual([5]u32{ 512, 256, 192, 256, 0 }, [5]u32{ k.n, k.k, k.orig_k, k.su_head, k.sv_head });
+    try std.testing.expectEqual([5]u32{ 256, 512, 512, 0, 256 }, [5]u32{ v.n, v.k, v.orig_k, v.su_head, v.sv_head });
+    for ([_]u32{ 2, 3, 10, 11, 18, 19, 26, 27, 4, 5, 12, 13, 20, 21, 28, 29 }, 0..) |want, i| { // keys: a head is two columns of blocks
+        try std.testing.expectEqual(want, L.at(k.words, u32, i * block));
+        try std.testing.expectEqual(@as(u16, @intCast(want)), L.at(k.scales, u16, i * 2));
+    }
+    for (0..16) |i| try std.testing.expectEqual(@as(u32, @intCast(32 + 8 + i)), L.at(v.words, u32, i * block)); // values, past the keys' 32: a head is two rows
+    try std.testing.expectEqual([2]usize{ 2 * 256 * 2, 512 * 2 }, [2]usize{ L.puts.items[@intCast(k.su)].len, L.puts.items[@intCast(k.sv)].len });
+    try std.testing.expectEqual([2]usize{ 512 * 2, 2 * 256 * 2 }, [2]usize{ L.puts.items[@intCast(v.su)].len, L.puts.items[@intCast(v.sv)].len });
+    try std.testing.expectEqual([2]u16{ 256, 1024 }, [2]u16{ L.at(k.su, u16, 0), L.at(k.sv, u16, 0) });
+    try std.testing.expectEqual([2]u16{ 1536, 1536 + 512 + 256 }, [2]u16{ L.at(v.su, u16, 0), L.at(v.sv, u16, 0) });
+    L.w.config.v_dim = 128;
+    try std.testing.expectError(error.InvalidTfq6Geometry, headed(&L, 1, h));
+    L.w.config.v_dim = 256;
+    L.mats.close();
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj_L01.tffp6", .data = try shardOf(a, &.{keys}, &.{.{ 512, 1024 }}) });
+    try std.testing.expectError(error.MissingTfq6Shard, headed(&L, 1, h));
 }

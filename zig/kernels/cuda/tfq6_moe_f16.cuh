@@ -43,11 +43,11 @@ struct Tfq6F16WordsDyn {
     }
 };
 
-// One projection of an expert's rows: x's rows `src` turned by su a stage at a time, the 128 outputs' sums into acc.
+// x's rows `src`, zeros past `orig` columns, turned by su a stage at a time, and the 128 outputs' sums into acc.
 template <uint32_t BM>
 __device__ __forceinline__ void tfq6_f16_turned(
     const uint32_t* __restrict__ w, const __half* __restrict__ sc, const uint16_t* __restrict__ su, const Tfq6LaneDesc& d,
-    const void* __restrict__ x, uint32_t stride, uint32_t dims, uint32_t in_f32, const uint32_t* src, uint32_t nb,
+    const void* __restrict__ x, uint32_t stride, uint32_t dims, uint32_t orig, uint32_t in_f32, const uint32_t* src, uint32_t nb,
     uint8_t* stage, uint32_t warp, uint32_t lane, float (&acc)[BM / 16u][2][4]
 ) {
     // Up to 8 rows lie 8 to a block: the dots read on into the next block's, and nothing keeps those sums.
@@ -61,7 +61,7 @@ __device__ __forceinline__ void tfq6_f16_turned(
         const uint32_t n = min(ahead, nbc - base);
         for (uint32_t i = warp; i < n * nb; i += 8u) {
             const uint32_t k = i / nb, r = i - k * nb, col = (base + k) * 128u + lane * 4u;
-            float4 v = tfq6_load4_x(x, static_cast<uint64_t>(src[r]) * stride, col, dims, in_f32);
+            float4 v = tfq6_load4_x(x, static_cast<uint64_t>(src[r]) * stride, col, orig, in_f32);
             v = tfq6_mul_half4(v, su, col);
             tfq6_fwht128_simd4(v, lane);
             *reinterpret_cast<uint2*>(stage + (k * apart + r) * kTfq6F16Pitch + lane * 8u) = tfq6_f16_pack(v);
@@ -102,7 +102,7 @@ __device__ __forceinline__ void tfq6_moe_gu_f16(
         const Tfq6LaneDesc d = tfq6_make_lane_desc(rate, lane);
         uint8_t* stage = sm.u.x[mine];
         if (pass) __syncthreads();
-        tfq6_f16_turned<BM>(w, sc, su, d, x, stride, dims, in_f32, src, nb, stage, warp, lane, acc[pass]);
+        tfq6_f16_turned<BM>(w, sc, su, d, x, stride, dims, dims, in_f32, src, nb, stage, warp, lane, acc[pass]);
     }
     const uint32_t col = blockIdx.x * 128u + lane * 4u;
     #pragma unroll

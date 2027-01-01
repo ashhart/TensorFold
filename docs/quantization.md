@@ -192,7 +192,11 @@ checkpoint's names: `q_a`, `kv_a`, `q_b` and `o_proj`, the indexer's `wq_b`, the
 MLP's in layers 0 to 2. They take BF16 inputs as the experts do, also from a file marked A8. A matrix that a layer's
 file does not hold comes from the release's tensors, which the folder keeps. Two that the engine stacks, `q_a` with
 `kv_a` and a gate with its up, come from the file together or not at all: with one of them alone the layer is refused.
-`kv_b` and the indexer's `wk` are always the release's.
+The indexer's `wk` is always the release's.
+
+`kv_b` lies in such a file as two matrices, so that every head begins a 128x128 block. `kv_b_proj.keys` is 512 rows by
+256 columns a head: that head's 192 key rows, transposed, and 64 zeros. `kv_b_proj.values` is 256 rows a head by 512
+columns. Each head then multiplies its own columns by its own blocks.
 
 - A release's own routed experts are not read: without layer 3's file it is refused before any layer loads, unless
   `TF_GLM_LAYERS` stops before layer 3.
