@@ -12,6 +12,7 @@ const round = @import("loop_round.zig");
 const dspark = @import("dspark.zig");
 const kept_state = @import("kept_state.zig");
 const scratch = @import("loop_scratch.zig");
+const l2_persist = cuda.memory_receipt.l2_persist;
 
 /// An attention call's rows at most: a prompt pass's attention runs in calls cut on this grid (loop_round.zig).
 pub const prompt_rows: usize = 2048;
@@ -220,6 +221,15 @@ pub const Model = struct {
         return m.caches.ptr + m.slot * m.stride();
     }
 
+    /// Contiguous recurrent conv-state span of the active slot for Blackwell sm_120 and GB10 sm_121 L2 pinning.
+    pub fn convPersistSpan(m: *const Model) l2_persist.Span {
+        if (m.n_slots == 0 or m.layout.n == 0 or m.caches.ptr == 0) return .{};
+        const conv0: usize = @intCast(m.layout.at(0).conv_offset);
+        const total: usize = @intCast(m.layout.bytes);
+        if (total <= conv0) return .{};
+        return .{ .ptr = m.slotBase() + conv0, .bytes = total - conv0 };
+    }
+
     /// Grows to `n` slots as one transaction: caches, moved slots' site tables and new slots staged, fenced, then live.
     pub fn addSlots(m: *Model, s: cuda.Stream, n: usize) !void {
         if (n > max_slots) return error.TooManySlots;
@@ -258,6 +268,7 @@ pub const Model = struct {
         }
         @memcpy(m.slots[old..n], fresh[0..made]);
         m.n_slots = n;
+        _ = l2_persist.applySpan(m.d, s, m.convPersistSpan());
     }
 
     /// Startup, before any stream runs: frees every slot, so the next grow allocates the final arena alone.
@@ -265,6 +276,7 @@ pub const Model = struct {
         if (m.n_slots == 0) return;
         try s.synchronize();
         m.graphs.drop();
+        _ = l2_persist.resetStream(m.d, s);
         for (m.slots[0..m.n_slots]) |*x| freeSlot(x);
         m.caches.free();
         m.n_slots = 0;
@@ -414,6 +426,7 @@ pub const Model = struct {
 
     pub fn reset(m: *const Model, s: cuda.Stream) !void {
         try m.zeros(s, m.slotBase() + m.layout.at(0).conv_offset, m.layout.bytes - m.layout.at(0).conv_offset);
+        _ = l2_persist.applySpan(m.d, s, m.convPersistSpan());
     }
 
     pub fn rewind(m: *const Model, k: *const Kernels, s: cuda.Stream, kept: usize) !void {

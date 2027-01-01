@@ -96,3 +96,7 @@ test "Draft state: prefill teardown releases the second microbatch and workspace
     state.deinit(std.testing.allocator);
     try std.testing.expectEqual(mock.allocated, mock.freed);
 }
+
+test {
+    _ = @import("logprob_gpu.zig");
+}
