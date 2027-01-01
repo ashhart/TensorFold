@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs (CUDA): document `TF_CUDA_PEER_RING=1` across peer-fabric admission, environment reference, and 4x GB10 switchless-ring recipes (#12926).
+
 - Tooling: ratchet unwired island allowlist from 104 to 103 after wiring `core/entropy_weight`.
 
 - Config parsers: guard unchecked integer casts, float conversions, and overflow arithmetic across six model family loaders.
