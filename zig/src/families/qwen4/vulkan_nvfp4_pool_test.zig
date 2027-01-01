@@ -1,4 +1,4 @@
-//! Host-only (zero GPU) verification for Qwen4's Vulkan bounded NVFP4 expert pool sizing, caps, and features.
+//! Host-only (zero GPU) verification for Qwen4's Vulkan bounded NVFP4 expert pool sizing, admission, and features.
 const std = @import("std");
 const vk = @import("vulkan");
 const cfg = @import("config.zig");
@@ -256,6 +256,56 @@ test "Vulkan NVFP4 pool demand publishes nothing when a read fails mid-miss" {
     try t.expectError(error.InputOutput, ar.demand(&.{ 0, 1 }));
     try t.expectEqual(@as(i32, -1), map[1]);
     try t.expect(map[0] >= 0);
+}
+
+test "Vulkan NVFP4 pool admission accepts ModelOpt NVFP4 and BF16 while refusing other formats" {
+    var c = qwen4UltraConfig();
+    var p: cfg.Problem = .{};
+
+    // BF16 (TFP6 checkpoints) stays admitted.
+    _ = try admission.check(&c, .vulkan, &p);
+
+    // ModelOpt MIXED_PRECISION (default bf16 + NVFP4 routed experts + FP8 PLE) is admitted.
+    c.quant = .{ .mode = .modelopt, .default = .{ .format = .bf16, .group = 0 } };
+    _ = try admission.check(&c, .vulkan, &p);
+
+    // ModelOpt NVFP4 (default nvfp4 with dense layers excluded) is admitted.
+    c.quant = .{ .mode = .modelopt, .default = .{ .format = .nvfp4, .group = 16 } };
+    _ = try admission.check(&c, .vulkan, &p);
+
+    // ModelOpt FP8, MLX, FP8-block, EXL3, and UTQ stay refused on Vulkan.
+    c.quant = .{ .mode = .modelopt, .default = .{ .format = .fp8, .group = 0 } };
+    try t.expectError(error.UnsupportedQwen4, admission.check(&c, .vulkan, &p));
+    for ([_]@TypeOf(c.quant.mode){ .mlx, .fp8_block, .exl3, .utq }) |mode| {
+        c.quant = .{ .mode = mode };
+        try t.expectError(error.UnsupportedQwen4, admission.check(&c, .vulkan, &p));
+    }
+
+    // Plan sizes on Vulkan at context=4096 and windows 1, 4, 8 fit well below Adreno's 1 GiB allocation cap.
+    c.quant = .{ .mode = .modelopt, .default = .{ .format = .bf16, .group = 0 } };
+    const adreno_limit: u64 = 1 << 30;
+    const base_weights: u64 = 5_600_000_000;
+    for ([_]usize{ 1, 4, 8 }) |window| {
+        const plan = try admission.Plan.make(&c, .vulkan, base_weights, .{
+            .capacity = 4096,
+            .window = window,
+            .budget = 12 * (1 << 30),
+        }, &p);
+        try t.expect(plan.state < adreno_limit);
+        try t.expect(plan.scratch < adreno_limit);
+    }
+}
+
+test "Vulkan NVFP4 pool usesTfp6 distinguishes packed TFP6 folders from safetensors folders" {
+    const Gpu = @import("vulkan_gpu.zig").Gpu;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+
+    try t.expect(!Gpu.usesTfp6(t.allocator, t.io, dir));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L00.tffp6", .data = "pack" });
+    try t.expect(Gpu.usesTfp6(t.allocator, t.io, dir));
 }
 
 test "Vulkan NVFP4 pool expertPoolLimit and Loader.checkExpertPool enforce caps, features, and Metal parity" {

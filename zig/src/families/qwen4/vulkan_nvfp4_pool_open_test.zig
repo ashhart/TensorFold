@@ -166,6 +166,18 @@ test "Vulkan NVFP4 pool Engine.open refuses bad shader, features, or limits befo
     try t.expectEqualStrings("expert_cache_bytes: above this Vulkan device's buffer limit", p.name());
     try t.expectEqual(@as(usize, 0), b.allocs);
 
+    // 2c-bis. Missing limit (0) on NVFP4-only folder refuses with zero allocations.
+    b = .{ .longest = 64 << 20 };
+    p = .{};
+    try t.expectError(error.UnsupportedQwen4, E.open(t.allocator, t.io, dir, &b, .{
+        .capacity = 32,
+        .window = 1,
+        .budget = 256 << 20,
+        .expert_cache_bytes = 0,
+    }, &p, HarnessLoader{ .shader = std.mem.sliceAsBytes(&good_words) }));
+    try t.expectEqualStrings("expert_cache_bytes: Vulkan NVFP4 requires a bounded expert pool", p.name());
+    try t.expectEqual(@as(usize, 0), b.allocs);
+
     // 2d. Valid fixed limit and capped auto limit forward exact base, longest, and limit into loadExpertPool.
     {
         var b_open: FakeB = .{ .longest = 10 * fix_slab0_per_expert };
