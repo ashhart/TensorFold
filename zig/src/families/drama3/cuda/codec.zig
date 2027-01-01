@@ -182,10 +182,14 @@ pub const Codec = struct {
         try net.encode(c.run(s), &e, &c.w, sc, stbuf, nf);
         const out = try gpa.alloc([10]i32, nf);
         errdefer gpa.free(out);
-        var b: cuda.DeviceBuffer = .{ .d = c.d, .ptr = e.codes_dev, .len = nf * 40, .borrowed = true };
-        try b.downloadAsync(0, std.mem.sliceAsBytes(out), s.handle);
-        try s.synchronize();
+        try downloadSync(c.d, s, e.codes_dev, std.mem.sliceAsBytes(out));
         return out;
+    }
+
+    /// Synchronizes `s` then downloads into pageable host memory via GB10 integrated pinned bounce.
+    pub fn downloadSync(d: *const cuda.Driver, s: cuda.Stream, dev_ptr: u64, out: []u8) !void {
+        try s.synchronize();
+        try cuda.memory.download(d, dev_ptr, out);
     }
 };
 
@@ -376,3 +380,68 @@ const Run = struct {
         try r.c.go(.vq_encode, r.s, nf, 1, 256, &q);
     }
 };
+
+test "drama3 Codec.downloadSync stages pageable readbacks through GB10 pinned bounce" {
+    const t = std.testing;
+    const abi = cuda.abi;
+    const Fake = struct {
+        var bounce: [64 << 10]u8 align(16) = undefined;
+        var dev_mem: [8]u8 = .{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+        var dtoh_dst: usize = 0;
+        var syncs: usize = 0;
+        var dtoh_before_sync: usize = 0;
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) abi.Result {
+            if (len != bounce.len) return abi.error_not_ready;
+            allocs += 1;
+            out.* = &bounce[0];
+            return abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) abi.Result {
+            frees += 1;
+            return abi.success;
+        }
+        fn ctxDev(out: *abi.Device) callconv(.c) abi.Result {
+            out.* = 0;
+            return abi.success;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .integrated) 1 else 0;
+            return abi.success;
+        }
+        fn dtoh(dst: ?*anyopaque, _: abi.DevicePtr, len: usize) callconv(.c) abi.Result {
+            if (syncs == 0) dtoh_before_sync += 1;
+            dtoh_dst = @intFromPtr(dst.?);
+            @memcpy(@as([*]u8, @ptrCast(dst.?))[0..len], dev_mem[0..len]);
+            return abi.success;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            syncs += 1;
+            return abi.success;
+        }
+    };
+    Fake.dtoh_dst = 0;
+    Fake.syncs = 0;
+    Fake.dtoh_before_sync = 0;
+    Fake.allocs = 0;
+    Fake.frees = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuCtxGetDevice = Fake.ctxDev;
+    d.api.cuDeviceGetAttribute = Fake.devAttr;
+    d.api.cuMemcpyDtoH_v2 = Fake.dtoh;
+    d.api.cuStreamSynchronize = Fake.sync;
+    cuda.download_stage.closeDriver(&d);
+    defer cuda.download_stage.closeDriver(&d);
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x75) };
+    var out: [8]u8 = @splat(0);
+    try Codec.downloadSync(&d, stream, 0x4000, &out);
+    try t.expectEqual(@as(usize, 1), Fake.syncs);
+    try t.expectEqual(@as(usize, 0), Fake.dtoh_before_sync);
+    try t.expectEqual(@intFromPtr(&Fake.bounce[0]), Fake.dtoh_dst);
+    try t.expectEqualSlices(u8, &Fake.dev_mem, &out);
+    cuda.download_stage.closeDriver(&d);
+    try t.expectEqual(Fake.allocs, Fake.frees);
+}

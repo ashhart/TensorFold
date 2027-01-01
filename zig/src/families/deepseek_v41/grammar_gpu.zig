@@ -166,6 +166,7 @@ pub const Masks = struct {
     st: Staged = .{},
     msg: std.ArrayList(i64) = .empty,
     host: cuda.HostBuffer, // max_rows rows: a staged row's slot is its place in the staged list
+    waiter: cuda.host_wait.Waiter = .{},
 
     /// Every rank, at load: the forward's grammar hook over this rank's part of the vocabulary, its pinned rows.
     pub fn init(gpa: Allocator, f: *fwd.Forward) !*Masks {
@@ -179,6 +180,7 @@ pub const Masks = struct {
     }
 
     pub fn deinit(x: *Masks) void {
+        x.waiter.deinit();
         x.f.grammar = null;
         x.st.deinit(x.gpa);
         x.msg.deinit(x.gpa);
@@ -223,7 +225,7 @@ pub const Masks = struct {
             const dst = host[q.at * row_bytes ..][0 .. q.len * row_bytes];
             try r.d.check(r.d.api.cuMemcpyDtoHAsync_v2(dst.ptr, base + q.row * row_bytes, dst.len, r.stream.handle), "cuMemcpyDtoHAsync");
         }
-        try r.stream.synchronize();
+        try x.waiter.synchronize(r.stream);
         for (rs) |q| for (q.at..q.at + q.len) |i| {
             maskRow(logits[i * x.width ..][0..x.width], x.lo, st.bits.items[i * st.words ..][0..st.words]);
             st.done.items[i] = true;
@@ -231,3 +233,55 @@ pub const Masks = struct {
         for (rs) |q| try cuda.copy_source.enqueue(r.d, base + q.row * row_bytes, host[q.at * row_bytes ..][0 .. q.len * row_bytes], r.stream);
     }
 };
+
+test "DeepSeek grammar Masks: deinit drains WFE waiter before stream destroy" {
+    const abi = cuda.abi;
+    const Fake = struct {
+        var syncs: usize = 0;
+        var host_frees: usize = 0;
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return abi.success;
+        }
+        fn freeHost(_: ?*anyopaque) callconv(.c) abi.Result {
+            host_frees += 1;
+            return abi.success;
+        }
+        fn destroyStream(_: abi.Stream) callconv(.c) abi.Result {
+            destroyed = true;
+            return abi.success;
+        }
+    };
+    Fake.syncs = 0;
+    Fake.host_frees = 0;
+    Fake.destroyed = false;
+    Fake.sync_after_destroy = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuMemFreeHost = Fake.freeHost;
+    d.api.cuStreamDestroy_v2 = Fake.destroyStream;
+    var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x71) };
+    var f: fwd.Forward = undefined;
+    f.grammar = null;
+    const m = try std.testing.allocator.create(Masks);
+    m.* = .{
+        .gpa = std.testing.allocator,
+        .f = &f,
+        .lo = 0,
+        .width = 4,
+        .host = .{ .d = &d, .bytes = @as([*]align(16) u8, @ptrFromInt(16))[0..0] },
+        .waiter = .{ .seq = 2, .refused = true, .pending = stream },
+    };
+    m.deinit();
+    try std.testing.expect(!Fake.destroyed);
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
+    try std.testing.expectEqual(@as(usize, 1), Fake.host_frees);
+    stream.deinit();
+    try std.testing.expect(Fake.destroyed);
+    try std.testing.expectEqual(@as(usize, 2), Fake.syncs);
+    try std.testing.expectEqual(@as(usize, 1), Fake.host_frees);
+    try std.testing.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+}

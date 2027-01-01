@@ -58,6 +58,7 @@ pub const Tts = struct {
     e: *eng.Engine,
     c: *codec_.Codec,
     cs: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     audio_dev: cuda.DeviceBuffer,
     audio_host: []f32,
     max_chunk: usize,
@@ -74,11 +75,13 @@ pub const Tts = struct {
         t.gpa = gpa;
         t.e = e;
         t.max_chunk = @max(max_chunk, 1);
+        t.waiter = .{};
         t.warm_zero = null;
         t.c = try codec_.Codec.load(gpa, io, &e.driver, &e.k, codec_path, .{});
         errdefer t.c.destroy();
         t.cs = try cuda.Stream.init(&e.driver, true);
         errdefer t.cs.deinit();
+        errdefer t.waiter.deinit();
         t.audio_dev = try cuda.DeviceBuffer.alloc(&e.driver, t.max_chunk * codec_.samples_per_frame * 4);
         errdefer t.audio_dev.free();
         t.audio_host = try gpa.alloc(f32, t.max_chunk * codec_.samples_per_frame);
@@ -93,7 +96,7 @@ pub const Tts = struct {
             t.warm_zero = try cuda.DeviceBuffer.alloc(&t.e.driver, frames * W * 4);
             try t.warm_zero.?.fill8(0, t.cs.handle);
             try t.c.decode(t.cs, t.warm_zero.?.ptr, frames, t.audio_dev.ptr);
-            try t.cs.synchronize();
+            try t.waiter.synchronize(t.cs);
             t.warm_zero.?.free();
             t.warm_zero = null;
         }
@@ -109,10 +112,12 @@ pub const Tts = struct {
         errdefer base.gpa.destroy(t);
         t.* = base.*;
         t.e = e;
+        t.waiter = .{};
         t.c = try base.c.fork();
         errdefer t.c.destroy();
         t.cs = try cuda.Stream.init(&e.driver, true);
         errdefer t.cs.deinit();
+        errdefer t.waiter.deinit();
         t.audio_dev = try cuda.DeviceBuffer.alloc(&e.driver, t.max_chunk * codec_.samples_per_frame * 4);
         errdefer t.audio_dev.free();
         t.audio_host = try t.gpa.alloc(f32, t.max_chunk * codec_.samples_per_frame);
@@ -127,6 +132,7 @@ pub const Tts = struct {
         try completion.drain(&.{ .{ .ctx = &t.e.stream, .call = waitStream }, .{ .ctx = &t.e.stream2, .call = waitStream }, .{ .ctx = &t.cs, .call = waitStream } });
     }
     pub fn releaseOwned(t: *Tts) void {
+        t.waiter.deinit();
         if (t.warm_zero) |*b| b.free();
         t.cs.deinit();
         t.gpa.free(t.audio_host);
@@ -160,24 +166,24 @@ pub const Tts = struct {
         while (done < frames.len) {
             const n = @min(t.max_chunk, frames.len - done);
             try t.c.decode(t.cs, fb.ptr + done * W * 4, n, t.audio_dev.ptr);
-            try t.audio_dev.downloadAsync(0, std.mem.sliceAsBytes(out[done * codec_.samples_per_frame ..][0 .. n * codec_.samples_per_frame]), t.cs.handle);
-            try t.cs.synchronize();
+            try t.waiter.synchronize(t.cs);
+            try t.audio_dev.download(0, std.mem.sliceAsBytes(out[done * codec_.samples_per_frame ..][0 .. n * codec_.samples_per_frame]));
             done += n;
         }
     }
 
-    /// Start decoding frames_out rows [from, from + n) asynchronously on the codec stream and queue host copy.
+    /// Start decoding frames_out rows [from, from + n) asynchronously on the codec stream.
     pub fn decodeStart(t: *Tts, from: usize, n: usize) !void {
         std.debug.assert(n > 0 and n <= t.max_chunk);
         try t.c.decode(t.cs, t.e.frames_out + from * W * 4, n, t.audio_dev.ptr);
-        const out = t.audio_host[0 .. n * codec_.samples_per_frame];
-        try t.audio_dev.downloadAsync(0, std.mem.sliceAsBytes(out), t.cs.handle);
     }
 
-    /// Wait for the in-flight codec stream started by `decodeStart` and hand the decoded samples to `sink`.
+    /// Wait for the in-flight codec stream started by `decodeStart`, download via GB10 bounce, and hand to `sink`.
     pub fn decodeFinish(t: *Tts, n: usize, sink: Sink) !void {
-        try t.cs.synchronize();
-        try sink.audio(sink.ctx, t.audio_host[0 .. n * codec_.samples_per_frame]);
+        try t.waiter.synchronize(t.cs);
+        const out = t.audio_host[0 .. n * codec_.samples_per_frame];
+        try t.audio_dev.download(0, std.mem.sliceAsBytes(out));
+        try sink.audio(sink.ctx, out);
     }
 
     /// Decode frames_out rows [from, to) of the current request on the codec stream and hand the samples to the sink.
@@ -198,6 +204,7 @@ pub const CodecOnly = struct {
     driver: cuda.Driver,
     ctx: cuda.Context,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     k: *kern.Kernels,
     c: *codec_.Codec,
     bufs: std.ArrayList(cuda.DeviceBuffer),
@@ -206,6 +213,7 @@ pub const CodecOnly = struct {
         const o = try gpa.create(CodecOnly);
         errdefer gpa.destroy(o);
         o.gpa = gpa;
+        o.waiter = .{};
         o.bufs = .empty;
         o.driver = try cuda.Driver.open();
         errdefer o.driver.close();
@@ -213,6 +221,7 @@ pub const CodecOnly = struct {
         errdefer o.ctx.deinit();
         o.stream = try cuda.Stream.init(&o.driver, true);
         errdefer o.stream.deinit();
+        errdefer o.waiter.deinit();
         o.k = try gpa.create(kern.Kernels);
         errdefer gpa.destroy(o.k);
         o.k.* = try kern.Kernels.load(&o.driver, &o.ctx);
@@ -222,6 +231,7 @@ pub const CodecOnly = struct {
     }
 
     pub fn close(o: *CodecOnly) void {
+        o.waiter.deinit();
         for (o.bufs.items) |*b| b.free();
         o.bufs.deinit(o.gpa);
         o.c.destroy();
@@ -247,13 +257,13 @@ pub const CodecOnly = struct {
 
     /// Waits for the stream, then copies device bytes at `src` out.
     pub fn download(o: *CodecOnly, src: u64, out: []u8) !void {
-        try o.stream.synchronize();
+        try o.waiter.synchronize(o.stream);
         var b: cuda.DeviceBuffer = .{ .d = &o.driver, .ptr = src, .len = out.len, .borrowed = true };
         try b.download(0, out);
     }
 
     pub fn sync(o: *CodecOnly) !void {
-        try o.stream.synchronize();
+        try o.waiter.synchronize(o.stream);
     }
 
     pub fn reset(o: *CodecOnly) !void {
@@ -277,3 +287,78 @@ pub const CodecOnly = struct {
         o.c.probe = p;
     }
 };
+
+test "drama3 Tts.releaseOwned drains WFE waiter strictly before stream destroy" {
+    const t = std.testing;
+    const abi = cuda.abi;
+    const Fake = struct {
+        var mem: [64]u8 align(16) = @splat(0);
+        var syncs: usize = 0;
+        var host_frees: usize = 0;
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var host_free_after_destroy: usize = 0;
+        var syncs_at_destroy: usize = 0;
+        var host_frees_at_destroy: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) abi.Result {
+            out.* = &mem;
+            return abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) abi.Result {
+            if (destroyed) host_free_after_destroy += 1;
+            host_frees += 1;
+            return abi.success;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return abi.success;
+        }
+        fn destroyStream(_: abi.Stream) callconv(.c) abi.Result {
+            syncs_at_destroy = syncs;
+            host_frees_at_destroy = host_frees;
+            destroyed = true;
+            return abi.success;
+        }
+    };
+    Fake.syncs = 0;
+    Fake.host_frees = 0;
+    Fake.destroyed = false;
+    Fake.sync_after_destroy = 0;
+    Fake.host_free_after_destroy = 0;
+    Fake.syncs_at_destroy = 0;
+    Fake.host_frees_at_destroy = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuStreamDestroy_v2 = Fake.destroyStream;
+    const c = try t.allocator.create(codec_.Codec);
+    c.* = undefined;
+    c.gpa = t.allocator;
+    c.owns_weights = false;
+    c.root = null;
+    c.refs = .init(1);
+    c.bufs = .empty;
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x79) };
+    const marker = try cuda.HostBuffer.alloc(&d, 64);
+    const tts = try t.allocator.create(Tts);
+    tts.* = .{
+        .gpa = t.allocator,
+        .e = undefined,
+        .c = c,
+        .cs = stream,
+        .waiter = .{ .buf = marker, .seq = 5, .refused = true, .pending = stream },
+        .audio_dev = .{ .d = &d, .ptr = 0, .len = 0, .borrowed = true },
+        .audio_host = try t.allocator.alloc(f32, 0),
+        .max_chunk = 1,
+    };
+    tts.releaseOwned();
+    try t.expect(Fake.destroyed);
+    try t.expectEqual(@as(usize, 2), Fake.syncs_at_destroy);
+    try t.expectEqual(@as(usize, 2), Fake.syncs);
+    try t.expectEqual(@as(usize, 1), Fake.host_frees_at_destroy);
+    try t.expectEqual(@as(usize, 1), Fake.host_frees);
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+    try t.expectEqual(@as(usize, 0), Fake.host_free_after_destroy);
+}

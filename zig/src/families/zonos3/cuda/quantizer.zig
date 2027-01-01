@@ -58,6 +58,7 @@ pub const Quantizer = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     k: kern.Kernels,
     mod: cuda.Module,
     fns: [names.len]cuda.Function,
@@ -81,6 +82,8 @@ pub const Quantizer = struct {
         q.gpa = gpa;
         q.d = d;
         q.stream = stream;
+        q.waiter = .{};
+        errdefer q.waiter.deinit();
         q.dec = dec;
         q.bufs = .empty;
         q.k = try kern.Kernels.load(d);
@@ -106,6 +109,7 @@ pub const Quantizer = struct {
     }
 
     pub fn destroy(q: *Quantizer) void {
+        q.waiter.deinit();
         q.stream.synchronize() catch {};
         q.freeState();
         q.w.deinit();
@@ -132,8 +136,8 @@ pub const Quantizer = struct {
     }
 
     pub fn download(q: *Quantizer, src: u64, out: []u8) !void {
-        try q.buf(src).downloadAsync(0, out, q.stream.handle);
-        try q.stream.synchronize();
+        try q.waiter.synchronize(q.stream);
+        try cuda.memory.download(q.d, src, out);
     }
 
     fn go(q: *Quantizer, which: F, gx: usize, gy: usize, a: *cuda.Args) !void {
@@ -209,4 +213,92 @@ test "pool: each frame averages a window two frames wide, clipped at the lane's 
     try t.expectApproxEqAbs(@as(f32, 1.0), got[0], 1e-6); // rows 0..2 (the window starts before the lane)
     try t.expectApproxEqAbs(@as(f32, 2.5), got[D], 1e-6); // rows 1..4
     try t.expectApproxEqAbs(@as(f32, 4.5), got[2 * D], 1e-6); // rows 3..6
+}
+
+test "zonos3 Quantizer download stages pageable readback via GB10 bounce and drains WFE waiter before destroy" {
+    const t = std.testing;
+    const abi = cuda.abi;
+    const Fake = struct {
+        var bounce: [64 << 10]u8 align(16) = undefined;
+        var dev_mem: [8]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
+        var dtoh_dst: usize = 0;
+        var syncs: usize = 0;
+        var dtoh_before_sync: usize = 0;
+        var destroyed: bool = false;
+        var sync_after_destroy: usize = 0;
+        var allocs: usize = 0;
+        var frees: usize = 0;
+        fn hostAlloc(out: *?*anyopaque, len: usize, _: c_uint) callconv(.c) abi.Result {
+            if (len != bounce.len) return abi.error_not_ready;
+            allocs += 1;
+            out.* = &bounce[0];
+            return abi.success;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) abi.Result {
+            frees += 1;
+            return abi.success;
+        }
+        fn ctxDev(out: *abi.Device) callconv(.c) abi.Result {
+            out.* = 0;
+            return abi.success;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .integrated) 1 else 0;
+            return abi.success;
+        }
+        fn dtoh(dst: ?*anyopaque, _: abi.DevicePtr, len: usize) callconv(.c) abi.Result {
+            if (syncs == 0) dtoh_before_sync += 1;
+            dtoh_dst = @intFromPtr(dst.?);
+            @memcpy(@as([*]u8, @ptrCast(dst.?))[0..len], dev_mem[0..len]);
+            return abi.success;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            if (destroyed) sync_after_destroy += 1;
+            syncs += 1;
+            return abi.success;
+        }
+        fn destroyStream(_: abi.Stream) callconv(.c) abi.Result {
+            destroyed = true;
+            return abi.success;
+        }
+    };
+    Fake.dtoh_dst = 0;
+    Fake.syncs = 0;
+    Fake.dtoh_before_sync = 0;
+    Fake.destroyed = false;
+    Fake.sync_after_destroy = 0;
+    Fake.allocs = 0;
+    Fake.frees = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuCtxGetDevice = Fake.ctxDev;
+    d.api.cuDeviceGetAttribute = Fake.devAttr;
+    d.api.cuMemcpyDtoH_v2 = Fake.dtoh;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuStreamDestroy_v2 = Fake.destroyStream;
+    cuda.download_stage.closeDriver(&d);
+    defer cuda.download_stage.closeDriver(&d);
+    var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x73) };
+    var q: Quantizer = undefined;
+    q.d = &d;
+    q.stream = stream;
+    q.waiter = .{ .seq = 1, .refused = true, .pending = stream };
+    var out: [8]u8 = @splat(0);
+    try q.download(0x4000, &out);
+    try t.expectEqual(@as(usize, 1), Fake.syncs);
+    try t.expectEqual(@as(usize, 0), Fake.dtoh_before_sync);
+    try t.expectEqual(@intFromPtr(&Fake.bounce[0]), Fake.dtoh_dst);
+    try t.expectEqualSlices(u8, &Fake.dev_mem, &out);
+    q.waiter.pending = stream;
+    q.waiter.deinit();
+    try t.expect(!Fake.destroyed);
+    try t.expectEqual(@as(usize, 2), Fake.syncs);
+    try t.expect(q.waiter.pending == null);
+    stream.deinit();
+    try t.expect(Fake.destroyed);
+    try t.expectEqual(@as(usize, 3), Fake.syncs);
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
+    cuda.download_stage.closeDriver(&d);
+    try t.expectEqual(Fake.allocs, Fake.frees);
 }
