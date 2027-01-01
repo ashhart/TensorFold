@@ -44,6 +44,7 @@ pub const Encoder = struct {
     g: vit.Gemms,
     scratch: cuda.DeviceBuffer,
     stage: cuda.copy_source.Stage,
+    waiter: cuda.host_wait.Waiter = .{},
     b: Buffers,
     bytes: u64, // on the device: weights, scratch and the Linears' workspace
 
@@ -89,6 +90,7 @@ pub const Encoder = struct {
     }
 
     pub fn deinit(e: *Encoder) void {
+        e.waiter.deinit();
         e.stage.deinit();
         e.scratch.free();
         e.g.deinit();
@@ -171,11 +173,12 @@ pub const Encoder = struct {
         try named(dump, s, "spk.w{d}.preds", .{i}, b.preds + 4 * (base + win.lo) * c.speakers, 0, win.hi - win.lo, c.speakers, c.speakers, .f32);
         if (!carry) return;
         // the state update reads the call's predictions on the host: a readback a window
-        try s.synchronize();
-        const p = try e.gpa.alloc(f32, n * c.speakers);
-        defer e.gpa.free(p);
-        try e.scratch.download(b.preds - e.scratch.ptr, std.mem.sliceAsBytes(p));
-        const next = try speaker.update(e.gpa, &c, st, p, win.lo, win.hi);
+        try e.waiter.synchronize(s);
+        var stack_preds: [spk_rows * 4]f32 = undefined;
+        const preds = try predsSlice(e.gpa, &stack_preds, n * c.speakers);
+        defer if (preds.heap) e.gpa.free(preds.buf);
+        try e.scratch.download(b.preds - e.scratch.ptr, std.mem.sliceAsBytes(preds.buf));
+        const next = try speaker.update(e.gpa, &c, st, preds.buf, win.lo, win.hi);
         var r: usize = 0;
         while (r < next.cache_len) {
             var run: usize = 1;
@@ -284,8 +287,72 @@ fn named(dump: ?Dump, s: cuda.Stream, comptime fmt: []const u8, args: anytype, a
     try d.put(d.ctx, s, try std.fmt.bufPrint(&buf, fmt, args), at, row0, rows_, cols, ld, kind);
 }
 
+fn predsSlice(gpa: Allocator, stack: []f32, count: usize) !struct { buf: []f32, heap: bool } {
+    if (count <= stack.len) return .{ .buf = stack[0..count], .heap = false };
+    return .{ .buf = try gpa.alloc(f32, count), .heap = true };
+}
+
 test "nemo audio encoder: scratch rows cover the largest calls" {
     try std.testing.expectEqual(@as(usize, 600), asr_rows);
     try std.testing.expectEqual(@as(usize, 828), spk_rows);
     try std.testing.expect(spk_rows <= @import("kernels.zig").attention_rows and spk_rows <= weights.rope_rows);
+}
+
+test "nemo audio encoder: speaker predictions use zero-alloc stack fast path and waiter destroys before stream" {
+    const t = std.testing;
+    var stack: [spk_rows * 4]f32 = undefined;
+    const fast = try predsSlice(t.failing_allocator, &stack, spk_rows * 4);
+    try t.expect(!fast.heap);
+    try t.expectEqual(spk_rows * 4, fast.buf.len);
+    const wide = try predsSlice(t.allocator, &stack, spk_rows * 4 + 1);
+    defer t.allocator.free(wide.buf);
+    try t.expect(wide.heap);
+    try t.expectEqual(spk_rows * 4 + 1, wide.buf.len);
+
+    const Fake = struct {
+        var stream_destroyed: bool = false;
+        var host_freed: bool = false;
+        var sync_calls: usize = 0;
+        var sync_after_destroy: usize = 0;
+        var marker: [64]u8 align(16) = @splat(0);
+
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &marker;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            if (stream_destroyed) sync_after_destroy += 1;
+            host_freed = true;
+            return 0;
+        }
+        fn streamDestroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            stream_destroyed = true;
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (stream_destroyed) sync_after_destroy += 1;
+            sync_calls += 1;
+            return 0;
+        }
+    };
+    Fake.stream_destroyed = false;
+    Fake.host_freed = false;
+    Fake.sync_calls = 0;
+    Fake.sync_after_destroy = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuStreamDestroy_v2 = Fake.streamDestroy;
+    d.api.cuStreamSynchronize = Fake.sync;
+    var s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x222) };
+    var w: cuda.host_wait.Waiter = .{};
+    try w.synchronize(s);
+    w.buf = try cuda.HostBuffer.alloc(&d, 64);
+    w.pending = s;
+    w.deinit();
+    try t.expect(Fake.host_freed);
+    try t.expectEqual(@as(usize, 2), Fake.sync_calls);
+    try t.expect(!Fake.stream_destroyed);
+    s.deinit();
+    try t.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
 }

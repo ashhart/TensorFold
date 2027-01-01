@@ -28,6 +28,7 @@ pub const Round = struct {
     results_dev: cuda.DeviceBuffer,
     stage: cuda.HostBuffer,
     out: cuda.HostBuffer,
+    waiter: cuda.host_wait.Waiter = .{},
 
     pub fn init(d: *const cuda.Driver) !Round {
         var mod = try cuda.Module.load(d, cuda.kernels.tree_round);
@@ -51,6 +52,7 @@ pub const Round = struct {
     }
 
     pub fn deinit(self: *Round) void {
+        self.waiter.deinit();
         self.stage_dev.free();
 
         self.results_dev.free();
@@ -87,7 +89,7 @@ pub const Round = struct {
         try self.stage_dev.uploadAsync(0, self.stage.bytes[0..stage_bytes], stream);
         try self.k.match(e.stream, e.tables.ptr + E.Engine.ids_at, self.stage_dev.ptr + most_verify * @sizeOf(Pick), self.stage_dev.ptr, 0, self.stage_dev.ptr + stage_bytes - windows.len * @sizeOf(Tree), self.results_dev.ptr, e.g.vocab, windows.len);
         try self.results_dev.downloadAsync(0, self.out.bytes[0 .. results.len * @sizeOf(Result)], stream);
-        try e.stream.synchronize();
+        try self.waiter.synchronize(e.stream);
 
         for (windows, out, results) |w, o, res| {
             if (!verified(&res, @intCast(w.rows()), e.g.vocab)) continue; // the window keeps its drawn picks
@@ -112,4 +114,73 @@ test "the round's staging and results match the kernels' layouts at the widest s
     try std.testing.expectEqual(@as(usize, 20), @sizeOf(Tree));
     try std.testing.expectEqual(@as(usize, 168), @sizeOf(Result));
     try std.testing.expectEqual(@as(usize, 168), @offsetOf(Result, "tokens") + 64);
+}
+
+test "Qwen tree round: waiter drains pending marker strictly before stream teardown" {
+    const Fake = struct {
+        var stream_destroyed: bool = false;
+        var host_freed: usize = 0;
+        var sync_calls: usize = 0;
+        var sync_after_destroy: usize = 0;
+        var slots: [3][64]u8 align(16) = @splat(@splat(0));
+        var next_slot: usize = 0;
+
+        fn streamDestroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            stream_destroyed = true;
+            return 0;
+        }
+        fn memFree(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn hostAlloc(out: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = &slots[next_slot];
+            next_slot += 1;
+            return 0;
+        }
+        fn hostFree(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            if (stream_destroyed) sync_after_destroy += 1;
+            host_freed += 1;
+            return 0;
+        }
+        fn modUnload(_: cuda.abi.Module) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            if (stream_destroyed) sync_after_destroy += 1;
+            sync_calls += 1;
+            return 0;
+        }
+    };
+    Fake.stream_destroyed = false;
+    Fake.host_freed = 0;
+    Fake.sync_calls = 0;
+    Fake.sync_after_destroy = 0;
+    Fake.next_slot = 0;
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuStreamDestroy_v2 = Fake.streamDestroy;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuMemFree_v2 = Fake.memFree;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemFreeHost = Fake.hostFree;
+    d.api.cuModuleUnload = Fake.modUnload;
+
+    var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x100) };
+    var r: Round = .{
+        .mod = .{ .d = &d, .handle = @ptrFromInt(0x300) },
+        .k = undefined,
+        .stage_dev = .{ .d = &d, .ptr = 0, .len = 0, .borrowed = true },
+        .results_dev = .{ .d = &d, .ptr = 0, .len = 0, .borrowed = true },
+        .stage = try cuda.HostBuffer.alloc(&d, 16),
+        .out = try cuda.HostBuffer.alloc(&d, 16),
+    };
+    try r.waiter.synchronize(stream);
+    r.waiter.buf = try cuda.HostBuffer.alloc(&d, 64);
+    r.waiter.pending = stream;
+    r.deinit();
+    try std.testing.expectEqual(@as(usize, 2), Fake.sync_calls);
+    try std.testing.expectEqual(@as(usize, 3), Fake.host_freed);
+    try std.testing.expect(!Fake.stream_destroyed);
+    stream.deinit();
+    try std.testing.expect(Fake.stream_destroyed);
+    try std.testing.expectEqual(@as(usize, 0), Fake.sync_after_destroy);
 }
