@@ -16,7 +16,7 @@ pub fn stage(f: *const fw.Forward, ids: []const i32) !void {
             r.st.pending = R;
             r.st.prompt = r.b.prefill;
         } else try shared.begin(r, R, f.stream);
-        if (r.w.table) |*t| t.ahead(ids);
+        if (r.w.table) |*t| try t.send(f.d, ids, 0, f.stream);
         try cuda.copy_source.enqueue(f.d, r.b.ids, std.mem.sliceAsBytes(ids), f.stream);
     }
 }

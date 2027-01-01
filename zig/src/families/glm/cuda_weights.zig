@@ -48,8 +48,8 @@ pub const Weights = struct {
     gpa: std.mem.Allocator,
     config: cfg.Config,
     share: shard.Share,
-    embed: u64 = 0, // bf16 [vocab][dims]
-    table: ?@import("cuda_embed_file.zig").Table = null, // left in its file: `embed` is its address
+    embed: u64 = 0, // bf16 [vocab][dims]; 0 with `table`
+    table: ?@import("cuda_embed_file.zig").Table = null, // left in its file
     layers: []Layer = &.{},
     norm: glue.Norm = .{ .bf16 = 0 },
     head: projection.Proj = .{ .bf16 = 0 }, // [share.vocab][dims]: bf16, or MXFP8 for the lane
@@ -510,7 +510,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     const embedding = try L.get("embed_tokens.weight", .{});
     try validateEmbedding(embedding, L.w.config);
     if (tools.embed_file) w.table = @import("cuda_embed_file.zig").find(d, L.ck, L.last, embedding);
-    if (w.table) |*t| w.embed = t.address() else {
+    if (w.table) |*t| try t.room(gpa, d, 2 * @import("cuda_state.zig").prefill_rows) else {
         try L.whole(embedding, .bf16);
         w.embed = try L.put("embed", .{});
     }

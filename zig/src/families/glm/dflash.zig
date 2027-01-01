@@ -344,7 +344,7 @@ fn badCandidate(words: []const i32) bool {
 
 fn uploadIds(dr: *const Drafter, e: anytype, ids: []const i32) !void {
     try @import("cuda_forward.zig").checkTokenIds(ids, e.c.vocab);
-    if (e.w.table) |*t| t.ahead(ids);
+    if (e.w.table) |*t| try t.send(e.d, ids, 0, e.stream);
     try block.upload(dr, e, dr.ids, std.mem.sliceAsBytes(ids));
 }
 

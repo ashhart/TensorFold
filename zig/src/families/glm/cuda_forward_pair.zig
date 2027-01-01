@@ -1,6 +1,6 @@
 //! A paired prompt step's pass (TF_GLM_PROMPT_PAIR): two chunks site by site, each one's exchanges under the other's.
 const trace = @import("cuda_prefill_trace.zig");
-const glue = @import("cuda_glue.zig");
+const embed_file = @import("cuda_embed_file.zig");
 const latent = @import("cuda_latent.zig");
 const fw = @import("cuda_forward.zig");
 const pieces = @import("cuda_forward_pieces.zig");
@@ -26,7 +26,7 @@ pub fn pairBody(a: *const Forward, b: *const Forward, ra: usize, rb: usize, fina
         const c = &f.ranks[0].w.config;
         for (f.ranks) |r| {
             if (r.segs.len > 0 or !r.b.prefill or R == 0 or R > r.b.rows) return error.BadPair;
-            try glue.embedB16(f.set(), f.stream, r.b.ids, r.w.embed, r.b.x, R, c.hidden, c.hc);
+            try embed_file.embed(f.set(), f.stream, r.w, r.b.ids, if (i == 0) 0 else ra, r.b.x, R, c.hidden, c.hc);
         }
         if (f.images) |im| {
             const image_stamp = trace.span(f.stream, .image_splice);

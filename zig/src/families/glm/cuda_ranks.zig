@@ -33,7 +33,7 @@ pub const Settings = struct {
     kv_ranks: bool = false, // TF_GLM_KV_RANKS=1: one sequence's latent rows over the ranks (cuda_kv_ranks.zig)
     kv_ranks_poison: bool = false, // the checks': NaN bytes under every gather of them (no variable sets it)
     dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS=1: DSA output shards, Flash over two tiled ranks or full GLM over three
-    embed_file: bool = true, // TF_GLM_EMBED_FILE: the token table read from its file where the GPU can (cuda_embed_file.zig), each rank for itself
+    embed_file: bool = true, // TF_GLM_EMBED_FILE: the token table left in its file (cuda_embed_file.zig), each rank for itself
     heat: ?heat.Bands = null, // TF_HEAT_HIGH and TF_HEAT_LOW (upstream's names): a prompt chunk waits on every rank's hottest zone
     layers: u32 = 0, // TF_GLM_LAYERS: the first this many layers only, a thin model for one-GPU checks (0: all)
     dense_bits: u8 = 16, // TF_GLM_DENSE_BITS: the dense linears packed at load to 4, 6 or 8 bits (16: bf16)

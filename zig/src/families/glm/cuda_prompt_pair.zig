@@ -163,7 +163,7 @@ test "a prompt step takes the next chunk when it holds min_rows or more and no k
 fn uploadIds(pair: *const Pair, e: anytype, ids_a: []const i32, ids_b: []const i32) !void {
     try fw.checkTokenIds(ids_a, e.c.vocab);
     try fw.checkTokenIds(ids_b, e.c.vocab);
-    if (e.w.table) |*t| for ([_][]const i32{ ids_a, ids_b }) |ids| t.ahead(ids);
+    if (e.w.table) |*t| for ([_][]const i32{ ids_a, ids_b }, [_]usize{ 0, ids_a.len }) |ids, at| try t.send(e.d, ids, at, e.stream);
     try cuda.copy_source.enqueue(e.d, e.bp.ids, std.mem.sliceAsBytes(ids_a), e.stream);
     try cuda.copy_source.enqueue(e.d, pair.bp.ids, std.mem.sliceAsBytes(ids_b), e.stream);
 }
