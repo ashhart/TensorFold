@@ -11,20 +11,20 @@ struct Tfq5gItem {
 };
 
 __device__ __forceinline__ Tfq5gItem tfq5g_item(
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+    const int32_t* items, const int32_t* counts, const int32_t* members,
     uint32_t experts, uint32_t pick_stride, uint32_t top_k, uint32_t out_slot_stride,
     uint32_t* s_row, uint32_t* s_slot, uint32_t* s_out
 ) {
     uint32_t it = blockIdx.y;
-    if (static_cast<int32_t>(it) >= __ldg(counts)) return {-1, 0u};
-    int32_t eid = __ldg(items + 3u * it);
-    uint32_t first = static_cast<uint32_t>(__ldg(items + 3u * it + 1u));
-    uint32_t raw = min(static_cast<uint32_t>(__ldg(items + 3u * it + 2u)), kTfq5gRows);
+    if (static_cast<int32_t>(it) >= counts[0]) return {-1, 0u};
+    int32_t eid = items[3u * it];
+    uint32_t first = static_cast<uint32_t>(items[3u * it + 1u]);
+    uint32_t raw = min(static_cast<uint32_t>(items[3u * it + 2u]), kTfq5gRows);
     if (eid < 0 || static_cast<uint32_t>(eid) >= experts || raw == 0u) return {-1, 0u};
     __shared__ uint32_t s_nb;
     uint32_t tid = threadIdx.x;
     if (tid < 32u) {
-        uint32_t pair = tid < raw ? static_cast<uint32_t>(__ldg(members + first + tid)) : 0u;
+        uint32_t pair = tid < raw ? static_cast<uint32_t>(members[first + tid]) : 0u;
         uint32_t row = pair / pick_stride, s = pair - row * pick_stride;
         bool ok = tid < raw && s < top_k;
         uint32_t mask = __ballot_sync(0xFFFFFFFFu, ok), at = __popc(mask & ((1u << tid) - 1u));
@@ -49,7 +49,7 @@ __device__ __forceinline__ void tfq5g_zero_tail(float* s_x, uint32_t nb) {
 
 // su * x -> FWHT-128 for an input block of the item's rows into s_x, each quad lane's 2t, 2t+1, 2t+8, 2t+9 adjacent.
 __device__ __forceinline__ void tfq5g_rotate(
-    const void* __restrict__ x, uint64_t ldx, const uint32_t* s_row, uint32_t nb, uint32_t col0,
+    const void* x, uint64_t ldx, const uint32_t* s_row, uint32_t nb, uint32_t col0,
     const uint16_t* __restrict__ su_sv, uint32_t su_off, bool has_su, uint32_t in_f32, float* s_x,
     uint32_t warp, uint32_t lane
 ) {
@@ -117,7 +117,7 @@ __device__ __forceinline__ void tfq5g_block_dispatch(
 
 // The rows' sums over input blocks [bc0, bc1), rotating the next block into s_x's other half, then the two shuffles.
 __device__ __forceinline__ void tfq5g_span(
-    const void* __restrict__ x, uint64_t ldx, const uint32_t* s_row, uint32_t nb, uint32_t bc0, uint32_t bc1,
+    const void* x, uint64_t ldx, const uint32_t* s_row, uint32_t nb, uint32_t bc0, uint32_t bc1,
     const uint16_t* __restrict__ su_sv, uint32_t su_off, bool has_su, uint32_t in_f32, uint32_t rate_x2,
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc, const uint16_t* __restrict__ s_lut,
     float* s_x, uint32_t warp, uint32_t lane, float (&lo)[kTfq5gRows], float (&hi)[kTfq5gRows]
@@ -146,11 +146,13 @@ __device__ __forceinline__ void tfq5g_span(
 extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_gu_grouped(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ x,
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+    const uint16_t* __restrict__ lut_f16, const void* x,
+    const int32_t* items, const int32_t* counts, const int32_t* members,
     float* __restrict__ sums, uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t x_stride, uint32_t nsplit, uint32_t flags
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ alignas(16) uint16_t s_lut[2048];
     __shared__ alignas(16) float s_x[2 * kTfq5gRows * 128];
     __shared__ alignas(16) float s_tot[kTfq5gRows * 128];
@@ -198,10 +200,12 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_gu_grouped(
 // Ends gate/up sums as tf_tfq5_moe_gu_swiglu does into act[slot][inter]; zeroes ey rows of pairs without an expert.
 extern "C" __global__ __launch_bounds__(32) void tf_tfq5_moe_finish_grouped(
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const int32_t* __restrict__ picks, const float* __restrict__ sums, float* __restrict__ act, void* __restrict__ ey,
+    const int32_t* picks, const float* sums, float* __restrict__ act, void* __restrict__ ey,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k, uint32_t pick_stride,
     uint32_t out_slot_stride, uint32_t act_mode, float param0, float param1, uint32_t flags
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     uint32_t br = blockIdx.x, slot_flat = blockIdx.y, lane = threadIdx.x;
     uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
     int32_t eid = picks[static_cast<uint64_t>(row) * pick_stride + s];
@@ -236,11 +240,13 @@ extern "C" __global__ __launch_bounds__(32) void tf_tfq5_moe_finish_grouped(
 extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_down_grouped(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const float* __restrict__ act,
-    const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members,
+    const uint16_t* __restrict__ lut_f16, const float* act,
+    const int32_t* items, const int32_t* counts, const int32_t* members,
     void* __restrict__ ey, uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t out_slot_stride, uint32_t flags
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ alignas(16) uint16_t s_lut[2048];
     __shared__ alignas(16) float s_x[2 * kTfq5gRows * 128];
     __shared__ uint32_t s_row[kTfq5gRows], s_slot[kTfq5gRows], s_out[kTfq5gRows];

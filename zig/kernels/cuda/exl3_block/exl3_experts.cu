@@ -8,15 +8,15 @@
 
 #include "experts_grouped.cuh"
 #include "common/cp_async.cuh"
+#include "common/qmm_frag.cuh"
 
 namespace tf_exl3_experts {
 
 constexpr float HAD_SCALE = 0.08838834764831845f;   // 1 / sqrt(128)
 
-// Vectorized 128-bit streaming load for single-use split-K partials Z (evict_first on Hopper+).
+// Vectorized 128-bit coherent load for predecessor-written split-K partials Z.
 __device__ __forceinline__ float4 ld_z4_evict_first(const float* p) {
-    const uint4 u = tf_common::ld_nc_evict_first(reinterpret_cast<const uint4*>(p));
-    return make_float4(__uint_as_float(u.x), __uint_as_float(u.y), __uint_as_float(u.z), __uint_as_float(u.w));
+    return *reinterpret_cast<const float4*>(p);
 }
 
 // Vectorized 64-bit streaming load for four FP16 Hadamard scale values (evict_first on Hopper+).
@@ -42,9 +42,11 @@ __device__ __forceinline__ void store4_f2h(half* p, const float (&v)[4], float s
 constexpr int GROUP_THREADS = 1024;
 constexpr int GROUP_PER_THREAD = 4;
 
-__global__ void __launch_bounds__(GROUP_THREADS) group_kernel(const int* __restrict__ pick, int* __restrict__ uids,
+__global__ void __launch_bounds__(GROUP_THREADS) group_kernel(const int* pick, int* __restrict__ uids,
                                                               int* __restrict__ ucount, int* __restrict__ members,
                                                               int R, int slots, int E, int maxm) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     extern __shared__ int sh_pick[];
     __shared__ int warp_tot[GROUP_THREADS / 32];
     const int n = R * slots;
@@ -132,9 +134,11 @@ __device__ __forceinline__ void load4_in_evict_last(const TIN* p, float (&out)[4
 
 // Program (member row, 128-block of K, matrix): Xh = fp16((x * suh) @ H) for gate and up of every routed slot.
 template <typename TIN>
-__global__ void rot_in_kernel(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
+__global__ void rot_in_kernel(const TIN* x, int x_stride, const int* pick,
                               const half* __restrict__ suh0, const half* __restrict__ suh1, half* __restrict__ out0,
                               half* __restrict__ out1, int K, int slots, int E) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int p = blockIdx.x, blk = blockIdx.y, mat = blockIdx.z;
     const int row = p / slots;
     const int e = pick[p];
@@ -155,10 +159,12 @@ __global__ void rot_in_kernel(const TIN* __restrict__ x, int x_stride, const int
 __device__ __forceinline__ float bf16r(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 
 // Program (row, 128-block of width): ordered splits, rotate, * svh, SwiGLU (0: bf16 roundings, 1: fp32), act -> Xd.
-__global__ void gateup_epilogue_kernel(const float* __restrict__ Z, const int* __restrict__ pick,
+__global__ void gateup_epilogue_kernel(const float* Z, const int* pick,
                                        const half* __restrict__ svh_g, const half* __restrict__ svh_u,
                                        const half* __restrict__ suh_d, half* __restrict__ xd, int P, int N, int SK,
                                        int E, float limit, int act_mode) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int p = blockIdx.x, blk = blockIdx.y;
     const int e = pick[p];
     if (e < 0 || e >= E) return;
@@ -196,9 +202,11 @@ __global__ void gateup_epilogue_kernel(const float* __restrict__ Z, const int* _
 }
 
 // Program (member row, 128-block of the model width): Y = (splits summed in order) @ H * svh_d, fp32.
-__global__ void down_epilogue_kernel(const float* __restrict__ Z, const int* __restrict__ pick,
+__global__ void down_epilogue_kernel(const float* Z, const int* pick,
                                      const half* __restrict__ svh_d, float* __restrict__ y, int P, int D, int SK,
                                      int E) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int p = blockIdx.x, blk = blockIdx.y;
     const int e = pick[p];
     if (e < 0 || e >= E) return;
@@ -218,8 +226,10 @@ __global__ void down_epilogue_kernel(const float* __restrict__ Z, const int* __r
 }
 
 // out[r][d] = sum over slots in order of wts[r][k] * y[r * slots + k][d] (fp32, fma chain from 0).
-__global__ void combine_kernel(const float* __restrict__ y, const float* __restrict__ wts, float* __restrict__ out,
+__global__ void combine_kernel(const float* y, const float* wts, float* __restrict__ out,
                                int D, int slots) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int r = blockIdx.x;
     const int d = blockIdx.y * blockDim.x + threadIdx.x;
     if (d >= D) return;
@@ -229,8 +239,10 @@ __global__ void combine_kernel(const float* __restrict__ y, const float* __restr
 }
 
 // out[r][d] (bf16) = RNE(combine_kernel's chain + sy[r][d]): combine_kernel and add_bf16_kernel in one pass
-__global__ void combine_add_kernel(const float* __restrict__ y, const float* __restrict__ wts,
-                                   const float* __restrict__ sy, __nv_bfloat16* __restrict__ out, int D, int slots) {
+__global__ void combine_add_kernel(const float* y, const float* wts,
+                                   const float* sy, __nv_bfloat16* __restrict__ out, int D, int slots) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int r = blockIdx.x;
     const int d = (blockIdx.y * blockDim.x + threadIdx.x) * 4;
     if (d >= D) return;
@@ -266,10 +278,12 @@ __device__ __forceinline__ void store4_out(__nv_bfloat16* o, const float (&acc)[
 
 // OutT bf16: the fp32 sum rounded to nearest even as it is stored (same bits as fp32 out then to bfloat16)
 template <typename OutT>
-__global__ void down_combine_kernel(const float* __restrict__ Z, const int* __restrict__ pick,
+__global__ void down_combine_kernel(const float* Z, const int* pick,
                                     const half* __restrict__ svh_d, float* __restrict__ y,
-                                    const float* __restrict__ wts, OutT* __restrict__ out, int P, int D, int SK,
+                                    const float* wts, OutT* __restrict__ out, int P, int D, int SK,
                                     int E, int slots) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ float4 part[32][32];                 // [slot][lane]: the slot's 4 outputs of the lane
     const int r = blockIdx.x, blk = blockIdx.y;
     const int k = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -339,15 +353,15 @@ template __global__ void tf_exl3x::dequant_kernel<2, 14>(const uint32_t* __restr
 template __global__ void tf_exl3x::dequant_kernel<2, 15>(const uint32_t* __restrict__, half* __restrict__, int, int);
 template __global__ void tf_exl3x::dequant_kernel<2, 16>(const uint32_t* __restrict__, half* __restrict__, int, int);
 // down_combine_kernel at both outputs the binding takes (fp32, bf16: TF_DSV41_MOE_BF16)
-template __global__ void tf_exl3_experts::down_combine_kernel<float>(const float* __restrict__, \
-    const int* __restrict__, const half* __restrict__, float* __restrict__, const float* __restrict__, \
+template __global__ void tf_exl3_experts::down_combine_kernel<float>(const float*, \
+    const int*, const half* __restrict__, float* __restrict__, const float*, \
     float* __restrict__, int, int, int, int, int);
-template __global__ void tf_exl3_experts::down_combine_kernel<__nv_bfloat16>(const float* __restrict__, \
-    const int* __restrict__, const half* __restrict__, float* __restrict__, const float* __restrict__, \
+template __global__ void tf_exl3_experts::down_combine_kernel<__nv_bfloat16>(const float*, \
+    const int*, const half* __restrict__, float* __restrict__, const float*, \
     __nv_bfloat16* __restrict__, int, int, int, int, int);
 // rot_in_kernel for both inputs the binding takes
-template __global__ void tf_exl3_experts::rot_in_kernel<__nv_bfloat16>(const __nv_bfloat16* __restrict__, int, \
-    const int* __restrict__, const half* __restrict__, const half* __restrict__, half* __restrict__, \
+template __global__ void tf_exl3_experts::rot_in_kernel<__nv_bfloat16>(const __nv_bfloat16*, int, \
+    const int*, const half* __restrict__, const half* __restrict__, half* __restrict__, \
     half* __restrict__, int, int, int);
-template __global__ void tf_exl3_experts::rot_in_kernel<half>(const half* __restrict__, int, const int* __restrict__, \
+template __global__ void tf_exl3_experts::rot_in_kernel<half>(const half*, int, const int*, \
     const half* __restrict__, const half* __restrict__, half* __restrict__, half* __restrict__, int, int, int);

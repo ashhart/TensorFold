@@ -26,7 +26,7 @@ __device__ __forceinline__ uint32_t dequant_pair_fast_bf162(uint32_t packed_byte
 
 // Asynchronous 64x64 BF16 tile load into XOR-swizzled SMEM (128 threads = 4 cp16z/thread, 0 bank conflicts).
 __device__ __forceinline__ void cp_x_m64_k64(
-    uint16_t (*s_x)[64], const uint16_t* __restrict__ x, int m_base, int M, int K, int k_off) {
+    uint16_t (*s_x)[64], const uint16_t* x, int m_base, int M, int K, int k_off) {
     const int tid = threadIdx.x;
     const int c_vec = tid & 7;
     const int r_step = tid >> 3;
@@ -55,9 +55,11 @@ __device__ __forceinline__ void load_a_m64_swz(
 
 // 4-warp (1x4) BM=64 x BN=64 prefill GEMM: grid.x = M_tiles, grid.y = N_tiles (16 KiB SMEM, 0-spill, 0-ULP).
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_q4_gemm_mma_m64(const uint16_t* __restrict__ x, const uint32_t* __restrict__ w_mma,
+tf_mg_q4_gemm_mma_m64(const uint16_t* x, const uint32_t* __restrict__ w_mma,
                       const uint32_t* __restrict__ w_so, void* __restrict__ out,
                       int M, int N, int K, int out_f32, int splits) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ uint16_t s_x[2][64][64];
     const int warp = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
@@ -85,8 +87,8 @@ tf_mg_q4_gemm_mma_m64(const uint16_t* __restrict__ x, const uint32_t* __restrict
     mg_q4::cp_x_m64_k64(s_x[0], x, m_base, M, K, grp0 << 8);
     uint32_t so0_c = (n0 < N) ? __ldg(w_so + (gbase0 + n_tile0) * 8 + g) : 0u;
     uint32_t so1_c = (n1 < N) ? __ldg(w_so + (gbase0 + n_tile1) * 8 + g) : 0u;
-    uint4 w0_c = (n0 < N) ? __ldg(w_v4 + (gbase0 + n_tile0) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
-    uint4 w1_c = (n1 < N) ? __ldg(w_v4 + (gbase0 + n_tile1) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 w0_c = (n0 < N) ? tf_common::ld_nc_evict_first(w_v4 + (gbase0 + n_tile0) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 w1_c = (n1 < N) ? tf_common::ld_nc_evict_first(w_v4 + (gbase0 + n_tile1) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
     tf_common::cp_wait<0>();
     __syncthreads();
 
@@ -102,8 +104,8 @@ tf_mg_q4_gemm_mma_m64(const uint16_t* __restrict__ x, const uint32_t* __restrict
             const int ngrp = grp0 + ((ci + 1) >> 2);
             const int nhalf = ((ci + 1) >> 1) & 1;
             const int64_t ngb = static_cast<int64_t>(ngrp) * n_tiles;
-            if (n0 < N) w0_n = __ldg(w_v4 + (ngb + n_tile0) * 64 + nhalf * 32 + lane);
-            if (n1 < N) w1_n = __ldg(w_v4 + (ngb + n_tile1) * 64 + nhalf * 32 + lane);
+            if (n0 < N) w0_n = tf_common::ld_nc_evict_first(w_v4 + (ngb + n_tile0) * 64 + nhalf * 32 + lane);
+            if (n1 < N) w1_n = tf_common::ld_nc_evict_first(w_v4 + (ngb + n_tile1) * 64 + nhalf * 32 + lane);
             if (nhalf == 0) {
                 if (n0 < N) so0_n = __ldg(w_so + (ngb + n_tile0) * 8 + g);
                 if (n1 < N) so1_n = __ldg(w_so + (ngb + n_tile1) * 8 + g);
@@ -162,10 +164,12 @@ tf_mg_q4_gemm_mma_m64(const uint16_t* __restrict__ x, const uint32_t* __restrict
 
 // 4-warp BM=64 x BN=32 fused gate+up+SwiGLU prefill kernel (16 KiB SMEM, 0-spill).
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_q4_gate_up_swiglu_m64(const uint16_t* __restrict__ x,
+tf_mg_q4_gate_up_swiglu_m64(const uint16_t* x,
                             const uint32_t* __restrict__ w_gate, const uint32_t* __restrict__ so_gate,
                             const uint32_t* __restrict__ w_up, const uint32_t* __restrict__ so_up,
                             uint16_t* __restrict__ out, int M, int N, int K) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ uint16_t s_x[2][64][64];
     const int warp = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
@@ -187,8 +191,8 @@ tf_mg_q4_gate_up_swiglu_m64(const uint16_t* __restrict__ x,
     mg_q4::cp_x_m64_k64(s_x[0], x, m_base, M, K, 0);
     uint32_t sog_c = (n0 < N) ? __ldg(so_gate + n_tile * 8 + g) : 0u;
     uint32_t sou_c = (n0 < N) ? __ldg(so_up + n_tile * 8 + g) : 0u;
-    uint4 wg_c = (n0 < N) ? __ldg(wg_v4 + n_tile * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
-    uint4 wu_c = (n0 < N) ? __ldg(wu_v4 + n_tile * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 wg_c = (n0 < N) ? tf_common::ld_nc_evict_first(wg_v4 + n_tile * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 wu_c = (n0 < N) ? tf_common::ld_nc_evict_first(wu_v4 + n_tile * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
     tf_common::cp_wait<0>();
     __syncthreads();
 
@@ -205,8 +209,8 @@ tf_mg_q4_gate_up_swiglu_m64(const uint16_t* __restrict__ x,
             const int nhalf = ((ci + 1) >> 1) & 1;
             const int64_t idx = static_cast<int64_t>(ngrp) * n_tiles + n_tile;
             if (n0 < N) {
-                wg_n = __ldg(wg_v4 + idx * 64 + nhalf * 32 + lane);
-                wu_n = __ldg(wu_v4 + idx * 64 + nhalf * 32 + lane);
+                wg_n = tf_common::ld_nc_evict_first(wg_v4 + idx * 64 + nhalf * 32 + lane);
+                wu_n = tf_common::ld_nc_evict_first(wu_v4 + idx * 64 + nhalf * 32 + lane);
                 if (nhalf == 0) {
                     sog_n = __ldg(so_gate + idx * 8 + g);
                     sou_n = __ldg(so_up + idx * 8 + g);
@@ -272,12 +276,14 @@ tf_mg_q4_gate_up_swiglu_m64(const uint16_t* __restrict__ x,
 
 // 4-warp BM=64 x BN=64 fused Q+K+V+Gate prefill/split-K kernel (16 KiB SMEM, 0-spill, 0-ULP vs qkvg_mma).
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_q4_qkvg_m64(const uint16_t* __restrict__ x,
+tf_mg_q4_qkvg_m64(const uint16_t* x,
                   const uint32_t* __restrict__ wq, const uint32_t* __restrict__ soq, uint16_t* __restrict__ oq, int Nq,
                   const uint32_t* __restrict__ wk, const uint32_t* __restrict__ sok, uint16_t* __restrict__ ok, int Nk,
                   const uint32_t* __restrict__ wv, const uint32_t* __restrict__ sov, uint16_t* __restrict__ ov, int Nv,
                   const uint32_t* __restrict__ wg, const uint32_t* __restrict__ sog, uint16_t* __restrict__ og, int Ng,
                   float* __restrict__ sk_buf, int M, int K, int splits) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ uint16_t s_x[2][64][64];
     const int bq = (Nq + 63) >> 6;
     const int bk = (Nk + 63) >> 6;
@@ -329,8 +335,8 @@ tf_mg_q4_qkvg_m64(const uint16_t* __restrict__ x,
     mg_q4::cp_x_m64_k64(s_x[0], x, m_base, M, K, grp0 << 8);
     uint32_t so0_c = (n0 < N) ? __ldg(w_so + (gbase0 + n_tile0) * 8 + g) : 0u;
     uint32_t so1_c = (n1 < N) ? __ldg(w_so + (gbase0 + n_tile1) * 8 + g) : 0u;
-    uint4 w0_c = (n0 < N) ? __ldg(w_v4 + (gbase0 + n_tile0) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
-    uint4 w1_c = (n1 < N) ? __ldg(w_v4 + (gbase0 + n_tile1) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 w0_c = (n0 < N) ? tf_common::ld_nc_evict_first(w_v4 + (gbase0 + n_tile0) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 w1_c = (n1 < N) ? tf_common::ld_nc_evict_first(w_v4 + (gbase0 + n_tile1) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
     tf_common::cp_wait<0>();
     __syncthreads();
 
@@ -346,8 +352,8 @@ tf_mg_q4_qkvg_m64(const uint16_t* __restrict__ x,
             const int ngrp = grp0 + ((ci + 1) >> 2);
             const int nhalf = ((ci + 1) >> 1) & 1;
             const int64_t ngb = static_cast<int64_t>(ngrp) * n_tiles;
-            if (n0 < N) w0_n = __ldg(w_v4 + (ngb + n_tile0) * 64 + nhalf * 32 + lane);
-            if (n1 < N) w1_n = __ldg(w_v4 + (ngb + n_tile1) * 64 + nhalf * 32 + lane);
+            if (n0 < N) w0_n = tf_common::ld_nc_evict_first(w_v4 + (ngb + n_tile0) * 64 + nhalf * 32 + lane);
+            if (n1 < N) w1_n = tf_common::ld_nc_evict_first(w_v4 + (ngb + n_tile1) * 64 + nhalf * 32 + lane);
             if (nhalf == 0) {
                 if (n0 < N) so0_n = __ldg(w_so + (ngb + n_tile0) * 8 + g);
                 if (n1 < N) so1_n = __ldg(w_so + (ngb + n_tile1) * 8 + g);

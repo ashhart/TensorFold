@@ -97,6 +97,8 @@ struct Args {
 template <int MATS, int XM, int K2, int MTL, int NG, int KS, int NSA, int NGR>
 __global__ void __launch_bounds__(Cfg<MATS, XM, K2, MTL, NG, KS, NSA, NGR>::THREADS,
                                   Cfg<MATS, XM, K2, MTL, NG, KS, NSA, NGR>::MINB) gm_kernel(const Args a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     using C = Cfg<MATS, XM, K2, MTL, NG, KS, NSA, NGR>;
     constexpr int THREADS = C::THREADS, BM = C::BM, LDA = C::LDA, LDE = C::LDE, ER = C::ER, CPR = C::CPR,
                   TW = C::TW, W = C::W;
@@ -260,10 +262,12 @@ template <> __device__ __forceinline__ float to_f<__nv_bfloat16>(__nv_bfloat16 v
 template <> __device__ __forceinline__ float to_f<half>(half v) { return __half2float(v); }
 
 template <typename TIN, int MATS>
-__global__ void __launch_bounds__(256) rot_kernel(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
+__global__ void __launch_bounds__(256) rot_kernel(const TIN* x, int x_stride, const int* pick,
                                                   const half* __restrict__ suh0, const half* __restrict__ suh1,
                                                   half* __restrict__ out0, half* __restrict__ out1, int K, int slots,
                                                   int items) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int item = blockIdx.x * 8 + (threadIdx.x >> 5);
     if (item >= items) return;                                // warp-uniform
     const int KB = K >> 7, p = item / KB, blk = item % KB, lane = threadIdx.x & 31;
@@ -288,6 +292,8 @@ __global__ void __launch_bounds__(256) rot_kernel(const TIN* __restrict__ x, int
 // Tests: W_q [K, N] fp16 of one trellis through decode_a (words staged in shared memory as the gm kernels stage them).
 template <int K2>
 __global__ void __launch_bounds__(32) dequant_kernel(const uint32_t* __restrict__ T, half* __restrict__ out, int N) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int TW = 4 * K2;
     __shared__ __align__(16) uint32_t tile[TW];
     const int kt = blockIdx.x, nt = blockIdx.y, lane = threadIdx.x, NTILES = N >> 4;
@@ -454,8 +460,8 @@ DSV41_X3GM_DN(10, GM_DN1)
 DSV41_X3GM_DN(10, GM_DN2)
 DSV41_X3GM_DN(10, GM_DN3)
 DSV41_X3GM_DN(10, GM_DN4)
-#define DSV41_X3GM_ROT(T, M) template __global__ void dsv41_x3gm::rot_kernel<T, M>(const T* __restrict__, int, \
-    const int* __restrict__, const half* __restrict__, const half* __restrict__, half* __restrict__, \
+#define DSV41_X3GM_ROT(T, M) template __global__ void dsv41_x3gm::rot_kernel<T, M>(const T*, int, \
+    const int*, const half* __restrict__, const half* __restrict__, half* __restrict__, \
     half* __restrict__, int, int, int);
 DSV41_X3GM_ROT(__nv_bfloat16, 1)
 DSV41_X3GM_ROT(__nv_bfloat16, 2)

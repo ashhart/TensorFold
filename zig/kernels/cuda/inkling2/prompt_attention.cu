@@ -34,8 +34,8 @@ using ink2s::bf, ink2s::tobf, ink2s::pack, ink2s::fold, ink2s::scaled;
 __device__ __forceinline__ int piece(int key, int c) { return key * kDim + ((c ^ (key & 7)) << 3); }
 
 // The K/V tile load: keys kt..kt+63 of a key head into the stage's bf16 tiles, zeros outside [k_lo, k_hi] (async).
-__device__ __forceinline__ void loadTile(uint16_t* ks, uint16_t* vs, const uint16_t* __restrict__ kc,
-                                         const uint16_t* __restrict__ vc, size_t head_base, int ring, int kt,
+__device__ __forceinline__ void loadTile(uint16_t* ks, uint16_t* vs, const uint16_t* kc,
+                                         const uint16_t* vc, size_t head_base, int ring, int kt,
                                          int k_lo, int k_hi) {
     const size_t slot0 = static_cast<size_t>(kt % ring);
     for (int e = threadIdx.x; e < kKeys * (kDim / 8); e += kThreads) {
@@ -50,9 +50,9 @@ __device__ __forceinline__ void loadTile(uint16_t* ks, uint16_t* vs, const uint1
 }
 
 // A block's prompt pairs (tile of kPairs pairs, key head, chunk).
-__device__ __forceinline__ void promptTile(const uint16_t* __restrict__ q, const uint16_t* __restrict__ kc,
-                                           const uint16_t* __restrict__ vc, const uint16_t* __restrict__ tab,
-                                           const Seg* __restrict__ segs, float* __restrict__ part_o,
+__device__ __forceinline__ void promptTile(const uint16_t* q, const uint16_t* kc,
+                                           const uint16_t* vc, const uint16_t* tab,
+                                           const Seg* segs, float* __restrict__ part_o,
                                            float2* __restrict__ part_ml, int heads, int kv_heads, int ring,
                                            int chunk, int c0, int chunks, float scale, uint16_t* smem) {
     const Seg s = segs[0];
@@ -237,10 +237,10 @@ __device__ __forceinline__ float relBias(const float* r, const uint16_t* cols, i
 }
 
 // Sliding prompt pairs (kPairs, key head): each 256-key chunk folded in as tf_ink2_merge folds it, then sink, gate.
-__device__ __forceinline__ void slideTile(const uint16_t* __restrict__ q, const uint16_t* __restrict__ kc,
-                                          const uint16_t* __restrict__ vc, const uint16_t* __restrict__ rel,
-                                          const uint16_t* __restrict__ proj, const Seg* __restrict__ segs,
-                                          const uint16_t* __restrict__ sink, const uint16_t* __restrict__ gate,
+__device__ __forceinline__ void slideTile(const uint16_t* q, const uint16_t* kc,
+                                          const uint16_t* vc, const uint16_t* rel,
+                                          const uint16_t* __restrict__ proj, const Seg* segs,
+                                          const uint16_t* sink, const uint16_t* gate,
                                           uint16_t* __restrict__ out, int heads, int kv_heads, int ring, int window,
                                           int chunk, float scale, uint16_t* smem) {
     const Seg s = segs[0];
@@ -327,7 +327,7 @@ __device__ __forceinline__ void slideTile(const uint16_t* __restrict__ q, const 
             for (int i = 0; i < 2; ++i) {
                 float r[kRel];
                 const uint16_t* rr = rel + prow[i] * kRel;
-                for (int j = 0; j < kRel; ++j) r[j] = bf(__ldg(rr + j));
+                for (int j = 0; j < kRel; ++j) r[j] = bf(rr[j]);
 #pragma unroll
                 for (int j = 0; j < 8; ++j) {
 #pragma unroll
@@ -422,24 +422,28 @@ __device__ __forceinline__ void slideTile(const uint16_t* __restrict__ q, const 
 }  // namespace ink2p
 
 #define TF_INK2_PROMPT_ARGS                                                                                       \
-    const uint16_t *__restrict__ q, const uint16_t *__restrict__ kc, const uint16_t *__restrict__ vc,             \
-        const uint16_t *__restrict__ tab, const ink2p::Seg *__restrict__ segs, float *__restrict__ part_o,      \
+    const uint16_t *q, const uint16_t *kc, const uint16_t *vc,                                                    \
+        const uint16_t *tab, const ink2p::Seg *segs, float *__restrict__ part_o,                                  \
         float2 *__restrict__ part_ml, int heads, int kv_heads, int ring, int chunk, int c0, int chunks, float scale
 
 // One stream's prompt rows on a global layer with bf16 caches.
 extern "C" __global__ void __launch_bounds__(ink2p::kThreads, 1) tf_ink2_attn_prompt(TF_INK2_PROMPT_ARGS) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     extern __shared__ __align__(16) uint16_t smem[];
     ink2p::promptTile(q, kc, vc, tab, segs, part_o, part_ml, heads, kv_heads, ring, chunk, c0, chunks, scale, smem);
 }
 
 // One stream's prompt rows on a sliding layer: the table's bias in place, the merge's folds, sink and gate: heads out.
 extern "C" __global__ void __launch_bounds__(ink2p::kThreads, 1)
-    tf_ink2_attn_slide(const uint16_t* __restrict__ q, const uint16_t* __restrict__ kc,
-                       const uint16_t* __restrict__ vc, const uint16_t* __restrict__ rel,
-                       const uint16_t* __restrict__ proj, const ink2p::Seg* __restrict__ segs,
-                       const uint16_t* __restrict__ sink, const uint16_t* __restrict__ gate,
+    tf_ink2_attn_slide(const uint16_t* q, const uint16_t* kc,
+                       const uint16_t* vc, const uint16_t* rel,
+                       const uint16_t* __restrict__ proj, const ink2p::Seg* segs,
+                       const uint16_t* sink, const uint16_t* gate,
                        uint16_t* __restrict__ out, int heads, int kv_heads, int ring, int window, int chunk,
                        float scale) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     extern __shared__ __align__(16) uint16_t smem[];
     ink2p::slideTile(q, kc, vc, rel, proj, segs, sink, gate, out, heads, kv_heads, ring, window, chunk, scale, smem);
 }
