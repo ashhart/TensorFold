@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Fixtures for pdl_early_loads.py: early reads and waits a path can skip fail; later reads and weight copies pass."""
 import os
-import shutil
 import sys
 import unittest
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pdl_early_loads as p  # noqa: E402
@@ -127,11 +128,20 @@ class Main(unittest.TestCase):
     def test_no_images_is_usage(self):
         self.assertEqual(p.main(["pdl_early_loads.py", "cuobjdump"]), 2)
 
+    def check_disassembler_refusal(self, returncode, stdout="", stderr=""):
+        tool, image = "cuobjdump", "x.fatbin"
+        command = [tool, "-sass", image]
+        result = CompletedProcess(command, returncode, stdout, stderr)
+        with patch.object(p.subprocess, "run", return_value=result) as run:
+            self.assertEqual(p.main(["pdl_early_loads.py", tool, image]), 1)
+        run.assert_called_once_with(command, capture_output=True, text=True)
+
     def test_failed_tool_fails(self):
-        self.assertEqual(p.main(["pdl_early_loads.py", shutil.which("false") or "/bin/false", "x.fatbin"]), 1)
+        # A clean dump passes if the exit status is ignored.
+        self.check_disassembler_refusal(1, stdout=dump(121, "tf_glm_a", "ACQBULK"), stderr="disassembly failed")
 
     def test_empty_dump_fails(self):
-        self.assertEqual(p.main(["pdl_early_loads.py", shutil.which("true") or "/bin/true", "x.fatbin"]), 1)
+        self.check_disassembler_refusal(0)
 
 
 if __name__ == "__main__":
