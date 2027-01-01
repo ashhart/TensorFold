@@ -59,10 +59,7 @@ pub fn decode(d: *Dev, a: *const fwd.Acts, kc: *anyopaque, vc: *anyopaque, r: Ro
     const nst = tailSlices(pre);
     const ch: i32 = @intCast(pre);
     const pg: ze.GroupCount = .{ .x = if (multi) r.T else (r.T * 6 + 7) / 8, .y = sh.akv, .z = nch };
-    if (q.kv_i8)
-        try d.launch(d.k.attn_pref8, pg, .{ a.q, kc, vc, a.pmp, a.plp, a.pop, t32, npc, ch, scale, r.mt, r.mpos, fwd.kvCap() })
-    else
-        try d.launch(d.k.attn_pref, pg, .{ a.q, kc, vc, a.pmp, a.plp, a.pop, t32, npc, ch, scale, r.mt, r.mpos });
+    try d.launch(d.k.attn_pref, pg, .{ a.q, kc, vc, a.pmp, a.plp, a.pop, t32, npc, ch, scale, r.mt, r.mpos });
     try d.launch(d.k.attn_tail, .{ .x = r.T, .y = sh.akv, .z = nst }, .{ a.q, kc, vc, a.pm, a.pl, a.po, p0, @as(i32, @intCast(nst)), scale, if (multi) r.tree else r.table, r.mt, r.mpos, fwd.kvCap(), ch });
     try d.launch(d.k.attn_merge2, .{ .x = sh.aq, .y = r.T }, .{ a.pmp, a.plp, a.pop, a.pm, a.pl, a.po, a.y, p0, npc, ch, @as(i32, @intCast(nst)), r.table, r.mpos });
 }

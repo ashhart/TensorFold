@@ -181,54 +181,13 @@ pub const Builder = struct {
         const mxfp4 = @import("named_mxfp4.zig");
         switch (form) {
             .fp8_block => |f| {
-                if (try mxfp4.shouldDenseMxfp4(base, f.rows.len, f.cols.len)) {
-                    if (b.metadata_only) {
-                        try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len / 2 }, try b.copy(&.{}));
-                        try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len, f.cols.len / 32 }, try b.copy(&.{}));
-                    } else {
-                        const q = try mxfp4.quantFp8BlockToMxfp4(b.gpa, img.w, img.s, f.rows.len, f.cols.len);
-                        var s_owned = true;
-                        errdefer if (s_owned) b.gpa.free(q.s);
-                        try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len / 2 }, q.w);
-                        s_owned = false;
-                        try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len, f.cols.len / 32 }, q.s);
-                    }
-                } else {
-                    try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len }, try b.copy(img.w));
-                    try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len / 32, f.cols.len / 32 }, try b.copy(img.s));
-                }
+                _ = try mxfp4.denseMode();
+                try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len }, try b.copy(img.w));
+                try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len / 32, f.cols.len / 32 }, try b.copy(img.s));
             },
             .bf16 => |f| {
-                const hm = if (std.mem.eql(u8, base, "head") and f.rows.len % 32 == 0 and f.cols.len % 32 == 0) try mxfp4.headMode() else mxfp4.HeadMode.bf16;
-                switch (hm) {
-                    .mxfp4 => {
-                        if (b.metadata_only) {
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len / 2 }, try b.copy(&.{}));
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len, f.cols.len / 32 }, try b.copy(&.{}));
-                        } else {
-                            const q = try mxfp4.quantBf16ToMxfp4(b.gpa, img.w, f.rows.len, f.cols.len);
-                            var s_owned = true;
-                            errdefer if (s_owned) b.gpa.free(q.s);
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len / 2 }, q.w);
-                            s_owned = false;
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len, f.cols.len / 32 }, q.s);
-                        }
-                    },
-                    .fp8 => {
-                        if (b.metadata_only) {
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len }, try b.copy(&.{}));
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len / 32, f.cols.len / 32 }, try b.copy(&.{}));
-                        } else {
-                            const q = try mxfp4.quantBf16ToFp8Block(b.gpa, img.w, f.rows.len, f.cols.len);
-                            var s_owned = true;
-                            errdefer if (s_owned) b.gpa.free(q.s);
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .u8, &.{ f.rows.len, f.cols.len }, q.w);
-                            s_owned = false;
-                            try b.put(try std.fmt.bufPrint(&nb, "{s}.s", .{base}), .u8, &.{ f.rows.len / 32, f.cols.len / 32 }, q.s);
-                        }
-                    },
-                    .bf16 => try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .bf16, &.{ f.rows.len, f.cols.len }, try b.copy(img.w)),
-                }
+                if (std.mem.eql(u8, base, "head")) _ = try mxfp4.headMode();
+                try b.put(try std.fmt.bufPrint(&nb, "{s}.w", .{base}), .bf16, &.{ f.rows.len, f.cols.len }, try b.copy(img.w));
             },
             .exl3 => unreachable,
         }

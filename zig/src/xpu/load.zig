@@ -128,17 +128,12 @@ pub fn projectionSliced(d: *Dev, c: *const Checkpoint, prefix: []const u8, parts
     var k: u32 = 0;
     for (parts) |p| {
         const w = try tensorPrint(c, "{s}{s}.weight", .{ prefix, p.suffix });
-        const sc = try tensorPrint(c, "{s}{s}.scales", .{ prefix, p.suffix });
+        _ = try tensorPrint(c, "{s}{s}.scales", .{ prefix, p.suffix });
         const full_n: u32 = @intCast(w.shape[0]);
         const full_k: u32 = @intCast(w.shape[1] * 8);
         const nl = if (p.n_len == 0) full_n else p.n_len;
         const kl = if (p.k_len == 0) full_k else p.k_len;
         if (p.n_off + nl > full_n or p.k_off + kl > full_k or p.k_off % 64 != 0 or kl % 64 != 0) return error.UnexpectedShape;
-        if (bt_opt) |bt| {
-            if (q.prefill_int8 and sc.shape[1] != 0 and full_k / sc.shape[1] == 128) {
-                if (try optionalIndexPrint(c, bt, "{s}{s}.bias_corr", .{ prefix, p.suffix }) != null) return error.UnsupportedBiasPath;
-            }
-        }
         n_total += nl;
         k = kl;
     }

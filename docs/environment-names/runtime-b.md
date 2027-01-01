@@ -255,13 +255,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `USERPROFILE` | release, tool, test | writes-content, loads |
 | `WSL_DISTRO_NAME` | release, tool, test | other |
 | `XDG_CONFIG_HOME` | tool, test | writes, loads |
-| `XPU_A8` | tool, test | other |
-| `XPU_A8_BITS` | tool, test | other |
-| `XPU_A8_PROJ` | tool | other |
-| `XPU_A8_ROT` | tool, test | other |
-| `XPU_A8_SITES` | tool, test | other |
-| `XPU_A8_SITES4` | tool, test | other |
-| `XPU_A8_ZEBIN` | tool | loads |
 | `XPU_ATTN_PREF` | tool, test | other |
 | `XPU_BIASCORR_ALLOW_PARTIAL` | tool, test | other |
 | `XPU_BIASCORR_FILE` | tool, test | loads |
@@ -296,8 +289,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `XPU_GEMM_ZEBIN` | tool | loads |
 | `XPU_HOST_CACHE` | tool, test | other |
 | `XPU_HOST_CACHE_FAST` | tool, test | other |
-| `XPU_KV8` | tool, test | other |
-| `XPU_KV_INT8` | tool, test | other |
 | `XPU_L0_REPLAY` | tool, test | other |
 | `XPU_MTP` | tool, test | other |
 | `XPU_MTP_CONF` | tool, test | other |
@@ -305,9 +296,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `XPU_MULTI_TEST` | tool | other |
 | `XPU_OVERLAP_PROBE` | tool | other |
 | `XPU_PLE_ASYNC` | tool, test | other |
-| `XPU_PREFILL_INT4` | tool, test | other |
-| `XPU_PREFILL_INT4_SITES` | tool, test | other |
-| `XPU_PREFILL_INT8` | tool, test | other |
 | `XPU_PROF` | tool, test | logs |
 | `XPU_PROFILE` | tool, test | logs |
 | `XPU_ROWS_PROBE` | tool | other |

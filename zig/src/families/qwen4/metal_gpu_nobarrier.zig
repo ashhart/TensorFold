@@ -72,7 +72,7 @@ pub fn Encoders(comptime M: type) type {
             enc.dispatchGroups(M.Size.of((@as(usize, h8) + 255) / 256, rows, 1), M.Size.of(256, 1, 1));
         }
 
-        /// `K.hcUpMix` without its barrier; false (nothing encoded) where the Q8 cache would take it, which barriers.
+        /// `K.hcUpMix` without its barrier.
         pub fn hcUpMix(k: *K, enc: M.ComputeEncoder, rows: usize, hidden: usize, kdim: usize, streams: usize, low_buf: M.Buffer, low_off: usize, w_buf: M.Buffer, normed_buf: M.Buffer, normed_off: usize, y_buf: M.Buffer, y_off: usize) bool {
             const args: HcUpMixArgs = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .k = @intCast(kdim), .streams = @intCast(streams) };
             if (rows >= 32 and hidden >= 32) if (k.nax) |nax| {
@@ -85,7 +85,6 @@ pub fn Encoders(comptime M: type) type {
                 enc.dispatchGroups(M.Size.of((hidden + 63) / 64, (rows + 63) / 64, 1), M.Size.of(128, 1, 1));
                 return true;
             };
-            if (k.q8 != null) return false;
             const pipe_idx: usize = Pipe.hc_up_mix_r1 + @as(usize, if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3);
             const tg_threads: usize = if (rows == 1) 128 else 64;
             const grid_x: usize = if (rows == 1) (hidden + 7) / 8 else (hidden + 1) / 2;
@@ -99,7 +98,7 @@ pub fn Encoders(comptime M: type) type {
             return true;
         }
 
-        /// `K.encodeHcDownInject` without its barrier; false (nothing encoded) where the Q8 cache would take it.
+        /// `K.encodeHcDownInject` without its barrier.
         pub fn hcDownInject(
             k: *K,
             enc: M.ComputeEncoder,
@@ -128,7 +127,6 @@ pub fn Encoders(comptime M: type) type {
                 enc.dispatchGroups(M.Size.of((@as(usize, n_down) + 63) / 64 + 1, (@as(usize, rows) + 63) / 64, 1), M.Size.of(128, 1, 1));
                 return true;
             };
-            if (k.q8 != null) return false;
             if (n_down <= 640 and kdim >= 1024) {
                 const row_idx: usize = if (rows == 1) 0 else if (rows <= 4) 1 else if (rows <= 8) 2 else 3;
                 const grid_y: usize = if (row_idx == 3) (@as(usize, rows) + 15) / 16 else 1;

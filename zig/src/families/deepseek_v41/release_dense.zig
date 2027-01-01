@@ -81,8 +81,8 @@ pub fn formOf(e: *const Emitter, w: []const u8) !Form {
 
 /// The release body of Emitter.fused: one round trip a distinct FP8 input, then one launch a projection.
 pub fn fused(e: *Emitter, tag: []const u8, ps: []const Emitter.Proj) !void {
-    const allow_fp8_grp = (try @import("sys").environment.read(u8, "TF_DSV41_DENSE_MXFP4", 0)) != 0;
-    return fusedWith(e, tag, ps, allow_fp8_grp);
+    if ((try @import("sys").environment.read(u8, "TF_DSV41_DENSE_MXFP4", 0)) != 0) return error.InvalidEnvironment;
+    return fusedWith(e, tag, ps, false);
 }
 
 /// Same as `fused`, with explicit opt-in control for unsplit FP8 grouped decode (default off).

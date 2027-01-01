@@ -14,7 +14,6 @@ const shardName = @import("checkpoint_config").index.shardName;
 pub const tp_mod = @import("xpu_tp");
 pub const limits = @import("limits.zig");
 const Prof = dev.Prof;
-const a8 = fwd.a8;
 const forwardRunner = fwd.forwardRunner;
 const kvCap = fwd.kvCap;
 extern "c" fn lseek(fd: c_int, off: i64, whence: c_int) i64;
@@ -81,35 +80,15 @@ pub var dump_dir: ?[]const u8 = null;
 pub var verbose = false;
 pub var dump_h: ?c_int = null;
 pub var prompt_tail_on = true;
-pub var a8_group: u32 = 0;
-pub var kv8: i32 = 0;
-pub var kv_i8 = false;
 /// XPU_ATTN_PREF=CH (a multiple of 32 from 64 to 4096): decode attention reads the prefix once a round on DPAS.
 pub var attn_pref: u32 = 0;
 pub var rot_on: i32 = 0;
-pub var prefill_int4 = false;
-pub var int4_sites: u32 = 8;
-pub var prefill_int8 = false;
-pub var a8_sites: u32 = 15;
-pub var a8_rot: i32 = 0;
-pub var a8_levels: i32 = 127;
-pub var a8_sites4: u32 = 15;
 pub var prof: Prof = .{};
 
 const Options = struct {
     dump_dir: ?[]const u8,
     dump_h: ?c_int,
-    a8_group: u32,
-    kv8: i32,
-    kv_i8: bool,
     attn_pref: u32,
-    prefill_int4: bool,
-    int4_sites: u32,
-    prefill_int8: bool,
-    a8_sites: u32,
-    a8_rot: i32,
-    a8_levels: i32,
-    a8_sites4: u32,
     chunk: u32,
     tp: u32,
 };
@@ -117,23 +96,13 @@ var defaults: ?Options = null;
 var live = false;
 
 fn options() Options {
-    return .{ .dump_dir = dump_dir, .dump_h = dump_h, .a8_group = a8_group, .kv8 = kv8, .kv_i8 = kv_i8, .attn_pref = attn_pref, .prefill_int4 = prefill_int4, .int4_sites = int4_sites, .prefill_int8 = prefill_int8, .a8_sites = a8_sites, .a8_rot = a8_rot, .a8_levels = a8_levels, .a8_sites4 = a8_sites4, .chunk = CHUNK, .tp = TP };
+    return .{ .dump_dir = dump_dir, .dump_h = dump_h, .attn_pref = attn_pref, .chunk = CHUNK, .tp = TP };
 }
 
 fn restore(o: Options) void {
     dump_dir = o.dump_dir;
     dump_h = o.dump_h;
-    a8_group = o.a8_group;
-    kv8 = o.kv8;
-    kv_i8 = o.kv_i8;
     attn_pref = o.attn_pref;
-    prefill_int4 = o.prefill_int4;
-    int4_sites = o.int4_sites;
-    prefill_int8 = o.prefill_int8;
-    a8_sites = o.a8_sites;
-    a8_rot = o.a8_rot;
-    a8_levels = o.a8_levels;
-    a8_sites4 = o.a8_sites4;
     CHUNK = o.chunk;
     TP = o.tp;
 }
@@ -314,19 +283,8 @@ pub const Runner = struct {
         TP = tp_deg;
 
         if (std.c.getenv("XPU_DUMP")) |v| dump_dir = std.mem.span(v);
-        if (std.c.getenv("XPU_PREFILL_INT8") != null) prefill_int8 = true;
-        if (std.c.getenv("XPU_KV_INT8") != null) kv_i8 = true;
         if (std.c.getenv("XPU_ATTN_PREF")) |v| attn_pref = try std.fmt.parseInt(u32, std.mem.span(v), 10);
         if (attn_pref != 0 and (attn_pref % 32 != 0 or attn_pref < 64 or attn_pref > 4096)) return error.AttnPrefNotAMultipleOf32From64To4096;
-        if (std.c.getenv("XPU_PREFILL_INT4") != null) prefill_int4 = true;
-        if (std.c.getenv("XPU_PREFILL_INT4_SITES")) |v| int4_sites = try std.fmt.parseInt(u32, std.mem.span(v), 10);
-        if (std.c.getenv("XPU_KV8")) |v| kv8 = try std.fmt.parseInt(i32, std.mem.span(v), 10);
-        if (std.c.getenv("XPU_A8_ROT") != null) a8_rot = 1;
-        if (std.c.getenv("XPU_A8_SITES4")) |v| a8_sites4 = try std.fmt.parseInt(u32, std.mem.span(v), 10);
-        const bits = try sys.environment.read(u32, "XPU_A8_BITS", if (a8_levels == 7) 4 else 8);
-        a8_levels = if (bits == 4) 7 else 127;
-        if (std.c.getenv("XPU_A8_SITES")) |v| a8_sites = try std.fmt.parseInt(u32, std.mem.span(v), 10);
-        if (std.c.getenv("XPU_A8")) |v| a8_group = if (std.mem.eql(u8, std.mem.span(v), "token")) std.math.maxInt(u32) else try std.fmt.parseInt(u32, std.mem.span(v), 10);
         if (try sys.environment.path("XPU_DUMP_H", sys.getenv("XPU_DUMP_H"))) |p| {
             const pz = try std.fmt.allocPrintSentinel(alloc, "{s}", .{p}, 0);
             defer alloc.free(pz);
@@ -342,7 +300,6 @@ pub const Runner = struct {
             rot_on = if (fd >= 0) 1 else 0;
             if (fd >= 0) _ = close(fd);
         }
-        if (prefill_int4 and (rot_on == 0 or !prefill_int8)) return error.Int4NeedsRotatedWeightsAndInt8;
         var ckpt: Checkpoint = .{};
         errdefer ckpt.deinit();
         {
@@ -526,12 +483,11 @@ test "every open starts from the process's options, and a second runner is refus
         live = false;
     }
     defaults = before;
-    prefill_int8 = true;
+    attn_pref = 128;
     CHUNK = 64;
-    kv_i8 = true;
     TP = 4;
     restore(defaults.?);
-    try std.testing.expect(!prefill_int8 and !kv_i8);
+    try std.testing.expectEqual(before.attn_pref, attn_pref);
     try std.testing.expectEqual(before.chunk, CHUNK);
     try std.testing.expectEqual(before.tp, TP);
     live = true;

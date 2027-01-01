@@ -143,13 +143,8 @@ pub const Acts = struct {
 };
 
 pub fn mlpIn(d: *Dev, a: *Acts, w: Proj, T: u32, gs: i32, pre: bool, wide: bool) !*anyopaque {
+    _ = pre;
     const sh = q.tpShape();
-    if (q.prefill_int8 and wide and w.ilv and w.gs == 128) {
-        if (w.bias != null) return error.UnsupportedBiasPath;
-        if (!pre) try quantA8(d, a, a.h, w.k, T, 0);
-        try d.launch(d.k.a8_swiglu, a8Groups(w, T), a8Args(a, w, a.p, T));
-        return a.p;
-    }
     if (wide and w.ilv and gemm_hook == null) {
         const M: i32 = @intCast(T);
         const tiles = (T + 63) / 64;
@@ -275,43 +270,20 @@ fn atRows(a: *const Acts, base: usize, sh: shape.TpShape) Acts {
 
 pub fn kvBytes() usize {
     const sh = q.tpShape();
-    return @as(usize, q.MAX_CTX) * @as(usize, sh.akv) * @as(usize, if (q.kv_i8) 256 + 4 else 256 * 2);
+    return @as(usize, q.MAX_CTX) * @as(usize, sh.akv) * 256 * 2;
 }
 
 pub fn kvCap() i32 {
-    return if (q.kv_i8) @intCast(q.MAX_CTX) else 0;
+    return 0;
 }
 
 pub const no_q8: ?*anyopaque = null;
 
 pub fn pgemm(d: *Dev, a: *Acts, x: *anyopaque, w: Proj, out: *anyopaque, T: u32, pre: bool, qrot: i32, int4: bool, wide: bool) !void {
-    if (!q.prefill_int8 or !wide or w.gs != 128) return gemmRows(d, a.pscr, x, a.ahi, a.alo, w, out, T, wide);
-    if (w.bias != null) return error.UnsupportedBiasPath;
-    if (int4 and q.prefill_int4) {
-        try d.launch(d.k.quant_a4, .{ .x = T }, .{ x, a.a8, a.sa, a.ahi, a.alo, @as(i32, @intCast(w.k)), @as(i32, @intCast(q.maxRows() + 32)), qrot });
-        return d.launch(d.k.a4, a8Groups(w, T), a8Args(a, w, out, T));
-    }
-    if (!pre) try quantA8(d, a, x, w.k, T, qrot);
-    try d.launch(d.k.a8, a8Groups(w, T), a8Args(a, w, out, T));
-}
-
-pub fn quantA8(d: *Dev, a: *Acts, x: *anyopaque, K: u32, T: u32, rot: i32) !void {
-    try d.launch(d.k.quant_a8, .{ .x = T }, .{ x, a.a8, a.sa, a.ahi, a.alo, @as(i32, @intCast(K)), @as(i32, @intCast(q.maxRows() + 32)), rot });
-}
-
-pub fn a8Groups(w: Proj, T: u32) ze.GroupCount {
-    const tiles = (T + 63) / 64;
-    return .{ .x = 8, .y = w.n / 256, .z = (tiles + 7) / 8 };
-}
-
-pub fn a8Args(a: *Acts, w: Proj, out: *anyopaque, T: u32) struct { *anyopaque, *anyopaque, *anyopaque, *anyopaque, *anyopaque, i32, i32, i32, *anyopaque, *anyopaque, i32, i32, *anyopaque } {
-    return .{ a.a8, w.w, w.s, w.bg, out, @intCast(T), @intCast(w.n), @intCast(w.k), a.ahi, a.alo, @intCast(q.maxRows() + 32), @intCast(w.k / 128), a.sa };
-}
-
-pub fn a8(d: *Dev, a: *Acts, x: *anyopaque, K: u32, T: u32, site: u32) !void {
-    if (q.a8_group == 0 or T <= 16 or q.a8_sites & site == 0) return;
-    const qg = if (q.a8_group == std.math.maxInt(u32)) K else q.a8_group;
-    try d.launch(d.k.fakequant_rows, .{ .x = T }, .{ x, a.ahi, a.alo, @as(i32, @intCast(K)), @as(i32, @intCast(qg)), @as(i32, @intCast(q.GS)), q.a8_rot, if (q.a8_sites4 & site != 0) q.a8_levels else @as(i32, 127) });
+    _ = pre;
+    _ = qrot;
+    _ = int4;
+    return gemmRows(d, a.pscr, x, a.ahi, a.alo, w, out, T, wide);
 }
 
 pub var gemm_probe: ?*const fn (*Dev, *Acts, Proj, *anyopaque, u32, usize, u32) anyerror!void = null;
@@ -332,9 +304,7 @@ pub fn forwardRunner(r: *q.Runner, ids: []const i32, p0: u32, mode: Mode) !?i32 
     const tp_rows = (T + 63) / 64 * 64;
     const nul: ?*anyopaque = null;
     const gs: i32 = @intCast(q.GS);
-    const q8on = q.prefill_int8 and wide and q.GS == 128 and q.a8_group == 0;
     const q8ms: i32 = @intCast(q.maxRows() + 32);
-    const q8out = q8on and !(q.prefill_int4 and q.int4_sites & 2 != 0);
 
     var gpus: [4]ze.Gpu = undefined;
     var lists: [4]ze.H = undefined;
@@ -356,7 +326,7 @@ pub fn forwardRunner(r: *q.Runner, ids: []const i32, p0: u32, mode: Mode) !?i32 
     if (q.dump_dir != null and p0 == 0) try dump(&r.d, &r.acts, T, "embed", false);
     _ = &buff;
 
-    const tail_hooks = q.dump_h != null or q.dump_dir != null or gemm_probe != null or gdn_probe != null or gemm_hook != null or q.a8_group != 0 or !q.prompt_tail_on;
+    const tail_hooks = q.dump_h != null or q.dump_dir != null or gemm_probe != null or gdn_probe != null or gemm_hook != null or !q.prompt_tail_on;
     var tail_used = false;
     var tail_at: ?usize = null;
     var tail_acts: [4]Acts = undefined;
@@ -392,37 +362,27 @@ pub fn forwardRunner(r: *q.Runner, ids: []const i32, p0: u32, mode: Mode) !?i32 
             const tree: ?*anyopaque = if (mode.tree) a.tree else null;
             const table = if (mode.tree) a.tree else a.chain;
             const mpos: ?*anyopaque = if (mode.multi_max_pos != null) a.mpos else null;
-            const q8a: ?*anyopaque = if (q8on) a.a8 else null;
-            const q8s: ?*anyopaque = if (q8on) a.sa else null;
-            const q8oa: ?*anyopaque = if (q8out) a.a8 else null;
-            const q8os: ?*anyopaque = if (q8out) a.sa else null;
 
-            try d.launch(if (wide) d.k.add_rmsnorm else d.k.add_rmsnorm_dec, .{ .x = T }, .{ a.x, a.r, l.in_norm, a.h, a.ahi, a.alo, @as(i32, D), EPS, @as(i32, if (i == 0) 0 else 1), gs, q8a, q8s, q8ms, q.rot_on });
+            try d.launch(if (wide) d.k.add_rmsnorm else d.k.add_rmsnorm_dec, .{ .x = T }, .{ a.x, a.r, l.in_norm, a.h, a.ahi, a.alo, @as(i32, D), EPS, @as(i32, if (i == 0) 0 else 1), gs, no_q8, no_q8, q8ms, q.rot_on });
 
-            const min_in = if (q.a8_group != 0 and wide and q.a8_sites & 1 != 0) a.r else a.h;
-            if (min_in != a.h) try copy(d, a.r, a.h, T * D * 2);
-            try a8(d, a, min_in, D, T, 1);
-            try pgemm(d, a, min_in, l.mixer_in, a.p, T, q8on, 0, false, wide);
-            if (rk == 0) if (gemm_probe) |f| try f(d, a, l.mixer_in, min_in, T, i, 0);
+            try pgemm(d, a, a.h, l.mixer_in, a.p, T, false, 0, false, wide);
+            if (rk == 0) if (gemm_probe) |f| try f(d, a, l.mixer_in, a.h, T, i, 0);
             if (l.ab) |ab| try d.launch(d.k.dense_rows, .{ .x = (T + 15) / 16, .y = (2 * sh.gv + 15) / 16 }, .{ a.h, ab, a.p, t32, @as(i32, @intCast(sh.gdn_in)), @as(i32, @intCast(sh.ga)) });
 
             if (l.attn) {
                 const ctx = if (mode.multi_max_pos) |mp_val| mp_val + 1 else p0 + T;
                 const mt: ?*anyopaque = if (mode.multi_max_pos != null) off(a.mt, i * 16 * 8 * 8) else null;
                 const ns = (ctx + SPLIT - 1) / SPLIT;
-                try d.launch(d.k.attn_prep, .{ .x = T }, .{ a.p, l.qn.?, l.kn.?, m.invf, a.q, l.kc.?, l.vc.?, @as(i32, @intCast(p0)), EPS, tree, mt, mpos, q.kv8, kvCap() });
+                try d.launch(d.k.attn_prep, .{ .x = T }, .{ a.p, l.qn.?, l.kn.?, m.invf, a.q, l.kc.?, l.vc.?, @as(i32, @intCast(p0)), EPS, tree, mt, mpos, @as(i32, 0), kvCap() });
                 if (kv_only) {
                     kv_broke = true;
                     continue;
                 }
-                if (wide and q.kv_i8) {
-                    try d.launch(d.k.attn_prompt8, .{ .x = (wr + 7) / 8, .y = sh.akv }, .{ wa.q, l.kc.?, l.vc.?, wa.y, @as(i32, @intCast(ap0)), @as(i32, @intCast(wr)), @as(f32, 1.0 / 16.0), kvCap() });
-                } else if (wide) {
+                if (wide) {
                     try d.launch(d.k.attn_prompt, .{ .x = (wr + 7) / 8, .y = sh.akv }, .{ wa.q, l.kc.?, l.vc.?, wa.y, @as(i32, @intCast(ap0)), @as(i32, @intCast(wr)), @as(f32, 1.0 / 16.0) });
                 } else try attn_round.decode(d, a, l.kc.?, l.vc.?, .{ .T = T, .p0 = p0, .ns = ns, .multi_max_pos = mode.multi_max_pos, .tree_mode = mode.tree, .tree = tree, .table = table, .mt = mt, .mpos = mpos });
-                if (q.kv8 & 1 != 0) try d.launch(d.k.rot_heads, .{ .x = wr, .y = sh.aq }, .{wa.y});
                 const p_attn: *anyopaque = if (tail_at) |t0| off(a.p, t0 * @as(usize, sh.att_in) * 2) else a.p;
-                try d.launch(d.k.attn_gate, .{ .x = wr }, .{ wa.y, p_attn, wa.h, wa.ahi, wa.alo, gs, q.rot_on, q8oa, q8os, q8ms });
+                try d.launch(d.k.attn_gate, .{ .x = wr }, .{ wa.y, p_attn, wa.h, wa.ahi, wa.alo, gs, q.rot_on, no_q8, no_q8, q8ms });
             } else {
                 const cin = l.conv[l.conv_cur].?;
                 const cout = l.conv[1 - l.conv_cur].?;
@@ -465,12 +425,11 @@ pub fn forwardRunner(r: *q.Runner, ids: []const i32, p0: u32, mode: Mode) !?i32 
                     try d.launch(d.k.gdn_out, .{ .x = ncu, .y = sh.gv }, .{ a.q, a.k, a.la, a.hs, a.vn, a.y, hk, hv, nc });
                     if (rk == 0) if (gdn_probe) |f| if (p0 == 0) try f(d, a, l.rec.?, T, i);
                 }
-                try d.launch(d.k.gated_norm, .{ .x = T }, .{ a.y, a.p, l.gnorm.?, a.h, a.ahi, a.alo, EPS, gs, q.rot_on, q8oa, q8os, q8ms });
+                try d.launch(d.k.gated_norm, .{ .x = T }, .{ a.y, a.p, l.gnorm.?, a.h, a.ahi, a.alo, EPS, gs, q.rot_on, no_q8, no_q8, q8ms });
             }
 
-            try a8(d, wa, wa.h, sh.od, wr, 2);
             const out_target = if (tp > 1) r.comm.currentSendBuf(rk) else wa.r;
-            try pgemm(d, wa, wa.h, l.mixer_out, out_target, wr, q8out, 0, q.int4_sites & 2 != 0, wide);
+            try pgemm(d, wa, wa.h, l.mixer_out, out_target, wr, false, 0, false, wide);
             if (rk == 0) if (gemm_probe) |f| try f(d, wa, l.mixer_out, wa.h, wr, i, 1);
             wa_r_ptrs[rk] = wa.r;
         }
@@ -484,16 +443,12 @@ pub fn forwardRunner(r: *q.Runner, ids: []const i32, p0: u32, mode: Mode) !?i32 
             const a = r.actsAt(rk);
             const l = &m.layers[i];
             const wa: *Acts = if (tail_at != null and plan == .tail) &tail_acts[rk] else a;
-            const q8a: ?*anyopaque = if (q8on) a.a8 else null;
-            const q8s: ?*anyopaque = if (q8on) a.sa else null;
 
-            try d.launch(if (wide) d.k.add_rmsnorm else d.k.add_rmsnorm_dec, .{ .x = wr }, .{ wa.x, wa.r, l.post_norm, wa.h, wa.ahi, wa.alo, @as(i32, D), EPS, @as(i32, 1), gs, q8a, q8s, q8ms, q.rot_on });
-            try a8(d, wa, wa.h, D, wr, 4);
+            try d.launch(if (wide) d.k.add_rmsnorm else d.k.add_rmsnorm_dec, .{ .x = wr }, .{ wa.x, wa.r, l.post_norm, wa.h, wa.ahi, wa.alo, @as(i32, D), EPS, @as(i32, 1), gs, no_q8, no_q8, q8ms, q.rot_on });
             if (rk == 0) if (gemm_probe) |f| try f(d, wa, l.gu, wa.h, wr, i, 2);
-            const act = try mlpIn(d, wa, l.gu, wr, gs, q8on, wide);
-            try a8(d, wa, act, sh.ff, wr, 8);
+            const act = try mlpIn(d, wa, l.gu, wr, gs, false, wide);
             const down_target = if (tp > 1) r.comm.currentSendBuf(rk) else wa.r;
-            try pgemm(d, wa, act, l.down, down_target, wr, false, if (act == wa.p) q.rot_on else 0, q.int4_sites & 8 != 0, wide);
+            try pgemm(d, wa, act, l.down, down_target, wr, false, if (act == wa.p) q.rot_on else 0, false, wide);
             if (rk == 0) if (gemm_probe) |f| try f(d, wa, l.down, act, wr, i, 3);
             wa_r_ptrs[rk] = wa.r;
         }
