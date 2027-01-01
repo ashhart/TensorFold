@@ -33,13 +33,15 @@ __device__ __forceinline__ void mma_m16n8k16_bf16(
 
 // Unified BF16 Tensor-Core GQA FlashAttention-2 (splits=1 prefill; striped t%splits==sp Split-KV for 0-ULP M=1==M=16).
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_gqa_flash_mma(const uint16_t* __restrict__ q, const uint16_t* __restrict__ k_cache,
-                    const uint16_t* __restrict__ v_cache, const uint16_t* __restrict__ gate,
+tf_mg_gqa_flash_mma(const uint16_t* q, const uint16_t* k_cache,
+                    const uint16_t* v_cache, const uint16_t* gate,
                     uint16_t* __restrict__ out, float* __restrict__ part_o,
                     float* __restrict__ part_m, float* __restrict__ part_l,
-                    const int64_t* __restrict__ positions, const uint16_t* __restrict__ tree_masks,
-                    const int64_t* __restrict__ tree_base_dev, int rows, int q_heads, int kv_heads,
+                    const int64_t* positions, const uint16_t* tree_masks,
+                    const int64_t* tree_base_dev, int rows, int q_heads, int kv_heads,
                     int64_t kv_slots, int ring_window, int splits, float sm_scale) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ uint16_t s_q[4][16][mg_attn::kMmaDimPad];
     __shared__ uint16_t s_kv[32][mg_attn::kMmaDimPad];
     __shared__ int64_t s_pos[16];
@@ -76,7 +78,7 @@ tf_mg_gqa_flash_mma(const uint16_t* __restrict__ q, const uint16_t* __restrict__
         uint4* dst = reinterpret_cast<uint4*>(&s_q[warp][r][c8 * 8]);
         if (valid_head && gr < rows) {
             const int64_t q_off = (static_cast<int64_t>(gr) * q_heads + q_head) * mg_attn::kHeadDim + c8 * 8;
-            *dst = __ldg(reinterpret_cast<const uint4*>(q + q_off));
+            *dst = *reinterpret_cast<const uint4*>(q + q_off);
         } else {
             *dst = make_uint4(0u, 0u, 0u, 0u);
         }
@@ -129,7 +131,7 @@ tf_mg_gqa_flash_mma(const uint16_t* __restrict__ q, const uint16_t* __restrict__
             if (kv_pos >= lo_min && kv_pos < hi_max) {
                 const int64_t slot = (ring_window > 0) ? (kv_pos % kv_slots) : kv_pos;
                 const int64_t off = (slot * kv_heads + kvh) * mg_attn::kHeadDim + c8 * 8;
-                *dst = __ldg(reinterpret_cast<const uint4*>(k_cache + off));
+                *dst = *reinterpret_cast<const uint4*>(k_cache + off);
             } else {
                 *dst = make_uint4(0u, 0u, 0u, 0u);
             }
@@ -237,7 +239,7 @@ tf_mg_gqa_flash_mma(const uint16_t* __restrict__ q, const uint16_t* __restrict__
             if (kv_pos >= lo_min && kv_pos < hi_max) {
                 const int64_t slot = (ring_window > 0) ? (kv_pos % kv_slots) : kv_pos;
                 const int64_t off = (slot * kv_heads + kvh) * mg_attn::kHeadDim + c8 * 8;
-                *dst = __ldg(reinterpret_cast<const uint4*>(v_cache + off));
+                *dst = *reinterpret_cast<const uint4*>(v_cache + off);
             } else {
                 *dst = make_uint4(0u, 0u, 0u, 0u);
             }
@@ -296,7 +298,7 @@ tf_mg_gqa_flash_mma(const uint16_t* __restrict__ q, const uint16_t* __restrict__
                         const int64_t phys = (spos < t_base) ? spos : (t_base + s_anc[spos - t_base]);
                         const int64_t slot = (ring_window > 0) ? (phys % kv_slots) : phys;
                         const int64_t off = (slot * kv_heads + kvh) * mg_attn::kHeadDim + c8 * 8;
-                        *dst = __ldg(reinterpret_cast<const uint4*>(k_cache + off));
+                        *dst = *reinterpret_cast<const uint4*>(k_cache + off);
                     } else {
                         *dst = make_uint4(0u, 0u, 0u, 0u);
                     }
@@ -390,7 +392,7 @@ tf_mg_gqa_flash_mma(const uint16_t* __restrict__ q, const uint16_t* __restrict__
                         const int64_t phys = (spos < t_base) ? spos : (t_base + s_anc[spos - t_base]);
                         const int64_t slot = (ring_window > 0) ? (phys % kv_slots) : phys;
                         const int64_t off = (slot * kv_heads + kvh) * mg_attn::kHeadDim + c8 * 8;
-                        *dst = __ldg(reinterpret_cast<const uint4*>(v_cache + off));
+                        *dst = *reinterpret_cast<const uint4*>(v_cache + off);
                     } else {
                         *dst = make_uint4(0u, 0u, 0u, 0u);
                     }

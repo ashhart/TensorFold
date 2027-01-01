@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cuda_bf16.h>
 #include "common/cp_async.cuh"
+#include "common/qmm_frag.cuh"
 #include "inkling2/parts.cuh"
 
 namespace ink2l {
@@ -107,6 +108,8 @@ __device__ void ar(const ArArgs a) {
 }  // namespace ink2l
 
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_loop_ar(const ink2l::ArArgs a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     ink2l::ar(a);
 }
 
@@ -115,7 +118,7 @@ extern "C" __global__ void __launch_bounds__(512) tf_ink2_loop_ar(const ink2l::A
 namespace ink2l {
 
 // One block handles one token and role, sharing each bank's normalization across all 12 core queries.
-__device__ void messages(const uint16_t* __restrict__ bank0, const uint16_t* __restrict__ bank1,
+__device__ void messages(const uint16_t* bank0, const uint16_t* bank1,
                           const float* __restrict__ qm, const float* __restrict__ qkv,
                           float* __restrict__ out, int rows, int core_layers, int c, float eps) {
     __shared__ float sh[2 * 32];
@@ -163,7 +166,7 @@ __device__ void messages(const uint16_t* __restrict__ bank0, const uint16_t* __r
 }
 
 // One gate a block: the frozen baseline the down/up halves are gated bit-equal against in the contract (not served).
-__device__ void gate(const float* __restrict__ h, const float* __restrict__ m,
+__device__ void gate(const float* h, const float* m,
                                             const uint16_t* __restrict__ down, const uint16_t* __restrict__ forget,
                                             const uint16_t* __restrict__ gain, float* __restrict__ out,
                                             int c, float eps) {
@@ -223,7 +226,7 @@ __device__ void gate(const float* __restrict__ h, const float* __restrict__ m,
 }
 
 // A gate's down half, a block a row and rank pair: the one-block kernel's 256-thread chains and tree, so zeta is equal.
-__device__ void gateDown(const float* __restrict__ h, const float* __restrict__ m, const uint16_t* __restrict__ down,
+__device__ void gateDown(const float* h, const float* m, const uint16_t* __restrict__ down,
                          uint16_t* __restrict__ zeta, int c, float eps) {
     __shared__ float sh[2 * 32];
     __shared__ float inv_h, inv_m;
@@ -265,38 +268,48 @@ __device__ void gateDown(const float* __restrict__ h, const float* __restrict__ 
 #include "loop_gate.cuh"
 
 extern "C" __global__ void __launch_bounds__(256)
-    tf_ink2_loop_messages(const uint16_t* __restrict__ bank0, const uint16_t* __restrict__ bank1,
+    tf_ink2_loop_messages(const uint16_t* bank0, const uint16_t* bank1,
                           const float* __restrict__ qm, const float* __restrict__ qkv, float* __restrict__ out,
                           int rows, int core_layers, int c, float eps) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     ink2l::messages(bank0, bank1, qm, qkv, out, rows, core_layers, c, eps);
 }
 
 extern "C" __global__ void __launch_bounds__(256)
-    tf_ink2_loop_gate(const float* __restrict__ h, const float* __restrict__ m, const uint16_t* __restrict__ down,
+    tf_ink2_loop_gate(const float* h, const float* m, const uint16_t* __restrict__ down,
                       const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* __restrict__ out,
                       int rows, int c, float eps) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     (void)rows;
     ink2l::gate(h, m, down, forget, gain, out, c, eps);
 }
 
 // Gate down: (rows, 32 rank pairs), prompt (rows / 4, 1). Gate up: (rows or, past 128, rows / 8; c / 64), out may be h.
 extern "C" __global__ void __launch_bounds__(256)
-    tf_ink2_loop_gate_down(const float* __restrict__ h, const float* __restrict__ m, const uint16_t* __restrict__ down,
+    tf_ink2_loop_gate_down(const float* h, const float* m, const uint16_t* __restrict__ down,
                            uint16_t* __restrict__ zeta, int c, float eps) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     ink2l::gateDown(h, m, down, zeta, c, eps);
 }
 
 extern "C" __global__ void __launch_bounds__(256)
-    tf_ink2_loop_gate_down_prompt(const float* __restrict__ h, const float* __restrict__ m,
+    tf_ink2_loop_gate_down_prompt(const float* h, const float* m,
                                   const uint16_t* __restrict__ down, uint16_t* __restrict__ zeta, int c, float eps,
                                   int rows) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     ink2l::gateDownPrompt(h, m, down, zeta, c, eps, rows);
 }
 
 extern "C" __global__ void __launch_bounds__(64)
-    tf_ink2_loop_gate_up(const float* h, const float* __restrict__ m, const uint16_t* __restrict__ zeta,
+    tf_ink2_loop_gate_up(const float* h, const float* m, const uint16_t* zeta,
                          const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* out, int c,
                          int rows) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     ink2l::gateUp(h, m, zeta, forget, gain, out, c, rows);
 }
 
@@ -315,26 +328,34 @@ struct GateRoles {
 };
 
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_loop_gate_down_roles(const GateRoles r) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int z = blockIdx.z;
     ink2l::gateDown(r.h[z], r.m[z], r.down[z], r.zeta[z], r.c, r.eps);
 }
 
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_loop_gate_down_prompt_roles(const GateRoles r) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     ink2l::gateDownPrompt(r.h[blockIdx.z], r.m[blockIdx.z], r.down[blockIdx.z], r.zeta[blockIdx.z], r.c, r.eps, r.rows);
 }
 
 extern "C" __global__ void __launch_bounds__(64) tf_ink2_loop_gate_up_roles(const GateRoles r) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int z = blockIdx.z;
     ink2l::gateUp(r.h[z], r.m[z], r.zeta[z], r.forget[z], r.gain[z], r.out[z], r.c, r.rows);
 }
 
 // Mini QKV launch uses three independently normalized inputs; other kernels and cache/partial layouts are unchanged.
 extern "C" __global__ void __launch_bounds__(256)
-    tf_ink2_loop_project_qkv(const uint16_t* __restrict__ uq, const uint16_t* __restrict__ uk,
-                             const uint16_t* __restrict__ uv, const uint16_t* __restrict__ wq,
+    tf_ink2_loop_project_qkv(const uint16_t* uq, const uint16_t* uk,
+                             const uint16_t* uv, const uint16_t* __restrict__ wq,
                              const uint16_t* __restrict__ wk, const uint16_t* __restrict__ wv,
                              uint16_t* __restrict__ raw_q, uint16_t* __restrict__ raw_k,
                              uint16_t* __restrict__ raw_v, int rows, int c, int q_width, int kv_width) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int kRows = 16, kOutputs = 16, kSlice = 32;
     __shared__ uint16_t sx[kRows * kSlice], sw[kOutputs * kSlice];
     const int role = blockIdx.z;  // q=0, k=1, v=2
@@ -367,11 +388,13 @@ namespace ink2l {
 
 // Decode QKV, rows <= R, c % 64 == 0: a warp stages 32 weight rows in 64-column tiles, a thread sums one row in order.
 template <int R>
-__device__ __forceinline__ void qkvRows(const uint16_t* __restrict__ uq, const uint16_t* __restrict__ uk,
-                                        const uint16_t* __restrict__ uv, const uint16_t* __restrict__ wq,
+__device__ __forceinline__ void qkvRows(const uint16_t* uq, const uint16_t* uk,
+                                        const uint16_t* uv, const uint16_t* __restrict__ wq,
                                         const uint16_t* __restrict__ wk, const uint16_t* __restrict__ wv,
                                         uint16_t* __restrict__ raw_q, uint16_t* __restrict__ raw_k,
                                         uint16_t* __restrict__ raw_v, int rows, int c, int q_width, int kv_width) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int kStride = 72;  // 64 columns + 8: a thread's 16-byte row reads fall in distinct banks
     __shared__ __align__(16) uint16_t ws[32 * kStride];
     __shared__ __align__(16) uint16_t xs[R * 64];
@@ -395,7 +418,7 @@ __device__ __forceinline__ void qkvRows(const uint16_t* __restrict__ uq, const u
                                   : make_uint4(0u, 0u, 0u, 0u);
         }
     };
-    load(0);
+    if (c > 0) load(0);
     for (int k0 = 0; k0 < c; k0 += 64) {
         __syncwarp();
 #pragma unroll
@@ -405,7 +428,7 @@ __device__ __forceinline__ void qkvRows(const uint16_t* __restrict__ uq, const u
         }
         for (int e = lane; e < rows * 8; e += 32)
             *reinterpret_cast<uint4*>(&xs[8 * e]) =
-                __ldg(reinterpret_cast<const uint4*>(x + static_cast<size_t>(e >> 3) * c + k0) + (e & 7));
+                *reinterpret_cast<const uint4*>(x + static_cast<size_t>(e >> 3) * c + k0 + 8 * (e & 7));
         __syncwarp();
         if (k0 + 64 < c) load(k0 + 64);
 #pragma unroll
@@ -438,7 +461,7 @@ __device__ __forceinline__ void qkvRows(const uint16_t* __restrict__ uq, const u
 
 #define TF_INK2_QKV_ROWS(NAME, R)                                                                                    \
     extern "C" __global__ void __launch_bounds__(32)                                                                 \
-        NAME(const uint16_t* __restrict__ uq, const uint16_t* __restrict__ uk, const uint16_t* __restrict__ uv,     \
+        NAME(const uint16_t* uq, const uint16_t* uk, const uint16_t* uv,                                             \
              const uint16_t* __restrict__ wq, const uint16_t* __restrict__ wk, const uint16_t* __restrict__ wv,     \
              uint16_t* __restrict__ raw_q, uint16_t* __restrict__ raw_k, uint16_t* __restrict__ raw_v, int rows,     \
              int c, int q_width, int kv_width) {                                                                     \
@@ -451,11 +474,13 @@ TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows16, 16)
 
 // Prompt QKV, rows > 128, c % 32 == 0: 128x128 tiles, a thread 8 rows x 8 outputs, each one fmaf chain over k in order
 extern "C" __global__ void __launch_bounds__(256, 2)
-    tf_ink2_loop_project_qkv_prompt(const uint16_t* __restrict__ uq, const uint16_t* __restrict__ uk,
-                                    const uint16_t* __restrict__ uv, const uint16_t* __restrict__ wq,
+    tf_ink2_loop_project_qkv_prompt(const uint16_t* uq, const uint16_t* uk,
+                                    const uint16_t* uv, const uint16_t* __restrict__ wq,
                                     const uint16_t* __restrict__ wk, const uint16_t* __restrict__ wv,
                                     uint16_t* __restrict__ raw_q, uint16_t* __restrict__ raw_k,
                                     uint16_t* __restrict__ raw_v, int rows, int c, int q_width, int kv_width) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int kRows = 128, kOuts = 128, kSlice = 16;
     __shared__ __align__(16) float xs[2][kSlice][kRows];
     __shared__ __align__(16) float ws[2][kSlice][kOuts];
@@ -531,7 +556,9 @@ extern "C" __global__ void __launch_bounds__(256, 2)
 
 // Global dynamic taps: dot in FP32, store as BF16, and widen to FP32 before the convolution.
 extern "C" __global__ void __launch_bounds__(256)
-    tf_ink2_loop_round_bf16(const float* __restrict__ in, float* __restrict__ out, long long n) {
+    tf_ink2_loop_round_bf16(const float* in, float* out, long long n) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < n) out[i] = ink2l::bf(ink2l::tobf(in[i]));
 }

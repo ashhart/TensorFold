@@ -5,6 +5,7 @@
 #include <cuda_bf16.h>
 
 #include "../exl3_decode.cuh"
+#include "common/qmm_frag.cuh"
 
 namespace muse_linear {
 
@@ -68,10 +69,13 @@ __device__ __forceinline__ void step_lane_words(const uint32_t (&raw)[8 * lane_w
 
 template <int K2, int CB, int WK>
 __device__ __forceinline__ void linear_body(
-    const half* __restrict__ xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,
+    const half* xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,
     const half* __restrict__ svh, const half* __restrict__ bias, void* __restrict__ y, int y_dtype,
     float* __restrict__ Z, int* __restrict__ counters, int M, int K, int N, int SK, const int nb, const int split,
     const int NB) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
+    if (M <= 0) return;
     constexpr int TW = tile_words<K2>();
     constexpr int LW = lane_words<K2>();
     extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats
@@ -110,10 +114,10 @@ __device__ __forceinline__ void linear_body(
         for (int i = 0; i < per_warp; ++i) {
             const int kt = kt0 + i;
             uint32_t a[4];
-            a[0] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t));
-            a[1] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t));
-            a[2] = __ldg(reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8));
-            a[3] = __ldg(reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8));
+            a[0] = *reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t);
+            a[1] = *reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t);
+            a[2] = *reinterpret_cast<const uint32_t*>(x0 + kt * 16 + 2 * t + 8);
+            a[3] = *reinterpret_cast<const uint32_t*>(x1 + kt * 16 + 2 * t + 8);
             if constexpr (PF) {
                 if (i + 1 < per_warp) load_step<K2>(tile + (size_t)(i + 1) * stride_k, lane, nxt);
             }
@@ -204,10 +208,13 @@ __device__ __forceinline__ void linear_body(
 // linear_body with 32-row passes: weights decoded once for two 16-row groups, each group linear_body's bits.
 template <int K2, int CB, int WK>
 __device__ __forceinline__ void linear_body2(
-    const half* __restrict__ xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,
+    const half* xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,
     const half* __restrict__ svh, const half* __restrict__ bias, void* __restrict__ y, int y_dtype,
     float* __restrict__ Z, int* __restrict__ counters, int M, int K, int N, int SK, const int nb, const int split,
     const int NB) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
+    if (M <= 0) return;
     constexpr int TW = tile_words<K2>();
     constexpr int LW = lane_words<K2>();
     extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats
@@ -257,10 +264,10 @@ __device__ __forceinline__ void linear_body2(
             uint32_t a[2][4];
 #pragma unroll
             for (int q = 0; q < 2; ++q) {
-                a[q][0] = __ldg(reinterpret_cast<const uint32_t*>(x0[q] + kt * 16 + 2 * t));
-                a[q][1] = __ldg(reinterpret_cast<const uint32_t*>(x1[q] + kt * 16 + 2 * t));
-                a[q][2] = __ldg(reinterpret_cast<const uint32_t*>(x0[q] + kt * 16 + 2 * t + 8));
-                a[q][3] = __ldg(reinterpret_cast<const uint32_t*>(x1[q] + kt * 16 + 2 * t + 8));
+                a[q][0] = *reinterpret_cast<const uint32_t*>(x0[q] + kt * 16 + 2 * t);
+                a[q][1] = *reinterpret_cast<const uint32_t*>(x1[q] + kt * 16 + 2 * t);
+                a[q][2] = *reinterpret_cast<const uint32_t*>(x0[q] + kt * 16 + 2 * t + 8);
+                a[q][3] = *reinterpret_cast<const uint32_t*>(x1[q] + kt * 16 + 2 * t + 8);
             }
             if constexpr (PF) {
                 if (i + 1 < per_warp) load_step<K2>(tile + (size_t)(i + 1) * stride_k, lane, nxt);
@@ -391,7 +398,7 @@ struct Rot {
     }
 #define MUSE_LIN2(K2, WK)                                                                                         \
     extern "C" __global__ void __launch_bounds__(WK * 32) muse_linear2_k##K2##_w##WK(                             \
-        const half* __restrict__ xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,     \
+        const half* xh, const uint32_t* __restrict__ T, long long stride_k, long long stride_nb,                  \
         const half* __restrict__ svh, const half* __restrict__ bias, void* __restrict__ y, int y_dtype,          \
         float* __restrict__ Z, int* __restrict__ counters, int M, int K, int N, int SK) {                        \
         muse_linear::linear_body2<K2, 2, WK>(xh, T, stride_k, stride_nb, svh, bias, y, y_dtype, Z, counters, M, \
@@ -404,16 +411,18 @@ MUSE_WIDTH(2) MUSE_WIDTH(3) MUSE_WIDTH(4) MUSE_WIDTH(5) MUSE_WIDTH(6) MUSE_WIDTH
 #undef MUSE_MULTI
 
 // exl3_linear.cu's tf_exl3_rot_in for 4 suh / xh pairs (grid z).
-extern "C" __global__ void __launch_bounds__(128) muse_rot_multi(const void* __restrict__ x, int x_dtype,
+extern "C" __global__ void __launch_bounds__(128) muse_rot_multi(const void* x, int x_dtype,
                                                                 const muse_linear::Rot r, int K) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), row = blockIdx.y, lane = threadIdx.x & 31;
     if (blk * 128 >= K) return;
     const half* suh = r.suh[blockIdx.z];
     half* xh = r.xh[blockIdx.z];
     const int k = blk * 128 + 4 * lane;
     float v[4], s[4];
-    muse_linear::load4(x, x_dtype, (size_t)row * K + k, v);
     muse_linear::load4(suh, muse_linear::F16, k, s);
+    muse_linear::load4(x, x_dtype, (size_t)row * K + k, v);
 #pragma unroll
     for (int j = 0; j < 4; ++j) v[j] *= s[j];
     tf_exl3::fwht128(v, lane);

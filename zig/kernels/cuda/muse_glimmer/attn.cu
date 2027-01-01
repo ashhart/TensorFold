@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "common/glue_math.cuh"
+#include "common/qmm_frag.cuh"
 #include "common/reduce.cuh"
 
 namespace mg_attn {
@@ -40,11 +41,13 @@ __device__ __forceinline__ void unpack4(uint2 v, float out[4], int is_fp16) {
 
 // One warp per (row, q_head) causal online-softmax attention with fused sigmoid output gate.
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_gqa_decode_gated(const uint16_t* __restrict__ q, const uint16_t* __restrict__ k_cache,
-                       const uint16_t* __restrict__ v_cache, const uint16_t* __restrict__ gate,
-                       uint16_t* __restrict__ out, const int64_t* __restrict__ positions,
+tf_mg_gqa_decode_gated(const uint16_t* q, const uint16_t* k_cache,
+                       const uint16_t* v_cache, const uint16_t* gate,
+                       uint16_t* __restrict__ out, const int64_t* positions,
                        int q_heads, int kv_heads, int64_t kv_slots, int ring_window,
                        float sm_scale, int is_fp16) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int lane = threadIdx.x & 31;
     const int warp_in_block = threadIdx.x >> 5;
     const int q_head = static_cast<int>(blockIdx.x) * (blockDim.x >> 5) + warp_in_block;
@@ -114,12 +117,14 @@ tf_mg_gqa_decode_gated(const uint16_t* __restrict__ q, const uint16_t* __restric
 
 // 16-way group-shared GQA Split-KV (16 Q heads share 1 uint4 SMEM KV tile; splits==1 fuses gate+out directly).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_gqa_decode_splitkv(const uint16_t* __restrict__ q, const uint16_t* __restrict__ k_cache,
-                         const uint16_t* __restrict__ v_cache, const uint16_t* __restrict__ gate,
-                         uint16_t* __restrict__ out, const int64_t* __restrict__ positions,
+tf_mg_gqa_decode_splitkv(const uint16_t* q, const uint16_t* k_cache,
+                         const uint16_t* v_cache, const uint16_t* gate,
+                         uint16_t* __restrict__ out, const int64_t* positions,
                          float* __restrict__ part_o, float* __restrict__ part_m, float* __restrict__ part_l,
                          int q_heads, int kv_heads, int64_t kv_slots, int ring_window,
                          int splits, float sm_scale, int is_fp16) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ uint16_t s_k[16][mg_attn::kHeadDim];
     __shared__ uint16_t s_v[16][mg_attn::kHeadDim];
 
@@ -278,9 +283,11 @@ tf_mg_gqa_decode_splitkv(const uint16_t* __restrict__ q, const uint16_t* __restr
 
 // Deterministic Split-KV merge in ascending split order + fused sigmoid attention output gate.
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_gqa_reduce_gated(const float* __restrict__ part_o, const float* __restrict__ part_m,
-                       const float* __restrict__ part_l, const uint16_t* __restrict__ gate,
+tf_mg_gqa_reduce_gated(const float* part_o, const float* part_m,
+                       const float* part_l, const uint16_t* gate,
                        uint16_t* __restrict__ out, int q_heads, int splits, int is_fp16) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int lane = threadIdx.x & 31;
     const int warp_in_block = threadIdx.x >> 5;
     const int q_head = static_cast<int>(blockIdx.x) * (blockDim.x >> 5) + warp_in_block;
@@ -320,11 +327,13 @@ tf_mg_gqa_reduce_gated(const float* __restrict__ part_o, const float* __restrict
 
 // 4-Q-row x 8-Q-head tiled causal/sliding FlashAttention prefill (32 Q vectors share each 16-row uint4 KV tile).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_gqa_prefill_flash(const uint16_t* __restrict__ q, const uint16_t* __restrict__ k_cache,
-                        const uint16_t* __restrict__ v_cache, const uint16_t* __restrict__ gate,
-                        uint16_t* __restrict__ out, const int64_t* __restrict__ positions,
+tf_mg_gqa_prefill_flash(const uint16_t* q, const uint16_t* k_cache,
+                        const uint16_t* v_cache, const uint16_t* gate,
+                        uint16_t* __restrict__ out, const int64_t* positions,
                         int rows, int q_heads, int kv_heads, int64_t kv_slots, int ring_window,
                         float sm_scale, int is_fp16) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ uint16_t s_k[16][mg_attn::kHeadDim];
     __shared__ uint16_t s_v[16][mg_attn::kHeadDim];
 
