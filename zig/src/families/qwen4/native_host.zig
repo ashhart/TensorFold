@@ -2,7 +2,7 @@
 const std = @import("std");
 const cuda_prefill = @import("cuda_prefill.zig");
 const cfg = @import("config.zig");
-pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128" };
+pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128", "utq" };
 pub fn refusal(o: anytype) ?[]const u8 {
     return refusalFor(o, .cuda);
 }
@@ -57,6 +57,25 @@ pub fn configureDflash(drafter: anytype, target: anytype, shared_two: bool) void
     const priced = hasSharedPrices(target);
     drafter.lone_only = !shared_two and !priced;
     drafter.pair_block = if (shared_two) @import("dflash2_drafter.zig").pair_rows else 0;
+}
+
+/// Refuses serve options that are unsupported for a UTQ checkpoint on `kind`.
+pub fn utqRefusal(kind: @import("native_admission.zig").Backend, c: *const cfg.Config, o: anytype) ?[]const u8 {
+    if (c.quant.mode != .utq) return null;
+    if (o.drafts and o.drafter != null) return "UTQ does not support external drafters";
+    if (kind != .metal and o.vision != null) return "UTQ --vision requires Metal";
+    if (kind != .metal and o.loops != null) return "UTQ --loops requires Metal";
+    if (o.drafts and (o.mtp_drafts orelse 0) > 0 and c.mtp_layers == 0) return "UTQ checkpoint has no MTP head";
+    return null;
+}
+
+pub fn mtpDepth(mtp_drafts: ?u32) u32 {
+    return mtp_drafts orelse default_mtp_depth;
+}
+
+/// Explicit --mtp-drafts on a UTQ checkpoint fails closed; default-on falls back cleanly.
+pub fn utqMtpLoadFailClosed(c: *const cfg.Config, mtp_drafts: ?u32) bool {
+    return c.quant.mode == .utq and mtp_drafts != null;
 }
 
 pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
@@ -156,11 +175,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var c = try cfg.parse(a, text, p);
             defer c.deinit();
             if (c.quant.mode != .utq and @import("utq_serve.zig").hasManifest(a, io, o.dir)) return p.reject("UTQ requires quant_method=utq");
-            if (c.quant.mode == .utq) {
-                if (o.vision != null or (o.drafts and o.drafter != null)) return p.reject("UTQ text does not support vision or external drafters");
-                if (o.mtp_drafts != null and o.mtp_drafts.? > 0) return p.reject("UTQ MTP execution is unsupported");
-                if (o.loops != null or o.hc_cascade != null) return p.reject("UTQ does not admit extra adapters");
-            }
+            if (utqRefusal(E.Gpu.kind, &c, o)) |why| return p.reject(why);
+            const depth = mtpDepth(o.mtp_drafts);
             const default_context = if (@hasDecl(P, "defaultContext") and o.context == null)
                 P.defaultContext(a, io, o.dir, &c)
             else
@@ -194,7 +210,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                         if (plan != null and !b.head_bf16) return p.reject("TF_QWEN4_DFLASH_VOCAB requires a dense BF16 target lm_head");
                     }
                 }
-            } else if (c.quant.mode != .utq and c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
+            } else if (c.experts > 0 and c.mtp_layers > 0 and depth > 0) {
                 try @import("mtp_config.zig").check(&c, p);
             };
             h.p = try P.open(a, io, o);
@@ -327,7 +343,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 backend = h.wrap.backend();
             };
             // A pack's own MTP head drafts by default; without one (or refused by name) copied drafts remain.
-            if (!h.wrap_ready and o.drafts and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) mtp: {
+            if (!h.wrap_ready and o.drafts and c.mtp_layers > 0 and depth > 0) mtp: {
                 var why: cfg.Problem = .{};
                 const room_now = platform.room(a, io) catch 0;
                 // the default reads the prompt in long head passes; an explicit depth keeps a pass a prompt step
@@ -337,7 +353,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     const rows = E.ringRows(width, @min(absorb_rows, e.o.capacity));
                     break :blk try std.math.mul(usize, e.o.streams * rows, e.c.wide() * 2);
                 };
-                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, absorb_rows, room_now -| cache -| ring, &why) catch |err| {
+                h.mtp = Mtp.load(a, e, &h.adapter, depth, absorb_rows, room_now -| cache -| ring, &why) catch |err| {
+                    if (utqMtpLoadFailClosed(&c, o.mtp_drafts)) {
+                        p.* = why;
+                        return err;
+                    }
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
@@ -398,7 +418,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
             if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";
-            if (c.quant.mode == .utq) return "Qwen4 MoE, UTQ projections and experts with BF16 activations and NF4 PLE";
+            if (c.quant.mode == .utq) return "Qwen4 MoE, UTQ projections and experts with BF16 activations and mapped n-gram rows";
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
             if (e.reader.stats.shared_expert == .tfp6) return "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8";
             if (comptime @hasField(E, "expert_identity")) if (e.expert_identity != null) return "Qwen4 MoE, EXLR8 routed units with bf16 activations";
@@ -508,4 +528,52 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             a.destroy(h);
         }
     };
+}
+
+test "Qwen4 UTQ native host: utqRefusal enforces backend and MTP head requirements" {
+    const t = std.testing;
+    const Opts = struct {
+        drafts: bool = true,
+        drafter: ?[]const u8 = null,
+        vision: ?u8 = null,
+        loops: ?u32 = null,
+        mtp_drafts: ?u32 = null,
+    };
+    var c: cfg.Config = undefined;
+    c.quant = .{ .mode = .utq };
+    c.mtp_layers = 0;
+
+    try t.expectEqualStrings("UTQ --vision requires Metal", utqRefusal(.cuda, &c, Opts{ .vision = 1 }).?);
+    try t.expect(utqRefusal(.metal, &c, Opts{ .vision = 1 }) == null);
+    try t.expectEqualStrings("UTQ --loops requires Metal", utqRefusal(.cuda, &c, Opts{ .loops = 2 }).?);
+    try t.expect(utqRefusal(.metal, &c, Opts{ .loops = 2 }) == null);
+    try t.expectEqualStrings("UTQ does not support external drafters", utqRefusal(.metal, &c, Opts{ .drafter = "d" }).?);
+    try t.expect(utqRefusal(.metal, &c, Opts{ .drafts = false, .drafter = "d" }) == null);
+    try t.expect(utqRefusal(.metal, &c, Opts{ .mtp_drafts = null }) == null);
+    try t.expectEqualStrings("UTQ checkpoint has no MTP head", utqRefusal(.metal, &c, Opts{ .mtp_drafts = 2 }).?);
+    try t.expect(utqRefusal(.metal, &c, Opts{ .drafts = false, .mtp_drafts = 2 }) == null);
+
+    c.mtp_layers = 1;
+    try t.expect(utqRefusal(.metal, &c, Opts{ .mtp_drafts = 2 }) == null);
+    try t.expect(utqRefusal(.cuda, &c, Opts{ .mtp_drafts = 2 }) == null);
+
+    c.quant = .{ .mode = .bf16 };
+    try t.expect(utqRefusal(.cuda, &c, Opts{ .vision = 1, .loops = 2, .drafter = "d" }) == null);
+}
+
+test "Qwen4 UTQ native host: default-on MTP depth, graceful default fallback, and fail-closed explicit --mtp-drafts" {
+    const t = std.testing;
+    try t.expectEqual(default_mtp_depth, mtpDepth(null));
+    try t.expectEqual(@as(u32, 0), mtpDepth(0));
+    try t.expectEqual(@as(u32, 2), mtpDepth(2));
+
+    var utq_cfg: cfg.Config = undefined;
+    utq_cfg.quant = .{ .mode = .utq };
+    try t.expect(!utqMtpLoadFailClosed(&utq_cfg, null));
+    try t.expect(utqMtpLoadFailClosed(&utq_cfg, 2));
+
+    var bf16_cfg: cfg.Config = undefined;
+    bf16_cfg.quant = .{ .mode = .bf16 };
+    try t.expect(!utqMtpLoadFailClosed(&bf16_cfg, null));
+    try t.expect(!utqMtpLoadFailClosed(&bf16_cfg, 2));
 }

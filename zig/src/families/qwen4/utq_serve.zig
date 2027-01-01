@@ -74,7 +74,7 @@ pub fn verifyOpenPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *con
         .streams = c.streams,
         .context = c.context,
     };
-    var adm = utq_plan.admitQwen4(a, io, dir, &cp, shape, 1, false) catch |err| return rejectErr(p, "UTQ Qwen4 admission failed", err);
+    var adm = utq_plan.admitQwen4(a, io, dir, &cp, shape, 1) catch |err| return rejectErr(p, "UTQ Qwen4 admission failed", err);
     defer adm.deinit(a);
     if (adm.embed_source != .bf16_passthrough and adm.embed_source != .utq_trellis)
         return p.reject("UTQ serving requires BF16 passthrough or trellis embed_tokens");
@@ -321,7 +321,7 @@ pub fn openPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg
         .experts = c.experts,
         .top_k = c.top_k,
         .intermediate = c.intermediate,
-    }, 1, false);
+    }, 1);
     defer admission.deinit(a);
     return cp;
 }

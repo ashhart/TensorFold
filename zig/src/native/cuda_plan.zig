@@ -75,7 +75,7 @@ pub fn plan(a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?a
     const moss_image = @import("moss_image_spec.zig").recognize(a, io, asked.dir);
     const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms, .with_kernels = cuda.kernels.available };
     if (try refusals.productStartup(a, io, asked, moss_image, targets, device_cli.selectedCapability, problem)) return null;
-    if (refusals.backend(asked)) |why| {
+    if (@import("cuda_open.zig").backendRefusal(a, io, asked)) |why| {
         problem.* = why;
         return null;
     }

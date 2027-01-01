@@ -7,6 +7,15 @@ const Allocator = std.mem.Allocator;
 /// `opened`: a family outside the table answered (null: refused, `problem` set); `not_mine`: the table decides.
 pub const Answer = union(enum) { not_mine, opened: ?api.Opened };
 
+/// UTQ and Flash Next share model types. Only the native UTQ host owns this draft depth.
+pub fn backendRefusal(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
+    const qwen4 = @import("qwen4").family;
+    if (o.mtp_drafts == null or !qwen4.utq_serve.matches(a, io, o.dir, o.model_type)) return refusals.backend(o);
+    var common = o;
+    common.mtp_drafts = null;
+    return refusals.backend(common) orelse qwen4.native_host.refusal(o);
+}
+
 /// Whether `dir` is a Flash Next routed-EXL3 checkpoint (EXL3 routed experts on a non-EXL3 dense backbone).
 fn isFlashNextRoutedExl3(a: Allocator, io: std.Io, dir: []const u8) bool {
     const path = std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" }) catch return false;
@@ -226,4 +235,27 @@ test "isQwen4 routes 35B qwen4_moe NVFP4, Block-FP8 and BF16 without claiming 12
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}," ++ body125 ++ "}" });
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+}
+
+test "CUDA aliases: native Qwen4 UTQ owns --mtp-drafts while other packs keep their refusal" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const pack = @import("qwen4").family.expert_pool_fixture.config;
+    const start = comptime std.mem.indexOf(u8, pack, "\"quantization_config\"").?;
+    const utq = pack[0..start] ++
+        \\"mtp_num_hidden_layers":1,"quantization_config":{"quant_method":"utq","format":"utq.v1"}}
+    ;
+    var o: api.Open = .{ .dir = dir, .model_type = "qwen4_exp", .mtp_drafts = 2 };
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = pack });
+    try t.expectStringStartsWith(backendRefusal(t.allocator, t.io, o).?, "--mtp-drafts: this CUDA family");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = utq });
+    try t.expect(backendRefusal(t.allocator, t.io, o) == null);
+    o.mtp_drafts = 16;
+    try t.expectStringStartsWith(backendRefusal(t.allocator, t.io, o).?, "Qwen4: --mtp-drafts");
+    o.mtp_drafts = 2;
+    o.vision = .{};
+    try t.expectStringStartsWith(backendRefusal(t.allocator, t.io, o).?, "Qwen4: --vision");
 }
