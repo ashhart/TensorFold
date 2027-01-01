@@ -8,6 +8,11 @@ const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 pub const reuse = @import("utq_reuse.zig");
 
+/// Blackwell desktop (`sm_120`) and DGX Spark GB10 (`sm_121`) share the zero-spill UTQ decode accelerators.
+pub fn supportsDecodeAccelerators(capability: u32) bool {
+    return capability == 120 or capability == 121;
+}
+
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
@@ -309,7 +314,7 @@ pub fn Backend(comptime utq: type) type {
             }
 
             pub fn loadDecodeAccelerators(self: *Kernels) !void {
-                if (try self.d.currentCapability() != 120) return;
+                if (!supportsDecodeAccelerators(try self.d.currentCapability())) return;
                 self.mixed_lookup = try self.mod.optionalFunction("utq_mixed_lookup_64");
                 try self.fast.loadDenseReuse(self.mod);
             }
