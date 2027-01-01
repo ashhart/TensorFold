@@ -6,9 +6,24 @@ const Value = json.Value;
 
 const max_depth = 64;
 const kept = 8; // the last points a cut may close at, newest first when tried
+const simd_lanes = 16;
+const SimdVec = @Vector(simd_lanes, u8);
 
 /// A place the text can be closed: its length, the closers it needs, a cut string to end first.
 const Point = struct { len: usize, closers: [max_depth]u8 = undefined, n: usize = 0, string: bool = false };
+
+fn scanStringPlainEnd(text: []const u8, start: usize) usize {
+    var i = start;
+    while (text.len - i >= simd_lanes) {
+        const blk: SimdVec = text[i..][0..simd_lanes].*;
+        const hit = (blk == @as(SimdVec, @splat('"'))) | (blk == @as(SimdVec, @splat('\\')));
+        const bits: u16 = @bitCast(hit);
+        if (bits != 0) return i + @ctz(bits);
+        i += simd_lanes;
+    }
+    while (i < text.len and text[i] != '"' and text[i] != '\\') : (i += 1) {}
+    return i;
+}
 
 /// `text`, a cut JSON object, closed where it parses: in its cut string value, else after its last whole member.
 pub fn close(a: Allocator, text: []const u8) Allocator.Error!?Value {
@@ -22,19 +37,33 @@ pub fn close(a: Allocator, text: []const u8) Allocator.Error!?Value {
     var count: usize = 0;
     const start = std.mem.indexOfNone(u8, text, " \t\r\n") orelse return null;
     if (text[start] != '{') return null;
-    for (text[start..], start..) |ch, i| {
+    var i = start;
+    while (i < text.len) {
+        const ch = text[i];
         if (in_string) {
             if (escape) {
                 escape = false;
-            } else if (ch == '\\') {
-                escape = true;
-                continue;
-            } else if (ch == '"') {
-                in_string = false;
-                if (!key_string) mark(&ring, &count, i + 1, stack[0..depth], false);
+                if (!key_string) mark(&ring, &count, i + 1, stack[0..depth], true);
+                i += 1;
                 continue;
             }
-            if (!key_string) mark(&ring, &count, i + 1, stack[0..depth], true); // a cut escape or UTF-8 fails to parse
+            if (ch == '\\') {
+                escape = true;
+                i += 1;
+                continue;
+            }
+            if (ch == '"') {
+                in_string = false;
+                if (!key_string) mark(&ring, &count, i + 1, stack[0..depth], false);
+                i += 1;
+                continue;
+            }
+            const end = scanStringPlainEnd(text, i);
+            if (!key_string) {
+                const tail_from = if (end - i > kept) end - kept else i;
+                for (tail_from..end) |pos| mark(&ring, &count, pos + 1, stack[0..depth], true);
+            }
+            i = end;
             continue;
         }
         switch (ch) {
@@ -64,18 +93,31 @@ pub fn close(a: Allocator, text: []const u8) Allocator.Error!?Value {
             },
             else => {},
         }
+        i += 1;
     }
     var tried: usize = 0;
     while (tried < @min(count, kept)) : (tried += 1) {
         const p = &ring[(count - 1 - tried) % kept];
-        var buf: std.ArrayList(u8) = .empty;
-        try buf.appendSlice(a, text[0..p.len]);
-        if (p.string) try buf.append(a, '"');
+        const need = p.len + @intFromBool(p.string) + p.n;
+        const buf = try a.alloc(u8, need);
+        errdefer a.free(buf);
+        @memcpy(buf[0..p.len], text[0..p.len]);
+        var pos = p.len;
+        if (p.string) {
+            buf[pos] = '"';
+            pos += 1;
+        }
         var j = p.n;
-        while (j > 0) : (j -= 1) try buf.append(a, p.closers[j - 1]);
-        switch (try json.parseText(a, buf.items)) {
-            .ok => |v| if (v == .object) return v,
-            .err => {},
+        while (j > 0) : (j -= 1) {
+            buf[pos] = p.closers[j - 1];
+            pos += 1;
+        }
+        switch (try json.parseText(a, buf)) {
+            .ok => |v| {
+                if (v == .object) return v;
+                a.free(buf);
+            },
+            .err => a.free(buf),
         }
     }
     return null;
@@ -109,4 +151,23 @@ test "cut arguments close inside the cut string value, or after the last whole m
     try expectClosed("{}", "{");
     try expectClosed(null, "");
     try expectClosed(null, "[1, 2");
+}
+
+test "cut arguments SIMD string scan matches exact recovery across long strings, escapes and cut UTF-8" {
+    const long_body = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    try expectClosed(
+        "{\"key_longer_than_sixteen_bytes\":\"" ++ long_body ++ "line\\n\"}",
+        "{\"key_longer_than_sixteen_bytes\": \"" ++ long_body ++ "line\\n\\",
+    );
+    try expectClosed(
+        "{\"content\":\"" ++ long_body ++ "x\"}",
+        "{\"content\": \"" ++ long_body ++ "x\\u00",
+    );
+    try expectClosed(
+        "{\"content\":\"" ++ long_body ++ "\"}",
+        "{\"content\": \"" ++ long_body ++ "\xc3",
+    );
+    var fail = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expectEqual(@as(?Value, null), try close(fail.allocator(), "   [1, 2"));
+    try std.testing.expectEqual(@as(usize, 0), fail.alloc_index);
 }

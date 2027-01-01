@@ -26,8 +26,17 @@ pub fn boolean(text: []const u8) ?bool {
     return null;
 }
 
+const hex_lut: [256]u8 = blk: {
+    var tbl: [256]u8 = @splat(0xff);
+    for ('0'..'9' + 1) |c| tbl[c] = @intCast(c - '0');
+    for ('a'..'f' + 1) |c| tbl[c] = @intCast(c - 'a' + 10);
+    for ('A'..'F' + 1) |c| tbl[c] = @intCast(c - 'A' + 10);
+    break :blk tbl;
+};
+
 /// Whether an encoded key decodes to `name`, without allocating; a key with a malformed escape never matches.
 fn named(key: []const u8, name: []const u8) bool {
+    if (std.mem.indexOfAny(u8, key, "+%") == null) return std.mem.eql(u8, key, name);
     var i: usize = 0;
     var n: usize = 0;
     while (i < key.len) : (n += 1) {
@@ -49,18 +58,51 @@ fn byte(text: []const u8, i: *usize) error{Malformed}!u8 {
         return ch;
     }
     if (i.* + 2 >= text.len) return error.Malformed;
-    const hi = std.fmt.charToDigit(text[i.* + 1], 16) catch return error.Malformed;
-    const lo = std.fmt.charToDigit(text[i.* + 2], 16) catch return error.Malformed;
+    const hi = hex_lut[text[i.* + 1]];
+    const lo = hex_lut[text[i.* + 2]];
+    if ((hi | lo) & 0xf0 != 0) return error.Malformed;
     i.* += 3;
-    return hi * 16 + lo;
+    return (hi << 4) | lo;
 }
 
 /// The decoded value: a slice of `text` when nothing is escaped, else a copy from `a`.
 fn decode(a: Allocator, text: []const u8) error{ Malformed, OutOfMemory }![]const u8 {
-    if (std.mem.indexOfAny(u8, text, "+%") == null) return text;
-    var out = try std.ArrayList(u8).initCapacity(a, text.len);
-    errdefer out.deinit(a);
-    var i: usize = 0;
-    while (i < text.len) out.appendAssumeCapacity(try byte(text, &i));
-    return out.toOwnedSlice(a);
+    const first = std.mem.indexOfAny(u8, text, "+%") orelse return text;
+    var decoded_len: usize = first;
+    var scan: usize = first;
+    while (scan < text.len) {
+        if (text[scan] == '%') {
+            if (scan + 2 >= text.len) return error.Malformed;
+            if ((hex_lut[text[scan + 1]] | hex_lut[text[scan + 2]]) & 0xf0 != 0) return error.Malformed;
+            scan += 3;
+            decoded_len += 1;
+        } else {
+            const next = std.mem.indexOfScalarPos(u8, text, scan + 1, '%') orelse text.len;
+            decoded_len += next - scan;
+            scan = next;
+        }
+    }
+    const out = try a.alloc(u8, decoded_len);
+    @memcpy(out[0..first], text[0..first]);
+    var src: usize = first;
+    var dst: usize = first;
+    while (src < text.len) {
+        const ch = text[src];
+        if (ch == '+') {
+            out[dst] = ' ';
+            src += 1;
+            dst += 1;
+        } else if (ch == '%') {
+            out[dst] = (hex_lut[text[src + 1]] << 4) | hex_lut[text[src + 2]];
+            src += 3;
+            dst += 1;
+        } else {
+            const next = std.mem.indexOfAnyPos(u8, text, src + 1, "+%") orelse text.len;
+            const span = next - src;
+            @memcpy(out[dst..][0..span], text[src..next]);
+            src = next;
+            dst += span;
+        }
+    }
+    return out;
 }
