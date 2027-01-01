@@ -25,8 +25,12 @@ pub const Shape = enum {
         return switch (s) {
             .narrow => 1,
             .quick => 8,
-            .wide => 16,
+            .wide => layout.wide_rows,
         };
+    }
+
+    pub fn denseRows(s: Shape) usize {
+        return if (s == .wide) layout.dense_rows else s.rows();
     }
 
     /// Threadgroup bytes of the chunk sums a quick or wide group folds.
@@ -43,6 +47,27 @@ pub const Shape = enum {
 };
 /// Largest padded input a narrow group rotates in threadgroup memory; wider inputs take a quick group.
 pub const narrow_k_max: usize = 8192;
+
+/// A sibling may read the previous rotation only during one immutable input span.
+pub const Rotation = struct {
+    input: u64,
+    signs: u64,
+    scratch: u64,
+    rows: usize,
+    k: usize,
+    n_cb: usize,
+
+    pub fn matches(key: Rotation, saved: ?Rotation) bool {
+        return std.meta.eql(key, saved orelse return false);
+    }
+};
+
+pub fn dispatchRotation(enc: anytype, k_pad: usize, rows: usize) void {
+    const blocks = k_pad / utq.format.hadamard_block;
+    const groups = (blocks + layout.rot_blocks - 1) / layout.rot_blocks;
+    enc.dispatchGroups(.{ .width = groups, .height = rows, .depth = 1 }, .{ .width = 32 * layout.rot_blocks, .height = 1, .depth = 1 });
+    enc.barrier();
+}
 
 /// One trellis code: half-bit rate and pinned codebook.
 pub const Code = struct {
@@ -211,12 +236,15 @@ pub fn DenseFor(comptime M: type) type {
             enc.setPipeline(e.rot);
             inline for (.{ x, w.signs, out }, 0..) |r, i| enc.setBuffer(r.buf, r.off, i);
             enc.setValue(try proj.makeRotArgs(w.eff_k, k_pad, rows), 3);
-            enc.dispatchGroups(.{ .width = k_pad / utq.format.hadamard_block, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
+            dispatchRotation(enc, k_pad, rows);
         }
 
         /// Projects `rows` BF16 rows; `rot` holds `rotBytes` of BF16 scratch for the shapes that share it.
         pub fn encode(s: *const Self, enc: M.ComputeEncoder, w: Matrix, lut: Ref, x: Ref, y: Ref, rows: usize, y_stride: usize, rot: ?Ref) !void {
+            try s.encodeShared(enc, w, lut, x, y, rows, y_stride, rot, null);
+        }
+
+        pub fn encodeShared(s: *const Self, enc: M.ComputeEncoder, w: Matrix, lut: Ref, x: Ref, y: Ref, rows: usize, y_stride: usize, rot: ?Ref, saved: ?*?Rotation) !void {
             const e = s.find(w.code) orelse return error.InvalidRateCodebook;
             const args = try makeDenseArgs(w.n_rt, w.n_cb, w.eff_n, w.eff_k, rows, w.code, y_stride);
             const k_pad = w.n_cb * utq.format.tile_cols;
@@ -231,12 +259,26 @@ pub fn DenseFor(comptime M: type) type {
                 return;
             }
             const scratch = rot orelse return error.InvalidUtqDispatch;
-            try s.rotate(enc, w, x, scratch, rows);
+            if (saved) |cache| {
+                const key: Rotation = .{
+                    .input = x.buf.gpuAddress() + x.off,
+                    .signs = w.signs.buf.gpuAddress() + w.signs.off,
+                    .scratch = scratch.buf.gpuAddress() + scratch.off,
+                    .rows = rows,
+                    .k = w.eff_k,
+                    .n_cb = w.n_cb,
+                };
+                if (!key.matches(cache.*)) {
+                    cache.* = null;
+                    try s.rotate(enc, w, x, scratch, rows);
+                    cache.* = key;
+                }
+            } else try s.rotate(enc, w, x, scratch, rows);
             enc.setPipeline(e.wide);
             inline for (.{ w.words, w.scales, scratch, lut, y }, 0..) |r, i| enc.setBuffer(r.buf, r.off, i);
             enc.setValue(args, 5);
-            enc.setThreadgroupMemory(shape.sumBytes(), 0);
-            enc.dispatchGroups(.{ .width = w.n_rt, .height = std.math.divCeil(usize, rows, shape.rows()) catch unreachable, .depth = 1 }, .{ .width = shape.threads(), .height = 1, .depth = 1 });
+            enc.setThreadgroupMemory(shape.threads() * shape.denseRows() * @sizeOf(f32), 0);
+            enc.dispatchGroups(.{ .width = w.n_rt, .height = std.math.divCeil(usize, rows, shape.denseRows()) catch unreachable, .depth = 1 }, .{ .width = shape.threads(), .height = 1, .depth = 1 });
             enc.barrier();
         }
 

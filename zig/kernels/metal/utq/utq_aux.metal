@@ -47,7 +47,8 @@ kernel void utq_aux_wide(
     const uint live = min(a.rows - first, utq_group_rows(g));
     const UtqRows rows{x + ulong(first) * a.k, a.k, live};
     // Lanes past the last output repeat output 0 and write nothing.
-    utq_fold_live(W(w, s, n < a.n ? n : 0u, a.k), a.k >> 3u, rows, live, sum, g);
+    threadgroup bfloat stage[4 * UTQ_WIDE * 8];
+    utq_fold_live(W(w, s, n < a.n ? n : 0u, a.k), a.k >> 3u, rows, live, sum, g, stage);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (n >= a.n) return;
     for (uint i = sg; i < live; i += sgs)

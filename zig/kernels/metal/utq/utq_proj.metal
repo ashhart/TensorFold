@@ -141,15 +141,18 @@ struct UtqDenseArgs {
 };
 
 // Rotates BF16 rows into BF16 scratch, one SIMD group per FWHT-128 block.
-[[max_total_threads_per_threadgroup(32)]]
+[[max_total_threads_per_threadgroup(128)]]
 kernel void utq_rot_rows(
     const device bfloat* x [[buffer(0)]],
     const device uint* signs [[buffer(1)]],
     device bfloat* x_rot [[buffer(2)]],
     constant UtqRotArgs& args [[buffer(3)]],
     uint2 tg [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_simdgroup]]
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]
 ) {
+    tg.x = tg.x * 4u + sg;
+    if (tg.x >= (args.k_pad >> 7u)) return;
     uint4 at;
     const float4 v = utq_rotate_block(x + ulong(tg.y) * args.orig_k, signs, args.orig_k, tg.x, lane, at);
     device bfloat* out = x_rot + ulong(tg.y) * args.k_pad;
@@ -186,7 +189,7 @@ kernel void utq_dense_rows(
     }
 }
 
-// Wide rows: one group per tile row and up to 16 rotated rows decodes each tile once for all of them.
+// Wide rows: one group per tile row and up to 32 rotated rows decodes each tile once for all of them.
 [[max_total_threads_per_threadgroup(512)]]
 kernel void utq_dense_wide(
     const device uint* words [[buffer(0)]],
@@ -201,14 +204,18 @@ kernel void utq_dense_wide(
     uint sg [[simdgroup_index_in_threadgroup]],
     uint sgs [[simdgroups_per_threadgroup]]
 ) {
-    const UtqGroup g{sgs, sg, lane};
+    const UtqGroup g{sgs, sg, lane, UTQ_DENSE};
     const UtqCode code = utq_code(a.bpw_x2, a.cb_shift, a.lut_off);
     const uint first = tg.y * utq_group_rows(g);
     const uint live = min(a.rows - first, utq_group_rows(g));
     const uint k_pad = a.n_cb * 8u;
     const UtqTrellis w(words + ulong(tg.x) * a.n_cb * (code.bpw_x2 * 4u), lut_i8, code, lane);
     const UtqRows rows{x_rot + ulong(first) * k_pad, k_pad, live};
-    utq_fold_live(w, a.n_cb, rows, live, sum, g);
+    threadgroup bfloat stage[4 * UTQ_DENSE * 8];
+    if (live > UTQ_WIDE)
+        utq_fold_rows<32, false>(w, a.n_cb, rows, sum, g, stage, w, sum);
+    else
+        utq_fold_live(w, a.n_cb, rows, live, sum, g, stage);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint r = tg.x * 32u + lane;
     if (r >= a.eff_n) return;

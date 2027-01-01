@@ -33,7 +33,8 @@ fn into(g: anytype, w: anytype, x: anytype, y: anytype, stride: usize) !void {
             u.dense.encodeAux(enc, kind, .{ .buf = w.weight }, .{ .buf = scales }, xr, yr, try W.launch.dense.makeAuxArgs(kind, n, k, rows, stride));
         } else {
             const m = try u.matrix(w.utq_name orelse return error.MissingUtqTensor, n, k);
-            try u.dense.encode(enc, m, u.lut(), xr, yr, rows, stride, .{ .buf = u.scratch });
+            const cache = if (u.sharing) &u.rotation else null;
+            try u.dense.encodeShared(enc, m, u.lut(), xr, yr, rows, stride, .{ .buf = u.scratch }, cache);
         }
     }
 }
@@ -53,11 +54,19 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
     }
     if (width != out.width) return error.Qwen4ProjectionShape;
     if (try @import("metal_utq_fused.zig").projectPacked(g, matrices, x, out)) return true;
-    const Ref = @TypeOf(g.utq.?).Ref;
-    var col: usize = 0;
-    for (matrices) |m| {
-        try into(g, m, x, Ref{ .buf = out.buffer, .off = out.offset + col * 2 }, out.width);
-        col += @intCast(m.params.n);
+    const u = &g.utq.?;
+    const Ref = @TypeOf(u.*).Ref;
+    u.shareInput(true);
+    defer u.shareInput(false);
+    var first: usize = 0;
+    while (first < x.rows) : (first += u.max_rows) {
+        const part = try x.subRows(first, @min(u.max_rows, x.rows - first));
+        var col: usize = 0;
+        for (matrices) |m| {
+            const offset = out.offset + (first * out.width + col) * 2;
+            try into(g, m, part, Ref{ .buf = out.buffer, .off = offset }, out.width);
+            col += @intCast(m.params.n);
+        }
     }
     return true;
 }
@@ -103,7 +112,7 @@ pub fn forward(g: anytype, layer: usize, x: anytype, logits: anytype, shared_gat
         .acts = at(Ref, acts),
         .out = at(Ref, expert_out),
         .lut = u.lut(),
-        .scratch = .{ .buf = u.scratch },
+        .scratch = u.overwriteScratch(),
     }, rows);
     const last = try g.encoder();
     last.setPipeline(u.mix);
