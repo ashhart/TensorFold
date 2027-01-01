@@ -2,6 +2,7 @@
 const std = @import("std");
 pub const oom_score = @import("core").oom_score;
 const models = @import("models.zig");
+pub const models_filter = @import("models_filter.zig");
 /// The commands `tensorfold mcp` answers its tools with, and the cache helpers they share.
 pub const info = @import("info.zig");
 pub const pull = @import("pull.zig");
@@ -48,7 +49,7 @@ pub const fit_recommend_cmd = @import("fit_recommend_cmd.zig");
 pub const wantsClusterWizard = cluster_cmd.wantsWizard;
 
 const usage =
-    \\usage: tensorfold models [--all] [--json]
+    \\usage: tensorfold models [--all] [--backend metal|cuda|hip|vulkan|cpu] [--max-gb N] [--fit] [--min-params B] [--max-params B] [--json]
     \\       tensorfold start [--yes] [--check] [--startup-timeout SECONDS]
     \\       tensorfold run [MODEL] [--serve] [--host HOST] [--port PORT] [--context N] [--parallel N|auto] [--check] [--dry-run] [--json]
     \\       tensorfold info MODEL [--context N] [--parallel N|auto]
@@ -149,18 +150,19 @@ pub fn dispatch(
         return @import("info_hexagon.zig").run(a, io, out, err, args[2]);
     }
     if (std.mem.eql(u8, args[0], "models")) {
-        var opts: models.Options = .{};
-        for (args[1..]) |flag| {
-            if (std.mem.eql(u8, flag, "--json")) {
-                opts.json = true;
-            } else if (std.mem.eql(u8, flag, "--all")) {
-                opts.all = true;
-            } else {
-                try err.writeAll(usage);
+        const parsed = switch (try models_filter.parseArgs(a, args[1..])) {
+            .ok => |o| o,
+            .err => |msg| {
+                try err.print("tensorfold models: {s}\n", .{msg});
+                try err.writeAll(models_filter.usage);
                 return 2;
-            }
+            },
+        };
+        if (parsed.help) {
+            try out.writeAll(models_filter.usage);
+            return 0;
         }
-        return models.run(a, io, out, env, null, opts, null);
+        return models_filter.run(a, io, out, env, null, parsed, null);
     }
     if (std.mem.eql(u8, args[0], "pull")) {
         if (args.len < 2) {
@@ -298,4 +300,40 @@ test {
     _ = @import("refusal_hints.zig");
     _ = @import("cli_dispatch_test.zig");
     _ = @import("cli_wiring_ux_test.zig");
+    _ = @import("models_filter_test.zig");
+}
+
+test "models filter: cli.dispatch routes filtered queries, help, and validation errors cleanly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .init(a);
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_out: std.Io.Writer.Allocating = .init(a);
+    const rc_ok = try dispatch(a, a, io, &out.writer, &err_out.writer, &env, &.{ "models", "--backend", "metal", "--max-gb", "32", "--json" });
+    try std.testing.expectEqual(@as(u8, 0), rc_ok);
+    try std.testing.expectEqualStrings("", err_out.written());
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, out.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("metal", parsed.value.object.get("filters").?.object.get("backend").?.string);
+
+    out.clearRetainingCapacity();
+    err_out.clearRetainingCapacity();
+    const rc_bad_backend = try dispatch(a, a, io, &out.writer, &err_out.writer, &env, &.{ "models", "--backend", "tpu" });
+    try std.testing.expectEqual(@as(u8, 2), rc_bad_backend);
+    try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "unknown backend 'tpu'") != null);
+
+    out.clearRetainingCapacity();
+    err_out.clearRetainingCapacity();
+    const rc_bad_gb = try dispatch(a, a, io, &out.writer, &err_out.writer, &env, &.{ "models", "--max-gb", "0" });
+    try std.testing.expectEqual(@as(u8, 2), rc_bad_gb);
+    try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "invalid --max-gb '0'") != null);
+
+    out.clearRetainingCapacity();
+    err_out.clearRetainingCapacity();
+    const rc_help = try dispatch(a, a, io, &out.writer, &err_out.writer, &env, &.{ "models", "--help" });
+    try std.testing.expectEqual(@as(u8, 0), rc_help);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "--min-params") != null);
 }
