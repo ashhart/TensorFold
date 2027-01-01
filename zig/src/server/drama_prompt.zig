@@ -45,12 +45,19 @@ pub fn isWhiteSpace(cp: u21) bool {
 
 /// ``text.lstrip(UNICODE_WHITE_SPACE)``; ``text`` is valid UTF-8.
 pub fn trimStart(text: []const u8) []const u8 {
-    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
-    while (true) {
-        const at = it.i;
-        const cp = it.nextCodepoint() orelse return text[text.len..];
-        if (!isWhiteSpace(cp)) return text[at..];
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (c == ' ' or (c >= 0x09 and c <= 0x0d)) continue;
+        if (c < 0x80) return text[i..];
+        var it = std.unicode.Utf8View.initUnchecked(text[i..]).iterator();
+        while (true) {
+            const at = it.i;
+            const cp = it.nextCodepoint() orelse return text[text.len..];
+            if (!isWhiteSpace(cp)) return text[i + at ..];
+        }
     }
+    return text[text.len..];
 }
 
 const Tag = struct { digits: []const u8, end: usize };
@@ -77,9 +84,10 @@ fn speakerId(digits: []const u8) ?u8 {
 pub fn problem(a: Allocator, input: []const u8) Allocator.Error!?[]const u8 {
     // prompt.py's validate_caller_text(text, "input")
     if (trimStart(input).len == 0) return error_prefix ++ " input: text must not be empty";
-    for (structural_tokens) |token| if (std.mem.indexOf(u8, input, token) != null)
+    const first_tag = std.mem.indexOf(u8, input, "<|") orelse return null;
+    for (structural_tokens) |token| if (std.mem.indexOfPos(u8, input, first_tag, token) != null)
         return try std.fmt.allocPrint(a, error_prefix ++ " input: {s} is written by the prompt builder and must not appear in caller text", .{token});
-    var at: usize = 0;
+    var at = first_tag;
     while (std.mem.indexOfPos(u8, input, at, "<|speaker")) |start| {
         const tag = tagAt(input, start);
         if (tag == null or speakerId(tag.?.digits) == null)
@@ -113,14 +121,20 @@ pub const Counted = struct { ids: []u32, text_tokens: usize };
 
 /// ``encode``, also counting the request text's share of the ids as the prompt encodes it.
 pub fn encodeCounted(a: Allocator, text: model_text.Text, input: []const u8) model_text.Error!Counted {
-    var ids: std.ArrayList(u32) = .empty;
-    var own: usize = 0;
-    for (try segments(a, input), 0..) |segment, i| {
-        const part = try text.encode(a, segment, true);
-        if (i == request_segment) own = part.len;
-        try ids.appendSlice(a, part);
+    const segs = try segments(a, input);
+    var parts: [segment_count][]u32 = undefined;
+    var total: usize = 0;
+    for (segs, 0..) |segment, i| {
+        parts[i] = try text.encode(a, segment, true);
+        total += parts[i].len;
     }
-    return .{ .ids = ids.items, .text_tokens = own };
+    const ids = try a.alloc(u32, total);
+    var at: usize = 0;
+    for (parts) |part| {
+        @memcpy(ids[at..][0..part.len], part);
+        at += part.len;
+    }
+    return .{ .ids = ids, .text_tokens = parts[request_segment].len };
 }
 
 test "the request segment is the speaker-tagged input" {
@@ -181,4 +195,68 @@ test "empty input, malformed speaker tags and structural tokens are refused" {
     for ([_][]const u8{ "<|semantic:", "<|semantic:12|>" }) |text| try std.testing.expect(try problem(a, text) != null);
     for ([_][]const u8{ "hi <|audio_separator|> there", "<|fim_prefix|> hi", "<|speaker:0|> current part<|endofturn|>next part" }) |content|
         try std.testing.expect(try problem(a, content) == null);
+}
+
+fn scalarTrimStart(text: []const u8) []const u8 {
+    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
+    while (true) {
+        const at = it.i;
+        const cp = it.nextCodepoint() orelse return text[text.len..];
+        if (!isWhiteSpace(cp)) return text[at..];
+    }
+}
+
+test "fast trimStart, single-gate problem priority, and exact encodeCounted match scalar oracle under OOM" {
+    const t = std.testing;
+    const trim_cases = [_][]const u8{
+        "",
+        "   \t\n\r\x0b\x0c",
+        " \x1cfoo",
+        " \x1ffoo",
+        "\t\n\r hello",
+        " \u{3000}\u{0085}\u{00a0}\u{200a}ok",
+        "\u{200b}zwsp",
+        "\u{feff}bom",
+        "plain",
+    };
+    for (trim_cases) |c| try t.expectEqualStrings(scalarTrimStart(c), trimStart(c));
+    var byte_buf: [2]u8 = .{ 0, 'x' };
+    for (0..128) |b| {
+        byte_buf[0] = @intCast(b);
+        try t.expectEqualStrings(scalarTrimStart(&byte_buf), trimStart(&byte_buf));
+    }
+
+    const Dummy = struct {
+        fn enc(_: *anyopaque, a: Allocator, s: []const u8, _: bool) model_text.Error![]u32 {
+            const out = try a.alloc(u32, s.len);
+            for (out, s) |*d, c| d.* = c;
+            return out;
+        }
+        var unused: u8 = 0;
+        const vt: model_text.Text.VTable = .{ .encode = enc, .decode = undefined, .token_id = undefined, .token_string = undefined, .vocab_size = undefined, .eos_ids = undefined, .render = undefined, .template_source = undefined };
+        fn text() model_text.Text {
+            return .{ .ctx = &unused, .vtable = &vt };
+        }
+    };
+
+    const Run = struct {
+        fn go(alloc: Allocator) !void {
+            var arena: std.heap.ArenaAllocator = .init(alloc);
+            defer arena.deinit();
+            const a = arena.allocator();
+            try t.expect(try problem(a, "plain ascii without angle tags") == null);
+            const both = "prefix <|speaker:99|> mid <|voice|> tail";
+            const msg = (try problem(a, both)).?;
+            try t.expect(std.mem.indexOf(u8, msg, "<|voice|>") != null);
+            const counted = try encodeCounted(a, Dummy.text(), "hi");
+            try t.expectEqual("<|speaker:0|> hi".len, counted.text_tokens);
+            const segs = try segments(a, "hi");
+            var want_len: usize = 0;
+            for (segs) |s| want_len += s.len;
+            try t.expectEqual(want_len, counted.ids.len);
+            const rs = try rows(a, counted.ids[0..4]);
+            try t.expectEqual(@as(usize, 4), rs.len);
+        }
+    };
+    try t.checkAllAllocationFailures(t.allocator, Run.go, .{});
 }
