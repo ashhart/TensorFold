@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add Phase 1 host admission and reference arithmetic for Qwen4-35B-A3B MLX 4-bit safetensors on Vulkan (refs #12397) (#12991)
+
 - Fix silent tool-call drops on malformed or split streaming envelopes while preserving exact prose and tool output (#12981)
 
 - Wire five previously unreferenced CPU unit test suites into CI (#12972)
