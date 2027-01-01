@@ -30,10 +30,37 @@ pub const publicIp = address_policy.publicIp;
 /// A URL as a request takes it: the lowercased host and the percent-quoted path and query.
 pub const Url = struct { host: []const u8, target: []const u8 };
 
+const url_simd_width = 16;
+const UrlVec = @Vector(url_simd_width, u8);
+const UrlMask = u16;
+const hex_upper = "0123456789ABCDEF";
+
+const url_safe_lut: [256]bool = blk: {
+    var lut: [256]bool = @splat(false);
+    for ('0'..'9' + 1) |c| lut[c] = true;
+    for ('A'..'Z' + 1) |c| lut[c] = true;
+    for ('a'..'z' + 1) |c| lut[c] = true;
+    for ("/%:@!$&'()*+,;=-._~") |c| lut[c] = true;
+    break :blk lut;
+};
+
+fn hasBadUrlChar(s: []const u8) bool {
+    var i: usize = 0;
+    while (s.len - i >= url_simd_width) : (i += url_simd_width) {
+        const blk: UrlVec = s[i..][0..url_simd_width].*;
+        const m_lo: UrlMask = @bitCast(blk <= @as(UrlVec, @splat(32)));
+        const m_del: UrlMask = @bitCast(blk == @as(UrlVec, @splat(127)));
+        const mask = m_lo | m_del;
+        if (mask != 0) return true;
+    }
+    for (s[i..]) |c| if (c <= 32 or c == 127) return true;
+    return false;
+}
+
 /// images_http._url: https, port 443, no credentials, fragment, backslash, whitespace, controls, IDNA or IPv6 host.
 pub fn parseUrl(a: std.mem.Allocator, value: []const u8, f: *Failure) Error!Url {
-    if (value.len > max_url_chars) return fail(f, "image URL is too long or contains whitespace/control characters");
-    for (value) |c| if (c <= 32 or c == 127) return fail(f, "image URL is too long or contains whitespace/control characters");
+    if (value.len > max_url_chars or hasBadUrlChar(value))
+        return fail(f, "image URL is too long or contains whitespace/control characters");
     const bad = "image URL must be HTTPS on port 443, without credentials or a fragment";
     if (!std.ascii.startsWithIgnoreCase(value, "https://")) return fail(f, bad);
     if (std.mem.indexOfAny(u8, value, "\\#") != null) return fail(f, bad);
@@ -52,21 +79,40 @@ pub fn parseUrl(a: std.mem.Allocator, value: []const u8, f: *Failure) Error!Url 
     const lower = try std.ascii.allocLowerString(a, host);
     if (!address_policy.publicHost(lower)) return fail(f, "image URLs must use public internet hosts");
     // the path and query, percent-quoted as urllib.parse.quote(safe=...) leaves them
-    var t: std.ArrayList(u8) = .empty;
     const tail = rest[end..];
-    if (tail.len == 0 or tail[0] == '?') try t.append(a, '/');
+    var extra: usize = if (tail.len == 0 or tail[0] == '?') 1 else 0;
+    {
+        var seen_q = false;
+        for (tail) |c| {
+            if (c == '?' and !seen_q) {
+                seen_q = true;
+                continue;
+            }
+            if (!(url_safe_lut[c] or (seen_q and c == '?'))) extra += 2;
+        }
+    }
+    var t: std.ArrayList(u8) = .empty;
+    errdefer t.deinit(a);
+    try t.ensureTotalCapacityPrecise(a, tail.len + extra);
+    if (tail.len == 0 or tail[0] == '?') t.appendAssumeCapacity('/');
     var in_query = false;
     var query_at: usize = 0;
-    for (tail) |c| {
+    var run_start: usize = 0;
+    for (tail, 0..) |c, idx| {
         if (c == '?' and !in_query) {
+            if (idx > run_start) t.appendSliceAssumeCapacity(tail[run_start..idx]);
             in_query = true;
-            try t.append(a, '?');
+            t.appendAssumeCapacity('?');
             query_at = t.items.len;
+            run_start = idx + 1;
             continue;
         }
-        const safe = std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "/%:@!$&'()*+,;=-._~", c) != null or (in_query and c == '?');
-        if (safe) try t.append(a, c) else try t.print(a, "%{X:0>2}", .{c});
+        if (url_safe_lut[c] or (in_query and c == '?')) continue;
+        if (idx > run_start) t.appendSliceAssumeCapacity(tail[run_start..idx]);
+        t.appendSliceAssumeCapacity(&.{ '%', hex_upper[c >> 4], hex_upper[c & 0x0f] });
+        run_start = idx + 1;
     }
+    if (tail.len > run_start) t.appendSliceAssumeCapacity(tail[run_start..]);
     if (in_query and t.items.len == query_at) t.items.len -= 1; // an empty query, as urlsplit drops it
     return .{ .host = lower, .target = t.items };
 }
@@ -192,11 +238,13 @@ pub fn answer(a: std.mem.Allocator, io: Io, r: *Io.Reader, max_bytes: usize, dea
             const n = std.fmt.parseInt(usize, hex, 16) catch return fail(f, broke);
             if (n == 0) break;
             if (n > max_bytes - data.items.len) return fail(f, too_big);
+            try data.ensureUnusedCapacity(a, n);
             try readInto(a, io, r, &data, n, deadline, f);
             const crlf = r.takeDelimiterInclusive('\n') catch return fail(f, broke);
             if (std.mem.trimEnd(u8, crlf, "\r\n").len != 0) return fail(f, broke);
         }
     } else if (length) |n| {
+        try data.ensureTotalCapacityPrecise(a, n);
         try readInto(a, io, r, &data, n, deadline, f);
     } else while (true) { // no length: to the end of the stream (Connection: close)
         _ = try remaining(io, deadline, f);
@@ -400,6 +448,38 @@ test "responses as images_http._request reads them: redirects, types, lengths, e
     // a deadline already passed refuses before the body
     try std.testing.expectError(error.Media, fetchVia(a, io, "https://e.com/a.png", 10, Io.Clock.awake.now(io), &image_media, &f, fx));
     try std.testing.expectEqualStrings("image download timed out", f.text);
+}
+
+test "parseUrl LUT and SIMD bad-char scan match scalar oracle across boundaries and OOM" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (0..256) |b| {
+        const c: u8 = @intCast(b);
+        const want_safe = std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "/%:@!$&'()*+,;=-._~", c) != null;
+        try std.testing.expectEqual(want_safe, url_safe_lut[c]);
+    }
+    var buf: [40]u8 = undefined;
+    for (0..20) |pos| {
+        @memset(buf[0 .. pos + 1], 'a');
+        buf[pos] = if (pos % 2 == 0) 0x1f else 0x7f;
+        try std.testing.expect(hasBadUrlChar(buf[0 .. pos + 1]));
+        buf[pos] = 'z';
+        try std.testing.expect(!hasBadUrlChar(buf[0 .. pos + 1]));
+    }
+    const sample = "https://Example.COM/path/[x]\"<y>?a=1?b=\xc3\xa9";
+    var f: Failure = .{};
+    const u = try parseUrl(a, sample, &f);
+    try std.testing.expectEqualStrings("/path/%5Bx%5D%22%3Cy%3E?a=1?b=%C3%A9", u.target);
+    try std.testing.checkAllAllocationFailures(gpa, struct {
+        fn run(failing: std.mem.Allocator, url: []const u8) !void {
+            var ar: std.heap.ArenaAllocator = .init(failing);
+            defer ar.deinit();
+            var fl: Failure = .{};
+            _ = try parseUrl(ar.allocator(), url, &fl);
+        }
+    }.run, .{sample});
 }
 
 test {
