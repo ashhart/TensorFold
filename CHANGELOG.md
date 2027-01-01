@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Living weights: harden durable folded-delete recovery with bank-directory sync and unavailable-graph refusal. Thanks to @Haki0x.
+
 - Docs: add v1.5.3 release notes.
 
 - GLM (CUDA): prevent window-graph shared budget subtraction underflow.
