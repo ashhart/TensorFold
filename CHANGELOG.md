@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA CI: add Blackwell sm_120 and DGX Spark GB10 sm_121 SM geometry audit tool (#13054).
+
 - CUDA UTQ: share fused dense descriptor planner and enforce shared-memory launch guards before `cuLaunchKernel` (Refs #6939, #13033).
 
 - Web: detect OEM RTX Spark sm_121 unified memory and add RTX PRO 6000 and 4x DGX Spark hardware presets (#13061).
