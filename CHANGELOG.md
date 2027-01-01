@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- nemochonk(cuda): eliminate stack spills and optimize LBF11 and head-screen CUDA kernels bit-exact
+
 - NemoChonk CUDA: enable graph-captured MoE overlap with exact NCCL/RoCE guards and remove redundant decode sync (#13070).
 
 - NemoChonk: fail closed on invalid `num_residuals`, non-finite float parameters, and unknown `router_bias_space` values during config loading (#13047).
