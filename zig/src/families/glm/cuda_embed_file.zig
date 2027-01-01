@@ -6,7 +6,7 @@ const core = @import("core");
 const safetensors = core.safetensors;
 const glue = @import("cuda_glue.zig");
 
-/// The embed kernel of `n` tokens: by `ids` from a loaded table, or the rows sent for them, from sent row `at` on.
+/// The embed kernel of `n` tokens: by `ids` from a loaded table, or from the rows sent for the tokens from `at` on.
 pub fn embed(set: glue.Set, stream: cuda.Stream, w: anytype, ids: u64, at: usize, out: u64, n: usize, d: usize, copies: usize) !void {
     const t = if (w.table) |*x| x else return glue.embedB16(set, stream, ids, w.embed, out, n, d, copies);
     return glue.embedB16(set, stream, try t.order.?.at(at * 4), t.sent.?.ptr, out, n, d, copies);
@@ -24,8 +24,10 @@ pub const Table = struct {
     map: []align(std.heap.page_size_min) const u8,
     rows: []const u8, // the table's bytes in it
     row: usize, // bytes a token's row takes
-    sent: ?cuda.DeviceBuffer = null, // the rows of the pass at hand, in its order
-    order: ?cuda.DeviceBuffer = null, // i32 0, 1, ..: what the embed kernel takes for ids there
+    sent: ?cuda.DeviceBuffer = null, // the rows of the pass at hand, each once
+    order: ?cuda.DeviceBuffer = null, // i32: the sent row of each of its tokens, which the embed kernel takes for ids
+    seen: []u32 = &.{}, // by token id: 1 + its row in the send at hand; 0 between sends
+    pass: []i32 = &.{}, // a send's distinct ids, then the sent row of each token
 
     /// `at` mapped as a table of `row`-byte rows, on a GPU that shares the host's page tables.
     pub fn open(d: *const cuda.Driver, at: safetensors.Location, row: usize) !Table {
@@ -48,16 +50,21 @@ pub const Table = struct {
 
     /// Room on the GPU for `most` rows at once.
     pub fn room(t: *Table, gpa: std.mem.Allocator, d: *const cuda.Driver, most: usize) !void {
-        const ids = try gpa.alloc(i32, most);
-        defer gpa.free(ids);
-        for (ids, 0..) |*id, i| id.* = @intCast(i);
+        try t.hostRoom(gpa, most);
         t.sent = try cuda.DeviceBuffer.alloc(d, most * t.row);
         t.order = try cuda.DeviceBuffer.alloc(d, most * 4);
-        try t.order.?.upload(0, std.mem.sliceAsBytes(ids));
     }
 
-    pub fn close(t: *Table) void {
+    fn hostRoom(t: *Table, gpa: std.mem.Allocator, most: usize) !void {
+        t.seen = try gpa.alloc(u32, t.rows.len / t.row);
+        @memset(t.seen, 0);
+        t.pass = try gpa.alloc(i32, 2 * most);
+    }
+
+    pub fn close(t: *Table, gpa: std.mem.Allocator) void {
         for ([_]*?cuda.DeviceBuffer{ &t.sent, &t.order }) |b| if (b.*) |*x| x.free();
+        gpa.free(t.seen);
+        gpa.free(t.pass);
         if (comptime builtin.os.tag != .windows) std.posix.munmap(t.map);
         t.* = undefined;
     }
@@ -84,13 +91,37 @@ pub const Table = struct {
         for (ids, 0..) |id, i| @memcpy(to[i * t.row ..][0..t.row], t.rows[@as(usize, @intCast(id)) * t.row ..][0..t.row]);
     }
 
-    /// Checked `ids`' rows to the GPU, from sent row `at` on. No kernel may read the map: its pages come and go.
+    /// `ids`' distinct rows, in the order they first come, and the sent row of each id when the first goes to `at`.
+    fn distinct(t: *const Table, ids: []const i32, at: usize) struct { []const i32, []const i32 } {
+        const once = t.pass[0..ids.len];
+        const places = t.pass[t.pass.len / 2 ..][0..ids.len];
+        var n: usize = 0;
+        for (ids, places) |id, *place| {
+            const seen = &t.seen[@intCast(id)];
+            if (seen.* == 0) {
+                once[n] = id;
+                n += 1;
+                seen.* = @intCast(n);
+            }
+            place.* = @intCast(at + seen.* - 1);
+        }
+        for (once[0..n]) |id| t.seen[@intCast(id)] = 0;
+        return .{ once[0..n], places };
+    }
+
+    /// Checked `ids`' rows to the GPU, each once, from sent row `at` on. No kernel may read the map's pages itself.
     pub fn send(t: *const Table, d: *const cuda.Driver, ids: []const i32, at: usize, stream: cuda.Stream) !void {
         const to = t.sent orelse return error.TableNotReadable;
-        var s = try cuda.copy_source.Stage.temporary(d, ids.len * t.row);
+        if (at + ids.len > t.pass.len / 2) return error.BadWindow;
+        const once, const places = t.distinct(ids, at);
+        const size = once.len * t.row;
+        var s = try cuda.copy_source.Stage.temporary(d, size + places.len * 4);
         defer s.deinit();
-        t.gather(ids, s.buf.?.bytes[0..s.used]);
-        try s.copyTo(to, at * t.row, stream);
+        const bytes = s.buf.?.bytes[0..s.used];
+        t.gather(once, bytes[0..size]);
+        @memcpy(bytes[size..], std.mem.sliceAsBytes(places));
+        try s.copyRangeTo(to, at * t.row, 0, size, stream);
+        try s.copyRangeTo(t.order.?, at * 4, size, places.len * 4, stream);
         s.abandon();
     }
 
@@ -113,7 +144,7 @@ test "GLM embedding: a table left in its file maps its own rows at any even offs
     try file.writeStreamingAll(t.io, &bytes);
     for ([_]usize{ 0, 2, 4096, 9002 }) |offset| {
         var x = try Table.view(file.handle, offset, 3 * 6000, 6000);
-        defer x.close();
+        defer x.close(t.allocator);
         x.warm();
         var got: [3 * 6000]u8 = undefined;
         x.gather(&.{ 2, 0, 2 }, &got);
@@ -160,7 +191,7 @@ test "GLM embedding: a bf16 table stays in its file where the GPU reads the host
     const b = try ck.get("b");
     const f = try ck.get("f");
     var x = find(&d, &ck, "b", b).?;
-    defer x.close();
+    defer x.close(t.allocator);
     try t.expectEqual(8, x.row);
     try t.expect(find(&d, &ck, "f", f) == null); // not as the kernel reads it
     Gpu.shares = 0; // a discrete card
@@ -169,6 +200,21 @@ test "GLM embedding: a bf16 table stays in its file where the GPU reads the host
     ck.close();
     open = false;
     try t.expectEqualStrings("the bf16 table's", x.rows); // the map outlives the file's handle
+}
+
+test "GLM embedding: a pass sends each token's row once, and every token names the sent row of its own id" {
+    const t = std.testing;
+    var x: Table = .{ .map = &.{}, .rows = &(@as([9 * 4]u8, @splat(0))), .row = 4 };
+    try x.hostRoom(t.allocator, 8);
+    defer t.allocator.free(x.seen);
+    defer t.allocator.free(x.pass);
+    for ([_]usize{ 0, 3 }) |at| { // a second send starts anew
+        const once, const places = x.distinct(&.{ 7, 2, 7, 8, 2 }, at);
+        try t.expectEqualSlices(i32, &.{ 7, 2, 8 }, once);
+        for (places, [_]usize{ 0, 1, 0, 2, 1 }) |got, want| try t.expectEqual(at + want, @as(usize, @intCast(got)));
+    }
+    const once, const places = x.distinct(&.{}, 0);
+    try t.expect(once.len == 0 and places.len == 0);
 }
 
 test "GLM embedding: the host sends the rows of each upload of token ids, and no kernel reads the file's pages" {

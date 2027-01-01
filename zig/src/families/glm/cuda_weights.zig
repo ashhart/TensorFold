@@ -64,7 +64,7 @@ pub const Weights = struct {
     pub fn deinit(w: *Weights) void {
         if (w.tfq3) |t| t.deinit(w.gpa);
         for (w.buffers.items) |*b| b.free();
-        if (w.table) |*t| t.close(); // after the frees, which wait for the GPU
+        if (w.table) |*t| t.close(w.gpa); // after the frees, which wait for the GPU
         for (w.named.items) |n| w.gpa.free(n.name);
         w.buffers.deinit(w.gpa);
         w.named.deinit(w.gpa);
