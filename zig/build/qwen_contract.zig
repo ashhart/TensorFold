@@ -113,6 +113,7 @@ fn imageTests(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void
     tests.addAnonymousImport("fatbin_contract_volta_controls", .{ .root_source_file = files.add("contract_volta_controls.fatbin", "contract_volta_controls") });
     tests.addAnonymousImport("fatbin_glm_kv_ranks", .{ .root_source_file = files.add("glm_kv_ranks.fatbin", "glm_kv_ranks") });
     tests.addAnonymousImport("fatbin_hy4_fitq2", .{ .root_source_file = files.add("hy4_fitq2.fatbin", "hy4_fitq2") });
+    tests.addAnonymousImport("fatbin_muse_glimmer_attn", .{ .root_source_file = files.add("muse_glimmer_attn.fatbin", "muse_glimmer_attn") });
     tests.addAnonymousImport("fatbin_h3", .{ .root_source_file = files.add("h3.fatbin", "h3") });
     tests.addAnonymousImport("fatbin_clef_cuda", .{ .root_source_file = files.add("clef_cuda.fatbin", "clef_cuda") });
     for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "thor_vl1_mask", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_dsa_topk_par", "nc_head_screen", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| tests.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = files.add(b.fmt("{s}.fatbin", .{n}), n) });

@@ -86,6 +86,7 @@ pub const Engine = struct {
     q4_ops: ?*const q4k.Q4Ops = null,
     nv: nv_fwd.Nv = .{},
     prompt_pass: bool = false,
+    prefill_mma: nv_fwd.Prefill = .{},
     exl3_dense: ?cuda.exl3.Dense = null,
     tree_ops: ?tree_mod.TreeOps = null,
     vis_ops: ?*const vk.VisionOps = null,
@@ -373,7 +374,8 @@ pub const Engine = struct {
         if (e.q4_ops) |q4_ops| {
             if (rows > 128 or (e.prompt_pass and e.nv.ops != null)) {
                 if (dt == .bf16) {
-                    try q4_ops.launchGqaFlashMma(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, 0, 0, 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, 1, sm_scale);
+                    const prompt = if (e.prompt_pass and tree[0] == 0) e.prefill_mma.select(ring_win) else null;
+                    try q4_ops.launchGqaFlashMmaWith(prompt orelse q4_ops.gqa_flash_mma, e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, sm_scale);
                 } else {
                     try q4_ops.launchGqaPrefillFlash(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, sm_scale, dt);
                 }

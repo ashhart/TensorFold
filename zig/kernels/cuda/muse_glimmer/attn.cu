@@ -452,3 +452,4 @@ tf_mg_gqa_prefill_flash(const uint16_t* q, const uint16_t* k_cache,
 }
 
 #include "muse_glimmer/attn_mma.cuh"
+#include "muse_glimmer/attn_prefill_sm121.cuh"

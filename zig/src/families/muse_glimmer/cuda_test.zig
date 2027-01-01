@@ -332,9 +332,10 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
     const kv_mod = @import("cuda_kv.zig");
     const lin_mod = @import("cuda_linear.zig");
     const Rec = struct {
-        const Call = struct { func: usize, gx: c_uint, gy: c_uint, gz: c_uint };
+        const Call = struct { func: usize, gx: c_uint, gy: c_uint, gz: c_uint, tree: [2]u64 = .{ 0, 0 } };
         var next_ptr: u64 = 0x10_0000;
         var flash_fn: usize = 0;
+        var has_prefill = false;
         var reduce_fn: usize = 0;
         var next_fn: usize = 1;
         var alloc_sizes: [32]usize = @splat(0);
@@ -376,13 +377,24 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
             const id = next_fn;
             next_fn += 1;
             const s = std.mem.span(name);
+            for ([_][]const u8{ "tf_mg_gqa_prefill_full", "tf_mg_gqa_prefill_sliding" }, 0..) |sym, i| {
+                if (!std.mem.eql(u8, s, sym)) continue;
+                if (!has_prefill) return cuda.abi.error_not_found;
+                out.* = @ptrFromInt(0x501 + i);
+                return 0;
+            }
             if (std.mem.eql(u8, s, "tf_mg_gqa_flash_mma")) flash_fn = id;
             if (std.mem.eql(u8, s, "tf_mg_gqa_reduce_gated")) reduce_fn = id;
             out.* = @ptrFromInt(id);
             return 0;
         }
-        fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
-            calls[call_n] = .{ .func = @intFromPtr(f), .gx = gx, .gy = gy, .gz = gz };
+        fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+            const id = @intFromPtr(f);
+            calls[call_n] = .{ .func = id, .gx = gx, .gy = gy, .gz = gz };
+            // the attention entries alone take tree masks and a tree base, as arguments 9 and 10
+            if (id == flash_fn or id == 0x501 or id == 0x502) for (&calls[call_n].tree, params.?[9..11]) |*p, a| {
+                p.* = @as(*align(1) const u64, @ptrCast(a.?)).*;
+            };
             call_n += 1;
             return 0;
         }
@@ -476,6 +488,67 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
     try t.expectEqual(@as(usize, 1), Rec.call_n);
     try t.expectEqual(Rec.flash_fn, Rec.calls[0].func);
     try t.expectEqual(@as(c_uint, 1), Rec.calls[0].gz);
+
+    // Exercise prompt tails, older images, unrelated windows and the generic large-row branch.
+    var nv_ops: @import("cuda_nvfp4.zig").Ops = undefined;
+    eng.nv.ops = &nv_ops;
+    dummy_w.config.heads = 32;
+    dummy_w.config.kv_heads = 2;
+    for ([_]bool{ false, true }) |available| {
+        Rec.has_prefill = available;
+        try eng.prefill_mma.load(ops.attn_mod);
+        for ([_]u32{ 1, 15, 16, 17, 128, 129 }) |rows| {
+            for ([_]u32{ 0, 2047, 2048, 2049 }) |window| {
+                eng.prompt_pass = true;
+                Rec.call_n = 0;
+                try eng.launchAttention(rows, 1, 2, 3, 4, 5, 6, 3072, window, window == 0);
+                const want: usize = if (!available) Rec.flash_fn else switch (window) {
+                    0 => 0x501,
+                    2048 => 0x502,
+                    else => Rec.flash_fn,
+                };
+                try t.expectEqual(1, Rec.call_n);
+                try t.expectEqual(Rec.Call{ .func = want, .gx = 8, .gy = (rows + 15) / 16, .gz = 1 }, Rec.calls[0]);
+            }
+        }
+    }
+    for ([_]bool{ false, true }) |tree| {
+        eng.active_tree = tree;
+        eng.prompt_pass = tree;
+        Rec.call_n = 0;
+        try eng.launchAttention(129, 1, 2, 3, 4, 5, 6, 3072, 0, true);
+        try t.expectEqual(@as(usize, 1), Rec.call_n);
+        try t.expectEqual(Rec.flash_fn, Rec.calls[0].func);
+    }
+    eng.active_tree = false; // a shared round hands each tree its own masks and base without the engine's flag
+    for ([_]u32{ 0, 2048 }) |window| {
+        Rec.call_n = 0;
+        try eng.launchAttentionOver(.{ 1, 2 }, 16, 1, 2, 3, 4, 5, 6, 3072, window, window == 0);
+        try t.expectEqual(Rec.Call{ .func = Rec.flash_fn, .gx = 8, .gy = 1, .gz = 1 }, Rec.calls[0]);
+    }
+    eng.active_tree = true;
+    eng.prompt_pass = false;
+    try t.expect(eng.sc.tree_masks != 0 and eng.sc.tree_base_dev != 0);
+    for ([_]u32{ 0, 2048 }) |window| {
+        Rec.call_n = 0;
+        try eng.launchAttention(16, 1, 2, 3, 4, 5, 6, 3072, window, window == 0);
+        try t.expectEqual(@as(usize, 2), Rec.call_n);
+        const splits: c_uint = if (window == 0) 16 else 8;
+        try t.expectEqual(Rec.Call{ .func = Rec.flash_fn, .gx = 8, .gy = 1, .gz = splits, .tree = .{ eng.sc.tree_masks, eng.sc.tree_base_dev } }, Rec.calls[0]);
+        try t.expectEqual(Rec.reduce_fn, Rec.calls[1].func);
+    }
+    eng.active_tree = false;
+    for ([_]u32{ 1, 16, 128 }) |rows| {
+        for ([_]u32{ 0, 2048 }) |window| {
+            Rec.call_n = 0;
+            try eng.launchAttention(rows, 1, 2, 3, 4, 5, 6, 3072, window, window == 0);
+            try t.expectEqual(@as(usize, if (rows == 128) 4 else 2), Rec.call_n);
+            try t.expectEqual(Rec.flash_fn, Rec.calls[0].func);
+            try t.expectEqual(@as(u32, if (window == 0) 16 else 8), Rec.calls[0].gz);
+            try t.expectEqual(Rec.reduce_fn, Rec.calls[1].func);
+        }
+    }
+    dummy_w.config = cfg;
 
     Rec.alloc_n = 0;
     var eng16 = try fwd.Engine.init(t.allocator, &drv, st, &ops, &dummy_w, &kv, &dummy_lin, 16);

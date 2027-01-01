@@ -48,6 +48,10 @@ Served throughput and full model exactness remain pending.
 Qwen4 Metal can hold ModelOpt NVFP4 routed experts within `expert_cache_bytes`, reading missing ones past the OS file
 cache through `core/fsr`; tokens and logits do not depend on the limit. See [the recipe](recipes/qwen4-35b-a3b-metal-nvfp4.md).
 
+Muse Glimmer CUDA on SM 121 specializes BF16 prompt attention for ModelOpt NVFP4 targets with 32 query heads,
+two KV heads and a head dimension of 128. Full and 2,048-token sliding layers use transposed shared-memory
+loads for V. Other shapes, `--tp 2` ranks, tree verification and decode keep the generic attention kernel.
+
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)
 
 Inkling 2, Spark2.5, Llama and Ricursive Metal have prepared one-row BF16 output sharing. OUT=4 is the default;
