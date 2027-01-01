@@ -59,7 +59,7 @@ KERNEL(128) void fn_route_topk(global const float *L, global int *PICK, global f
   if (t < FN_TOPK) {
     PICK[(long)r * FN_EXPERT_SLOTS + t] = my_pick;
 #ifdef FN_QWEN4_TFQ_ULTRA
-    WTS[(long)r * FN_EXPERT_SLOTS + t] = rbf(mine * native_recip(total));
+    WTS[(long)r * FN_EXPERT_SLOTS + t] = rbf(mine / total);
 #else
     WTS[(long)r * FN_EXPERT_SLOTS + t] = rbf(mine / total);
 #endif
@@ -67,7 +67,7 @@ KERNEL(128) void fn_route_topk(global const float *L, global int *PICK, global f
   if (t == 0) {
     PICK[(long)r * FN_EXPERT_SLOTS + FN_TOPK] = FN_EXPERTS;
 #ifdef FN_QWEN4_TFQ_ULTRA
-    WTS[(long)r * FN_EXPERT_SLOTS + FN_TOPK] = rbf(native_recip(1.0f + ultra_exp(-rbf(row[FN_EXPERTS]))));
+    WTS[(long)r * FN_EXPERT_SLOTS + FN_TOPK] = rbf(1.0f / (1.0f + ultra_exp(-rbf(row[FN_EXPERTS]))));
 #else
     WTS[(long)r * FN_EXPERT_SLOTS + FN_TOPK] = rbf(tf_sigmoid(rbf(row[FN_EXPERTS])));
 #endif

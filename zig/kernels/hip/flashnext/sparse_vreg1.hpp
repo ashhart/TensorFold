@@ -7,11 +7,7 @@
 namespace {
 
 __device__ __forceinline__ float vreg_ex2(float x) {
-#if __has_builtin(__builtin_amdgcn_exp2f)
-    return __builtin_amdgcn_exp2f(x);
-#else
     return exp2f(x);
-#endif
 }
 
 #if defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12_generic__)

@@ -375,14 +375,14 @@ kernel void attn_prompt(global const ushort *Q, global const ushort *KC, global 
       MX[g][kh][lane] = mx;
       barrier(CLK_LOCAL_MEM_FENCE);
       const float mn = fmax(m, fmax(mx, MX[g][kh ^ 1][lane]));
-      const float alpha = mn == -INFINITY ? 1.0f : native_exp2(m - mn);
+      const float alpha = mn == -INFINITY ? 1.0f : exp2(m - mn);
       float sum = 0.0f;
       local ushort *pt = P + (hq * 8) * 128 + tq * 16;
       __attribute__((opencl_unroll_hint))
       for (int b = 0; b < 8; b++)
         __attribute__((opencl_unroll_hint))
         for (int r = 0; r < 8; r++) {
-          const float p = mn == -INFINITY ? 0.0f : native_exp2(s[b][r] - mn);
+          const float p = mn == -INFINITY ? 0.0f : exp2(s[b][r] - mn);
           sum += p;
           const int key = kh * 64 + b * 8 + r;      // within the block
           pt[(key / 16) * 128 + key % 16] = f2bf(p);
@@ -518,7 +518,7 @@ kernel void attn_prompt8(global const ushort *Q, global const char *KC, global c
       MX[g][kh][lane] = mx;
       barrier(CLK_LOCAL_MEM_FENCE);
       const float mn = fmax(m, fmax(mx, MX[g][kh ^ 1][lane]));
-      const float alpha = mn == -INFINITY ? 1.0f : native_exp2(m - mn);
+      const float alpha = mn == -INFINITY ? 1.0f : exp2(m - mn);
       float vsc[4];
       for (int c = 0; c < 4; c++) {
         const int key = kb + c * 16 + lane;
@@ -531,7 +531,7 @@ kernel void attn_prompt8(global const ushort *Q, global const char *KC, global c
         __attribute__((opencl_unroll_hint))
         for (int r = 0; r < 8; r++) {
           const int kk = b * 8 + r;
-          const float p = mn == -INFINITY ? 0.0f : native_exp2(s[b][r] - mn);
+          const float p = mn == -INFINITY ? 0.0f : exp2(s[b][r] - mn);
           sum += p;
           const int key = kh * 64 + kk;
           pt[(key / 16) * 128 + key % 16] = as_ushort(convert_half(p * sub_group_broadcast(vsc[kk / 16], kk % 16)));

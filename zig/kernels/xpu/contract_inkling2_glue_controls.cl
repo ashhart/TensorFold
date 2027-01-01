@@ -20,7 +20,7 @@
 #endif
 #ifdef FAULT_MATH
 #define exp(x) (exp(x) * 1.0000002f)
-#define rsqrt(x) (1.0f / native_sqrt(x))
+#define rsqrt(x) (rsqrt(x) * 1.0001f)
 #define tanh(x) (tanh(x) * 1.0000003f)
 #endif
 #include "inkling2/glue.cl"

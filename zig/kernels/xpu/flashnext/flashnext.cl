@@ -31,15 +31,15 @@ static inline float rbf(float f) { return bf(to_bf(f)); }
 #ifdef FN_QWEN4_TFQ_ULTRA
 #pragma OPENCL FP_CONTRACT OFF
 #define FN_RED(n) ((n) * 16)
-// Xe2 Vulkan lowers these transcendental operations to the EU math units.
-static inline float ultra_exp(float x) { return native_exp2(x * 1.4426950408889634f); }
+// Use exact IEEE FP32 transcendental operations and division.
+static inline float ultra_exp(float x) { return exp(x); }
 static inline float tf_silu(float x) {
   const float e = ultra_exp(-fabs(x));
-  return (x < 0.0f ? x * e : x) * native_recip(1.0f + e);
+  return (x < 0.0f ? x * e : x) / (1.0f + e);
 }
 static inline float tf_sigmoid(float x) {
   const float e = ultra_exp(-fabs(x));
-  return (x < 0.0f ? e : 1.0f) * native_recip(1.0f + e);
+  return (x < 0.0f ? e : 1.0f) / (1.0f + e);
 }
 // The packed Qwen4 graph rounds the injected branch product before residual addition.
 static inline float inject_branch(float branch, float gain, float residual) {
@@ -61,11 +61,11 @@ static inline float ultra_decay(float a_log, float x) {
   const float log2e = 1.4426950408889634f;
   float softplus = x;
   if (x <= 20.0f) {
-    const float scaled = x * log2e, z = native_exp2(scaled), u = 1.0f + z;
-    const float log_u = native_log2(u) * 0.6931471805599453f;
-    softplus = u == 1.0f ? z : (log_u * native_exp2(-scaled)) * z;
+    const float scaled = x * log2e, z = exp2(scaled), u = 1.0f + z;
+    const float log_u = log2(u) * 0.6931471805599453f;
+    softplus = u == 1.0f ? z : (log_u * exp2(-scaled)) * z;
   }
-  return native_exp2(-((native_exp2(a_log * log2e) * log2e) * softplus));
+  return exp2(-((exp2(a_log * log2e) * log2e) * softplus));
 }
 #else
 static inline float softplus_f(float x) {
@@ -182,9 +182,9 @@ KERNEL(256) void fn_hc_writeback_norm(global ushort *H, global const float *BR, 
 #endif
   }
 #ifdef FN_QWEN4_TFQ_ULTRA
-  // Keep both Xe2 math instructions. Folding this to rsqrt changes BF16 rounding.
-  volatile float root = native_sqrt(ss / (float)D + eps);
-  const float rinv = native_recip(root);
+  // Keep exact IEEE FP32 square root and division as separate steps.
+  volatile float root = sqrt(ss / (float)D + eps);
+  const float rinv = 1.0f / root;
 #else
   const float tot = wg_sum(ss, red, 16);
   const float rinv = rsqrt(tot / (float)D + eps);
