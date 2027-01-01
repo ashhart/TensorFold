@@ -25,6 +25,10 @@ pub fn steps(b: *std.Build) void {
         const focused = b.addTest(.{ .root_module = module, .filters = &.{ "head message starts:", "cuts picks the latest" } });
         message_starts.dependOn(&b.addRunArtifact(focused).step);
     }
+    const shared_tail = b.step("test-prompt-shared-tail-host", "Shared system-prompt protection and tail-edit prefix reuse in Debug and ReleaseSafe");
+    for ([_]*std.Build.Module{ cache_debug, cache }) |module| {
+        shared_tail.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module, .filters = &.{ "shared prefix:", "tail edit:" } })).step);
+    }
     const budget_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"cache budget fallback:"} });
     b.step("test-prompt-cache-budget-host", "Affordable legal cold checkpoints and exact state reuse without devices").dependOn(&b.addRunArtifact(budget_tests).step);
     const miss_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"miss reasons:"} });

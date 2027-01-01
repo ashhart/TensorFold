@@ -50,10 +50,10 @@ pub fn victimEligible(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32,
         if (own_only and !policy.own(e, skip, prompt)) continue;
         if (eligibility) |filter| if (!filter.allows(filter.ctx, e)) continue;
         const old = s.entries.items[best];
-        const er = rewind(s, e, prompt);
-        const br = rewind(s, old, prompt);
-        if (er != br) {
-            if (!er) best = i;
+        const et = policy.fallbackTier(e, rewind(s, e, prompt));
+        const bt = policy.fallbackTier(old, rewind(s, old, prompt));
+        if (et != bt) {
+            if (et < bt) best = i;
         } else if (age(s, e) > age(s, old) or (age(s, e) == age(s, old) and e.used < old.used)) {
             best = i;
         }
