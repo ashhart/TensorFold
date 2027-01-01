@@ -14,6 +14,12 @@ pub fn pagePools(g: sparse.Geometry) usize {
     return @import("cuda_cache_shape.zig").page_rows / g.pool;
 }
 
+/// Whether `g` can share prefix score launches: roped indexers depend on each row's true position.
+pub fn eligible(g: sparse.Geometry) bool {
+    const pp = pagePools(g);
+    return g.rope == 0 and pp > 0 and pp % 64 == 0;
+}
+
 /// The 64-pool blocks every stream reads from the same pages: the page lists' common head before each one's own pool.
 pub fn sharedBlocks(pages: []const []const u32, first_pools: []const usize, page_pools: usize) usize {
     if (pages.len < 2) return 0;
@@ -81,7 +87,7 @@ pub fn byPrefix(pages: []const []const u32, order: []usize) void {
 /// A run's `rows` rows over its first `blocks` blocks in one glm_index_scores launch into s.scores (row r at r * np).
 pub fn sharedScores(set: glue.Set, stream: cuda.Stream, qi: u64, wts: u64, w_stride: usize, pk: u64, t: latent.Table, rows: usize, heads: usize, d: usize, np: usize, blocks: usize, g: sparse.Geometry, s: sparse.Scratch) !void {
     const k = set.dscore orelse return error.NoDecodeScores;
-    if (d != 128 or heads > 32) return error.IndexShape;
+    if (d != 128 or heads > 32 or g.rope != 0) return error.IndexShape;
     const scale: f32 = @floatCast(std.math.pow(f64, @floatFromInt(d), -0.5));
     // every row sees every shared pool: the position of the shared blocks' last token
     try stream.d.check(stream.d.api.cuMemsetD32Async(s.at, @intCast(g.pool * 64 * blocks - 1), 1, stream.handle), "cuMemsetD32Async");
@@ -98,9 +104,8 @@ pub fn share(f: *const fw.Forward, r: fw.Rank, l: dsa_block.Layer, di: usize, pr
     const b = r.b;
     const ix = l.index;
     const g = ix.geom;
-    if (!f.index_share or set.dscore == null or b.prefill or !ix.own or r.segs.len < 2) return;
+    if (!f.index_share or set.dscore == null or b.prefill or !ix.own or r.segs.len < 2 or !eligible(g)) return;
     const page_pools = pagePools(g);
-    if (page_pools == 0 or page_pools % 64 != 0) return;
     var pages: [fw.window_rows][]const u32 = undefined;
     var firsts: [fw.window_rows]usize = undefined;
     var nps: [fw.window_rows]usize = undefined;
@@ -255,4 +260,28 @@ test "TF_GLM_INDEX_SHARE: a window's parts side by side by their page lists, equ
     order = .{ 0, 1, 2, 3, 4 };
     byPrefix(&[_][]const u32{ &a2, &a1, &a2, &a1, &a2 }, &order);
     try std.testing.expectEqualSlices(usize, &.{ 1, 3, 0, 2, 4 }, &order);
+}
+
+test "TF_GLM_INDEX_SHARE: roped indexers are ineligible and sharedScores rejects them before launching" {
+    const Trap = struct {
+        var touched: usize = 0;
+        fn memset(_: cuda.abi.DevicePtr, _: c_uint, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            touched += 1;
+            return 0;
+        }
+    };
+    const flash: sparse.Geometry = .{};
+    const full: sparse.Geometry = .{ .pool = 1, .topk = 2048, .rope = 64, .inv = 0x1000 };
+    try std.testing.expect(eligible(flash));
+    try std.testing.expect(!eligible(full));
+    var d: cuda.Driver = undefined;
+    d.api.cuMemsetD32Async = Trap.memset;
+    var gk: glue.Kernels = undefined;
+    var dk: index_mod.Kernels = undefined;
+    const set: glue.Set = .{ .glue = &gk, .dscore = &dk };
+    const stream: cuda.Stream = .{ .d = &d, .handle = null };
+    const scratch: sparse.Scratch = .{ .scores = 0x1000, .ls = 0, .li = 0, .pools = 0, .at = 0x2000 };
+    Trap.touched = 0;
+    try std.testing.expectError(error.IndexShape, sharedScores(set, stream, 0x100, 0x200, 160, 0x300, .{ .pt = 0x400, .ps = 4096 }, 4, 32, 128, 4096, 128, full, scratch));
+    try std.testing.expectEqual(@as(usize, 0), Trap.touched);
 }
