@@ -98,9 +98,6 @@ pub fn manifestServingStatus(a: std.mem.Allocator, io: std.Io, dir: []const u8, 
         return "unsupported (requires packaging_mode=complete)";
     }
     for (mi.required_features) |feat| {
-        if (std.mem.eql(u8, feat, "embedding")) {
-            return "unsupported (compressed embed_tokens not supported by native serving)";
-        }
         if (std.mem.eql(u8, feat, "tied_weights")) {
             return "unsupported (requires untied Qwen4 MoE weights)";
         }

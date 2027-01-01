@@ -188,6 +188,47 @@ test "utq_embed: compressed trellis embed_tokens passes verifyOpen, weights.head
     }
     try std.testing.expectError(error.TokenOutOfRange, table.lookup(32, &got));
 
+    // The tower replaces one token in every stream, leaving both adjacent text rows byte-exact.
+    const fake = @import("engine_test.zig");
+    var backend: fake.B = .{};
+    var placed: @import("device_weights.zig").Placed(fake.B) = .{
+        .a = gpa,
+        .storage = .init(gpa),
+        .backend = &backend,
+        .reader = &r,
+        .c = &c,
+    };
+    defer placed.storage.deinit();
+    const patch = try backend.allocate(256);
+    defer backend.release(patch);
+    @memset(patch, 0x35);
+    const dense = try backend.allocate(32 * 256);
+    defer backend.release(dense);
+    const dst = try backend.allocate(6 * 256);
+    defer backend.release(dst);
+    const Patch = struct { src: fake.B.Buffer, src_row: usize, dst_row: usize, count: usize };
+    var ops = .{
+        .host = gpa,
+        .scratch = .{ .backend = &backend },
+        .model = .{ .weights = &placed, .embedding = "model.embed_tokens", .c = &c },
+        .problem = &p,
+        .embed_patches = [_]Patch{.{ .src = patch, .src_row = 0, .dst_row = 1, .count = 1 }},
+    };
+    const ids = [_]u32{ 0, 7, 31 };
+    for (ids) |id| {
+        try table.lookup(id, &got);
+        @memcpy(dense[id * 256 ..][0..256], std.mem.asBytes(&got));
+    }
+    for ([_]bool{ false, true }) |compressed| {
+        r.utq_embedding = if (compressed) table else null;
+        placed.input.buffer = if (compressed) null else dense;
+        @memset(dst, 0);
+        try @import("gpu_embed.zig").fill(fake.G, &ops, &ids, 128, 2, .{ .buffer = dst, .offset = @as(usize, 0) });
+        for (ids, 0..) |id, row| for (0..2) |stream| {
+            const want = if (row == 1) patch else dense[id * 256 ..][0..256];
+            try std.testing.expectEqualSlices(u8, want, dst[(row * 2 + stream) * 256 ..][0..256]);
+        };
+    }
     r.namespace = .conditional;
     try std.testing.expectError(error.InvalidEmbedShape, embed.Trellis.open(&r, t));
     r.namespace = .causal;

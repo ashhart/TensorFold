@@ -204,6 +204,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         const utq_overlap = b.createModule(.{ .root_source_file = b.path("zig/qwen4_utq_overlap_host.zig"), .target = b.graph.host, .optimize = opt });
         utq_overlap_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = utq_overlap, .filters = &.{"Qwen4 UTQ overlap:"} })).step);
     }
+    const metal_utq = b.step("test-qwen4-metal-utq-host", "UTQ embedding patches, BF16 draft weights and Metal routed dispatch");
+    metal_utq.dependOn(utq_overlap_step);
+    metal_utq.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "utq_embed:", "Qwen4 MTP weights:", "Qwen4 UTQ native host:" } })).step);
     step.dependOn(utq_overlap_step);
     parent.dependOn(utq_overlap_step);
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);

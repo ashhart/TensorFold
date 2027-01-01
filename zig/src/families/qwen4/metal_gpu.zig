@@ -341,7 +341,9 @@ pub fn Gpu(comptime M: type) type {
         }
         pub const projectColumns = @import("metal_gpu_columns.zig").Columns(*Self, Bf16, Q8, Exl3, Projection.View).project;
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
-            return if (comptime Bf16 != void) (!w0.isUtq() and !w1.isUtq() and (Utq == void or g.utq == null) and try fast_ops.projectPair(g, w0, w1, x, y0, y1)) else false;
+            if (Bf16 == void or w0.isUtq() or w1.isUtq()) return false;
+            if (Utq != void and (utq_ops.takes(g, w0) or utq_ops.takes(g, w1))) return false;
+            return fast_ops.projectPair(g, w0, w1, x, y0, y1);
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
             if (comptime has_clef) if (try decision.projectPacked(g, matrices, x, out)) return true;
@@ -388,7 +390,7 @@ pub fn Gpu(comptime M: type) type {
             return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y) else false;
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
-            if (w.isUtq() or (Utq != void and g.utq != null)) return false;
+            if (w.isUtq() or (Utq != void and utq_ops.takes(g, w))) return false;
             return if (g.projection) |p| p.supportsFusedArgmax(w.params) else false;
         }
         pub fn projectArgmax(g: *Self, scratch: *Scratch, w: Model.Matrix, x: Tensor, out_buffer: M.Buffer, out_offset: usize) !void {

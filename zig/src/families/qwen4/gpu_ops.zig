@@ -94,7 +94,7 @@ pub fn Ops(comptime G: type) type {
             const y = try o.take(x.rows, @intCast(matrix.params.n));
             const wide_prompt = if (comptime G.kind == .cuda and @hasField(G, "prompt_active")) o.gpu.prompt_active else false;
             const most: usize = if (wide_prompt) x.rows else if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
-            const wide_utq = @hasDecl(G, "UtqWeights") and G.kind == .cuda and G.UtqWeights != void and (matrix.isUtq() or (o.gpu.utq != null and !o.gpu.utq.?.in_verify and matrix.params.format == .bf16));
+            const wide_utq = @hasDecl(G, "UtqWeights") and G.kind == .cuda and G.UtqWeights != void and (matrix.isUtq() or (o.gpu.utq != null and !o.gpu.utq.?.in_verify and !matrix.mtp_bf16 and matrix.params.format == .bf16));
             if (x.rows <= most or wide_utq) {
                 try o.projectInto(matrix, x, y);
                 return y;

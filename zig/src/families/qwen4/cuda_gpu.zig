@@ -348,6 +348,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
                 if (col != out.width) return error.Qwen4ProjectionShape;
                 return true;
             }
+            for (matrices) |m| if (m.mtp_bf16) return false;
             return if (UtqWeights != void and g.trace == null) (if (g.utq) |*u| u.projectPacked(g, matrices, x, out) else false) else false;
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
@@ -356,7 +357,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
             if (g.prompt_active) return g.prompt.?.encode(g.backend, w, x, y, 0);
             if (UtqWeights != void and w.isUtq()) return (if (g.utq) |*v| v else return error.MissingUtqWeights).project(g.backend.stream, w, x, y);
-            if (UtqWeights != void and w.params.format == .bf16) if (g.utq) |*u| if (!u.in_verify and try u.projectBf16Wide(g.backend.stream, w, x, y)) return;
+            if (UtqWeights != void and !w.mtp_bf16 and w.params.format == .bf16) if (g.utq) |*u| if (!u.in_verify and try u.projectBf16Wide(g.backend.stream, w, x, y)) return;
             if (Fitq != void and w.isFitq()) return (if (g.fitq) |*v| v else return error.MissingFitq).project(g.backend.stream, w, x, y);
             if (Exl3 != void and w.exl3_halves != 0) return (if (g.exl3) |*v| v else return error.Qwen4RoutedLayer).project(g.backend.stream, w, x, y);
             if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
