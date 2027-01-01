@@ -64,14 +64,36 @@ const Job = struct {
 /// Own failures, beside the ones `tcp` keeps.
 const Fail = enum(u8) { none, backend };
 
+/// Spin iterations per clock check while active, avoiding per-iteration clock_gettime calls on the TP proxy.
+const spin_batch: u8 = 64;
+
 /// Waits that spin while work is recent, then nap, so an idle rank costs no core.
 const Idle = struct {
     since: u64 = 0,
+    spins: u8 = 0,
 
     fn pause(i: *Idle) void {
-        const now = sock.nowNs();
-        if (i.since == 0) i.since = now;
-        if (now - i.since < spin_ns) std.atomic.spinLoopHint() else sock.sleepNs(nap_ns);
+        i.pauseWith(sock.nowNs, sock.sleepNs);
+    }
+
+    fn pauseWith(i: *Idle, comptime nowFn: fn () u64, comptime sleepFn: fn (u64) void) void {
+        if (i.since == 0) {
+            i.since = nowFn();
+            i.spins = 1;
+            std.atomic.spinLoopHint();
+            return;
+        }
+        if (i.spins < spin_batch) {
+            i.spins += 1;
+            std.atomic.spinLoopHint();
+            return;
+        }
+        if (nowFn() - i.since < spin_ns) {
+            i.spins = 1;
+            std.atomic.spinLoopHint();
+        } else {
+            sleepFn(nap_ns);
+        }
     }
 };
 
@@ -368,4 +390,45 @@ pub fn run(gpa: std.mem.Allocator, net: tcp.Options, devs: []const Device, opts:
     for (threads[0..started]) |t| t.join();
     started = 0;
     for (errs[0..world]) |e| if (e) |err| return err;
+}
+
+test "fabric tp stage Idle batches clock reads during spin window and naps after spin_ns" {
+    const t = std.testing;
+    const Clock = struct {
+        var cur_ns: u64 = 1_000;
+        var now_calls: usize = 0;
+        var sleep_calls: usize = 0;
+        var last_sleep: u64 = 0;
+
+        fn now() u64 {
+            now_calls += 1;
+            return cur_ns;
+        }
+        fn sleep(ns: u64) void {
+            sleep_calls += 1;
+            last_sleep = ns;
+        }
+    };
+    var idle: Idle = .{};
+    for (0..spin_batch) |_| idle.pauseWith(Clock.now, Clock.sleep);
+    try t.expectEqual(@as(usize, 1), Clock.now_calls);
+    try t.expectEqual(@as(usize, 0), Clock.sleep_calls);
+
+    // Within spin_ns, the next batch triggers one clock check and resets the spin burst without sleeping.
+    Clock.cur_ns = 1_000 + spin_ns - 1;
+    idle.pauseWith(Clock.now, Clock.sleep);
+    try t.expectEqual(@as(usize, 2), Clock.now_calls);
+    try t.expectEqual(@as(usize, 0), Clock.sleep_calls);
+    for (0..spin_batch - 1) |_| idle.pauseWith(Clock.now, Clock.sleep);
+    try t.expectEqual(@as(usize, 2), Clock.now_calls);
+
+    // Once spin_ns elapses, pause transitions to sleeping nap_ns on every subsequent call.
+    Clock.cur_ns = 1_000 + spin_ns;
+    idle.pauseWith(Clock.now, Clock.sleep);
+    try t.expectEqual(@as(usize, 3), Clock.now_calls);
+    try t.expectEqual(@as(usize, 1), Clock.sleep_calls);
+    try t.expectEqual(nap_ns, Clock.last_sleep);
+    idle.pauseWith(Clock.now, Clock.sleep);
+    try t.expectEqual(@as(usize, 4), Clock.now_calls);
+    try t.expectEqual(@as(usize, 2), Clock.sleep_calls);
 }

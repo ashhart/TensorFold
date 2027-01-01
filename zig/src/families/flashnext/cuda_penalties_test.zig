@@ -294,10 +294,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     push(.copy);
                     return 0;
                 }
-                var host_buf: [4096]u8 align(16) = undefined;
+                var host_buf: [64 << 10]u8 align(16) = undefined;
                 var host_live = false;
                 fn hostAlloc(out: *?*anyopaque, n: usize, _: c_uint) callconv(.c) abi.Result {
-                    if (n > host_buf.len or host_live) return 2;
+                    if (n > host_buf.len or host_live) return abi.error_not_ready;
                     out.* = &host_buf;
                     host_live = true;
                     return 0;
@@ -317,6 +317,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 fn evRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
                     return 0;
                 }
+                fn evSync(_: abi.Event) callconv(.c) abi.Result {
+                    return 0;
+                }
                 fn evQuery(_: abi.Event) callconv(.c) abi.Result {
                     return 0;
                 }
@@ -327,7 +330,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const prev = cuda.copy_source.current();
             cuda.copy_source.setCurrent(@ptrFromInt(0x6111));
             defer cuda.copy_source.setCurrent(prev);
-            var d: cuda.Driver = undefined;
+            var d = pens.stubDriver();
             d.api.cuStreamSynchronize = Fake.streamSync;
             d.api.cuCtxSynchronize = Fake.ctxSync;
             d.api.cuMemFree_v2 = Fake.freeMem;
@@ -337,6 +340,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             d.api.cuEventCreate = Fake.evCreate;
             d.api.cuEventDestroy_v2 = Fake.evDestroy;
             d.api.cuEventRecord = Fake.evRecord;
+            d.api.cuEventSynchronize = Fake.evSync;
             d.api.cuEventQuery = Fake.evQuery;
             d.api.cuMemcpyHtoDAsync_v2 = Fake.copyHtoD;
             d.api.cuLaunchKernel = Fake.launch;
@@ -354,8 +358,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expect(!Fake.host_live);
             const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x22) };
             Fake.alloc_ptr = 0x3000_0000;
-            var draws: cuda.sample.Draws = undefined;
-            draws.penalize_fn = .{ .d = &d, .handle = @ptrFromInt(0x1) };
+            const dummy_fn: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(0x1) };
+            const draws: cuda.sample.Draws = .{
+                .draw_fn = dummy_fn,
+                .draw_ids_fn = dummy_fn,
+                .logprob_rows_fn = dummy_fn,
+                .topk_slices_fn = dummy_fn,
+                .topk_merge_fn = dummy_fn,
+                .penalize_fn = dummy_fn,
+            };
             var r: pens.Rows = .{
                 .draws = draws,
                 .dev = try cuda.DeviceBuffer.alloc(&d, 8),
