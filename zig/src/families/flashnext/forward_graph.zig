@@ -30,6 +30,11 @@ pub fn forward(o: anytype, g: Geometry, state: anytype, tokens: []const u32) !@T
             .linear_attention => try o.delta(i, state, attention.mixed),
             .indexed_attention => try o.indexed(i, state, attention.mixed),
         };
+        if (i + 1 == g.layers.len and @hasDecl(@TypeOf(o.*), "skipFinalLayerPostAttention") and o.skipFinalLayerPostAttention(i)) {
+            if (@hasDecl(@TypeOf(o.*), "finishLayer")) try o.finishLayer(h);
+            try state.advanced(tokens);
+            return h;
+        }
         h = if (@hasDecl(@TypeOf(o.*), "writebackNext"))
             try o.writebackNext(h, branch, attention.injection.?, i, .mlp)
         else

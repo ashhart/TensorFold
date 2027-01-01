@@ -140,3 +140,83 @@ test "Qwen4 CUDA prefill plan: decode reservations and borrowed MTP floor are un
         try t.expectEqual(try scratch(&c, wide, try admission.verifyRows(wide)), admitted.scratch);
     };
 }
+
+test "Qwen4 CUDA prefill plan: non-final prefill skips final-layer MLP while honoring taps, residual, and last-row logits" {
+    const support = @import("engine_test.zig");
+    const E = @import("engine.zig").Engine(support.G);
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var problem: cfg.Problem = .{};
+    const text = @embedFile("fixtures/native-dense.json");
+    var c = try cfg.parse(t.allocator, text, &problem);
+    defer c.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").write(tmp, mem, &c, false);
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", mem);
+    const tokens: [16]u32 = @splat(3);
+    const opts: @import("native_admission.zig").Options = .{
+        .capacity = 64,
+        .prefill_window = 64,
+        .streams = 2,
+        .budget = std.math.maxInt(u64),
+    };
+
+    const runCase = struct {
+        fn run(dir: []const u8, o: @import("native_admission.zig").Options, toks: []const u32, selection: @import("arena.zig").HeadRows, taps: ?[]const u32, readout: bool, skip_taps: bool, capture_decision: bool) !struct { projects: usize, flushes: usize, rows: usize, decision_width: usize } {
+            var prob: cfg.Problem = .{};
+            var b: support.B = .{};
+            const e = try E.open(t.allocator, t.io, dir, &b, o, &prob, support.Loader{});
+            defer e.close() catch unreachable;
+            b.last_only_supported = true;
+            if (taps) |ts| try e.keepFeatureSet(ts, readout);
+            const slot = try e.lease();
+            const one = [_]E.Segment{.{ .state = &slot.state, .tokens = toks }};
+            const p0 = e.gpu.projects;
+            const f0 = e.gpu.flushes;
+            var captured: ?E.Tensor = null;
+            const after: E.NoDraw = .{ .decision_rows = if (capture_decision) &captured else null };
+            try e.forwardRowsPrefill(&one, selection, true, skip_taps, after, &prob);
+            return .{ .projects = e.gpu.projects - p0, .flushes = e.gpu.flushes - f0, .rows = slot.state.rows, .decision_width = if (captured) |r| r.width else 0 };
+        }
+    }.run;
+
+    // Baseline final chunk (.last): full final-layer MLP + readout + head runs.
+    const r_last = try runCase(path, opts, &tokens, .last, null, false, false, false);
+    try t.expectEqual(c.layers, r_last.flushes);
+    try t.expectEqual(tokens.len, r_last.rows);
+
+    // Non-final chunk (.none) with no features: skips final-layer MLP + readout + head (9 projections).
+    const r_none = try runCase(path, opts, &tokens, .none, null, false, false, false);
+    try t.expectEqual(c.layers, r_none.flushes);
+    try t.expectEqual(tokens.len, r_none.rows);
+    try t.expectEqual(r_last.projects - 9, r_none.projects);
+
+    // Non-final chunk with MTP residual retention keeps final-layer MLP so ops.hidden stays complete.
+    const r_mtp = try runCase(path, opts, &tokens, .none, &.{}, false, false, false);
+    try t.expectEqual(r_last.projects - 1, r_mtp.projects);
+
+    // Non-final chunk with MTP enabled but skip_taps=true skips final-layer MLP.
+    const r_mtp_skip = try runCase(path, opts, &tokens, .none, &.{}, false, true, false);
+    try t.expectEqual(r_none.projects, r_mtp_skip.projects);
+
+    // DFlash2 taps on an earlier layer only (no readout): skips final-layer MLP.
+    const r_early_tap = try runCase(path, opts, &tokens, .none, &.{0}, false, false, false);
+    try t.expectEqual(r_none.projects, r_early_tap.projects);
+
+    // DFlash2 taps with readout enabled: must keep final-layer MLP and readout norm.
+    const r_readout_tap = try runCase(path, opts, &tokens, .none, &.{0}, true, false, false);
+    try t.expectEqual(r_last.projects - 1, r_readout_tap.projects);
+
+    // DFlash2 taps including the final layer: must keep final-layer MLP and readout mix.
+    const last_layer: u32 = @intCast(c.layers - 1);
+    const r_last_tap = try runCase(path, opts, &tokens, .none, &.{last_layer}, false, false, false);
+    try t.expectEqual(r_last.projects - 1, r_last_tap.projects);
+
+    // Decision-readout consumer with head_rows=.none must keep final-layer MLP and hidden-width readout.
+    const r_decision = try runCase(path, opts, &tokens, .none, null, false, false, true);
+    try t.expectEqual(r_last.projects - 1, r_decision.projects);
+    try t.expectEqual(c.hidden, r_decision.decision_width);
+}

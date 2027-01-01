@@ -410,7 +410,7 @@ pub fn Engine(comptime G: type) type {
                 }
                 patch_off += item.tokens.len;
             }
-            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .need_final_hidden = if (@TypeOf(after) == NoDraw) after.decision_rows != null else true, .embed_patches = patches[0..patch_count] };
             cuda_prefill.activate(&e.gpu, last_only, cuda_prompt);
             defer cuda_prefill.activate(&e.gpu, false, false);
             var keeper: Keeper = .{ .e = e, .items = items };

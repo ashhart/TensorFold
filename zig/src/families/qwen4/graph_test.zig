@@ -29,6 +29,8 @@ const Ops = struct {
     events: [128]Event = undefined,
     count: usize = 0,
     fail: ?Event = null,
+    skip_final_post_attn: bool = false,
+    finished_layers: usize = 0,
     fn event(o: *@This(), e: Event) !Tensor {
         if (o.fail == e) return error.PlantedDeviceFailure;
         o.events[o.count] = e;
@@ -89,6 +91,12 @@ const Ops = struct {
     }
     pub fn routed(o: *@This(), _: usize, _: Tensor) !Tensor {
         return o.event(.routed);
+    }
+    pub fn skipFinalLayerPostAttention(o: *const @This(), _: usize) bool {
+        return o.skip_final_post_attn;
+    }
+    pub fn finishLayer(o: *@This(), _: Tensor) !void {
+        o.finished_layers += 1;
     }
 };
 test "Qwen4 graph: same shared layer ordering, dense MLP replaces only routed boundary" {
@@ -180,4 +188,55 @@ test "Qwen4 graph: token staging is allocation free at verifier widths and clear
     const prefill = try plan.gather(a, &[_]Segment{.{ .tokens = &long }}, long.len);
     defer plan.release(a, prefill);
     try std.testing.expectEqualSlices(u32, &long, prefill);
+}
+
+test "Qwen4 graph: skipFinalLayerPostAttention skips last-layer MLP and readout while completing mixer and state advance" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    var storage: [2]graph.Layer = undefined;
+    const ls = try graph.layers(&c, &storage);
+    const g = try graph.geometry(&c, ls);
+
+    var state_full: State = .{};
+    var full_ops: Ops = .{ .skip_final_post_attn = false };
+    _ = try graph.forward(&full_ops, g, &state_full, &.{ 3, 5, 8 });
+
+    var state_skip: State = .{};
+    var skip_ops: Ops = .{ .skip_final_post_attn = true };
+    _ = try graph.forward(&skip_ops, g, &state_skip, &.{ 3, 5, 8 });
+
+    try std.testing.expectEqual(state_full.pos, state_skip.pos);
+    try std.testing.expect(!state_skip.poisoned);
+    try std.testing.expectEqual(g.layers.len, skip_ops.finished_layers);
+
+    const es_full = full_ops.events[0..full_ops.count];
+    const es_skip = skip_ops.events[0..skip_ops.count];
+    // Every mixer and PLE step still runs identically on all layers, including the final layer.
+    for ([_]Event{ .embed, .ple, .delta, .indexed }) |e| {
+        try std.testing.expectEqual(std.mem.count(Event, es_full, &.{e}), std.mem.count(Event, es_skip, &.{e}));
+    }
+    // Layer 0 MLP still runs; final layer MLP (gate, value, swiglu, output) and head are omitted.
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Event, es_full, &.{.swiglu}));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(Event, es_skip, &.{.swiglu}));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(Event, es_skip, &.{.gate}));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(Event, es_skip, &.{.value}));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(Event, es_skip, &.{.output}));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(Event, es_skip, &.{.head}));
+    try std.testing.expectEqual(Event.indexed, es_skip[es_skip.len - 1]);
+
+    // Routed MoE final layer skips the routed MLP too.
+    const routed_layers = [_]graph.Layer{
+        .{ .kind = .linear_attention, .ple = true, .feed_forward = .routed },
+        .{ .kind = .indexed_attention, .ple = false, .feed_forward = .routed },
+    };
+    var routed_g = g;
+    routed_g.layers = &routed_layers;
+    var r_state: State = .{};
+    var r_ops: Ops = .{ .skip_final_post_attn = true };
+    _ = try shared.forward(&r_ops, routed_g, &r_state, &.{ 3, 5, 8 });
+    try std.testing.expectEqual(@as(usize, 3), r_state.pos);
+    try std.testing.expectEqual(@as(usize, 2), r_ops.finished_layers);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(Event, r_ops.events[0..r_ops.count], &.{.routed}));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(Event, r_ops.events[0..r_ops.count], &.{.head}));
 }

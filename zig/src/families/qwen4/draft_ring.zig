@@ -6,7 +6,9 @@ pub fn Keeper(comptime E: type) type {
         items: []const E.Segment,
         pub fn attach(kp: *Self, ops: *@import("gpu_ops.zig").Ops(E.Gpu)) void {
             const e = kp.e;
-            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = kp, .layers = e.tapLayers(), .keep = Self.keep, .readout = e.tap_readout };
+            if (!e.features) return;
+            ops.keep_final_residual = e.tap_count == 0;
+            if (e.tap_count > 0) ops.taps = .{ .ptr = kp, .layers = e.tapLayers(), .keep = Self.keep, .readout = e.tap_readout };
         }
         fn keep(ptr: *anyopaque, k: usize, h: E.Tensor) !void {
             const kp: *Self = @ptrCast(@alignCast(ptr));
