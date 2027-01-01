@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (GB10): enable SM121 Inkling 2 row-dot and FP8 small-row dispatch.
+
 - Muse Glimmer HIP: add vision tower and multimodal image serving support. Thanks to @jayleaton.
 
 - Tests: tighten `linear_time.zig` sleep-exclusion check to time the sleep alone. Thanks to @Bizuayeu.
