@@ -234,6 +234,10 @@ pub const Holder = struct {
                     .version = b.version,
                 };
             },
+            .sync_bank_dir => {
+                mem.store.syncDir(b.io, b.dir) catch |e| return .{ .err = @errorName(e) };
+                return .{};
+            },
             .parent_active => |pid| {
                 const s = b.parentState(pid);
                 return .{
@@ -267,6 +271,24 @@ pub const Holder = struct {
         }
     }
 };
+
+test "folded delete: recovery sync requires the bank directory itself, not its parent" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const dir = try std.fs.path.join(t.allocator, &.{ root, "bank" });
+    defer t.allocator.free(dir);
+    const bank = try mem.Bank.init(t.allocator, t.io, dir, undefined);
+    defer bank.deinit();
+    var holder: Holder = .{ .gpa = t.allocator, .bank = bank };
+    const ctrl = holder.controller();
+    try t.expectEqualStrings("FileNotFound", ctrl.exec(ctrl.ctx, &.sync_bank_dir).err.?);
+    try tmp.dir.createDir(t.io, "bank", .default_dir);
+    try t.expect(ctrl.exec(ctrl.ctx, &.sync_bank_dir).err == null);
+}
 
 /// Legacy pocket slide opt-in (`TF_SLIDE_LEGACY`, checked at startup with --slide); folded memory is the default.
 pub fn useLegacyPocket() bool {

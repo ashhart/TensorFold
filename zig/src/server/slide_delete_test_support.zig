@@ -27,6 +27,7 @@ pub const Script = struct {
     forget_error: ?[]const u8 = null,
     forget_error_parent: ?u32 = null,
     forget_published_error: ?[]const u8 = null,
+    bank_sync_error: ?[]const u8 = null,
     inconsistent_kind: u8 = 0, // 1: count mismatch, 2: zero id, 3: duplicate id
     forget_ops: u32 = 0,
     forgotten: [128]u32 = @splat(0),
@@ -97,6 +98,7 @@ pub const Script = struct {
             s.published_supersede = o.publish_parent.superseded_id;
         }
         s.ops += 1;
+        if (o.* == .sync_bank_dir) return .{ .err = s.bank_sync_error };
         if (o.* == .parent_active) {
             s.forgotten_probes += 1;
             const pid = o.parent_active;

@@ -94,6 +94,11 @@ fn recoverPending(srv: *Server, a: Allocator) RecoverReport {
         return .{ .ok = false, .message = std.fmt.allocPrint(a, "pending graph recovery could not be read ({s})", .{@errorName(e)}) catch "pending graph recovery could not be read" };
     };
     if (list.items.len == 0) return .{};
+    // A visible rename can still roll back, even after reopening. The graph may live in a different directory.
+    if (srv.engine.memoryOp(&.sync_bank_dir).err) |err| return .{
+        .ok = false,
+        .message = std.fmt.allocPrint(a, "pending graph recovery could not sync the bank directory ({s})", .{err}) catch "bank directory sync failed; recovery pending",
+    };
     var remaining: std.ArrayList(recovery.Pending) = .empty;
     var report: RecoverReport = .{};
     for (list.items) |rec| {
@@ -233,25 +238,15 @@ fn forgetFolded(srv: *Server, a: Allocator, id: u32, reason: []const u8, facts: 
     if (!detail.published) {
         return .{ .deleted = false, .state = original_state, .message = err orelse "folded memory did not publish; the graph is unchanged" };
     }
+    if (err) |msg| return .{
+        .state = original_state,
+        .removed = detail.removed,
+        .restored = detail.restored_total,
+        .message = std.fmt.allocPrint(a, "folded memory changed but persistence was incomplete ({s}); graph unchanged", .{msg}) catch "persistence incomplete; graph unchanged",
+    };
     switch (validateDetail(id, &detail)) {
         .ok => |restored| {
             const applied = applyFoldedGraph(srv, a, id, reason, restored, detail.removed, detail.restored_total);
-            if (err) |msg| {
-                if (!applied.ok) return .{
-                    .deleted = false,
-                    .state = original_state,
-                    .removed = detail.removed,
-                    .restored = detail.restored_total,
-                    .message = std.fmt.allocPrint(a, "folded memory changed but persistence was incomplete ({s}); {s}", .{ msg, applied.message }) catch "persistence incomplete; graph recovery pending",
-                };
-                return .{
-                    .deleted = false,
-                    .state = if (found != null or detail.removed > 0) "deleted" else original_state,
-                    .removed = detail.removed,
-                    .restored = detail.restored_total,
-                    .message = std.fmt.allocPrint(a, "folded memory changed but persistence was incomplete ({s}); graph updated", .{msg}) catch "persistence incomplete",
-                };
-            }
             if (!applied.ok) return .{
                 .deleted = false,
                 .state = original_state,
