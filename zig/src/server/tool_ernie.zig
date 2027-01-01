@@ -68,6 +68,7 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
         if (ours(text[body..e])) {
             if (schemas == null) schemas = try tool_params.schemas(a, tools);
             if (try block(a, text[body..e], &schemas.?)) |b| {
+                if (!rewrote) try out.ensureTotalCapacity(a, text.len + 64);
                 try out.appendSlice(a, text[pos..at]);
                 try out.appendSlice(a, b);
                 pos = e + close.len;
@@ -121,7 +122,9 @@ fn readCode(code: *reply_code.Scanner, text: []const u8, from: usize, e: usize, 
 }
 
 fn skip(s: []const u8, from: usize) usize {
-    return s.len - std.mem.trimStart(u8, s[from..], " \t\r\n").len;
+    var i = from;
+    while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\r' or s[i] == '\n')) : (i += 1) {}
+    return i;
 }
 
 /// Text safe in a DSML name attribute.
@@ -132,6 +135,7 @@ fn safe(name: []const u8) bool {
 /// One block's invokes as DSML, or null when anything in it is not a well-formed invoke.
 fn block(a: Allocator, body: []const u8, schemas: *const tool_params.Schemas) Allocator.Error!?[]const u8 {
     var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(a, body.len + 64);
     try out.appendSlice(a, dsml_open);
     var p = skip(body, 0);
     var calls: usize = 0;
@@ -141,7 +145,9 @@ fn block(a: Allocator, body: []const u8, schemas: *const tool_params.Schemas) Al
         const q = std.mem.indexOfPos(u8, body, n0, "\">") orelse return null;
         const name = body[n0..q];
         if (!safe(name)) return null;
-        try out.print(a, "\n<\u{ff5c}DSML\u{ff5c}invoke name=\"{s}\">", .{name});
+        try out.appendSlice(a, "\n<\u{ff5c}DSML\u{ff5c}invoke name=\"");
+        try out.appendSlice(a, name);
+        try out.appendSlice(a, "\">");
         var k = skip(body, q + 2);
         while (!std.mem.startsWith(u8, body[k..], invoke_end)) : (k = skip(body, k)) {
             if (!std.mem.startsWith(u8, body[k..], param)) return null;
@@ -152,7 +158,11 @@ fn block(a: Allocator, body: []const u8, schemas: *const tool_params.Schemas) Al
             const ve = std.mem.indexOfPos(u8, body, kq + 2, param_end) orelse return null;
             const value = try tool_params.decode(a, body[kq + 2 .. ve], try tool_params.schemaOf(schemas, name, key, a), false);
             const spelled = json.stringify(a, value, .{ .ascii = true }) catch return error.OutOfMemory;
-            try out.print(a, "<\u{ff5c}DSML\u{ff5c}parameter name=\"{s}\" string=\"false\">{s}</\u{ff5c}DSML\u{ff5c}parameter>", .{ key, spelled });
+            try out.appendSlice(a, "<\u{ff5c}DSML\u{ff5c}parameter name=\"");
+            try out.appendSlice(a, key);
+            try out.appendSlice(a, "\" string=\"false\">");
+            try out.appendSlice(a, spelled);
+            try out.appendSlice(a, "</\u{ff5c}DSML\u{ff5c}parameter>");
             k = ve + param_end.len;
         }
         try out.appendSlice(a, "</\u{ff5c}DSML\u{ff5c}invoke>");
@@ -332,4 +342,23 @@ test "ERNIE 5.5 chat: another family's reply in ERNIE's shape stays text, whole 
     const ernie = try parse(a, try sharedFor(true, a, reply, tools, true), tools, null);
     try std.testing.expectEqual(@as(usize, 1), ernie.calls.?.len);
     try std.testing.expectEqualStrings("", ernie.content);
+}
+
+test "ERNIE 5.5 chat: direct DSML writer and skip match exact output under OOM" {
+    const t = std.testing;
+    try t.expectEqual(@as(usize, 4), skip(" \t\r\nabc", 0));
+    try t.expectEqual(@as(usize, 4), skip(" \t\r\n", 0));
+    const Run = struct {
+        fn go(alloc: Allocator) !void {
+            var arena: std.heap.ArenaAllocator = .init(alloc);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const tools = (try json.parse(a, test_tools)).ok.array;
+            const got = try dsml(a, two_calls, tools, true);
+            try t.expect(std.mem.startsWith(u8, got, "Two calls."));
+            try t.expect(std.mem.indexOf(u8, got, "<\u{ff5c}DSML\u{ff5c}invoke name=\"get_weather\">") != null);
+            try t.expect(std.mem.indexOf(u8, got, "<\u{ff5c}DSML\u{ff5c}parameter name=\"days\" string=\"false\">3</\u{ff5c}DSML\u{ff5c}parameter>") != null);
+        }
+    };
+    try t.checkAllAllocationFailures(t.allocator, Run.go, .{});
 }
