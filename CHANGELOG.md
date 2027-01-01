@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add 3-stage `cp.async` DSA MQA, vectorized wide-res/GDP, `sm_90+` PDL hooks, and exact IEEE `expf` in NemoChonk CUDA mixer and drafter kernels.
+
 - Stream NemoChonk CUDA MXFP4 MoE expert weights with `evict_first`, SMEM `w2` `cp.async`, `uint4` combine, and `sm_90+` PDL hooks.
 
 - CUDA CI: add MoE grouped-launch audit tool across model families (#13056).
