@@ -54,7 +54,7 @@ WALKS = (
         read         e.ops.launchCenteredRmsNorm(
         qkv          projMany(e, ops, &qkvg
         positions    e.ops.launchRopeKvWrite(
-        attend       e.launchAttention(
+        attend       e.launchAttentionOver(
         project_out  proj(e, ops, ly.o_proj
         write+read   e.ops.launchPostNormResidual(
         gate_up      projMany(e, ops, &gu
