@@ -64,7 +64,7 @@ fn Native(comptime E: type, comptime F: type) type {
             const bm = try mtpBuffers(e);
             const words = e.pairs.ptr + j * e.share.world * 16;
             try @import("cuda_engine_pick.zig").enqueue(e, bm.logits, words, sums);
-            try e.stream.synchronize();
+            try e.waiter.synchronize(e.stream);
             try e.checkGathers();
             if (more) {
                 var a: cuda.Args = .{};

@@ -94,6 +94,7 @@ pub const Mtp = struct {
     /// The target's window ms by rows (cuda_native.zig times them), for the round loop's prices.
     costs: [most_window]lanes.config.Cost = undefined,
     n_costs: usize = 0,
+    waiter: cuda.host_wait.Waiter = .{},
 
     const anc_stride = 1 + max_lanes;
     const ids_at = 0;
@@ -188,6 +189,7 @@ pub const Mtp = struct {
     }
 
     pub fn deinit(d: *Mtp) void {
+        d.waiter.deinit();
         var it = d.streams.valueIterator();
         while (it.next()) |ctx| d.drop(ctx.*);
         d.streams.deinit(d.gpa);
@@ -432,7 +434,7 @@ pub const Mtp = struct {
         const e = d.e;
         const st = d.staged.bytes;
         try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + chain_tok_at, d.chain_tok, out.len * 4, e.stream.handle), "cuMemcpyDtoHAsync");
-        try e.stream.synchronize();
+        try d.waiter.synchronize(e.stream);
         @memcpy(out, std.mem.bytesAsSlice(u32, st[chain_tok_at..][0 .. out.len * 4]));
     }
 
@@ -444,7 +446,7 @@ pub const Mtp = struct {
         const st = d.staged.bytes;
         const bytes = ctx.held_n * 4;
         try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + chain_tok_at, ctx.held_dev.ptr, bytes, e.stream.handle), "cuMemcpyDtoHAsync");
-        try e.stream.synchronize();
+        try d.waiter.synchronize(e.stream);
         @memcpy(ctx.held[0..ctx.held_n], std.mem.bytesAsSlice(u32, st[chain_tok_at..][0..bytes]));
     }
 

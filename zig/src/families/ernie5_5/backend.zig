@@ -116,10 +116,10 @@ pub const Ernie = struct {
 
     /// A window's ms on a stream `p` positions long, then the stream back to them.
     fn timeWindow(x: *Ernie, io: std.Io, id: u64, st: *model.Stream, p: usize, ids: []const u32, greedy: bool) !f64 {
-        try x.m.s.synchronize();
+        try x.m.waiter.synchronize(x.m.s);
         const t0 = std.Io.Clock.awake.now(io);
         try x.feedVerify(id, st, ids, greedy);
-        try x.m.s.synchronize();
+        try x.m.waiter.synchronize(x.m.s);
         const ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
         try x.tell(.{ .rewind = .{ .id = id, .len = p } });
         try x.m.rewind(st, p);
@@ -192,7 +192,7 @@ pub const Ernie = struct {
         if (n == 0 or n > w) return error.ChainWindows;
         const v: usize = x.m.w.config.vocab;
         if (l.sampling == null) try x.m.k.head.draw(x.m.s, .{ .logits = logits, .vocab = v, .rows = n, .out = x.picks.ptr, .fault = x.picks.ptr + w * 4 });
-        try x.m.s.synchronize();
+        try x.m.waiter.synchronize(x.m.s);
         try x.m.checkPeer();
         if (l.sampling) |sampling| {
             // cc-defer: draw ERNIE's FP32 logits on the host until sample.cu's BF16-only GPU sampler supports them.
@@ -225,7 +225,7 @@ pub const Ernie = struct {
     fn readHalves(x: *Ernie, out: []u32) !void {
         const w = model.window_rows;
         if (out.len == 0 or out.len > w) return error.ChainWindows;
-        try x.m.s.synchronize();
+        try x.m.waiter.synchronize(x.m.s);
         try x.m.checkPeer();
         var got: [2][halves.words][w]u32 = undefined;
         try (DeviceBuffer{ .d = x.m.d, .ptr = x.m.hp, .len = @sizeOf(@TypeOf(got)), .borrowed = true }).download(0, std.mem.asBytes(&got));
@@ -334,7 +334,7 @@ pub const Ernie = struct {
         x.fed = s;
         s.fill_at.store(@intCast(end), .monotonic);
         if (s.reuse.hook) |hk| if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) {
-            try x.m.s.synchronize();
+            try x.m.waiter.synchronize(x.m.s);
             hk.at(hk.ptr, s, @intCast(end));
         };
         if (end < p.len) {

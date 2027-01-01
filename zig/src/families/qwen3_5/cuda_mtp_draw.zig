@@ -73,7 +73,7 @@ pub fn fetch(d: *Mtp, specs: []const Spec, out_toks: []u32, cands: [][ranks]u32)
     const st = d.staged.bytes;
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + Mtp.tok_at, d.tok, rows * 4, e.stream.handle), "cuMemcpyDtoHAsync");
     if (d.trees and cands.len > 0) try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + Mtp.words_at, d.words, cands.len * lp_words * 4, e.stream.handle), "cuMemcpyDtoHAsync");
-    try e.stream.synchronize();
+    try d.waiter.synchronize(e.stream);
     const toks = std.mem.bytesAsSlice(u32, st[Mtp.tok_at..][0 .. rows * 4]);
     for (out_toks, 0..) |*dst, i| dst.* = toks[i];
     for (cands, 0..) |*c, r| {
@@ -150,4 +150,28 @@ pub fn rankTreeRow(rl: Rule, position: u32, picked: u32, w: []align(1) const u32
         }
     }
     return out;
+}
+
+test "Qwen3.5 Draft and Mtp own WFE waiters wired through frame and fetch waits" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.success;
+        }
+    };
+    Fake.syncs = 0;
+    var drv: cuda.Driver = undefined;
+    drv.api.cuStreamSynchronize = Fake.sync;
+    drv.write_value32 = null;
+    const st: cuda.Stream = .{ .d = &drv, .handle = null };
+    var dr: @import("cuda_draft.zig").Draft = undefined;
+    dr.waiter = .{};
+    defer dr.waiter.deinit();
+    var m: Mtp = undefined;
+    m.waiter = .{};
+    defer m.waiter.deinit();
+    try dr.waiter.synchronize(st);
+    try m.waiter.synchronize(st);
+    try std.testing.expectEqual(@as(usize, 2), Fake.syncs);
 }

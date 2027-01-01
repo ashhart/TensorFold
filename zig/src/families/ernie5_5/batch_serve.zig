@@ -96,11 +96,11 @@ pub const Prices = struct {
                 try b.add(id, 1, t.tokens[b.rows..][0..n], false);
             }
             const took = timed: {
-                try x.m.s.synchronize();
+                try x.m.waiter.synchronize(x.m.s);
                 const start = std.Io.Clock.awake.now(t.io);
                 try startBatch(x, &b, streams[0..p]);
                 for (b.parts(), streams[0..p]) |part, st| try x.m.head(st, part.offset, part.n, part.half);
-                try x.m.s.synchronize();
+                try x.m.waiter.synchronize(x.m.s);
                 break :timed elapsed(t.io, start);
             };
             if (!std.math.isFinite(took) or took <= 0) return error.InvalidVerifyPrice;

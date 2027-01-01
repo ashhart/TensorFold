@@ -62,6 +62,7 @@ pub const Engine = struct {
     share: shard.Share,
     m: fw.Modules,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     w: weights.Weights,
     bp: state.Buffers, // prompt chunks
     bd: state.Buffers, // one stream's verify windows
@@ -159,6 +160,7 @@ pub const Engine = struct {
 
     pub fn deinit(e: *Engine) void {
         e.stream.synchronize() catch {};
+        e.waiter.deinit();
         var it = e.snaps.valueIterator();
         while (it.next()) |x| x.buf.free();
         e.snaps.deinit(e.gpa);
@@ -283,7 +285,7 @@ pub const Engine = struct {
             const x = e.exchange.nccl;
             try x.lib.check(x.lib.api.ncclBroadcast(q.images.?.ptr, q.images.?.ptr, @as(usize, row) * vision.hidden * 2, .u8, @intCast(world - 1), x.comm, e.stream.handle), "ncclBroadcast");
         }
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
     }
 
     /// A pass's images within the tower's and the request's limits (checked on rank 0 before the step goes out).
@@ -386,7 +388,7 @@ pub const Engine = struct {
     pub fn drawWhole(e: *Engine, logits: u64, rows: usize, first: u64, bits: u64, out: []u32) !void {
         try e.smp.gather(e.stream, e.exchange, e.spans, &.{.{ .rank = e.share.rank, .logits = logits }}, rows, e.smp.full.ptr);
         if (e.share.rank != 0) {
-            try e.stream.synchronize();
+            try e.waiter.synchronize(e.stream);
             return e.gathered();
         }
         if (bits != 0) try e.smp.mask(e.stream, rows, bits, (e.c.vocab + 31) / 32);
@@ -398,7 +400,7 @@ pub const Engine = struct {
             const vals = e.picks.ptr;
             try kern.top1(&e.m.k, e.stream, e.smp.full.ptr + r * e.c.vocab * 2, 1, e.c.vocab, 0, vals, vals + 4);
             var pick: [2]u32 = undefined;
-            try e.stream.synchronize();
+            try e.waiter.synchronize(e.stream);
             try e.picks.download(0, std.mem.asBytes(&pick));
             out[r] = pick[1];
         }
@@ -481,7 +483,7 @@ pub const Engine = struct {
                 off += n;
             }
         };
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
     }
 
     fn copy(e: *const Engine, dst: u64, src: u64, bytes: usize) !void {
@@ -535,7 +537,7 @@ pub const Engine = struct {
                 if (x.group) |g| try g.allGather(e.stream, vals, e.picks.ptr, rows * 8) else try x.lib.check(x.lib.api.ncclAllGather(vals, e.picks.ptr, rows * 8, .u8, x.comm, e.stream.handle), "ncclAllGather");
             },
         }
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         try e.gathered();
         const bytes = e.picks_host[0 .. world * rows * 8];
         try e.picks.download(0, bytes);

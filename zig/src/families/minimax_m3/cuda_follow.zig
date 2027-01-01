@@ -37,6 +37,7 @@ pub const Link = struct {
     lib: *const cuda.nccl.Library,
     comm: cuda.nccl.Comm,
     stream: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     buf: cuda.DeviceBuffer, // header, then ids
     ids: []u32, // host copy of the last step's ids
     gpa: std.mem.Allocator,
@@ -52,6 +53,7 @@ pub const Link = struct {
     }
 
     pub fn deinit(l: *Link) void {
+        l.waiter.deinit();
         l.gpa.free(l.ids);
         l.buf.free();
     }
@@ -80,19 +82,19 @@ pub const Link = struct {
         }
         try l.post(64);
         if (ids.len > 0) try l.post(64 + ids.len * 4);
-        if (ids.len > put_ids) try l.stream.synchronize(); // the host ids' upload is done before they change
+        if (ids.len > put_ids) try l.waiter.synchronize(l.stream); // the host ids' upload is done before they change
     }
 
     /// Other ranks: the next step and its ids (valid until the next receive).
     pub fn receive(l: *Link) !struct { h: Header, ids: []const u32 } {
         try l.post(64);
-        try l.stream.synchronize();
+        try l.waiter.synchronize(l.stream);
         var h: Header = undefined;
         try l.buf.download(0, std.mem.asBytes(&h));
         if (h.n > l.ids.len) return error.TooManyIds;
         if (h.n > 0) {
             try l.post(64 + h.n * 4);
-            try l.stream.synchronize();
+            try l.waiter.synchronize(l.stream);
             try l.buf.download(64, std.mem.sliceAsBytes(l.ids[0..h.n]));
         }
         return .{ .h = h, .ids = l.ids[0..h.n] };

@@ -305,7 +305,7 @@ pub const Lanes = struct {
         }
         l.fill = at + step.rows; // a cold cut, or full GLM-5.3's capped step's end on its chunk's grid (cuda_prompt_cuts)
         if (s.settle_step) { // its tail would land in the next decode round's time
-            try self.x.e.stream.synchronize();
+            try self.x.e.waiter.synchronize(self.x.e.stream);
             lanes.prefill_widths.completed(self.x.e.gpa, s, step.rows);
         }
         return false;
