@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: add coherent sm_90+ PDL to shared act_rows and qk_rows kernels (#13138).
+
 - Lanes grammar: preserve all rows when a forced chain terminates and roll back cleanly on error (#13141).
 
 - Muse Spark CUDA: enable TP=4 across 4x DGX Sparks with deterministic rank-order fold and multi-shard argmax (#13139, refs #5935).
