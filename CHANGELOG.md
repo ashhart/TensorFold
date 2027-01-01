@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs: clean `CHANGELOG.md` formatting under Unreleased and 1.5.2 for release audit (#13039).
+
 - docs(nemochonk): add CUDA sm_121 GB10 recipe and drafter guidance (#13022). Thanks to @olekslev.
 
 - Carry CUDA TP=2 execution witness checks across ranks during DeepSeek-V4.1 startup (#12847, Closes #10687)
@@ -5024,8 +5026,6 @@ Tools: fail closed on incomplete filtered restart checks in exact_restarts. Than
 - ernie5_5: split a prompt chunk's indexer rows across two ranks (#7712). Thanks to @Bizuayeu.
 
 - hip: support host callback graph splits with owned context cleanup (#7734). Thanks to @jayleaton.
-
-- Tests: insert tools directory onto sys.path in test_bench_suite.py for standalone pytest runs (#13039)
 
 - cli: add non-loading tensorfold fit command and serve --auto-fit planning contract (#7735).
 
