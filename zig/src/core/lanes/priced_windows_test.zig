@@ -10,6 +10,7 @@ const win = @import("windows.zig");
 const price = @import("window_price.zig");
 const alloc = @import("allocate.zig");
 const Table = @import("table.zig").Table;
+const grammar = @import("grammar.zig");
 const t = std.testing;
 const a = t.allocator;
 const Hook = struct {
@@ -193,4 +194,50 @@ test "priced windows: cancel release removes calibration before the stream point
     _ = try price.probabilities(&r.e, &s, &.{ 0.9, 0.81 });
     try t.expectEqual(@as(usize, 0), r.e.priced_states.getPtr(&s).?.bins.items[0].observations);
     r.e.release(&s);
+}
+
+test "priced windows: a grammar's own rows do not count as the drafts it cut" {
+    var r: Round = .{};
+    try r.start(true, 1, false);
+    defer r.finish();
+    Hook.chance = 0.9;
+    r.target.cycle_after = 0;
+    r.target.probe_prompt = 1;
+    r.target.head_accepts = 1; // the head's second draft is wrong: the grammar cuts it and drafts on by itself
+    r.target.pattern = &.{ 11, 12, 13, 14, 15, 16, 17, 18, 19 };
+    var seq: grammar.Sequence = .{ .gpa = a, .want = r.target.pattern, .stop = 96 };
+    defer seq.log.deinit(a);
+    var constraint: grammar.Constraint = .init(seq.rules(), (fake.vocab + 31) / 32, null);
+    var s = try Stream.init(a, .{ .id = "grammar", .prompt = &.{1}, .max_new = 64, .grammar = &constraint });
+    defer s.deinit(a);
+    try r.e.addStream(&s);
+    defer r.e.release(&s);
+    try r.e.step();
+    const state = r.e.priced_states.getPtr(&s).?;
+    try t.expectEqual(@as(usize, 1), state.bins.items[0].observations);
+    try t.expectEqual(@as(f64, 1), state.bins.items[0].landed);
+    for (state.bins.items[1..]) |bin| try t.expectEqual(@as(usize, 0), bin.observations);
+    // 2 own tokens (base + 1 model draft) over the 2-row price (11 ms), not 5 / 14 ms.
+    try t.expectApproxEqRel(@as(f64, 2.0 / 11.0), state.token_rate, 1e-12);
+}
+
+test "priced windows: a cut prefix uses the selected table's price for the rows that stayed" {
+    var r: Round = .{};
+    try r.start(true, 1, false);
+    defer r.finish();
+    var s = try Stream.init(a, .{ .id = "cut-only", .prompt = &.{1}, .max_new = 64 });
+    defer s.deinit(a);
+    defer price.release(&r.e, &s);
+    var live: Table = .{};
+    defer live.deinit(a);
+    try live.put(a, 1, 20.0);
+    try live.put(a, 2, 25.0);
+    try live.put(a, 5, 40.0);
+    _ = try price.probabilities(&r.e, &s, &.{ 0.9, 0.81, 0.729, 0.6561 });
+    price.selected(&r.e, &s, 4, &live); // 4 drafts priced against live table, then cut to 1 model draft
+    price.observe(&r.e, &s, 1, 1, true);
+    const state = r.e.priced_states.getPtr(&s).?;
+    try t.expectEqual(@as(usize, 1), state.bins.items[0].observations);
+    for (state.bins.items[1..]) |bin| try t.expectEqual(@as(usize, 0), bin.observations);
+    try t.expectApproxEqRel(@as(f64, 2.0 / 25.0), state.token_rate, 1e-12);
 }

@@ -250,7 +250,7 @@ pub const Engine = struct {
         const o = try e.conclude(s, plan, out[0].sampled, out[0].rows, tokens, parents, windows[0].positions);
         if (block) {
             try @import("block_gain.zig").observe(e, s, plan, rows, o.path.len, o.cut == null);
-        } else if (e.cfg.priced_windows) @import("window_price.zig").observe(e, s, rows - 1, o.path.len -| 1, o.cut == null);
+        } else if (e.cfg.priced_windows) @import("window_price.zig").observePlan(e, s, plan, rows, o.path.len, o.cut == null);
         if (o.path.len < rows or plan.parents != null or e.backend.keep_full_lone) try e.backend.keep(&windows, &.{o.path});
         const held_levels = s.held_levels;
         const timed_copy = e.cfg.family_mtp and s.drafts and @import("lone_copy.zig").records(e, s, plan.kind);
