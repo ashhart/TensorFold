@@ -353,7 +353,7 @@ fn pleBoundRefusal(a: std.mem.Allocator, io: std.Io, o: Api.Open, c: *const F.Co
 
 fn pleHostRefusal(a: std.mem.Allocator, caps: F.native_admission.PleCaps, available: u64) !?[]const u8 {
     if (F.native_admission.pleCapsFit(available, caps, true)) return null;
-    return try std.fmt.allocPrint(a, "Qwen4 PLE host-memory admission: TF_QWEN4_PLE_HOST_MIB={d} B plus TF_QWEN4_PLE_STAGING_BYTES={d} B need {d} B; host has {d} B available", .{ caps.mapped, caps.staging, caps.total(), available });
+    return try std.fmt.allocPrint(a, "Qwen4 PLE host-memory admission: mapped cap={d} B (TF_QWEN4_PLE_HOST_MIB) plus staging cap={d} B (TF_QWEN4_PLE_STAGING_BYTES) need {d} B; host has {d} B available", .{ caps.mapped, caps.staging, caps.total(), available });
 }
 
 test "Qwen4 PLE host admission: combined cap boundary and named refusal" {
@@ -364,6 +364,8 @@ test "Qwen4 PLE host admission: combined cap boundary and named refusal" {
     defer a.free(why);
     try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_PLE_HOST_MIB") != null);
     try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_PLE_STAGING_BYTES") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "mapped cap=10 B") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "staging cap=2 B") != null);
 }
 
 test "Qwen4 PLE populate: CUDA host admission refuses in Native.open before CUDA platform open" {
