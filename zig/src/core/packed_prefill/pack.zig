@@ -272,17 +272,23 @@ pub const PackedPrefillBatch = struct {
         }
         if (expected_start != self.active_tokens or sample_ones != self.lane_count) return error.InvalidDescriptor;
         for (self.active_tokens..self.padded_tokens) |pad_row| {
+            if (self.positions[pad_row] != 0) return error.InvalidDescriptor;
             if (self.lane_indices[pad_row] != invalid_lane) return error.InvalidDescriptor;
             if (self.kv_offsets[pad_row] != invalid_kv_offset) return error.InvalidDescriptor;
             if (self.sample_mask[pad_row] != 0) return error.InvalidDescriptor;
         }
     }
 
+    /// Whether flat row `row` is an inert tail padding slot past `active_tokens`.
+    pub fn isPaddingRow(self: *const PackedPrefillBatch, row: u32) bool {
+        return row >= self.active_tokens and row < self.padded_tokens;
+    }
+
     /// Strict per-lane causal attention predicate against any (key_lane, key_pos) KV entry (cached or packed).
     pub fn attendsTo(self: *const PackedPrefillBatch, query_row: u32, key_lane: u16, key_pos: u32) bool {
         if (query_row >= self.active_tokens or query_row >= self.lane_indices.len or query_row >= self.positions.len) return false;
         const q_lane = self.lane_indices[query_row];
-        if (q_lane == invalid_lane or key_lane != q_lane) return false;
+        if (q_lane == invalid_lane or q_lane >= self.lanes.len or key_lane != q_lane) return false;
         return key_pos <= self.positions[query_row];
     }
 

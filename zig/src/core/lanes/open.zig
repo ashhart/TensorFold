@@ -83,6 +83,11 @@ fn addPass(e: *Engine, many: *const fn (ptr: *anyopaque, ss: []const *Stream) an
         break :blk false;
     };
     if (!together) {
+        for (ss) |s| {
+            s.cached = 0;
+            s.reuse_failed = false;
+            s.fill_at.store(if (s.reuse.saved != null) s.reuse.at else 0, .release);
+        }
         addEach(e, ss, errs, done);
         return false;
     }
@@ -133,6 +138,16 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
         e.backend.release(s);
         return error.Cancelled;
     }
+    return openedActive(e, s, reach, hook) catch |err| {
+        // Requeue paths on LaneMemory never call discard; release an already-prefilled lane before returning it.
+        if (err == error.LaneMemory and s.pending == null) e.release(s);
+        return err;
+    };
+}
+
+fn openedActive(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !void {
+    _ = hook;
+    try e.live.ensureUnusedCapacity(e.gpa, 1);
     s.context.shrinkRetainingCapacity(s.prompt_len);
     s.rows.clearRetainingCapacity();
     s.pending = null;
@@ -147,6 +162,11 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
         feed = .{ .value = t };
     }
     var asked: ?u32 = null;
+    var queued_inflight = false;
+    errdefer if (queued_inflight) if (s.inflight) |h| {
+        _ = e.backend.read(h) catch 0;
+        s.inflight = null;
+    };
     if (e.cfg.family_mtp and s.drafts) {
         // the head reads the prompt's last row and the first token, and drafts the one after it
         const wanted = try firstDepth(e, s, reach);
@@ -162,6 +182,7 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
         };
     } else if (e.cfg.pipelined and s.logprobs == null and s.grammar == null and !(s.drafts and s.draft_hint != null)) {
         try e.queueNext(s, feed);
+        queued_inflight = true;
     }
     const value = if (feed == .handle) try owner.read(e.backend) else feed.value;
     if (asked) |d| try trail.event(e, &.{ f("ev", str("draft")), f("stream", str(s.id)), f("depth", int(d)), f("position", int(position + 1)), f("follow", .{ .u32s = &.{value} }), f("rows", .null) });
@@ -182,7 +203,7 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
         return;
     }
     try trail.resolve(e);
-    try e.live.append(e.gpa, s);
+    e.live.appendAssumeCapacity(s);
 }
 
 /// The first drafts' depth for `reach`: none ahead of shared rounds too wide to hold drafts (Config.shared_most).

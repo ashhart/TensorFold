@@ -394,10 +394,22 @@ fn runExecutor(
         if (mask != 0) rollbackStreams(h, exec, streams, mask);
         return .fallback_solo;
     }
-    for (done) |*d| d.* = true;
-    for (streams, errs) |s, *x| h.core.opened(s) catch |err| {
-        x.* = err;
-    };
+    const tracked = report.prefilled_mask != 0 or report.owned_mask != 0;
+    const prefilled: u16 = if (tracked) (report.prefilled_mask & all_mask) else all_mask;
+    const unprefilled_owned: u16 = if (tracked) ((report.owned_mask & ~prefilled) & all_mask) else 0;
+    if (unprefilled_owned != 0) rollbackStreams(h, exec, streams, unprefilled_owned);
+    for (streams, errs, done, 0..) |s, *x, *d, i| {
+        const bit = @as(u16, 1) << @intCast(i);
+        if ((prefilled & bit) == 0) {
+            d.* = false;
+            x.* = if (s.isCancelled()) error.Cancelled else error.PrefillFailed;
+            continue;
+        }
+        d.* = true;
+        h.core.opened(s) catch |err| {
+            x.* = err;
+        };
+    }
     return .completed;
 }
 

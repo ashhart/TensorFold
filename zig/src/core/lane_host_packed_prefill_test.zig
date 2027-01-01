@@ -581,3 +581,7 @@ test "packed prefill live: partial executor OOM rolls back owned lanes cleanly b
         try t.expectEqual(@as(usize, 0), core.activeCount());
     }
 }
+
+test {
+    _ = @import("lane_host_batch_isolation_test.zig");
+}
