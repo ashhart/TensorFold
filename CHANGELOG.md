@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Dispatch mixed Qwen4 UTQ expert rates in one grid and reuse dense weight tiles across decode rows on SM120 CUDA (#12882).
+
 - Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)
 
 - Place alignas before __shared__ in HIP DFlash2 kernels and add a source-tree order check (#12960)
@@ -124,7 +126,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
-- Qwen4 CUDA (UTQ): dispatch mixed per-expert rates in one SM120 grid and reuse dense CB2/R12 weight tiles across decode rows (#12882).
 
 ## 1.5.2
 
