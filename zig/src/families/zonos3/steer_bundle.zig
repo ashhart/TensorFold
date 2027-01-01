@@ -67,11 +67,12 @@ pub const Bundle = struct {
 
 /// numpy.interp: the table's ends outside it, a straight line between its points.
 fn interp(x: f64, xs: []const f64, ys: []const f64) f64 {
-    if (x <= xs[0]) return ys[0];
-    if (x >= xs[xs.len - 1]) return ys[ys.len - 1];
+    if (xs.len == 0 or ys.len != xs.len) return 1.0;
+    if (!std.math.isFinite(x) or x <= xs[0]) return ys[0];
+    if (x >= xs[xs.len - 1]) return ys[xs.len - 1];
     var j: usize = 0;
-    while (xs[j + 1] <= x) j += 1;
-    if (x == xs[j]) return ys[j];
+    while (j + 1 < xs.len and xs[j + 1] <= x) j += 1;
+    if (j + 1 >= xs.len or x == xs[j] or xs[j + 1] == xs[j]) return ys[j];
     return (ys[j + 1] - ys[j]) / (xs[j + 1] - xs[j]) * (x - xs[j]) + ys[j];
 }
 
@@ -153,6 +154,7 @@ pub fn load(gpa: Allocator, io: std.Io, path: []const u8) !Bundle {
             for (points, table.array.items) |*p, row| {
                 if (row != .array or row.array.items.len != 2) return error.BadSteerBundle;
                 p.* = .{ .x = number(row.array.items[0]) orelse return error.BadSteerBundle, .y = number(row.array.items[1]) orelse return error.BadSteerBundle };
+                if (!std.math.isFinite(p.x) or !std.math.isFinite(p.y)) return error.BadSteerBundle;
             }
             std.mem.sort(Point, points, {}, struct {
                 fn less(_: void, l: Point, r: Point) bool {
@@ -444,4 +446,11 @@ test "controls are refused with the reason" {
         try t.expectError(error.Refused, resolve(a, &b, c.r, &message));
         try t.expect(std.mem.indexOf(u8, message, c.want) != null);
     }
+}
+
+test "steer bundle interp guards empty, single-point, NaN, and duplicate x tables" {
+    try std.testing.expectEqual(@as(f64, 1.0), interp(0.5, &.{}, &.{}));
+    try std.testing.expectEqual(@as(f64, 2.5), interp(std.math.nan(f64), &.{1.0}, &.{2.5}));
+    try std.testing.expectEqual(@as(f64, 1.625), interp(1.5, &.{ 1.0, 1.0, 2.0 }, &.{ 1.0, 1.25, 2.0 }));
+    try std.testing.expectEqual(@as(f64, 1.5), interp(1.5, &.{ 0.0, 2.0, 2.0 }, &.{ 0.0, 2.0, 3.0 }));
 }

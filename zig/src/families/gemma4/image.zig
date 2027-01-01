@@ -25,19 +25,31 @@ pub const Prepared = struct { pixels: []f32, gh: u32, gw: u32, tokens: u32, hash
 
 /// get_aspect_ratio_preserving_size: the largest sides, multiples of 48, whose patches fit `max_patches`.
 pub fn targetSize(height: u32, width: u32, max_patches: u32) SizeError![2]u32 {
+    if (height == 0 or width == 0) return error.ImageTooSmall;
+    const max_tiles = max_patches / (pool * pool);
+    if (max_tiles == 0) return error.ImageTooLarge;
+    const longest = std.math.mul(u32, max_tiles, side_mult) catch return error.ImageTooLarge;
     const h: f64 = @floatFromInt(height);
     const w: f64 = @floatFromInt(width);
-    const factor = @sqrt(@as(f64, @floatFromInt(max_patches * patch * patch)) / (h * w));
-    var th: u32 = @intFromFloat(@floor(factor * h / side_mult) * side_mult);
-    var tw: u32 = @intFromFloat(@floor(factor * w / side_mult) * side_mult);
+    const budget_px: f64 = @floatFromInt(@as(u64, max_patches) * patch * patch);
+    const factor = @sqrt(budget_px / (h * w));
+    const raw_h = @floor(factor * h / side_mult) * side_mult;
+    const raw_w = @floor(factor * w / side_mult) * side_mult;
+    const u32_max: f64 = @floatFromInt(std.math.maxInt(u32));
+    if (!std.math.isFinite(raw_h) or !std.math.isFinite(raw_w) or raw_h < 0 or raw_w < 0 or raw_h > u32_max or raw_w > u32_max)
+        return error.ImageTooLarge;
+    var th: u32 = @intFromFloat(raw_h);
+    var tw: u32 = @intFromFloat(raw_w);
     if (th == 0 and tw == 0) return error.ImageTooSmall;
-    const longest = (max_patches / (pool * pool)) * side_mult;
+    const max_tiles_f: f64 = @floatFromInt(max_tiles);
     if (th == 0) {
         th = side_mult;
-        tw = @min(@as(u32, @intFromFloat(@floor(w / h))) * side_mult, longest);
+        const tiles: u32 = @intFromFloat(@min(@floor(w / h), max_tiles_f));
+        tw = @min(tiles * side_mult, longest);
     } else if (tw == 0) {
         tw = side_mult;
-        th = @min(@as(u32, @intFromFloat(@floor(h / w))) * side_mult, longest);
+        const tiles: u32 = @intFromFloat(@min(@floor(h / w), max_tiles_f));
+        th = @min(tiles * side_mult, longest);
     }
     if (@as(u64, th) * tw > @as(u64, max_patches) * patch * patch) return error.ImageTooLarge;
     return .{ th, tw };
@@ -64,7 +76,9 @@ pub fn For(comptime picture: type) type {
             const max_patches = try budget(max_tokens) * pool * pool;
             var src = try picture.decode(io, gpa, bytes);
             defer src.deinit(gpa);
-            const size = try targetSize(@intCast(src.height), @intCast(src.width), max_patches);
+            const h_u32 = std.math.cast(u32, src.height) orelse return error.ImageTooLarge;
+            const w_u32 = std.math.cast(u32, src.width) orelse return error.ImageTooLarge;
+            const size = try targetSize(h_u32, w_u32, max_patches);
             const resized = try picture.resample.resize(gpa, .pillow, .of(src.pixels, src.width, src.height), size[1], size[0]);
             defer gpa.free(resized);
             const gh = size[0] / patch;
@@ -114,4 +128,13 @@ test "budgets within the server's share" {
     try std.testing.expectEqual(@as(u32, 140), try budget(256));
     try std.testing.expectEqual(@as(u32, 70), try budget(70));
     try std.testing.expectError(error.TooFewTokens, budget(69));
+}
+
+test "targetSize handles zero dimensions, extreme aspect ratios, and huge patch budgets without overflow" {
+    try std.testing.expectError(error.ImageTooSmall, targetSize(0, 100, 280 * 9));
+    try std.testing.expectError(error.ImageTooSmall, targetSize(100, 0, 280 * 9));
+    try std.testing.expectError(error.ImageTooLarge, targetSize(100, 100, 4));
+    try std.testing.expectEqual([2]u32{ 48, 48 * 280 }, try targetSize(1, 200_000_000, 280 * 9));
+    try std.testing.expectEqual([2]u32{ 48 * 280, 48 }, try targetSize(200_000_000, 1, 280 * 9));
+    try std.testing.expectError(error.ImageTooLarge, targetSize(100, 100, std.math.maxInt(u32)));
 }

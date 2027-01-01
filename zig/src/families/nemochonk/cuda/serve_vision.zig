@@ -12,8 +12,9 @@ const vis_patch_width: usize = 3 * vis_patch * vis_patch;
 const clip_mean = [3]f32{ 0.48145466, 0.4578275, 0.40821073 };
 const clip_std = [3]f32{ 0.26862954, 0.26130258, 0.27577711 };
 
-fn roundUpStep(n: u32) u32 {
-    return ((n + vis_step - 1) / vis_step) * vis_step;
+fn roundUpStep(n: u32) !u32 {
+    const bumped = std.math.add(u32, n, vis_step - 1) catch return error.ImageTokensExceeded;
+    return (bumped / vis_step) * vis_step;
 }
 
 fn pixtralTargetSize(height: u32, width: u32, longest_edge: u32) ![2]u32 {
@@ -26,7 +27,7 @@ fn pixtralTargetSize(height: u32, width: u32, longest_edge: u32) ![2]u32 {
         h = @max(1, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(h)) / ratio))));
         w = @max(1, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(w)) / ratio))));
     }
-    return .{ roundUpStep(h), roundUpStep(w) };
+    return .{ try roundUpStep(h), try roundUpStep(w) };
 }
 
 pub fn prepareImage(io: std.Io, a: A, bytes: []const u8, max_tokens: u32, vis_max_size: u32, vis_max_tokens: u32, markers: [3]u32) anyerror!api.PreparedImage {
@@ -39,25 +40,27 @@ pub fn prepareImage(io: std.Io, a: A, bytes: []const u8, max_tokens: u32, vis_ma
     try limits.fits(rgb.width, rgb.height);
     if (rgb.pixels.len != rgb.width * rgb.height * 3) return error.Invalid;
 
+    const h_u32 = std.math.cast(u32, rgb.height) orelse return error.ImageTokensExceeded;
+    const w_u32 = std.math.cast(u32, rgb.width) orelse return error.ImageTokensExceeded;
     var edge = (vis_max_size / vis_step) * vis_step;
     if (edge < vis_step) return error.ImageTooSmall;
-    var size = try pixtralTargetSize(@intCast(rgb.height), @intCast(rgb.width), edge);
+    var size = try pixtralTargetSize(h_u32, w_u32, edge);
     var gh = size[0] / vis_patch;
     var gw = size[1] / vis_patch;
     var mh = gh / vis_merge;
     var mw = gw / vis_merge;
-    if (mh * mw > cap) {
-        while (mh * mw > cap and edge > vis_step) {
+    if (@as(u64, mh) * mw > cap) {
+        while (@as(u64, mh) * mw > cap and edge > vis_step) {
             edge -= vis_step;
-            size = try pixtralTargetSize(@intCast(rgb.height), @intCast(rgb.width), edge);
+            size = try pixtralTargetSize(h_u32, w_u32, edge);
             gh = size[0] / vis_patch;
             gw = size[1] / vis_patch;
             mh = gh / vis_merge;
             mw = gw / vis_merge;
         }
-        if (mh * mw > cap) return error.ImageTokensExceeded;
+        if (@as(u64, mh) * mw > cap) return error.ImageTokensExceeded;
     }
-    const total_tok = mh * mw;
+    const total_tok: u32 = @intCast(@as(u64, mh) * mw);
     const resized = try pic.resample.resize(a, .torch, .of(rgb.pixels, rgb.width, rgb.height), size[1], size[0]);
     defer a.free(resized);
     const lut = pic.normalize.table(.fused, 1.0 / 255.0, clip_mean, clip_std);
@@ -95,4 +98,11 @@ pub fn explainImage(err: anyerror) ?[]const u8 {
         error.ImageTokensExceeded => "NemoChonk CUDA vision: image exceeds the per-image token budget (--vision-image-tokens)",
         else => core.picture.decoderProblem(err),
     };
+}
+
+test "pixtralTargetSize refuses u32 rounding overflow and zero sides" {
+    try std.testing.expectError(error.ImageTooSmall, pixtralTargetSize(0, 64, 1024));
+    try std.testing.expectError(error.ImageTooSmall, pixtralTargetSize(64, 64, vis_step - 1));
+    try std.testing.expectError(error.ImageTokensExceeded, pixtralTargetSize(std.math.maxInt(u32), 64, std.math.maxInt(u32)));
+    try std.testing.expectEqual([2]u32{ 28, 56 }, try pixtralTargetSize(28, 56, 1024));
 }

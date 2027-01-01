@@ -43,7 +43,8 @@ pub fn problem(err: anyerror) ?[]const u8 {
 }
 
 fn cells(n: usize) usize {
-    return (n + cell - 1) / cell;
+    if (n == 0) return 0;
+    return (n - 1) / cell + 1;
 }
 
 /// The patches of `rgb` (w x h, three bytes a pixel) padded to whole cells, in token raster and merge-block order.
@@ -71,13 +72,18 @@ pub fn patchify(gpa: std.mem.Allocator, rgb: []const u8, w: usize, h: usize) ![]
 
 /// The largest size within `budget` tokens that keeps the aspect: only an over-budget image is resized.
 fn fit(w: usize, h: usize, budget: usize) [2]usize {
-    var nw = w;
-    var nh = h;
-    if (cells(w) * cells(h) <= budget) return .{ w, h };
-    const scale = @sqrt(@as(f64, @floatFromInt(budget * cell * cell)) / @as(f64, @floatFromInt(w * h)));
-    nw = @max(1, @as(usize, @intFromFloat(@floor(@as(f64, @floatFromInt(w)) * scale))));
-    nh = @max(1, @as(usize, @intFromFloat(@floor(@as(f64, @floatFromInt(h)) * scale))));
-    while (cells(nw) * cells(nh) > budget) {
+    if (w == 0 or h == 0 or budget == 0) return .{ 0, 0 };
+    if ((std.math.mul(usize, cells(w), cells(h)) catch std.math.maxInt(usize)) <= budget) return .{ w, h };
+    const wf: f64 = @floatFromInt(w);
+    const hf: f64 = @floatFromInt(h);
+    const budget_px = @as(f64, @floatFromInt(budget)) * @as(f64, @floatFromInt(cell * cell));
+    const scale = @sqrt(budget_px / (wf * hf));
+    const sw = @floor(wf * scale);
+    const sh = @floor(hf * scale);
+    const cap_f: f64 = @floatFromInt(std.math.maxInt(usize));
+    var nw: usize = if (!std.math.isFinite(sw) or sw <= 1.0) 1 else if (sw >= cap_f) w else @min(w, @as(usize, @intFromFloat(sw)));
+    var nh: usize = if (!std.math.isFinite(sh) or sh <= 1.0) 1 else if (sh >= cap_f) h else @min(h, @as(usize, @intFromFloat(sh)));
+    while ((std.math.mul(usize, cells(nw), cells(nh)) catch std.math.maxInt(usize)) > budget) {
         if (nw >= nh and nw > 1) nw -= 1 else if (nh > 1) nh -= 1 else break;
     }
     return .{ nw, nh };
@@ -86,6 +92,7 @@ fn fit(w: usize, h: usize, budget: usize) [2]usize {
 /// Oriented RGB to tower input within `max_tokens`; the hash covers `bytes_hash` and the grid.
 pub fn fromRgb(gpa: std.mem.Allocator, rgb: picture.Rgb, bytes_hash: u64, max_tokens: u32) !Prepared {
     if (max_tokens == 0) return error.NoImageBudget;
+    if (rgb.width == 0 or rgb.height == 0) return error.Invalid;
     const size = fit(rgb.width, rgb.height, max_tokens);
     var resized: ?[]u8 = null;
     defer if (resized) |r| gpa.free(r);
@@ -106,4 +113,14 @@ pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, max_tokens
     var rgb = try base.decode(io, gpa, bytes, picture.effectiveLimits());
     defer rgb.deinit(gpa);
     return fromRgb(gpa, rgb, identity.ofBytes(0x1c2d, bytes), max_tokens);
+}
+
+test "vision_image cells and fit avoid overflow on zero and extreme dimensions" {
+    try std.testing.expectEqual(@as(usize, 0), cells(0));
+    try std.testing.expectEqual(@as(usize, (std.math.maxInt(usize) - 1) / cell + 1), cells(std.math.maxInt(usize)));
+    try std.testing.expectEqual([2]usize{ 0, 0 }, fit(0, 100, 16));
+    try std.testing.expectEqual([2]usize{ 0, 0 }, fit(100, 0, 16));
+    const shrunk = fit(1 << 40, 1 << 40, 16);
+    try std.testing.expect(shrunk[0] >= 1 and shrunk[1] >= 1);
+    try std.testing.expect(cells(shrunk[0]) * cells(shrunk[1]) <= 16);
 }
