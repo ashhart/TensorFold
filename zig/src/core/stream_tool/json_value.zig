@@ -94,7 +94,7 @@ pub const Scanner = struct {
                 return .more;
             },
             .hex => {
-                if (!std.ascii.isHex(b)) return .bad;
+                if (!hex_table[b]) return .bad;
                 self.hex_left -= 1;
                 if (self.hex_left == 0) self.state = .string;
                 return .more;
@@ -168,16 +168,50 @@ pub const Scanner = struct {
     }
 };
 
+const space_table: [256]bool = blk: {
+    var tbl: [256]bool = @splat(false);
+    tbl[' '] = true;
+    tbl['\t'] = true;
+    tbl['\n'] = true;
+    tbl['\r'] = true;
+    break :blk tbl;
+};
+
+const scalar_table: [256]bool = blk: {
+    var tbl: [256]bool = @splat(false);
+    for ('0'..'9' + 1) |c| tbl[c] = true;
+    for ('a'..'z' + 1) |c| tbl[c] = true;
+    for ('A'..'Z' + 1) |c| tbl[c] = true;
+    tbl['+'] = true;
+    tbl['-'] = true;
+    tbl['.'] = true;
+    break :blk tbl;
+};
+
+const hex_table: [256]bool = blk: {
+    var tbl: [256]bool = @splat(false);
+    for ('0'..'9' + 1) |c| tbl[c] = true;
+    for ('a'..'f' + 1) |c| tbl[c] = true;
+    for ('A'..'F' + 1) |c| tbl[c] = true;
+    break :blk tbl;
+};
+
 pub fn isSpace(b: u8) bool {
-    return b == ' ' or b == '\t' or b == '\n' or b == '\r';
+    return space_table[b];
 }
 
 fn isScalarByte(b: u8) bool {
-    return std.ascii.isAlphanumeric(b) or b == '+' or b == '-' or b == '.';
+    return scalar_table[b];
 }
 
 fn validScalar(s: []const u8) bool {
-    if (std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "null")) return true;
+    if (s.len == 0) return false;
+    switch (s[0]) {
+        't' => return std.mem.eql(u8, s, "true"),
+        'f' => return std.mem.eql(u8, s, "false"),
+        'n' => return std.mem.eql(u8, s, "null"),
+        else => {},
+    }
     var i: usize = 0;
     if (i < s.len and s[i] == '-') i += 1;
     if (i == s.len) return false;
@@ -238,4 +272,16 @@ test "scanner refuses malformed JSON and nesting past max_depth" {
     var s: Scanner = .{};
     for ("2.5") |b| _ = s.step(b);
     try std.testing.expect(s.finishScalar());
+}
+
+test "scanner lookup tables match scalar classifiers across all 256 byte values" {
+    for (0..256) |v| {
+        const b: u8 = @intCast(v);
+        try std.testing.expectEqual(b == ' ' or b == '\t' or b == '\n' or b == '\r', isSpace(b));
+        try std.testing.expectEqual(std.ascii.isAlphanumeric(b) or b == '+' or b == '-' or b == '.', isScalarByte(b));
+        try std.testing.expectEqual(std.ascii.isHex(b), hex_table[b]);
+    }
+    try std.testing.expect(validScalar("true") and validScalar("false") and validScalar("null"));
+    try std.testing.expect(!validScalar("") and !validScalar("tru") and !validScalar("00") and !validScalar("1e"));
+    try std.testing.expect(validScalar("0") and validScalar("-0.25e+12"));
 }
