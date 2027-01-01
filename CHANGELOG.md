@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk CUDA: add EXL3/BF16 evict-first weight streaming, sm_90+ PDL hooks, and coalesced snapshot/tree DMA (#13127).
+
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
 ## 1.5.3
