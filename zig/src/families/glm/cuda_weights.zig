@@ -498,7 +498,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     var pack = if (c.fitq) try @import("cuda_fitq_load.zig").Pack.open(gpa, io, dir) else null;
     defer if (pack) |*p| p.close();
     if (pack) |*p| {
-        try @import("cuda_fitq_load.zig").expertCodes(p.header.head.records, prefix, layers.len, if (mtp_load == .full) c.layers else null);
+        try @import("cuda_fitq_load.zig").expertCodes(p.header.head.records, prefix, layers.len, if (mtp_load == .full and c.mtp > 0) c.layers else null);
         L.fitq = p;
     }
     var recipes = try formats.readRecipes(gpa, io, dir);
