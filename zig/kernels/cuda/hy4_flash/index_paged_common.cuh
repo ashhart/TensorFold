@@ -8,6 +8,7 @@
 
 #include "common/cp_async.cuh"
 #include "common/glue_math.cuh"
+#include "common/qmm_frag.cuh"
 #include "common/reduce.cuh"
 #include "parts.cuh"
 
@@ -76,8 +77,10 @@ using hy4s::rope_pair;
 
 template <int F>
 __device__ __forceinline__ void rope_table_body(float2* __restrict__ CS, int first, int npos,
-                                                const float* __restrict__ INV, const int* __restrict__ POS3, int ld3,
+                                                const float* __restrict__ INV, const int* POS3, int ld3,
                                                 int sec_h, int sec_w, int round_bf16) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     bump<F>(INV);
     const int64_t e = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (e >= static_cast<int64_t>(npos) * kRopePairs) return;
@@ -88,7 +91,7 @@ __device__ __forceinline__ void rope_table_body(float2* __restrict__ CS, int fir
     int pos;
     if (POS3 != nullptr) {
         const int axis = (j % 3 == 1 && j < 3 * sec_h) ? 1 : (j % 3 == 2 && j < 3 * sec_w) ? 2 : 0;
-        pos = __ldg(POS3 + static_cast<size_t>(axis) * ld3 + i);
+        pos = POS3[static_cast<size_t>(axis) * ld3 + i];
     } else {
         pos = first + i;
     }

@@ -2,6 +2,7 @@
 
 #define DSV41_X3GM_NO_INSTANCES
 #include "x3gm.cu"
+#include "common/qmm_frag.cuh"
 
 namespace dsv41_x3gm {  // each element: one mma chain over ascending k from +0.0, gm_kernel's epilogue: v2's bits
 
@@ -259,6 +260,8 @@ __global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREAD
     extern __shared__ __align__(16) unsigned char smem[];
     __shared__ int rows_sh[2][BM];
     __shared__ int meta_sh[2][4];                               // item, expert, first index, members
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int NBLK = a.N >> 7, total = a.npass[0] * NBLK;
     int next = blockIdx.x;
     // the first item, claimed and read as gm2_kernel does

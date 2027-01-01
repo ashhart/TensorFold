@@ -5,6 +5,7 @@
 #include <cuda_fp16.h>
 #include <stdint.h>
 #include "../common/cp_async.cuh"
+#include "../common/qmm_frag.cuh"
 #include "../common/reduce.cuh"
 #include "../common/vec.cuh"
 
@@ -17,6 +18,8 @@ constexpr int VEC = 8;  // bf16 per 16-byte load
 template <int RT, int C, int CONTROL>
 __device__ __forceinline__ void tile(const __nv_bfloat16* x, int64_t x_stride, const __nv_bfloat16* w, float* out,
                                      int64_t out_stride, int rows, int n, int k, int repeat) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int lane = threadIdx.x & 31;
     const int col0 = (blockIdx.x * WARPS + (threadIdx.x >> 5)) * C;
     const int r0 = blockIdx.y * RT;
@@ -35,7 +38,7 @@ __device__ __forceinline__ void tile(const __nv_bfloat16* x, int64_t x_stride, c
         float wf[C][VEC];
 #pragma unroll
         for (int c = 0; c < C; ++c) {
-            tf_common::unpack8(tf_common::ld_nc(reinterpret_cast<const uint4*>(wr[c] + k0)), wf[c]);
+            tf_common::unpack8(tf_common::ld_nc_evict_first(reinterpret_cast<const uint4*>(wr[c] + k0)), wf[c]);
         }
 #pragma unroll
         for (int r = 0; r < RT; ++r) {

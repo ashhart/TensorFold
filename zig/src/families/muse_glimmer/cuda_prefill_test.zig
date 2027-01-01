@@ -209,3 +209,7 @@ test "EXL3 BF16 lm_head keeps 16-row cuBLASLt tile at emit_from = max_batch_rows
         }
     }
 }
+
+test {
+    _ = @import("cuda_vision_kernels.zig");
+}
