@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- LoRA merge: support dense model merging with language_model prefix rewrite and exact-pair priority. Thanks to @mrv777.
+
 - Metal (FITQ 2.0): add exact-rounded core and Metal 4.0 NAX path with host CPU reference tests and split-K bounds. Thanks to @EugeneClaw.
 
 - Living weights: harden durable folded-delete recovery with bank-directory sync and unavailable-graph refusal. Thanks to @Haki0x.
