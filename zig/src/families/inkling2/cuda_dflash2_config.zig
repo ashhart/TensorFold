@@ -1,5 +1,7 @@
 //! Supported Inkling2 Mini DFlash2 checkpoint layouts accepted by the CUDA drafter.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const cf = config_fields.Family(error.BadDFlash2Config);
 const dm = @import("core").draft_metadata;
 const drafter_meta = @import("drafter_metadata.zig");
 const target_config = @import("config.zig");
@@ -57,17 +59,10 @@ pub const Config = struct {
         const dc = dc_val.object;
         const read = struct {
             fn int(o: std.json.ObjectMap, key: []const u8) !u32 {
-                const v = o.get(key) orelse return error.BadDFlash2Config;
-                if (v != .integer or v.integer <= 0 or v.integer > std.math.maxInt(u32)) return error.BadDFlash2Config;
-                return @intCast(v.integer);
+                return cf.int(u32, o, key, config_fields.positive_u32);
             }
             fn float(o: std.json.ObjectMap, key: []const u8) !f32 {
-                const v = o.get(key) orelse return error.BadDFlash2Config;
-                return switch (v) {
-                    .integer => |i| @floatFromInt(i),
-                    .float => |f| @floatCast(f),
-                    else => error.BadDFlash2Config,
-                };
+                return (try cf.maybeFloat32(o, key, .refused)) orelse error.BadDFlash2Config;
             }
         };
         const theta: f32 = if (root.get("rope_parameters")) |rp| blk: {
