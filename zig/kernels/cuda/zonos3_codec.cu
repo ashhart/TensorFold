@@ -1,6 +1,7 @@
 // ours: ZONOS3's codec decoder on CUDA in fp32; a row or sample depends on its position, never on a stream's chunks.
 #include <math.h>
 #include <stdint.h>
+#include "common/qmm_frag.cuh"
 #include "common/reduce.cuh"
 
 namespace {
@@ -12,9 +13,11 @@ using tf_common::warp_sum;
 }  // namespace
 
 // y[r, n] = sum_k W[n, k] x[r, k] (+ bias[n]): fp32 W [N, K], a warp an output, x staged in K * 4 bytes of shared.
-extern "C" __global__ void __launch_bounds__(256) zc_linear(const float* __restrict__ W, const float* __restrict__ x,
+extern "C" __global__ void __launch_bounds__(256) zc_linear(const float* __restrict__ W, const float* x,
                                                             int x_stride, int K, int N, float* __restrict__ y,
                                                             int y_stride, const float* __restrict__ bias) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   extern __shared__ float xs[];
   const int r = blockIdx.y;
   const float* xr = x + (size_t)r * x_stride;
@@ -24,15 +27,20 @@ extern "C" __global__ void __launch_bounds__(256) zc_linear(const float* __restr
   const int n = blockIdx.x * 8 + (threadIdx.x >> 5);
   const float* wr = W + (size_t)min(n, N - 1) * K;
   float acc = 0.f;
-  for (int k = lane; k < K; k += 32) acc = fmaf(wr[k], xs[k], acc);
+  for (int k = lane; k < K; k += 32) {
+    const float wv = __uint_as_float(tf_common::ld_nc_evict_first32(reinterpret_cast<const uint32_t*>(wr + k)));
+    acc = fmaf(wv, xs[k], acc);
+  }
   acc = warp_sum(acc);
   if (lane == 0 && n < N) y[(size_t)r * y_stride + n] = bias ? acc + bias[n] : acc;
 }
 
 // LayerNorm over D: y = (x - mean) / sqrt(var + eps) * w + b; a block a row.
-extern "C" __global__ void __launch_bounds__(256) zc_layernorm(const float* __restrict__ x, const float* __restrict__ w,
+extern "C" __global__ void __launch_bounds__(256) zc_layernorm(const float* x, const float* __restrict__ w,
                                                                const float* __restrict__ b, float* __restrict__ y,
                                                                int D, float eps) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   __shared__ float part[32];
   const float* xr = x + (size_t)blockIdx.x * D;
   float* yr = y + (size_t)blockIdx.x * D;
@@ -49,8 +57,10 @@ extern "C" __global__ void __launch_bounds__(256) zc_layernorm(const float* __re
 }
 
 // Rows [q | k | v] (each D = heads * 64) at pos0 + row: q and k rotate in adjacent pairs; k and v go to the cache row.
-extern "C" __global__ void __launch_bounds__(32) zc_attn_prep(float* __restrict__ qkv, int D, int pos0,
-                                                              float* __restrict__ kc, float* __restrict__ vc, int cap) {
+extern "C" __global__ void __launch_bounds__(32) zc_attn_prep(float* qkv, int D, int pos0,
+                                                              float* kc, float* vc, int cap) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int t = blockIdx.x, h = blockIdx.y, m = threadIdx.x;
   const float freq = expf((float)m * (-9.210340371976184f * 2.f / 64.f));
   const float phase = (float)(pos0 + t) * freq;
@@ -68,10 +78,12 @@ extern "C" __global__ void __launch_bounds__(32) zc_attn_prep(float* __restrict_
 }
 
 // Causal local attention of (row, head) at p = pos0 + row over positions p - ctx + 1 .. p; position j is row j % cap.
-extern "C" __global__ void __launch_bounds__(128) zc_attention(const float* __restrict__ qkv, int D,
-                                                               const float* __restrict__ kc,
-                                                               const float* __restrict__ vc, int pos0, int ctx,
+extern "C" __global__ void __launch_bounds__(128) zc_attention(const float* qkv, int D,
+                                                               const float* kc,
+                                                               const float* vc, int pos0, int ctx,
                                                                float* __restrict__ out, int cap) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   __shared__ float part[32];
   __shared__ float acc[128][65];
   const int t = blockIdx.x, h = blockIdx.y;
@@ -117,30 +129,38 @@ extern "C" __global__ void __launch_bounds__(128) zc_attention(const float* __re
 }
 
 // x[r, i] += scale[i] * y[r, i] (scale null: a plain residual add).
-extern "C" __global__ void zc_add_scaled(float* __restrict__ x, const float* __restrict__ y,
+extern "C" __global__ void zc_add_scaled(float* x, const float* y,
                                          const float* __restrict__ scale, int D) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const size_t r = blockIdx.y;
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < D) x[r * D + i] += scale ? scale[i] * y[r * D + i] : y[r * D + i];
 }
 
 // GELU (erf) in place.
-extern "C" __global__ void zc_gelu(float* __restrict__ x, long long n) {
+extern "C" __global__ void zc_gelu(float* x, long long n) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (i < n) x[i] = 0.5f * x[i] * (1.f + erff(x[i] * 0.70710678118654752f));
 }
 
 // Patch up by 2: in [T][C] to out [2T][C / 2], out[2t + j][c] = in[t][2c + j].
-extern "C" __global__ void zc_patch_up(const float* __restrict__ in, float* __restrict__ out, int C) {
+extern "C" __global__ void zc_patch_up(const float* in, float* __restrict__ out, int C) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const size_t r = blockIdx.y;
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c < C / 2) out[r * (C / 2) + c] = in[(r >> 1) * C + 2 * c + (r & 1)];
 }
 
 // Causal depthwise conv (kernel 7) + bias over T rows of C channels; hist [C][6] holds the 6 inputs before them.
-extern "C" __global__ void zc_dwconv(const float* __restrict__ x, int T, const float* __restrict__ w,
-                                     const float* __restrict__ b, float* __restrict__ hist, float* __restrict__ out,
+extern "C" __global__ void zc_dwconv(const float* x, int T, const float* __restrict__ w,
+                                     const float* __restrict__ b, float* hist, float* __restrict__ out,
                                      int C) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= C) return;
   float s[7];
@@ -160,16 +180,20 @@ extern "C" __global__ void zc_dwconv(const float* __restrict__ x, int T, const f
 }
 
 // out[t] = table[codes[t][col]]: codes int32 [T][10], table [4096][D].
-extern "C" __global__ void zc_gather(const int* __restrict__ codes, int col, const float* __restrict__ table,
+extern "C" __global__ void zc_gather(const int* codes, int col, const float* __restrict__ table,
                                      float* __restrict__ out, int D) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const size_t t = blockIdx.y;
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < D) out[t * D + i] = table[(size_t)codes[t * 10 + col] * D + i];
 }
 
 // z[t] += tables[i][codes[t][1 + i]] for the nine residual codebooks in order: tables [9][4096][D].
-extern "C" __global__ void zc_latent(const int* __restrict__ codes, const float* __restrict__ tables,
-                                     float* __restrict__ z, int D) {
+extern "C" __global__ void zc_latent(const int* codes, const float* __restrict__ tables,
+                                     float* z, int D) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const size_t t = blockIdx.y;
   const int d = blockIdx.x * blockDim.x + threadIdx.x;
   if (d >= D) return;
@@ -180,7 +204,9 @@ extern "C" __global__ void zc_latent(const int* __restrict__ codes, const float*
 }
 
 // The head's [log-magnitude | phase] rows (each half bins wide) to [real | imaginary] in place, magnitude at most 100.
-extern "C" __global__ void zc_spec(float* __restrict__ y, int half) {
+extern "C" __global__ void zc_spec(float* y, int half) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   float* r = y + (size_t)blockIdx.y * 2 * half;
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= half) return;
@@ -192,8 +218,10 @@ extern "C" __global__ void zc_spec(float* __restrict__ y, int half) {
 }
 
 // Centered overlap-add of windowed frames [F][N] at hop: out[i] is sample n0 + i over the same frames' window envelope.
-extern "C" __global__ void zc_ola(const float* __restrict__ frames, const float* __restrict__ win2, int F, int N,
+extern "C" __global__ void zc_ola(const float* frames, const float* __restrict__ win2, int F, int N,
                                   int hop, long long n0, long long count, float* __restrict__ out) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= count) return;
   const long long p = n0 + i + N / 2;
@@ -211,9 +239,11 @@ extern "C" __global__ void zc_ola(const float* __restrict__ frames, const float*
 }
 
 // The mixer: out[i] = sum_b sum_j w[b][j] s_b[n0 + i + j - 63], zero outside [0, total); s rows are `stride` apart.
-extern "C" __global__ void zc_mix(const float* __restrict__ s, long long stride, long long total,
+extern "C" __global__ void zc_mix(const float* s, long long stride, long long total,
                                   const float* __restrict__ w, long long n0, long long count,
                                   float* __restrict__ out) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= count) return;
   float a = 0.f;
@@ -226,8 +256,10 @@ extern "C" __global__ void zc_mix(const float* __restrict__ s, long long stride,
 }
 
 // 44160 to 44100 Hz: output m0 + i = 735 q + c is sum_j kernel[c][j] x[736 q + j - 17], zero outside [0, total).
-extern "C" __global__ void zc_resample(const float* __restrict__ x, long long total, const float* __restrict__ kernel,
+extern "C" __global__ void zc_resample(const float* x, long long total, const float* __restrict__ kernel,
                                        long long m0, long long count, float* __restrict__ out) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= count) return;
   const long long m = m0 + i;

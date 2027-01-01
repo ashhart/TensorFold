@@ -1,6 +1,7 @@
 // FITQ decode path (<= 16 token rows): units of 128 rows x one K split, int32 split-K, last arriver A8 epilogue.
 #pragma once
 #include "common/cp_async.cuh"
+#include "common/qmm_frag.cuh"
 #include "common/fitq_mma.cuh"
 #include "fitq_codes.cuh"
 
@@ -11,8 +12,8 @@ enum Var { V_FULL = 0, V_ACC = 1 };
 FQ_DEV void mma_u8(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     tf_fitq_mma::mma_u8(d, a, b0, b1);
 }
-FQ_DEV uint4 ldg_stream16(const void* p) { return tf_common::ld_nc(reinterpret_cast<const uint4*>(p)); }
-FQ_DEV uint4 ldg_b16(const void* p) { return __ldg(reinterpret_cast<const uint4*>(p)); }
+FQ_DEV uint4 ldg_stream16(const void* p) { return tf_common::ld_nc_evict_first(reinterpret_cast<const uint4*>(p)); }
+FQ_DEV uint4 ldg_b16(const void* p) { return *reinterpret_cast<const uint4*>(p); }
 FQ_DEV void red_add(int* p, int v) { asm volatile("red.global.add.s32 [%0], %1;" :: "l"(p), "r"(v) : "memory"); }
 FQ_DEV int4 ld_cg4(const int* p) {
     int4 r; asm volatile("ld.global.cg.v4.s32 {%0,%1,%2,%3}, [%4];" : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w) : "l"(p) : "memory"); return r; }

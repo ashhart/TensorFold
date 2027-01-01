@@ -1,5 +1,7 @@
 //! FITQ producer fused into norm and SiLU rows (fitq_fuse.cu): = tf_q35_norm / mlp_act, then Kernels.produce.
 const std = @import("std");
+const builtin = @import("builtin");
+const abi = @import("abi.zig");
 const Driver = @import("driver.zig").Driver;
 const Module = @import("module.zig").Module;
 const Function = @import("module.zig").Function;
@@ -42,6 +44,15 @@ fn normBuilt(bs: u32, e: u32) bool {
     return if (bs < 2048) e == 8 else if (bs == 2048) e == 16 or e == 64 else e == 32 or e == 128;
 }
 
+fn pdlSupported(d: *const Driver) bool {
+    if (builtin.is_test) return false;
+    var dev: abi.Device = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    var major: c_int = 0;
+    if (d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) != abi.success) return false;
+    return major >= 9;
+}
+
 pub const Fused = struct {
     mod: Module,
     norm_fns: [rot_blocks][3]?Function,
@@ -50,6 +61,7 @@ pub const Fused = struct {
     smem_optin: u32,
     norm_static_max: u32,
     act_static_max: u32,
+    pdl: bool = false,
 
     /// Loads fitq_fuse (owned: call unload) and opts each instance into its widest row's shared memory.
     pub fn load(d: *const Driver, smem_optin: u32) !Fused {
@@ -60,6 +72,7 @@ pub const Fused = struct {
         f.smem_optin = smem_optin;
         f.norm_static_max = norm_static;
         f.act_static_max = 0;
+        f.pdl = pdlSupported(d);
         inline for (0..rot_blocks) |b| {
             const bs: u32 = 1 << b;
             f.norm_fns[b] = .{ null, null, null };
@@ -136,7 +149,7 @@ pub const Fused = struct {
         a.add(@as(i32, @intCast(first)));
         try feedArgs(&a, n.d, feed);
         const e = try host.perThread(feed.rot_in, n.d);
-        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = norm_threads }, .shared = host.rotShared(n.d, feed.rot_in, e) };
+        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = norm_threads }, .shared = host.rotShared(n.d, feed.rot_in, e), .pdl = if (builtin.is_test) false else f.pdl };
         try launch.launch(fun, cfg, s, &a);
     }
 
@@ -152,7 +165,7 @@ pub const Fused = struct {
         try feedArgs(&a, m.d, feed);
         const e = try host.perThread(feed.rot_in, m.d);
         const threads = @max(act_threads, host.rotThreads(m.d, e));
-        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = threads }, .shared = host.rotShared(m.d, feed.rot_in, e) };
+        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = threads }, .shared = host.rotShared(m.d, feed.rot_in, e), .pdl = if (builtin.is_test) false else f.pdl };
         try launch.launch(fun, cfg, s, &a);
     }
 
@@ -179,7 +192,7 @@ pub const Fused = struct {
         a.add(x.sum);
         const e = try host.perThread(feed.rot_in, d);
         const threads = @max(act_threads, host.rotThreads(d, e));
-        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = threads }, .shared = host.rotShared(d, feed.rot_in, e) };
+        const cfg: launch.Config = .{ .grid = .{ .x = rows, .y = 1, .z = 1 }, .block = .{ .x = threads }, .shared = host.rotShared(d, feed.rot_in, e), .pdl = if (builtin.is_test) false else f.pdl };
         try launch.launch(fun, cfg, s, &a);
     }
 };

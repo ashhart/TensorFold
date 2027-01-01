@@ -348,8 +348,8 @@ __host__ __device__ constexpr int gf_smem(int D, int warps = GX_WARPS, int rows 
 
 // Inline softcapped SwiGLU matching ink2o::actEval bit-for-bit (ACT_KIND=2).
 FQ_DEV uint2 ink_act4(const __nv_bfloat16* g, const __nv_bfloat16* u, int k, float gc, float uc) {
-    const uint2 g4 = __ldg(reinterpret_cast<const uint2*>(g + k));
-    const uint2 u4 = __ldg(reinterpret_cast<const uint2*>(u + k));
+    const uint2 g4 = *reinterpret_cast<const uint2*>(g + k);
+    const uint2 u4 = *reinterpret_cast<const uint2*>(u + k);
     const __nv_bfloat16* gp = reinterpret_cast<const __nv_bfloat16*>(&g4);
     const __nv_bfloat16* up = reinterpret_cast<const __nv_bfloat16*>(&u4);
     __nv_bfloat16 o[4];

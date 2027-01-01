@@ -94,8 +94,8 @@ extern "C" __global__ void __launch_bounds__(256) tf_fitq_moe_selfplan_t16_fast(
 
 // Register-only 64-thread SiLU*mul + FWHT-256 + int8 quant for width=512, rot_in=256.
 extern "C" __global__ void __launch_bounds__(64, 8) tf_fitq_moe_act_r256_fast(
-    const __nv_bfloat16* __restrict__ H, int ldh,
-    const uint32_t* __restrict__ signs, const int* __restrict__ sidx, int sstride,
+    const __nv_bfloat16* H, int ldh,
+    const uint32_t* __restrict__ signs, const int* sidx, int sstride,
     int8_t* __restrict__ xq, int ldx, float* __restrict__ amax_out, int* __restrict__ sum_out) {
     using namespace tf_fitq;
     __shared__ float r_mx[2];

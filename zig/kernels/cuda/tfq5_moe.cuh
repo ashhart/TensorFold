@@ -84,12 +84,14 @@ __device__ __forceinline__ float tfq5m_activate(float g, float u, uint32_t mode,
 extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_gu_swiglu(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ x,
-    const int32_t* __restrict__ picks, void* __restrict__ act_out,
+    const uint16_t* __restrict__ lut_f16, const void* x,
+    const int32_t* picks, void* __restrict__ act_out,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t x_stride, uint32_t act_mode,
     float param0, float param1, uint32_t flags
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
     int32_t eid = picks[static_cast<uint64_t>(row) * pick_stride + s];
@@ -175,11 +177,13 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_gu_swiglu(
 extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_down(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ act_in,
-    const int32_t* __restrict__ picks, void* __restrict__ ey,
+    const uint16_t* __restrict__ lut_f16, const void* act_in,
+    const int32_t* picks, void* __restrict__ ey,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t out_slot_stride, uint32_t flags
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
     int32_t eid = picks[static_cast<uint64_t>(row) * pick_stride + s];
@@ -243,9 +247,11 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_down(
 
 // Remaps global routed expert ids into [0, count) for EP-in-TP ranks, setting non-owned ids to -1.
 extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_own_picks(
-    const int32_t* __restrict__ picks_in, int32_t* __restrict__ picks_out,
+    const int32_t* picks_in, int32_t* __restrict__ picks_out,
     uint32_t total, uint32_t first, uint32_t count
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     uint32_t i = blockIdx.x * 256u + threadIdx.x;
     if (i >= total) return;
     int32_t id = picks_in[i];
@@ -294,11 +300,13 @@ static __device__ __forceinline__ float tfq5m_block_sum_256(float v, float* s_re
 extern "C" __global__ __launch_bounds__(256) void tfq5_moe_ergo_up_relu2_bf16_k(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ x,
-    const int32_t* __restrict__ picks, void* __restrict__ act_out,
+    const uint16_t* __restrict__ lut_f16, const void* x,
+    const int32_t* picks, void* __restrict__ act_out,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t x_stride, uint32_t flags
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
     int32_t eid = picks[static_cast<uint64_t>(row) * pick_stride + s];
@@ -367,13 +375,15 @@ extern "C" __global__ __launch_bounds__(256) void tfq5_moe_ergo_up_relu2_bf16_k(
 extern "C" __global__ __launch_bounds__(256) void tfq5_moe_ergo_down_rmsnorm_sum_bf16_k(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ act_in,
-    const void* __restrict__ expert_norm_w, const int32_t* __restrict__ picks,
-    const float* __restrict__ weights, void* __restrict__ out,
+    const uint16_t* __restrict__ lut_f16, const void* act_in,
+    const void* __restrict__ expert_norm_w, const int32_t* picks,
+    const float* weights, void* __restrict__ out,
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k,
     uint32_t pick_stride, uint32_t weight_stride, uint32_t out_stride,
     float eps, uint32_t flags
 ) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (dims == 0u || (dims & 127u) != 0u || dims > 8192u || inter == 0u || (inter & 127u) != 0u) return;
     const uint32_t row = blockIdx.x;
     const uint32_t tid = threadIdx.x;

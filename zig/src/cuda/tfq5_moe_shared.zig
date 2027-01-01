@@ -1,5 +1,8 @@
 //! A BF16 shared expert as extra blocks of the TFQ5 MoE launches, with the lane matmul's sums and roundings.
 const std = @import("std");
+const builtin = @import("builtin");
+const abi = @import("abi.zig");
+const Driver = @import("driver.zig").Driver;
 const fmt = @import("tfq3_format.zig");
 const tfq5 = fmt.tfq5;
 const launch_ = @import("launch.zig");
@@ -39,15 +42,26 @@ comptime {
 /// The shared expert: three BF16 lane weights, its bf16 act rows and the first row's slot of y.
 pub const Shared = struct { gate: qmmf.Weight, up: qmmf.Weight, down: qmmf.Weight, act: u64, y: u64, ldy: usize };
 
+fn pdlSupported(d: *const Driver) bool {
+    if (builtin.is_test) return false;
+    var dev: abi.Device = 0;
+    if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+    var major: c_int = 0;
+    if (d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) != abi.success) return false;
+    return major >= 9;
+}
+
 /// The routed kernels with the shared expert's blocks ahead of theirs.
 pub const Fns = struct {
     gu: module.Function,
     down: module.Function,
+    pdl: bool = false,
 
     pub fn init(mod: module.Module) !Fns {
         return .{
             .gu = try mod.function("tf_tfq5_moe_gu_swiglu_sx"),
             .down = try mod.function("tf_tfq5_moe_down_sx"),
+            .pdl = pdlSupported(mod.d),
         };
     }
 };
@@ -120,7 +134,7 @@ pub fn launchGu(f: Fns, stream: Stream, l: moe.MoeLayer, x: u64, x_stride: usize
     a.add(@as(f32, 0.0));
     a.add(flags);
     a.add(s);
-    try launch_.launch(f.gu, .{ .grid = .{ .x = gx, .y = slots + s.extra }, .block = .{ .x = 256 } }, stream, &a);
+    try launch_.launch(f.gu, .{ .grid = .{ .x = gx, .y = slots + s.extra }, .block = .{ .x = 256 }, .pdl = if (builtin.is_test) false else f.pdl }, stream, &a);
 }
 
 /// Down from fp32 `act` with the shared down into each row's slot `s.y`.
@@ -132,7 +146,7 @@ pub fn launchDown(f: Fns, stream: Stream, l: moe.MoeLayer, act: u64, picks: u64,
     for ([_]u32{ l.dims, l.inter, l.experts, top_k, pick_stride, out_slot_stride, flags }) |v| d.add(v);
     d.add(s);
     const slots: u32 = @intCast(rows * top_k);
-    try launch_.launch(f.down, .{ .grid = .{ .x = l.dims >> 7, .y = slots + s.extra }, .block = .{ .x = 256 } }, stream, &d);
+    try launch_.launch(f.down, .{ .grid = .{ .x = l.dims >> 7, .y = slots + s.extra }, .block = .{ .x = 256 }, .pdl = if (builtin.is_test) false else f.pdl }, stream, &d);
 }
 
 test "shared in MoE: Qwen4-35B-A3B's shared expert fits up to 64 rows and takes 32 and 16 extra blocks" {

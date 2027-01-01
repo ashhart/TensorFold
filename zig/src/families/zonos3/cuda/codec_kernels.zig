@@ -1,6 +1,16 @@
 //! The codec decoder's launches: zonos3_codec.cu by symbol.
 const std = @import("std");
+const builtin = @import("builtin");
 const cuda = @import("cuda");
+
+fn pdlSupported(d: *const cuda.Driver) bool {
+    if (builtin.is_test) return false;
+    var dev: cuda.abi.Device = 0;
+    if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+    var major: c_int = 0;
+    if (d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) != cuda.abi.success) return false;
+    return major >= 9;
+}
 
 const names = .{
     "zc_linear", "zc_layernorm", "zc_attn_prep", "zc_attention", "zc_add_scaled", "zc_gelu", "zc_patch_up",
@@ -14,6 +24,7 @@ const n_fns = @typeInfo(F).@"enum".field_names.len;
 pub const Kernels = struct {
     mod: cuda.Module,
     fns: [n_fns]cuda.Function,
+    pdl: bool = false,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -21,6 +32,7 @@ pub const Kernels = struct {
         k.mod = try cuda.Module.load(d, cuda.kernels.zonos3_codec);
         errdefer k.mod.unload();
         inline for (names, 0..) |name, j| k.fns[j] = try k.mod.function(name);
+        k.pdl = pdlSupported(d);
         return k;
     }
 
@@ -29,7 +41,7 @@ pub const Kernels = struct {
     }
 
     fn go(k: *const Kernels, which: F, s: cuda.Stream, gx: usize, gy: usize, block: usize, shared: usize, a: *cuda.Args) !void {
-        try cuda.launch.launch(k.fns[@backingInt(which)], .{ .grid = .{ .x = @intCast(gx), .y = @intCast(gy), .z = 1 }, .block = .{ .x = @intCast(block) }, .shared = @intCast(shared) }, s, a);
+        try cuda.launch.launch(k.fns[@backingInt(which)], .{ .grid = .{ .x = @intCast(gx), .y = @intCast(gy), .z = 1 }, .block = .{ .x = @intCast(block) }, .shared = @intCast(shared), .pdl = if (builtin.is_test) false else k.pdl }, s, a);
     }
 
     fn i(x: usize) i32 {

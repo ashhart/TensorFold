@@ -1,4 +1,5 @@
 // FITQ producer inside the rows writing a group's input; qwen35.cu's flags keep tf_q35_norm's and mlp_act's bits.
+#include "common/qmm_frag.cuh"
 #include "fitq_inputs.cuh"
 #include "fitq_rot.cuh"
 
@@ -9,6 +10,8 @@ template <int E, int BS>
 __device__ __forceinline__ void norm_feed(__nv_bfloat16* H, const __nv_bfloat16* R, const __nv_bfloat16* W, __nv_bfloat16* X,
                                           float eps, int D, const int* P, float* XS, int first, const uint32_t* isign,
                                           int8_t* xq, int ldq, float* xamax, int* xsum) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int row = blockIdx.x;
     if (!tf_q35::past_rows(P, row)) tf_q35::norm_row(H, R, W, X, eps, D, XS, row);
     if (row < first) return;
@@ -24,6 +27,8 @@ template <int E, int BS>
 __device__ __forceinline__ void act_feed(const __nv_bfloat16* GATE, const __nv_bfloat16* UP, __nv_bfloat16* OUT,
                                          const int* P, int D, float* XS, const uint32_t* isign, int8_t* xq, int ldq,
                                          float* xamax, int* xsum) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int row = blockIdx.x;
     const bool live = !tf_q35::past_rows(P, row);
     if (live)
@@ -44,6 +49,8 @@ template <int E, int BS>
 __device__ __forceinline__ void moe_act_feed(const __nv_bfloat16* H, int ldh, int D, __nv_bfloat16* OUT, int ldo,
                                              const uint32_t* isign, const int* sidx, int sstride, int8_t* xq, int ldq,
                                              float* xamax, int* xsum) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int row = blockIdx.x;
     const __nv_bfloat16* g = H + (size_t)row * ldh;
     __nv_bfloat16* o = OUT + (size_t)row * ldo;
