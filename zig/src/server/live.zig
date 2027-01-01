@@ -39,8 +39,11 @@ pub fn line(buf: []u8, status: api.Status) []const u8 {
 
 /// ``f"{x:,.0f}"``: rounded half to even, thousands separated by commas.
 fn grouped(buf: []u8, x: f64) []const u8 {
-    const n: u64 = @intFromFloat(@max(0, @round(x) - @as(f64, if (@abs(x - @trunc(x)) == 0.5 and @mod(@trunc(x), 2) == 0) 1 else 0)));
-    return commas(buf, n);
+    if (!std.math.isFinite(x) or x <= 0) return commas(buf, 0);
+    const rounded = @round(x) - @as(f64, if (@abs(x - @trunc(x)) == 0.5 and @mod(@trunc(x), 2) == 0) 1 else 0);
+    if (!std.math.isFinite(rounded) or rounded <= 0) return commas(buf, 0);
+    if (rounded >= 0x1p64) return commas(buf, std.math.maxInt(u64));
+    return commas(buf, @intFromFloat(rounded));
 }
 
 /// ``f"{n:,}"``: thousands separated by commas, any size (128 stays ``128``). ``buf`` holds at least 27 bytes.
@@ -120,4 +123,24 @@ test "commas" {
     try std.testing.expectEqualStrings("1,000", commas(&buf, 1000));
     try std.testing.expectEqualStrings("2,048", commas(&buf, 2048));
     try std.testing.expectEqualStrings("1,234,567", commas(&buf, 1234567));
+}
+
+test "security: live status line handles non-finite and huge rates without panicking" {
+    var buf: [256]u8 = undefined;
+    const got = line(&buf, .{
+        .running = 1,
+        .waiting = 0,
+        .decode_tokens_per_second = std.math.inf(f64),
+        .prefill_tokens_per_second = std.math.nan(f64),
+    });
+    try std.testing.expect(std.mem.indexOf(u8, got, "decode 0 tok/s") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "prefill 0 tok/s") != null);
+    const huge = line(&buf, .{
+        .running = 1,
+        .waiting = 0,
+        .decode_tokens_per_second = 1e30,
+        .prefill_tokens_per_second = -5.0,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, huge, "decode 18,446,744,073,709,551,615 tok/s") != null);
+    try std.testing.expect(std.mem.indexOf(u8, huge, "prefill 0 tok/s") != null);
 }

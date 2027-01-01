@@ -97,6 +97,7 @@ const linux_deepseek = [_][]const u8{
 };
 
 const linux_fast = [_][]const u8{
+    "test-load-budget-host",
     "test-image-cli-host",
     "test-prefix-tree-cow-host",
     "test-mode-sampling-host",

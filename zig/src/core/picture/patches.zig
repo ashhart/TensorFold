@@ -30,6 +30,7 @@ pub const Variant = struct { at_least_factor: bool = false, max_aspect: ?f64 = 2
 
 pub fn problem(err: anyerror) ?[]const u8 {
     if (err == error.AspectRatio) return "its longer side is more than 200 times its shorter side";
+    if (err == error.Oversized) return "its resized dimensions exceed the u32 limit";
     return picture.decoderProblem(err);
 }
 
@@ -39,11 +40,11 @@ fn roundEven(value: f64) f64 {
     return lower + @as(f64, if (tail > 0.5 or (tail == 0.5 and @mod(lower, 2) != 0)) 1 else 0);
 }
 
-pub fn smartResize(height: u32, width: u32, factor: u32, min_pixels: u64, max_pixels: u64) error{AspectRatio}!Size {
+pub fn smartResize(height: u32, width: u32, factor: u32, min_pixels: u64, max_pixels: u64) error{ AspectRatio, Oversized }!Size {
     return smartResizeWith(height, width, factor, min_pixels, max_pixels, .{});
 }
 
-pub fn smartResizeWith(height: u32, width: u32, factor: u32, min_pixels: u64, max_pixels: u64, v: Variant) error{AspectRatio}!Size {
+pub fn smartResizeWith(height: u32, width: u32, factor: u32, min_pixels: u64, max_pixels: u64, v: Variant) error{ AspectRatio, Oversized }!Size {
     const h: f64 = @floatFromInt(height);
     const w: f64 = @floatFromInt(width);
     const unit: f64 = @floatFromInt(factor);
@@ -65,12 +66,16 @@ pub fn smartResizeWith(height: u32, width: u32, factor: u32, min_pixels: u64, ma
         rows = @ceil(h * multiplier / unit) * unit;
         cols = @ceil(w * multiplier / unit) * unit;
     }
-    return .{ .h = @intFromFloat(@max(unit, rows)), .w = @intFromFloat(@max(unit, cols)) };
+    const max_dim: f64 = @floatFromInt(std.math.maxInt(u32));
+    const out_h = @max(unit, rows);
+    const out_w = @max(unit, cols);
+    if (!std.math.isFinite(out_h) or !std.math.isFinite(out_w) or out_h > max_dim or out_w > max_dim) return error.Oversized;
+    return .{ .h = @intFromFloat(out_h), .w = @intFromFloat(out_w) };
 }
 
 pub fn bounds(p: Patches, max_tokens: u32) [2]u64 {
-    const unit: u64 = p.factor();
-    const ceiling = @min(p.max_pixels, @as(u64, max_tokens) * unit * unit);
+    const unit: u64 = @as(u64, p.patch) * @as(u64, p.merge);
+    const ceiling = @min(p.max_pixels, @as(u64, max_tokens) *| unit *| unit);
     return .{ @min(p.min_pixels, ceiling), ceiling };
 }
 
@@ -144,4 +149,24 @@ test "smart_resize as the processor rounds, grows and shrinks" {
 
 test {
     _ = @import("patches_test.zig");
+}
+
+test "smartResizeWith and bounds refuse overflowing dimensions and saturate pixel products" {
+    try std.testing.expectError(
+        error.Oversized,
+        smartResizeWith(1, 1, 28, std.math.maxInt(u64), std.math.maxInt(u64), .{}),
+    );
+    try std.testing.expectEqualStrings("its resized dimensions exceed the u32 limit", problem(error.Oversized).?);
+    const p: Patches = .{
+        .patch = 1000,
+        .temporal = 2,
+        .merge = 1000,
+        .min_pixels = 0,
+        .max_pixels = std.math.maxInt(u64),
+        .rescale = 1,
+        .mean = @splat(0),
+        .std = @splat(1),
+    };
+    const lim = bounds(p, 100_000_000);
+    try std.testing.expectEqual(std.math.maxInt(u64), lim[1]);
 }
