@@ -3,7 +3,7 @@
 #include <type_traits>
 #include <cooperative_groups.h>
 
-// Fast tier (TF_CLEF_FAST_MIX): a hyper-connection mix in two passes (down, up_combine) over the n x 8192 FP32 streams.
+// Two-pass hyper-connection mix (down, up_combine) over the n x 8192 FP32 streams.
 namespace clef {
 namespace mix_fast {  // a row's arithmetic is the same wherever it sits in a launch and however many rows it has
 __device__ __forceinline__ float f(B x) { return __bfloat162float(x); }

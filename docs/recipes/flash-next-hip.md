@@ -51,7 +51,7 @@ HIP_VISIBLE_DEVICES=<card> tensorfold-native serve TensorFold/Qwen3.8-Flash-Next
 - The device holds 15.74 GiB per rank at the decode window (15.72 GiB at the prefill window).
 
 Not measured by those receipts: other card counts, `--tp 8`, worlds other than 2 and 4, multi-host ranks,
-other checkpoints or revisions, other context or parallel windows, fp8 KV, and drafter checkpoints. A host
+other checkpoints or revisions, other context or parallel windows, and drafter checkpoints (KV cache is verbatim BF16 only). A host
 build does not establish checkpoint fidelity, qualify later `main` commits, or qualify other gfx12 variants.
 
 ## Experimental decode tail graphs
