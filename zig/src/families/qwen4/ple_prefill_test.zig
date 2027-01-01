@@ -79,20 +79,20 @@ const Table = struct {
     fn cache(s: *Table) @import("batch_lookup.zig").CachedPle {
         return .{ .shards = &s.shards, .rows_per_shard = s.shards[0].len / (width * @as(usize, if (s.fp8) 1 else 2)), .cols = width, .is_bf16 = !s.fp8, .fp8_lut = s.lut };
     }
-    pub fn rowBytes(s: *Table, _: []const u8, id: usize, len: usize, _: void) !?[]const u8 {
+    pub fn rowBytes(s: *Table, _: []const u8, id: usize, len: usize, _: anytype) !?[]const u8 {
         const c = s.cache();
         const size = len * @as(usize, if (s.fp8) 1 else 2);
         return s.shards[id / c.rows_per_shard][id % c.rows_per_shard * size ..][0..size];
     }
-    pub fn rowRegion(s: *Table, _: []const u8, id: usize, _: usize, _: void) !?[]const u8 {
+    pub fn rowRegion(s: *Table, _: []const u8, id: usize, _: usize, _: anytype) !?[]const u8 {
         return s.shards[id / s.cache().rows_per_shard];
     }
-    pub fn lookup(s: *Table, name: []const u8, id: usize, out: []u16, _: void) !void {
+    pub fn lookup(s: *Table, name: []const u8, id: usize, out: []u16, _: anytype) !void {
         s.reads += 1;
         const bytes = (try s.rowBytes(name, id, out.len, {})).?;
         for (out, 0..) |*v, i| v.* = if (s.fp8) s.lut[bytes[i]] else std.mem.readInt(u16, bytes[2 * i ..][0..2], .little);
     }
-    pub fn lookupPleBatch(s: *Table, _: []const u8, ids: []const usize, count: usize, heads: usize, w: usize, out: []u16, _: void) !void {
+    pub fn lookupPleBatch(s: *Table, _: []const u8, ids: []const usize, count: usize, heads: usize, w: usize, out: []u16, _: anytype) !void {
         s.reads += ids.len;
         return @import("batch_lookup.zig").runPleBatch(s.cache(), ids, count, heads, w, out);
     }
@@ -456,8 +456,8 @@ test "Qwen4 CUDA PLE decode graph staging: stageRowsTo records actual pinned hig
     const second = try t.allocator.alloc(u8, output_len * @sizeOf(u16));
     defer t.allocator.free(second);
 
-    try staging.stageRowsTo(MockPleCuda, &gpu, t.allocator, &table, "t", ids, count, heads, width, .{ .d = &driver, .bytes = first }, stream, {}, null);
-    try staging.stageRowsTo(MockPleCuda, &gpu, t.allocator, &table, "t", ids, count, heads, width, .{ .d = &driver, .bytes = second }, stream, {}, null);
+    try staging.stageRowsTo(MockPleCuda, &gpu, t.allocator, &table, "t", ids, count, heads, width, .{ .d = &driver, .bytes = first, .len = first.len }, stream, {}, null);
+    try staging.stageRowsTo(MockPleCuda, &gpu, t.allocator, &table, "t", ids, count, heads, width, .{ .d = &driver, .bytes = second, .len = second.len }, stream, {}, null);
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), first);
     try t.expectEqualSlices(u8, std.mem.sliceAsBytes(want), second);
     const expected_slot_bytes: usize = @max(count * C.ple_dim * @sizeOf(u16), MockPleCopyStage.minimum_capacity);
