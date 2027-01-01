@@ -247,6 +247,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const images = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "image sequence", "image progress:", "images_generations_test." } }));
     b.step("test-images-host", "Image route counts, seeds, step streams, previews and cancellation without devices").dependOn(&images.step);
     b.step("test-serve-drafter-host", "Serve drafter selection without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"serve drafter:"} })).step);
+    b.step("test-server-panic-hardening-host", "ReleaseSafe panic hardening across server parsers and status endpoints").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"panic hardening:"} })).step);
     const precog_host = b.step("test-precog-host", "PreCogKV parameter validation, CLI gating, and batch prompt-cache isolation");
     precog_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"precog_param:"} })).step);
     precog_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server.import_table.get("engine_api").?, .filters = &.{"prompt_cache reply keep: external_splice"} })).step);

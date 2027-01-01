@@ -73,7 +73,15 @@ fn words(cx: *Cx, value: Value, original: []const u8, duration: f64) errors.Refu
         const word = entry.strField("word") orelse return cx.refuse(message);
         const start = (entry.field("start") orelse return cx.refuse(message)).float64() orelse return cx.refuse(message);
         const end = (entry.field("end") orelse return cx.refuse(message)).float64() orelse return cx.refuse(message);
-        w.* = .{ .word = word, .start = start, .end = end, .confidence = if (entry.field("confidence")) |v| v.float64() else null };
+        const conf: ?f64 = if (entry.field("confidence")) |v| switch (v) {
+            .null => null,
+            else => blk: {
+                const c_val = v.float64() orelse return cx.refuse(message);
+                if (!std.math.isFinite(c_val)) return cx.refuse(message);
+                break :blk c_val;
+            },
+        } else null;
+        w.* = .{ .word = word, .start = start, .end = end, .confidence = conf };
         if (entry.field("tokens")) |sent| {
             const given = sent.items() orelse return cx.refuse(message);
             const list_tokens = try cx.a.alloc([]const u8, given.len);
@@ -134,7 +142,8 @@ fn regionSteering(st: *const zonos.State, cx: *Cx, raw: Value, k: ?usize, chars:
     for (sources) |source| if (source) |doses| {
         if (doses != .object) return cx.refuse(prefix ++ "controls and each region_controls entry must be an object of control names and doses");
         for (doses.object.keys(), doses.object.values()) |id, v| {
-            const dose = v.float64() orelse return cx.refuse(prefix ++ "every dose must be a number");
+            const dose = v.float64() orelse return cx.refuse(prefix ++ "every dose must be a finite number");
+            if (!std.math.isFinite(dose)) return cx.refuse(prefix ++ "every dose must be a finite number");
             const before = if (merged.get(id)) |had| had.float else 0;
             try merged.put(cx.a, id, .{ .float = before + dose });
         }
@@ -364,7 +373,10 @@ fn run(srv: *Server, c: *Conn, cx: *Cx, st: *const zonos.State, sp: api.SpeechIn
         for (sent, list) |*p, entry| {
             const two = entry.items() orelse return cx.refuse(message);
             if (two.len != 2) return cx.refuse(message);
-            p.* = .{ two[0].float64() orelse return cx.refuse(message), two[1].float64() orelse return cx.refuse(message) };
+            const s0 = two[0].float64() orelse return cx.refuse(message);
+            const s1 = two[1].float64() orelse return cx.refuse(message);
+            if (!std.math.isFinite(s0) or !std.math.isFinite(s1)) return cx.refuse(message);
+            p.* = .{ s0, s1 };
         }
         request.spans = sent;
     }
@@ -503,4 +515,32 @@ test "security: speech_edit refuses empty original_words without out-of-bounds p
     const bad = (try json.parse(a, "[{\"word\":\"hello\",\"start\":0.5,\"end\":0.2}]")).ok;
     try std.testing.expectError(error.Refused, words(&cx, bad, "hello", 1.0));
     try std.testing.expect(std.mem.indexOf(u8, cx.message, "original_words[0] (hello)") != null);
+}
+
+test "panic hardening: speech_edit refuses NaN and Infinity in word confidence and accepts null" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "[{\"word\":\"hello\",\"start\":0.0,\"end\":0.5,\"confidence\":NaN}]",
+        "[{\"word\":\"hello\",\"start\":0.0,\"end\":0.5,\"confidence\":Infinity}]",
+        "[{\"word\":\"hello\",\"start\":0.0,\"end\":0.5,\"confidence\":-Infinity}]",
+        "[{\"word\":\"hello\",\"start\":0.0,\"end\":0.5,\"confidence\":\"bad\"}]",
+    }) |raw_text| {
+        const parsed = (try json.parse(a, raw_text)).ok;
+        var cx: Cx = .{ .a = a };
+        try std.testing.expectError(error.Refused, words(&cx, parsed, "hello", 1.0));
+    }
+    const null_conf = (try json.parse(a, "[{\"word\":\"hello\",\"start\":0.0,\"end\":0.5,\"confidence\":null}]")).ok;
+    var ok_cx: Cx = .{ .a = a };
+    const parsed_null = try words(&ok_cx, null_conf, "hello", 1.0);
+    try std.testing.expectEqual(@as(usize, 1), parsed_null.len);
+    try std.testing.expectEqual(@as(?f64, null), parsed_null[0].confidence);
+    const num_conf = (try json.parse(a, "[{\"word\":\"hello\",\"start\":0.0,\"end\":0.5,\"confidence\":0.75}]")).ok;
+    const parsed_num = try words(&ok_cx, num_conf, "hello", 1.0);
+    try std.testing.expectEqual(@as(?f64, 0.75), parsed_num[0].confidence);
+}
+
+test {
+    _ = zonos;
 }
