@@ -26,6 +26,6 @@ Cover MTP depths 1, 2, 3, 4 and 8 where supported; prose, code, reasoning and lo
 
 For exact-ID diagnostics, run a separate pass with `TF_QWEN4_MTP_QSA_REUSE=1 TF_QWEN4_MTP_QSA_REUSE_OVERLAP=1`. Each `QSA_MTP_SELECTED_OVERLAP` line reports block overlap and ordered-ID equality against a fresh selector. This path synchronizes, reads back IDs and disables MTP head graphs, so exclude it from selector, drafter and throughput timings.
 
-Step-zero reuse, periodic refresh, drift- or acceptance-based refresh, and partial candidate refresh are outside this exact-selection change. They would need a separate ticket and correctness contract.
+Step-zero reuse, periodic refresh, drift- or acceptance-based refresh, and partial candidate refresh are unsupported under TensorFold's zero-lossy policy and are not part of #6545.
 
 Keep `TF_QWEN4_MTP_QSA_REUSE` unset or `0` until the exact served-output, lifecycle and performance gates pass.
