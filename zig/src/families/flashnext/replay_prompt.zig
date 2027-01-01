@@ -10,7 +10,6 @@ const tfq3 = @import("tfq3.zig");
 const frags = fz.frags;
 const D = fz.D;
 const WIDE = fz.WIDE;
-const LAYERS = fz.LAYERS;
 const PLE_TAIL = fz.PLE_TAIL;
 const CS_ROW = fz.CS_ROW;
 const Buf = fz.Buf;
@@ -62,8 +61,8 @@ pub const Prompt = struct {
     sattn: mtl.Pipeline,
     scores_nax: mtl.Pipeline,
     skip: u32 = 0, // timing knock-outs: 1 experts, 2 DeltaNet, 4 attention, 8 projections, 16 hyper-connections, 32 routing, 64 router, 128 sort, 256 row moves, 512 shared expert, 1024 sparse attention
-    proj: [LAYERS][3]Buf,
-    out: [LAYERS][3]Buf,
+    proj: [fz.MAX_LAYERS][3]Buf,
+    out: [fz.MAX_LAYERS][3]Buf,
     ple_kv: [3]Buf,
     tfq3_meta: ?Buf = null,
     tfq3_cnt: ?Buf = null,

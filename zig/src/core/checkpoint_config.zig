@@ -29,12 +29,15 @@ pub fn read(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const
     return bytes;
 }
 
-/// The model_type we dispatch on: transformers' qwen4_moe classes are its qwen4_exp ones renamed, same weight names.
+/// The model_type we dispatch on: transformers' qwen4_moe and Agnes 3.1 Pro are qwen4_exp renamed, same weight names.
 pub fn canonicalModelType(model_type: []const u8) []const u8 {
     const renamed = [_][2][]const u8{
         .{ "qwen4_moe", "qwen4_exp" },
         .{ "qwen4_moe_text", "qwen4_exp_text" },
         .{ "qwen4_moe_vision", "qwen4_exp_vision" },
+        .{ "agnes_pro", "qwen4_exp" },
+        .{ "agnes_pro_text", "qwen4_exp_text" },
+        .{ "agnes_pro_vision", "qwen4_exp_vision" },
     };
     for (renamed) |pair| if (std.mem.eql(u8, model_type, pair[0])) return pair[1];
     return model_type;
@@ -76,6 +79,9 @@ test "qwen4_moe: the official names map to qwen4_exp's and every other model_typ
     try std.testing.expectEqualStrings("qwen4_exp", canonicalModelType("qwen4_moe"));
     try std.testing.expectEqualStrings("qwen4_exp_text", canonicalModelType("qwen4_moe_text"));
     try std.testing.expectEqualStrings("qwen4_exp_vision", canonicalModelType("qwen4_moe_vision"));
+    try std.testing.expectEqualStrings("qwen4_exp", canonicalModelType("agnes_pro"));
+    try std.testing.expectEqualStrings("qwen4_exp_text", canonicalModelType("agnes_pro_text"));
+    try std.testing.expectEqualStrings("qwen4_exp_vision", canonicalModelType("agnes_pro_vision"));
     const kept = [_][]const u8{ "qwen4_exp", "qwen4_exp_text", "qwen4", "qwen4_text", "qwen3_5_moe" };
     for (kept ++ [_][]const u8{ "qwen4_moe_draft", "Qwen4_moe", "" }) |t| {
         try std.testing.expectEqual(t.ptr, canonicalModelType(t).ptr);

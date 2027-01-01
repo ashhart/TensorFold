@@ -151,7 +151,7 @@ fn retarget(m: Allocator, kind: Kind, s: Shape, t: []const u8) ![]const u8 {
 
 /// A recorded role file at shape `s`: the text itself for 125B or a shape-free file, else its constants swapped.
 pub fn decodeRole(a: Allocator, s: Shape, file: []const u8, text: []const u8) ![]const u8 {
-    if (s.id == .flashnext_125b) return text;
+    if (s.recorded()) return text;
     const kind = roleKind(file) orelse return error.UnknownRoleSource;
     if (kind == .independent) return text;
     var scratch: std.heap.ArenaAllocator = .init(a);
@@ -170,7 +170,7 @@ fn indexOffset(sh: Shape) usize {
 
 /// The replay glue kernels (KV write, stream broadcast add, MTP row take) at shape `s`.
 pub fn glue(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
-    if (s.id == .flashnext_125b) return text;
+    if (s.recorded()) return text;
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
     const m = scratch.allocator();
@@ -186,7 +186,7 @@ pub fn glue(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
 
 /// The decode DeltaNet window step (`fz_gdn`) at shape `s`.
 pub fn gdn(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
-    if (s.id == .flashnext_125b) return text;
+    if (s.recorded()) return text;
     const fmt = "constant constexpr int GDN_NK = {d}, GDN_NV = {d}, GDN_DK = {d}, GDN_DV = {d}, GDN_TAPS = {d}, GDN_MAXR = 16;";
     return single(a, text, fmt, .{ rec.key_heads, rec.value_heads, rec.key_dim, rec.value_dim, rec.conv }, .{ s.key_heads, s.value_heads, s.key_dim, s.value_dim, s.conv });
 }
@@ -197,7 +197,7 @@ fn heads(sh: Shape) struct { usize, usize, usize, usize } {
 
 /// The prompt-chunk kernels (hyper-connection pieces, router rows, expert sort, DeltaNet scans) at shape `s`.
 pub fn prompt(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
-    if (s.id == .flashnext_125b) return text;
+    if (s.recorded()) return text;
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
     const m = scratch.allocator();
@@ -221,21 +221,21 @@ pub fn prompt(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
 
 /// Sparse prompt attention (`tf_sattn_nax`): query heads, their key-head group and the projection row width.
 pub fn sattn(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
-    if (s.id == .flashnext_125b) return text;
+    if (s.recorded()) return text;
     const fmt = "constexpr int D = {d}, H = {d}, GQA = {d}, BK = 32, KW = 2051, PW = {d}, DS = 64;";
     return single(a, text, fmt, .{ rec.head_dim, rec.heads, rec.heads / rec.kv_heads, rec.attnProjWidth() }, .{ s.head_dim, s.heads, s.heads / s.kv_heads, s.attnProjWidth() });
 }
 
 /// Causal prompt attention (`tf_attn256_nax`): query heads, their key-head group and the projection row width.
 pub fn attn256(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
-    if (s.id == .flashnext_125b) return text;
+    if (s.recorded()) return text;
     const fmt = "constexpr int BQ = 64, BK = 32, D = {d}, H = {d}, GQA = {d}, PW = {d};";
     return single(a, text, fmt, .{ rec.head_dim, rec.heads, rec.heads / rec.kv_heads, rec.attnProjWidth() }, .{ s.head_dim, s.heads, s.heads / s.kv_heads, s.attnProjWidth() });
 }
 
 /// Multimodal attention prep (`fn_attn_prep_mrope`): query heads and attention projection width.
 pub fn mrope(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
-    if (s.id == .flashnext_125b) return text;
+    if (s.recorded()) return text;
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
     return a.dupe(u8, try constants(scratch.allocator(), text, &.{

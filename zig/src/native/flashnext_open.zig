@@ -28,6 +28,10 @@ pub fn openFlashNext(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, prob
         return null;
     }
     const s = admitted.shape;
+    if (s.id == .agnes_198b and o.vision != null) {
+        problem.* = "--vision is not supported for Agnes 3.1 Pro on Metal yet; serve without --vision";
+        return null;
+    }
     const drafter = if (o.drafts) o.drafter else null;
     if (drafter != null) if (@import("flashnext_dflash.zig").refusal(o, paired or dump != null, s.hidden == 2560)) |why| {
         problem.* = why;
@@ -40,12 +44,12 @@ pub fn openFlashNext(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, prob
     const fz = tf.flashnext_replay;
     const margin: i64 = tf.flashnext_engine.MARGIN;
     const window: i64 = o.context orelse @intCast(s.defaultCapacity());
-    const max_window: i64 = @intCast(s.trained * s.yarn_factor);
+    const max_window: i64 = @intCast(s.maxWindow());
     if (window < 0 or window > max_window) {
-        problem.* = if (s.allowsYarn())
+        problem.* = if (s.allowsYarn() and !s.yarn_always)
             try std.fmt.allocPrint(a, "--context {d} exceeds this model's {d}-token window and its YaRN x{d} reach ({d})", .{ window, s.trained, s.yarn_factor, max_window })
         else
-            try std.fmt.allocPrint(a, "--context {d} exceeds {s}'s {d}-token window", .{ window, s.name, s.trained });
+            try std.fmt.allocPrint(a, "--context {d} exceeds {s}'s {d}-token window", .{ window, s.name, max_window });
         return null;
     }
     const choice = fsr_options.apply(o, try fz.window_config.planForShape(s, window, margin, paired));

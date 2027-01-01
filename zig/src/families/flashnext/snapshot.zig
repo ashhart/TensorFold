@@ -6,7 +6,6 @@ const Engine = @import("engine.zig").Engine;
 const shape_mod = @import("flashnext_memory").shape;
 const horizon = @import("horizon.zig");
 
-const LAYERS = fz.LAYERS;
 const CS_ROW = fz.CS_ROW;
 const SO_ROW = fz.SO_ROW;
 const KEY_ROW = 256 * 2; // a key or value row of one head (bf16)
@@ -144,7 +143,11 @@ pub fn layoutOf(_: *const Engine) Layout {
 }
 
 const Part = struct { live: fz.Buf, len: usize };
-const MAX_PARTS = 36 * 2 + 13 * 5 + 1;
+const MAX_PARTS = most: { // two a DeltaNet layer, five an attention layer and the head's, the n-gram tail
+    var n: usize = 0;
+    for (shape_mod.all) |s| n = @max(n, s.linearLayers() * 2 + s.attentionLayerCount(true) * 5 + 1);
+    break :most n;
+};
 
 /// A state's buffer for the disk: DeltaNet states, each layer's two key and two value heads and indexer keys, a tail.
 pub const ShapeLayout = struct { deltanet: usize, layers: usize, key_row: usize, raw_row: usize, tail: usize };
