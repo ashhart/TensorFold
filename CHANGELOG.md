@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web: detect OEM RTX Spark sm_121 unified memory and add RTX PRO 6000 and 4x DGX Spark hardware presets (#13061).
+
 - Docs: add DGX Spark (sm_121) and Blackwell (sm_120) first-run preflight commands and verified receipt tables (#13060).
 
 - Tools: add `tools/cuda_roofline_check.py` SKU-aware receipt exactness and bandwidth roofline verifier (#13045).
