@@ -83,6 +83,25 @@ pub fn PromptCache(s: *const pc.Store) status.PromptCache {
     return out;
 }
 
+/// Top-level status for a family-owned page store (no host-side prompt entries or disk tier).
+pub fn SharedPromptCache(s: *const @import("prompt_radix.zig").Store) status.PromptCache {
+    const held = s.tree.held();
+    const budget = @as(u64, @intCast(s.limits.pages)) *| s.tree.pages.bytes;
+    return .{
+        .states = @intCast(s.tree.snaps),
+        .bytes = held,
+        .hits = s.tree.counts.hits,
+        .misses = s.tree.counts.misses,
+        .kept = s.tree.counts.kept,
+        .evicted = s.tree.counts.evicted,
+        .refused = s.tree.counts.refused,
+        .failed = s.tree.counts.failed,
+        .budget_bytes = budget,
+        .spare_bytes = budget -| held,
+        .entry_count = 0, // radix paths do not have the row store's display-safe per-entry identities
+    };
+}
+
 /// The disk tier's copy (--learn-conversations), or null: no tier, nothing to show.
 pub fn Disk(s: *pc.Store) ?status.DiskCache {
     if (s.disk) |r| {

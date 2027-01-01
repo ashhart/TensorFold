@@ -136,6 +136,12 @@ test "temporary uploads take a completed stage again instead of allocating anoth
     for (0..10) |i| try t.expectEqual(@as(u8, @intCast(i)), Fake.seen[i]);
     try t.expectEqual(@as(usize, 1), source.spareCount());
     try t.expectEqual(@as(usize, 0), source.retained());
+    try t.expectEqual(@as(?usize, 4096), source.pinnedBytes(&d, @ptrFromInt(9)));
+    var reused = try source.Stage.temporary(&d, 16);
+    try t.expectEqual(@as(?usize, 0), source.pinnedBytes(&d, @ptrFromInt(9)));
+    reused.deinit();
+    try t.expectEqual(@as(?usize, 0), source.pinnedBytes(&d, @ptrFromInt(9)));
+    try t.expectEqual(@as(usize, 0), source.spareCount());
     source.dropSpares(&d, @ptrFromInt(9));
     try t.expectEqual(@as(usize, 0), source.spareCount());
     try t.expectEqual(Fake.allocs, Fake.frees);

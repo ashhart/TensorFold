@@ -5,6 +5,7 @@ pub const usage =
     \\  qwen4-dflash2-rope       exact DFlash2 RoPE words against host tables, repeats and guards
     \\  qwen4                     synthetic native Qwen4: binary64 logits/tokens, state seams, lanes and copied drafts
     \\  qwen4-fast-verify         Compare scalar, auto verify and explicit fast BF16 bytes for M=2..16, including full logits
+    \\  qwen4-paged               the same Qwen4 CUDA gate with page-backed KV and snapshot restore
     \\  qwen4-exl3-contract       Verify the FP16 projection, FP32 expert combine and their CUDA launch records
     \\  qwen4-mtp-fp8 MODEL       Check Qwen4 35B block-FP8 MTP device bytes, top-8 and proposal logits
     \\  qwen4-exl3-logits MODEL DIR   Capture CUDA logits on fixed reference prefixes for the EXL3 fidelity comparison

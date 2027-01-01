@@ -68,6 +68,7 @@ const Ops = struct {
     loads_on_empty: *bool, // every load found the queue landed (the shared prompt buffer free)
     usage_enabled: bool = false,
     store: ?*Store = null,
+    mark_error_at: ?usize = null,
 
     pub fn steps(o: Ops) *pass.Steps {
         return o.map;
@@ -105,7 +106,8 @@ const Ops = struct {
     pub fn marks(o: Ops, _: *lanes.Stream) []const u32 {
         return if (o.store) |x| (if (x.open) x.marks else &.{}) else &.{};
     }
-    pub fn mark(o: Ops, _: *lanes.Stream, at: usize) void {
+    pub fn mark(o: Ops, _: *lanes.Stream, at: usize) !void {
+        if (o.mark_error_at) |fail_at| if (at == fail_at) return error.PoolQuarantined;
         const x = o.store orelse return;
         if (x.open and std.mem.indexOfScalar(u32, x.marks, @intCast(at)) != null) o.log.append(gpa, .{ .mark = at }) catch @panic("out of memory");
     }
@@ -129,6 +131,26 @@ fn chunksOf(log: []const Event) ![][2]usize {
     var out: std.ArrayList([2]usize) = .empty;
     for (log) |e| if (e == .chunk) try out.append(gpa, .{ e.chunk.at, e.chunk.rows });
     return out.toOwnedSlice(gpa);
+}
+
+test "Nemotron Metal stops the prompt pass when a page mark reports pool quarantine" {
+    const ids: [29]u32 = @splat(7);
+    var s = try lanes.Stream.init(gpa, .{ .id = "quarantined", .prompt = &ids, .max_new = 1 });
+    defer s.deinit(gpa);
+    var q: Queue = .{};
+    defer q.deinit();
+    var log: std.ArrayList(Event) = .empty;
+    defer log.deinit(gpa);
+    var map: pass.Steps = .{};
+    defer map.at.deinit(gpa);
+    var empty = true;
+    const ops: Ops = .{ .log = &log, .map = &map, .queue = &q, .loads_on_empty = &empty, .mark_error_at = 8 };
+
+    try t.expectError(error.PoolQuarantined, pass.whole(&q, ops, &s));
+    const chunks = try chunksOf(log.items);
+    defer gpa.free(chunks);
+    try t.expectEqual(@as(usize, 1), chunks.len);
+    try t.expectEqual(@as(usize, 1), q.flights.items.len);
 }
 
 test "Nemotron Metal steps: one call submits one chunk at today's cut, and the calls' chunks are the whole pass's" {

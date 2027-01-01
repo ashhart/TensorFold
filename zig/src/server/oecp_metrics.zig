@@ -152,6 +152,7 @@ test "oecp_metrics: StepMetricsTap concurrent writers and readers are race-free 
     var done: std.atomic.Value(bool) = .init(false);
     var reads_ok: std.atomic.Value(u64) = .init(0);
     var torn: std.atomic.Value(u64) = .init(0);
+    var readers_ready: std.atomic.Value(u32) = .init(0);
 
     const Writer = struct {
         tap: *StepMetricsTap,
@@ -168,6 +169,8 @@ test "oecp_metrics: StepMetricsTap concurrent writers and readers are race-free 
                     .kv_bytes_used = @as(u64, tag) * 4096,
                     .decode_us = @as(u64, tag) * 17,
                 });
+                // Yield so readers scheduled after thread creation observe the stress snapshots.
+                if ((i & 0xff) == 0) std.Thread.yield() catch {};
             }
         }
     };
@@ -176,7 +179,9 @@ test "oecp_metrics: StepMetricsTap concurrent writers and readers are race-free 
         done: *std.atomic.Value(bool),
         reads_ok: *std.atomic.Value(u64),
         torn: *std.atomic.Value(u64),
+        ready: *std.atomic.Value(u32),
         fn run(self: @This()) void {
+            _ = self.ready.fetchAdd(1, .release);
             while (!self.done.load(.acquire)) {
                 if (self.tap.read()) |snap| {
                     if (snap.valid_flags == 0) continue;
@@ -201,13 +206,16 @@ test "oecp_metrics: StepMetricsTap concurrent writers and readers are race-free 
         .done = &done,
         .reads_ok = &reads_ok,
         .torn = &torn,
+        .ready = &readers_ready,
     }});
     const r2 = try std.Thread.spawn(.{}, Reader.run, .{Reader{
         .tap = &tap,
         .done = &done,
         .reads_ok = &reads_ok,
         .torn = &torn,
+        .ready = &readers_ready,
     }});
+    while (readers_ready.load(.acquire) != 2) std.Thread.yield() catch {};
     const w1 = try std.Thread.spawn(.{}, Writer.run, .{Writer{ .tap = &tap, .base = 100_000 }});
     const w2 = try std.Thread.spawn(.{}, Writer.run, .{Writer{ .tap = &tap, .base = 200_000 }});
     w1.join();

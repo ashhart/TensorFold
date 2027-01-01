@@ -142,7 +142,7 @@ test "Qwen4 QSA launch: native Q24 KV4 geometry and seven real launch ABIs; all 
         buffer.* = .{ .d = &d, .ptr = (i + 1) * 0x1000000, .len = n };
         v.* = .{ .buffer = buffer, .len = n };
     }
-    try k.encode(s, g, p, views);
+    try k.encode(s, g, p, views, null);
     for (Trace.seen) |seen| try T.expect(seen);
     const cases = [_]struct { live: usize, stride: c_int, chunks: c_int, sparse: bool }{
         .{ .live = 3, .stride = 1, .chunks = 1, .sparse = false },
@@ -167,7 +167,7 @@ test "Qwen4 QSA launch: native Q24 KV4 geometry and seven real launch ABIs; all 
             buffer.* = .{ .d = &d, .ptr = (i + 1) * 0x1000000, .len = n };
             v.* = .{ .buffer = buffer, .len = n };
         }
-        try k.encode(s, g, live_call, views);
+        try k.encode(s, g, live_call, views, null);
         try T.expectEqual(before + @as(usize, if (case.sparse) 7 else 5), Trace.calls);
         try T.expectEqual(case.sparse, Trace.seen[2]);
         try T.expectEqual(case.sparse, Trace.seen[3]);
@@ -175,16 +175,16 @@ test "Qwen4 QSA launch: native Q24 KV4 geometry and seven real launch ABIs; all 
     const count = Trace.calls;
     var invalid = views;
     invalid[21] = views[20];
-    try T.expectError(error.Qwen4AttentionAlias, k.encode(s, g, p, invalid));
+    try T.expectError(error.Qwen4AttentionAlias, k.encode(s, g, p, invalid, null));
     invalid = views;
     invalid[17].offset = 4;
     invalid[17].len -= 4;
-    try T.expectError(error.Qwen4AttentionBuffer, k.encode(s, g, p, invalid));
+    try T.expectError(error.Qwen4AttentionBuffer, k.encode(s, g, p, invalid, null));
     var foreign = d;
-    try T.expectError(error.Qwen4AttentionContext, k.encode(cuda.Stream.borrowed(&foreign, null), g, p, views));
+    try T.expectError(error.Qwen4AttentionContext, k.encode(cuda.Stream.borrowed(&foreign, null), g, p, views, null));
     var wrong = p;
     wrong.start = 4095;
-    try T.expectError(error.Qwen4AttentionShape, k.encode(s, g, wrong, views));
+    try T.expectError(error.Qwen4AttentionShape, k.encode(s, g, wrong, views, null));
     try T.expectEqual(count, Trace.calls);
     Trace.fail_drain = true;
     try T.expectError(error.NotReady, k.close(s));

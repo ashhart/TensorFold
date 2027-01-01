@@ -3,6 +3,11 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const loop_cfg = @import("loop4hc_config.zig");
 pub const Range = struct { offset: usize = 0, bytes: usize = 0 };
+pub const Identity = struct { physical_layer: usize, pass_index: usize };
+
+// Scheduled identity uses the unused history offset, whose extent remains separately charged and never addressed.
+const identity_marker: usize = @as(usize, 1) << (@bitSizeOf(usize) - 1);
+const identity_physical_mask: usize = 0xffff;
 pub const Layer = struct {
     conv: Range = .{},
     recurrent: Range = .{},
@@ -32,7 +37,7 @@ pub const Layout = struct {
     kv_bytes: usize = 0,
     history_bytes: usize = 0,
     ratio: usize,
-    fn reserveLayer(out: *Layout, c: *const cfg.Config, slot: usize, phys: usize, include_ple: bool) !void {
+    fn reserveLayer(out: *Layout, c: *const cfg.Config, slot: usize, phys: usize, pass_index: usize, include_ple: bool) !void {
         const layer = &out.layers[slot];
         switch (c.kinds[phys]) {
             .linear_attention => {
@@ -50,11 +55,21 @@ pub const Layout = struct {
             layer.ple = try reserve(&out.state_bytes, try product(&.{ c.ple_conv - 1, c.ngram, c.wide() }), 2);
             layer.history = try reserve(&out.history_bytes, c.ngram - 1, 4);
         }
+        if (phys != slot or pass_index != 0) {
+            if (phys > identity_physical_mask or pass_index > ((identity_marker - 1) >> 16)) return error.Qwen4StateCapacity;
+            layer.history.offset = identity_marker | (pass_index << 16) | phys;
+        }
+    }
+    pub fn identity(l: *const Layout, slot: usize) Identity {
+        const raw = l.layers[slot].history.offset;
+        if (raw & identity_marker == 0) return .{ .physical_layer = slot, .pass_index = 0 };
+        const encoded = raw & ~identity_marker;
+        return .{ .physical_layer = encoded & identity_physical_mask, .pass_index = encoded >> 16 };
     }
     pub fn of(c: *const cfg.Config, capacity: usize) !Layout {
         if (capacity == 0 or capacity > c.context) return error.Qwen4StateCapacity;
         var out: Layout = .{ .count = c.layers, .capacity = capacity, .ratio = c.index_ratio };
-        for (0..c.layers) |i| try out.reserveLayer(c, i, i, true);
+        for (0..c.layers) |i| try out.reserveLayer(c, i, i, 0, true);
         return out;
     }
     pub fn ofSchedule(c: *const cfg.Config, schedule: *const loop_cfg.Schedule, capacity: usize) !Layout {
@@ -64,7 +79,7 @@ pub const Layout = struct {
         for (schedule.slice(), 0..) |step, slot| {
             if (step.state_slot != slot or step.physical_layer >= c.layers) return error.Qwen4StateCapacity;
             if ((c.kinds[step.physical_layer] == .indexed_attention) != step.is_qsa) return error.Qwen4StateCapacity;
-            try out.reserveLayer(c, slot, step.physical_layer, step.pass_index == 0);
+            try out.reserveLayer(c, slot, step.physical_layer, step.pass_index, step.pass_index == 0);
         }
         return out;
     }

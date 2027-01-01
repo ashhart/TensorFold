@@ -13,7 +13,8 @@ const C = struct {
         data: [32]u64 = @splat(0),
         n: usize = 0,
         pub fn add(a: *Args, value: anytype) void {
-            a.data[a.n] = if (@TypeOf(value) == f32) @as(u32, @bitCast(value)) else @intCast(value);
+            const T = @TypeOf(value);
+            a.data[a.n] = if (comptime T == f32) @as(u32, @bitCast(value)) else if (comptime T == attention.Pg) value.pt else @intCast(value);
             a.n += 1;
         }
     };
@@ -117,7 +118,7 @@ const Fixture = struct {
             C.spans[i] = ptr[0..v.len];
         }
         const k: K = .{ .attention = .{ .d = f.d }, .batch = .{ .d = f.d }, .f = .{ .prep, .pool, .scores, .select, .chunks, .merge, .gate } };
-        try k.encode(.{ .d = f.d }, f.g, f.p, f.views);
+        try k.encode(.{ .d = f.d }, f.g, f.p, f.views, null);
         const want: []const C.Function = if (f.z.sparse)
             (if (f.p.gate) &.{ .prep, .pool, .scores, .select, .chunks, .merge, .gate } else &.{ .prep, .pool, .scores, .select, .chunks, .merge })
         else
@@ -168,5 +169,15 @@ test "Qwen4 scratch lifetime: production encoder rejects live, persistent, trace
     f.p.retain_scratch = false;
     f.p.phase_scratch = false;
     try t.expectError(error.Qwen4AttentionBuffer, f.run());
+    try t.expectEqual(@as(usize, 0), C.count);
+}
+
+test "Qwen4 scratch lifetime: paged cache-only attention refuses before launch" {
+    var f = try Fixture.open(4, 0, false, true, false);
+    defer f.close();
+    f.p.cache_only = true;
+    C.count = 0;
+    const k: K = .{ .attention = .{ .d = f.d }, .batch = .{ .d = f.d }, .f = .{ .prep, .pool, .scores, .select, .chunks, .merge, .gate } };
+    try t.expectError(error.Qwen4PagedCacheOnlyUnsupported, k.encode(.{ .d = f.d }, f.g, f.p, f.views, .{ .pt = 4, .ps = 256, .ptok = 4 }));
     try t.expectEqual(@as(usize, 0), C.count);
 }

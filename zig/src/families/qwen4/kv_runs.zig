@@ -62,9 +62,11 @@ pub const Runs = struct {
     }
 
     /// The slot's run now, or null.
-    pub fn of(r: *Runs, slot: usize) ?Run {
-        r.enter();
-        defer r.lock.unlock();
+    pub fn of(r: *const Runs, slot: usize) ?Run {
+        // The lock is synchronization state; reading a run remains logically const.
+        const mutable: *Runs = @constCast(r);
+        mutable.enter();
+        defer mutable.lock.unlock();
         return if (slot < r.held.len) r.held[slot] else null;
     }
 };

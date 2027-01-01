@@ -250,6 +250,8 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Enable the Qwen4 NVFP4 expert reader on Linux and Android with raw `statx` file identity checks (#12823)
 
+- feat(qwen4/cuda): add default-off shared-pool paged KV with exact text-prefix snapshots; draft and decision-readout combinations remain refused (#6453, #10738).
+
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
 

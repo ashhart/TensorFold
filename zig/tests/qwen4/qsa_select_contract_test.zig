@@ -54,3 +54,37 @@ test "Qwen4 QSA native contract: selection source includes sampled path signed I
         try std.testing.expectEqual(@as(?[]const u8, null), try good.check(.shapes));
     }
 }
+
+test "Qwen4 QSA selection: one-ULP score at the top-k cutoff changes block membership" {
+    const Case = common.Case(ct, Backend);
+    var selected: Case = .{ .a = a, .rig = .{}, .backend = .{} };
+    defer selected.deinit();
+    try std.testing.expect(try selected.prepare(.{ .rows = 1, .n = common.top + 1, .k = 1 }, .stress, 0x6453));
+
+    const fixture = &selected.fixture;
+    const blocks: usize = @intCast(fixture.complete[0]);
+    try std.testing.expectEqual(common.top + 1, blocks);
+    @memset(fixture.scores[0..blocks], -1.0);
+    @memset(fixture.scores[0 .. common.top - 1], 2.0);
+    fixture.scores[common.top - 1] = @bitCast(@as(u32, 0x3f7fffff));
+    fixture.scores[common.top] = 1.0;
+    try std.testing.expectEqual(@as(u32, 0x3f7fffff), @as(u32, @bitCast(fixture.scores[common.top - 1])));
+    try std.testing.expectEqual(@as(u32, 0x3f800000), @as(u32, @bitCast(fixture.scores[common.top])));
+
+    @memset(fixture.want, -1);
+    var at: usize = 0;
+    for (0..common.top - 1) |block| for (0..common.ratio) |row| {
+        fixture.want[at] = @intCast(block * common.ratio + row);
+        at += 1;
+    };
+    for (0..common.ratio) |row| {
+        fixture.want[at] = @intCast(common.top * common.ratio + row);
+        at += 1;
+    }
+    try std.testing.expectEqual(common.top * common.ratio, at);
+
+    selected.rig.reset();
+    try selected.backend.bind(&selected.rig, fixture.*, .production);
+    try selected.run();
+    try std.testing.expectEqual(@as(?[]const u8, null), try selected.check(.shapes));
+}

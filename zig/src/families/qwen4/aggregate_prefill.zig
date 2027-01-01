@@ -18,7 +18,7 @@ comptime {
 /// Aggregate prefill activates only when opted in on CUDA without wide prefill and with >1 lane.
 pub fn enabled(l: anytype) bool {
     const E = @TypeOf(l.e.*);
-    return l.aggregate_prefill and E.Gpu.kind == .cuda and l.e.o.prefill_window == 0 and l.lanes.len > 1;
+    return !l.e.plan.paged and l.aggregate_prefill and E.Gpu.kind == .cuda and l.e.o.prefill_window == 0 and l.lanes.len > 1;
 }
 
 pub fn manyRows(l: anytype) u32 {

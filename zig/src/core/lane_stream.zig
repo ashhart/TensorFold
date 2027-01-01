@@ -189,6 +189,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .cache_salt = r.cacheSalt(),
         .memory_active = memory_active,
         .external_splice = r.external_splice,
+        .prefix_policy = if (memory_active) .disabled else r.prefix_policy,
     }) catch {
         freeProposer(h, job);
         recalls.release(job);

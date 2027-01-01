@@ -37,6 +37,9 @@ const Backend = struct {
     } = null,
     pages: ?struct {
         pub fn log(_: @This(), _: usize, _: u32) void {}
+        pub fn isQuarantined(_: @This()) bool {
+            return false;
+        }
     } = null,
     pub fn cacheOf(b: *@This(), _: *lanes.Stream) !*Cache {
         return &b.cache;

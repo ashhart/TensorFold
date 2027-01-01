@@ -575,3 +575,14 @@ test "Qwen4 aggregate prefill: the environment flag defaults off and refuses mal
     try t.expect(try env.value(bool, "TF_QWEN4_AGG_PREFILL", "1", false));
     for ([_][]const u8{ "", "2", "true", "-1", " 1" }) |raw| try t.expectError(error.InvalidEnvironment, env.value(bool, "TF_QWEN4_AGG_PREFILL", raw, false));
 }
+
+test "Qwen4 aggregate prefill: paged state keeps the ordinary stepped entry points" {
+    var f = try fixture.Fixture.open();
+    defer f.close();
+    enable(f.adapter);
+    f.e.plan.paged = true;
+    defer f.e.plan.paged = false;
+    const backend = f.adapter.backend();
+    try t.expect(backend.vtable.prefill_many == null);
+    try t.expect(backend.vtable.prefill_step != null);
+}

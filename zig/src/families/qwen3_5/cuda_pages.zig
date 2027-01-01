@@ -92,7 +92,11 @@ pub const Pages = struct {
     /// Where a lane's state pieces lie on its state pages.
     map: pieces.Map,
 
-    /// `streams` lanes and `pages` pages of layout `l`, made and touched now; each lane's taps and ring outside.
+    pub fn isQuarantined(p: *const Pages) bool {
+        return p.pool.quarantined.load(.acquire);
+    }
+
+    /// Streams lanes and pages of layout `l`; each lane's taps and ring stay outside the pool.
     pub fn init(gpa: std.mem.Allocator, e: *Engine, l: kv.Layout, capacity: usize, ring: usize, streams: usize, pages: usize) !*Pages {
         const tokens: usize = l.page_tokens;
         if (!caches.validPageTokens(tokens) or capacity > std.math.maxInt(c_int) - window_rows) return error.BadQwenKvPages;
@@ -242,6 +246,7 @@ pub const Pages = struct {
 
     /// The lane's first pages become `path`'s (the store's), table first; QwenLaneTable: it failed, end the stream.
     pub fn swap(p: *Pages, cache: *Cache, path: []const u32) !void {
+        if (p.isQuarantined()) return error.PoolQuarantined;
         const x = for (p.lanes) |*x| {
             if (x.cache == cache) break x;
         } else return error.UnknownQwenLane;
@@ -251,7 +256,7 @@ pub const Pages = struct {
             std.log.warn("qwen3_5: a lane's table did not take the kept pages: {s}", .{@errorName(err)});
             return error.QwenLaneTable;
         };
-        for (path, 0..) |id, i| p.pool.share(&x.lease, i, id);
+        for (path, 0..) |id, i| try p.pool.share(&x.lease, i, id);
     }
 
     /// TF_QWEN_POOL_LOG=1: the pool's census after a prompt pass (the agent replay's memory readings).

@@ -5,7 +5,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = optimize });
         core.addImport("lanes", b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = optimize }));
         core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .optimize = optimize, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
-        const family = @import("qwen4.zig").module(b, b.graph.host, optimize, core);
+        const family = @import("qwen4.zig").module(b, b.graph.host, optimize, core, core.import_table.get("engine_api").?);
         @import("qwen4_projection_order.zig").wire(b, family);
         @import("qwen4_node_attention_host.zig").wire(b, family);
         @import("qwen4_cuda_attention_host.zig").wire(b, family);

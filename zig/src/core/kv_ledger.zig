@@ -32,9 +32,14 @@ pub const Ledger = struct {
 
     /// A ledger whose whole budget is `c`'s pages: a paged family's alone admits exactly what its pool did.
     pub fn ofPages(c: Counted) error{NoClassHook}!Ledger {
+        return ofPagesStanding(c, .{});
+    }
+
+    /// The same pool with per-stream state already resident beside its pages and counted as standing bytes.
+    pub fn ofPagesStanding(c: Counted, standing: Standing) error{NoClassHook}!Ledger {
         const n = c.read(c.ctx);
         if (n.classes > 1 and c.class == null) return error.NoClassHook; // whole-pool counts are no class's
-        return .{ .total = n.total * n.unit, .pool = c };
+        return .{ .total = n.total * n.unit + standing.each * standing.streams, .standing = standing, .pool = c };
     }
 
     pub fn pages(l: *const Ledger) Pages {

@@ -4,7 +4,7 @@ const qwen4 = @import("qwen4.zig");
 
 pub fn steps(b: *std.Build, core_safe: *std.Build.Module, parent: *std.Build.Step) void {
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
-    const safe_mod = qwen4.module(b, b.graph.host, .ReleaseSafe, core_safe);
+    const safe_mod = qwen4.module(b, b.graph.host, .ReleaseSafe, core_safe, core_safe.import_table.get("engine_api").?);
     safe_mod.root_source_file = b.path("zig/qwen4_cuda_fitq_host.zig");
     safe_mod.addImport("cuda", cu);
 
@@ -15,7 +15,7 @@ pub fn steps(b: *std.Build, core_safe: *std.Build.Module, parent: *std.Build.Ste
     });
     core_debug.addImport("lanes", core_safe.import_table.get("lanes").?);
     core_debug.addImport("engine_api", core_safe.import_table.get("engine_api").?);
-    const debug_mod = qwen4.module(b, b.graph.host, .Debug, core_debug);
+    const debug_mod = qwen4.module(b, b.graph.host, .Debug, core_debug, core_debug.import_table.get("engine_api").?);
     debug_mod.root_source_file = b.path("zig/qwen4_cuda_fitq_host.zig");
     debug_mod.addImport("cuda", cu);
 

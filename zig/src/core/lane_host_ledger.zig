@@ -19,6 +19,11 @@ pub fn priced(h: *const LaneHost) bool {
 
 /// `pool`'s pages count in this host's ledger, which alone admits them; a pool another host counts is refused.
 pub fn count(h: *LaneHost, pool: anytype) error{ PoolHasHost, NoClassHook }!void {
+    return countStanding(h, pool, .{});
+}
+
+/// A page pool beside preallocated per-stream state that admission should treat as already paid for.
+pub fn countStanding(h: *LaneHost, pool: anytype, standing: kv.Standing) error{ PoolHasHost, NoClassHook }!void {
     const P = @TypeOf(pool.*);
     if (pool.host != null) return error.PoolHasHost;
     std.debug.assert(h.kv == null and pool.ledger == null); // one pool a host, and never beside a priced ledger
@@ -44,7 +49,7 @@ pub fn count(h: *LaneHost, pool: anytype) error{ PoolHasHost, NoClassHook }!void
         }
     };
     const by: ?*const fn (*const anyopaque, u32) kv.Class = if (@hasField(P, "classes") and pool.classes > 1) view.class else null;
-    h.kv = try .ofPages(.{ .ctx = pool, .read = view.read, .detach = view.detach, .class = by });
+    h.kv = try .ofPagesStanding(.{ .ctx = pool, .read = view.read, .detach = view.detach, .class = by }, standing);
     pool.ledger = .{ .ctx = &h.kv.?, .want = kv.Ledger.wantOf };
     pool.host = h;
 }
@@ -111,8 +116,9 @@ pub fn pastClass(h: *const LaneHost, job: *const Job) bool {
 /// The pages `job` needs a class (Admit.need), when the family names them and its pool counts here (else null).
 pub fn need(h: *const LaneHost, job: *const Job) ?classes.Need {
     const a = h.info_.admit orelse return null;
-    const f = a.need orelse return null;
     if (h.kv == null or h.kv.?.pool == null) return null;
+    if (a.request_need) |f| return f(a.ctx, job.request);
+    const f = a.need orelse return null;
     return f(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
 }
 

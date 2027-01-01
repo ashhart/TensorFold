@@ -480,3 +480,16 @@ test "Qwen4 CUDA: pleStagingFits and canRunGraph decline widths above TF_QWEN4_P
     eng.features = false;
     try t.expect(try dg.canRunGraph(&eng, &slot, 1, false));
 }
+
+test "Qwen4 CUDA: paged state never uses a graph keyed without its page table" {
+    const t = std.testing;
+    const StateFixture = struct {
+        paged: ?*const u8,
+        vision: ?*const u8 = null,
+    };
+    const page_table: u8 = 0;
+    var paged = StateFixture{ .paged = &page_table };
+    var resident = StateFixture{ .paged = null };
+    try t.expect(dg.stateBlocksGraph(&paged));
+    try t.expect(!dg.stateBlocksGraph(&resident));
+}

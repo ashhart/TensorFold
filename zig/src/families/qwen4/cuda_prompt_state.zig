@@ -1,18 +1,25 @@
 //! Generate a prompt-only translation unit from the exact production recurrence, before adding contract controls.
 const std = @import("std");
-const edit = @import("../flashnext/geometry_source.zig");
 
 pub const max_rows = 8192;
 
 pub fn cuda(a: std.mem.Allocator) ![]u8 {
+    return cudaWith(a, @import("flashnext_sources"));
+}
+
+pub fn cudaWith(a: std.mem.Allocator, sources: anytype) ![]u8 {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
-    const base = try @import("../flashnext/hybrid_sources.zig").Gdn.cuda(arena.allocator(), @embedFile("../../../kernels/cuda/flashnext_gdn.cu"));
-    const prompt = try specialize(arena.allocator(), base);
+    const base = try sources.hybrid.Gdn.cuda(arena.allocator(), @embedFile("../../../kernels/cuda/flashnext_gdn.cu"));
+    const prompt = try specializeWith(arena.allocator(), sources.geometry, base);
     return std.mem.concat(a, u8, &.{ prompt, "\n", @embedFile("../../../kernels/cuda/qwen4_prompt_wide.cuh") });
 }
 
 pub fn specialize(a: std.mem.Allocator, base: []const u8) ![]u8 {
+    return specializeWith(a, @import("flashnext_sources").geometry, base);
+}
+
+pub fn specializeWith(a: std.mem.Allocator, edit: anytype, base: []const u8) ![]u8 {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();

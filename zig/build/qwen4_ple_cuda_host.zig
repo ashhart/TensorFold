@@ -1,5 +1,6 @@
 //! Actual CUDA lexical source uses owned CPU collectives and the maintained IEEE scalar helper bodies.
 const std = @import("std");
+const sources = @import("qwen4_source_modules.zig");
 const gen = @import("../src/families/flashnext/hybrid_ple_source.zig");
 const ctl = @import("../src/families/qwen4/ple_control_source.zig");
 const edit = @import("../src/families/flashnext/geometry_source.zig");
@@ -8,15 +9,14 @@ pub fn wire(b: *std.Build, module: *std.Build.Module) void {
     module.addIncludePath(b.path("zig/tests/qwen4"));
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_ple_cuda_host.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }
-pub fn generate(a: std.mem.Allocator, io: std.Io) ![]const u8 {
+pub fn generate(a: std.mem.Allocator, _: std.Io) ![]const u8 {
     const production = try gen.cuda(a);
     const reduce = "using tf_common::block_sum_serial;";
     if (std.mem.count(u8, production, reduce) != 1) return error.PleBlockReduction;
     const shared = try edit.function(@embedFile("../kernels/cuda/common/reduce.cuh"), "float block_sum_serial(");
     const renamed = try edit.once(a, shared, "block_sum_serial(", "block_sum(");
-    const ple_sum = try std.Io.Dir.cwd().readFileAlloc(io, "zig/tests/qwen4/ple_block_sum.cuh", a, .limited(1 << 20));
-    if (!std.mem.eql(u8, std.mem.trim(u8, renamed, "\n "), std.mem.trim(u8, ple_sum, "\n "))) return error.PleBlockReduction;
-    var text = try ctl.cuda(a, production);
+    if (!std.mem.eql(u8, std.mem.trim(u8, renamed, "\n "), std.mem.trim(u8, @embedFile("../tests/qwen4/ple_block_sum.cuh"), "\n "))) return error.PleBlockReduction;
+    var text = try ctl.cudaWith(sources, a, production);
     text = try edit.once(a, text, reduce, "");
     for ([_][]const u8{ "kss", "qss", "dot", "gss" }) |v| text = try std.mem.replaceOwned(u8, a, text, try std.fmt.allocPrint(a, "block_sum_serial({s}, scratch)", .{v}), try std.fmt.allocPrint(a, "(co_await cpu_block_sum({s}))", .{v}));
     var math = @embedFile("../kernels/cuda/common/glue_math.cuh").*;

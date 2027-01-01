@@ -179,7 +179,7 @@ const Walk = struct {
                 w.seen.adopts += 1;
             },
             10 => if (shared and l.ids.items.len > 0) {
-                p.share(l, w.rnd.uintLessThan(usize, l.ids.items.len), id);
+                try p.share(l, w.rnd.uintLessThan(usize, l.ids.items.len), id);
                 w.seen.shares += 1;
             },
             11 => if (w.store[id] > 0) {

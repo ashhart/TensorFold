@@ -13,18 +13,10 @@ const State = @import("depth.zig").State;
 const Row = @import("logprob.zig").Row;
 const long_loop = @import("long_loop.zig");
 pub const ExternalSplice = @import("external_splice.zig").ExternalSplice;
-pub const Reason = enum {
-    none,
-    stop,
-    length,
-    @"error",
-    cancelled,
-    pub fn name(r: Reason) []const u8 {
-        return if (r == .none) "" else @tagName(r);
-    }
-};
+pub const Reason = @import("stream_reason.zig").Reason;
 
 pub const Mode = enum { pipe, drain, verify, exit };
+pub const PrefixPolicy = enum { disabled, enabled };
 pub const loop_max_period = long_loop.loop_max_period;
 pub const loop_min_run = long_loop.loop_min_run;
 pub const loop_warm_in = long_loop.loop_warm_in;
@@ -139,12 +131,14 @@ pub const Spec = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null, // effective cache key and its exact optional salt
     memory_active: bool = false, // Folded Memory Weights v3 state injected as virtual prefix
+    prefix_policy: PrefixPolicy = .disabled,
     external_splice: ExternalSplice = .{},
 };
 pub const Stream = struct {
     embedding: ?@import("embedding.zig").Batch = null,
     readout: ?*const @import("readout.zig").Spec = null, // the request's; the backend writes its logits
     memory_active: bool = false,
+    prefix_policy: PrefixPolicy = .disabled,
     external_splice: ExternalSplice = .{},
     id: []const u8,
     prompt_len: usize,
@@ -304,6 +298,7 @@ pub const Stream = struct {
             .key = spec.key,
             .cache_salt = spec.cache_salt,
             .memory_active = spec.memory_active,
+            .prefix_policy = spec.prefix_policy,
             .external_splice = spec.external_splice,
         };
         // under a grammar a forced close ends at the think end: the grammar takes the reply from the next token

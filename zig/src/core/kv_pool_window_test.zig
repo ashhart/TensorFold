@@ -213,7 +213,7 @@ test "a share into an empty entry takes the store's page with nothing to give ba
     try expect(p.hold(&held));
     var l: kv.Lease = .{};
     try kv.retirement.skip(&p, &l, 1);
-    p.share(&l, 0, held[0]);
+    try p.share(&l, 0, held[0]);
     try expectEqual(held[0], l.ids.items[0]);
     try expectEqual(@as(u32, 2), p.holders(held[0]));
     try expect(exact(&p));

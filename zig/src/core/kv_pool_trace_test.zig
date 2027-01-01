@@ -112,7 +112,7 @@ fn walk(a: std.mem.Allocator, seed: u64, shuffled: bool, out: *std.ArrayList(u32
                 got = 1 + id;
             },
             else => if (l.ids.items.len > 0) if (pick(l, s.held.items, r)) |id| { // a keep's shared copy
-                p.share(l, r.uintLessThan(usize, l.ids.items.len), id);
+                try p.share(l, r.uintLessThan(usize, l.ids.items.len), id);
                 got = 1 + id;
             },
         }

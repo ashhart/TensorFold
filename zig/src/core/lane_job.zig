@@ -13,6 +13,7 @@ pub const Job = struct {
     host: *LaneHost,
     id: Id,
     request: *const Request,
+    request_copy: ?Request = null,
     sink: Sink,
     stream: lanes.Stream = undefined,
     proposer: lanes.SuffixLookup = undefined,
