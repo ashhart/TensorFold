@@ -522,7 +522,7 @@ test "qwen27 quant: 5-, 6- and 8-bit g64 use reg lane keys with 128/2048 row cap
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 2048);
         try t.expectEqual(@as(usize, 1), r.count);
         try t.expectEqual(@as(u32, 2048), r.launches[0].rows);
-        try t.expectEqual(@as(u32, 2), k.lanes.count());
+        try t.expectEqual(@as(u32, 4), k.lanes.count());
     }
 }
 

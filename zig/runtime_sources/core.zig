@@ -76,6 +76,10 @@ fn projections(s: *Set) !void {
         const l = lane.Layout{ .n = 256, .k = 512, .format = .{ .bits = 4, .group = 64 }, .reg = reg, .cooperative = cooperative, .precompute_sums = true };
         try s.fragmentsFrom("core-lane", "prepared", &.{ks.core_lane_projection}, try lane.source(s.a, l));
     };
+    if (s.units) for ([_]u8{ 5, 6, 8 }) |bits| for ([_]bool{ false, true }) |turned| {
+        const l = lane.Layout{ .n = 256, .k = 512, .format = .{ .bits = bits, .group = 64 }, .sk = 2, .reg = true, .precompute_sums = true, .blocks = 2, .lone_block = turned, .tile_y = turned };
+        try s.fragmentsFrom("core-lane", "pairs", &.{ks.core_lane_projection}, try lane.source(s.a, l));
+    };
     const attention = @import("../src/core/shared_attention.zig");
     for (std.enums.values(attention.Output)) |out| {
         const text = try attention.source(s.a, .{ .query_heads = 8, .kv_heads = 2, .head_dim = 128, .capacity = 4096, .output = out });

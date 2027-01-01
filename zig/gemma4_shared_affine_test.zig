@@ -119,8 +119,8 @@ test "landed Metal source bytes are pinned without shader compilation" {
     {
         var hash: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(ks.core_lane_projection, &hash, .{});
-        // Packed affine lanes with sums, row blocks, fused hooks, and 4/5/6/8-bit reg layouts.
-        try std.testing.expectEqualStrings("87dcb5480909f4a416eacf92101d7f4e60ff70c71317d3d2d169d0ea2fd07982", &std.fmt.bytesToHex(hash, .lower));
+        // Packed affine lanes with sums, row blocks, fused hooks, and 4/5/6/8-bit reg layouts, 1 or 2 blocks a read.
+        try std.testing.expectEqualStrings("b1d0d99cb2f4fab24c6660eb829ab266f695bbff705dc646226a28c95272dc40", &std.fmt.bytesToHex(hash, .lower));
     }
 }
 test "released lane parameters and conservative scratch size" {

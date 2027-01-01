@@ -18,7 +18,7 @@ const identity = @import("affine_identity.zig");
 pub const Kind = enum { row, affine_mm, simd, simd_half, simd_sums, simd_pairs_half, simd_draft_twins, simd_bits, lane, lane_reg, qk };
 
 /// One variant: kernel, code width and group, output, lane K slices; control: simd_half's or simd_sums' planted fault.
-pub const Variant = struct { kind: Kind, bits: u8 = 4, group: usize = 64, f32_out: bool = false, sk: usize = 1, coop: bool = false, glm_m3_fast: bool = false, identity: bool = false, control: bool = false, served: ?[]const c.Shape = null, inline_sums: bool = false, sentinel: ?u16 = null, parts: u8 = 1 };
+pub const Variant = struct { kind: Kind, bits: u8 = 4, group: usize = 64, f32_out: bool = false, sk: usize = 1, coop: bool = false, glm_m3_fast: bool = false, identity: bool = false, control: bool = false, served: ?[]const c.Shape = null, blocks: u8 = 1, lone_block: bool = false, tile_y: bool = false, inline_sums: bool = false, sentinel: ?u16 = null, parts: u8 = 1 };
 /// GLM-5.3-Flash's M3 fast tiles (#3921): row tile 32 a block where the plain path takes 64.
 pub const glm_m3 = [_]Reg{
     .{ .v = .{ .kind = .affine_mm, .bits = 4, .group = 64, .glm_m3_fast = true }, .name = "metal affine_mm glm m3 q4 g64" },
@@ -88,6 +88,7 @@ const router_rows = [_]c.Shape{ .{ .rows = 1024, .n = 320, .k = 3072 }, .{ .rows
 fn laneBase(v: Variant) ?[]const u8 {
     if (v.kind != .lane_reg) return null;
     if (v.inline_sums) return "the reg kernel with its sums pass";
+    if (v.blocks > 1) return "the reg kernel a 16-row block at a time";
     return if (v.bits == 4) "the cooperative lane kernel" else if (v.bits == 5 or v.bits == 6 or v.bits == 8) "the lane kernel" else null;
 }
 
@@ -104,7 +105,7 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         // the 27B's down and o (16 chunks, four column tiles), as a prompt chunk and an odd tail take them
         .simd_sums, .simd_pairs_half => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 16, .min = 9 }, .{ .size = 128, .step = 32, .min = 96 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 64, .n = 5120, .k = 1024 }, .{ .rows = 9, .n = 512, .k = 512 }, .{ .rows = 65, .n = 512, .k = 64 } } },
         .qk => .{ .name = name, .accum = .f32, .depth = laneDepth, .out = .bf16, .replaces = "tf_lane_reg on the same K split", .tiles = .{ .{ .size = 48 }, .{ .size = 32, .step = 32, .min = 32 }, .{ .size = 256, .step = 64, .min = 64 } }, .served = v.served orelse &.{} },
-        .lane, .lane_reg => .{ .name = name, .accum = .f32, .depth = laneDepth, .out = out, .replaces = laneBase(v), .tiles = .{ .{ .size = 16 }, .{ .size = 32, .step = 16, .min = 32 }, .{ .size = 4 * v.group, .step = v.group, .min = v.group } }, .served = v.served orelse &.{ .{ .rows = 16, .n = 2048, .k = 2048 }, .{ .rows = 5, .n = 512, .k = 896 } } },
+        .lane, .lane_reg => .{ .name = name, .accum = .f32, .depth = laneDepth, .out = out, .replaces = laneBase(v), .tiles = .{ .{ .size = 16 * @as(usize, v.blocks) }, .{ .size = 32, .step = 16, .min = 32 }, .{ .size = 4 * v.group, .step = v.group, .min = v.group } }, .served = v.served orelse &.{ .{ .rows = 16, .n = 2048, .k = 2048 }, .{ .rows = 5, .n = 512, .k = 896 } } },
     };
 }
 
@@ -218,9 +219,9 @@ pub const Proj = struct {
 
     /// The kernel's layout, or with `base` the layout of the kernel it replaces.
     fn layout(p: *const Proj, shape: c.Shape, base: bool) lane.Layout {
-        const reg = (p.v.kind == .lane_reg and (!base or p.v.inline_sums)) or (p.v.kind == .qk and !base);
+        const reg = (p.v.kind == .lane_reg and (!base or p.v.inline_sums or p.v.blocks > 1)) or (p.v.kind == .qk and !base);
         const coop = base and !reg and p.v.bits == 4;
-        return .{ .n = shape.n, .k = shape.k, .format = .{ .bits = p.v.bits, .group = p.v.group }, .sk = p.v.sk, .output = if (p.v.f32_out) .f32 else .bf16, .precompute_sums = p.v.kind == .lane_reg or p.v.kind == .qk or p.v.coop, .cooperative = coop or (p.v.coop and !reg), .reg = reg, .inline_sums = reg and p.v.inline_sums and !base };
+        return .{ .n = shape.n, .k = shape.k, .format = .{ .bits = p.v.bits, .group = p.v.group }, .sk = p.v.sk, .output = if (p.v.f32_out) .f32 else .bf16, .precompute_sums = p.v.kind == .lane_reg or p.v.kind == .qk or p.v.coop, .cooperative = coop or (p.v.coop and !reg), .reg = reg, .inline_sums = reg and p.v.inline_sums and !base, .blocks = if (base) 1 else p.v.blocks, .lone_block = !base and p.v.lone_block, .tile_y = !base and p.v.tile_y };
     }
 
     /// Whether the kernel takes this shape, as the engine's own validation says.
@@ -234,7 +235,7 @@ pub const Proj = struct {
             .simd_pairs_half => shape.n % 8 == 0 and shape.k % 64 == 0 and (try sq.callPairedHalfAt(&p.sq_p.?, shape.n, shape.k, shape.rows)) != null,
             .affine_mm => shape.n % 64 == 0 and shape.k % 64 == 0,
             .qk => shape.rows <= 2048 and shape.n % 32 == 0 and shape.k % 64 == 0,
-            .lane, .lane_reg => shape.rows <= 16 and if (p.layout(shape, false).validate()) |_| true else |_| false,
+            .lane, .lane_reg => shape.rows <= @as(usize, if (p.v.blocks > 1) lane.reg_rows else 16) and if (p.layout(shape, false).validate()) |_| true else |_| false,
         };
     }
 
@@ -300,11 +301,12 @@ pub const Proj = struct {
                     p.base = try p.rig.scratch(out_bytes);
                 } else if (p.v.kind == .lane_reg) {
                     p.tiled = try p.rig.input(std.mem.sliceAsBytes(pw));
+                    const ordered = !p.v.control or p.v.blocks > 1; // the pairs' planted fault is a row short
                     if (p.order) |o| {
-                        if (!p.v.control) try o.run(&.{.{ .w = .{ .buf = p.w.buf, .off = p.w.off }, .n = shape.n, .k = shape.k, .bits = p.v.bits }});
+                        if (ordered) try o.run(&.{.{ .w = .{ .buf = p.w.buf, .off = p.w.off }, .n = shape.n, .k = shape.k, .bits = p.v.bits }});
                     } else {
                         const reg_words = p.rig.bytes(p.w, pw.len * 4);
-                        if (!p.v.control) try lane.regOrder8(@alignCast(std.mem.bytesAsSlice(u32, reg_words)), shape.n, shape.k);
+                        if (ordered) try lane.regOrder8(@alignCast(std.mem.bytesAsSlice(u32, reg_words)), shape.n, shape.k);
                     }
                     if (laneBase(p.v) != null) {
                         p.coop_p = try lane.Projection.init(p.a, p.rig.device, p.layout(shape, true));
@@ -384,7 +386,10 @@ pub const Proj = struct {
                 const sums = try p.lane_p.?.encodeOwnSums(e, ref(p.x), rows);
                 try p.qk_p.?.encode(e, shape.n, shape.k, @intCast(p.v.sk), ref(p.x), ref(p.w), ref(p.s), sums, ref(p.out), if (p.v.control and rows > 1) rows - 1 else rows);
             },
-            .lane, .lane_reg => try p.lane_p.?.encode(e, ref(p.x), ref(p.w), ref(p.s), ref(p.out), @intCast(shape.rows)),
+            .lane, .lane_reg => {
+                const short = p.v.control and p.v.blocks > 1 and shape.rows > 1;
+                try p.lane_p.?.encode(e, ref(p.x), ref(p.w), ref(p.s), ref(p.out), @intCast(shape.rows - @intFromBool(short)));
+            },
         }
         try p.rig.finish(pass);
         if (p.sentinel_flags) {
@@ -462,7 +467,7 @@ pub const Proj = struct {
             try p.lane_p.?.encode(pass.e, ref(p.x), ref(p.tiled), ref(p.s), ref(p.base), @intCast(f.shape.rows));
         } else if (simd_rep) {
             sq.encode(pass.e, try sq.call(&p.sq_p.?, f.shape.n, f.shape.k, f.shape.rows, false, false, 0), p.matrix(f.shape), p.x.buf, p.x.off, p.base.buf, p.base.off);
-        } else try p.coop_p.?.encode(pass.e, ref(p.x), ref(if (p.v.inline_sums) p.w else p.tiled), ref(p.s), ref(p.base), @intCast(f.shape.rows));
+        } else try p.coop_p.?.encode(pass.e, ref(p.x), ref(if (p.v.inline_sums or p.v.blocks > 1) p.w else p.tiled), ref(p.s), ref(p.base), @intCast(f.shape.rows));
         try p.rig.finish(pass);
         return p.rig.bytes(p.base, len);
     }
