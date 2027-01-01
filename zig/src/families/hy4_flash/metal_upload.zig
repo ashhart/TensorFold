@@ -11,14 +11,15 @@ pub fn retained(a: std.mem.Allocator, checkpoint: anytype, layers: []const u32, 
         "multi_head_embedding.embedding.biases",
     };
     const count: usize = if (!mapped_tables) 1 else if (bf16_tables) 2 else suffixes.len;
-    const needed = suffixes[0..count];
-    const keep = try a.alloc([]const u8, layers.len * needed.len);
+    const keep = try a.alloc([]const u8, layers.len * count);
     errdefer a.free(keep);
     for (layers, 0..) |layer, i| {
-        for (needed, 0..) |suffix, j| {
+        for (suffixes[0..count], 0..) |suffix, j| {
             var name: [160]u8 = undefined;
-            const tensor = try checkpoint.get(try std.fmt.bufPrint(&name, root ++ "{s}", .{ layer - 1, suffix }));
-            keep[i * needed.len + j] = tensor.bytes;
+            var full = try std.fmt.bufPrint(&name, root ++ "{s}", .{ layer - 1, suffix });
+            // an EXL3 table's rows stand where a BF16 table's weight does
+            if (bf16_tables and j == 1 and !checkpoint.has(full)) full = try std.fmt.bufPrint(&name, root ++ "multi_head_embedding.embedding.trellis", .{layer - 1});
+            keep[i * count + j] = (try checkpoint.get(full)).bytes;
         }
     }
     return keep;
