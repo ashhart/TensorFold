@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: adopt config_fields across 5 more family config parsers (#6895) (#13006). Thanks to @lxman.
+
 - Enforce full prompt-cache key and state integrity checks on restore, rewind, and offloaded lookup (#12976)
 
 - build: install the grammar shared library beside dev server binaries
