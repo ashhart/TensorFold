@@ -1,5 +1,5 @@
 {
-  "claim": "On the Apple M5 Ultra, NemoChonk FITQ 2.0 keeps the M=1 exact Kulisch decode path and measures cold prefill at 1,714.6 tok/s (2K), 1,839.0 tok/s (4K) and 1,835.3 tok/s (8K) with 0/262144 chunk-invariance differences and KL 1.589e-5. Each throughput figure is the slower of two cold trials.",
+  "claim": "On the Apple M5 Ultra, NemoChonk FITQ 2.0 keeps the M=1 exact Kulisch decode path and measures exact-only cold prefill at 663.8 tok/s (2K), 659.8 tok/s (4K) and 661.5 tok/s (8K) with 0/262144 chunk-invariance differences and KL 0. Each throughput figure is the slower of two cold trials.",
   "correctness": {
     "chunk_invariance": {
       "cases": [
@@ -10,8 +10,8 @@
       ],
       "diff": "0/262144"
     },
-    "contract": "10 kernels; 10/10 focused Metal checks pass; 5/5 injected-fault controls detected; exact routed MoE code 9 projections bit-exact for M=1 and M=4; decode invariance 0; prefill chunk invariance 0 for dense, gate and MoE; 82 launches fit the Apple M1-M5 family limits with 0 problems",
-    "kl": 1.589e-05,
+    "contract": "8 kernels; 8/8 focused Metal checks pass; 5/5 injected-fault controls detected; exact routed MoE code 9 projections bit-exact for M=1 and M=4; decode invariance 0; prefill chunk invariance 0 for dense, gate and MoE; 67 launches fit the Apple M1-M5 family limits with 0 problems",
+    "kl": 0.0,
     "note": "1x64 vs 64x1 is not a chunking equivalence: 1 row uses the exact decode path.",
     "top1_agreement": "100%"
   },
@@ -25,10 +25,10 @@
     "metal": "4.1",
     "os": "darwin"
   },
-  "generated_at_utc": "2026-12-31T17:54:25Z",
+  "generated_at_utc": "2027-01-01T10:39:17Z",
   "git": {
     "base_sha": "95723eff10d9978374aabb627e2933ca70f19298",
-    "head_sha": "a6a2e88ca54e6214a15a101a3a5a67b7f0758e0b",
+    "head_sha": "28736fa232d6e54e4ce7f97c1d86644afed566c2",
     "worktree_dirty": false
   },
   "m1_decode": {
@@ -38,8 +38,8 @@
       "chat-code"
     ],
     "tok_s": [
-      51.31,
-      51.68
+      51.09,
+      51.37
     ],
     "tokens": 127
   },
@@ -47,17 +47,17 @@
     {
       "chunk": 2048,
       "reported": {
-        "ms": 1194.5,
-        "tok_s": 1714.6
+        "ms": 3085.4,
+        "tok_s": 663.8
       },
       "runs": [
         {
-          "ms": 1194.3,
-          "tok_s": 1714.8
+          "ms": 3085.4,
+          "tok_s": 663.8
         },
         {
-          "ms": 1194.5,
-          "tok_s": 1714.6
+          "ms": 3084.2,
+          "tok_s": 664.0
         }
       ],
       "tokens": 2048
@@ -65,17 +65,17 @@
     {
       "chunk": 4096,
       "reported": {
-        "ms": 2227.3,
-        "tok_s": 1839.0
+        "ms": 6207.5,
+        "tok_s": 659.8
       },
       "runs": [
         {
-          "ms": 2225.9,
-          "tok_s": 1840.2
+          "ms": 6195.9,
+          "tok_s": 661.1
         },
         {
-          "ms": 2227.3,
-          "tok_s": 1839.0
+          "ms": 6207.5,
+          "tok_s": 659.8
         }
       ],
       "tokens": 4096
@@ -83,17 +83,17 @@
     {
       "chunk": 4096,
       "reported": {
-        "ms": 4463.7,
-        "tok_s": 1835.3
+        "ms": 12384.4,
+        "tok_s": 661.5
       },
       "runs": [
         {
-          "ms": 4462.6,
-          "tok_s": 1835.7
+          "ms": 12382.8,
+          "tok_s": 661.6
         },
         {
-          "ms": 4463.7,
-          "tok_s": 1835.3
+          "ms": 12384.4,
+          "tok_s": 661.5
         }
       ],
       "tokens": 8192
@@ -101,5 +101,5 @@
   ],
   "prefill_only": true,
   "receipt_class": "prefill-author",
-  "receipt_sha256": "4342627fc5da47afe80d325d7d94d88720afc35102a6c3104dcbc2d55f8a4618"
+  "receipt_sha256": "26783cd16cb5888aa7b651f945df6f8fdc1da56f14d18c4d29a6e90513d10664"
 }

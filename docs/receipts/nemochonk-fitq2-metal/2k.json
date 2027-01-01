@@ -7,10 +7,10 @@
   "command": "tf-nemochonk-check --bench --chunk 2048 --prefill 2048",
   "git": {
     "base_sha": "95723eff10d9978374aabb627e2933ca70f19298",
-    "head_sha": "a6a2e88ca54e6214a15a101a3a5a67b7f0758e0b",
+    "head_sha": "28736fa232d6e54e4ce7f97c1d86644afed566c2",
     "worktree_dirty": false
   },
-  "kl": 1.589e-05,
+  "kl": 0.0,
   "m1_decode": {
     "exact_kulisch": true,
     "prompts": [
@@ -18,8 +18,8 @@
       "chat-code"
     ],
     "tok_s": [
-      51.31,
-      51.68
+      51.09,
+      51.37
     ],
     "tokens": 127
   },
@@ -28,19 +28,19 @@
   "runs": [
     {
       "index": 1,
-      "ms": 1194.3,
-      "tok_s": 1714.8
+      "ms": 3085.4,
+      "tok_s": 663.8
     },
     {
       "index": 2,
-      "ms": 1194.5,
-      "tok_s": 1714.6
+      "ms": 3084.2,
+      "tok_s": 664.0
     }
   ],
   "summary": {
-    "index": 2,
-    "ms": 1194.5,
-    "tok_s": 1714.6
+    "index": 1,
+    "ms": 3085.4,
+    "tok_s": 663.8
   },
   "top1_agreement": "100%"
 }

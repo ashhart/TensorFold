@@ -7,28 +7,28 @@
   "command": "tf-nemochonk-check --bench --chunk 4096 --prefill 8192",
   "git": {
     "base_sha": "95723eff10d9978374aabb627e2933ca70f19298",
-    "head_sha": "a6a2e88ca54e6214a15a101a3a5a67b7f0758e0b",
+    "head_sha": "28736fa232d6e54e4ce7f97c1d86644afed566c2",
     "worktree_dirty": false
   },
-  "kl": 1.589e-05,
+  "kl": 0.0,
   "prefill_tokens": 8192,
   "receipt_class": "cold-prefill",
   "runs": [
     {
       "index": 1,
-      "ms": 4462.6,
-      "tok_s": 1835.7
+      "ms": 12382.8,
+      "tok_s": 661.6
     },
     {
       "index": 2,
-      "ms": 4463.7,
-      "tok_s": 1835.3
+      "ms": 12384.4,
+      "tok_s": 661.5
     }
   ],
   "summary": {
     "index": 2,
-    "ms": 4463.7,
-    "tok_s": 1835.3
+    "ms": 12384.4,
+    "tok_s": 661.5
   },
   "top1_agreement": "100%"
 }
