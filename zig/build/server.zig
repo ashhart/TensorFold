@@ -29,6 +29,23 @@ pub fn ollamaHostTests(b: *std.Build, all: *std.Build.Step) void {
     run.has_side_effects = true;
     b.step("test-ollama-host", "Ollama request translation, option refusals and NDJSON framing").dependOn(&run.step);
     all.dependOn(&run.step);
+    geminiHostTests(b, all);
+}
+
+/// Gemini v1beta path parsing, request/response translation and SSE/JSON framing without a server or device.
+pub fn geminiHostTests(b: *std.Build, all: *std.Build.Step) void {
+    const json_mod = json(b, b.graph.host, .Debug);
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/gemini_translate_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "json", .module = json_mod }},
+    }) });
+    const run = b.addRunArtifact(tests);
+    run.has_side_effects = true;
+    b.step("test-gemini-translate-host", "Gemini v1beta path parsing, request/response translation and framing").dependOn(&run.step);
+    all.dependOn(&run.step);
 }
 
 /// The launch command's child environment and refusals, without a network or an agent.

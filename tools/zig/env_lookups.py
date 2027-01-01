@@ -207,4 +207,6 @@ NOT_READ: dict[str, str] = {
         "OECP_ERR_UNKNOWN_DTYPE", "OECP_ERR_UNKNOWN_HEAD_ORDER", "OECP_ERR_UNKNOWN_PART_KIND",
         "OECP_ERR_UNKNOWN_ROPE_STYLE", "OECP_ERR_UNKNOWN_STATE_KIND", "OECP_ERR_UNSUPPORTED_VERSION",
         "OECP_ERR_VOCAB_MISMATCH")},
+    **{n: "a Gemini v1beta REST API error status or finishReason wire literal, not an env var" for n in (
+        "INVALID_ARGUMENT", "MAX_TOKENS", "NOT_FOUND", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED")},
 }

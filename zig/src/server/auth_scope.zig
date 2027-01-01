@@ -141,6 +141,11 @@ pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
         if (std.mem.eql(u8, method, "DELETE")) return scopes.admin;
         return scopes.inference and std.mem.eql(u8, method, "POST");
     }
+    switch (@import("gemini_route.zig").scopeKind(method, route)) {
+        .read_or_infer => return scopes.inference or scopes.read,
+        .infer => return scopes.inference,
+        .none => {},
+    }
     if (std.mem.eql(u8, method, "GET")) {
         if ((scopes.inference or scopes.read) and (oneOf(route, &listing) or modelId(route) != null)) return true;
         if (scopes.inference and @import("video_route.zig").allowed(method, raw_path)) return true;
