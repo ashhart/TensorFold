@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA CI: add Blackwell sm_120 and DGX Spark GB10 sm_121 SM geometry audit tool (#13054).
+
 - Tools: add `tools/cuda_roofline_check.py` SKU-aware receipt exactness and bandwidth roofline verifier (#13045).
 
 - Tools: add `tools/spark_roce_doctor.py` ConnectX-7 RoCE preflight diagnostic helper for multi-Spark serving (#13044).
