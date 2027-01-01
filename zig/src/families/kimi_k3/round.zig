@@ -57,6 +57,7 @@ pub const Scratch = struct {
     part: mtl.Buffer,
 
     pub fn init(device: mtl.Device, c: *const Config, rows_max: u32) !Scratch {
+        try c.validateAttnRes();
         const R: usize = (rows_max + 31) / 32 * 32;
         const H: usize = c.hidden;
         const W: usize = c.kdaWidth();

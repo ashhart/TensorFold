@@ -105,6 +105,8 @@ pub fn moe(x: Ctx, e: mtl.ComputeEncoder, w: *const weights.Moe) !void {
 
 /// Layer i on the round: prefix, blocks and delta in the scratch carry the residual stream between layers.
 pub fn encode(x: Ctx, e: mtl.ComputeEncoder, i: u32, w: *const weights.Layer) !void {
+    _ = try x.c.attnResBlockIndex(i, true);
+    _ = try x.c.attnResBlockIndex(i, false);
     if (x.c.dsa != null) for (x.sc.mrows.slice(kernels.MlaRow, x.sc.rows)) |r| try x.c.checkEnd(r.pos, 1);
     residual(x, e, i, w, true);
     switch (w.attn) {
@@ -122,7 +124,8 @@ pub fn encode(x: Ctx, e: mtl.ComputeEncoder, i: u32, w: *const weights.Layer) !v
 pub fn head(x: Ctx, e: mtl.ComputeEncoder, h: *const weights.Head, layers: u32) void {
     const c = x.c;
     const sc = x.sc;
-    x.k.resNorm(e, sc.ref("prefix"), sc.ref("delta"), sc.ref("blocks"), h.res_norm.ref, h.res_proj.ref, h.norm.ref, sc.ref("xin"), .{ .D = c.hidden, .rows = sc.rows, .blocks = (layers - 1) / c.block + 1, .flags = kernels.res_delta | kernels.res_prefix, .eps = c.eps });
+    const blocks = c.headAttnResBlocks(layers) catch unreachable;
+    x.k.resNorm(e, sc.ref("prefix"), sc.ref("delta"), sc.ref("blocks"), h.res_norm.ref, h.res_proj.ref, h.norm.ref, sc.ref("xin"), .{ .D = c.hidden, .rows = sc.rows, .blocks = blocks, .flags = kernels.res_delta | kernels.res_prefix, .eps = c.eps });
     x.k.rows(e, sc.ref("xin"), h.lm_head.ref, sc.ref("logits"), sc.ref("part"), false, .{ .K = c.hidden, .N = c.vocab, .rows = sc.rows, .x_stride = c.hidden, .y_stride = c.vocab });
 }
 
