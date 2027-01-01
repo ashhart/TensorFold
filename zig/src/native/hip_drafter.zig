@@ -11,6 +11,9 @@ const tp_refusal = "--drafter with --tp {d}: the HIP engine runs its DFlash2 dra
 /// Why --drafter-bits 0 is refused: the HIP drafter quantizes its weights to 4 bits.
 const bits_refusal = "--drafter-bits {d}: the HIP engine runs the DFlash2 drafter at 4 bits; " ++
     "serve with --drafter-bits 4";
+/// Why --prompt-precision int8 is refused on HIP: all HIP engines keep exact checkpoint prompt arithmetic.
+const prompt_int8_refusal = "--prompt-precision int8 is not supported on HIP: the HIP engines keep exact checkpoint prompt arithmetic; " ++
+    "serve without it";
 
 /// Why the group cannot take --drafter, on every rank before any load: the drafter runs on one rank at 4 bits.
 pub fn groupRefusal(a: Allocator, o: api.Open) ?[]const u8 {
@@ -32,9 +35,11 @@ fn refused(comptime F: type, o: api.Open) ?[]const u8 {
     return null;
 }
 
-/// The family's refusals before it loads or joins a group (hip_families.zig), then its refusal of --drafter.
+/// The family's refusals before it loads or joins a group (hip_families.zig), exact prompt gate, then --drafter.
 pub fn flagRefused(comptime F: type, o: api.Open) ?[]const u8 {
-    return fam.refused(F, o) orelse refused(F, o);
+    if (fam.refused(F, o)) |why| return why;
+    if (o.prompt_int8) return prompt_int8_refusal;
+    return refused(F, o);
 }
 
 /// The drafter the family loads: --drafter's, none under --no-drafts, which serves the target alone (as on CUDA).
@@ -249,4 +254,15 @@ test "draft sources: HIP names the DFlash2 drafter --drafter attached; without o
     named.drafter_name = "z-lab/Qwen3.8-27B-DFlash2";
     const given = draftSources(named, x).drafter orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("z-lab/Qwen3.8-27B-DFlash2", given.name);
+}
+
+test "--prompt-precision int8 is refused on HIP before any load or rank join" {
+    const int8: api.Open = .{ .dir = "d", .model_type = "qwen3_5", .prompt_int8 = true };
+    inline for (.{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native }) |F| {
+        try std.testing.expectEqualStrings(prompt_int8_refusal, flagRefused(F, int8) orelse "");
+    }
+    const plain: api.Open = .{ .dir = "d", .model_type = "qwen3_5" };
+    inline for (.{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native }) |F| {
+        try std.testing.expect(flagRefused(F, plain) == null);
+    }
 }

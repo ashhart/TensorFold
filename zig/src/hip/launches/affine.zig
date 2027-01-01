@@ -22,7 +22,7 @@ const Error = runtime.Error;
 /// Matrix cores for products: `off` keeps every product on dot2 tiles; `auto` and `on` use them where a tile exists.
 pub const Matrix = enum { auto, on, off };
 
-/// Which product tiles a run takes; every one defaults on but gfx12's matrix tiles (`gfx12`, TF_HIP_GFX12_WMMA).
+/// Which product tiles a run takes; gfx12's matrix tiles stay disabled to keep dot2's exact reduction order.
 pub const Choices = struct { matrix: Matrix = .auto, stream: bool = true, gemm: bool = true, gfx12: bool = false };
 
 /// quant/mlx.hpp's GroupTable, Routing and Affine as the kernels take them by value.
@@ -155,8 +155,8 @@ pub const Kernels = struct {
         k.caps = caps;
         k.wmma = wmma;
         k.wmma_slim8 = null;
-        // gfx12's tiles sum a group in another order than dot2, so a prompt's bytes change: only when asked
-        k.matrix = wmma and (caps.matrix == .wmma11 or (caps.matrix == .wmma12 and choices.gfx12));
+        // gfx12's matrix tiles sum a group in another order than dot2, so keep matrix tiles on gfx11 only
+        k.matrix = wmma and caps.matrix == .wmma11;
         k.matrix_item = wmma and caps.matrix == .wmma11;
         k.wmma_pair = @splat(null);
         k.mode = choices.matrix;

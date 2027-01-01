@@ -206,7 +206,7 @@ pub fn idxScoresTree(
     try l.go(l.fnx_tree.idx_scores_tree, dim(cdiv(blocks, tile), cdiv(rows, 8), 1), dim(threads, 1, 1), 0, s, &a);
 }
 
-/// BF16-rounded `q` indexer block scores: dispatches WMMA on gfx11/gfx12 when eligible, else fp32 reference.
+/// Indexer block scores through the exact FP32 kernel (BF16 WMMA scores stay disabled).
 pub fn idxScoresBf16(
     l: *const Launcher,
     q: CF,
@@ -223,22 +223,10 @@ pub fn idxScoresBf16(
     s: S,
 ) Error!void {
     if (blocks == 0 or rows == 0) return;
-    switch (wmma.plain(.{ .fuse = l.fuse, .has_wmma = l.fnx_tree.has_wmma, .kind = kind, .rows = rows, .heads = heads, .dims = dims, .q = ad(q), .pooled = ad(pooled) })) {
-        .small => {
-            var a: Args = .{};
-            inline for (.{ ad(q), ad(pooled), @as(u64, 0), @as(u64, 0), ad(complete), ad(scores), rows, blocks, stride, top, @as(c_int, 1), @as(c_int, 0) }) |v| try a.add(v);
-            return l.go(l.fnx_tree.idx_scores_small_wmma_bf16, dim(cdiv(blocks, 64), 1, 1), dim(128, 1, 1), 0, s, &a);
-        },
-        .tiles => {
-            var a: Args = .{};
-            inline for (.{ ad(q), ad(pooled), ad(complete), ad(scores), rows, blocks, stride, top }) |v| try a.add(v);
-            return l.go(l.fnx_tree.idx_scores_wmma_bf16, dim(cdiv(blocks, 64), cdiv(rows, 64), 1), dim(256, 1, 1), 0, s, &a);
-        },
-        .fp32 => return l.fn_idx_scores(q, pooled, complete, scores, kind, rows, heads, dims, blocks, stride, top, s),
-    }
+    return l.fn_idx_scores(q, pooled, complete, scores, kind, rows, heads, dims, blocks, stride, top, s);
 }
 
-/// BF16-rounded `q` tree-decode indexer block scores: dispatches WMMA small-row path on gfx11/gfx12 when eligible.
+/// Tree-decode indexer block scores through the exact FP32 kernel (BF16 WMMA scores stay disabled).
 pub fn idxScoresTreeBf16(
     l: *const Launcher,
     q: CF,
@@ -259,12 +247,6 @@ pub fn idxScoresTreeBf16(
     s: S,
 ) Error!void {
     if (blocks == 0 or rows == 0) return;
-    const call: wmma.Call = .{ .fuse = l.fuse, .has_wmma = l.fnx_tree.has_wmma, .kind = kind, .rows = rows, .heads = heads, .dims = dims, .q = ad(q), .pooled = ad(pooled), .row_pooled = ad(row_pooled), .ratio = ratio };
-    if (wmma.tree(call) == .small) {
-        var a: Args = .{};
-        inline for (.{ ad(q), ad(pooled), ad(row_pooled), ad(pos0_ptr), ad(complete), ad(scores), rows, blocks, stride, top, ratio, extra_blocks }) |v| try a.add(v);
-        return l.go(l.fnx_tree.idx_scores_small_wmma_bf16, dim(cdiv(blocks, 64), 1, 1), dim(128, 1, 1), 0, s, &a);
-    }
     return idxScoresTree(l, q, pooled, row_pooled, pos0_ptr, complete, scores, kind, rows, heads, dims, blocks, stride, top, ratio, extra_blocks, s);
 }
 

@@ -522,14 +522,14 @@ test "flashnext: default indexer dispatch stays bit-exact with fp32 on gfx11/gfx
     }
 }
 
-test "flashnext: opt-in bf16 wmma tree, plain, and prefill scores match bit-for-bit" {
+test "flashnext: exact fp32 tree, plain, and prefill scores match bit-for-bit" {
     const t = try Rig.open(1 << 22);
     defer t.close();
     const caps = @import("../caps.zig");
     const kernels = @import("../kernels.zig");
     const chip = caps.Caps.of(kernels.arch).?;
     if (t.kind() != 2 or chip.matrix == .none) return error.SkipZigTest;
-    try std.testing.expect(t.on.fnx_tree.has_wmma);
+    try std.testing.expect(!t.on.fnx_tree.has_wmma);
     var rng: rig.Rng = .{ .state = 0x909 };
     const heads = 4;
     const dims = 128;
@@ -568,7 +568,7 @@ test "flashnext: opt-in bf16 wmma tree, plain, and prefill scores match bit-for-
     try t.stream.synchronize();
     try t.on.fn_idx_scores_bf16(ptr(?[*]const f32, dq), ptr(?*const anyopaque, dp), ptr(?[*]const i32, dc), ptr(?[*]f32, s_plain), t.kind(), rows_small, heads, dims, blocks, blocks, top, st);
     try t.stream.synchronize();
-    // Copy blocks [base_b..blocks) into every row's row_pooled so tree mode must produce plain WMMA's exact bits.
+    // Copy blocks [base_b..blocks) into every row's row_pooled so tree mode must produce plain exact bits.
     for ([_]usize{ 3, 11 }) |extra_blocks| {
         const base_b: usize = blocks - extra_blocks;
         const pos0 = [_]i32{@intCast(base_b * ratio)};

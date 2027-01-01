@@ -139,6 +139,14 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
         problem.* = why;
         return null;
     };
+    if (o.kv8) {
+        problem.* = S.model_type ++ ": --kv-cache fp8 is not supported on the Intel GPU; the attention caches are exact 16-bit";
+        return null;
+    }
+    if (o.prompt_int8) {
+        problem.* = S.model_type ++ ": --prompt-precision int8 is not supported on the Intel GPU; prompts keep exact activations";
+        return null;
+    }
     // a row that declares it has no engine: its refusal is the whole answer
     if (comptime @hasDecl(S, "refuse_only") and S.refuse_only) {
         problem.* = try std.fmt.allocPrint(a, "{s}: the native Intel GPU engine has no backend for this checkpoint yet", .{S.model_type});
@@ -245,4 +253,19 @@ test "draft sources: XPU default cache yields to the prepaid first sequence" {
     explicit.lanes = 1;
     explicit.prompt_cache_gib = 4;
     try std.testing.expectError(error.ParallelPastMemory, admittedStreams(explicit, memory, 3 * gib, 4 * gib));
+}
+
+test "lossy kv8 and prompt-precision int8 flags are refused across XPU lane families before driver open" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const models: []const []const u8 = if (has_gemma4) &.{ "nemotron_h", "gemma4", "lfm3" } else &.{ "nemotron_h", "lfm3" };
+    for (models) |mt| {
+        var problem: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, std.testing.io, .{ .dir = "", .model_type = mt, .kv8 = true }, &problem)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, "--kv-cache fp8") != null);
+        problem = "";
+        try std.testing.expect((try open(a, std.testing.allocator, std.testing.io, .{ .dir = "", .model_type = mt, .prompt_int8 = true }, &problem)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, "--prompt-precision int8") != null);
+    }
 }
