@@ -222,3 +222,27 @@ test "sampleGreedyHost honors gpu_argmax only when greedy and unmasked" {
     try expectEqual(try full.sample(a, &masked_ref, s, 5, null), try full.sampleGreedyHost(f32, a, &f32_logits, &scratch, s, 0, 5, &skip_2));
     try expectEqual(try full.sample(a, &masked_ref, s, 5, null), try full.sampleGreedyHost(u16, a, &u16_logits, &scratch, s, 0, 5, &skip_2));
 }
+
+test "AnswerRing assigns monotonic handles, evicts after wrap, and checks overflow" {
+    var ring: full.AnswerRing = .{};
+    try expectEqual(@as(?u32, null), ring.read(0));
+
+    const h1 = try ring.push(11);
+    const h2 = try ring.push(22);
+    try expectEqual(@as(u64, 1), h1);
+    try expectEqual(@as(u64, 2), h2);
+    try expectEqual(@as(?u32, null), ring.read(0));
+    try expectEqual(@as(?u32, 11), ring.read(h1));
+    try expectEqual(@as(?u32, 22), ring.read(h2));
+
+    var last: u64 = h2;
+    for (0..4095) |i| last = try ring.push(@intCast(100 + i));
+    try expectEqual(@as(u64, 4097), last);
+    try expectEqual(@as(?u32, null), ring.read(h1));
+    try expectEqual(@as(?u32, 22), ring.read(h2));
+    try expectEqual(@as(?u32, 100 + 4094), ring.read(last));
+
+    ring.next = std.math.maxInt(u64);
+    try std.testing.expectError(error.Overflow, ring.push(99));
+    try expectEqual(std.math.maxInt(u64), ring.next);
+}
