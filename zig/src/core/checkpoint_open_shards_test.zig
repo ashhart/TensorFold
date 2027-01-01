@@ -281,12 +281,13 @@ test "checkpoint admission: parallel shard open refuses path traversal and balan
     while (true) : (fail_idx += 1) {
         var failing = t.FailingAllocator.init(a, .{ .fail_index = fail_idx, .resize_fail_index = 0 });
         var files: std.ArrayList(st.File) = .empty;
-        const res = open_shards.openAllWithWorkers(failing.allocator(), io, plan.paths, &.{}, .mapped, &files, 4);
+        const gpa = @import("checkpoint_oom_test.zig").allocator(&failing);
+        const res = open_shards.openAllWithWorkers(gpa, io, plan.paths, &.{}, .mapped, &files, 4);
         if (res) |_| {
             for (files.items) |*f| f.close(io);
-            files.deinit(failing.allocator());
+            files.deinit(gpa);
         } else |err| {
-            files.deinit(failing.allocator());
+            files.deinit(gpa);
             if (!failing.has_induced_failure) return err;
         }
         try t.expectEqual(failing.allocated_bytes, failing.freed_bytes);
