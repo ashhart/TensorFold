@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Living weights: harden durable folded-delete recovery with bank-directory sync and unavailable-graph refusal. Thanks to @Haki0x.
+
 - Qwen4 CUDA: skip unused final-layer post-attention MLP during prefill chunks while preserving bit-exact decision and readout consumers (#13059).
 
 - Qwen4 CUDA: carry fused prompt norm output directly into next attention and readout (`q4wide 10`) with FP32 Gate 4 interval proof, BF16-sum control, and GB10 `sm_121` contract receipts.
