@@ -25,6 +25,7 @@ fn one(gpu: Gpu, a: std.mem.Allocator, lib: *const cuda.nccl.Library, checkpoint
     const capacity = 8256;
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, lib, comm, 0, 1, .{ .capacity = capacity, .mtp = true, .settings = set });
     defer e.deinit();
+    if (filed) |v| try check.expect((e.w.table != null) == v, "glm-twin-check: the token table is not {s} as asked, so there is nothing to compare", .{if (v) "in its file" else "loaded"});
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, lib, comm, e.stream, capacity);
     defer link.deinit();
     const x: glm.follow.Leader = .{ .e = e, .link = &link };
