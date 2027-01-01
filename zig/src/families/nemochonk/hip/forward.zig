@@ -16,6 +16,7 @@ pub const Pass = struct {
     work: *const host.scratch.Scratch,
     model: *const inv.Model,
     matrix: bool,
+    shortlist: bool = false,
 
     fn wmma(p: Pass, rows: u32) bool {
         return p.matrix and rows > abi.log_rows;
@@ -205,12 +206,16 @@ pub const Pass = struct {
         });
     }
 
-    fn head(p: Pass, h: u64, rows: u32, logits: u32) !void {
+    fn head(p: Pass, h: u64, rows: u32, logits: u32, lut: u64) !void {
         if (logits == 0) return;
         const matrix = p.model.head.output;
-        const args = matrix.args(logits);
+        var args = matrix.args(logits);
+        if (lut != 0) {
+            args.N = c.draft_vocab;
+            args.y_stride = c.draft_vocab;
+        }
         const x = h + @as(u64, rows - logits) * hidden_bytes;
-        try p.ops.run(.nc_lm_head, p.stream, Grid.dense(args, false), .{ x, matrix.data, 0, try p.work.ref(.logits), args });
+        try p.ops.run(.nc_lm_head, p.stream, Grid.dense(args, false), .{ x, matrix.data, lut, try p.work.ref(.logits), args });
     }
 
     /// The caller has uploaded ids, GDP segments and DSA rows. Score only the requested trailing rows.
@@ -226,6 +231,38 @@ pub const Pass = struct {
         try p.ops.run(.nc_wide_read_norm, p.stream, grid, .{
             streams, w.norm, h, 0, 0, .{ .rows = r.rows, .f1 = w.read_sc },
         });
-        try p.head(h, r.rows, logits);
+        try p.head(h, r.rows, logits, 0);
+    }
+
+    /// A single future-token layer, with its own KV arena and ordinary (not wide) residual.
+    pub fn mtp(p: Pass, r: Round, h_in: u64, score: bool) !void {
+        const sc = p.work;
+        const s = p.stream;
+        const w = &(p.model.mtp orelse return error.MissingNemochonkMtp);
+        try sc.layout.checkRound(r, @intFromBool(score));
+        const grid = Grid.row(r.rows);
+        const embeddings = try sc.ref(.streams);
+        const cat = try sc.mtpRef(.cat);
+        const residual = try sc.mtpRef(.residual);
+        const x = try sc.ref(.x_mixer);
+        const h_out = try sc.mtpRef(.h_out);
+        try p.ops.run(.nc_embed_wide, s, grid, .{
+            try sc.mtpRef(.sync_ids), p.model.head.embedding.data, embeddings, c.hidden, r.rows,
+        });
+        const pair = c.hidden * 2;
+        try p.ops.run(.nc_rms_norm, s, grid, .{ embeddings, w.norm_e, cat, .{ .x_stride = 3 * c.hidden, .y_stride = pair } });
+        try p.ops.run(.nc_rms_norm, s, grid, .{ h_in, w.norm_h, cat + hidden_bytes, .{ .y_stride = pair } });
+        try p.dense(cat, w.linear, residual, r.rows);
+        try p.ops.run(.nc_rms_norm, s, grid, .{ residual, w.attn_norm, x, .{} });
+        try p.ops.run(.nc_rms_norm, s, grid, .{ residual, w.moe.pre_norm, try sc.ref(.x_shortcut), .{} });
+        try p.dsa(r, c.dsa_count, &w.dsa, try sc.mtpRef(.mrows));
+        try p.ops.run(.nc_wide_write_read, s, grid, .{
+            residual, try sc.ref(.m_out), 0, w.ffn_norm, try sc.ref(.x_ffn), 0, 0, .{ .rows = r.rows, .flags = 4 },
+        });
+        try p.moe(r.rows, &w.moe);
+        try p.ops.run(.nc_wide_write_read, s, grid, .{
+            residual, try sc.ref(.f_out), try sc.ref(.s_out), w.norm, h_out, 0, 0, .{ .rows = r.rows, .flags = 5 },
+        });
+        if (score) try p.head(h_out, r.rows, 1, if (p.shortlist) try sc.mtpRef(.draft_ids) else 0);
     }
 };

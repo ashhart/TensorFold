@@ -63,6 +63,7 @@ pub const Mtp = struct {
     h_in: Span,
     mrows: Span,
     top4: Span,
+    draft_ids: Span,
 };
 
 pub const Layout = struct {
@@ -138,6 +139,7 @@ pub const Layout = struct {
             .h_in = cur.take(abi.log_rows * width),
             .mrows = cur.take((r + 8) * @sizeOf(abi.DsaRow)),
             .top4 = cur.take(abi.log_rows * 4 * (4 + 4)),
+            .draft_ids = cur.take(c.draft_vocab * @sizeOf(u32)),
         } else null;
         return .{
             .rows = rows,
@@ -264,7 +266,8 @@ test "scratch fits full prompt tiles and bounds index scores at every supported 
         try std.testing.expectEqual(1792 * 16, s.planes.tiles.len);
         try std.testing.expect(s.mtp == null);
         const m = try Layout.init(ctx, 2048, true);
-        try std.testing.expectEqual(bytes + 50576128, m.total_bytes);
+        try std.testing.expectEqual(bytes + 50707200, m.total_bytes);
+        try std.testing.expectEqual(32768 * 4, m.mtp.?.draft_ids.len);
         try std.testing.expectEqual(2048 * 2 * 3072 * 2, m.mtp.?.cat.len);
         try std.testing.expectEqual(m.total_bytes + try state.bytesForContext(ctx, true, 8), (try budget(ctx, true, 8, 2048)).total_bytes);
     }

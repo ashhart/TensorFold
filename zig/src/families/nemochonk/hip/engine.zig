@@ -7,6 +7,7 @@ const c = host.config;
 const abi = host.abi;
 const plan = host.plan;
 const forward = @import("forward.zig");
+const shortlist = @import("shortlist.zig");
 const Ops = @import("ops.zig").Ops;
 const A = std.mem.Allocator;
 const GiB = 1 << 30;
@@ -37,7 +38,8 @@ fn size(p: *const host.weights.Plan, policy: hip.Policy, options: serve.Options,
     while (n > 0) : (n -= 1) {
         const f = try host.Footprint.init(p, .{ .context = context, .streams = n, .use_mtp = p.use_mtp }, 1, chunk, .staged);
         // Includes a host copy of every scored row until keep, and each stream's last row.
-        const buffers = @as(u64, f.work.logits_rows + n + 1) * c.vocab * @sizeOf(f32) + (4 << 20);
+        const map_bytes: u64 = if (p.use_mtp) @sizeOf(shortlist.Ids) else 0;
+        const buffers = @as(u64, f.work.logits_rows + n + 2) * c.vocab * @sizeOf(f32) + (4 << 20) + map_bytes;
         const spare = room -| buffers;
         const keep = if (options.cache_gib != null) budget else @min(budget, spare -| @max(f.loading, f.serving));
         const retained = if (keep >= minimum) keep else 0;
@@ -60,18 +62,26 @@ pub const Engine = struct {
     cache: host.state.State,
     work: host.scratch.Scratch,
     matrix: bool,
+    depth: u32,
+    draft_ids: ?*const shortlist.Ids,
     chunk: u32,
     cache_bytes: u64,
     cache_slots: u32,
     identity: ?u64,
+    costs: serve.costs.Costs,
     serving_bytes: u64,
 
     pub fn init(gpa: A, io: std.Io, dev: hip.Device, dir: []const u8, options: serve.Options) !*Engine {
-        var checkpoint = try host.weights.Plan.open(gpa, io, dir, false);
+        const depth = dev.policy.mtp.drafts;
+        const use_mtp = depth > 0;
+        var checkpoint = try host.weights.Plan.open(gpa, io, dir, use_mtp);
         defer checkpoint.deinit();
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.gpa = gpa;
+        // Parse and release tokenizer storage before staging the checkpoint on UMA.
+        e.draft_ids = if (use_mtp) try shortlist.load(gpa, io, dir) else null;
+        errdefer if (e.draft_ids) |ids| gpa.destroy(ids);
         e.driver = try hip.Runtime.open();
         errdefer e.driver.close();
         e.ctx = try hip.Context.init(&e.driver, dev.index);
@@ -85,8 +95,10 @@ pub const Engine = struct {
         e.cache_bytes = fit.cache_bytes;
         e.cache_slots = dev.policy.slots;
         // The disk host binds its verified binary, machine, shards and probe separately, in addition to this suffix.
-        e.identity = if (fit.cache_bytes != 0) host.disk.keyFromDir(gpa, io, dir, 0, false) catch null else null;
+        e.identity = if (fit.cache_bytes != 0) host.disk.keyFromDir(gpa, io, dir, 0, use_mtp) catch null else null;
         e.matrix = dev.policy.matrix != .off and dev.policy.gemmOn();
+        e.depth = depth;
+        e.costs = .{};
         e.stream = try hip.Stream.init(&e.driver);
         errdefer e.stream.deinit();
         e.weights = try checkpoint.load(gpa, &e.driver, .staged);
@@ -95,6 +107,8 @@ pub const Engine = struct {
         errdefer e.cache.deinit();
         e.work = try host.scratch.Scratch.init(&e.driver, fit.memory.work, .device);
         errdefer e.work.deinit();
+        if (e.draft_ids) |ids| try e.work.storage.device.upload(e.work.layout.mtp.?.draft_ids.off, bytes(ids));
+        if (use_mtp) try e.calibrate();
         return e;
     }
 
@@ -108,6 +122,7 @@ pub const Engine = struct {
         e.ops.unload();
         e.ctx.deinit();
         e.driver.close();
+        if (e.draft_ids) |ids| e.gpa.destroy(ids);
         e.gpa.destroy(e);
     }
 
@@ -127,6 +142,7 @@ pub const Engine = struct {
             .ops = &e.ops,
             .model = &e.weights.model,
             .matrix = e.matrix,
+            .shortlist = e.draft_ids != null,
         };
     }
 
@@ -161,11 +177,43 @@ pub const Engine = struct {
         try e.work.storage.device.download(e.work.layout.planes.logits.off, bytes(out));
     }
 
+    pub fn readDraft(e: *const Engine, out: []f32) ![]const f32 {
+        const n: usize = if (e.draft_ids != null) c.draft_vocab else c.vocab;
+        if (out.len < n) return error.InvalidRound;
+        try e.work.storage.device.download(e.work.layout.planes.logits.off, bytes(out[0..n]));
+        return out[0..n];
+    }
+
     pub fn readHidden(e: *const Engine, first: usize, out: []u8) !void {
         const width = forward.hidden_bytes;
         if (first >= e.work.layout.rows or out.len % width != 0 or out.len / width > e.work.layout.rows - first)
             return error.InvalidRound;
         try e.work.storage.device.download(e.work.layout.planes.h_final.off + first * width, out);
+    }
+
+    pub fn uploadHidden(e: *Engine, data: []const u8) !u64 {
+        const m = e.work.layout.mtp orelse return error.MissingNemochonkMtp;
+        if (data.len == 0 or data.len > m.h_in.len or data.len % forward.hidden_bytes != 0) return error.InvalidRound;
+        try e.work.storage.device.upload(m.h_in.off, data);
+        return e.work.mtpRef(.h_in);
+    }
+
+    /// Committed pairs and lookahead use the same path. Only the caller advances the committed MTP cursor.
+    pub fn predict(e: *Engine, slot: u32, start: u32, ids: []const u32, h_in: u64, score: bool) !void {
+        const mtp = e.work.layout.mtp orelse return error.MissingNemochonkMtp;
+        if (slot >= e.cache.layout.streams or start >= e.context() or ids.len == 0 or ids.len > e.context() - start)
+            return error.ContextFull;
+        try tokens(ids);
+        const n: u32 = @intCast(ids.len);
+        const r: plan.Round = .{ .rows = n, .active_keys = start + n, .nseg = 1, .chunk = null };
+        try e.work.layout.checkRound(r, @intFromBool(score));
+        var mr: [plan.prompt_rows]abi.DsaRow = undefined;
+        for (mr[0..n], 0..) |*row, i| row.* = .{ .slot = slot, .pos = start + @as(u32, @intCast(i)) };
+        try e.work.storage.device.upload(mtp.sync_ids.off, bytes(ids));
+        try e.work.storage.device.upload(mtp.mrows.off, bytes(mr[0..n]));
+        errdefer e.stream.synchronize() catch {};
+        try e.pass().mtp(r, h_in, score);
+        try e.stream.synchronize();
     }
 
     pub fn compact(e: *Engine, slot: u32, st: host.state.StreamState) !void {
@@ -197,6 +245,47 @@ pub const Engine = struct {
         try e.stream.synchronize();
         try state.commit(0, e.context());
     }
+
+    pub fn calibrate(e: *Engine) !void {
+        const buf = try e.gpa.alloc(f32, c.vocab * @as(usize, e.rows()));
+        defer e.gpa.free(buf);
+        var timer: Timer = .{ .e = e, .logits = buf };
+        const width = @min(e.depth + 1, e.context(), e.rows());
+        const capacity = if (e.context() < serve.costs.window) width else e.rows();
+        try serve.costs.forwards(&timer, width, e.cache.layout.streams, capacity, &e.costs);
+        e.costs.step_ms = try serve.costs.mean(&timer, Timer.head);
+        for (0..e.cache.layout.streams) |i| try e.cache.reset(@intCast(i));
+    }
+};
+
+/// Calibrate with the actual full-vocabulary verify batches and draft transfer width.
+const Timer = struct {
+    e: *Engine,
+    logits: []f32,
+
+    pub fn time(t: *Timer, widths: []const usize) !f64 {
+        var segments: [c.max_streams]plan.Segment = undefined;
+        var ids: [abi.log_rows]u32 = @splat(1);
+        var total: usize = 0;
+        for (widths, 0..) |n, slot| {
+            segments[slot] = .{ .slot = @intCast(slot), .rows = @intCast(n), .commit = false };
+            total += n;
+        }
+        const laps = serve.costs.runs(total);
+        var spent: u64 = 0;
+        for (0..laps.warm + laps.reps) |i| {
+            const start = serve.backend.nowNs();
+            try t.e.target(segments[0..widths.len], ids[0..total], null, @intCast(total));
+            try t.e.readLogits(t.logits[0 .. total * c.vocab]);
+            if (i >= laps.warm) spent += serve.backend.nowNs() - start;
+        }
+        return @as(f64, @floatFromInt(spent)) / @as(f64, @floatFromInt(laps.reps)) / 1e6;
+    }
+
+    fn head(t: *Timer) anyerror!void {
+        try t.e.predict(0, 0, &.{1}, try t.e.work.ref(.h_final), true);
+        _ = try t.e.readDraft(t.logits);
+    }
 };
 
 test "one staged slot fits before an automatic snapshot, but explicit slots and cache bytes stay binding" {
@@ -204,7 +293,7 @@ test "one staged slot fits before an automatic snapshot, but explicit slots and 
     const p: host.weights.Plan = .{
         .cfg = try c.testConfig(),
         .shards = undefined,
-        .use_mtp = false,
+        .use_mtp = true,
         .transfers = .{
             .jobs = &.{},
             .sizes = &.{},
@@ -225,7 +314,7 @@ test "one staged slot fits before an automatic snapshot, but explicit slots and 
     try t.expectEqual(0, reduced.cache_bytes);
     try t.expectEqual(one.memory.serving, reduced.memory.serving);
     const partial = try size(&p, policy, o, room + (32 << 20));
-    try t.expect(partial.cache_bytes >= try host.disk.bytes(1, false));
+    try t.expect(partial.cache_bytes >= try host.disk.bytes(1, true));
     try t.expect(partial.cache_bytes < GiB);
     o.fixed = true;
     try t.expectError(error.InsufficientUma, size(&p, policy, o, room));

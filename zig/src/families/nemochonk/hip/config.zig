@@ -19,6 +19,7 @@ pub const experts = 512;
 pub const topk = 10;
 pub const hidden = 3072;
 pub const vocab = 262144;
+pub const draft_vocab = 32768;
 pub const latent = 768;
 pub const intermediate = 4096;
 pub const index_topk = 2048;

@@ -122,7 +122,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
     const fallback_step: ?u32 = if (own_default) plain.prefill_step else null;
     if (fallback_step) |s| notes.add("prefill_step {d} is this GPU's default, {d} when it admits fewer streams; ", .{ policy.prefill_step, s });
     if (o.mtp_drafts) |n| policy.mtp.drafts = @intCast(n);
-    if (F == nemochonk.native) policy.mtp.drafts = 0;
+    if (F == nemochonk.native and !o.drafts) policy.mtp.drafts = 0;
     policy.mtp.confidence = fam.confidenceFloor(F, o, rdna3_5Alone(caps, o.tp), policy.mtp.confidence);
     if (o.keep) |n| policy.slots = @intCast(@min(n, 1 << 16));
     if (matrixRefused(F, policy, caps)) |why| return refuse(a, problem, "matrix=on: {s}; matrix=auto runs the dot2 tiles", .{why});

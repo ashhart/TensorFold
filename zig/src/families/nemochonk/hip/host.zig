@@ -67,7 +67,7 @@ test "UMA budget counts stage only during loading and accounts for page stride a
     try std.testing.expectEqual(8192, f.cache.slot_keys);
     try std.testing.expectEqual(2048, f.work.rows);
     try std.testing.expectEqual(59781985536 + (64 << 20), f.loading);
-    try std.testing.expectEqual(59781985536 + 2 * 168443904 + 900168704, f.serving);
+    try std.testing.expectEqual(59781985536 + 2 * 168443904 + 900299776, f.serving);
     try f.check(f.serving);
     try std.testing.expectError(error.InsufficientUma, f.check(f.serving - 1));
     const max: config.Options = .{ .context = config.max_context, .streams = 8, .use_mtp = true };

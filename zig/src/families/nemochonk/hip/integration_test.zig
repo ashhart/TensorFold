@@ -34,7 +34,11 @@ const Trace = struct {
     logits_id: u32 = 7,
     token_rules: bool = false,
     input_ids: []const u32 = &.{},
+    head: bool = false,
+    draft_lut: u64 = 0,
     active_device: c_int = -1,
+    last_segment: abi.GdpSeg = undefined,
+    last_mrow: abi.DsaRow = undefined,
 
     var trace: Trace = .{};
 
@@ -72,11 +76,13 @@ const Trace = struct {
             .nc_embed_wide => {
                 const ids: [*]const u32 = @ptrFromInt(arg(u64, a[0]));
                 trace.input_ids = ids[0..gx];
+                trace.head = false;
             },
             .nc_lm_head => {
                 const dims = arg(abi.DenseArgs, a[4]);
-                const n = c.vocab;
-                if (dims.N != n or dims.y_stride != n or dims.K != c.hidden or arg(u64, a[2]) != 0) return 1;
+                const lut = if (trace.head) trace.draft_lut else 0;
+                const n: u32 = if (lut != 0) 32768 else c.vocab;
+                if (dims.N != n or dims.y_stride != n or dims.K != c.hidden or arg(u64, a[2]) != lut) return 1;
                 trace.lm_input = arg(u64, a[0]);
                 trace.lm_rows = dims.rows;
                 const logits: [*]f32 = @ptrFromInt(arg(u64, a[3]));
@@ -88,6 +94,7 @@ const Trace = struct {
                         row[(id + 1) % c.vocab] = 2;
                         row[(id + 2) % c.vocab] = 1.875;
                         row[(id + 3) % c.vocab] = 1.75;
+                        if (trace.head and id % 4 == 0) row[(id + 5) % c.vocab] = 3;
                     } else row[trace.logits_id + i] = 100;
                 }
             },
@@ -101,9 +108,12 @@ const Trace = struct {
             .nc_wide_write_read => {
                 const w = arg(abi.WideFastArgs, a[7]);
                 if (w.flags & 4 != 0) {
+                    trace.head = true;
                     trace.mtp_add += 1;
                 }
             },
+            .tf_nc_gdp_dec => trace.last_segment = arg(abi.GdpSeg, @ptrFromInt(arg(u64, a[2]))),
+            .tf_nc_dsa_kv_ix_write => trace.last_mrow = arg(abi.DsaRow, @ptrFromInt(arg(u64, a[5]))),
             else => {},
         }
         return 0;
@@ -118,16 +128,14 @@ const Trace = struct {
     }
 };
 
-test "full target decode and sparse prompt use the bound blocks and exact head range" {
+test "full target decode, sparse prompt and MTP use the bound blocks and exact head range" {
     var runtime: hip.Runtime = undefined;
     var ops: kernels.Ops = undefined;
     Trace.install(&runtime, &ops);
-    var cfg = try c.testConfig();
-    cfg.mtp = null;
-    const model = try inv.bind(&cfg, Source{});
-    var cache = try host.state.State.init(&runtime, try host.state.Layout.init(4096, false, 1), .device);
+    const model = try inv.bind(&try c.testConfig(), Source{});
+    var cache = try host.state.State.init(&runtime, try host.state.Layout.init(4096, true, 1), .device);
     defer cache.deinit();
-    var work = try host.scratch.Scratch.init(&runtime, try host.scratch.Layout.init(4096, 48, false), .device);
+    var work = try host.scratch.Scratch.init(&runtime, try host.scratch.Layout.init(4096, 48, true), .device);
     defer work.deinit();
     const p: Pass = .{
         .ops = &ops,
@@ -151,6 +159,11 @@ test "full target decode and sparse prompt use the bound blocks and exact head r
     try eq(40, Trace.count(.nc_wide_write));
     try eq(1, Trace.trace.lm_rows);
     try eq(try work.ref(.h_final), Trace.trace.lm_input);
+    try p.mtp(one, try work.ref(.h_final), true);
+    try eq(9, Trace.count(.tf_nc_dsa_mqa_merge));
+    try eq(29, Trace.count(.nc_router_topk));
+    try eq(2, Trace.trace.mtp_add);
+    try eq(try work.mtpRef(.h_out), Trace.trace.lm_input);
     Trace.trace = .{};
     cache.streams[0].pos = 2048;
     const many = try host.plan.round(cache.streams[0..1], 4096, &.{.{ .slot = 0, .rows = 48 }}, &gs, &mr);
@@ -180,24 +193,27 @@ const Engine = @import("engine.zig").Engine;
 const Hip = @import("lanes.zig").Hip;
 const alloc = std.testing.allocator;
 
-fn fixture(e: *Engine) !*Hip {
+fn fixture(e: *Engine, depth: u32) !*Hip {
     e.* = undefined;
     e.gpa = alloc;
     Trace.install(&e.driver, &e.ops);
     e.ctx = .{ .r = &e.driver, .device = 3, .handle = null };
     e.stream = .{ .r = &e.driver, .handle = null };
     var cfg = try c.testConfig();
-    cfg.mtp = null;
+    if (depth == 0) cfg.mtp = null;
     e.weights.model = try inv.bind(&cfg, Source{});
-    e.cache = try host.state.State.init(&e.driver, try host.state.Layout.init(64, false, 2), .device);
+    e.cache = try host.state.State.init(&e.driver, try host.state.Layout.init(64, depth > 0, 2), .device);
     errdefer e.cache.deinit();
-    e.work = try host.scratch.Scratch.init(&e.driver, try host.scratch.Layout.init(64, 16, false), .device);
+    e.work = try host.scratch.Scratch.init(&e.driver, try host.scratch.Layout.init(64, 16, depth > 0), .device);
     errdefer e.work.deinit();
     e.matrix = false;
+    e.depth = depth;
+    e.draft_ids = null;
     e.chunk = 4;
     e.cache_bytes = 128 << 20;
     e.cache_slots = 3;
     e.identity = 123;
+    e.costs = .{};
     return Hip.init(e);
 }
 
@@ -210,7 +226,7 @@ fn finish(h: *Hip) void {
 
 test "plain lanes validate draws, cap chunk progress, cancel and release without MTP allocations" {
     var e: Engine = undefined;
-    const h = try fixture(&e);
+    const h = try fixture(&e, 0);
     defer finish(h);
     const b = h.backend();
     try expect(!h.facts().mtp and !b.chunk_invariant and b.keep_full_lone);
@@ -257,32 +273,131 @@ test "plain lanes validate draws, cap chunk progress, cancel and release without
     b.release(&s);
 }
 
+test "MTP absorbs only committed ancestors, compacts the target KV and replays GDP on the next step" {
+    var e: Engine = undefined;
+    const h = try fixture(&e, 3);
+    defer finish(h);
+    const b = h.backend();
+    // A non-identity vocabulary makes local shortlist indices invalid as draft IDs.
+    var map: [32768]u32 = undefined;
+    for (&map, 40000..) |*id, n| id.* = @intCast(n);
+    e.draft_ids = &map;
+    Trace.trace.draft_lut = try e.work.mtpRef(.draft_ids);
+    var s = try lanes.Stream.init(alloc, .{ .id = "test", .prompt = &.{ 5, 6, 8, 9, 1 }, .max_new = 20 });
+    defer s.deinit(alloc);
+    defer b.release(&s);
+    try b.prefill(&s);
+    const first = try b.first(&s, 5);
+    try eq(4, e.cache.streams[0].mtp_pos);
+    try b.draft(&.{.{ .stream = &s, .follow = &.{}, .first = .{ .handle = first }, .rows = null, .start = 5, .position = 6, .depth = 3 }});
+    var held: [3]u32 = undefined;
+    try b.vtable.held.?(b.ptr, &s, &held);
+    try std.testing.expectEqualSlices(u32, &.{ 40007, 40007, 40007 }, &held);
+    try eq(5, e.cache.streams[0].mtp_pos);
+    try eq(6, Trace.trace.last_mrow.pos);
+    var sampled: [4]u32 = undefined;
+    var drafts: [3]u32 = undefined;
+    const window: be.Window = .{
+        .stream = &s,
+        .pending = 7,
+        .held = 0,
+        .tokens = &.{ 40007, 9, 10 },
+        .parents = &.{ -1, 0, 0, 2 },
+        .positions = &.{ 6, 7, 7, 8 },
+    };
+    var response = [_]be.Verified{.{ .sampled = &sampled, .drafts = &drafts }};
+    try b.verify(&.{window}, &response);
+    try std.testing.expectEqualSlices(u32, &.{ 7, 8, 9, 10 }, &sampled);
+    try std.testing.expectEqualSlices(u32, window.tokens, &drafts);
+    try eq(5, e.cache.streams[0].pos);
+    try std.testing.expectError(error.InvalidPath, b.keep(&.{window}, &.{&.{ 0, 1, 3 }}));
+    try eq(0, Trace.count(.tf_nc_dsa_kv_compact));
+    try b.keep(&.{window}, &.{&.{ 0, 2, 3 }});
+    try eq(8, Trace.count(.tf_nc_dsa_kv_compact));
+    try eq(8, e.cache.streams[0].pos);
+    try eq(3, e.cache.streams[0].kept);
+    try b.draft(&.{.{ .stream = &s, .follow = &.{ 9, 10, 11 }, .rows = &.{ 0, 2, 3 }, .start = 5, .position = 9, .depth = 0 }});
+    try eq(8, e.cache.streams[0].mtp_pos);
+    _ = try b.queue(&s, .{ .value = 11 }, 9);
+    try eq(0x320, Trace.trace.last_segment.keep_path);
+    try eq(3, Trace.trace.last_segment.kept);
+    try eq(0, e.cache.streams[0].kept);
+}
+
+test "shared verify drafts before keep, bounds every window before launching, and keeps slots independent" {
+    var e: Engine = undefined;
+    const h = try fixture(&e, 3);
+    defer finish(h);
+    const b = h.backend();
+    var one = try lanes.Stream.init(alloc, .{ .id = "one", .prompt = &.{ 1, 2 }, .max_new = 15 });
+    defer one.deinit(alloc);
+    var two = try lanes.Stream.init(alloc, .{ .id = "two", .prompt = &.{3}, .max_new = 15 });
+    defer two.deinit(alloc);
+    for ([_]*lanes.Stream{ &one, &two }) |s| {
+        try b.prefill(s);
+        try b.draft(&.{.{ .stream = s, .follow = &.{7}, .rows = null, .start = s.prompt_len, .position = s.prompt_len + 1, .depth = 2 }});
+    }
+    defer b.release(&one);
+    defer b.release(&two);
+    var sampled: [5]u32 = undefined;
+    var drafts: [3]u32 = undefined;
+    const windows = [_]be.Window{
+        .{ .stream = &one, .pending = 7, .held = 2, .tokens = &.{}, .parents = null, .positions = &.{ 3, 4, 5 } },
+        .{ .stream = &two, .pending = 5, .held = 0, .tokens = &.{4}, .parents = null, .positions = &.{ 2, 3 } },
+    };
+    var out = [_]be.Verified{
+        .{ .sampled = sampled[0..3], .drafts = drafts[0..2] },
+        .{ .sampled = sampled[3..], .drafts = drafts[2..] },
+    };
+    const before = Trace.count(.nc_embed_wide);
+    var bad = windows;
+    bad[1].tokens = &.{c.vocab};
+    try std.testing.expectError(error.NemochonkTokenOutOfRange, b.verify(&bad, &out));
+    try eq(before, Trace.count(.nc_embed_wide));
+    try b.verify(&windows, &out);
+    try std.testing.expectEqualSlices(u32, &.{ 7, 8, 9, 10, 11 }, &sampled);
+    try std.testing.expectEqualSlices(u32, &.{ 7, 7, 4 }, &drafts);
+    try b.draft(&.{
+        .{ .stream = &one, .follow = &.{ 7, 8 }, .rows = &.{ 0, 1 }, .start = 2, .position = 5, .depth = 1 },
+        .{ .stream = &two, .follow = &.{9}, .rows = &.{0}, .start = 1, .position = 3, .depth = 0 },
+    });
+    try b.keep(&windows, &.{ &.{ 0, 1 }, &.{0} });
+    try eq(4, e.cache.streams[0].pos);
+    try eq(4, e.cache.streams[0].mtp_pos);
+    try eq(2, e.cache.streams[1].pos);
+    try eq(2, e.cache.streams[1].mtp_pos);
+    try eq(0, Trace.count(.tf_nc_dsa_kv_compact));
+    try std.testing.expectError(error.NemochonkWindow, b.keep(&windows, &.{ &.{0}, &.{0} }));
+}
+
 const prefix_test = @import("prefix_test.zig");
 
 test "a repeat snapshot can serve a sibling but cannot split a longer cold batch" {
     var e: Engine = undefined;
-    const h = try fixture(&e);
+    const h = try fixture(&e, 3);
     defer finish(h);
     try prefix_test.extension(h);
 }
 
 test "optional cache marks do not change prompt batch sizes" {
     var e: Engine = undefined;
-    const h = try fixture(&e);
+    const h = try fixture(&e, 0);
     defer finish(h);
     try prefix_test.marks(h);
 }
 
 test "off-grid snapshot hooks see the marked state without changing the live pass" {
-    var e: Engine = undefined;
-    const h = try fixture(&e);
-    defer finish(h);
-    try prefix_test.interior(h);
+    for ([_]u32{ 0, 3 }) |depth| {
+        var e: Engine = undefined;
+        const h = try fixture(&e, depth);
+        defer finish(h);
+        try prefix_test.interior(h);
+    }
 }
 
-test "cache callbacks restore full hits and reject a damaged image" {
+test "cache callbacks restore full hits, bridge the missing MTP pair, and reject a damaged image" {
     var e: Engine = undefined;
-    const h = try fixture(&e);
+    const h = try fixture(&e, 3);
     defer finish(h);
     const b = h.backend();
     const offer = h.offer();
@@ -295,7 +410,7 @@ test "cache callbacks restore full hits and reject a damaged image" {
     defer k.drop(k.ctx, saved);
     try std.testing.expectError(error.NotAtMark, k.save(k.ctx, &s, 5));
     b.release(&s);
-    const n = try host.disk.bytes(4, false);
+    const n = try host.disk.bytes(4, true);
     const buf = try alloc.alloc(u8, n);
     defer alloc.free(buf);
     const ranges = [_]host.disk.Range{.{ .off = 0, .len = n }};
@@ -313,15 +428,15 @@ test "cache callbacks restore full hits and reject a damaged image" {
     const calls = Trace.count(.nc_embed_wide);
     try b.prefill(&hit);
     try eq(4, hit.cached);
-    try eq(0, e.cache.streams[0].mtp_pos);
+    try eq(3, e.cache.streams[0].mtp_pos);
     try eq(7, try b.read(try b.first(&hit, 4)));
     try eq(calls, Trace.count(.nc_embed_wide));
     b.release(&hit);
     s.reuse = .{ .saved = restored, .at = 4 };
     try b.prefill(&s);
     try eq(4, s.cached);
-    try eq(0, e.cache.streams[0].mtp_pos);
-    try eq(calls + 1, Trace.count(.nc_embed_wide));
+    try eq(4, e.cache.streams[0].mtp_pos);
+    try eq(calls + 2, Trace.count(.nc_embed_wide));
     b.release(&s);
     try k.image.scatter(k.ctx, restored, &.{.{ .off = 0, .len = 4 }}, &.{ 0, 0, 0, 0 });
     try b.prefill(&hit);
@@ -332,39 +447,47 @@ test "cache callbacks restore full hits and reject a damaged image" {
     try expect(h.offer().cache == null and h.offer().kept == null);
 }
 
-test "the lane scheduler completes two live streams under target-only facts" {
-    var e: Engine = undefined;
-    const h = try fixture(&e);
-    defer finish(h);
-    var cfg = try lanes.Config.init(alloc, h.facts(), e.rows(), e.rows() - 1);
-    defer cfg.deinit(alloc);
-    try cfg.checkSharedPrices();
-    var clock: be.WallClock = .{ .io = std.testing.io };
-    var scheduler = lanes.Engine.init(alloc, &cfg, h.backend(), clock.clock());
-    defer scheduler.deinit();
-    scheduler.admitted = 2;
-    var one = try lanes.Stream.init(alloc, .{ .id = "one", .prompt = &.{ 1, 2, 3 }, .max_new = 12 });
-    defer one.deinit(alloc);
-    var two = try lanes.Stream.init(alloc, .{
-        .id = "two",
-        .prompt = &.{ 5, 9 },
-        .max_new = 8,
-        .sampling = .{ .seed = 76, .top_k = 1 },
-    });
-    defer two.deinit(alloc);
-    try scheduler.addStream(&one);
-    defer scheduler.release(&one);
-    try scheduler.addStream(&two);
-    defer scheduler.release(&two);
-    for (0..24) |_| {
-        if (scheduler.activeCount() == 0) break;
-        try scheduler.step();
+test "the lane scheduler completes two live streams under target-only and measured MTP facts" {
+    for ([_]u32{ 0, 3 }) |depth| {
+        var e: Engine = undefined;
+        const h = try fixture(&e, depth);
+        defer finish(h);
+        if (depth > 0) {
+            try e.calibrate();
+            try eq(4, e.costs.windows);
+            try expect(e.costs.shareds != 0 and e.costs.step_ms > 0);
+            try eq(0, e.cache.streams[0].pos);
+        }
+        var cfg = try lanes.Config.init(alloc, h.facts(), e.rows(), e.rows() - 1);
+        defer cfg.deinit(alloc);
+        try cfg.checkSharedPrices();
+        var clock: be.WallClock = .{ .io = std.testing.io };
+        var scheduler = lanes.Engine.init(alloc, &cfg, h.backend(), clock.clock());
+        defer scheduler.deinit();
+        scheduler.admitted = 2;
+        var one = try lanes.Stream.init(alloc, .{ .id = "one", .prompt = &.{ 1, 2, 3 }, .max_new = 12 });
+        defer one.deinit(alloc);
+        var two = try lanes.Stream.init(alloc, .{
+            .id = "two",
+            .prompt = &.{ 5, 9 },
+            .max_new = 8,
+            .sampling = .{ .seed = 76, .top_k = 1 },
+        });
+        defer two.deinit(alloc);
+        try scheduler.addStream(&one);
+        defer scheduler.release(&one);
+        try scheduler.addStream(&two);
+        defer scheduler.release(&two);
+        for (0..24) |_| {
+            if (scheduler.activeCount() == 0) break;
+            try scheduler.step();
+        }
+        try eq(0, scheduler.activeCount());
+        try eq(12, one.emitted().len);
+        try eq(8, two.emitted().len);
+        try eq(7, one.emitted()[0]);
+        try eq(7, two.emitted()[0]);
     }
-    try eq(0, scheduler.activeCount());
-    try eq(12, one.emitted().len);
-    try eq(8, two.emitted().len);
-    try eq(7, one.emitted()[0]);
-    try eq(7, two.emitted()[0]);
 }
 
 test "the launch catalog agrees with every measured Nano record and its served architectures" {
@@ -390,12 +513,12 @@ test "the launch catalog agrees with every measured Nano record and its served a
     try eq(std.enums.values(Kernel).len - 1, matched);
 }
 
-// Compare complete replies with input-dependent target scores.
+// Compare complete replies with input-dependent target scores and deliberately wrong drafts.
 const prompt = [_]u32{ 31, 25, 18, 12, 5 };
 const Reply = [12]u32;
 const Saved = @import("engine_api").prompt_cache.Saved;
 
-fn trajectory(h: *Hip, shared: bool, sampled: bool, saved: ?Saved) !Reply {
+fn trajectory(h: *Hip, shared: bool, drafts: bool, sampled: bool, saved: ?Saved) !Reply {
     var cfg = try lanes.Config.init(alloc, h.facts(), h.e.rows(), h.e.rows() - 1);
     defer cfg.deinit(alloc);
     var clock: be.WallClock = .{ .io = std.testing.io };
@@ -406,7 +529,7 @@ fn trajectory(h: *Hip, shared: bool, sampled: bool, saved: ?Saved) !Reply {
         .id = "trajectory",
         .prompt = &prompt,
         .max_new = 12,
-        .drafts = false,
+        .drafts = drafts,
         .sampling = if (sampled) .{ .seed = 76, .top_k = 3 } else null,
         .reuse = if (saved) |snapshot| .{ .saved = snapshot, .at = 4 } else .{},
     });
@@ -431,25 +554,30 @@ fn trajectory(h: *Hip, shared: bool, sampled: bool, saved: ?Saved) !Reply {
     return one.emitted()[0..12].*;
 }
 
-test "all greedy and sampled ids survive prefix reuse and lane sharing" {
+test "all greedy and sampled ids survive prefix reuse, lane sharing and partially wrong drafts" {
     var reference: [2]Reply = undefined;
-    var e: Engine = undefined;
-    const h = try fixture(&e);
-    defer finish(h);
-    Trace.trace.token_rules = true;
-    const k = h.offer().kept.?;
-    var prefix = try lanes.Stream.init(alloc, .{ .id = "cached", .prompt = &prompt, .max_new = 1 });
-    defer prefix.deinit(alloc);
-    const b = h.backend();
-    try expect(!try b.vtable.prefill_step.?(b.ptr, &prefix, 0));
-    const saved = try k.save(k.ctx, &prefix, 4);
-    defer k.drop(k.ctx, saved);
-    b.release(&prefix);
-    for ([_]bool{ false, true }, &reference) |sampled, *want| {
-        const solo = try trajectory(h, false, sampled, null);
-        want.* = solo;
-        if (!sampled) for (solo, 6..) |got, id| try eq(id, got);
-        try eq(want.*, try trajectory(h, true, sampled, saved));
+    for ([_]u32{ 0, 3 }) |depth| {
+        var e: Engine = undefined;
+        const h = try fixture(&e, depth);
+        defer finish(h);
+        if (depth != 0) try e.calibrate();
+        Trace.trace.token_rules = true;
+        const k = h.offer().kept.?;
+        var prefix = try lanes.Stream.init(alloc, .{ .id = "cached", .prompt = &prompt, .max_new = 1 });
+        defer prefix.deinit(alloc);
+        const b = h.backend();
+        try expect(!try b.vtable.prefill_step.?(b.ptr, &prefix, 0));
+        const saved = try k.save(k.ctx, &prefix, 4);
+        defer k.drop(k.ctx, saved);
+        b.release(&prefix);
+        for ([_]bool{ false, true }, &reference) |sampled, *want| {
+            const solo = try trajectory(h, false, depth > 0, sampled, null);
+            if (depth == 0) want.* = solo;
+            if (!sampled) for (solo, 6..) |got, id| try eq(id, got);
+            try eq(want.*, solo);
+            try eq(want.*, try trajectory(h, true, depth > 0, sampled, saved));
+            if (depth != 0) try eq(want.*, try trajectory(h, true, false, sampled, saved));
+        }
     }
     try expect(!std.mem.eql(u32, &reference[0], &reference[1]));
 }

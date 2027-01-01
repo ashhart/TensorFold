@@ -1,4 +1,4 @@
-//! Native, single-rank Nano text generation with the full target head.
+//! Native, single-rank Nano text generation. The integrated MTP layer is not an external drafter.
 const std = @import("std");
 const hip = @import("hip");
 const lanes = @import("lanes");
@@ -14,15 +14,15 @@ pub const also_model_types: []const []const u8 = &.{"nemochonk"};
 pub const formats: []const []const u8 = &.{"mxfp4"};
 pub const default_context: i64 = 32768;
 pub const prefill_step: u32 = 0;
-pub const mtp_max_drafts: u32 = 0;
+pub const mtp_max_drafts = @import("mtp.zig").max_depth;
 pub const tp_refusal = "--tp: NemoChonk on HIP requires one gfx1151 device and rank 0";
 pub const slide_refusal = "--slide: NemoChonk on HIP has no Sliding Weights learner";
-pub const confidence_refusal = "--mtp-confidence: NemoChonk HIP serves the target head only";
+pub const confidence_refusal = "--mtp-confidence: the NemoChonk HIP head offers a greedy chain without confidence scores";
 const arch_refusal = "NemoChonk HIP kernels require a gfx1151 build and a matching gfx1151 device";
-const depth_refusal = "--mtp-drafts: NemoChonk HIP supports only 0 for target-only decoding";
+const depth_refusal = "--mtp-drafts: choose 0 for target-only decoding or 1 to 3 for the integrated NemoChonk head";
 const cache_refusal = "--prompt-cache-gib must be a finite, nonnegative number of GiB";
 const vision_refusal = "--vision: NemoChonk on HIP serves text only";
-const drafter_refusal = "--drafter: NemoChonk HIP does not load an external draft model";
+const drafter_refusal = "--drafter: NemoChonk uses its integrated head, not an external draft model";
 
 pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.tp != 1 or o.rank != 0) return tp_refusal;
@@ -99,9 +99,9 @@ pub fn open(a: A, gpa: A, io: std.Io, dev: hip.Device, dir: []const u8, o: serve
     const owner = try gpa.create(Owned);
     errdefer gpa.destroy(owner);
     const startup = try std.fmt.allocPrint(gpa, "NemoChonk Nano MXFP4/BF16 on HIP gfx1151 device {d}; {d} lanes at {d} tokens; " ++
-        "prompt chunks of {d}; target and cache working set {d:.2} GiB; prompt cache {d:.2} GiB", .{
+        "prompt chunks of {d}; target and cache working set {d:.2} GiB; prompt cache {d:.2} GiB; MTP depth {d}", .{
         dev.index,                                          h.slots.len, e.context(), e.chunk, @as(f64, @floatFromInt(e.serving_bytes)) / (1 << 30),
-        @as(f64, @floatFromInt(e.cache_bytes)) / (1 << 30),
+        @as(f64, @floatFromInt(e.cache_bytes)) / (1 << 30), e.depth,
     });
     owner.* = .{ .h = h, .startup = startup };
     return .{
@@ -124,14 +124,14 @@ test "NemoChonk flags and architecture fail before module, checkpoint or device 
     const t = std.testing;
     var request: api.Open = .{ .dir = "missing", .model_type = model_type, .mtp_drafts = 0 };
     try t.expect(refusal(request) == null);
-    request.mtp_drafts = 1;
-    try t.expectEqualStrings(depth_refusal, refusal(request) orelse "");
+    request.mtp_drafts = 3;
+    try t.expect(refusal(request) == null);
+    request.mtp_drafts = 4;
+    try t.expectEqualStrings(depth_refusal, refusal(request).?);
     request.tp = 2;
     try t.expectEqualStrings(tp_refusal, refusal(request).?);
     const o: serve.Options = .{ .window = 8192, .streams = 2 };
     var dev: hip.Device = .{ .index = 2, .caps = hip.Caps.of("gfx1151").?, .policy = .{} };
-    try t.expectEqualStrings(depth_refusal, unsupported(dev, o, "gfx1151").?);
-    dev.policy.mtp.drafts = 0;
     try t.expect(unsupported(dev, o, "gfx1151") == null);
     try t.expectEqualStrings(arch_refusal, unsupported(dev, o, "gfx942").?);
     dev.caps = hip.Caps.of("gfx1100").?;

@@ -105,7 +105,7 @@ pub fn interior(h: *Hip) !void {
     }
     try eq(2, c.seen);
     try expect(c.saved != null);
-    try eq(0, e.cache.streams[0].mtp_pos);
+    try eq(if (e.depth > 0) @as(u32, 23) else 0, e.cache.streams[0].mtp_pos);
     for (e.cache.layout.gdp) |g| {
         var byte: [1]u8 = undefined;
         try e.cache.storage.device.download(g.S.off, &byte);
@@ -125,5 +125,5 @@ pub fn interior(h: *Hip) !void {
     try b.prefill(&hit);
     try eq(17, hit.cached);
     try eq(18, e.cache.streams[0].pos);
-    try eq(0, e.cache.streams[0].mtp_pos);
+    try eq(if (e.depth > 0) @as(u32, 17) else 0, e.cache.streams[0].mtp_pos);
 }

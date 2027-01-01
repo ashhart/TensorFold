@@ -25,14 +25,14 @@ pub fn init(h: *Hip, e: *Engine) pc.Store {
 
 pub fn offer(h: *Hip) serve.Offer {
     const e = h.e;
-    const min = disk.bytes(1, e.cache.layout.mtp_dsa != null) catch unreachable;
+    const min = disk.bytes(1, e.depth > 0) catch unreachable;
     if (e.cache_slots == 0 or e.cache_bytes < min) return .{};
     var ret: serve.Offer = .{
         .cache = &h.store,
         .cache_capacity = .{ .budget_bytes = e.cache_bytes, .minimum_state_bytes = min },
     };
     if (e.identity) |key| {
-        h.disk_facts = disk.facts(e.cache.layout.mtp_dsa != null) ++ [_]u64{ key, @intFromBool(e.matrix), e.chunk };
+        h.disk_facts = disk.facts(e.depth > 0) ++ [_]u64{ key, @intFromBool(e.matrix), e.chunk };
         ret.kept = .{ .ctx = h, .image = &image, .facts = &h.disk_facts, .longest = e.context(), .save = keptSave, .drop = drop };
     }
     return ret;
@@ -54,7 +54,7 @@ pub fn restore(e: *Engine, slot: *backend.Slot, saved: pc.Saved, stream: *const 
 }
 
 fn size(ptr: *anyopaque, at: u32) u64 {
-    return disk.bytes(at, Hip.of(ptr).e.cache.layout.mtp_dsa != null) catch 0;
+    return disk.bytes(at, Hip.of(ptr).e.depth != 0) catch 0;
 }
 
 fn keptSave(ptr: *anyopaque, s: *lanes.Stream, at: u32) !pc.Saved {
@@ -96,7 +96,7 @@ const snapshots: pc.Snapshots.VTable = .{
 const image: pc.rows.Image = .{ .parts = parts, .gather = gather, .blank = blank, .scatter = scatter };
 
 fn parts(ptr: *anyopaque, at: u32, out: *std.ArrayList(disk.Part), a: A) !void {
-    try disk.parts(at, Hip.of(ptr).e.cache.layout.mtp_dsa != null, out, a);
+    try disk.parts(at, Hip.of(ptr).e.depth > 0, out, a);
 }
 
 fn blank(ptr: *anyopaque, at: u32) !pc.Saved {
@@ -104,7 +104,7 @@ fn blank(ptr: *anyopaque, at: u32) !pc.Saved {
     if (at > e.context()) return error.BadSnapshot;
     const saved = try e.gpa.create(disk.Saved);
     errdefer e.gpa.destroy(saved);
-    saved.* = try disk.Saved.blank(e.gpa, at, e.cache.layout.mtp_dsa != null);
+    saved.* = try disk.Saved.blank(e.gpa, at, e.depth > 0);
     return @ptrCast(saved);
 }
 
