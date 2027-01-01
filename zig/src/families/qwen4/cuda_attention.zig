@@ -148,9 +148,9 @@ pub fn Kernels(comptime cuda: type) type {
             try out.f[4].allowDynamicShared(shared);
             if (comptime @hasDecl(cuda, "kernels")) {
                 const on = @import("sys").environment.read(bool, "TF_FLASHNEXT_QSA_INT8", false) catch false;
-                if (on and cuda.kernels.flashnext_qsa_int8.len > 0) {
-                    const cap = d.currentCapability() catch 0;
-                    if (cap >= 80) out.qsa_i8 = try QsaInt8.load(d);
+                const cap = if (on) (d.currentCapability() catch 0) else 0;
+                if (on and cap >= 80 and cuda.kernels.flashnext_qsa_int8.len > 0) {
+                    out.qsa_i8 = try QsaInt8.load(d);
                 }
             }
             return out;
