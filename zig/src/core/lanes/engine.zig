@@ -412,7 +412,7 @@ pub const Engine = struct {
         e.preempt.step_committed += landed;
         const got = committed.items[0..landed];
         if (cut == null and landed == rows) @import("bonus_sample.zig").learn(&p, sampled, e.rule.k.depth_rate);
-        if (s.finished and got.len < path.len) path = path[0 .. got.len + 1];
+        if (got.len < path.len) path = path[0..if (s.finished) got.len + 1 else got.len];
         const keep = path.len;
         if ((e.cfg.k.entropy_depth or s.entropy_gov != null) and p.kind != .forced and committed_rows.len >= keep and keep > 0) @import("entropy_depth.zig").observeRows(e, s, committed_rows[0..keep]);
         s.cache_len += keep;
