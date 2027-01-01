@@ -23,6 +23,8 @@ pub const VideoError = error{
 pub const VideoInfo = struct {
     max_width: u16,
     max_height: u16,
+    /// Admitted widths and heights are positive multiples of `side_align` (1 allows every integer).
+    side_align: u16 = 1,
     min_frames: u32,
     max_frames: u32,
     /// Admitted frame counts are `k * frame_stride + frame_offset` inside the min/max above.
@@ -39,16 +41,19 @@ pub const VideoInfo = struct {
     loras: bool = false, // the engine runs a request's `loras` as runtime overlays
     image_to_video: bool = false, // the engine starts from `first_frame` when a request names one
 
-    /// Whether these limits admit one frame count at 1x1 within the pixel-frame budget.
+    /// Whether these limits admit one aligned frame count within the pixel-frame budget.
     pub fn usable(v: VideoInfo) bool {
-        if (v.max_width == 0 or v.max_height == 0 or v.min_frames == 0 or v.max_frames < v.min_frames or
+        if (v.max_width == 0 or v.max_height == 0 or v.side_align == 0 or
+            v.side_align > v.max_width or v.side_align > v.max_height or
+            v.min_frames == 0 or v.max_frames < v.min_frames or
             v.frame_stride == 0 or v.frame_offset > v.max_frames or !std.math.isFinite(v.min_fps) or
             !std.math.isFinite(v.max_fps) or v.min_fps <= 0 or v.max_fps < v.min_fps or v.max_pixel_frames == 0)
             return false;
         const lo = @max(v.min_frames, v.frame_offset);
         const rem = (lo - v.frame_offset) % v.frame_stride;
         const first = @as(u64, lo) + (v.frame_stride - rem) % v.frame_stride;
-        return first <= v.max_frames and first <= v.max_pixel_frames;
+        const min_pixels = @as(u128, v.side_align) * @as(u128, v.side_align) * @as(u128, first);
+        return first <= v.max_frames and min_pixels <= v.max_pixel_frames;
     }
 
     /// The bounds to advertise: only a serving engine with usable limits reports video.
@@ -59,8 +64,8 @@ pub const VideoInfo = struct {
     /// Refuse a request outside these bounds; `Limits` means the bounds themselves are unusable.
     pub fn admit(v: VideoInfo, r: *const VideoRequest) VideoError!void {
         if (!v.usable()) return error.Limits;
-        if (r.width == 0 or r.width > v.max_width) return error.Width;
-        if (r.height == 0 or r.height > v.max_height) return error.Height;
+        if (r.width == 0 or r.width > v.max_width or r.width % v.side_align != 0) return error.Width;
+        if (r.height == 0 or r.height > v.max_height or r.height % v.side_align != 0) return error.Height;
         if (r.frames < v.min_frames or r.frames > v.max_frames) return error.FrameCount;
         if (r.frames < v.frame_offset or (r.frames - v.frame_offset) % v.frame_stride != 0) return error.FrameCount;
         if (!std.math.isFinite(r.fps) or r.fps < v.min_fps or r.fps > v.max_fps) return error.Fps;

@@ -18,6 +18,7 @@ pub fn limits() api.VideoInfo {
     return .{
         .max_width = 1280,
         .max_height = 768,
+        .side_align = 32,
         .min_frames = 9,
         .max_frames = 257,
         .frame_stride = 8,
@@ -25,12 +26,23 @@ pub fn limits() api.VideoInfo {
         .min_fps = 1.0,
         .max_fps = 60.0,
         .max_pixel_frames = 1280 * 768 * 257,
-        .max_prompt_tokens = 1024,
+        .max_prompt_tokens = ltx2.sampler.max_raw_prompt_tokens,
         .max_negative_tokens = 0,
         .progress = false,
         .loras = false,
         .image_to_video = false,
     };
+}
+
+/// True when `e` means `libtfvideo` cannot mux audio-video MP4s (non-fatal to engine health).
+fn isEncoderUnavailableError(e: anyerror) bool {
+    return e == error.NoLibrary or e == error.EncoderUnavailable or e == error.NoEncoder or e == error.GplEncoder;
+}
+
+/// True when `e` indicates device/runtime failure that must mark the CUDA host `broken`.
+fn isFatalError(e: anyerror) bool {
+    if (e == error.Cancelled or isEncoderUnavailableError(e) or e == error.PromptTooLong) return false;
+    return e != error.OutOfMemory and e != error.OutOfDeviceMemory;
 }
 
 fn fpsRatio(fps: f32) struct { num: u32, den: u32 } {
@@ -94,7 +106,7 @@ pub const Host = struct {
     fn valid(h: *const Host, r: *const api.VideoRequest) bool {
         const cap = h.info_.video.?;
         cap.admit(r) catch return false;
-        if (r.prompt.len == 0) return false;
+        if (r.prompt.len == 0 or ltx2.sampler.promptTokenCount(r.prompt) > ltx2.config.gemma4.max_tokens) return false;
         if (r.width % 32 != 0 or r.height % 32 != 0) return false;
         return r.clip.items.len == 0;
     }
@@ -223,7 +235,7 @@ pub const Host = struct {
     fn executeJob(h: *Host, slot: usize, r: *const api.VideoRequest) !void {
         const two_stage = (r.width % 64 == 0) and (r.height % 64 == 0) and (h.layout.spatial_upscaler != null);
         const shape = try ltx2.config.Shape.init(r.width, r.height, r.frames, r.fps, two_stage);
-        const tokens = ltx2.sampler.formatPromptTokens(r.prompt);
+        const tokens = try ltx2.sampler.formatPromptTokensExact(r.prompt);
 
         if (h.stopped(slot, r)) return error.Cancelled;
         var emb = try ltx2.encoder.encodeTokens(h.gpa, h.io, &h.driver, &h.ctx, h.stream, &h.kernels, .auto, h.layout.text_encoder, h.layout.transformer, &tokens, null);
@@ -315,10 +327,10 @@ pub const Host = struct {
 
     fn fail(h: *Host, slot: usize, e: anyerror) void {
         if (e == error.Cancelled) return h.finish(slot, .cancelled, "");
-        if (e == error.LibraryNotFound or e == error.MissingSymbol) {
+        if (isEncoderUnavailableError(e)) {
             return h.finish(slot, .failed, "libtfvideo with audio-video muxing support (tf_video_enc_open_av) is required");
         }
-        if (e != error.OutOfMemory and e != error.OutOfDeviceMemory) {
+        if (isFatalError(e)) {
             h.lock();
             h.broken = true;
             h.unlock();
@@ -361,6 +373,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     return openCheckpoint(gpa, io, o.dir) catch |e| {
         problem.* = switch (e) {
             error.MissingTransformer => try std.fmt.allocPrint(a, "LTX-2.5 requires diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors under {s}", .{o.dir}),
+            error.UnsupportedDevVariant => try std.fmt.allocPrint(a, "LTX-2.5 serving requires the distilled checkpoint (diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors); dev checkpoints are not yet supported", .{}),
+            error.NoLibrary, error.EncoderUnavailable => try std.fmt.allocPrint(a, "LTX-2.5 requires libtfvideo with audio-video muxing support (tf_video_enc_open_av); build with `zig build video`", .{}),
             error.MissingTextEncoder => try std.fmt.allocPrint(a, "LTX-2.5 requires text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors under {s}", .{o.dir}),
             error.MissingVideoVae => try std.fmt.allocPrint(a, "LTX-2.5 requires vae/ltx-2.5-video-vae-bf16.safetensors or vae/ltx-2.5-video-vae-conv-bf16.safetensors under {s}", .{o.dir}),
             error.MissingAudioVae => try std.fmt.allocPrint(a, "LTX-2.5 requires vae/ltx-2.5-audio-vae-bf16.safetensors under {s}", .{o.dir}),
@@ -373,6 +387,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     var layout = try ltx2.checkpoint.Layout.discover(gpa, io, dir);
     errdefer layout.deinit();
+    try layout.requireDistilled();
+    try api.tfvideo.requireAudioEncoder();
     var driver = try cuda.Driver.open();
     errdefer driver.close();
     try @import("cuda_schedule.zig").apply(&driver, 0);
@@ -408,4 +424,41 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     };
     h.worker = try std.Thread.spawn(.{}, Host.run, .{h});
     return .{ .engine = .{ .ctx = h, .vtable = &Host.vtable }, .ctx = h, .close = Host.close };
+}
+
+test "cuda pipeline dispatch: ltx2 cuda host limits, non-fatal encoder errors, and dev refusal" {
+    const t = std.testing;
+    const cap = limits();
+    try t.expect(cap.usable());
+    try t.expectEqual(@as(u16, 32), cap.side_align);
+    try t.expectEqual(@as(u32, 1023), cap.max_prompt_tokens);
+
+    try t.expect(isEncoderUnavailableError(error.NoLibrary));
+    try t.expect(isEncoderUnavailableError(error.EncoderUnavailable));
+    try t.expect(isEncoderUnavailableError(error.NoEncoder));
+    try t.expect(isEncoderUnavailableError(error.GplEncoder));
+    try t.expect(!isFatalError(error.NoLibrary));
+    try t.expect(!isFatalError(error.EncoderUnavailable));
+    try t.expect(!isFatalError(error.NoEncoder));
+    try t.expect(!isFatalError(error.GplEncoder));
+    try t.expect(!isFatalError(error.PromptTooLong));
+    try t.expect(isFatalError(error.Invalid));
+
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = t.io;
+    try tmp.dir.createDirPath(io, "diffusion_models");
+    try tmp.dir.createDirPath(io, "text_encoders");
+    try tmp.dir.createDirPath(io, "vae");
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.checkpoint.dev_transformer_rel, .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.checkpoint.text_encoder_rel, .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.checkpoint.video_vae_diff_rel, .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ltx2.checkpoint.audio_vae_rel, .data = "x" });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var problem: []const u8 = "";
+    try t.expect((try open(a, t.allocator, io, .{ .dir = dir, .model_type = "unknown" }, &problem)) == null);
+    try t.expect(std.mem.indexOf(u8, problem, "dev checkpoints are not yet supported") != null);
 }

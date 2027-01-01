@@ -185,6 +185,17 @@ pub fn boundedAvailable() bool {
     return loaded.bounded != null;
 }
 
+/// Returns whether `libtfvideo` is loaded and exposes the audio-video MP4 encoder symbols.
+pub fn audioEncoderAvailable() bool {
+    _ = audioEncFns() catch return false;
+    return true;
+}
+
+/// Checks that `libtfvideo` is loaded and exposes the audio-video MP4 encoder symbols.
+pub fn requireAudioEncoder() EncError!void {
+    _ = try audioEncFns();
+}
+
 pub const Error = error{ NoLibrary, NoBoundedDecoder, Invalid, NoStream, NoDecoder, OutOfMemory, Decode, Short, Stopped, VideoWorkLimit, VideoTiming };
 
 fn err(rc: c_int) Error {

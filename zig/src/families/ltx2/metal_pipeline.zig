@@ -138,7 +138,7 @@ fn runDenoiseLoop(
     v_ctx: mtl.Buffer,
     a_ctx: mtl.Buffer,
     sigmas: []const f32,
-    step_seed: u64,
+    tw: *sampler.Twister,
 ) !void {
     const v_x0 = try a.alloc(f32, v_lat.len);
     defer a.free(v_x0);
@@ -149,14 +149,13 @@ fn runDenoiseLoop(
     const a_noise = try a.alloc(f32, a_lat.len);
     defer a.free(a_noise);
 
-    var tw = sampler.Twister.init(step_seed);
     for (0..sigmas.len - 1) |step| {
         const sig = sigmas[step];
         const sig_next = sigmas[step + 1];
         try dit.forwardX0(model, ws, q, k, v_lat, a_lat, v_ctx, a_ctx, sig, sig, v_x0, a_x0);
         if (sig_next > 0.0) {
-            sampler.fillNormalWith(&tw, v_noise);
-            sampler.fillNormalWith(&tw, a_noise);
+            sampler.fillNormalWith(tw, v_noise);
+            sampler.fillNormalWith(tw, a_noise);
             sampler.ancestralStep(v_lat, v_x0, sig, sig_next, v_noise, v_lat);
             sampler.ancestralStep(a_lat, a_x0, sig, sig_next, a_noise, a_lat);
         } else {
@@ -174,6 +173,7 @@ pub fn generate(a: std.mem.Allocator, io: std.Io, opts: GenerateOptions) !Timing
     const shape = try cfg.Shape.init(opts.width, opts.height, opts.frames, opts.fps, opts.two_stage);
     var layout = try ckpt.Layout.discover(a, io, opts.model_dir);
     defer layout.deinit();
+    try layout.requireDistilled();
 
     const dev = try mtl.Device.init();
     defer dev.deinit();
@@ -208,14 +208,14 @@ pub fn generate(a: std.mem.Allocator, io: std.Io, opts: GenerateOptions) !Timing
 
         const v_s1 = try a.alloc(f32, shape.v_tokens_stage1 * cfg.dit.v_in_ch);
         defer a.free(v_s1);
-        var init_tw = sampler.Twister.init(opts.seed);
-        sampler.fillNormalWith(&init_tw, v_s1);
-        sampler.fillNormalWith(&init_tw, a_final);
+        var tw = sampler.Twister.init(opts.seed);
+        sampler.fillNormalWith(&tw, v_s1);
+        sampler.fillNormalWith(&tw, a_final);
 
         const ts1 = nowMs(io);
         var ws1 = try dit.DitWorkspace.init(a, dev, shape.f_lat, shape.h1_lat, shape.w1_lat, shape.t_audio, opts.fps);
         defer ws1.deinit();
-        try runDenoiseLoop(a, &model, &ws1, q, &kernels, v_s1, a_final, ctx.v_ctx, ctx.a_ctx, &cfg.distilled_stage1_sigmas, opts.seed + 10000);
+        try runDenoiseLoop(a, &model, &ws1, q, &kernels, v_s1, a_final, ctx.v_ctx, ctx.a_ctx, &cfg.distilled_stage1_sigmas, &tw);
         tm.s1_ms = nowMs(io) - ts1;
 
         if (opts.two_stage) {
@@ -232,14 +232,13 @@ pub fn generate(a: std.mem.Allocator, io: std.Io, opts: GenerateOptions) !Timing
             for (up_bf, v_final) |h, *d| d.* = bf16.value(h);
             tm.upsample_ms = nowMs(io) - tup;
 
-            // Renoise Stage 2 latents at sigma0 = 0.909375 and run 3 Stage-2 steps.
+            // Renoise Stage 2 latents at sigma0 = 0.909375 and run 3 Stage-2 steps on the same RNG stream.
             const nv2 = try a.alloc(f32, v_final.len);
             defer a.free(nv2);
             const na2 = try a.alloc(f32, a_final.len);
             defer a.free(na2);
-            var s2_tw = sampler.Twister.init(opts.seed + 1);
-            sampler.fillNormalWith(&s2_tw, nv2);
-            sampler.fillNormalWith(&s2_tw, na2);
+            sampler.fillNormalWith(&tw, nv2);
+            sampler.fillNormalWith(&tw, na2);
             const s0 = cfg.distilled_stage2_sigmas[0];
             for (v_final, nv2) |*x, n| x.* = (1.0 - s0) * x.* + s0 * n;
             for (a_final, na2) |*x, n| x.* = (1.0 - s0) * x.* + s0 * n;
@@ -247,7 +246,7 @@ pub fn generate(a: std.mem.Allocator, io: std.Io, opts: GenerateOptions) !Timing
             const ts2 = nowMs(io);
             var ws2 = try dit.DitWorkspace.init(a, dev, shape.f_lat, shape.h2_lat, shape.w2_lat, shape.t_audio, opts.fps);
             defer ws2.deinit();
-            try runDenoiseLoop(a, &model, &ws2, q, &kernels, v_final, a_final, ctx.v_ctx, ctx.a_ctx, &cfg.distilled_stage2_sigmas, opts.seed + 20000);
+            try runDenoiseLoop(a, &model, &ws2, q, &kernels, v_final, a_final, ctx.v_ctx, ctx.a_ctx, &cfg.distilled_stage2_sigmas, &tw);
             tm.s2_ms = nowMs(io) - ts2;
         } else {
             @memcpy(v_final, v_s1);
