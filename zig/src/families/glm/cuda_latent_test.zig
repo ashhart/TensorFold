@@ -141,6 +141,7 @@ const Fakes = struct {
         inline for (@typeInfo(glue.Kernels).@"struct".field_names, 1..) |name, i| @field(f.ks, name) = .{ .d = &f.d, .handle = @ptrFromInt(i) };
         f.m = undefined;
         inline for (mla_fields, 201..) |name, i| @field(f.m, name) = .{ .d = &f.d, .handle = @ptrFromInt(i) };
+        f.m.pdl = false;
         Launch.n = 0;
     }
 

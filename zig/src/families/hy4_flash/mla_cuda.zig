@@ -4,6 +4,13 @@ const weights = @import("mla_weights.zig");
 const attention = @import("mla_attention.zig");
 const rotary = @import("rope.zig");
 
+fn dependentLaunches(d: *const cuda.Driver) bool {
+    var dev: cuda.abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+}
+
 pub const Projections = struct {
     image: cuda.Module,
     absorb_kernel: cuda.Function,
@@ -12,6 +19,7 @@ pub const Projections = struct {
     rotate_kernel: cuda.Function,
     cache_kernel: cuda.Function,
     gate_kernel: cuda.Function,
+    pdl: bool = false,
 
     pub fn load(driver: *const cuda.Driver) !Projections {
         var image = try cuda.Module.load(driver, cuda.kernels.hy4_mla_project);
@@ -24,6 +32,7 @@ pub const Projections = struct {
             .rotate_kernel = try image.function("tf_hy4_rotate"),
             .cache_kernel = try image.function("tf_hy4_cache_keys"),
             .gate_kernel = try image.function("tf_hy4_gate_values"),
+            .pdl = dependentLaunches(driver),
         };
     }
 
@@ -32,7 +41,7 @@ pub const Projections = struct {
         self.* = undefined;
     }
 
-    fn launch(kernel: cuda.Function, stream: cuda.Stream, input: u64, coefficients: u64, output: u64, rows: u32, heads: u32, column_tiles: u32) !void {
+    fn launch(kernel: cuda.Function, pdl: bool, stream: cuda.Stream, input: u64, coefficients: u64, output: u64, rows: u32, heads: u32, column_tiles: u32) !void {
         if (rows == 0 or heads == 0) return;
         const rows_per_block = @min(rows, 64);
         var args: cuda.Args = .{};
@@ -40,15 +49,16 @@ pub const Projections = struct {
         try cuda.launch.launch(kernel, .{
             .grid = .{ .x = heads, .y = column_tiles, .z = (rows - 1) / rows_per_block + 1 },
             .block = .{ .x = 128 },
+            .pdl = pdl,
         }, stream, &args);
     }
 
     pub fn absorb(self: Projections, stream: cuda.Stream, query: u64, wk: u64, output: u64, rows: u32, heads: u32) !void {
-        try launch(self.absorb_kernel, stream, query, wk, output, rows, heads, weights.latent / 32);
+        try launch(self.absorb_kernel, self.pdl, stream, query, wk, output, rows, heads, weights.latent / 32);
     }
 
     pub fn expand(self: Projections, stream: cuda.Stream, latent: u64, wv: u64, output: u64, rows: u32, heads: u32) !void {
-        try launch(self.expand_kernel, stream, latent, wv, output, rows, heads, weights.value_width / 16);
+        try launch(self.expand_kernel, self.pdl, stream, latent, wv, output, rows, heads, weights.value_width / 16);
     }
 
     /// Positions [row][3] i32, table [row][32][cos,sin] BF16.
@@ -56,7 +66,7 @@ pub const Projections = struct {
         if (rows == 0) return;
         var args: cuda.Args = .{};
         inline for (.{ positions, table, p }) |x| args.add(x);
-        try cuda.launch.launch(self.table_kernel, .{ .grid = .{ .x = rows }, .block = .{ .x = rotary.pairs } }, s, &args);
+        try cuda.launch.launch(self.table_kernel, .{ .grid = .{ .x = rows }, .block = .{ .x = rotary.pairs }, .pdl = self.pdl }, s, &args);
     }
 
     pub fn rotate(self: Projections, s: cuda.Stream, input: u64, table: u64, output: u64, shape: rotary.View) !void {
@@ -66,6 +76,7 @@ pub const Projections = struct {
         try cuda.launch.launch(self.rotate_kernel, .{
             .grid = .{ .x = shape.rows, .y = shape.heads },
             .block = .{ .x = rotary.pairs },
+            .pdl = self.pdl,
         }, s, &args);
     }
 
@@ -74,7 +85,7 @@ pub const Projections = struct {
         try shape.check();
         var args: cuda.Args = .{};
         inline for (.{ input, gain, table, slots, cache, shape }) |x| args.add(x);
-        try cuda.launch.launch(self.cache_kernel, .{ .grid = .{ .x = shape.rows }, .block = .{ .x = 128 } }, s, &args);
+        try cuda.launch.launch(self.cache_kernel, .{ .grid = .{ .x = shape.rows }, .block = .{ .x = 128 }, .pdl = self.pdl }, s, &args);
     }
 
     pub fn gate(self: Projections, s: cuda.Stream, values: u64, logits: u64, rows: u32, heads: u32) !void {
@@ -83,7 +94,7 @@ pub const Projections = struct {
         const columns = heads * weights.value_width;
         var args: cuda.Args = .{};
         inline for (.{ values, logits, columns }) |x| args.add(x);
-        try cuda.launch.launch(self.gate_kernel, .{ .grid = .{ .x = columns / 128, .y = rows }, .block = .{ .x = 128 } }, s, &args);
+        try cuda.launch.launch(self.gate_kernel, .{ .grid = .{ .x = columns / 128, .y = rows }, .block = .{ .x = 128 }, .pdl = self.pdl }, s, &args);
     }
 };
 
@@ -91,6 +102,7 @@ pub const Attention = struct {
     image: cuda.Module,
     chunks: cuda.Function,
     merge: cuda.Function,
+    pdl: bool = false,
 
     const head_tile = cuda.mla.heads_tile;
     const shared_bytes = cuda.mla.chunksSmem(head_tile);
@@ -111,7 +123,7 @@ pub const Attention = struct {
         errdefer image.unload();
         const chunks = try image.function("tf_hy4_attend_chunks");
         try chunks.allowDynamicShared(shared_bytes);
-        return .{ .image = image, .chunks = chunks, .merge = try image.function("tf_hy4_attend_merge") };
+        return .{ .image = image, .chunks = chunks, .merge = try image.function("tf_hy4_attend_merge"), .pdl = dependentLaunches(driver) };
     }
 
     pub fn deinit(self: *Attention) void {
@@ -135,12 +147,14 @@ pub const Attention = struct {
             .grid = .{ .x = shape.rows, .y = (shape.heads + head_tile - 1) / head_tile, .z = shape.chunks },
             .block = .{ .x = 256 },
             .shared = shared_bytes,
+            .pdl = self.pdl,
         }, s, &args);
         var merge: cuda.Args = .{};
         inline for (.{ b.scratch, maxima, mass, b.sinks, b.output, rows, heads, @as(i32, @intCast(shape.chunks)) }) |x| merge.add(x);
         try cuda.launch.launch(self.merge, .{
             .grid = .{ .x = shape.rows, .y = shape.heads },
             .block = .{ .x = 128 },
+            .pdl = self.pdl,
         }, s, &merge);
     }
 };

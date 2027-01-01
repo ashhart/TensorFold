@@ -2,6 +2,7 @@
 #include <cuda_bf16.h>
 #include <stdint.h>
 #include "../common/mla.cuh"
+#include "../common/qmm_frag.cuh"
 #include "../common/reduce.cuh"
 
 struct Hy4RopeParameters { float frequencies[32]; uint32_t axes[32]; };
@@ -12,7 +13,12 @@ struct Hy4CacheWrite { uint32_t rows, capacity; float epsilon; };
 extern "C" __global__ void __launch_bounds__(128) tf_hy4_cache_keys(
     const __nv_bfloat16 *input, const __nv_bfloat16 *gain, const __nv_bfloat16 *table, const int32_t *slots,
     __nv_bfloat16 *cache, Hy4CacheWrite a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t row = blockIdx.x, t = threadIdx.x;
+    float g[4];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) g[i] = __bfloat162float(__ldg(gain + t + i * 128));
     const int slot = slots[row];
     if (slot < 0 || uint32_t(slot) >= a.capacity) return;
     const __nv_bfloat16 *x = input + uint64_t(row) * 576;
@@ -28,7 +34,7 @@ extern "C" __global__ void __launch_bounds__(128) tf_hy4_cache_keys(
     for (int i = 0; i < 4; ++i) {
         const uint32_t col = t + i * 128;
         const float normalized = __bfloat162float(__float2bfloat16_rn(v[i] * inverse));
-        y[col] = __float2bfloat16_rn(normalized * __bfloat162float(gain[col]));
+        y[col] = __float2bfloat16_rn(normalized * g[i]);
     }
     if (t < 32) {
         const uint32_t col = 2 * t;
@@ -43,6 +49,8 @@ extern "C" __global__ void __launch_bounds__(128) tf_hy4_cache_keys(
 // Per-value gate on the expanded heads. Sigmoid rounds to BF16 before the product.
 extern "C" __global__ void __launch_bounds__(128) tf_hy4_gate_values(
     __nv_bfloat16 *values, const __nv_bfloat16 *logits, uint32_t columns) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t col = blockIdx.x * blockDim.x + threadIdx.x;
     if (col >= columns) return;
     const uint64_t i = uint64_t(blockIdx.y) * columns + col;
@@ -52,6 +60,8 @@ extern "C" __global__ void __launch_bounds__(128) tf_hy4_gate_values(
 
 extern "C" __global__ void __launch_bounds__(32) tf_hy4_rotary_table(
     const int32_t *positions, __nv_bfloat16 *table, Hy4RopeParameters p) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t pair = threadIdx.x, row = blockIdx.x;
     const float phase = float(positions[uint64_t(row) * 3 + p.axes[pair]]) * p.frequencies[pair];
     float s, c;
@@ -62,6 +72,8 @@ extern "C" __global__ void __launch_bounds__(32) tf_hy4_rotary_table(
 
 extern "C" __global__ void __launch_bounds__(32) tf_hy4_rotate(
     const __nv_bfloat16 *input, const __nv_bfloat16 *table, __nv_bfloat16 *output, Hy4RopeView v) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t row = blockIdx.x, head = blockIdx.y, col = 2 * threadIdx.x;
     const uint64_t row_head = uint64_t(row) * v.heads + head;
     const uint64_t i = row_head * v.input_stride + col, o = row_head * v.output_stride + col;
@@ -75,11 +87,15 @@ extern "C" __global__ void __launch_bounds__(32) tf_hy4_rotate(
 extern "C" __global__ void __launch_bounds__(128)
 tf_hy4_absorb_q(const __nv_bfloat16 *q, const __nv_bfloat16 *wk, __nv_bfloat16 *out,
                 int64_t rows, int64_t heads, int64_t rows_per_block) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     tf_mla::absorb_q<192>(q, wk, out, rows, heads, rows_per_block, 256, 576);
 }
 
 extern "C" __global__ void __launch_bounds__(128)
 tf_hy4_expand_v(const __nv_bfloat16 *o, const __nv_bfloat16 *wv, __nv_bfloat16 *out,
                 int64_t rows, int64_t heads, int64_t rows_per_block) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     tf_mla::expand_v<256>(o, wv, out, rows, heads, rows_per_block);
 }
