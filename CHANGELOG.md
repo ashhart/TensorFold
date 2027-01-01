@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: stabilize linear-time server and parser checks against timing jitter while preserving quadratic failure bounds.
+
 - Tests: tighten `linear_time.zig` sleep-exclusion check to time the sleep alone. Thanks to @Bizuayeu.
 
 - Stream NemoChonk CUDA MXFP4 MoE expert weights with `evict_first`, SMEM `w2` `cp.async`, `uint4` combine, and `sm_90+` PDL hooks.
