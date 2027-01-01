@@ -39,4 +39,5 @@ pub const EmaEntry = cost.EmaEntry;
 test {
     _ = @import("packed_prefill_test.zig");
     _ = @import("packed_prefill_oracle_test.zig");
+    _ = @import("padding_isolation_test.zig");
 }
