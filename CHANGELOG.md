@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk Metal: bound partial MQA head tiles in DSA/DSA-NAX prefill when `n_heads % 16 != 0` (fixes #12850).
+
 - Docs (CUDA): document `TF_CUDA_PEER_RING=1` across peer-fabric admission, environment reference, and 4x GB10 switchless-ring recipes (#12926).
 
 - Tooling: ratchet unwired island allowlist from 104 to 103 after wiring `core/entropy_weight`.
