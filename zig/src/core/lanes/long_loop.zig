@@ -237,8 +237,23 @@ pub const Index = struct {
     /// Same as cycleAt with an explicit minimum repeated-token threshold `min_rep`.
     pub fn cycleAtMin(x: *const Index, head: []const u32, tail: []const u32, n: usize, min_rep: usize) ?u32 {
         if (n < gram + min_period) return null;
-        var q: u32 = x.last.get(hash(head, tail, n)) orelse return null;
-        while (q > 0 and q + min_period > n) q = x.prev.items[q - 1];
+        const target = hash(head, tail, n);
+        var q: usize = 0;
+        const limit = n - min_period;
+        if (limit > head.len) {
+            var cand = limit;
+            while (cand > head.len and cand >= gram) : (cand -= 1) {
+                if (hash(head, tail, cand) == target) {
+                    q = cand;
+                    break;
+                }
+            }
+        }
+        if (q == 0) {
+            var old: u32 = x.last.get(target) orelse return null;
+            while (old > 0 and @as(usize, old) + min_period > n) old = x.prev.items[old - 1];
+            q = old;
+        }
         if (q == 0) return null;
         const p = n - q;
         const need = @max(p, min_rep);
@@ -294,6 +309,11 @@ test "a repeated passage fires once a whole period and 1,024 tokens repeat, at t
     // 100-token passage: 1,024 repeated tokens past its first copy
     try std.testing.expectEqual(@as(?usize, 500 + 100 + 1024), try fireAt(gpa, 500, 100, 5000, 1));
     try std.testing.expectEqual(@as(?usize, 500 + 100 + 1024), try fireAt(gpa, 500, 100, 5000, 6));
+    // period smaller than the batch window: intra-batch run ends must match 1-token indexing
+    try std.testing.expectEqual(@as(?usize, 500 + 10 + 1024), try fireAt(gpa, 500, 10, 3000, 1));
+    try std.testing.expectEqual(@as(?usize, 500 + 10 + 1024), try fireAt(gpa, 500, 10, 3000, 16));
+    try std.testing.expectEqual(@as(?usize, 500 + 33 + 1024), try fireAt(gpa, 500, 33, 3000, 1));
+    try std.testing.expectEqual(@as(?usize, 500 + 33 + 1024), try fireAt(gpa, 500, 33, 3000, 64));
 }
 
 test "no long cycle in text that does not repeat, or that repeats less than the rule asks" {
