@@ -4,8 +4,11 @@ const flate = std.compress.flate;
 
 /// The PNG of `rgb` [height, width, 3], allocated with `a`.
 pub fn encode(a: std.mem.Allocator, rgb: []const u8, width: usize, height: usize) ![]u8 {
-    if (width == 0 or height == 0 or rgb.len != width * height * 3) return error.PictureSize;
-    if (width > std.math.maxInt(u31) or height > std.math.maxInt(u31)) return error.PictureSize;
+    if (width == 0 or height == 0 or width > std.math.maxInt(u31) or height > std.math.maxInt(u31))
+        return error.PictureSize;
+    const pixels = std.math.mul(usize, width, height) catch return error.PictureSize;
+    const expected = std.math.mul(usize, pixels, 3) catch return error.PictureSize;
+    if (rgb.len != expected) return error.PictureSize;
     var z: std.Io.Writer.Allocating = try .initCapacity(a, rgb.len / 2 + 64);
     defer z.deinit();
     var window: [flate.max_window_len]u8 = undefined;
@@ -30,6 +33,7 @@ pub fn encode(a: std.mem.Allocator, rgb: []const u8, width: usize, height: usize
 }
 
 fn chunk(w: *std.Io.Writer, kind: *const [4]u8, data: []const u8) !void {
+    if (data.len > std.math.maxInt(u31)) return error.PictureSize;
     try w.writeInt(u32, @intCast(data.len), .big);
     try w.writeAll(kind);
     try w.writeAll(data);
@@ -51,4 +55,12 @@ test "a PNG of a small picture decodes back to its pixels" {
     try std.testing.expectEqual(@as(usize, 3), s.height);
     for (0..15) |i| try std.testing.expectEqualSlices(u8, rgb[i * 3 ..][0..3], s.data[i * s.channels ..][0..3]);
     try std.testing.expectError(error.PictureSize, encode(a, rgb[0..10], 5, 3));
+}
+
+test "huge or overflowing picture dimensions return PictureSize without integer overflow" {
+    const a = std.testing.allocator;
+    const huge = std.math.maxInt(usize);
+    try std.testing.expectError(error.PictureSize, encode(a, &.{}, huge, huge));
+    try std.testing.expectError(error.PictureSize, encode(a, &.{}, huge, 1));
+    try std.testing.expectError(error.PictureSize, encode(a, &.{}, @as(usize, std.math.maxInt(u31)) + 1, 1));
 }

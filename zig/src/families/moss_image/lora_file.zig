@@ -30,12 +30,23 @@ fn split(name: []const u8) ?struct { module: []const u8, side: Side } {
 
 fn scalar(t: st.Tensor) !f64 {
     if (t.numel() != 1) return error.BadAlpha;
-    return switch (t.dtype) {
-        .f32 => @as(f32, @bitCast(std.mem.readInt(u32, t.bytes[0..4], .little))),
-        .bf16 => host.widen(std.mem.readInt(u16, t.bytes[0..2], .little)),
-        .f16 => @as(f16, @bitCast(std.mem.readInt(u16, t.bytes[0..2], .little))),
-        else => error.BadAlpha,
+    const value: f64 = switch (t.dtype) {
+        .f32 => blk: {
+            if (t.bytes.len < 4) return error.BadAlpha;
+            break :blk @as(f32, @bitCast(std.mem.readInt(u32, t.bytes[0..4], .little)));
+        },
+        .bf16 => blk: {
+            if (t.bytes.len < 2) return error.BadAlpha;
+            break :blk host.widen(std.mem.readInt(u16, t.bytes[0..2], .little));
+        },
+        .f16 => blk: {
+            if (t.bytes.len < 2) return error.BadAlpha;
+            break :blk @as(f16, @bitCast(std.mem.readInt(u16, t.bytes[0..2], .little)));
+        },
+        else => return error.BadAlpha,
     };
+    if (!std.math.isFinite(value)) return error.BadAlpha;
+    return value;
 }
 
 /// The adapter `name` in `dir` as core.runtime_lora's overlays for `base` (the file's exact values); fails its request.
@@ -111,6 +122,7 @@ pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u
             return error.UnsupportedLoRAVariant;
         }
         const r = rank orelse return error.LoraMissingFactor;
+        if (r == 0) return error.UnsupportedLoRAVariant;
         if (alpha == null) std.log.info("lora {s}: no alpha and no adapter_config.json, so alpha = rank (scale 1)", .{name});
         const al = alpha orelse @as(f64, @floatFromInt(r));
         synth = try std.fmt.allocPrint(a, "{{\"peft_type\":\"LORA\",\"r\":{d},\"lora_alpha\":{d}}}", .{ r, al });
@@ -136,4 +148,23 @@ test "adapter keys: kohya and PEFT spellings, with and without the usual prefixe
     try std.testing.expect(validName("moss-8step_dmd.v2"));
     try std.testing.expect(!validName("../etc"));
     try std.testing.expect(!validName(".hidden"));
+}
+
+test "scalar alpha rejects non-finite and truncated tensors across f32, bf16 and f16" {
+    var f32_nan: [4]u8 = undefined;
+    std.mem.writeInt(u32, &f32_nan, @as(u32, @bitCast(std.math.nan(f32))), .little);
+    try std.testing.expectError(error.BadAlpha, scalar(.{ .dtype = .f32, .rank = 0, .shape = @splat(1), .bytes = &f32_nan }));
+    var f32_inf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &f32_inf, @as(u32, @bitCast(std.math.inf(f32))), .little);
+    try std.testing.expectError(error.BadAlpha, scalar(.{ .dtype = .f32, .rank = 0, .shape = @splat(1), .bytes = &f32_inf }));
+    var bf16_inf: [2]u8 = undefined;
+    std.mem.writeInt(u16, &bf16_inf, 0x7f80, .little);
+    try std.testing.expectError(error.BadAlpha, scalar(.{ .dtype = .bf16, .rank = 0, .shape = @splat(1), .bytes = &bf16_inf }));
+    var f16_nan: [2]u8 = undefined;
+    std.mem.writeInt(u16, &f16_nan, 0x7e00, .little);
+    try std.testing.expectError(error.BadAlpha, scalar(.{ .dtype = .f16, .rank = 0, .shape = @splat(1), .bytes = &f16_nan }));
+    try std.testing.expectError(error.BadAlpha, scalar(.{ .dtype = .f32, .rank = 0, .shape = @splat(1), .bytes = &.{ 0, 0 } }));
+    var f32_ok: [4]u8 = undefined;
+    std.mem.writeInt(u32, &f32_ok, @as(u32, @bitCast(@as(f32, 16.0))), .little);
+    try std.testing.expectEqual(@as(f64, 16.0), try scalar(.{ .dtype = .f32, .rank = 0, .shape = @splat(1), .bytes = &f32_ok }));
 }

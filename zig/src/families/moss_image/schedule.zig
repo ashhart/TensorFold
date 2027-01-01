@@ -36,7 +36,8 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Config {
     }
     if (o.get("shift")) |v| c.shift = try number(v);
     if (o.get("training_shift")) |v| c.training_shift = try number(v);
-    if (!(c.shift > 0) or !(c.training_shift > 0)) return error.BadConfig;
+    if (!std.math.isFinite(c.shift) or !(c.shift > 0) or !std.math.isFinite(c.training_shift) or !(c.training_shift > 0))
+        return error.BadConfig;
     return c;
 }
 
@@ -95,6 +96,8 @@ pub fn past(s: Schedule, at: u32) bool {
 /// set_timesteps(steps): the shifted grid snapped to the nearest training noise level, repeats dropped.
 pub fn timesteps(gpa: std.mem.Allocator, c: Config, steps: u32) !Schedule {
     if (steps < 1) return error.BadStepCount;
+    if (c.train_steps < 2 or !std.math.isFinite(c.shift) or !(c.shift > 0) or !std.math.isFinite(c.training_shift) or !(c.training_shift > 0))
+        return error.BadConfig;
     const total = c.train_steps;
     const want = try gpa.alloc(f32, steps);
     defer gpa.free(want);
@@ -116,9 +119,10 @@ pub fn timesteps(gpa: std.mem.Allocator, c: Config, steps: u32) !Schedule {
         if (picked.items.len == 0 or picked.items[picked.items.len - 1] != level) try picked.append(gpa, level);
     }
     const n = picked.items.len;
+    const sigma_count = std.math.add(usize, n, 1) catch return error.OutOfMemory;
     const times = try gpa.alloc(f32, n);
     errdefer gpa.free(times);
-    const out: Schedule = .{ .timesteps = times, .sigmas = try gpa.alloc(f32, n + 1) };
+    const out: Schedule = .{ .timesteps = times, .sigmas = try gpa.alloc(f32, sigma_count) };
     const scale: f32 = @floatFromInt(total);
     for (picked.items, out.timesteps, out.sigmas[0..n]) |level, *t, *s| {
         s.* = level;
@@ -191,4 +195,18 @@ test "a request's step count can be longer than the schedule: the pass ends on t
         while (!past(s, at)) : (at += 1) try std.testing.expect(@as(usize, at) + 1 < s.sigmas.len);
         try std.testing.expectEqual(case[1], @as(usize, at));
     }
+}
+
+test "non-finite shifts and invalid train_steps are refused instead of producing NaN or underflowing" {
+    const a = std.testing.allocator;
+    const inf_shift = try std.mem.replaceOwned(u8, a, released, "\"shift\": 5.0", "\"shift\": 1e309");
+    defer a.free(inf_shift);
+    try std.testing.expectError(error.BadConfig, parse(a, inf_shift));
+    const inf_train = try std.mem.replaceOwned(u8, a, released, "\"training_shift\": 1.0", "\"training_shift\": 1e309");
+    defer a.free(inf_train);
+    try std.testing.expectError(error.BadConfig, parse(a, inf_train));
+    try std.testing.expectError(error.BadConfig, timesteps(a, .{ .train_steps = 0 }, 4));
+    try std.testing.expectError(error.BadConfig, timesteps(a, .{ .train_steps = 1 }, 4));
+    try std.testing.expectError(error.BadConfig, timesteps(a, .{ .shift = std.math.inf(f64) }, 4));
+    try std.testing.expectError(error.BadConfig, timesteps(a, .{ .training_shift = std.math.nan(f64) }, 4));
 }
