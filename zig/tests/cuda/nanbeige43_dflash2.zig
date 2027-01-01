@@ -61,7 +61,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const q = try family.Drafter.init(a, gpu.io, d, args[1], 4);
     defer q.deinit();
     for ([_]@TypeOf(x){ x, q }, [_]cuda.qmmf.Mode{ .bf16, .fp4 }) |dr, mode| try holds(dr, mode);
-    try rounded(a, q, x);
+    try rounded(a, q);
     var four: Sum = .{};
     defer four.each.deinit(a);
     var sums: [maps.len]Sum = @splat(.{});
@@ -120,8 +120,8 @@ fn holds(x: anytype, mode: cuda.qmmf.Mode) !void {
     for (x.ops.fused.items) |w| if (w.mode != mode) return error.DraftForm;
 }
 
-/// Every rounded matrix of the draft, one of edge values and a copy of a loaded one: on the device the host rule's bytes.
-fn rounded(a: std.mem.Allocator, x: anytype, published: @TypeOf(x)) !void {
+/// Every rounded matrix of the draft, one of edge values and a copy of a lane's: on the device the host rule's bytes.
+fn rounded(a: std.mem.Allocator, x: anytype) !void {
     const g = &x.graph;
     const Tensor = @TypeOf(g.fusion);
     var made: std.ArrayList([2]?Tensor) = .empty; // a weight's tensors in its row order
@@ -154,7 +154,7 @@ fn rounded(a: std.mem.Allocator, x: anytype, published: @TypeOf(x)) !void {
     for (&bits, edge) |*b, v| b.* = @intCast(@as(u32, @bitCast(v)) >> 16);
     var buffers: dense.bf16_weights.Buffers = .{};
     defer buffers.deinit(a);
-    var stage = try cuda.DeviceBuffer.alloc(x.b.d, 1024);
+    var stage = try cuda.DeviceBuffer.alloc(x.b.d, dense.nvfp4_draft.stageBytes(1154, 64));
     defer stage.free();
     var pack = try cuda.modelopt.Packer.load(x.b.d);
     defer pack.unload();
@@ -165,8 +165,10 @@ fn rounded(a: std.mem.Allocator, x: anytype, published: @TypeOf(x)) !void {
     try stage.upload(0, std.mem.sliceAsBytes(&bits));
     const w = try rounder.lane(l, 2, 64);
     try same(arena.allocator(), x.b.d, w, std.mem.sliceAsBytes(&bits), 64);
-    const loaded = published.ops.bound.get(@intFromPtr(published.graph.fusion.bytes.ptr)) orelse return error.RoundedWeights;
-    try same(arena.allocator(), x.b.d, try rounder.copy(l, loaded.lane), g.fusion.bytes, g.fusion.shape[1]);
+    var part = g.fusion; // more rows than a copy takes at a time, and not whole tiles of them
+    part.shape[0..2].* = .{ 1154, 64 };
+    part.bytes = part.bytes[0 .. 1154 * 64 * 2];
+    try same(arena.allocator(), x.b.d, try rounder.copy(l, try l.lane(&.{part}, 64)), part.bytes, 64);
     std.debug.print("--drafter-bits 4: {d} matrices hold the host rule's bytes\n", .{made.items.len + 2});
 }
 
