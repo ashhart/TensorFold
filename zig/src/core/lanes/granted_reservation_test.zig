@@ -190,14 +190,14 @@ test "keep_probes: a due probe after a grant of none keeps its drafts whatever i
     }
 }
 
-test "keep_probes: a stream granted some drafts, or never granted, is priced as without it" {
+test "keep_probes: drafts priced at none after a positive grant are asked for again, before any grant never" {
     for ([_]bool{ false, true }) |keep| {
         var s: Setup = .{};
         try s.init(.{ .plain_guard = true, .keep_probes = keep }, 2);
         defer s.deinit();
         s.history(0, 3, false, null);
         for (0..2) |i| try s.chain(i, &.{}, 0.01);
-        for (0..12) |_| try t.expectEqualSlices(i64, &.{ 0, 0 }, try s.budgets());
+        for (1..13) |round| try t.expectEqualSlices(i64, &.{ if (keep and round == 8) 2 else 0, 0 }, try s.budgets());
     }
 }
 
@@ -409,4 +409,151 @@ fn zeroThenPositive(seed: ?u64) !void {
 
 test "granted depths over a zero-row interval: no hold or proposal while none fits, then a bounded one, tokens as plain" {
     for ([_]?u64{ null, 1234 }) |seed| try zeroThenPositive(seed);
+}
+
+/// The rounds of the next `n` in which stream 0 reserves drafts, each with `want`.
+fn asks(s: *Setup, n: usize, want: i64, out: []usize) ![]usize {
+    var k: usize = 0;
+    for (1..n + 1) |round| {
+        const d = (try s.budgets())[0];
+        for (s.out[1..s.n]) |o| try t.expectEqual(d, o);
+        if (d == 0) continue;
+        try t.expectEqual(want, d);
+        out[k] = round;
+        k += 1;
+    }
+    return out[0..k];
+}
+
+fn rechain(s: *Setup, chance: f64) !void {
+    s.streams[0].draft_chances.clearRetainingCapacity();
+    try s.chain(0, &.{}, chance);
+}
+
+test "keep_probes: drafts priced at none wait as long whatever the last grant was" {
+    const Case = struct { granted: u32, short: bool = false, guard: bool = true, want: i64 = 2, rounds: []const usize };
+    const cases = [_]Case{
+        .{ .granted = 0, .rounds = &.{ 8, 24, 56, 120 } },
+        .{ .granted = 3, .rounds = &.{ 8, 24, 56, 120 } }, // the verify kept drafts, only the next block does not pay
+        .{ .granted = 1, .short = true, .want = 1, .rounds = &.{ 8, 24, 56, 120 } }, // the grant's own depth binds
+        .{ .granted = 3, .guard = false, .rounds = &.{} },
+    };
+    for (cases) |c| {
+        var s: Setup = .{};
+        try s.init(.{ .plain_guard = c.guard, .keep_probes = true }, 1);
+        defer s.deinit();
+        s.history(0, c.granted, c.short, if (c.granted > 0) 0.9 else null);
+        try s.chain(0, &.{}, 0.01);
+        var got: [200]usize = undefined;
+        try t.expectEqualSlices(usize, c.rounds, try asks(&s, 200, c.want, &got));
+    }
+}
+
+test "keep_probes: a probe whose verify grants none leaves the doubled wait running" {
+    var s: Setup = .{};
+    try s.init(.{ .plain_guard = true, .keep_probes = true }, 1);
+    defer s.deinit();
+    s.history(0, 1, true, 0.4);
+    try s.chain(0, &.{}, 0.01);
+    var got: [60]usize = undefined;
+    try t.expectEqualSlices(usize, &.{8}, try asks(&s, 8, 1, &got));
+    s.history(0, 0, false, null);
+    try t.expectEqualSlices(usize, &.{ 16, 48 }, try asks(&s, 50, 2, &got));
+}
+
+test "keep_probes: a round whose tokens are forced neither adds to the wait nor starts it over" {
+    var s: Setup = .{};
+    try s.init(.{ .plain_guard = true, .keep_probes = true }, 1);
+    defer s.deinit();
+    s.history(0, 3, false, 2.7);
+    try s.chain(0, &.{}, 0.01);
+    var got: [20]usize = undefined;
+    try t.expectEqualSlices(usize, &.{}, try asks(&s, 5, 2, &got));
+    try s.streams[0].force.append(a, 7);
+    try t.expectEqualSlices(usize, &.{}, try asks(&s, 9, 2, &got));
+    s.streams[0].force.clearRetainingCapacity();
+    try t.expectEqualSlices(usize, &.{3}, try asks(&s, 10, 2, &got));
+}
+
+test "keep_probes: a stream that ends before the depth rule kept anything for it reserves none" {
+    var s: Setup = .{};
+    try s.init(.{ .plain_guard = true, .keep_probes = true }, 2);
+    defer s.deinit();
+    s.history(0, 1, true, null);
+    s.streams[0].finished = true;
+    try s.chain(1, &.{}, 0.9);
+    const got = try s.budgets();
+    try t.expect(s.streams[0].depth == null and got[0] == 0 and got[1] > 0);
+}
+
+test "keep_probes: a reservation that pays, or a lone round's grant, starts the wait over for the next stop" {
+    const Way = enum { pays, lone };
+    for ([_]Way{ .pays, .lone }) |way| for ([_]u32{ 0, 3 }) |after| {
+        var s: Setup = .{};
+        try s.init(.{ .plain_guard = true, .keep_probes = true }, 1);
+        defer s.deinit();
+        s.history(0, 3, false, 2.7);
+        try s.chain(0, &.{}, 0.01);
+        var got: [60]usize = undefined;
+        try t.expectEqualSlices(usize, &.{ 8, 24 }, try asks(&s, 30, 2, &got)); // six rounds into a wait of 32
+        if (way == .pays) {
+            try rechain(&s, 0.9);
+            try t.expectEqualSlices(i64, &.{4}, try s.budgets());
+            try rechain(&s, 0.01);
+        } else {
+            var who = win.who(&s.streams[0]);
+            var none: u8 = 0;
+            const No = struct {
+                fn copy(_: *anyopaque, _: *const lanes.depth.Who) bool {
+                    return false;
+                }
+            };
+            try t.expectEqual(@as(i64, 4), try s.e.rule.headDepth(&who, null, .{ .ptr = &none, .copy = No.copy }));
+        }
+        s.history(0, after, false, if (after > 0) 2.7 else null);
+        try t.expectEqualSlices(usize, &.{ 8, 24 }, try asks(&s, 30, 2, &got));
+    };
+}
+
+test "keep_probes: drafts the hold price turns down are asked for again once the wait has run" {
+    const Case = struct { keep: bool = true, guard: bool = true, sampled: bool = false, chance: f64 = 0.9, rounds: []const usize };
+    const cases = [_]Case{
+        .{ .rounds = &.{ 8, 24, 56, 120 } }, // the verify pays for the drafts, their hold pass does not
+        .{ .chance = 0.01, .rounds = &.{ 8, 24, 56, 120 } }, // nor does the verify: the probe is not priced as a grant
+        .{ .sampled = true, .rounds = &.{ 8, 24, 56, 88, 120 } }, // a sampled stream beside another waits 32 rounds at most
+        .{ .keep = false, .rounds = &.{} },
+        .{ .guard = false, .rounds = &.{} },
+    };
+    for (cases) |c| {
+        var s: Setup = .{};
+        try s.init(.{ .plain_guard = c.guard, .hold_ms = 1000, .keep_probes = c.keep }, 2);
+        defer s.deinit();
+        for (0..2) |i| {
+            if (c.sampled) s.streams[i].sampling = .{ .seed = 7, .temperature = 0.8 };
+            s.history(i, 3, false, 2.7);
+            try s.chain(i, &.{}, c.chance);
+        }
+        var got: [128]usize = undefined;
+        try t.expectEqualSlices(usize, c.rounds, try asks(&s, 128, 2, &got));
+    }
+}
+
+test "keep_probes: a hold that pays again starts the wait over, and a turned-down probe takes no row past its drafts" {
+    var s: Setup = .{};
+    try s.init(.{ .plain_guard = true, .hold_ms = 1000, .keep_probes = true }, 1);
+    defer s.deinit();
+    s.history(0, 3, false, 2.7);
+    try s.chain(0, &.{}, 0.9);
+    var got: [60]usize = undefined;
+    try t.expectEqualSlices(usize, &.{ 8, 24 }, try asks(&s, 30, 2, &got)); // six rounds into a wait of 32
+    s.holds[0].ms = 1;
+    try t.expectEqualSlices(i64, &.{4}, try s.budgets());
+    s.holds[0].ms = 1000;
+    try t.expectEqualSlices(usize, &.{ 8, 24 }, try asks(&s, 30, 2, &got));
+    var one: Setup = .{};
+    try one.init(.{ .batch_rows = 2, .plain_guard = true, .hold_ms = 1000, .keep_probes = true }, 1);
+    defer one.deinit();
+    one.history(0, 3, false, 2.7);
+    try one.chain(0, &.{}, 0.9);
+    try t.expectEqualSlices(usize, &.{8}, try asks(&one, 12, 1, &got));
 }
