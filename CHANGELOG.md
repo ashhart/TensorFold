@@ -30,6 +30,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Split Ling Metal sparse window attention into three ordered bit-exact steps (+2.28% on M5 Ultra) (#12793)
 
+- dsv41 Metal: stream FP8 Engram rows from language_model shards with plural scales (#12387).
+
 - Save DeepSeek V4.1 Metal prompt cache on release when the final linear window kept all rows (#12765)
 
 - Enable world-4 default CUDA admission for DeepSeek-V4.1-Flash-1214 release weights while keeping TFQ world-4 refusal (#11774)
