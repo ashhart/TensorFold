@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: enable weight-first sm_90+ PDL on Affine4 split-K and GLM Q4 draft head kernels (#13136).
+
 - CUDA: add evict-first weight streaming and coherent PDL across EXL3, TFQ3, Hy4 iHC, and NeMo audio kernels (#13135).
 
 - Server: skip session-park sweeps during model hot-switch and synchronize engine swap (#13132).
