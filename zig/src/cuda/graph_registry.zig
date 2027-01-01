@@ -1,4 +1,4 @@
-//! The graph caches' counts as other threads read them (/health): fixed slots under one lock, each name copied in.
+//! The graph caches' counts as other threads read them (/health): lock-free per-slot publish, locked lifecycle.
 
 const std = @import("std");
 
@@ -18,7 +18,42 @@ pub const Snapshot = struct {
     }
 };
 
-const Slot = struct { taken: bool = false, snap: Snapshot = .{} };
+const AtomicCounts = struct {
+    held: std.atomic.Value(u32) = .init(0),
+    captured: std.atomic.Value(u64) = .init(0),
+    replayed: std.atomic.Value(u64) = .init(0),
+    eager: std.atomic.Value(u64) = .init(0),
+    floor_hits: std.atomic.Value(u64) = .init(0),
+    under: std.atomic.Value(bool) = .init(false),
+
+    fn store(self: *AtomicCounts, c: Counts) void {
+        self.held.store(c.held, .release);
+        self.captured.store(c.captured, .release);
+        self.replayed.store(c.replayed, .release);
+        self.eager.store(c.eager, .release);
+        self.floor_hits.store(c.floor_hits, .release);
+        self.under.store(c.under, .release);
+    }
+
+    fn load(self: *const AtomicCounts) Counts {
+        return .{
+            .held = self.held.load(.acquire),
+            .captured = self.captured.load(.acquire),
+            .replayed = self.replayed.load(.acquire),
+            .eager = self.eager.load(.acquire),
+            .floor_hits = self.floor_hits.load(.acquire),
+            .under = self.under.load(.acquire),
+        };
+    }
+};
+
+const Slot = struct {
+    taken: bool = false,
+    name_buf: [name_max]u8 = undefined,
+    name_len: u8 = 0,
+    seq: std.atomic.Value(u64) = .init(0),
+    counts: AtomicCounts = .{},
+};
 
 var slots: [8]Slot = @splat(.{});
 var mutex: std.atomic.Mutex = .unlocked;
@@ -39,24 +74,46 @@ pub fn claim(name_text: []const u8) ?usize {
     defer mutex.unlock();
     for (&slots, 0..) |*s, i| if (!s.taken) {
         const n = @min(name_text.len, name_max);
-        s.* = .{ .taken = true };
-        @memcpy(s.snap.name_buf[0..n], name_text[0..n]);
-        s.snap.name_len = @intCast(n);
+        s.taken = true;
+        @memcpy(s.name_buf[0..n], name_text[0..n]);
+        s.name_len = @intCast(n);
+        s.counts.store(.{});
+        s.seq.store(0, .release);
         return i;
     };
     return null;
 }
 
+/// Lock-free per-slot seqlock write by the slot's single owner cache; zero global mutex contention per step.
 pub fn publish(i: usize, c: Counts) void {
-    lock();
-    defer mutex.unlock();
-    slots[i].snap.counts = c;
+    const s = &slots[i];
+    const v = s.seq.load(.monotonic);
+    _ = s.seq.swap(v +% 1, .acq_rel);
+    s.counts.store(c);
+    s.seq.store(v +% 2, .release);
 }
 
 pub fn release(i: usize) void {
     lock();
     defer mutex.unlock();
-    slots[i] = .{};
+    const s = &slots[i];
+    s.taken = false;
+    s.name_len = 0;
+    s.counts.store(.{});
+    s.seq.store(0, .release);
+}
+
+fn readConsistent(s: *const Slot) Counts {
+    while (true) {
+        const s1 = s.seq.load(.acquire);
+        if ((s1 & 1) != 0) {
+            std.Thread.yield() catch {};
+            continue;
+        }
+        const c = s.counts.load();
+        const s2 = s.seq.load(.acquire);
+        if (s1 == s2) return c;
+    }
 }
 
 /// The slots in use, at most `out.len`; returns how many it filled. Each copy is one cache's name and counts.
@@ -67,10 +124,10 @@ pub fn snapshots(out: []Snapshot) usize {
     for (&slots) |*s| {
         if (n == out.len) break;
         if (!s.taken) continue;
-        out[n].name_buf = s.snap.name_buf;
-        out[n].name_len = s.snap.name_len;
+        out[n].name_buf = s.name_buf;
+        out[n].name_len = s.name_len;
         if (reading) |f| f();
-        out[n].counts = s.snap.counts;
+        out[n].counts = readConsistent(s);
         n += 1;
     }
     return n;
@@ -138,4 +195,55 @@ test "a long name is cut to name_max and the copy outlives the caller's buffer" 
     try std.testing.expectEqual(@as(usize, 1), snapshots(&out));
     const want: [name_max]u8 = @splat('n');
     try std.testing.expectEqualStrings(&want, out[0].name());
+}
+
+test "lock-free publish never contends with snapshots and never exposes torn counts" {
+    const t = std.testing;
+    const Ctx = struct {
+        var saw_contended: std.atomic.Value(bool) = .init(false);
+        var stop: std.atomic.Value(bool) = .init(false);
+        fn onContended() void {
+            saw_contended.store(true, .release);
+        }
+        fn writer(slot: usize) void {
+            var k: u64 = 1;
+            while (!stop.load(.acquire)) : (k += 1) {
+                publish(slot, .{
+                    .held = @intCast(k & 0xffff),
+                    .captured = k,
+                    .replayed = k * 3,
+                    .eager = k * 5,
+                    .floor_hits = k * 7,
+                    .under = (k & 1) != 0,
+                });
+            }
+        }
+    };
+    const slot = claim("seqlock").?;
+    defer release(slot);
+    Ctx.saw_contended.store(false, .release);
+    Ctx.stop.store(false, .release);
+    contended = Ctx.onContended;
+    defer contended = null;
+    const th = try std.Thread.spawn(.{}, Ctx.writer, .{slot});
+    var joined = false;
+    defer if (!joined) {
+        Ctx.stop.store(true, .release);
+        th.join();
+    };
+    var out: [8]Snapshot = undefined;
+    for (0..2000) |_| {
+        const n = snapshots(&out);
+        try t.expectEqual(@as(usize, 1), n);
+        const c = out[0].counts;
+        try t.expectEqual(@as(u32, @intCast(c.captured & 0xffff)), c.held);
+        try t.expectEqual(c.captured * 3, c.replayed);
+        try t.expectEqual(c.captured * 5, c.eager);
+        try t.expectEqual(c.captured * 7, c.floor_hits);
+        try t.expectEqual((c.captured & 1) != 0, c.under);
+    }
+    Ctx.stop.store(true, .release);
+    th.join();
+    joined = true;
+    try t.expect(!Ctx.saw_contended.load(.acquire));
 }
