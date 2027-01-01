@@ -1,6 +1,6 @@
 //! Isolated Metal FITQ storage, arithmetic and source contracts on hosts without a GPU.
 const std = @import("std");
-pub fn steps(b: *std.Build, all: *std.Build.Step) *std.Build.Step {
+pub fn steps(b: *std.Build, engine: *std.Build.Module, all: *std.Build.Step) *std.Build.Step {
     const step = b.step("test-metal-fitq-host", "Metal FITQ 1.0 file tiles, FP32 oracle, dispatch and residency contracts");
     all.dependOn(step);
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
@@ -51,6 +51,19 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) *std.Build.Step {
         exact_run.setCwd(b.path("."));
         exact_step.dependOn(&exact_run.step);
         step.dependOn(&exact_run.step);
+
+        // Exact CPU reference tests run here as a host root, without Metal.
+        const ref_root = b.createModule(.{
+            .root_source_file = b.path("zig/tests/contract/metal_fitq2_exact_nax_ref.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{.{ .name = "tensorfold", .module = engine }},
+        });
+        const ref_run = b.addRunArtifact(b.addTest(.{ .root_module = ref_root, .filters = &.{"FITQ2 exact math"} }));
+        ref_run.setCwd(b.path("."));
+        exact_step.dependOn(&ref_run.step);
+        step.dependOn(&ref_run.step);
     }
     return step;
 }

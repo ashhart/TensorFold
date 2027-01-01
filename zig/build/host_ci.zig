@@ -138,6 +138,7 @@ const linux_fast = [_][]const u8{
     "test-metal-fitq-host",
     "test-fitq2-host",
     "test-metal-fitq2-host",
+    "test-metal-fitq2-exact-nax-host",
     "test-qwen4-metal-fitq-host",
     "test-tokenizer-host",
     "test-dist-metal-std-host",

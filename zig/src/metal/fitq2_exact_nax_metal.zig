@@ -277,6 +277,7 @@ pub fn encodeDenseDecode(
     a: ExactArgs,
 ) Error!void {
     try validateDenseArgs(a, false);
+    _ = std.math.mul(u32, a.m, a.n) catch return Error.InvalidShape;
     if (a.m > max_decode_rows) return Error.InvalidShape;
     const wb = try weightBytes(a.n, a.k, a.code);
     const mk = try checkedMul(a.m, a.k);
@@ -412,6 +413,7 @@ pub fn encodeMoeDecode(
     a: MoeExactArgs,
 ) Error!void {
     try validateMoeArgs(a, false);
+    _ = std.math.mul(u32, a.top_k, a.n) catch return Error.InvalidShape;
     const eb = try moeExpertBytes(a.n, a.k);
     const wb = try checkedMul(eb, a.num_experts);
     const tk: usize = a.top_k;

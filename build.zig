@@ -266,7 +266,7 @@ pub fn build(b: *std.Build) void {
         b.step("test-step5-host", "Step-5 portable geometry and shared verify recordings").dependOn(@import("zig/build/step5_host.zig").recordingTests(b));
         break :blk mods;
     };
-    @import("zig/build/metal_fitq_host.zig").compile(b, fitq_mods.metal, fitq_mods.engine, fitq_mods.sources, @import("zig/build/metal_fitq_host.zig").steps(b, test_step));
+    @import("zig/build/metal_fitq_host.zig").compile(b, fitq_mods.metal, fitq_mods.engine, fitq_mods.sources, @import("zig/build/metal_fitq_host.zig").steps(b, fitq_mods.engine, test_step));
     @import("zig/build/metal_fitq2_host.zig").compile(b, fitq_mods.metal, fitq_mods.sources, contract_build.module(b, fitq_mods.metal.resolved_target orelse b.graph.host, .debug), @import("zig/build/metal_fitq2_host.zig").steps(b, test_step));
     @import("zig/build/glm_tfq3_host.zig").compileSteps(b, fitq_mods.metal, fitq_mods.engine);
     @import("zig/build/h3_host.zig").tests(b, target, test_step);

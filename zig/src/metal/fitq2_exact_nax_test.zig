@@ -110,6 +110,20 @@ test "FITQ2 EXACT NAX huge u32 dimensions reject with InvalidShape" {
     try std.testing.expectEqual(@as(usize, 0), enc.calls);
 }
 
+test "FITQ2 EXACT NAX dense split-K reduction count overflow rejects before dispatch" {
+    var enc = MockEnc{};
+    const a = exact.ExactArgs{ .m = 4, .n = 1 << 30, .k = 16, .code = exact.plain8_code, .slices = 3, .split_k = 2, .top_k = 1, .flags = 0 };
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeDenseDecode(&enc, 1, 2, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, 0x70000, 0x80000, a));
+    try std.testing.expectEqual(@as(usize, 0), enc.calls);
+}
+
+test "FITQ2 EXACT NAX MoE split-K reduction count overflow rejects before dispatch" {
+    var enc = MockEnc{};
+    const a = exact.MoeExactArgs{ .m = 4, .n = 1 << 30, .k = 16, .top_k = 4, .num_experts = 4, .slices = 3, .split_k = 2, .flags = 0 };
+    try std.testing.expectError(exact.Error.InvalidShape, exact.encodeMoeDecode(&enc, 1, 2, 0x100000, 0x200000, 0x300000, 0x400000, 0x500000, 0x600000, 0x700000, 0x800000, 0x900000, a));
+    try std.testing.expectEqual(@as(usize, 0), enc.calls);
+}
+
 test "FITQ2 EXACT NAX shader symbol boundary and negative mutations" {
     const dsrc = sources.core_fitq2_exact_nax;
     const msrc = sources.core_fitq2_exact_nax_moe;
