@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- build: install the grammar shared library beside dev server binaries
+
 - CUDA CI: add MoE grouped-launch audit tool across model families (#13056).
 
 - CUDA CI: add Blackwell sm_120 and DGX Spark GB10 sm_121 SM geometry audit tool (#13054).
