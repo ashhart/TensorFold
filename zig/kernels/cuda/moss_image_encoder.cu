@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "common/l2_policy.cuh"
 #include "common/reduce.cuh"
 
 namespace tf_me {
@@ -21,9 +22,11 @@ __device__ __forceinline__ float sigmoid(float x) { return __fdiv_rn(1.0f, 1.0f 
 using namespace tf_me;
 
 // y = bf16(x rsqrt(mean(x^2) + eps) (1 + w)) in fp32 (Qwen3.5's zero-centered RMSNorm); a block of 256 a row.
-extern "C" __global__ void __launch_bounds__(256) tf_me_norm(const bf16* __restrict__ X, const bf16* __restrict__ W,
+extern "C" __global__ void __launch_bounds__(256) tf_me_norm(const bf16* X, const bf16* __restrict__ W,
                                                              bf16* __restrict__ Y, int width, int in_stride,
                                                              int out_stride, float eps) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   __shared__ float part[8];
   const bf16* x = X + (size_t)blockIdx.x * in_stride;
   bf16* y = Y + (size_t)blockIdx.x * out_stride;
@@ -35,10 +38,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_me_norm(const bf16* __restr
 }
 
 // 256-wide heads to [heads, rows, 256], normed and the first 64 channels turned by CS, SN (else copied); a warp a head.
-extern "C" __global__ void __launch_bounds__(256) tf_me_head(const bf16* __restrict__ X, const bf16* __restrict__ W,
-                                                             const float* __restrict__ CS, const float* __restrict__ SN,
+extern "C" __global__ void __launch_bounds__(256) tf_me_head(const bf16* X, const bf16* __restrict__ W,
+                                                             const float* CS, const float* SN,
                                                              bf16* __restrict__ Y, int rows, int heads, int in_stride,
                                                              int head_stride, float eps, int normed) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int r = blockIdx.x, h = blockIdx.y * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
   if (h >= heads) return;
   const size_t from = (size_t)r * in_stride + (size_t)h * head_stride + lane * 8;
@@ -74,9 +79,11 @@ extern "C" __global__ void __launch_bounds__(256) tf_me_head(const bf16* __restr
 }
 
 // o [rows, heads * 256] = causal softmax(q k^T scale) v in fp32, keys in order; a block a query row and head.
-extern "C" __global__ void __launch_bounds__(256) tf_me_attention(const bf16* __restrict__ Q, const bf16* __restrict__ K,
-                                                                  const bf16* __restrict__ V, bf16* __restrict__ O,
+extern "C" __global__ void __launch_bounds__(256) tf_me_attention(const bf16* Q, const bf16* K,
+                                                                  const bf16* V, bf16* __restrict__ O,
                                                                   int rows, int heads, int kv_heads, float scale) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   __shared__ float part[8];
   const int t = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
   const int group = heads / kv_heads, kvh = h / group;
@@ -95,8 +102,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_me_attention(const bf16* __
 }
 
 // o = bf16(a bf16(sigmoid(g))): the attention rows gated by the second half of each 512-wide q_proj head.
-extern "C" __global__ void __launch_bounds__(256) tf_me_gate(const bf16* __restrict__ A, const bf16* __restrict__ QG,
+extern "C" __global__ void __launch_bounds__(256) tf_me_gate(const bf16* A, const bf16* QG,
                                                              bf16* __restrict__ O, int width) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int row = blockIdx.y, col = blockIdx.x * 256 + threadIdx.x;
   if (col >= width) return;
   const size_t i = (size_t)row * width + col;
@@ -105,8 +114,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_me_gate(const bf16* __restr
 }
 
 // o = bf16(bf16(silu(g)) u): the MLP's product.
-extern "C" __global__ void __launch_bounds__(256) tf_me_silu_mul(const bf16* __restrict__ G, const bf16* __restrict__ U,
+extern "C" __global__ void __launch_bounds__(256) tf_me_silu_mul(const bf16* G, const bf16* U,
                                                                  bf16* __restrict__ O, int width) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int row = blockIdx.y, col = blockIdx.x * 256 + threadIdx.x;
   if (col >= width) return;
   const size_t i = (size_t)row * width + col;
@@ -115,8 +126,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_me_silu_mul(const bf16* __r
 }
 
 // y = bf16(silu(bf16(the 4-tap causal depthwise conv of x))) by channel, the taps in order, rows before 0 zero.
-extern "C" __global__ void __launch_bounds__(256) tf_me_conv(const bf16* __restrict__ X, const bf16* __restrict__ W,
+extern "C" __global__ void __launch_bounds__(256) tf_me_conv(const bf16* X, const bf16* __restrict__ W,
                                                              bf16* __restrict__ Y, int width) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int row = blockIdx.y, col = blockIdx.x * 256 + threadIdx.x;
   if (col >= width) return;
   float s = 0.0f;
@@ -129,12 +142,14 @@ extern "C" __global__ void __launch_bounds__(256) tf_me_conv(const bf16* __restr
 }
 
 // The DeltaNet's fp32 inputs: q, k L2-normed (q scaled), beta = bf16(sigmoid(b)), g = -exp(A_log) softplus(a + dt).
-extern "C" __global__ void __launch_bounds__(256) tf_me_gdn_prep(const bf16* __restrict__ MIX, const bf16* __restrict__ A,
-                                                                 const bf16* __restrict__ B, const bf16* __restrict__ A_LOG,
+extern "C" __global__ void __launch_bounds__(256) tf_me_gdn_prep(const bf16* MIX, const bf16* A,
+                                                                 const bf16* B, const bf16* __restrict__ A_LOG,
                                                                  const bf16* __restrict__ DT_BIAS, float* __restrict__ QN,
                                                                  float* __restrict__ KN, float* __restrict__ G,
                                                                  float* __restrict__ BETA, int rows, int kheads, int vheads,
                                                                  int mix_stride, float scale) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int r = blockIdx.x, h = blockIdx.y * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
   if (h >= kheads) return;
   const size_t row = (size_t)r * mix_stride;
@@ -168,10 +183,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_me_gdn_prep(const bf16* __r
 }
 
 // S = S exp(g); d = (v - S^T k) beta; S += k d^T; o = S^T q over the rows in order, a thread a value column in fp32.
-extern "C" __global__ void __launch_bounds__(128) tf_me_gdn(const float* __restrict__ QN, const float* __restrict__ KN,
-                                                            const bf16* __restrict__ MIX, const float* __restrict__ G,
-                                                            const float* __restrict__ BETA, bf16* __restrict__ OUT,
+extern "C" __global__ void __launch_bounds__(128) tf_me_gdn(const float* QN, const float* KN,
+                                                            const bf16* MIX, const float* G,
+                                                            const float* BETA, bf16* __restrict__ OUT,
                                                             int rows, int kheads, int vheads, int mix_stride) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   __shared__ float kq[256];
   const int h = blockIdx.x, j = threadIdx.x;
   const int per = vheads / kheads, kh = h / per;
@@ -205,9 +222,11 @@ extern "C" __global__ void __launch_bounds__(128) tf_me_gdn(const float* __restr
 }
 
 // y = bf16(bf16(w bf16(x rsqrt(mean x^2 + eps))) silu(z)) over each 128-wide head; a warp a row and head.
-extern "C" __global__ void __launch_bounds__(256) tf_me_gated_norm(const bf16* __restrict__ X, const bf16* __restrict__ Z,
+extern "C" __global__ void __launch_bounds__(256) tf_me_gated_norm(const bf16* X, const bf16* Z,
                                                                    const bf16* __restrict__ W, bf16* __restrict__ Y,
                                                                    int width, float eps) {
+  tf_common::pdl_launch();
+  tf_common::pdl_wait();
   const int r = blockIdx.x, h = blockIdx.y * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
   if (h * 128 >= width) return;
   const size_t at = (size_t)r * width + h * 128 + lane * 4;

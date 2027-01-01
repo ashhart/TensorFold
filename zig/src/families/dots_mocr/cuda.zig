@@ -21,6 +21,7 @@ pub fn ownPrompts(gpa: std.mem.Allocator) !std.json.Parsed(OwnPrompts) {
 }
 
 test {
+    _ = kernels;
     std.testing.refAllDecls(tower_weights);
     std.testing.refAllDecls(tower);
     _ = @import("cuda_tower_test.zig");

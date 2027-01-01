@@ -67,15 +67,24 @@ pub fn admitDevice(ctx: *const cuda.Context, context: usize) !void {
         return error.NanbeigeRequiresGB10;
 }
 
+/// Whether the active context's device supports Hopper+ programmatic dependent launches (sm_90+).
+pub fn dependentLaunches(d: *const cuda.Driver) bool {
+    var dev: cuda.abi.Device = 0;
+    var major: c_int = 0;
+    if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+    return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+}
+
 pub const Kernels = struct {
     mod: cuda.Module,
     rope: cuda.Function,
+    pdl: bool = false,
 
     pub fn load(ctx: *const cuda.Context) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var mod = try cuda.Module.load(ctx.d, cuda.kernels.dots_mocr);
         errdefer mod.unload();
-        return .{ .mod = mod, .rope = try mod.function("tf_dense_qkv_rope_128") };
+        return .{ .mod = mod, .rope = try mod.function("tf_dense_qkv_rope_128"), .pdl = dependentLaunches(ctx.d) };
     }
 
     pub fn deinit(k: *Kernels) void {
@@ -84,7 +93,7 @@ pub const Kernels = struct {
 
     fn rotate(k: *const Kernels, p: P) !void {
         const x = p.m.s;
-        try dense.rope.qkv128(k.rope, p.s, x.acc, null, p.m.inv, x.pos, x.q, x.kv, p.rows, c.heads, c.kv_heads);
+        try dense.rope.qkv128Pdl(k.rope, p.s, x.acc, null, p.m.inv, x.pos, x.q, x.kv, p.rows, c.heads, c.kv_heads, k.pdl);
     }
 };
 
@@ -341,4 +350,56 @@ test "Nanbeige times shared DFlash2 rounds only once the target pool is attached
     try x.reserve(1);
     try std.testing.expect(x.inner.lone_only);
     try std.testing.expectError(error.NoPages, x.reserve(4));
+}
+
+test "Nanbeige CUDA Kernels: Hopper+ PDL gate and rotary launch attribute dispatch" {
+    const abi = cuda.abi;
+    const Mock = struct {
+        var ctx_res: abi.Result = abi.success;
+        var major: c_int = 8;
+        var plain: usize = 0;
+        var pdl_ex: usize = 0;
+        fn ctxDev(dev: *abi.Device) callconv(.c) abi.Result {
+            dev.* = 0;
+            return ctx_res;
+        }
+        fn devAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+            out.* = if (attr == .compute_capability_major) major else 0;
+            return abi.success;
+        }
+        fn plainFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            plain += 1;
+            return abi.success;
+        }
+        fn exFn(cfg_l: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            if (cfg_l.attrs) |attrs| for (attrs[0..cfg_l.num_attrs]) |at| {
+                if (at.id == .programmatic_stream_serialization and at.value.int == 1) pdl_ex += 1;
+            };
+            return abi.success;
+        }
+    };
+    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuCtxGetDevice = Mock.ctxDev;
+    d.api.cuDeviceGetAttribute = Mock.devAttr;
+    d.api.cuLaunchKernel = Mock.plainFn;
+    d.api.cuLaunchKernelEx = Mock.exFn;
+    Mock.ctx_res = abi.success;
+    Mock.major = 8;
+    try std.testing.expect(!dependentLaunches(&d));
+    Mock.major = 12;
+    try std.testing.expect(dependentLaunches(&d));
+    Mock.ctx_res = abi.error_not_ready;
+    try std.testing.expect(!dependentLaunches(&d));
+
+    const f: cuda.Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    var k: Kernels = .{ .mod = .{ .d = &d, .handle = null }, .rope = f };
+    try std.testing.expect(!k.pdl);
+    Mock.plain = 0;
+    Mock.pdl_ex = 0;
+    try dense.rope.qkv128Pdl(k.rope, s, 1, null, 2, 3, 4, 5, 4, c.heads, c.kv_heads, k.pdl);
+    k.pdl = true;
+    try dense.rope.qkv128Pdl(k.rope, s, 1, null, 2, 3, 4, 5, 4, c.heads, c.kv_heads, k.pdl);
+    try std.testing.expectEqual(@as(usize, 1), Mock.plain);
+    try std.testing.expectEqual(@as(usize, 1), Mock.pdl_ex);
 }
