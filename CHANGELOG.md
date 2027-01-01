@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add River1 Day-0 Phase-1 config parser, 2,949-tensor layout validation, and host test suite (#13008)
+
 - Re-probe shared draft backoff when hold pricing rejects a previously positive reservation (#12802)
 
 - CUDA UTQ: share fused dense descriptor planner and enforce shared-memory launch guards before `cuLaunchKernel` (Refs #6939, #13033).
