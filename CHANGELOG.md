@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Dispatch mixed Qwen4 UTQ expert rates in one grid and reuse dense weight tiles across decode rows on SM120 CUDA (#12882).
+
 - qwen4(cuda): fuse prompt attention residual writeback with next MLP HC norm on GB10 (`tf_q4wide_hc_norm`) (#8509, @jschmied)
 
 - Build zig_cache_restat test fixtures for Zig baseline CPU so cache keys stay deterministic across heterogeneous cores (#12951)
@@ -128,7 +130,6 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
-- Qwen4 CUDA (UTQ): dispatch mixed per-expert rates in one SM120 grid and reuse dense CB2/R12 weight tiles across decode rows (#12882).
 
 ## 1.5.2
 
