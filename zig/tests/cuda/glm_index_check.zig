@@ -177,13 +177,113 @@ pub fn run(gpu: check.Gpu) !void {
     }
     std.debug.print("glm_index_pools paths: whole row {d}, candidates {d}, whole row after the candidates missed {d}\n", .{ paths[0], paths[1], paths[2] });
     try check.expect(paths[0] > 0 and paths[1] > 0 and paths[2] > 0, "glm-index-check: the whole-row, candidate and retry paths must all occur", .{});
+    fails += try long(gpu, s, ops, &ks, &idx, rand);
     fails += try decode(gpu, s, ops, &ks, &idx, rand);
     std.debug.print("decode select paths: whole row {d}, candidates {d}, whole row after the candidates missed {d}, ties at the floor {d}\n", .{ dpaths[0], dpaths[1], dpaths[2], dpaths[3] });
     try check.expect(dpaths[0] > 0 and dpaths[1] > 0 and dpaths[2] > 0 and dpaths[3] > 0, "glm-index-check: the decode select's four paths must all occur", .{});
     std.debug.print("decode scores on glm_index_scores: {d} of {d} windows\n", .{ dscored, dcases.len });
     try check.expect(dscored > 0, "glm-index-check: a decode window's scores must take glm_index_scores", .{});
     try check.expect(fails == 0, "glm-index-check: {d} buffers differ", .{fails});
-    check.pass("glm-index-check: scores, pools and token lists byte-equal at {d} cases, tied scores through both selects; the decode select at {d} windows", .{ cases.len, dcases.len });
+    check.pass("glm-index-check: scores, pools and token lists byte-equal at {d} cases, tied scores through both selects; GLM-5.4's picks at {d} long chunks; the decode select at {d} windows", .{ cases.len, lcases.len, dcases.len });
+}
+
+/// A prompt chunk of GLM-5.4's (a key a position, 2,048 picks, roped) and the rows a launch takes of it.
+const LCase = struct { pos: usize, rows: usize, block: usize };
+const lcases = [_]LCase{
+    .{ .pos = 262144 - 2048, .rows = 2047, .block = 512 }, // the last whose bucket is 262,144 keys
+    .{ .pos = 300000, .rows = 2048, .block = 256 },
+    .{ .pos = 700416, .rows = 2048, .block = 128 },
+    .{ .pos = 900000, .rows = 513, .block = 128 }, // one row in the last block
+    .{ .pos = (1 << 20) - 2048, .rows = 2048, .block = 64 }, // a 1M window's last chunk: every key it holds
+};
+
+/// GLM-5.4's index at long windows: the query rows, their weights beside a key as the engine lays them, and the keys.
+const Long = struct {
+    idx: *const glm.index.Kernels,
+    s: cuda.Stream,
+    q: u64,
+    w: u64,
+    keys: u64,
+    ats: u64, // a position for every 64th row
+    g: sp.Geometry,
+
+    const heads = 32;
+    const stride = d + heads;
+
+    /// The picks of `c`'s rows, `block` of them a launch.
+    fn picks(l: Long, c: LCase, np: usize, block: usize, scores: u64, out: u64) !void {
+        const scale: f32 = @floatCast(std.math.pow(f64, d, -0.5));
+        var a: usize = 0;
+        while (a < c.rows) : (a += block) {
+            const n = @min(block, c.rows - a);
+            const at = l.ats + a / 64 * 4;
+            const nb = (c.pos + a + n + 63) / 64; // every key its last row sees
+            const w = l.w + (a * stride + d) * 2;
+            try l.idx.scores(l.s, l.q + a * heads * d * 2, w, stride, l.keys, scores, at, n, np, nb, scale, sp.headScale(heads), heads, 0, 0, l.g);
+            try l.idx.pools(l.s, scores, out + a * l.g.topk * 8, at, n, np, 0, l.g);
+        }
+        try l.s.synchronize();
+    }
+};
+
+/// selectTokens' picks at long windows, in a score buffer of scoreRoom's size, against 512 rows a launch.
+fn long(gpu: check.Gpu, s: cuda.Stream, ops: cuda.Module, ks: *const glm.glue.Kernels, idx: *const glm.index.Kernels, rand: std.Random) !usize {
+    const gpa = gpu.gpa;
+    const cap = (1 << 20) + 64; // a 1M window's keys and its verify rows
+    const most = 2048;
+    const guard = 4096;
+    var bufs: Bufs = .empty;
+    defer {
+        for (bufs.items) |*b| b.free();
+        bufs.deinit(gpa);
+    }
+    const inv = cuda.mla.ropeFreqs(8e6);
+    var l: Long = .{ .idx = idx, .s = s, .q = undefined, .w = undefined, .keys = undefined, .ats = undefined, .g = .{ .pool = 1, .topk = 2048, .rope = cuda.mla.rope_width, .inv = try fromHost(gpu, &bufs, std.mem.sliceAsBytes(&inv)) } };
+    inline for (.{ &l.q, &l.w, &l.keys }, .{ most * Long.heads * d, most * Long.stride, cap * d }) |to, n| {
+        const x = try gpa.alloc(u16, n);
+        defer gpa.free(x);
+        for (x) |*v| v.* = bf16(rand.floatNorm(f32));
+        to.* = try fromHost(gpu, &bufs, std.mem.sliceAsBytes(x));
+    }
+    const room = sp.scoreRoom(most, cap) * 4;
+    const wide = try zeros(gpu, &bufs, sp.select_rows * cap * 4);
+    const scr: sp.Scratch = .{ .scores = try zeros(gpu, &bufs, room + guard), .ls = try zeros(gpu, &bufs, most * sp.select_list * 4), .li = try zeros(gpu, &bufs, most * sp.select_list * 4), .pools = try zeros(gpu, &bufs, most * l.g.topk * 8), .at = try zeros(gpu, &bufs, 4) };
+    const want = try zeros(gpu, &bufs, most * l.g.topk * 8);
+    const tokens = try zeros(gpu, &bufs, most * l.g.width() * 4);
+    const counts = try zeros(gpu, &bufs, most * 4);
+    var fails: usize = 0;
+    for (lcases) |c| {
+        const np = sp.poolBucket(c.pos, c.rows, cap, l.g);
+        try check.expect(sp.blockRows(np) == c.block, "{d} keys take {d} rows a launch, not {d}", .{ np, sp.blockRows(np), c.block });
+        var ats: [most / 64]i32 = undefined;
+        for (&ats, 0..) |*v, i| v.* = @intCast(c.pos + 64 * i);
+        l.ats = try fromHost(gpu, &bufs, std.mem.sliceAsBytes(&ats));
+        // high where a launch leaves the buffer as it was: a pick of such a key would show
+        try (cuda.DeviceBuffer{ .d = gpu.d, .ptr = scr.scores, .len = room + guard, .borrowed = true }).fill8(0x7e, null);
+        try gpu.d.synchronize();
+        var took: [2]f64 = @splat(0);
+        for (0..3) |rep| for ([_]usize{ sp.select_rows, c.block }, [_]u64{ wide, scr.scores }, [_]u64{ want, scr.pools }, &took) |block, scores, out, *t| {
+            const t0 = std.Io.Timestamp.now(gpu.io, .awake);
+            try l.picks(c, np, block, scores, out);
+            if (rep > 0) t.* += ms(t0, std.Io.Timestamp.now(gpu.io, .awake)) / 2;
+        };
+        std.debug.print("keys {d} rows {d}: {d:.2} ms at {d} rows a launch, {d:.2} ms at {d}\n", .{ np, c.rows, took[0], sp.select_rows, took[1], c.block });
+        const same_case: Case = .{ .cap = cap, .pos = c.pos, .rows = c.rows };
+        fails += try same(gpu, "timed long picks", want, scr.pools, c.rows * l.g.topk * 8, np, same_case);
+        const sets = [_]glm.glue.Set{ .{ .glue = ks, .index = idx }, .{ .glue = ks } };
+        for (sets, [_][]const u8{ "long picks", "long picks without glm_index" }) |set, what| {
+            try (cuda.DeviceBuffer{ .d = gpu.d, .ptr = scr.scores, .len = room, .borrowed = true }).fill8(0x7e, null);
+            try (cuda.DeviceBuffer{ .d = gpu.d, .ptr = scr.pools, .len = most * l.g.topk * 8, .borrowed = true }).fill8(0xff, null);
+            try gpu.d.synchronize();
+            try sp.selectTokens(set, ops, s, l.q, l.w + d * 2, Long.stride, l.keys, .{}, l.ats, c.pos, c.rows, Long.heads, d, l.g, cap, scr, tokens, counts);
+            try s.synchronize();
+            fails += try same(gpu, what, want, scr.pools, c.rows * l.g.topk * 8, np, same_case);
+        }
+        var tail: [guard]u8 = undefined;
+        try (cuda.DeviceBuffer{ .d = gpu.d, .ptr = scr.scores + room, .len = guard, .borrowed = true }).download(0, &tail);
+        try check.expect(std.mem.allEqual(u8, &tail, 0x7e), "glm-index-check: {d} keys: a launch wrote past scoreRoom's bytes", .{np});
+    }
+    return fails;
 }
 
 /// A decode window at long buckets: its first position, rows, and the sequence's pool capacity (pk_rows - 2).
