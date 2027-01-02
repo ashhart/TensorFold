@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Batch fabric word waits, non-blocking stage IO, FITQ device memset/WFE, and attribution cursor
+
 Batch TP spin waits, graph key capacity, pinned readout D2H, and decode feedback reuse
 
 Preserve shared_most draft limit when requested lane depth cannot apply to drafter
