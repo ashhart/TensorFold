@@ -447,7 +447,7 @@ pub fn encodeMoeSharedW2WithRouted(x: Ctx, e: mtl.ComputeEncoder, m: *const weig
         if (s2 != 0) {
             sync(e);
             stepRoutedStage(x, e, m, rows, stage);
-            x.k.exl3.encodeRotOut(e, sr.sums, ew2.svh, x.sc.ref("s_out"), rows, ew2.N, ew2.N, s2);
+            x.k.exl3.encodeRotOutW(e, sr.sums, ew2, x.sc.ref("s_out"), rows, ew2.N, s2);
         }
         return;
     };

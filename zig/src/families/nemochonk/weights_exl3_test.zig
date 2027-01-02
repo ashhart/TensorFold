@@ -226,12 +226,57 @@ test "nemochonk metal EXL3 requires Metal 4 tensor units and rejects incomplete 
         .rot_in = undefined,
         .rot_out = undefined,
         .rot_out_relu2_rot_in = undefined,
+        .fq2_rot_out = undefined,
+        .fq2_rot_out_relu2_rot_in = undefined,
         .xp_bucket = undefined,
         .xp_gather_x = undefined,
         .xp_w2_out = undefined,
+        .xp_fq2_w2_out = undefined,
         .xp_combine_norm_bf16 = undefined,
     };
     try t.expect(!p.hasNax());
+}
+
+test "nemochonk metal FITQ 2.0 validates fq3/fq2p5 shapes, mixed fused groups, word pairing, and slab sizing" {
+    try t.expectEqual(weights_exl3.StemKind.none, try weights_exl3.checkFusedStemKinds(&.{ .none, .none }));
+    try t.expectEqual(weights_exl3.StemKind.exl3, try weights_exl3.checkFusedStemKinds(&.{ .exl3, .exl3 }));
+    try t.expectEqual(weights_exl3.StemKind.fq2, try weights_exl3.checkFusedStemKinds(&.{ .fq2, .fq2, .fq2 }));
+    try t.expectError(error.TensorShape, weights_exl3.checkFusedStemKinds(&.{}));
+    try t.expectError(error.MixedExl3FusedGroup, weights_exl3.checkFusedStemKinds(&.{ .exl3, .fq2 }));
+    try t.expectError(error.MixedExl3FusedGroup, weights_exl3.checkFusedStemKinds(&.{ .fq2, .none }));
+
+    try t.expectEqual(@as(u8, 103), try weights_exl3.validateFq2StreamShape(3, .{ 192, 256, 24, 1 }, 4096, 3072, false));
+    try t.expectEqual(@as(u8, 125), try weights_exl3.validateFq2StreamShape(3, .{ 48, 8, 20, 1 }, 128, 768, true));
+    try t.expectError(error.TensorShape, weights_exl3.validateFq2StreamShape(3, .{ 192, 256, 20, 1 }, 4096, 3072, false));
+    try t.expectError(error.TensorShape, weights_exl3.validateFq2StreamShape(3, .{ 48, 8, 24, 1 }, 128, 768, true));
+    try t.expectError(error.TensorShape, weights_exl3.validateFq2StreamShape(3, .{ 9, 9, 24, 1 }, 144, 144, false));
+
+    // fq2p5 MoE slab: tile_b=80, sv_elem_b=4 -> 2*(48*8*80) + 128*4 + 128*2 + 768*4 = 65280
+    try t.expectEqual(@as(usize, 65280), try weights_exl3.checkedExpertSlabBytesEx(768, 128, 80, 4));
+    try t.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytesEx(768, 128, 80, 3));
+
+    // Verify lossless word pairing for fq3 (words=24, ring=16) and fq2p5 (words=20, ring=20).
+    var src24: [24 * 4]u8 = undefined;
+    var dst24: [24 * 4]u8 = undefined;
+    for (0..24) |i| std.mem.writeInt(u32, src24[i * 4 ..][0..4], @intCast(i), .little);
+    weights_exl3.pairWordsTile(&dst24, &src24, 24, 16);
+    for (0..8) |i| {
+        try t.expectEqual(@as(u32, @intCast(i)), std.mem.readInt(u32, dst24[(2 * i) * 4 ..][0..4], .little));
+        try t.expectEqual(@as(u32, @intCast(8 + i)), std.mem.readInt(u32, dst24[(2 * i + 1) * 4 ..][0..4], .little));
+    }
+    for (0..4) |i| {
+        try t.expectEqual(@as(u32, @intCast(16 + i)), std.mem.readInt(u32, dst24[(16 + 2 * i) * 4 ..][0..4], .little));
+        try t.expectEqual(@as(u32, @intCast(20 + i)), std.mem.readInt(u32, dst24[(16 + 2 * i + 1) * 4 ..][0..4], .little));
+    }
+
+    var buf20: [40 * 4]u8 = undefined;
+    for (0..40) |i| std.mem.writeInt(u32, buf20[i * 4 ..][0..4], @intCast(i), .little);
+    weights_exl3.pairWordsBufferInPlace(&buf20, 20, 20);
+    for (0..2) |ti| for (0..10) |i| {
+        const base = ti * 20;
+        try t.expectEqual(@as(u32, @intCast(base + i)), std.mem.readInt(u32, buf20[(base + 2 * i) * 4 ..][0..4], .little));
+        try t.expectEqual(@as(u32, @intCast(base + 10 + i)), std.mem.readInt(u32, buf20[(base + 2 * i + 1) * 4 ..][0..4], .little));
+    };
 }
 
 test "nemochonk metal EXL3 keeps ordinary BF16/MXFP4 prefill cap and row-invariant SK4 selection" {
@@ -408,7 +453,7 @@ test "nemochonk metal EXL3 dense scratch sizes cover shared-expert moe_inter, DS
 }
 
 test "nemochonk metal EXL3 Pipelines.loadRequired cleans up partial prefix on failure" {
-    for (0..7) |fail_at| {
+    for (0..10) |fail_at| {
         var rec = FakeMetalRec{ .fail_at = fail_at };
         try t.expectError(error.PipelineInitFailed, kernels_exl3.Pipelines.loadRequired(FakeMetalRec.Pipe, {}, &rec));
         try t.expectEqual(fail_at, rec.created);
@@ -418,11 +463,11 @@ test "nemochonk metal EXL3 Pipelines.loadRequired cleans up partial prefix on fa
     }
     var ok_rec = FakeMetalRec{};
     const pipes = try kernels_exl3.Pipelines.loadRequired(FakeMetalRec.Pipe, {}, &ok_rec);
-    try t.expectEqual(@as(usize, 7), ok_rec.created);
-    try t.expectEqual(@as(usize, 7), ok_rec.live);
+    try t.expectEqual(@as(usize, 10), ok_rec.created);
+    try t.expectEqual(@as(usize, 10), ok_rec.live);
     for (pipes) |pl| pl.deinit();
     try t.expectEqual(@as(usize, 0), ok_rec.live);
-    try t.expectEqual(@as(usize, 7), ok_rec.destroyed);
+    try t.expectEqual(@as(usize, 10), ok_rec.destroyed);
     try t.expectEqual(@as(usize, 0), ok_rec.double_free);
 }
 

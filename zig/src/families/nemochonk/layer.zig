@@ -64,7 +64,7 @@ fn finishExl3Body(k: *const kernels.Kernels, e: mtl.ComputeEncoder, ew: kernels.
     const splits = k.exl3.denseBody(e, ew, y, rows, y_stride, sr);
     if (splits != 0) {
         sync(e);
-        k.exl3.encodeRotOut(e, sr.sums, ew.svh, y, rows, ew.N, y_stride, splits);
+        k.exl3.encodeRotOutW(e, sr.sums, ew, y, rows, y_stride, splits);
     }
 }
 
@@ -314,7 +314,7 @@ pub fn encodeDsaProjTo(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Dsa, dst
         const splits = x.k.exl3.denseBody(e, ew, dst, rows, stride, sr);
         if (splits != 0) {
             sync(e);
-            x.k.exl3.encodeRotOut(e, sr.sums, ew.svh, dst, rows, ew.N, stride, splits);
+            x.k.exl3.encodeRotOutW(e, sr.sums, ew, dst, rows, stride, splits);
         }
         return;
     }
@@ -363,7 +363,7 @@ pub fn encodeDsaProjToWithGateDown(x: Ctx, e: mtl.ComputeEncoder, d: *const weig
         const splits = k.exl3.denseBody(e, ew, dst, rows, stride, sr);
         if (splits != 0) {
             sync(e);
-            k.exl3.encodeRotOut(e, sr.sums, ew.svh, dst, rows, ew.N, stride, splits);
+            k.exl3.encodeRotOutW(e, sr.sums, ew, dst, rows, stride, splits);
         }
         return;
     }
@@ -418,7 +418,7 @@ pub fn encodeDsaWoWithRouted(x: Ctx, e: mtl.ComputeEncoder, d: *const weights.Ds
         const splits = x.k.exl3.denseBody(e, ew, sc.ref("m_out"), rows, x.c.hidden, sr);
         if (splits != 0) {
             sync(e);
-            x.k.exl3.encodeRotOut(e, sr.sums, ew.svh, sc.ref("m_out"), rows, ew.N, x.c.hidden, splits);
+            x.k.exl3.encodeRotOutW(e, sr.sums, ew, sc.ref("m_out"), rows, x.c.hidden, splits);
         }
         return;
     }
