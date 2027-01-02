@@ -8,6 +8,7 @@
 // Behaviour from spec-qmm-q4-4.md; ABI from zig/src/vulkan/ops_q4.zig.
 
 // BF16 halves ride the low and high 16 bits of each weight-lane word.
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 
@@ -17,20 +18,7 @@ float bf16_pair(uint word, uint lane) {
   return uintBitsToFloat(bits);
 }
 
-// Round-to-nearest-even f32 -> bf16: add 0x7fff + the kept lsb, then truncate;
-// Round an f32 accumulator to BF16, ties to even: the high half-word is kept,
-// and the low half rounds it up past the half-way point, or on a tie when the
-// kept lsb is odd. A NaN keeps its sign and class with the quiet bit raised.
-uint16_t bf16_store(float value) {
-  uint bits = floatBitsToUint(value);
-  uint high = bits >> 16u;
-  if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) {
-    return uint16_t(high | 0x0040u);
-  }
-  uint low = bits & 0xffffu;
-  bool up = low > 0x8000u || (low == 0x8000u && (high & 1u) != 0u);
-  return uint16_t(high + (up ? 1u : 0u));
-}
+#include "bf16_store.glsl"
 
 layout(local_size_x = 256) in;
 
@@ -50,29 +38,7 @@ layout(set = 0, binding = 4, std430) writeonly buffer Output {
   uint16_t values[];
 } output_data;
 
-layout(push_constant, std430) uniform Params {
-  uint count;
-  uint operation;
-  uint lhs_size;
-  uint rhs_size;
-  uint reduce_size;
-  uint output_size;
-  uint lhs_offset;
-  uint rhs_offset;
-  uint output_offset;
-  uint aux_size;
-  uint aux_offset;
-  uint matrix_m;
-  uint matrix_n;
-  uint matrix_k;
-  uint flags;
-  float alpha;
-  float beta;
-  uint dims;
-  uint shape[4];
-  uint in_strides[4];
-  uint out_strides[4];
-} p;
+#include "qmm_params.glsl"
 
 shared float team_partials[256];
 

@@ -88,7 +88,7 @@ pub fn probeQmm(b: *std.Build, glslang: []const u8, files: *std.Build.Step.Write
     if (act_f32) spirv.addArg("-DACT_F32");
     spirv.addArg("-o");
     const qmm = spirv.addOutputFileArg("qmm.spv");
-    spirv.addFileArg(b.path("zig/kernels/vulkan/qmm.comp"));
+    @import("vulkan.zig").addShader(b, spirv, "zig/kernels/vulkan/qmm.comp");
     _ = files.addCopyFile(qmm, "qmm.spv");
     const src = b.fmt("pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\npub const binding_bytes = [_]u32{{ {s} }};\n", .{widths(b, b.allocator, "zig/kernels/vulkan/qmm.comp", 5, act_f32)});
     return b.createModule(.{ .root_source_file = files.add("shaders.zig", src) });

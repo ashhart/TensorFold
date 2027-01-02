@@ -163,7 +163,7 @@ pub fn stage1(ctx: *Context) void {
         for (v.defines) |d| cmd.addArg(d);
         cmd.addArg("-o");
         const spv = cmd.addOutputFileArg(b.fmt("{s}.spv", .{v.name}));
-        cmd.addFileArg(b.path(v.src));
+        vulkan_build.addShader(b, cmd, v.src);
         stage1_build.dependOn(&b.addInstallFile(spv, b.fmt("stage1/{s}.spv", .{v.name})).step);
         _ = stage1_files.addCopyFile(spv, b.fmt("{s}.spv", .{v.name}));
     }
@@ -357,7 +357,7 @@ pub fn stage4(ctx: *Context) void {
         for (v.defines) |d| cmd.addArg(d);
         cmd.addArg("-o");
         const spv = cmd.addOutputFileArg(b.fmt("{s}.spv", .{v.name}));
-        cmd.addFileArg(b.path(v.src));
+        vulkan_build.addShader(b, cmd, v.src);
         ctx.stage4_build.dependOn(&b.addInstallFile(spv, b.fmt("stage4/{s}.spv", .{v.name})).step);
         _ = stage4_files.addCopyFile(spv, b.fmt("{s}.spv", .{v.name}));
     }
@@ -527,7 +527,7 @@ pub fn kernelContract(ctx: *Context) void {
         for (qs[2]) |d| cmd.addArg(d);
         cmd.addArg("-o");
         const spv = cmd.addOutputFileArg(qs[0] ++ ".spv");
-        cmd.addFileArg(b.path(qs[1]));
+        vulkan_build.addShader(b, cmd, qs[1]);
         _ = contract_files.addCopyFile(spv, qs[0] ++ ".spv");
     }
     const variants = .{
