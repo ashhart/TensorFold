@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen27(metal): pair two row blocks per weight read for 5-, 6-, and 8-bit weights
+
 - **Flash Next CUDA TP keep fast path:** Short-circuit settled full-accept tensor-parallel `keep` RPCs and add socket-free settled-keep and follower-sync coverage (`cuda_rank_engine.zig`, `cuda_rank_verify.zig`).
 
 - Server: preserve logprob entries when the decoder emits U+FFFD. Thanks to @Bizuayeu.
