@@ -36,7 +36,10 @@ pub fn init(gpa: std.mem.Allocator, target: iface.Target, pass: iface.Pass, pric
     if (draft_temp_scale != 1.0) std.log.info("dsv41 draft_temp_scale: {d:.3} (adapt={s}, 0 = greedy draft, 1 = unchanged)", .{ draft_temp_scale, if (draft_temp_adapt) "ema" else "static" });
     const autoskip_mode = try @import("autoskip.zig").readMode();
     if (autoskip_mode != 0) std.log.info("dsv41 draft autoskip: mode={d} (1=auto, 2=always-plain)", .{autoskip_mode});
-    x.* = .{ .gpa = gpa, .target = target, .pass = pass, .opts = opts, .policy = policy, .scratch = std.heap.ArenaAllocator.init(gpa), .drafts = drafts, .conf = conf, .cand = cand, .base = base, .by_slot = by_slot, .draft_temp_scale = draft_temp_scale, .draft_temp_adapt = draft_temp_adapt, .autoskip = autoskip_mode };
+    const corpus_on = try @import("sys").environment.read(bool, "TF_DSV41_CORPUS_SUFFIX", false);
+    var corpus: @import("corpus_suffix.zig").CorpusSuffix = if (corpus_on) try @import("corpus_suffix.zig").CorpusSuffix.init(gpa) else .{};
+    errdefer corpus.deinit(gpa);
+    x.* = .{ .gpa = gpa, .target = target, .pass = pass, .opts = opts, .policy = policy, .scratch = std.heap.ArenaAllocator.init(gpa), .drafts = drafts, .conf = conf, .cand = cand, .base = base, .by_slot = by_slot, .draft_temp_scale = draft_temp_scale, .draft_temp_adapt = draft_temp_adapt, .autoskip = autoskip_mode, .corpus = corpus };
     x.policy.owner = x;
     var spec_opts = opts.spec;
     spec_opts.draft_temp_scale = draft_temp_scale;
@@ -52,6 +55,7 @@ pub fn deinit(x: *ln.Lanes) void {
     for (x.by_slot) |st| if (st) |owner| x.drop(owner);
     x.streams.deinit(x.gpa);
     x.free.deinit(x.gpa);
+    x.corpus.deinit(x.gpa);
     x.drawn.deinit(x.gpa);
     x.policy.deinit();
     x.scratch.deinit();
