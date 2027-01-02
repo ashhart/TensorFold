@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+security(parsers): harden server, picture, tokenizer, checkpoint, and H3 parser bounds
+
 perf(server,core): add SIMD tool scanners, zero-copy decode, and single-probe GGUF tokenizer
 
 Serve Agnes 3.1 Pro with its DFlash2 drafter on Flash Next Metal.
