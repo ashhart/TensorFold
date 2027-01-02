@@ -175,6 +175,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             copy_cols: cuda.Function,
             ep_picks: cuda.Function,
             shift: cuda.Function,
+            reuse: ?@import("cuda_qsa_reuse.zig").Functions = null,
             /// Each sparse row's top blocks (attention._select / _select_tiles), native.
             select: cuda.Function,
             select_lanes: cuda.Function,
@@ -285,6 +286,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.copy_cols = try k.batch.function("fn_copy_cols");
                 k.ep_picks = try k.batch.function("fn_ep_picks");
                 k.shift = try k.batch.function("fn_shift_window");
+                k.reuse = @import("cuda_qsa_reuse.zig").NS(S).load(k.batch);
                 k.select = try k.batch.function("fn_qsa_select");
                 k.select_lanes = try k.batch.function("fn_qsa_select_lanes");
                 k.select_cl = if (cap >= 90) try k.batch.function("fn_qsa_select_cl") else null;

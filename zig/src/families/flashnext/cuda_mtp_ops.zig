@@ -15,10 +15,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const plan = @import("cuda_mtp_plan.zig");
         const roll = @import("cuda_mtp_roll.zig").NS(S);
         const pieces = @import("cuda_mtp_pieces.zig").NS(S);
+        const window_graph = @import("cuda_window_graph.zig").NS(S);
         const draw = @import("cuda_mtp_draw.zig").NS(S);
         const graph_tail = @import("cuda_graph_tail.zig").NS(S);
         const module = @This();
-
         /// One group of lanes in the batched head's pass: the lanes' drafts, their rows and whether the head scores.
         const Group = struct {
             ds: []const *Draft,
@@ -26,7 +26,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             rows: []const u64,
             scores: bool,
         };
-
         const dims = wt.dims;
         const streams = wt.streams;
         const wide = wt.wide;
@@ -122,14 +121,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 tri: Tri,
                 h: *Head,
                 main: ?Main = null,
-
+                proposal: ?*@import("cuda_qsa_reuse.zig").NS(S).Proposal = null,
                 const Self = @This();
-
                 fn forwardMain(o: Self, seq: *prompt.Seq, ids: []const u32, hooks: batch.Hooks) !void {
                     if (o.main) |m| return m.forward(m.ptr, seq, ids, hooks);
                     return o.e.forward(Tri, o.tri, seq, ids, hooks);
                 }
-
                 fn stream(o: Self) cuda.Stream {
                     return o.e.stream.*;
                 }
@@ -145,7 +142,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
                     if (last) d.prompt_last = d.streamAt(stop - 1 - at);
                 }
-
                 /// The whole prompt a chunk of the engine's rows at a time, from an empty head cache.
                 pub fn prefill(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32) !void {
                     d.reset();
@@ -156,7 +152,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         at = stop;
                     }
                 }
-
                 /// A prompt head: scores and the last proposal row are unread; the opt-in keeps only its caches.
                 fn forwardPrefill(o: Self, d: *Draft, next: []const u32, rows: u64) !void {
                     return o.forwardHeadImpl(d, next, rows, false, mtp.prefillLean());
@@ -165,7 +160,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn forwardHead(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool) !void {
                     return o.forwardHeadImpl(d, next, rows, scores, false);
                 }
-
                 fn forwardHeadImpl(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool, lean: bool) !void {
                     std.debug.assert(!lean or !scores);
                     const e = o.e;
@@ -202,6 +196,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         const paged = d.stream_blocks.len > 0 and rows == d.streams.ptr and at + m > mtp.max_rows;
                         if (paged) try d.gatherStreams(&p, at, m);
                         const one: pieces.Piece(Self, batch.Pass(Tri)) = .{ .o = o, .p = &p, .d = d, .input = if (paged) s.h else rows + at * wide * 2, .m = m, .last = at + m == next.len, .score = at + m == next.len and scores, .kv_only = lean };
+                        if (o.proposal) |proposal| {
+                            const measuring_overlap = if (p.k.reuse) |reuse| reuse.measure_overlap else false;
+                            const graph_uses_standard_selector = pieces.graphedPiece(lean, one.score, d.media != null, window_graph.enabled(), measuring_overlap);
+                            p.reuse = proposal.plan(d, p.k, next.len, graph_uses_standard_selector);
+                        }
                         try pieces.runPiece(one, score_rows);
                         d.len += m;
                         at += m;
@@ -231,7 +230,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 /// Python decode.draft: absorb the kept rows, then chain up to `count` drafts.
                 pub fn draft(o: Self, d: *Draft, next: []const u32, rows: u64, position: u64, count: usize, sm: ?Sampling, confidence: f64, out: *Chain) !void {
                     out.n = 0;
-                    try o.absorb(d, next, rows, count > 0);
+                    const reuse = @import("cuda_qsa_reuse.zig").NS(S);
+                    var proposal: reuse.Proposal = .{};
+                    var step = o;
+                    if (reuse.supported and count > 1 and o.main == null and o.e.batch_k.reuse != null) step.proposal = &proposal;
+                    try step.absorb(d, next, rows, count > 0);
                     var stop: mtp.Stop = .{ .c = confidence };
                     var j: usize = 0;
                     while (j < @min(count, max_chain)) : (j += 1) {
@@ -243,7 +246,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         out.n += 1;
                         if (!t.more) break;
                         if (j + 1 < count) {
-                            try o.forwardHead(d, &.{got.token}, d.out.ptr, true);
+                            try step.forwardHead(d, &.{got.token}, d.out.ptr, true);
                             d.drafted += 1;
                         }
                     }
@@ -443,7 +446,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (o.main) |m| return m.rollback(m.ptr, seq, d, keep);
                     o.e.round_graph.clear();
                     if (keep == 0 or keep > d.rows) return error.CannotRewind;
-                    if (keep == d.rows) return d.settle(seq);
+                    if (keep == d.rows) {
+                        return d.settle(seq);
+                    }
                     if (!d.open) return error.CannotRewind;
                     const e = o.e;
                     const s = if (e.batch_s) |*bs| bs else return error.CannotRewind;

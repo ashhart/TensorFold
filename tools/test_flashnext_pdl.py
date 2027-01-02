@@ -7,7 +7,7 @@ import unittest
 from pdl_sass_diff import compare, TOUCHED
 
 ROOT = Path(__file__).resolve().parents[1]
-COUNTS = {'flashnext_hc.cu': 17, 'flashnext_ple_lanes.cuh': 1, 'flashnext_batch.cu': 17, 'flashnext_attn.cu': 19, 'route_rows.cu': 4, 'flashnext_hc_dense.cuh': 4, 'flashnext_head_screen.cuh': 8, 'flashnext_gdn_lanes.cuh': 6, 'flashnext_gdn_replay.cuh': 2, 'flashnext_gdn_tpr.cuh': 2, 'flashnext_gdn_fused.cuh': 2, 'flashnext_qsa_tile.cuh': 1, 'flashnext_attn_lanes.cuh': 5}
+COUNTS = {'flashnext_hc.cu': 17, 'flashnext_ple_lanes.cuh': 1, 'flashnext_batch.cu': 17, 'flashnext_attn.cu': 19, 'route_rows.cu': 4, 'flashnext_hc_dense.cuh': 4, 'flashnext_head_screen.cuh': 8, 'flashnext_gdn_lanes.cuh': 6, 'flashnext_gdn_replay.cuh': 2, 'flashnext_gdn_tpr.cuh': 2, 'flashnext_gdn_fused.cuh': 2, 'flashnext_qsa_tile.cuh': 1, 'flashnext_attn_lanes.cuh': 5, 'flashnext_qsa_reuse.cuh': 3}
 MATH = {'flashnext_hc.cu': '6691bccea8a8ec79fff110bdb20f0e510f4380a3704f0ae517fdcfa81ce31220', 'flashnext_ple_lanes.cuh': 'ebf903a658365b156cd0bfe74a828f8c4ddd260afc9fe238db027d6b22fe1965', 'flashnext_batch.cu': '79a9db2d06a95a7e1dd20f8f14c0aa95758c73b9ab6823919c70d5f809373cb0', 'flashnext_attn.cu': '2417f277d5d41cf3d8b5b78c6b5d24e00ab84f53feafe91a0af544b6ad6f6410', 'route_rows.cu': '4920100c1999fd5f4f2ad04066cb97ec311f19971ac588adfd4eb1e4e89212c1', 'flashnext_hc_dense.cuh': '1dccf47826d45b9dd7705692e336541823de14f2ec233f5e131793df04b4c949', 'flashnext_head_screen.cuh': '31da990be2c74fc7d44a9550556cea3f76a2e3aba6edf4ec6eff65cdfe689e07', 'flashnext_gdn_lanes.cuh': '82aa9fd272d12d9993ffb3e2b765382dcddb6bce7b6b170c7e36a5ca236d5f69', 'flashnext_gdn_replay.cuh': '77e741553f02a0946f919eb9dab8efe9915fee7a01c37ac39338843ce01bcaab', 'flashnext_gdn_tpr.cuh': '9596ef5d26e314c176607a08feec7714b66090b698afe12426466fe7eeeb03dc', 'flashnext_gdn_fused.cuh': '49e08c303431ed440d9daa37fb2626f26bd380da4d933dc277e9dc9b3db240de', 'flashnext_qsa_tile.cuh': '021e3cb424a34bef75a756133ef3b4edfb6bbf770ff4b75842a667b763ec91ad', 'flashnext_attn_lanes.cuh': '65f6baf96b77d46f8611710ffa3219df5fc2bee1f12e9def65504200187d7d1c'}
 
 from pdl_early_loads import PLAIN
@@ -44,6 +44,8 @@ class Source(unittest.TestCase):
     def test_all_original_math_and_reduction_order_stays_byte_identical(self):
         for name, digest in MATH.items():
             text = (ROOT / "zig/kernels/cuda" / name).read_text(encoding="utf-8")
+            if name == "flashnext_batch.cu":
+                text = text.removesuffix('#if FLASHNEXT_NV == 32\n#include "flashnext_qsa_reuse.cuh"\n#endif\n')
             text = text.replace(" flashnext_pdl::enter();", "").replace(" __restrict__", "")
             text = text.replace('#include "flashnext_pdl.cuh"\n', "")
             text = text.replace("#define TF_ROUTER_PDL\n", "").replace("#undef TF_ROUTER_PDL\n", "")

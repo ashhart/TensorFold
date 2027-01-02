@@ -284,6 +284,7 @@ pub const valid = @import("environment_wo_fast_valid.zig").cases(Case) ++ [_]Cas
     .{ .name = "TF_QWEN4_PROFILE", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "256", .n = 256 },
+} ++ @import("environment_valid_qwen4_mtp.zig").cases(Case) ++ [_]Case{
     .{ .name = "TF_PLE_READAHEAD", .raw = "0", .n = 0 },
     .{ .name = "TF_PLE_READAHEAD", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_COPY_ROWS", .raw = "0", .n = 0 },

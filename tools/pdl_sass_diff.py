@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Compare every untouched image's SASS exactly; audit all four modified images for early input loads."""
+"""Compare every untouched image's SASS exactly; audit all modified images for early input loads."""
 from pathlib import Path
 import subprocess
 import sys
 from pdl_early_loads import scan
 
-TOUCHED = {"flashnext_hc", "flashnext_batch", "flashnext_attn", "route_rows"}
+TOUCHED = {"flashnext_hc", "flashnext_batch", "flashnext_batch_qwen4", "flashnext_attn", "route_rows"}
 
 def compare(before, after):
     problems = []
