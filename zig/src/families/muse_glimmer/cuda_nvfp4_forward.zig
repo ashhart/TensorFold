@@ -57,6 +57,7 @@ pub fn attach(e: *Engine, ops: *const nv.Ops, link: ?*tp.Link) !void {
     for (iota, 0..) |*v, i| v.* = @intCast(i);
     e.nv.iota = try e.allocBuf(iota.len * @sizeOf(u32));
     try e.d.check(e.d.api.cuMemcpyHtoD_v2(e.nv.iota, iota.ptr, iota.len * @sizeOf(u32)), "cuMemcpyHtoD");
+    if (supportsPrefill(ops.prompt.capability, &e.w.config)) try e.prefill_mma.load(e.ops.attn_mod);
     e.nv.ops = ops;
 }
 
@@ -233,4 +234,72 @@ pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usiz
     }
     try e.ops.launchLogitSoftcap(e.s, e.sc.logits, @as(u64, emit_count) * vocab, @floatCast(cfg.output_multiplier), @floatCast(cfg.final_logit_softcapping));
     try e.ops.launchArgmaxF32(e.s, emit, e.sc.logits, e.sc.pick_tokens, e.sc.pick_nonfinite, vocab);
+}
+
+/// Optional prompt-only entries. Older fatbins keep the generic one-split kernel.
+pub const Prefill = struct {
+    full: ?cuda.Function = null,
+    sliding: ?cuda.Function = null,
+
+    pub fn load(self: *Prefill, mod: cuda.Module) !void {
+        self.full = try mod.optionalFunction("tf_mg_gqa_prefill_full");
+        self.sliding = try mod.optionalFunction("tf_mg_gqa_prefill_sliding");
+    }
+
+    pub fn select(self: *const Prefill, window: u32) ?cuda.Function {
+        return switch (window) {
+            0 => self.full,
+            2048 => self.sliding,
+            else => null,
+        };
+    }
+};
+
+/// The entries hold one GPU's whole head layout, so a --tp rank keeps the generic kernel whatever its share.
+fn supportsPrefill(sm: u32, cfg: *const cfg_mod.Config) bool {
+    return sm == 121 and cfg.tp.world == 1 and cfg.quant == .modelopt_nvfp4 and cfg.dtype == .bf16 and
+        cfg.heads == 32 and cfg.kv_heads == 2 and cfg.head_dim == 128;
+}
+
+test "Muse prompt MMA requires the SM 121 NVFP4 target, one GPU and the exact head layout" {
+    const whole: cfg_mod.Config = .{
+        .layers = 52,
+        .hidden = 6656,
+        .heads = 32,
+        .kv_heads = 2,
+        .head_dim = 128,
+        .intermediate = 19968,
+        .vocab = 202048,
+        .max_position = 131072,
+        .sliding_window = 2048,
+        .quant = .modelopt_nvfp4,
+        .rms_norm_eps = 1e-5,
+        .post_norm_eps = 1e-8,
+        .qk_scale_factor = 1,
+        .output_multiplier = 1,
+        .final_logit_softcapping = 20,
+    };
+    try std.testing.expect(supportsPrefill(121, &whole));
+    for ([_]u32{ 80, 110, 120, 122 }) |sm| try std.testing.expect(!supportsPrefill(sm, &whole));
+    var cfg = whole;
+    for (std.enums.values(cfg_mod.Quant)) |q| {
+        cfg.quant = q;
+        try std.testing.expectEqual(q == .modelopt_nvfp4, supportsPrefill(121, &cfg));
+    }
+    cfg = whole;
+    cfg.dtype = .fp16;
+    try std.testing.expect(!supportsPrefill(121, &cfg));
+    inline for (.{ "heads", "kv_heads", "head_dim" }) |field| {
+        cfg = whole;
+        @field(cfg, field) *= 2;
+        try std.testing.expect(!supportsPrefill(121, &cfg));
+    }
+    for ([_]u32{ 0, 1 }) |rank| {
+        const place: cfg_mod.Tp = .{ .rank = rank, .world = 2 };
+        try std.testing.expect(!supportsPrefill(121, &(try whole.local(place))));
+        // a rank whose share has the whole layout is refused for its world alone
+        cfg = whole;
+        cfg.tp = place;
+        try std.testing.expect(!supportsPrefill(121, &cfg));
+    }
 }

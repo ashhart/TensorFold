@@ -312,27 +312,9 @@ pub const Q4Ops = struct {
         return attn_k.launchGqaFlashMmaEx(o, s, rows, q, k_cache, v_cache, gate, out, positions, tree_masks, tree_base_dev, part_o, part_m, part_l, q_heads, kv_heads, kv_slots, ring_window, splits, sm_scale);
     }
 
-    pub fn launchGqaFlashMma(
-        o: *const Q4Ops,
-        s: cuda.Stream,
-        rows: u32,
-        q: u64,
-        k_cache: u64,
-        v_cache: u64,
-        gate: u64,
-        out: u64,
-        positions: u64,
-        part_o: u64,
-        part_m: u64,
-        part_l: u64,
-        q_heads: u32,
-        kv_heads: u32,
-        kv_slots: u64,
-        ring_window: u32,
-        splits: u32,
-        sm_scale: f32,
-    ) !void {
-        return attn_k.launchGqaFlashMma(o, s, rows, q, k_cache, v_cache, gate, out, positions, part_o, part_m, part_l, q_heads, kv_heads, kv_slots, ring_window, splits, sm_scale);
+    /// The one-split launch through `func`: gqa_flash_mma, or a prompt entry with its arguments.
+    pub fn launchGqaFlashMmaWith(o: *const Q4Ops, func: cuda.Function, s: cuda.Stream, rows: u32, q: u64, k_cache: u64, v_cache: u64, gate: u64, out: u64, positions: u64, q_heads: u32, kv_heads: u32, kv_slots: u64, ring_window: u32, sm_scale: f32) !void {
+        return attn_k.launchGqaFlashMma(.{ .gqa_flash_mma = func, .gqa_reduce_gated = o.gqa_reduce_gated }, s, rows, q, k_cache, v_cache, gate, out, positions, 0, 0, 0, q_heads, kv_heads, kv_slots, ring_window, 1, sm_scale);
     }
 
     pub fn launchRopeKvWriteFast(

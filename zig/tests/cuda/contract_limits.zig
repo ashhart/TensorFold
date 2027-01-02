@@ -20,6 +20,10 @@ const volta_controls = struct {
     pub const bytes align(16) = @embedFile("fatbin_contract_volta_controls").*;
 };
 
+const mg_attn_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_muse_glimmer_attn").*;
+};
+
 const h3_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_h3").*;
 };
@@ -104,6 +108,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "qwen35_mhc")) return kk.qwen35_mhc;
     if (std.mem.eql(u8, name, "qwen35_loop")) return kk.qwen35_loop;
+    if (std.mem.eql(u8, name, "muse_glimmer_attn")) return &mg_attn_image.bytes;
     if (std.mem.eql(u8, name, "window_rows")) return kk.window_rows;
     if (std.mem.eql(u8, name, "joint_schema")) return kk.joint_schema;
     if (std.mem.eql(u8, name, "clef_cuda")) return &clef_image.bytes;

@@ -16,8 +16,8 @@ const wts = @import("cuda_weights.zig");
 const abi = cuda.abi;
 const t = std.testing;
 
-/// Function handles: a glue kernel, the lane's instances by row tile, and the prompt GEMM.
-const Id = enum(usize) { glue = 1, tile = 10, fused64 = 16, tile_f32 = 20, fused16 = 30, many = 40, reduce = 50, prompt = 60 };
+/// Function handles: a glue kernel, the lane's instances by row tile, the prompt GEMM and the prompt attention.
+const Id = enum(usize) { glue = 1, tile = 10, fused64 = 16, tile_f32 = 20, fused16 = 30, many = 40, reduce = 50, prompt = 60, prompt_attention = 70 };
 
 /// qmmf.cu's ManyParts, as the grouped launch passes it.
 const Parts = extern struct { p: [4]extern struct { codes: u64, scales: u64, out: u64, scale: f32, n: i32, npad: i32, tiles: i32 }, count: i32 };
@@ -45,6 +45,17 @@ const Trace = struct {
         p.drv.api.cuMemcpyHtoD_v2 = upload;
         p.drv.api.cuMemcpyDtoDAsync_v2 = copy;
         p.drv.api.cuMemcpy2DAsync_v2 = joined;
+        p.drv.api.cuModuleGetFunction = symbol;
+    }
+
+    /// The attention image holds both prompt entries, full then sliding.
+    fn symbol(out: *abi.Function, _: abi.Module, name: [*:0]const u8) callconv(.c) abi.Result {
+        for ([_][]const u8{ "tf_mg_gqa_prefill_full", "tf_mg_gqa_prefill_sliding" }, 0..) |want, i| {
+            if (!std.mem.eql(u8, std.mem.span(name), want)) continue;
+            out.* = active.function(.prompt_attention, i).handle;
+            return abi.success;
+        }
+        return abi.error_not_found;
     }
 
     fn function(p: *Trace, id: Id, i: usize) cuda.Function {
@@ -250,6 +261,7 @@ const Target = struct {
     kv: kv_mod.KvCache = undefined,
     bufs: [1]cuda.DeviceBuffer = undefined,
     engine: fwd.Engine = undefined,
+    sm: u32 = 121,
 
     fn init(f: *Target, clusters: bool, sms: usize) !void {
         return f.initAt(clusters, sms, .{}, null);
@@ -264,7 +276,9 @@ const Target = struct {
         f.ops.prompt.lean = p.function(.prompt, 0);
         f.ops.prompt.lean_f32 = p.function(.prompt, 0);
         f.ops.prompt.sms = sms;
+        f.ops.prompt.capability = f.sm;
         p.fill(&f.glue);
+        f.glue.attn_mod = .{ .d = &p.drv, .handle = null };
         const w = place.world;
         const q = 4096;
         const kv = 256;
@@ -455,6 +469,20 @@ test "muse_glimmer nvfp4 --tp 2: both ranks join o's and down's inputs, compute 
         }
         if (r == 0) if (prompt) try w.writeAll("prompt normed: head>logits\n") else try w.print("tile{d} sk1 r{d} normed: head>logits\n", .{ bm, rows });
         try f.trace.expect(w.buffered());
+    };
+}
+
+test "muse_glimmer nvfp4 attach: one SM 121 GPU takes the prompt attention entries, a --tp 2 rank or SM 120 neither" {
+    for ([_]u32{ 120, 121 }) |sm| for ([_]u32{ 1, 2 }) |world| for (0..world) |r| {
+        var group: cuda.tp_group.Group = .{ .lib = undefined, .comm = null, .rank = r, .world = world, .multi = Wire.multi() };
+        var f: Target = .{ .sm = sm };
+        var link: tp.Link = .{ .gpa = t.allocator, .io = undefined, .d = &f.trace.drv, .group = &group, .s = .{ .d = &f.trace.drv, .handle = null }, .dev = undefined, .host = &.{} };
+        try f.initAt(true, 48, .{ .rank = @intCast(r), .world = world }, if (world == 2) &link else null);
+        defer f.deinit();
+        for ([_]u32{ 0, 2048 }, 0..) |window, i| {
+            const got = f.engine.prefill_mma.select(window);
+            if (sm != 121 or world != 1) try t.expect(got == null) else try t.expectEqual(f.trace.function(.prompt_attention, i).handle, got.?.handle);
+        }
     };
 }
 

@@ -7,6 +7,7 @@ const rig_ = @import("contract_rig.zig");
 const limits_ = @import("contract_limits.zig");
 const ref = @import("contract_muse_glimmer_ref.zig");
 const vis = @import("contract_muse_glimmer_vis.zig");
+const prefill = @import("contract_muse_glimmer_prefill.zig");
 
 const contract = core.contract;
 const c = contract.spec;
@@ -247,6 +248,8 @@ pub const Set = struct {
     attn_full: AttnCase,
     attn_ctl: AttnCase,
     ops: [op_kinds.len]vis.OpCase,
+    prefill_mod: ?cuda.Module,
+    prompts: [4]prefill.Case,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, ctl: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const self = try a.create(Set);
@@ -276,10 +279,29 @@ pub const Set = struct {
         try list.append(a, self.attn_full.kernel());
         try list.append(a, self.attn_ctl.kernel());
         for (&self.ops) |*op| try list.append(a, op.kernel());
+        self.prefill_mod = null;
+        if (try gpu.ctx.capability() == 121) {
+            var mod = try cuda.Module.load(gpu.d, try limits_.image("muse_glimmer_attn"));
+            errdefer mod.unload();
+            const old = try mod.function(prefill.generic);
+            inline for (prefill.symbols, 0..) |symbol, i| {
+                const f = try mod.function(symbol);
+                inline for (0..2) |j| {
+                    const item = &self.prompts[2 * i + j];
+                    item.* = .{ .rig = .{ .gpu = gpu, .s = s }, .f = f, .old = old, .sliding = i == 1, .control = j == 1 };
+                    try list.append(a, item.kernel(symbol));
+                }
+            }
+            self.prefill_mod = mod;
+        }
         return self;
     }
 
     pub fn deinit(self: *Set) void {
+        if (self.prefill_mod) |*mod| {
+            for (&self.prompts) |*item| item.rig.deinit();
+            mod.unload();
+        }
         for (&self.ops) |*op| op.deinit();
         self.attn_ctl.deinit();
         self.attn_full.deinit();

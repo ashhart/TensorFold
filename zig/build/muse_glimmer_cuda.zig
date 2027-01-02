@@ -113,10 +113,10 @@ pub fn nativeModule(
     return moduleWithImages(b, target, optimize, cuda, core, lanes, imgs);
 }
 
-/// Attach Muse-Glimmer vision and DFlash-2 fatbins to the CUDA kernel-contract runner.
+/// Attach Muse-Glimmer attention, vision and DFlash-2 fatbins to the CUDA kernel-contract runner.
 pub fn addFatbinImports(b: *std.Build, m: *std.Build.Module) void {
     const empty = b.addWriteFiles();
-    for ([_][]const u8{ "muse_glimmer_vision", "muse_glimmer_dflash2" }) |want| {
+    for ([_][]const u8{ "muse_glimmer_vision", "muse_glimmer_dflash2", "muse_glimmer_attn" }) |want| {
         var found: ?std.Build.LazyPath = null;
         if (built_images) |imgs| {
             for (units, imgs) |u, img| if (std.mem.eql(u8, u.name, want)) {
