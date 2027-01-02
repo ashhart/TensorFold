@@ -505,9 +505,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     if (tfq6.has(gpa, io, dir, &c)) L.tfq6 = .{ .io = io, .dir = dir };
     w.layers = try gpa.alloc(Layer, layers.len);
     try @import("cuda_load_ahead.zig").layers(&L, prefix, layers, w.layers);
-    const embedding = try L.get("embed_tokens.weight", .{});
-    try validateEmbedding(embedding, L.w.config);
-    try L.whole(embedding, .bf16);
+    if (try L.has("embed_tokens.weight", .{})) {
+        const embedding = try L.get("embed_tokens.weight", .{});
+        try validateEmbedding(embedding, L.w.config);
+        try L.whole(embedding, .bf16);
+    } else if (L.fitq) |p| try @import("cuda_fitq_load.zig").stageWhole(&L, p, "embed_tokens.weight", c.vocab, c.hidden) else return error.MissingTensor;
     w.embed = try L.put("embed", .{});
     w.norm = try L.norm("norm.weight", .{}, "norm");
     try @import("cuda_loop.zig").loadGates(&L, io, dir);
@@ -515,7 +517,8 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     if (c.exl3_mul1) {
         L.ck = &head_ck;
         L.prefix = "";
-        w.head = .{ .exl3 = try mul1.cut(&L, "lm_head", .{}, c.hidden, c.vocab, .{ .lo = 0, .hi = c.hidden }, share.vocab) };
+        // an exact head keeps the plain cut: its bf16 tensor stands beside no packed record
+        w.head = if (try L.has("lm_head.weight", .{})) try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{}) else .{ .exl3 = try mul1.cut(&L, "lm_head", .{}, c.hidden, c.vocab, .{ .lo = 0, .hi = c.hidden }, share.vocab) };
         L.ck = &ck;
         L.prefix = prefix;
     } else w.head = try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{});
