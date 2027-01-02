@@ -233,3 +233,22 @@ test "issue 969 v2: natural sampled stops at 128 qualify, short, greedy, length 
     const sample = try playAt(a, empty, &.{}, 256, 1);
     try std.testing.expectEqual(suite.ErrorCode.empty_output, sample.error_code.?);
 }
+
+test {
+    _ = @import("benchmark_frames_oracle_test.zig");
+}
+
+test "benchmark SSE Frames: every strict prefix of a complete receipt fails closed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const stream = text1 ++ text2 ++ final ++ usage4 ++ done;
+    for (0..stream.len) |cut| {
+        _ = arena.reset(.retain_capacity);
+        const sample = try play(a, stream[0..cut], &stamps, 4);
+        try std.testing.expectEqual(suite.Status.@"error", sample.status);
+        try std.testing.expectEqual(@as(?suite.ErrorCode, .truncated_stream), sample.error_code);
+    }
+    const complete = try play(a, stream, &stamps, 4);
+    try std.testing.expectEqual(suite.Status.ok, complete.status);
+}

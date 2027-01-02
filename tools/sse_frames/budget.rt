@@ -1,0 +1,20 @@
+fn allowed(used: u64, raw: u64, data: bool) -> bool {
+    let cap = 524288u64;
+    if used > cap || raw > cap { return false; }
+    if data { raw <= cap - used } else { true }
+}
+
+fn main() -> u8 {
+    let cap = 524288u64;
+    let mut first = 0u64;
+    while first <= cap {
+        let room = cap - first;
+        if room > 0 && !allowed(first, room - 1, true) { return 1; }
+        if !allowed(first, room, true) { return 2; }
+        if allowed(first, room + 1, true) { return 3; }
+        if !allowed(first, cap, false) { return 4; }
+        if allowed(first, cap + 1, false) { return 5; }
+        first = first + 1;
+    }
+    0
+}
