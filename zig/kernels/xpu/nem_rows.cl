@@ -7,6 +7,7 @@
 inline float bf(ushort v) { return as_float((uint)v << 16); }
 inline ushort to_bf(float f) {
     uint u = as_uint(f);
+    if ((u & 0x7fffffffu) > 0x7f800000u) return (ushort)((u >> 16) | 0x40u);
     u += 0x7fffu + ((u >> 16) & 1u);
     return (ushort)(u >> 16);
 }
@@ -214,7 +215,7 @@ __kernel void moe_groups(__global const uint *ids, __global uint *elist, uint sl
     if (get_global_id(0) != 0) return;
     uchar seen[256];
     for (uint e = 0; e < n_experts; e++) seen[e] = 0;
-    for (uint s = 0; s < slots; s++) seen[ids[s]] = 1;
+    for (uint s = 0; s < slots; s++) if (ids[s] < n_experts) seen[ids[s]] = 1;
     uint n = 0;
     for (uint e = 0; e < n_experts; e++)
         if (seen[e]) elist[1 + n++] = e;
