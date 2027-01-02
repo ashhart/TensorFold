@@ -152,6 +152,62 @@ test "logprob combinations: a stop and a call keep the text and token ids, and e
     }
 }
 
+test "logprob combinations: bytes the text shows as U+FFFD keep their tokens' entries, and every later token's" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const both = [2][]const u8{ "content", "reasoning_content" };
+    // each channel's bytes and its text, the answer first
+    for ([_][2][2][]const u8{
+        .{ .{ "\x81\x82Hi", "\u{fffd}\u{fffd}Hi" }, .{ "", "" } }, // the prompt ended inside a character
+        .{ .{ "a\xf0\x9f\x98b", "a\u{fffd}b" }, .{ "", "" } },
+        .{ .{ "a\xef\xbc!", "a\u{fffd}!" }, .{ "", "" } }, // U+FFFD's own first byte
+        .{ .{ "a\u{fffd}\xe3\x81", "a\u{fffd}\u{fffd}" }, .{ "", "" } }, // one written, and a character the limit cut
+        .{ .{ "", "" }, .{ "a\u{3042}\xe3\x81", "a\u{3042}\u{fffd}" } }, // the limit cut the thought
+        .{ .{ "H\xe3\x81i", "H\u{fffd}i" }, .{ "a\xf0\x9fb", "a\u{fffd}b" } },
+    }) |case| {
+        const thinking = case[1][0].len > 0;
+        const mark: []const u8 = if (thinking and case[0][0].len > 0) "|" else ""; // `</think>`, one token
+        const ids = (try tokens(a, try std.mem.concat(a, u8, &.{ case[1][0], mark, case[0][0] })))[0 .. case[1][0].len + mark.len + case[0][0].len];
+        if (mark.len > 0) ids[case[1][0].len] = 300;
+        const body = ask ++ rows_on ++ ",\"ignore_eos\":true";
+        const got = choice(try whole(a, ids, thinking, body ++ "}"));
+        const stream = try joined(a, ids, thinking, body ++ ",\"stream\":true}");
+        for (both, case, [_]usize{ case[1][0].len + mark.len, 0 }, [_]V{ stream.content, stream.reasoning }) |name, want, at, sent| {
+            if (want[0].len == 0) continue;
+            try std.testing.expectEqualStrings(want[1], got.get("message").?.get(name).?.string);
+            const rows = got.get("logprobs").?.get(name).?;
+            try std.testing.expectEqualStrings(want[0], try spell(a, rows));
+            try std.testing.expectEqual(want[0].len, rows.array.len);
+            for (rows.array, at + 1..) |row, i| try std.testing.expectEqual(-@as(f64, @floatFromInt(i)) / 4, row.get("logprob").?.float64().?);
+            try same(a, rows, sent);
+        }
+    }
+}
+
+test "logprob combinations: U+FFFD before a call or a stop keeps the text's entries and the call's own" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { raw: []const u8, options: []const u8, shown: []const u8, spelled: []const u8 }{
+        .{ .raw = "a\xf0\x9f" ++ call ++ "b\x81c", .options = tool, .shown = "a\u{fffd}b\u{fffd}c", .spelled = "a\xf0\x9fb\x81c" },
+        .{ .raw = "H\xe3\x81iENDx", .options = ",\"stop\":[\"END\"]", .shown = "H\u{fffd}i", .spelled = "H\xe3\x81i" },
+    }) |case| {
+        const ids = try tokens(a, case.raw);
+        const body = try std.mem.concat(a, u8, &.{ ask, rows_on, case.options });
+        const got = choice(try whole(a, ids, false, try std.mem.concat(a, u8, &.{ body, "}" })));
+        try std.testing.expectEqualStrings(case.shown, got.get("message").?.get("content").?.string);
+        const rows = got.get("logprobs").?;
+        try std.testing.expectEqualStrings(case.spelled, try spell(a, rows.get("content").?));
+        const stream = try joined(a, ids, false, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }));
+        try same(a, rows.get("content").?, stream.content);
+        if (case.options.ptr != tool.ptr) continue;
+        const groups = rows.get("tool_calls").?;
+        try std.testing.expectEqualStrings(call, try spell(a, groups.array[0].get("content").?));
+        try same(a, groups, stream.calls.?);
+    }
+}
+
 test "logprob combinations: a stop inside a token or across two rounds trims entries with the text, whole and streamed" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

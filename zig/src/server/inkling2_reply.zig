@@ -184,7 +184,7 @@ pub const RawText = struct {
         }
     };
 
-    fn add(r: *RawText, a: Allocator, raw: []const u8) Allocator.Error!void {
+    pub fn add(r: *RawText, a: Allocator, raw: []const u8) Allocator.Error!void {
         r.settled += try lossy(raw[r.settled..], false, Sink{ .a = a, .r = r, .base = r.settled });
     }
 
@@ -199,7 +199,7 @@ pub const RawText = struct {
         return out;
     }
 
-    /// The exact-byte offset of decoded offset `at`, which starts a piece: a stop and its prefixes start on one.
+    /// The exact-byte offset of decoded offset `at`, which starts a piece: a stop, its prefixes and a range's ends do.
     pub fn exact(r: *const RawText, raw_len: usize, at: usize) usize {
         if (at >= r.text.items.len) return raw_len;
         var lo: usize = 0;

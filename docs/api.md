@@ -688,7 +688,8 @@ on or `"draft": false`. Alternatives are tokenizer tokens and may include leadin
 UTF-8 sequences.
 
 `choices[0].logprobs.content` has an entry for each token of the reply's `content` (`token`, `logprob`, `bytes` and
-the requested `top_logprobs`), and the entries' `bytes` joined spell `content`. With thinking on, the reasoning's
+the requested `top_logprobs`), and the entries' `bytes` joined spell `content`, with a token's own bytes where
+the text shows U+FFFD for them. With thinking on, the reasoning's
 tokens are in `logprobs.reasoning_content`; with tools, each call has an `{index, content}` group in
 `logprobs.tool_calls` with the entries of the markup the model wrote for it (not the arguments JSON the reply returns;
 a closer the server adds to a cut call has none). Thinking markers, the headers of Muse's messages and the blank lines

@@ -18,6 +18,18 @@ fn tokenBytes(ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 {
     return try t.text().decode(a, &.{id});
 }
 
+fn decode(ctx: *anyopaque, a: Allocator, ids: []const u32) Allocator.Error![]u8 {
+    const t: *harness.Text = @ptrCast(@alignCast(ctx));
+    var out: std.ArrayList(u8) = .empty;
+    try @import("tokenizer").unicode.appendLossy(&out, a, try t.text().decode(a, ids));
+    return out.items;
+}
+
+fn append(ctx: *const anyopaque, out: *std.ArrayList(u8), a: Allocator, id: u32) Allocator.Error!bool {
+    try out.appendSlice(a, (try tokenBytes(@constCast(ctx), a, id)).?);
+    return true;
+}
+
 /// An engine that answers `reply`, `stride` tokens at a time; token i's logprob is -i.
 const Stub = struct {
     reply: []const u32,
@@ -115,6 +127,10 @@ test "recipient replies: logprobs name the tokens of the text shown, whole and s
         .{ .reply = to_self ++ "x" ++ next ++ to_self ++ "y.\n" ++ next ++ to_user ++ "good<|eot|>", .content = "g@52 o@53 o@54 d@55 ", .reasoning = "x@9 y@30 .@31 " },
         .{ .reply = to_self ++ "x" ++ next ++ to_user ++ "good<|eot|>", .sent = off, .content = "g@30 o@31 o@32 d@33 " },
         .{ .reply = "good<|eot|>", .content = "g@0 o@1 o@2 d@3 " },
+        // a byte that is no character is U+FFFD in the text, and the next message keeps its entries
+        .{ .reply = to_user ++ "a\x81" ++ next ++ to_user ++ "good<|eot|>", .text = "a\u{fffd}\n\ngood", .content = "a@9 \u{fffd}@10 g@31 o@32 o@33 d@34 " },
+        // with one in a thought the reply does not show, the text's entries still come once each and in order
+        .{ .reply = to_self ++ "x\x81" ++ next ++ to_user ++ "good\x81z" ++ next ++ to_user ++ "hi<|eot|>", .sent = off, .text = "good\u{fffd}z\n\nhi", .content = "g@31 o@32 o@33 d@34 \u{fffd}@35 z@36 h@57 i@58 " },
         // bytes that could begin a marker are held back while they stream, and are text once the reply ends
         .{ .reply = to_user ++ "a <|e<|eot|>", .text = "a <|e", .content = "a@9  @10 <@11 |@12 e@13 " },
         // a stop string: whole tokens before it, and the shown part of the one it begins inside
@@ -133,6 +149,8 @@ test "recipient replies: logprobs name the tokens of the text shown, whole and s
         var view = text.text();
         var table = view.vtable.*;
         table.token_bytes = tokenBytes;
+        table.decode = decode;
+        view.raw = .{ .ctx = &text, .append = append };
         view.vtable = &table;
         view.exact_token_bytes = true;
         var stub: Stub = .{ .reply = try text.tokens(a, c.reply), .stride = if (stride == 0) 100 else stride };
