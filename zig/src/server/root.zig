@@ -58,6 +58,7 @@ test {
     _ = @import("inkling2_stop_bytes_test.zig");
     _ = @import("profile_line.zig");
     _ = @import("auth_scope_test.zig");
+    _ = @import("auth_scope_formal_test.zig");
     _ = @import("family_sampling.zig");
     _ = @import("auth_scope_http_test.zig");
     _ = @import("router_caller_test.zig");

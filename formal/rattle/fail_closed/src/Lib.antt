@@ -1,0 +1,3 @@
+-- TensorFold fail-closed auth-scope lattice and evidence verifier formal proofs.
+mod AuthScope
+mod BenchEvidence

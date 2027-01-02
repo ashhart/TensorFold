@@ -1,0 +1,191 @@
+fn has_infer(m: u64) -> u64 {
+    m & 1u64
+}
+
+fn has_read(m: u64) -> u64 {
+    (m >> 1u64) & 1u64
+}
+
+fn has_admin(m: u64) -> u64 {
+    (m >> 2u64) & 1u64
+}
+
+fn has_switch(m: u64) -> u64 {
+    (m >> 3u64) & 1u64
+}
+
+fn has_listed(m: u64) -> u64 {
+    (m >> 4u64) & 1u64
+}
+
+fn may_switch(m: u64) -> u64 {
+    if has_listed(m) != 0u64 {
+        if has_admin(m) != 0u64 {
+            1u64
+        } else {
+            has_switch(m)
+        }
+    } else {
+        0u64
+    }
+}
+
+fn allows_upgrade(m: u64) -> u64 {
+    if has_admin(m) != 0u64 { 1u64 } else { has_infer(m) }
+}
+
+fn allows_img_job(m: u64, method: u64) -> u64 {
+    if method == 0u64 {
+        if has_infer(m) != 0u64 { 1u64 } else { has_read(m) }
+    } else {
+        if method == 1u64 { has_infer(m) } else { 0u64 }
+    }
+}
+
+fn allows_get(m: u64, route: u64) -> u64 {
+    if route == 1u64 {
+        if has_infer(m) != 0u64 { 1u64 } else { has_read(m) }
+    } else {
+        if route == 6u64 {
+            has_infer(m)
+        } else {
+            if route == 2u64 { has_read(m) } else { 0u64 }
+        }
+    }
+}
+
+fn allows_post(m: u64, route: u64) -> u64 {
+    if has_infer(m) == 0u64 { return 0u64; }
+    if route == 3u64 { return 1u64; }
+    if route == 5u64 { return 1u64; }
+    if route == 6u64 { return 1u64; }
+    0u64
+}
+
+fn allows(m: u64, method: u64, route: u64) -> u64 {
+    if route == 0u64 {
+        if method == 1u64 { return may_switch(m); }
+        return 0u64;
+    }
+    if has_admin(m) != 0u64 { return 1u64; }
+    if route == 4u64 { return allows_img_job(m, method); }
+    if method == 0u64 { return allows_get(m, route); }
+    if method == 2u64 {
+        if route == 6u64 { return has_infer(m); }
+        return 0u64;
+    }
+    if method == 1u64 { return allows_post(m, route); }
+    if method == 3u64 {
+        if route == 5u64 { return has_infer(m); }
+        return 0u64;
+    }
+    0u64
+}
+
+fn response_denied(m: u64, confidential: u64, is_obj: u64, has_prev: u64, store_false: u64) -> u64 {
+    if is_obj == 0u64 { return 0u64; }
+    if has_admin(m) != 0u64 {
+        if confidential == 0u64 { return 0u64; }
+    }
+    if has_prev != 0u64 { return 1u64; }
+    if store_false == 0u64 { 1u64 } else { 0u64 }
+}
+
+fn witness_denied(m: u64, is_obj: u64, asks_witness: u64) -> u64 {
+    if is_obj == 0u64 { return 0u64; }
+    if has_admin(m) != 0u64 { return 0u64; }
+    if has_read(m) != 0u64 { return 0u64; }
+    asks_witness
+}
+
+fn cache_state(complete: u64, has_prompt: u64, prompt: u64, has_cached: u64, cached: u64) -> u64 {
+    if complete == 0u64 { return 0u64; }
+    if has_prompt == 0u64 { return 0u64; }
+    if has_cached == 0u64 { return 0u64; }
+    if cached > prompt { return 0u64; }
+    if cached == 0u64 { 1u64 } else { 2u64 }
+}
+
+fn json_depth_ok(depth: u64, limit: u64) -> u64 {
+    if depth <= limit { 1u64 } else { 0u64 }
+}
+
+fn check_scopes() -> u64 {
+    let mut m = 0u64;
+    while m < 32u64 {
+        if has_listed(m) == 0u64 {
+            if may_switch(m) != 0u64 { return 1u64; }
+        }
+        if response_denied(m, 1u64, 1u64, 1u64, 0u64) != 1u64 { return 2u64; }
+        if response_denied(m, 1u64, 1u64, 0u64, 0u64) != 1u64 { return 3u64; }
+        if has_admin(m) == 0u64 {
+            if response_denied(m, 0u64, 1u64, 1u64, 0u64) != 1u64 { return 4u64; }
+            if response_denied(m, 0u64, 1u64, 0u64, 0u64) != 1u64 { return 5u64; }
+            if has_read(m) == 0u64 {
+                if witness_denied(m, 1u64, 1u64) != 1u64 { return 6u64; }
+            }
+        }
+        m = m + 1u64;
+    }
+    0u64
+}
+
+fn check_routes() -> u64 {
+    if allows_upgrade(24u64) != 0u64 { return 7u64; }
+    if allows_upgrade(18u64) != 0u64 { return 8u64; }
+    let mut method = 0u64;
+    while method < 5u64 {
+        if allows(4u64, method, 0u64) != 0u64 { return 9u64; }
+        let mut route = 0u64;
+        while route < 8u64 {
+            if allows(0u64, method, route) != 0u64 { return 10u64; }
+            let sw = allows(24u64, method, route);
+            if method == 1u64 {
+                if route == 0u64 {
+                    if sw != 1u64 { return 11u64; }
+                } else {
+                    if sw != 0u64 { return 12u64; }
+                }
+            } else {
+                if sw != 0u64 { return 13u64; }
+            }
+            if method == 1u64 {
+                if allows(18u64, method, route) != 0u64 { return 14u64; }
+            }
+            if method == 2u64 {
+                if allows(18u64, method, route) != 0u64 { return 15u64; }
+            }
+            if method == 3u64 {
+                if allows(18u64, method, route) != 0u64 { return 16u64; }
+            }
+            route = route + 1u64;
+        }
+        method = method + 1u64;
+    }
+    if allows(17u64, 0u64, 2u64) != 0u64 { return 17u64; }
+    if allows(17u64, 2u64, 4u64) != 0u64 { return 18u64; }
+    if allows(17u64, 1u64, 0u64) != 0u64 { return 19u64; }
+    if allows(17u64, 0u64, 7u64) != 0u64 { return 20u64; }
+    if witness_denied(17u64, 1u64, 1u64) != 1u64 { return 21u64; }
+    0u64
+}
+
+fn check_evidence() -> u64 {
+    if cache_state(0u64, 1u64, 64u64, 1u64, 32u64) != 0u64 { return 22u64; }
+    if cache_state(1u64, 0u64, 64u64, 1u64, 0u64) != 0u64 { return 23u64; }
+    if cache_state(1u64, 1u64, 64u64, 0u64, 0u64) != 0u64 { return 24u64; }
+    if cache_state(1u64, 1u64, 10u64, 1u64, 11u64) != 0u64 { return 25u64; }
+    if cache_state(1u64, 1u64, 64u64, 1u64, 0u64) != 1u64 { return 26u64; }
+    if cache_state(1u64, 1u64, 64u64, 1u64, 64u64) != 2u64 { return 27u64; }
+    if json_depth_ok(64u64, 64u64) != 1u64 { return 28u64; }
+    if json_depth_ok(65u64, 64u64) != 0u64 { return 29u64; }
+    0u64
+}
+
+fn main() -> u8 {
+    let a = check_scopes();
+    if a != 0u64 { return a as u8; }
+    let b = check_routes();
+    if b != 0u64 { return b as u8; }
+    check_evidence() as u8
+}
