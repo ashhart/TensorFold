@@ -559,8 +559,8 @@ pub const CombineProbe = struct {
 pub const controls = struct {
     pub const gemv_half = Mut{ .name = "control: bolt gemv summed in half", .find = "float acc[TM];", .with = "half acc[TM];", .gate = .sums };
     pub const gemv_tail = Mut{ .name = "control: bolt gemv losing its K tail", .find = "if (K - full * BLOCK > 0) {", .with = "if (false) {", .gate = .shapes };
-    pub const route_slice = Mut{ .name = "control: bolt route dropping the last partial 32-expert slice", .find = "    if (rank < k) pick[rank] = uint(i);", .with = "    if (i < n / 32 * 32 && rank < k) pick[rank] = uint(i);", .gate = .shapes };
-    pub const route_nan = Mut{ .name = "control: bolt route comparing NaN as a number", .find = "  if (an | bn) return (!an) & bn;\n", .with = "", .gate = .nonfinite };
+    pub const route_slice = Mut{ .name = "control: bolt route dropping the last partial 32-expert slice", .find = "    if (t < n) {", .with = "    if (t < n / 32 * 32) {", .gate = .shapes };
+    pub const route_nan = Mut{ .name = "control: bolt route comparing NaN as a number", .find = "  if (isnan(v)) return 0xfffffffeu;\n", .with = "", .gate = .nonfinite };
     pub const combine_ninth = Mut{ .name = "control: bolt combine dropping pick 8", .find = "for (int e = j; e < k; e += 8)", .with = "for (int e = j; e < min(k, 8); e += 8)", .gate = .shapes };
     pub const add_residual = Mut{ .name = "control: bolt add norm writing HN without its delta", .find = "    HN[at] = hn;", .with = "    HN[at] = H[at];", .gate = .shapes };
     pub const group_sums = Mut{ .name = "control: bolt group norm summing 63 of 64", .find = "for (int i = 0; i < 64; i++) acc += float(outv[", .with = "for (int i = 0; i < 63; i++) acc += float(outv[", .gate = .shapes };
