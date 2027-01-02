@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Add 2D-grid linear, grouped MoE, and tiled plain HIP EXL3 kernels with mixed-NaN parity
+
 Add async double-buffered HIP EXL3 weight staging and streamlined Flash Next PLE loading
 
 Strip load-time online lossy requantization on XPU and fail closed on Flash Next online MXFP8 head conversion.
