@@ -1,7 +1,7 @@
 //! Reads a cataloged NVFP4 expert from the checkpoint's own files, past the OS file cache (Darwin, Linux and Android).
 const std = @import("std");
 const core = @import("core");
-const fsr = core.fsr;
+const fsr = if (@hasDecl(core, "fsr")) core.fsr else @import("fsr");
 const catalog = @import("expert_catalog.zig");
 const Key = core.digest_cache.Key;
 
