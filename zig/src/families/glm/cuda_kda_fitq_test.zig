@@ -416,3 +416,47 @@ test "GLM FITQ: KDA dispatch runs q/k/v directly into the stack before the stage
         try testing.expectEqual(@as(usize, if (rows == 1) 0 else 1), staged);
     };
 }
+
+test "GLM FITQ: the kv_b absorb decodes a packed record's head windows to the original basis" {
+    var m = Mock.init(testing.allocator);
+    defer m.deinit();
+    var f: Folder = .{};
+    const d = 32; // the record's K, a multiple of the 16-wide tiles and of rot 16
+    const heads = 2;
+    const per = 32; // a head's rows, a multiple of rot 16
+    const qk = 16; // a head's key rows inside `per`
+    const all = heads * per;
+    const name = "layers.3.self_attn.kv_b_proj.weight";
+    f.signs = try m.arena.allocator().alloc(u8, d / 8);
+    @memset(@constCast(f.signs), 0x96);
+    try f.add(&m, "layers.3.self_attn.kv_b_proj", d, all, 7);
+    const stored = @constCast(try f.record(name));
+    stored.rot_in = 16;
+    stored.rot_out = 16;
+    const c: Config = .{ .hidden = 64, .kda_heads = heads, .exl3_mul1 = true, .fitq = true };
+    var l = Loader.init(&m, &f, c, try shard.Share.of(&c, 0, 1));
+    l.fitq = &f;
+    const fitq_load = @import("cuda_fitq_load.zig");
+    const dec = core.fitq.decode;
+    // two head windows staged in order: head 0's keys, then its values
+    try fitq_load.absorbRows(&l, &f, name, 0, qk);
+    try fitq_load.absorbRows(&l, &f, name, qk, per);
+    var expected: std.ArrayList(u8) = .empty;
+    const a = m.arena.allocator();
+    for ([_][2]usize{ .{ 0, qk }, .{ qk, per } }) |window| {
+        var rr = (try f.record(name)).*;
+        rr.parts.streams = m.tensors.get(try std.fmt.allocPrint(a, "{s}.streams", .{name})).?.bytes;
+        rr.parts.s_row = m.tensors.get(try std.fmt.allocPrint(a, "{s}.s_row", .{name})).?.bytes;
+        rr.parts.out_signs = m.tensors.get(try std.fmt.allocPrint(a, "{s}.out_signs", .{name})).?.bytes;
+        const n = window[1] - window[0];
+        const q = try a.alloc(u8, n * d);
+        const wt = try a.alloc(f32, n * d);
+        dec.rows(&rr, window[0], window[1], q, wt);
+        const out = try a.alloc(f32, n * d);
+        const scratch = try a.alloc(f64, n * d);
+        dec.original(&rr, f.signs[0 .. d / 8], window[0], window[1], wt, out, scratch);
+        for (out) |v| try expected.appendSlice(a, std.mem.asBytes(&core.bf16_round.bits(v)));
+    }
+    try testing.expectEqualSlices(u8, expected.items, m.host.items);
+    try testing.expect(!wasAsked(&l, name)); // the plain tensor is never looked up, only its parts
+}

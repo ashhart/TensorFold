@@ -145,6 +145,43 @@ pub fn beside(L: anytype, p: anytype, comptime first: []const u8, comptime secon
     return .{ .exl3_beside = .{ .first = w, .rest = try L.put(second, args) } };
 }
 
+/// A packed record's rows [lo..hi) as the original basis's bf16, staged like a plain tensor's rows.
+/// The fitq-aware shape of the per-head kv_b absorb: fitq_decode's rows and its un-rotation, rounded
+/// to bf16 once — the values the mul1 kernels dequantize in register, and the engine's exact weights
+/// are the same basis. `lo` and `hi` are multiples of 16 and of the record's rot_out.
+pub fn absorbRows(L: anytype, p: anytype, name: []const u8, lo: usize, hi: usize) !void {
+    if (lo % 16 != 0 or hi % 16 != 0 or hi < lo) return error.BadRows;
+    var r = (try p.record(name)).*;
+    const d = r.shape[1];
+    var part: [224]u8 = undefined;
+    r.parts.streams = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.streams", .{name})})).bytes;
+    r.parts.s_row = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.s_row", .{name})})).bytes;
+    r.parts.out_signs = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.out_signs", .{name})})).bytes;
+    if (r.code2) |c2| {
+        if (r.parts.streams.len != r.shape[0] / 16 * (d / 16) * @as(usize, c2.spec().W) * 4) return error.BadTrellis;
+    }
+    if (r.parts.s_row.len != r.shape[0] * 4 or r.parts.out_signs.len != r.shape[0] / 8) return error.BadScales;
+    if (r.rot_out > 1 and (lo % r.rot_out != 0 or hi % r.rot_out != 0)) return error.BadRows;
+    const n = hi - lo;
+    const q = try L.gpa.alloc(u8, n * d);
+    defer L.gpa.free(q);
+    const wt = try L.gpa.alloc(f32, n * d);
+    defer L.gpa.free(wt);
+    const step = core.fitq.decode.rowStep(&r);
+    var at = lo;
+    while (at < hi) : (at += step) {
+        const end = @min(at + step, hi);
+        core.fitq.decode.rows(&r, at, end, q[(at - lo) * d ..], wt[(at - lo) * d ..]);
+    }
+    const signs = try p.inputSigns(&r, d);
+    const scratch = try L.gpa.alloc(f64, n * d);
+    defer L.gpa.free(scratch);
+    const out = try L.gpa.alloc(f32, n * d);
+    defer L.gpa.free(out);
+    core.fitq.decode.original(&r, signs, lo, hi, wt, out, scratch);
+    for (out) |v| try L.host.appendSlice(L.gpa, std.mem.asBytes(&core.bf16_round.bits(v)));
+}
+
 /// Layer `i`'s experts, each by its own cut of gate and up's columns and down's rows; scales in rows of the widest.
 pub fn experts(L: anytype, p: anytype, i: u32, dims: usize, inter: usize, cuts: []const Span) !exl3.Experts {
     const count = cuts.len;
