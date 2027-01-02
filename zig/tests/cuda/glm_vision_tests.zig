@@ -67,9 +67,9 @@ pub fn run(gpu: Gpu, model: []const u8, case: []const u8, bf16_case: []const u8,
     defer lane.unload();
     var prompt = try cuda.nvfp4.Prompt.load(gpu.d);
     defer prompt.unload();
-    var t = try glm.vision.Tower.load(a, gpu.io, gpu.d, model, .{ .lane = &lane, .nvfp4_prompt = &prompt });
+    var t = try glm.vision.Tower.load(a, gpu.io, gpu.d, model, .{ .lane = &lane, .nvfp4_prompt = &prompt }, &c);
     defer t.deinit();
-    var out = try cuda.DeviceBuffer.alloc(gpu.d, @as(usize, p.tokens) * glm.vision_config.out_hidden * 2);
+    var out = try cuda.DeviceBuffer.alloc(gpu.d, @as(usize, p.tokens) * c.out * 2);
     defer out.free();
     const grid = [3]i64{ 1, p.gh, p.gw };
     { // where the stream parts from the reference's: after the embedding, then each block
@@ -94,7 +94,7 @@ pub fn run(gpu: Gpu, model: []const u8, case: []const u8, bf16_case: []const u8,
     }
     for ([_][]const f32{ want_patches, p.pixels }, [_][]const u8{ "the reference's patches", "its own patches" }) |patches, what| {
         try t.encode(&ru, patches, grid, out.ptr);
-        const raw = try a.alloc(u16, @as(usize, p.tokens) * glm.vision_config.out_hidden);
+        const raw = try a.alloc(u16, @as(usize, p.tokens) * c.out);
         defer a.free(raw);
         try out.download(0, std.mem.sliceAsBytes(raw));
         const got = try a.alloc(f32, raw.len);

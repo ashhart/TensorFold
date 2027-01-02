@@ -97,10 +97,16 @@ pub fn decodeSelect(
 
 /// sparse.index_update: the window's LayerNormed (and roped) index keys and gates into ik, ig; completed pools into pk.
 pub fn indexUpdate(set: glue.Set, stream: cuda.Stream, k_raw: u64, k_stride: usize, gate: u64, ln_w: u64, ln_b: u64, ape: u64, ik: u64, ig: u64, pk: u64, t: latent.Table, pos: u64, rows: usize, g: Geometry) !void {
+    return indexUpdateAxes(set, stream, k_raw, k_stride, gate, ln_w, ln_b, ape, ik, ig, pk, t, pos, rows, g, 0);
+}
+
+/// indexUpdate with each row's keys roped at its own `axes` (cuda_axes.zig; 0: every row at its position).
+pub fn indexUpdateAxes(set: glue.Set, stream: cuda.Stream, k_raw: u64, k_stride: usize, gate: u64, ln_w: u64, ln_b: u64, ape: u64, ik: u64, ig: u64, pk: u64, t: latent.Table, pos: u64, rows: usize, g: Geometry, axes: u64) !void {
     try g.check();
     var a: cuda.Args = .{};
     inline for (.{ k_raw, @as(i64, @intCast(k_stride)), gate, ln_w, ln_b, ik, ig, pos, @as(f32, 1e-6), @as(c_int, @intCast(g.rope)), g.inv }) |v| a.add(v);
-    try cuda_pdl.launch(set.glue.index_write, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 32 } }, stream, &a);
+    if (axes != 0) a.add(axes);
+    try cuda_pdl.launch(if (axes != 0) set.glue.index_write_axes else set.glue.index_write, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 32 } }, stream, &a);
     var b: cuda.Args = .{};
     inline for (.{ ik, ig, ape, pk, pos, @as(i64, @intCast(rows)), t.pt, @as(i64, @intCast(t.ps)), @as(c_int, @intCast(g.pool)) }) |v| b.add(v);
     try cuda_pdl.launch(set.glue.pool_keys, .{ .grid = .{ .x = @intCast(rows / g.pool + 2) }, .block = .{ .x = 32 } }, stream, &b);

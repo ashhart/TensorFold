@@ -14,7 +14,7 @@ const fw = struct {
             s.mtp_len = n;
         }
     };
-    pub const Seg = struct { st: *State, row0: usize, rows: usize };
+    pub const Seg = struct { st: *State, row0: usize, rows: usize, image_slot: u32 = 0 };
     pub const Buffers = struct { fnormed: u64, logits: u64 };
     pub const Rank = struct { w: *u8, st: *State, b: *Buffers, segs: []const Seg = &.{} };
     pub var observed_ring = false;

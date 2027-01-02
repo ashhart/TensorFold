@@ -119,14 +119,19 @@ test "GLM vision names: both layouts of the conv kernels reach the tower as the 
 
 test "GLM vision names: CUDA's per-tensor arrangement matches the plan's and refuses a third kernel shape" {
     const original = vn.tensors[0].shape;
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("patch_embed.proj.weight", original));
-    try std.testing.expectEqual(@as(?[2]usize, .{ 392, 3 }), try vn.arrangement("patch_embed.proj.weight", &patch_last));
-    try std.testing.expectEqual(@as(?[2]usize, .{ vc.hidden, 4 }), try vn.arrangement("downsample.weight", &.{ vc.out_hidden, vc.hidden, 2, 2 }));
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("downsample.weight", &down_last));
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight", &.{ 1, 2 }));
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight_scale", &.{ 1, 2 }));
-    try std.testing.expectError(error.BadVisionShape, vn.arrangement("patch_embed.proj.weight", &.{ vc.hidden, 3, 14, 14, 2 }));
-    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &.{ vc.out_hidden, 2, vc.hidden, 2 }));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("patch_embed.proj.weight", original, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, .{ 392, 3 }), try vn.arrangement("patch_embed.proj.weight", &patch_last, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, .{ vc.hidden, 4 }), try vn.arrangement("downsample.weight", &.{ vc.out_hidden, vc.hidden, 2, 2 }, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("downsample.weight", &down_last, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight", &.{ 1, 2 }, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight_scale", &.{ 1, 2 }, vc.out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("patch_embed.proj.weight", &.{ vc.hidden, 3, 14, 14, 2 }, vc.out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &.{ vc.out_hidden, 2, vc.hidden, 2 }, vc.out_hidden));
+    // GLM-5.4's merge is 6,144 wide, and neither model takes the other's
+    const wide = [_]usize{ vc.loop_out_hidden, vc.hidden, 2, 2 };
+    try std.testing.expectEqual(@as(?[2]usize, .{ vc.hidden, 4 }), try vn.arrangement("downsample.weight", &wide, vc.loop_out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &wide, vc.out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &.{ vc.out_hidden, vc.hidden, 2, 2 }, vc.loop_out_hidden));
 }
 
 test "GLM vision names: a tower under both prefixes refuses" {
@@ -180,4 +185,27 @@ test "GLM vision names: the plan refuses a missing, mistyped or misshapen tensor
         _ = srcs.remove(try std.fmt.allocPrint(a, "{s}downsample.bias", .{p}));
         try std.testing.expectError(error.MissingTensor, vn.plan(Src, a, p, &srcs));
     }
+}
+
+test "GLM-5.4 config: its tower is wider, places its rows on three axes and has no clamp; Flash's is as it was" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{{"image_token_id":5,"image_start_token_id":6,"image_end_token_id":7,"video_token_id":8,"video_start_token_id":9,
+        \\"video_end_token_id":10,"text_config":{{"vocab_size":128}},"vision_config":{{"model_type":"{s}","out_hidden_size":{d}{s},
+        \\"depth":24,"hidden_size":1024,"num_heads":16,"intermediate_size":4096,"projection_intermediate_size":10240,
+        \\"patch_size":14,"temporal_patch_size":2,"spatial_merge_size":2,"in_channels":3,"hidden_act":"silu"}}}}
+    ;
+    const inf = std.math.inf(f32);
+    const limits = [_]struct { []const u8, f32 }{ .{ "", inf }, .{ ",\"swiglu_limit\":null", inf }, .{ ",\"swiglu_limit\":0", inf }, .{ ",\"swiglu_limit\":7.5", 7.5 } };
+    for (limits) |l| {
+        const c = (try vc.Config.parse(a, try std.fmt.allocPrint(a, text, .{ "glm_loop_vision", 6144, l[0] }), null)).?;
+        try std.testing.expect(c.axes and c.out == 6144 and c.limit == l[1]);
+        try std.testing.expectEqual([3]u32{ 9, 8, 10 }, c.video.?);
+    }
+    const flash = (try vc.Config.parse(a, try std.fmt.allocPrint(a, text, .{ "glm5_next_vision", 4096, "" }), null)).?;
+    try std.testing.expect(!flash.axes and flash.out == 4096 and flash.limit == 10);
+    // only GLM-5.4's may leave the clamp out
+    try std.testing.expectError(error.VisionConfig, vc.Config.parse(a, try std.fmt.allocPrint(a, text, .{ "glm5_next_vision", 4096, ",\"swiglu_limit\":null" }), null));
 }

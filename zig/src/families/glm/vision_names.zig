@@ -1,4 +1,4 @@
-//! GLM-5.3-Flash's image tower tensors: names under either checkpoint prefix, shapes and conv layouts (every backend).
+//! The GLM image tower's tensors: names under either checkpoint prefix, shapes and conv layouts (every backend).
 const std = @import("std");
 const vc = @import("vision_config.zig");
 
@@ -34,22 +34,31 @@ const block = .{
     .{ "mlp.down_proj.weight", BlockPart.down_w, &[_]usize{ vc.hidden, vc.mlp_inter } },
     .{ "mlp.down_proj.bias", BlockPart.down_b, &[_]usize{vc.hidden} },
 };
-const tail = .{
-    .{ "post_layernorm.weight", Part.post_norm, &[_]usize{vc.hidden} },
-    .{ "downsample.weight", Part.down_w, &[_]usize{ vc.out_hidden, vc.hidden, vc.merge, vc.merge } },
-    .{ "downsample.bias", Part.down_b, &[_]usize{vc.out_hidden} },
-    .{ "merger.proj.weight", Part.m_proj, &[_]usize{ vc.out_hidden, vc.out_hidden } },
-    .{ "merger.post_projection_norm.weight", Part.m_norm_w, &[_]usize{vc.out_hidden} },
-    .{ "merger.post_projection_norm.bias", Part.m_norm_b, &[_]usize{vc.out_hidden} },
-    .{ "merger.gate_proj.weight", Part.m_gate, &[_]usize{ vc.merger_inter, vc.out_hidden } },
-    .{ "merger.up_proj.weight", Part.m_up, &[_]usize{ vc.merger_inter, vc.out_hidden } },
-    .{ "merger.down_proj.weight", Part.m_down, &[_]usize{ vc.out_hidden, vc.merger_inter } },
-};
+/// The tensors after the blocks, `out` the language model's width.
+fn Tail(comptime out: usize) type {
+    return struct {
+        const list = .{
+            .{ "post_layernorm.weight", Part.post_norm, &[_]usize{vc.hidden} },
+            .{ "downsample.weight", Part.down_w, &[_]usize{ out, vc.hidden, vc.merge, vc.merge } },
+            .{ "downsample.bias", Part.down_b, &[_]usize{out} },
+            .{ "merger.proj.weight", Part.m_proj, &[_]usize{ out, out } },
+            .{ "merger.post_projection_norm.weight", Part.m_norm_w, &[_]usize{out} },
+            .{ "merger.post_projection_norm.bias", Part.m_norm_b, &[_]usize{out} },
+            .{ "merger.gate_proj.weight", Part.m_gate, &[_]usize{ vc.merger_inter, out } },
+            .{ "merger.up_proj.weight", Part.m_up, &[_]usize{ vc.merger_inter, out } },
+            .{ "merger.down_proj.weight", Part.m_down, &[_]usize{ out, vc.merger_inter } },
+        };
+    };
+}
 
-pub const count = head.len + vc.depth * block.len + tail.len;
+pub const count = head.len + vc.depth * block.len + Tail(vc.out_hidden).list.len;
 
 /// Every tower tensor, in the Metal tower's buffer order.
-pub const tensors: [count]Spec = table: {
+pub const tensors: [count]Spec = table(vc.out_hidden);
+/// GLM-5.4's, whose language model is wider.
+const loop_tensors: [count]Spec = table(vc.loop_out_hidden);
+
+fn table(comptime width: usize) [count]Spec {
     @setEvalBranchQuota(200_000);
     var out: [count]Spec = undefined;
     var n: usize = 0;
@@ -61,12 +70,12 @@ pub const tensors: [count]Spec = table: {
         out[n] = .{ .suffix = std.fmt.comptimePrint("blocks.{d}.{s}", .{ i, t[0] }), .shape = t[2], .place = .{ .block = .{ .i = i, .part = t[1] } } };
         n += 1;
     };
-    for (tail) |t| {
+    for (Tail(width).list) |t| {
         out[n] = .{ .suffix = t[0], .shape = t[2], .place = .{ .top = t[1] } };
         n += 1;
     }
-    break :table out;
-};
+    return out;
+}
 
 fn index(suffix: []const u8) ?usize {
     for (tensors, 0..) |t, i| if (std.mem.eql(u8, t.suffix, suffix)) return i;
@@ -142,8 +151,9 @@ pub fn transposeOf(spec: Spec, layout: Layout) ?[2]usize {
 }
 
 /// For the conv kernel stored under `suffix` with shape `stored`, its row transpose (null: none or not a kernel).
-pub fn arrangement(suffix: []const u8, stored: []const usize) error{BadVisionShape}!?[2]usize {
-    const spec = tensors[index(suffix) orelse return null];
+pub fn arrangement(suffix: []const u8, stored: []const usize, out: usize) error{BadVisionShape}!?[2]usize {
+    const at = index(suffix) orelse return null;
+    const spec = if (out == vc.loop_out_hidden) loop_tensors[at] else tensors[at];
     if (!conv(spec)) return null;
     return transposeOf(spec, layoutOf(spec, stored) orelse {
         say("glm vision: {s} is {any}; the tower reads {any} or its channels-last layout", .{ suffix, stored, spec.shape });

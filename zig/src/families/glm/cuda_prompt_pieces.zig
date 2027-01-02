@@ -121,7 +121,7 @@ pub fn run(e: *Engine, pieces: []const Piece, marks: ?[]const ?engine.Marks, fir
     var rows: usize = 0;
     for (pieces, 0..) |p, k| {
         try e.bind(p.slot);
-        segs[k] = .{ .st = &e.cur.st, .row0 = rows, .rows = p.rows };
+        segs[k] = .{ .st = &e.cur.st, .row0 = rows, .rows = p.rows, .image_slot = p.slot };
         @memcpy(ids[rows..][0..p.rows], p.part[0..p.rows]);
         rows += p.rows;
     }

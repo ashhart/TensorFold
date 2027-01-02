@@ -2,6 +2,7 @@
 
 #include <cuda_bf16.h>
 #include <stdint.h>
+#include "glm_axes.cuh"
 #include "glm_loop.cuh"
 #include "glm_pdl.cuh"
 

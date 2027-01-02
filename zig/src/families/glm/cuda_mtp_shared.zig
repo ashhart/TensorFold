@@ -37,6 +37,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
     if (!f.ranks[0].b.prefill and k_prop > engine.max_shared) return error.WindowTooWide;
     const c = &f.ranks[0].w.config;
     const D: usize = c.hidden;
+    if (c.loop.body > 0) try @import("cuda_axes.zig").place(f, n, true);
     for (f.ranks, hidden) |r, h| {
         if (r.w.mtp == null) return error.NoMtpHead;
         if (n == 0 or n > r.b.rows or r.b.prefill or r.segs.len != seg0.len) return error.BadWindow;
