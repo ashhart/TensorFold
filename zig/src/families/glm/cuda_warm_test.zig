@@ -25,6 +25,11 @@ const FakeEngine = struct {
     stream: struct {
         pub fn synchronize(_: @This()) !void {}
     } = .{},
+    waiter: struct {
+        pub fn synchronize(_: *@This(), s: anytype) !void {
+            return s.synchronize();
+        }
+    } = .{},
 };
 
 const FakeLeader = struct {

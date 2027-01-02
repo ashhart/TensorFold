@@ -62,6 +62,7 @@ pub const Model = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     w: *const weights.Weights,
     k: *const Kernels,
     plan: plan.Plan,
@@ -181,9 +182,7 @@ pub const Model = struct {
         m.x = try m.buf(rows * hidden * 2);
         m.mix = .{ .post = try m.buf(rows * c.hc.streams * 4), .comb = try m.buf(rows * c.hc.streams * c.hc.streams * 4), .mix_rows = m.heads(), .mixes = try m.buf(m.heads() * @import("cuda_mhc.zig").mix_words * 4) };
         try @import("work_rows.zig").init(&m);
-        if (split) {
-            m.sk = try forward.splitKernels(&k.hca);
-        }
+        if (split) m.sk = try forward.splitKernels(&k.hca);
         if (c.layers > c.moe.dense_layers) try m.moeBufs(c, rows);
         m.row = try m.buf(m.heads() * hidden * 2);
         m.rown = try m.buf(m.heads() * hidden * 2);
@@ -254,6 +253,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        m.waiter.deinit();
         if (m.l2) |*p| p.deinit();
         if (m.paging) |*p| p.deinit();
         for (m.buffers.items) |*b| b.free();
@@ -591,7 +591,7 @@ pub const Model = struct {
 
     /// The last fed row's MultiMax logits (a window's: its rows'), after the stream's work.
     pub fn readLogits(m: *Model, out: []f32) !void {
-        try m.s.synchronize();
+        try m.waiter.synchronize(m.s);
         try m.checkPeer();
         const v = DeviceBuffer{ .d = m.d, .ptr = m.logits, .len = out.len * 4, .borrowed = true };
         try v.download(0, std.mem.sliceAsBytes(out));

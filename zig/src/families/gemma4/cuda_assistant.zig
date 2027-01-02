@@ -44,6 +44,7 @@ pub const Drafter = struct {
     k: *const kern.Kernels,
     gb: *be.Gemma,
     s: cuda.Stream,
+    waiter: cuda.host_wait.Waiter = .{},
     c: Config,
     w: Weights,
     lanes: std.AutoHashMapUnmanaged(*Stream, *Lane) = .empty,
@@ -128,6 +129,7 @@ pub const Drafter = struct {
 
     pub fn deinit(x: *Drafter) void {
         x.s.synchronize() catch {};
+        x.waiter.deinit();
         for (&x.graphs) |*row| for (row) |*g| if (g.*) |*e| e.deinit();
         var it = x.lanes.valueIterator();
         while (it.next()) |l| dropLane(x, l.*);
@@ -367,7 +369,7 @@ pub const Drafter = struct {
         }
         try x.chain(items[0..holds.len], steps);
         var picks: [depth * max_items]Pick = undefined;
-        try x.s.synchronize();
+        try x.waiter.synchronize(x.s);
         try cuda.memory.download(x.d, x.x.picks, std.mem.asBytes(&picks)[0 .. steps * max_items * @sizeOf(Pick)]);
         for (items[0..holds.len], 0..) |it, r| {
             for (it.lane.held[0..it.depth], 0..) |*tok, step| {
@@ -387,7 +389,7 @@ pub const Drafter = struct {
         for ([_]u32{ depth, 1, depth, 1, depth }, 0..) |steps, i| {
             const t0 = std.Io.Clock.awake.now(x.io);
             try x.chain(&.{.{ .lane = l, .slot = 0, .pending = 2, .position = 128, .depth = steps }}, steps);
-            try x.s.synchronize();
+            try x.waiter.synchronize(x.s);
             if (i >= 3) ms[i - 3] = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(x.io)).toNanoseconds())) / 1e6;
         }
         x.step_ms = @max(ms[1] - ms[0], 0) / @as(f64, depth - 1);
@@ -398,7 +400,7 @@ pub const Drafter = struct {
             for (0..4) |i| {
                 const t0 = std.Io.Clock.awake.now(x.io);
                 try x.gb.run(&.{.{ .slot = 0, .p0 = 128, .tokens = tokens[0..n] }}, false, 0, n);
-                try x.s.synchronize();
+                try x.waiter.synchronize(x.s);
                 const t = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(x.io)).toNanoseconds())) / 1e6;
                 if (i > 0) best = @min(best, t);
             }
@@ -409,4 +411,28 @@ pub const Drafter = struct {
 
 test {
     _ = @import("assistant_budget.zig").Cases(Drafter, Lane);
+}
+
+test "Gemma 4 assistant and DFlash drafters own WFE waiters wired through hold waits" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.success;
+        }
+    };
+    Fake.syncs = 0;
+    var drv: cuda.Driver = undefined;
+    drv.api.cuStreamSynchronize = Fake.sync;
+    drv.write_value32 = null;
+    const st: cuda.Stream = .{ .d = &drv, .handle = null };
+    var a: Drafter = undefined;
+    a.waiter = .{};
+    defer a.waiter.deinit();
+    var df: @import("cuda_dflash.zig").Drafter = undefined;
+    df.waiter = .{};
+    defer df.waiter.deinit();
+    try a.waiter.synchronize(st);
+    try df.waiter.synchronize(st);
+    try std.testing.expectEqual(@as(usize, 2), Fake.syncs);
 }

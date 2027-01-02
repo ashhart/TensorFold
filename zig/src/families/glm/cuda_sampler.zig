@@ -140,7 +140,7 @@ pub const Sampler = struct {
         if (r == null) args.add(s.tok.ptr);
         const kernel = if (r == null) s.repetition_greedy.? else s.repetition_draw.?;
         try cuda.launch.launch(kernel, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 1024 } }, stream, &args);
-        try stream.synchronize();
+        try s.waiter.synchronize(stream);
         try s.tok.download(0, std.mem.sliceAsBytes(out[0..rows]));
     }
 
@@ -335,4 +335,109 @@ test "GLM sampler PROB output is absent from storage and launch" {
         try std.testing.expectEqual(@as(u16, 8), args.sizes[6]);
         for (expected, 0..) |value, i| try std.testing.expectEqual(@as(?u64, value), args.integer(i));
     }
+}
+
+fn stubApiFn(comptime FnPtr: type) FnPtr {
+    const info = @typeInfo(@typeInfo(FnPtr).pointer.child).@"fn";
+    const P = info.param_types;
+    return switch (P.len) {
+        0 => &struct {
+            fn f() callconv(.c) cuda.abi.Result {
+                return cuda.abi.error_not_found;
+            }
+        }.f,
+        1 => &struct {
+            fn f(_: P[0].?) callconv(.c) cuda.abi.Result {
+                return cuda.abi.error_not_found;
+            }
+        }.f,
+        2 => &struct {
+            fn f(_: P[0].?, _: P[1].?) callconv(.c) cuda.abi.Result {
+                return cuda.abi.error_not_found;
+            }
+        }.f,
+        3 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?) callconv(.c) cuda.abi.Result {
+                return cuda.abi.error_not_found;
+            }
+        }.f,
+        4 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?) callconv(.c) cuda.abi.Result {
+                return cuda.abi.error_not_found;
+            }
+        }.f,
+        5 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?, _: P[4].?) callconv(.c) cuda.abi.Result {
+                return cuda.abi.error_not_found;
+            }
+        }.f,
+        11 => &struct {
+            fn f(_: P[0].?, _: P[1].?, _: P[2].?, _: P[3].?, _: P[4].?, _: P[5].?, _: P[6].?, _: P[7].?, _: P[8].?, _: P[9].?, _: P[10].?) callconv(.c) cuda.abi.Result {
+                return cuda.abi.error_not_found;
+            }
+        }.f,
+        else => @compileError("unsupported cuda.abi.Api arity"),
+    };
+}
+
+test "GLM DFlash2, MTP, and sampler draws route through host_wait.Waiter with exact sync counts" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        var copies: usize = 0;
+        fn ctxGetDevice(dev: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            dev.* = 0;
+            return cuda.abi.success;
+        }
+        fn devAttr(out: *c_int, _: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = 0;
+            return cuda.abi.success;
+        }
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.success;
+        }
+        fn dtoh(dst: ?*anyopaque, _: u64, n: usize) callconv(.c) cuda.abi.Result {
+            copies += 1;
+            if (dst) |p| @memset(@as([*]u8, @ptrCast(p))[0..n], 0x5a);
+            return cuda.abi.success;
+        }
+    };
+    const StubGroup = struct {
+        pub fn check(_: *const @This()) !void {}
+    };
+    const FakeEngine = struct {
+        d: *const cuda.Driver,
+        stream: cuda.Stream,
+        waiter: cuda.host_wait.Waiter = .{},
+        group: ?*const StubGroup = null,
+    };
+    Fake.syncs = 0;
+    Fake.copies = 0;
+    var api: cuda.abi.Api = undefined;
+    const info = @typeInfo(cuda.abi.Api).@"struct";
+    inline for (info.field_names, info.field_types) |name, T| @field(api, name) = stubApiFn(T);
+    api.cuCtxGetDevice = Fake.ctxGetDevice;
+    api.cuDeviceGetAttribute = Fake.devAttr;
+    api.cuStreamSynchronize = Fake.sync;
+    api.cuMemcpyDtoH_v2 = Fake.dtoh;
+    var drv: cuda.Driver = .{ .lib = undefined, .api = api, .func_name = null, .write_value32 = null };
+    defer cuda.download_stage.closeDriver(&drv);
+    var e: FakeEngine = .{ .d = &drv, .stream = .{ .d = &drv, .handle = null } };
+    defer e.waiter.deinit();
+    const block = @import("dflash_block.zig");
+    const Drafter = @import("dflash.zig").Drafter;
+    const dr: *const Drafter = @ptrFromInt(@alignOf(Drafter));
+    var cand: [8]u8 = @splat(0);
+    var gh: [8]u8 = @splat(0);
+    try block.downloadResults(dr, &e, &cand, 0x1000, &gh, 0x2000, true);
+    try std.testing.expectEqual(@as(usize, 1), Fake.syncs);
+    try std.testing.expectEqual(@as(usize, 2), Fake.copies);
+    try std.testing.expectEqual(@as(u8, 0x5a), cand[0]);
+    try std.testing.expectEqual(@as(u8, 0x5a), gh[0]);
+    try block.downloadResults(dr, &e, &cand, 0x1000, &gh, 0x2000, false);
+    try std.testing.expectEqual(@as(usize, 3), Fake.syncs);
+    try std.testing.expectEqual(@as(usize, 4), Fake.copies);
+    try block.download(dr, &e, &cand, 0x1000);
+    try std.testing.expectEqual(@as(usize, 4), Fake.syncs);
+    try std.testing.expectEqual(@as(usize, 5), Fake.copies);
 }

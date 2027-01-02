@@ -114,7 +114,7 @@ fn finish(self: *Cuda, s: *lanes.Stream, first: u32) !void {
     if (s.logprobs) |k| {
         const at = (@import("cuda_lanes.zig").rowSlots(self.e.c) - 1) * row_words;
         try e.ops().logprobRows(e.b.p_logits, e.c.vocab, e.b.p_sampled, k, false, self.rows_dev + at * 4, 1);
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         self.lanes.getPtr(s).?.first = LogRow.fromWords(self.rows_out.slice(u32)[at..][0..row_words], first, k);
     }
 }
@@ -173,7 +173,7 @@ fn stepOnce(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
 /// A chunk that left its pass unfinished: its rows reported and, with settle_step, its queued GPU work waited for.
 pub fn unfinished(e: *engine.Engine, s: *lanes.Stream, at: usize) !bool {
     s.fill_at.store(@intCast(at), .monotonic);
-    if (s.settle_step) try e.stream.synchronize(); // the lane host bills this call's time against decode's share
+    if (s.settle_step) try e.waiter.synchronize(e.stream); // the lane host bills this call's time against decode's share
     return false;
 }
 

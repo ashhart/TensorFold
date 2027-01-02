@@ -203,6 +203,7 @@ pub const Drafter = struct {
     picks: cuda.DeviceBuffer, // per block (pick_set): every rank's (value, id) at pick_stride bytes, then the walk
     scores: cuda.DeviceBuffer, // fp32 [this rank's vocabulary]: one row's Markov scores
     zero: cuda.DeviceBuffer, // fp32 [prompt rows][hidden] zeros: the residual a context row's norm adds to
+    waiter: cuda.host_wait.Waiter = .{},
 
     pub fn init(d: *const cuda.Driver, w: Weights, world: usize, vocab_share: usize, hidden: usize) !Drafter {
         if (world > 8) return error.TooManyRanks;
@@ -215,6 +216,7 @@ pub const Drafter = struct {
     }
 
     pub fn deinit(dr: *Drafter) void {
+        dr.waiter.deinit();
         dr.zero.free();
         dr.scores.free();
         dr.picks.free();
@@ -310,7 +312,7 @@ pub const Drafter = struct {
                 try kern.pickMerge(&f.m.k, f.stream, base, s.world, pick_stride, walk, j);
             }
         }
-        try f.stream.synchronize();
+        try dr.waiter.synchronize(f.stream);
         switch (f.exchange) {
             .local => {},
             .nccl => |x| if (x.group) |g| try g.check(),
@@ -338,4 +340,36 @@ test "tap slots: the five tapped layers in order, -1 elsewhere" {
     try std.testing.expectEqual(@as(i32, 4), at[59]);
     try std.testing.expectEqual(@as(i32, -1), at[4]);
     try std.testing.expectEqual(@as(usize, 5 * 32896 * 2 * 128 * 2 * 2), Caches.bytes(5, 2, 32896));
+}
+
+test "MiniMax-M3 Engine, Sampler, Link, and Drafter own WFE waiters with safe default cleanup" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.success;
+        }
+    };
+    Fake.syncs = 0;
+    var drv: cuda.Driver = undefined;
+    drv.api.cuStreamSynchronize = Fake.sync;
+    drv.write_value32 = null;
+    const st: cuda.Stream = .{ .d = &drv, .handle = null };
+    var e: @import("cuda_engine.zig").Engine = undefined;
+    e.waiter = .{};
+    defer e.waiter.deinit();
+    var smp: @import("cuda_sampler.zig").Sampler = undefined;
+    smp.waiter = .{};
+    defer smp.waiter.deinit();
+    var link: @import("cuda_follow.zig").Link = undefined;
+    link.waiter = .{};
+    defer link.waiter.deinit();
+    var dr: Drafter = undefined;
+    dr.waiter = .{};
+    defer dr.waiter.deinit();
+    try e.waiter.synchronize(st);
+    try smp.waiter.synchronize(st);
+    try link.waiter.synchronize(st);
+    try dr.waiter.synchronize(st);
+    try std.testing.expectEqual(@as(usize, 4), Fake.syncs);
 }

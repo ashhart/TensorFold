@@ -280,6 +280,7 @@ fn take(r: anytype, c: Config, t: anytype, rows: usize, headed: bool, first: u64
 const Follower = struct {
     link: Link,
     ops: kern.Ops,
+    waiter: cuda.host_wait.Waiter = .{},
     side: ?fwd.Side = null, // a window's shared expert rows, beside its routed pairs
     shared_plans: u64 = 0, // each window row count's shared plan, made at load (0: planned at each job)
     scratch: latent.Scratch,
@@ -290,11 +291,11 @@ const Follower = struct {
         return x.link.recv(ptr, bytes);
     }
 
-    pub fn read(x: *const Follower, ptr: u64) ![header_words]u32 {
+    pub fn read(x: *Follower, ptr: u64) ![header_words]u32 {
         var h: [header_words]u32 = undefined;
-        try x.ops.s.synchronize();
+        try x.waiter.synchronize(x.ops.s);
         try x.ops.download(std.mem.sliceAsBytes(&h), ptr);
-        try x.ops.s.synchronize();
+        try x.waiter.synchronize(x.ops.s);
         return h;
     }
 
@@ -411,7 +412,8 @@ pub fn serve(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: 
     const loaded = content.?;
     content = null;
     try load_cache.finishAfter(.{ io, try loaded.finish() }, cuda.tp_watch.ready);
-    const follower: Follower = .{ .link = .{ .g = &g, .s = stream, .peer = 0 }, .ops = ops, .side = side, .shared_plans = shared_plans, .scratch = scratch, .c = c, .out = out };
+    var follower: Follower = .{ .link = .{ .g = &g, .s = stream, .peer = 0 }, .ops = ops, .side = side, .shared_plans = shared_plans, .scratch = scratch, .c = c, .out = out };
+    defer follower.waiter.deinit();
     const n = try follow(&follower, c, layers.blocks, layers.mtp, first, long);
     cuda.tp_watch.ended();
     try stream.synchronize();
@@ -427,6 +429,30 @@ test "a job's sections and messages" {
     try std.testing.expectEqual(@as(usize, 64 + 256 + 2048 + 8192), firstBytes(c)); // one row, not 16 rows of padding
     try std.testing.expectEqual(@as(usize, 0), sections(c, 1821)[1] % 256); // an odd job's rows start aligned
     try std.testing.expectEqual(@as(usize, 0), sections(c, 1821)[2] % 256);
+}
+
+test "Nemotron Engine and TP Follower own WFE waiters wired through wait paths" {
+    const Fake = struct {
+        var syncs: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            syncs += 1;
+            return cuda.abi.success;
+        }
+    };
+    Fake.syncs = 0;
+    var drv: cuda.Driver = undefined;
+    drv.api.cuStreamSynchronize = Fake.sync;
+    drv.write_value32 = null;
+    const st: cuda.Stream = .{ .d = &drv, .handle = null };
+    var e: Engine = undefined;
+    e.waiter = .{};
+    defer e.waiter.deinit();
+    try e.waiter.synchronize(st);
+    var f: Follower = undefined;
+    f.waiter = .{};
+    defer f.waiter.deinit();
+    try f.waiter.synchronize(st);
+    try std.testing.expectEqual(@as(usize, 2), Fake.syncs);
 }
 
 test {

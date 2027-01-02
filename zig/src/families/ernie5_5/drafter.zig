@@ -40,10 +40,10 @@ pub const Drafter = struct {
         var held: [model.window_rows]u32 = undefined;
         var ms: [6]f64 = undefined;
         for (&ms) |*t| {
-            try m.s.synchronize();
+            try m.waiter.synchronize(m.s);
             const t0 = std.Io.Clock.awake.now(io);
             try out.x.block(&ctx, 1, held[0..out.x.rows]);
-            try m.s.synchronize();
+            try m.waiter.synchronize(m.s);
             t.* = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
         }
         std.mem.sort(f64, ms[1..], {}, std.sort.asc(f64));

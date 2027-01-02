@@ -141,7 +141,7 @@ pub const Cuda = struct {
         self.e.bind(l.seq);
         const held = self.pinned.slice(u32)[0..out.len];
         try self.e.ops().download(std.mem.sliceAsBytes(held), self.e.b.ids + 4);
-        try self.e.stream.synchronize();
+        try self.e.waiter.synchronize(self.e.stream);
         @memcpy(out, held);
     }
 
@@ -313,7 +313,7 @@ pub const Cuda = struct {
             while (done < rows) {
                 const n = @min(rows - done, stage.len / d);
                 try e.ops().download(stage[0 .. n * d], hidden + done * d);
-                try e.stream.synchronize();
+                try e.waiter.synchronize(e.stream);
                 try p.taps.prompt.appendSlice(p.self.gpa, stage[0 .. n * d]);
                 done += n;
             }
@@ -358,7 +358,7 @@ pub const Cuda = struct {
         self.e.bind(l.seq);
         const host = self.tapped.?.slice(u8)[0 .. count * d];
         try self.e.ops().download(host, self.e.b.hidden);
-        try self.e.stream.synchronize();
+        try self.e.waiter.synchronize(self.e.stream);
         return .{ .buffer = @intFromPtr(host.ptr), .rows = count, .row_bytes = @intCast(d), .space = .host, .dtype = .bf16 };
     }
 
@@ -406,7 +406,7 @@ pub const Cuda = struct {
         if (out[0].rows.len > 0) try e.ops().logprobRows(e.b.logits, e.c.vocab, e.b.sampled, w.stream.logprobs.?, false, self.rows_dev, rows);
         const held = self.pinned.slice(u32)[0 .. rows - 1];
         if (w.held > 0) try e.ops().download(std.mem.sliceAsBytes(held), e.b.ids + 4);
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         @memcpy(out[0].sampled, try e.tokens());
         @memcpy(out[0].drafts, if (w.held > 0) held else w.tokens);
         if (out[0].rows.len > 0) self.readRows(out[0], 0, w.stream.logprobs.?);
@@ -452,7 +452,7 @@ pub const Cuda = struct {
             if (o.rows.len > 0) try e.ops().logprobRows(e.b.logits + row0 * @as(u64, e.c.vocab) * 2, e.c.vocab, e.b.sampled, w.stream.logprobs.?, false, self.rows_dev + row0 * row_words * 4, w.rows());
             row0 += w.rows();
         }
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         row0 = 0;
         for (windows, out, 0..) |w, *o, k| {
             @memcpy(o.sampled, try e.sharedTokens(k, w.rows()));

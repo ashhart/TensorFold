@@ -88,7 +88,7 @@ pub fn run(e: *Engine, want: Want, next: []const u32) !void {
         const reader = want.reader orelse continue;
         @memcpy(picks[0..n], next[r..][0..n]);
         try e.smp.logprobRows(e.stream, full, n, out + batch_rows * row_words * 4, want.k, out);
-        try e.stream.synchronize();
+        try e.waiter.synchronize(e.stream);
         try reader.call(reader.ctx, words[0 .. n * row_words], picks[0..n]);
     }
 }

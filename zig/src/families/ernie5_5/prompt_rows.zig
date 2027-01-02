@@ -34,7 +34,7 @@ pub const Pass = struct {
             try m.k.norms.rms(m.s, b.row.ptr, .bf16, m.w.norm, b.rown.ptr, .bf16, q, hidden, eps);
             try m.k.lane.matmulOut(m.s, b.rown.ptr, hidden, batch, m.w.head, b.logits.ptr, .f32, b.part.ptr);
             try m.k.head.apply(m.s, b.logits.ptr, q * v, multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
-            try m.s.synchronize();
+            try m.waiter.synchronize(m.s);
             try b.logits.download(0, std.mem.sliceAsBytes(b.host[0 .. q * v]));
             try words(p.gpa, p.out, b.host[0 .. q * v], v, p.prompt, p0 + r, p.k);
         }

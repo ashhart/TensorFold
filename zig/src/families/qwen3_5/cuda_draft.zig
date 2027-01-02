@@ -108,6 +108,7 @@ pub const Draft = struct {
     /// TF_QWEN_KV_PAGES: a stream's ring is a view of its target lane's run (null: the contexts own theirs).
     ring_of: ?RingOf = null,
     graphs: graphs.Graphs = .{},
+    waiter: cuda.host_wait.Waiter = .{},
     pub const TapRows = @import("cuda_draft.zig").TapRows;
     /// all: every stream is a pool lane (TF_QWEN_KV_PAGES_ALL), so the drafter keeps no ring of its own.
     pub const RingOf = struct { ctx: *anyopaque, ring: *const fn (*anyopaque, *Stream) ?u64, all: bool = false };
@@ -186,6 +187,7 @@ pub const Draft = struct {
     }
 
     pub fn deinit(d: *Draft) void {
+        d.waiter.deinit();
         trace.drop(&d.trace);
         if (graphs.enabled() or d.graphs.stats.on) d.graphs.deinit(d.gpa);
         var it = d.streams.valueIterator();
