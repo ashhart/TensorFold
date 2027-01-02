@@ -29,6 +29,7 @@ test "exl3_fuse: planGqa16Attn enforces GQA=16, ring power-of-2, row/k_len thres
         .rot_out_post_norm_rot_in = d,
         .attn_reduce_rot_in = d,
         .tree_attn_1pass_rot_in = d,
+        .tree_attn_1pass_gqa4_rot_in = d,
         .tree_attn_1pass16_rot_in = d,
         .tree_attn_split_gqa4 = d,
         .tree_attn_split_gqa16 = fp(0x100),
@@ -64,6 +65,17 @@ test "exl3_fuse: planGqa16Attn enforces GQA=16, ring power-of-2, row/k_len thres
     try std.testing.expect(lr2.kind == .linear_r2 and lr2.pipe.id == fp(0x300).id and lr2.splits == mg.round.max_splits and lr2.tg_y == 8 and lr2.threads == 256);
     const lr2_s = p.planGqa16Attn(false, true, 32, 2, 128, 255, 15, 2048).?;
     try std.testing.expect(lr2_s.kind == .linear_r2 and lr2_s.splits == 4 and lr2_s.tg_y == 8);
+
+    // 1-pass GQA-4 sliding selector guards: sliding-only, k_len>=512, n_kv>0, group % 4 == 0, n_heads % 4 == 0.
+    try std.testing.expect(!mg.exl3_fuse.Pipelines.use1PassGqa4(true, 32, 2, 2048));
+    try std.testing.expect(!mg.exl3_fuse.Pipelines.use1PassGqa4(false, 32, 2, 511));
+    try std.testing.expect(mg.exl3_fuse.Pipelines.use1PassGqa4(false, 32, 2, 512));
+    try std.testing.expect(!mg.exl3_fuse.Pipelines.use1PassGqa4(false, 32, 0, 2048));
+    try std.testing.expect(!mg.exl3_fuse.Pipelines.use1PassGqa4(false, 4, 2, 2048));
+    try std.testing.expect(!mg.exl3_fuse.Pipelines.use1PassGqa4(false, 6, 3, 2048));
+    try std.testing.expect(!mg.exl3_fuse.Pipelines.use1PassGqa4(false, 30, 2, 2048));
+    try std.testing.expect(mg.exl3_fuse.Pipelines.use1PassGqa4(false, 8, 2, 512));
+    try std.testing.expect(mg.exl3_fuse.Pipelines.use1PassGqa4(false, 32, 2, 2048));
 }
 
 fn makeDummyOProj(suh: mtl.Buffer, q_dim: usize, h_dim: usize) @FieldType(mg.exl3_weights.Exl3Mat, "mat") {
@@ -198,7 +210,7 @@ test "Muse Glimmer 0-ULP GQA=16 tree attention + attnReduceRotIn matches baselin
             defer pool.pop();
             const cb_cmd = q_cmd.commandBufferUnretained();
             const enc = cb_cmd.compute(.serial);
-            fp_pipes.treeAttn1PassRotIn(enc, .{ .buf = q_buf }, .{ .buf = k_buf }, .{ .buf = v_buf }, .{ .buf = tm_buf }, .{ .buf = g_buf }, o_m, .{ .buffer = rot_1p, .offset = 0 }, ta, is_full);
+            fp_pipes.treeAttn1PassRotIn(enc, .{ .buf = q_buf }, .{ .buf = k_buf }, .{ .buf = v_buf }, .{ .buf = tm_buf }, .{ .buf = g_buf }, o_m, .{ .buffer = rot_1p, .offset = 0 }, ta, is_full, k_len);
             fp_pipes.treeAttnSplitGqa4(enc, .{ .buf = q_buf }, .{ .buf = k_buf }, .{ .buf = v_buf }, .{ .buf = tm_buf }, .{ .buf = po_ref }, .{ .buf = pm_ref }, .{ .buf = pl_ref }, ta);
             fp_pipes.attnReduceRotIn(enc, .{ .buf = po_ref }, .{ .buf = pm_ref }, .{ .buf = pl_ref }, .{ .buf = g_buf }, o_m, .{ .buffer = rot_g4, .offset = 0 }, tc.rows, n_heads, plan.splits);
             mg.exl3_fuse.Pipelines.gqa16AttnSplit(plan, enc, .{ .buf = q_buf }, .{ .buf = k_buf }, .{ .buf = v_buf }, .{ .buf = tm_buf }, .{ .buf = po_new }, .{ .buf = pm_new }, .{ .buf = pl_new }, ta, n_kv);
@@ -381,4 +393,151 @@ test "Muse Glimmer 0-ULP GQA=16 linear r1/r2 + attnReduceRotIn matches attn_deco
         }
         try std.testing.expectEqualSlices(u16, rot_ref.slice(u16, q_dim), rot_new.slice(u16, q_dim));
     }
+}
+
+test "Muse Glimmer 0-ULP 1-pass GQA-4 sliding tree attention matches baseline 1pass_rot_in byte-for-byte + control" {
+    if (metallib_mod.bytes.len == 0) return error.SkipZigTest;
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    defer dev.deinit();
+    const q_cmd = dev.queue4() catch try dev.queue();
+    defer q_cmd.deinit();
+    const lib = try mtl.Library.fromBytes(dev, metallib_mod.bytes);
+    defer lib.deinit();
+    var fp_pipes = try mg.exl3_fuse.Pipelines.init(dev, lib);
+    defer fp_pipes.deinit();
+
+    const n_heads: u32 = 32;
+    const n_kv: u32 = 2;
+    const hd: u32 = 128;
+    const q_dim: usize = n_heads * hd;
+    const ring: u32 = 4096;
+    const win: u32 = 2048;
+    const sm_scale: f32 = 1.0 / @sqrt(@as(f32, hd));
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    var prng = std.Random.DefaultPrng.init(0x511d_1604);
+    const rng = prng.random();
+
+    const max_rows: usize = 16;
+    const q_buf = try dev.buffer(max_rows * q_dim * 2, opts);
+    defer q_buf.deinit();
+    const g_buf = try dev.buffer(max_rows * q_dim * 2, opts);
+    defer g_buf.deinit();
+    const suh_buf = try dev.buffer(q_dim * 2, opts);
+    defer suh_buf.deinit();
+    const k_buf = try dev.buffer(@as(usize, ring) * n_kv * hd * 2, opts);
+    defer k_buf.deinit();
+    const v_buf = try dev.buffer(@as(usize, ring) * n_kv * hd * 2, opts);
+    defer v_buf.deinit();
+    const tm_buf = try dev.buffer(max_rows * @sizeOf(mg.dflash2_tree.TreeRowMeta), opts);
+    defer tm_buf.deinit();
+    const rot_ref = try dev.buffer(max_rows * q_dim * 2, opts);
+    defer rot_ref.deinit();
+    const rot_g4 = try dev.buffer(max_rows * q_dim * 2, opts);
+    defer rot_g4.deinit();
+
+    fillRandomBf16(rng, q_buf.slice(u16, max_rows * q_dim), 0.7);
+    fillRandomBf16(rng, g_buf.slice(u16, max_rows * q_dim), 0.8);
+    fillRandomBf16(rng, k_buf.slice(u16, @as(usize, ring) * n_kv * hd), 0.7);
+    fillRandomBf16(rng, v_buf.slice(u16, @as(usize, ring) * n_kv * hd), 0.8);
+
+    const Case = struct { rows: u32, base_pos: u32, signs: bool };
+    const cases = [_]Case{
+        .{ .rows = 1, .base_pos = 512, .signs = false },
+        .{ .rows = 3, .base_pos = 512, .signs = true },
+        .{ .rows = 8, .base_pos = 1024, .signs = false },
+        .{ .rows = 15, .base_pos = 2044, .signs = true },
+        .{ .rows = 16, .base_pos = 4088, .signs = false },
+    };
+
+    for (cases) |tc| {
+        if (tc.signs) {
+            for (suh_buf.slice(u16, q_dim / 16)) |*x| x.* = rng.int(u16);
+        } else {
+            for (suh_buf.slice(f16, q_dim)) |*x| x.* = @floatCast((rng.float(f32) * 2.0 - 1.0) * 0.5);
+        }
+        var o_m = makeDummyOProj(suh_buf, q_dim, 512);
+        o_m.suh_format = if (tc.signs) .packed_signs else .f16;
+
+        const tm = tm_buf.slice(mg.dflash2_tree.TreeRowMeta, tc.rows);
+        for (0..tc.rows) |r| {
+            if (r == 0) {
+                tm[0] = .{ .slot = 0, .rope_pos = tc.base_pos, .cache_pos = tc.base_pos, .anc_mask = 1 };
+            } else {
+                const par = (r - 1) / 2;
+                const dep = tm[par].rope_pos - tc.base_pos + 1;
+                tm[r] = .{
+                    .slot = 0,
+                    .rope_pos = tc.base_pos + dep,
+                    .cache_pos = tc.base_pos + @as(u32, @intCast(r)),
+                    .anc_mask = tm[par].anc_mask | (@as(u32, 1) << @intCast(r)),
+                };
+            }
+        }
+        const ta = mg.kernels.TreeAttnArgs{
+            .rows = tc.rows,
+            .n_heads = n_heads,
+            .n_kv = n_kv,
+            .head_dim = hd,
+            .kv_stride_slot = ring,
+            .ring_mask = ring - 1,
+            .window = win,
+            .splits = @intFromBool(tc.signs),
+            .sm_scale = sm_scale,
+            .base_pos = tc.base_pos,
+        };
+        {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb_cmd = q_cmd.commandBufferUnretained();
+            const enc = cb_cmd.compute(.serial);
+            // Reference: untouched baseline GQA-2 1-pass kernel.
+            enc.setPipeline(fp_pipes.tree_attn_1pass_rot_in);
+            enc.setBuffer(q_buf, 0, 0);
+            enc.setBuffer(k_buf, 0, 1);
+            enc.setBuffer(v_buf, 0, 2);
+            enc.setBuffer(tm_buf, 0, 3);
+            enc.setBuffer(g_buf, 0, 4);
+            enc.setBuffer(o_m.suh.buffer, o_m.suh.offset, 5);
+            enc.setBuffer(rot_ref, 0, 6);
+            enc.setValue(ta, 7);
+            enc.dispatchGroups(mtl.Size.of(n_heads / 2, tc.rows, 1), mtl.Size.of(128, 1, 1));
+            // Candidate: dispatched via treeAttn1PassRotIn -> tree_attn_1pass_gqa4_rot_in.
+            const tc_k_len = @min(tc.base_pos + 1, win);
+            fp_pipes.treeAttn1PassRotIn(enc, .{ .buf = q_buf }, .{ .buf = k_buf }, .{ .buf = v_buf }, .{ .buf = tm_buf }, .{ .buf = g_buf }, o_m, .{ .buffer = rot_g4, .offset = 0 }, ta, false, tc_k_len);
+            enc.end();
+            cb_cmd.commit();
+            cb_cmd.wait();
+            try std.testing.expect(cb_cmd.failure() == null);
+        }
+        try std.testing.expectEqualSlices(u16, rot_ref.slice(u16, @as(usize, tc.rows) * q_dim), rot_g4.slice(u16, @as(usize, tc.rows) * q_dim));
+    }
+
+    // Planted negative control: flipping ancestor bit on row 3 MUST change served rot_o bytes.
+    const tm = tm_buf.slice(mg.dflash2_tree.TreeRowMeta, 16);
+    tm[3].anc_mask ^= (1 << 1);
+    const o_m = makeDummyOProj(suh_buf, q_dim, 512);
+    const ta_bad = mg.kernels.TreeAttnArgs{
+        .rows = 16,
+        .n_heads = n_heads,
+        .n_kv = n_kv,
+        .head_dim = hd,
+        .kv_stride_slot = ring,
+        .ring_mask = ring - 1,
+        .window = win,
+        .splits = 0,
+        .sm_scale = sm_scale,
+        .base_pos = 4088,
+    };
+    {
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const cb_cmd = q_cmd.commandBufferUnretained();
+        const enc = cb_cmd.compute(.serial);
+        fp_pipes.treeAttn1PassRotIn(enc, .{ .buf = q_buf }, .{ .buf = k_buf }, .{ .buf = v_buf }, .{ .buf = tm_buf }, .{ .buf = g_buf }, o_m, .{ .buffer = rot_g4, .offset = 0 }, ta_bad, false, win);
+        enc.end();
+        cb_cmd.commit();
+        cb_cmd.wait();
+        try std.testing.expect(cb_cmd.failure() == null);
+    }
+    try std.testing.expect(!std.mem.eql(u16, rot_ref.slice(u16, 16 * q_dim), rot_g4.slice(u16, 16 * q_dim)));
 }

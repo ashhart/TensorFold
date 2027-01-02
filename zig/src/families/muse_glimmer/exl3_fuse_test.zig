@@ -580,7 +580,7 @@ test "Muse Glimmer 1-pass tree attn and fused reduce_rot_in are 0-ULP vs unfused
             e.barrier();
             try nax_mod.encodeRotateIn(&ex.pipes, e, o_mat, .{ .buffer = attn_o, .offset = 0 }, .{ .buffer = rot_ref, .offset = 0 }, .{ .count = rows, .x_stride = q_dim, .y_stride = q_dim, .output = .bf16 });
             e.barrier();
-            fp.treeAttn1PassRotIn(e, .{ .buf = q_b }, .{ .buf = kc_b }, .{ .buf = vc_b }, .{ .buf = tm_b }, .{ .buf = g_b }, o_mat, .{ .buffer = rot_1p, .offset = 0 }, ta, is_full);
+            fp.treeAttn1PassRotIn(e, .{ .buf = q_b }, .{ .buf = kc_b }, .{ .buf = vc_b }, .{ .buf = tm_b }, .{ .buf = g_b }, o_mat, .{ .buffer = rot_1p, .offset = 0 }, ta, is_full, if (is_full) (base_pos + 1) else @min(base_pos + 1, ta.window));
             e.barrier();
             fp.treeAttnSplitGqa4(e, .{ .buf = q_b }, .{ .buf = kc_b }, .{ .buf = vc_b }, .{ .buf = tm_b }, .{ .buf = part_o }, .{ .buf = part_m }, .{ .buf = part_l }, ta);
             e.barrier();

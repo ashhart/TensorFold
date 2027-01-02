@@ -38,6 +38,7 @@ pub const Pipelines = struct {
     rot_out_post_norm_rot_in: mtl.Pipeline,
     attn_reduce_rot_in: mtl.Pipeline,
     tree_attn_1pass_rot_in: mtl.Pipeline,
+    tree_attn_1pass_gqa4_rot_in: mtl.Pipeline,
     tree_attn_1pass16_rot_in: mtl.Pipeline,
     tree_attn_split_gqa4: mtl.Pipeline,
     tree_attn_split_gqa16: mtl.Pipeline,
@@ -88,6 +89,8 @@ pub const Pipelines = struct {
         errdefer ar.deinit();
         const ta = try mtl.Pipeline.init(dev, lib, "mg_tree_attn_1pass_rot_in", false);
         errdefer ta.deinit();
+        const tag4 = try mtl.Pipeline.init(dev, lib, "mg_tree_attn_1pass_gqa4_rot_in", false);
+        errdefer tag4.deinit();
         const ta16 = try mtl.Pipeline.init(dev, lib, "mg_tree_attn_1pass16_rot_in", false);
         errdefer ta16.deinit();
         const ts = try mtl.Pipeline.init(dev, lib, "mg_tree_attn_split_gqa4", false);
@@ -98,7 +101,7 @@ pub const Pipelines = struct {
         errdefer ag16.deinit();
         const ag16_r2 = try mtl.Pipeline.init(dev, lib, "mg_attn_decode_split_gqa16_r2", false);
         const na = nax_attn_mod.Pipelines.init(dev, lib);
-        return .{ .rot_out_swiglu_rot_in = sw, .qkvg_rot_out_rope_kv = qk, .post_norm_rstd = pr, .norm_rot_in_blk = nr, .rot_in = ri, .rot_out_post_norm_rot_in = sm, .attn_reduce_rot_in = ar, .tree_attn_1pass_rot_in = ta, .tree_attn_1pass16_rot_in = ta16, .tree_attn_split_gqa4 = ts, .tree_attn_split_gqa16 = tg16, .attn_decode_split_gqa16 = ag16, .attn_decode_split_gqa16_r2 = ag16_r2, .nax_attn = na };
+        return .{ .rot_out_swiglu_rot_in = sw, .qkvg_rot_out_rope_kv = qk, .post_norm_rstd = pr, .norm_rot_in_blk = nr, .rot_in = ri, .rot_out_post_norm_rot_in = sm, .attn_reduce_rot_in = ar, .tree_attn_1pass_rot_in = ta, .tree_attn_1pass_gqa4_rot_in = tag4, .tree_attn_1pass16_rot_in = ta16, .tree_attn_split_gqa4 = ts, .tree_attn_split_gqa16 = tg16, .attn_decode_split_gqa16 = ag16, .attn_decode_split_gqa16_r2 = ag16_r2, .nax_attn = na };
     }
 
     pub fn deinit(p: *const Pipelines) void {
@@ -108,6 +111,7 @@ pub const Pipelines = struct {
         p.tree_attn_split_gqa16.deinit();
         p.tree_attn_split_gqa4.deinit();
         p.tree_attn_1pass16_rot_in.deinit();
+        p.tree_attn_1pass_gqa4_rot_in.deinit();
         p.tree_attn_1pass_rot_in.deinit();
         p.attn_reduce_rot_in.deinit();
         p.rot_out_post_norm_rot_in.deinit();
@@ -130,10 +134,16 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of((n_heads + 3) / 4, rows, 1), mtl.Size.of(128, 1, 1));
     }
 
-    pub fn treeAttn1PassRotIn(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, tm: Ref, gate: Ref, o_m: proj.Matrix, rot_o: proj.View, a: kernels.TreeAttnArgs, is_full: bool) void {
+    /// Returns true iff sliding 1-pass tree attention can run the 0-ULP GQA-4 HPT=4 lane-exp kernel.
+    pub fn use1PassGqa4(is_full: bool, n_heads: u32, n_kv: u32, k_len: u32) bool {
+        return !is_full and k_len >= 512 and n_kv != 0 and ((n_heads / n_kv) % 4 == 0) and (n_heads % 4 == 0);
+    }
+
+    pub fn treeAttn1PassRotIn(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, tm: Ref, gate: Ref, o_m: proj.Matrix, rot_o: proj.View, a: kernels.TreeAttnArgs, is_full: bool, k_len: u32) void {
         var args = a;
         args.splits = @intFromBool(o_m.suh_format == .packed_signs);
-        e.setPipeline(if (is_full) p.tree_attn_1pass16_rot_in else p.tree_attn_1pass_rot_in);
+        const use_gqa4 = use1PassGqa4(is_full, args.n_heads, args.n_kv, k_len);
+        e.setPipeline(if (is_full) p.tree_attn_1pass16_rot_in else if (use_gqa4) p.tree_attn_1pass_gqa4_rot_in else p.tree_attn_1pass_rot_in);
         e.setBuffer(q.buf, q.off, 0);
         e.setBuffer(k_cache.buf, k_cache.off, 1);
         e.setBuffer(v_cache.buf, v_cache.off, 2);
@@ -142,7 +152,8 @@ pub const Pipelines = struct {
         e.setBuffer(o_m.suh.buffer, o_m.suh.offset, 5);
         e.setBuffer(rot_o.buffer, rot_o.offset, 6);
         e.setValue(args, 7);
-        e.dispatchGroups(mtl.Size.of(args.n_heads / 2, args.rows, 1), mtl.Size.of(if (is_full) 512 else 128, 1, 1));
+        const gx: u32 = if (use_gqa4) args.n_heads / 4 else args.n_heads / 2;
+        e.dispatchGroups(mtl.Size.of(gx, args.rows, 1), mtl.Size.of(if (is_full) 512 else 128, 1, 1));
     }
 
     pub fn treeAttnSplitGqa4(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, tm: Ref, part_o: Ref, part_m: Ref, part_l: Ref, a: kernels.TreeAttnArgs) void {
@@ -274,43 +285,14 @@ inline fn sync(e: mtl.ComputeEncoder) void {
     if (e.dispatchType() == .concurrent) e.barrier();
 }
 
-inline fn align256(n: usize) usize {
-    return std.mem.alignForward(usize, n, 256);
+const Layout = exl3_rows.Layout;
+
+fn layoutOf(c: config.Config, rows: u32) Layout {
+    return Layout.init(c.hidden, c.qDim(), c.kvDim(), c.intermediate, rows);
 }
 
-const Layout = struct {
-    rot_h: usize,
-    rot_q: usize,
-    rot_i: usize,
-    sums_h: usize,
-    sums_q: usize,
-    sums_kv: usize,
-    sums_i: usize,
-    sums_gu_base: usize,
-    rstd_bytes: usize,
-    peak_bytes: usize,
-
-    fn init(c: config.Config, rows: u32) Layout {
-        const r: usize = rows;
-        const rot_h = align256(r * c.hidden * 2);
-        const rot_q = align256(r * c.qDim() * 2);
-        const rot_i = align256(r * c.intermediate * 2);
-        const sums_h = align256(r * c.hidden * 4);
-        const sums_q = align256(r * c.qDim() * 4);
-        const sums_kv = align256(r * c.kvDim() * 4);
-        const sums_i = align256(r * c.intermediate * 4);
-        const sums_gu_base = @max(2 * rot_h, rot_i);
-        const rstd_bytes = align256(r * 4);
-        const p1 = 4 * rot_h + 2 * sums_q + 2 * sums_kv;
-        const p2 = @max(rot_q, 2 * rot_h) + sums_h;
-        const p3 = sums_gu_base + 2 * sums_i;
-        const p4 = @max(rot_i, 4 * rot_h) + sums_h;
-        return .{ .rot_h = rot_h, .rot_q = rot_q, .rot_i = rot_i, .sums_h = sums_h, .sums_q = sums_q, .sums_kv = sums_kv, .sums_i = sums_i, .sums_gu_base = sums_gu_base, .rstd_bytes = rstd_bytes, .peak_bytes = @max(@max(p1, p2), @max(p3, p4)) + rstd_bytes };
-    }
-};
-
 pub fn unchunkedPeakBytes(c: config.Config, rows: u32) usize {
-    return Layout.init(c, rows).peak_bytes;
+    return layoutOf(c, rows).peak_bytes;
 }
 
 pub fn isNaxNoBias(lin: exl3_w.Linear) bool {
@@ -325,7 +307,7 @@ pub fn canUseFused(m: *const weights.Model, ex: *const exl3.Gpu, rows: u32) bool
     const c = m.c;
     if (!m.has_exl3 or ex.nax == null or rows == 0 or m.layers.len == 0) return false;
     if (c.head_dim != 128 or (c.hidden % 128) != 0 or (c.intermediate % 128) != 0) return false;
-    if (prefill_fuse.needsChunk(m, ex.scratch.length(), rows, Layout.init(c, rows).peak_bytes) and !prefill_fuse.canChunk(m, ex.scratch.length(), rows)) return false;
+    if (prefill_fuse.needsChunk(m, ex.scratch.length(), rows, layoutOf(c, rows).peak_bytes) and !prefill_fuse.canChunk(m, ex.scratch.length(), rows)) return false;
     for (m.layers) |lay| {
         if (!isNaxNoBias(lay.q_proj) or !isNaxNoBias(lay.k_proj) or !isNaxNoBias(lay.v_proj) or !isNaxNoBias(lay.gate_proj)) return false;
         if (!isNaxNoBias(lay.o_proj) or !isNaxNoBias(lay.mlp_gate) or !isNaxNoBias(lay.mlp_up) or !isNaxNoBias(lay.mlp_down)) return false;
@@ -381,7 +363,7 @@ pub fn encodeFused(
     var e = e_in;
     const c = m.c;
     const rows = sc.rows;
-    const lay_mem = Layout.init(c, rows);
+    const lay_mem = layoutOf(c, rows);
     if (prefill_fuse.needsChunk(m, ex.scratch.length(), rows, lay_mem.peak_bytes)) {
         prefill_fuse.encodeChunked(m, k, fp, ex, st, sc, e, opt);
         return;
@@ -487,7 +469,7 @@ pub fn encodeFused(
                 Pipelines.gqa16AttnSplit(plan, e, sc.ref("q"), k_cache, v_cache, sc.ref("tree_meta"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), ta, c.n_kv);
                 encodeSplitReduce(fp, e, sc, o_em.mat, rot_o, rows, c.n_heads, plan.splits);
             } else if (gqa2_ok and (!is_full or sc.max_pos < 4096)) {
-                fp.treeAttn1PassRotIn(e, sc.ref("q"), k_cache, v_cache, sc.ref("tree_meta"), sc.ref("g"), o_em.mat, rot_o, .{ .rows = rows, .n_heads = c.n_heads, .n_kv = c.n_kv, .head_dim = c.head_dim, .kv_stride_slot = kv_stride, .ring_mask = ring_mask, .window = window, .splits = 0, .sm_scale = sm_scale, .base_pos = sc.base_pos }, is_full);
+                fp.treeAttn1PassRotIn(e, sc.ref("q"), k_cache, v_cache, sc.ref("tree_meta"), sc.ref("g"), o_em.mat, rot_o, .{ .rows = rows, .n_heads = c.n_heads, .n_kv = c.n_kv, .head_dim = c.head_dim, .kv_stride_slot = kv_stride, .ring_mask = ring_mask, .window = window, .splits = 0, .sm_scale = sm_scale, .base_pos = sc.base_pos }, is_full, k_len);
                 sync(e);
             } else {
                 std.debug.assert(rows <= round.logits_rows_max);

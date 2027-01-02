@@ -43,3 +43,35 @@ pub fn lmhPiece(hidden: u32, stride: u32, scratch_len: usize, lrows: u32, exact_
     if (cap > max_r or lmhBytes(hidden, stride, lrows, cap) > scratch_len) return null;
     return cap;
 }
+
+/// Scratch byte layout for one unchunked fused EXL3 forward pass.
+pub const Layout = struct {
+    rot_h: usize,
+    rot_q: usize,
+    rot_i: usize,
+    sums_h: usize,
+    sums_q: usize,
+    sums_kv: usize,
+    sums_i: usize,
+    sums_gu_base: usize,
+    rstd_bytes: usize,
+    peak_bytes: usize,
+
+    pub fn init(hidden: u32, q_dim: u32, kv_dim: u32, intermediate: u32, rows: u32) Layout {
+        const r: usize = rows;
+        const rot_h = align256(r * hidden * 2);
+        const rot_q = align256(r * q_dim * 2);
+        const rot_i = align256(r * intermediate * 2);
+        const sums_h = align256(r * hidden * 4);
+        const sums_q = align256(r * q_dim * 4);
+        const sums_kv = align256(r * kv_dim * 4);
+        const sums_i = align256(r * intermediate * 4);
+        const sums_gu_base = @max(2 * rot_h, rot_i);
+        const rstd_bytes = align256(r * 4);
+        const p1 = 4 * rot_h + 2 * sums_q + 2 * sums_kv;
+        const p2 = @max(rot_q, 2 * rot_h) + sums_h;
+        const p3 = sums_gu_base + 2 * sums_i;
+        const p4 = @max(rot_i, 4 * rot_h) + sums_h;
+        return .{ .rot_h = rot_h, .rot_q = rot_q, .rot_i = rot_i, .sums_h = sums_h, .sums_q = sums_q, .sums_kv = sums_kv, .sums_i = sums_i, .sums_gu_base = sums_gu_base, .rstd_bytes = rstd_bytes, .peak_bytes = @max(@max(p1, p2), @max(p3, p4)) + rstd_bytes };
+    }
+};
