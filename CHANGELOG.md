@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Normalize Windows backslash build-graph source paths in tools/zig/env_scope.py.
+
 Respect host-gated option registration in build_options_test across Windows, Linux, macOS, and FreeBSD.
 
 Make the Flash Next PDL source host gate and disassembler fixtures portable to Windows.
