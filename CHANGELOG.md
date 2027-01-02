@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Add CUDA FP8 routed gate-up and down kernel contract tests for Drama 3.
+
 Remove all remaining CUDA --use_fast_math units, Metal nemotron_fastmath, and XPU -cl-mad-enable flags to enforce IEEE exact math across backends.
 
 Discover Windows HIP SDK bin rocBLAS and hipBLASLt libraries with recording-loader tests and cross-compiled PE fixtures.
