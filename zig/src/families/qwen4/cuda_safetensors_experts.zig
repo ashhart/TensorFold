@@ -110,7 +110,7 @@ pub fn deviceBytes(fmt: sf.Format, c: *const cfg.Config, rows: usize, small: usi
     try moe.geometry(c);
     const plan = try planLayout(rows, c.experts, small);
     return switch (fmt) {
-        .none => error.Qwen4RoutedLayer,
+        .none, .mlx4_stacked => error.Qwen4RoutedLayer,
         .nvfp4 => blk: {
             const l = try nvfp4LayerBytes(c);
             const per = try std.math.add(usize, try std.math.add(usize, l.up, l.down), try std.math.add(usize, l.up_scale, l.down_scale));
@@ -228,11 +228,11 @@ pub fn Experts(comptime C: type) type {
         row_major: bool,
 
         pub fn matches(r: *const Reader, c: *const cfg.Config) bool {
-            return c.experts > 0 and c.quant.mode != .exl3 and c.quant.mode != .utq and r.stats.routed != .none;
+            return c.experts > 0 and c.quant.mode != .exl3 and c.quant.mode != .utq and r.stats.routed != .none and r.stats.routed != .mlx4_stacked;
         }
 
         pub fn bytes(r: *const Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
-            if (r.stats.routed == .none) return p.reject("safetensors routed experts");
+            if (r.stats.routed == .none or r.stats.routed == .mlx4_stacked) return p.reject("safetensors routed experts");
             return deviceBytes(r.stats.routed, c, rows, C.grouped.small);
         }
 
@@ -240,7 +240,7 @@ pub fn Experts(comptime C: type) type {
             const c = g.c;
             const fmt = r.stats.routed;
             const row_major = useRowMajor(fmt, decision_only);
-            if (fmt == .none) return p.reject("safetensors routed experts");
+            if (fmt == .none or fmt == .mlx4_stacked) return p.reject("safetensors routed experts");
             try moe.geometry(c);
             if (!C.kernels.available) return error.BuiltWithoutKernels;
             try g.backend.enter();
@@ -252,7 +252,7 @@ pub fn Experts(comptime C: type) type {
             errdefer router_mod.unload();
             const router = try C.grouped.Router.resolve(router_mod);
             var kernels: Kernels = switch (fmt) {
-                .none => unreachable,
+                .none, .mlx4_stacked => unreachable,
                 .nvfp4 => .{ .nvfp4 = try C.experts.Nvfp4Experts.load(driver, sms) },
                 .fp8_block128 => .{ .fp8g = try C.experts.Fp8Experts.load(driver, sms) },
                 .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => .{ .bf16 = try C.experts.Bf16Experts.load(driver, sms) },
@@ -270,7 +270,7 @@ pub fn Experts(comptime C: type) type {
                 for (layers[0..loaded]) |*l| l.deinit();
             }
             switch (fmt) {
-                .none => unreachable,
+                .none, .mlx4_stacked => unreachable,
                 .nvfp4 => try loadNvfp4Layers(a, driver, stream, r, c, layers, &loaded, p),
                 .fp8_block128 => try loadFp8Layers(a, driver, r, c, r.namespace.prefix(), layers, &loaded, p),
                 .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => try loadBf16Layers(a, driver, stream, &kernels.bf16, r, c, fmt, layers, &loaded, row_major),

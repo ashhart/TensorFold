@@ -157,7 +157,12 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-metal-sf-experts-host", "Qwen4 zero-copy mmap Metal NVFP4/FP8 experts, 0-ULP decode/prefill parity, and residency teardown").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal SF experts:"} })).step);
     b.step("test-qwen4-mtp-sampled-host", "MTP drafts on sampled streams under the target's keyed draw").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP sampled drafts:"} })).step);
     b.step("test-qwen4-capacity-estimates-host", "Qwen4 capacity estimates beside the admission plan and --decode-gap at startup").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 stream capacity:", "Qwen4 native admission:", "Qwen4 native host: advertised" } })).step);
+    const vulkan_mlx4_run = b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Vulkan MLX4:"} }));
+    const vulkan_mlx4_step = b.step("test-qwen4-vulkan-mlx4-host", "Qwen4-35B-A3B MLX affine 4-bit safetensors recognition, validation, mapped/lazy parity and float64 oracle");
+    vulkan_mlx4_step.dependOn(&vulkan_mlx4_run.step);
+    parent.dependOn(vulkan_mlx4_step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
+    step.dependOn(vulkan_mlx4_step);
     const prompt_state = b.createModule(.{ .root_source_file = b.path("zig/qwen4_prompt_state_host.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{.{ .name = "core", .module = core }} });
     const prompt_state_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_state }));
     b.step("test-qwen4-prompt-state-host", "Single-frame CUDA prompt owners, exact history suffixes and verified-mode guards").dependOn(&prompt_state_run.step);
