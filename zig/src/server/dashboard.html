@@ -56,6 +56,13 @@
   #totalsbar:empty { display:none; }
   #totalsbar b { color:var(--text); font-weight:600; }
   footer { text-align:center; color:var(--muted); font-size:11px; padding:12px 0 24px; }
+  .pf {display:flex;align-items:center;gap:20px;margin-top:16px;flex-wrap:wrap}
+  .pf .value {color:var(--cool)}
+  .pftrend {flex:1 1 220px;min-width:0}
+  #pfbars {display:flex;align-items:end;gap:5px;height:47px;border-bottom:1px solid var(--line);margin-top:6px}
+  #pfbars i {background:var(--cool);opacity:.58;flex:1;max-width:36px;min-height:2px;border-radius:3px 3px 0 0}
+  #pfbars i:last-child,#pfbars i:hover {opacity:1}
+  @media(max-width:520px){header{flex-wrap:wrap}#model{overflow-wrap:anywhere}.pf{gap:12px}.pftrend{flex-basis:100%}}
 </style>
 </head>
 <body>
@@ -73,6 +80,12 @@
         <div class="cap" id="gencap">held by the live streams</div></div>
     </div>
   </div>
+  <section class="tile pf" aria-label="Prefill throughput">
+    <div><div class="label">Last prefill</div><div class="value" id="pflast">—</div>
+      <div class="cap" id="pfdetail">Waiting for a measured prefill</div></div>
+    <div class="pftrend"><div class="label" id="pfwindow">Recent prefills · tok/s</div>
+      <div id="pfbars" role="img" aria-label="No recent prefills"></div></div>
+  </section>
   <h2 id="histlabel">Decode rate · last 5 minutes</h2>
   <div class="chart"><canvas id="hist"></canvas></div>
   <div class="tiles">
@@ -105,7 +118,7 @@
   <div id="cachetable"></div>
   <div id="totalsbar"></div>
 </main>
-<footer>sampled once a second · prefill estimated from completed chunks</footer>
+<footer>sampled once a second · prefill excludes cached tokens · bars show completed prompts, newest on right</footer>
 <script>
 "use strict";
 const nf = new Intl.NumberFormat();
@@ -315,18 +328,44 @@ function apply(s) {
   el("gen5").innerHTML = g.mean == null ? "—" : `${fmt(g.mean)} <small>tok/s</small>`;
   el("gen5cap").textContent = g.count ? `min ${fmt(g.min)} · max ${fmt(g.max)} · ${g.count} samples` : "";
 
-  // Repeated polls must not extend the two-second window from the accepted sample.
-  const rate = s.prefill_tokens_per_second || 0;
-  if (rate <= 0) lastCompletedFill = null;
-  else if (rate !== lastCompletedFill?.rate || now - lastCompletedFill.t > 2) {
-    lastCompletedFill = { t: now, rate };
-    completedFills.push(lastCompletedFill);
+  const samples = s.prefill_history || [];
+  const latestPrefill = samples.at(-1), bars = el("pfbars");
+  bars.replaceChildren();
+  const speed = v => `${v.toFixed(1)} <small>tok/s</small>`;
+  const describe = p => `${p.tokens_per_second.toFixed(1)} tok/s · ${fmt(p.tokens)} tokens in ${p.seconds.toFixed(3)} s`;
+  if (latestPrefill) {
+    el("pflast").innerHTML = speed(latestPrefill.tokens_per_second);
+    el("pfdetail").textContent = `${fmt(latestPrefill.tokens)} computed tokens · ${latestPrefill.seconds.toFixed(3)} s`;
+    el("pavg").innerHTML = speed(s.prefill_average_tokens_per_second);
+    el("pavgcap").textContent = `since load · ${fmt(s.prefill_samples_total)} measured`;
+    const rates = samples.map(p => p.tokens_per_second), peak = Math.max(...rates);
+    el("pfwindow").textContent = `Last ${samples.length} · ${Math.min(...rates).toFixed(1)}–${peak.toFixed(1)} tok/s`;
+    bars.setAttribute("aria-label", samples.map(describe).join("; "));
+    for (const sample of samples) {
+      const bar = document.createElement("i");
+      bar.style.height = `${peak > 0 ? 100 * sample.tokens_per_second / peak : 0}%`;
+      bar.title = describe(sample);
+      bars.append(bar);
+    }
+    completedFills.length = 0; lastCompletedFill = null;
+  } else {
+    el("pflast").textContent = "—";
+    el("pfdetail").textContent = "Waiting for a measured prefill";
+    el("pfwindow").textContent = "Recent prefills · tok/s";
+    bars.setAttribute("aria-label", "No recent prefills");
+    // Repeated polls must not extend the two-second window from the accepted sample.
+    const rate = s.prefill_tokens_per_second || 0;
+    if (rate <= 0) lastCompletedFill = null;
+    else if (rate !== lastCompletedFill?.rate || now - lastCompletedFill.t > 2) {
+      lastCompletedFill = { t: now, rate };
+      completedFills.push(lastCompletedFill);
+    }
+    while (completedFills.length && now - completedFills[0].t > 300) completedFills.shift();
+    const count = completedFills.length;
+    const mean = count ? completedFills.reduce((sum, p) => sum + p.rate, 0) / count : average;
+    el("pavg").innerHTML = mean ? `${fmt(mean)} <small>tok/s</small>` : "—";
+    el("pavgcap").textContent = count ? `last 5 min · ${count} observed` : average ? "current fill estimate" : "";
   }
-  while (completedFills.length && now - completedFills[0].t > 300) completedFills.shift();
-  const count = completedFills.length;
-  const mean = count ? completedFills.reduce((sum, p) => sum + p.rate, 0) / count : average;
-  el("pavg").innerHTML = mean ? `${fmt(mean)} <small>tok/s</small>` : "—";
-  el("pavgcap").textContent = count ? `last 5 min · ${count} observed` : average ? "current fill estimate" : "";
 
   const drafted = s.mtp_drafted_total || 0, accepted = s.mtp_accepted_total || 0;
   el("acc").innerHTML = drafted ? `${(100 * accepted / drafted).toFixed(1)}<small>%</small>` : "—";

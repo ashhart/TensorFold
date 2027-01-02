@@ -1,6 +1,10 @@
 //! Engine readiness and status values, read without entering a device context.
 const std = @import("std");
 
+test {
+    _ = @import("prefill_history.zig");
+}
+
 /// Set by a host whose teardown kept GPU backing after an incomplete command buffer: the server exits without freeing.
 pub var retained_backing: std.atomic.Value(bool) = .init(false);
 
@@ -27,6 +31,8 @@ pub const MemorySource = struct {
 };
 
 pub const Status = struct {
+    pub const PrefillHistory = @import("prefill_history.zig").History;
+    prefill_history: PrefillHistory = .{},
     healthy: bool = true,
     failure: ?[]const u8 = null,
     stop: ?[]const u8 = null,

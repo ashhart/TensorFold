@@ -190,6 +190,8 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 
 - Validate Kimi K3 AttnRes block/layer bounds in explicit and default config paths before scratch allocation (#12996)
 
+- Dashboard: retain completed prefill rates and weighted throughput (#13034).
+
 - Read full EXL3 dense linear and Engram packs for Hy4-flash on Metal (#12963)
 
 - Adopt shared config_fields helpers across six family config parsers (#12957)
