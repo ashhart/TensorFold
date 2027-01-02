@@ -28,10 +28,14 @@ pub const Pack = struct {
     }
 
     pub fn record(p: *const Pack, name: []const u8) !*const Record {
-        return p.header.index().find(name) orelse {
-            std.log.warn("{s}: not in {s}", .{ name, v2.manifest_filename });
+        const idx = p.header.index();
+        if (idx.find(name)) |r| return r;
+        if (idx.skip(name)) |s| {
+            std.log.warn("{s}: the container skipped it, so no loader can read it: {s}", .{ name, s.why });
             return error.MissingTensor;
-        };
+        }
+        std.log.warn("{s}: not in {s}", .{ name, v2.manifest_filename });
+        return error.MissingTensor;
     }
 
     pub fn inputSigns(p: *Pack, r: *const Record, k: usize) ![]const u8 {
@@ -143,6 +147,87 @@ pub fn beside(L: anytype, p: anytype, comptime first: []const u8, comptime secon
     if (!t.is(.bf16, &.{ n1, k })) return error.UnexpectedTensor;
     try L.host.appendSlice(L.gpa, t.bytes);
     return .{ .exl3_beside = .{ .first = w, .rest = try L.put(second, args) } };
+}
+
+/// A packed record's rows [lo..hi) as bf16 in the original basis (one round), like a plain tensor's rows.
+pub fn absorbRows(L: anytype, p: anytype, name: []const u8, lo: usize, hi: usize) !void {
+    if (lo % 16 != 0 or hi % 16 != 0 or hi < lo) return error.BadRows;
+    var pbuf: [256]u8 = undefined;
+    var r = (try p.record(try std.fmt.bufPrint(&pbuf, "{s}{s}", .{ L.prefix, name }))).*;
+    const d = r.shape[1];
+    var part: [224]u8 = undefined;
+    r.parts.streams = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.streams", .{name})})).bytes;
+    r.parts.s_row = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.s_row", .{name})})).bytes;
+    r.parts.out_signs = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.out_signs", .{name})})).bytes;
+    if (r.code2) |c2| {
+        if (r.parts.streams.len != r.shape[0] / 16 * (d / 16) * @as(usize, c2.spec().W) * 4) return error.BadTrellis;
+    }
+    if (r.parts.s_row.len != r.shape[0] * 4 or r.parts.out_signs.len != r.shape[0] / 8) return error.BadScales;
+    if (r.rot_out > 1 and (lo % r.rot_out != 0 or hi % r.rot_out != 0)) return error.BadRows;
+    const n = hi - lo;
+    const q = try L.gpa.alloc(u8, n * d);
+    defer L.gpa.free(q);
+    const wt = try L.gpa.alloc(f32, n * d);
+    defer L.gpa.free(wt);
+    const step = core.fitq.decode.rowStep(&r);
+    var at = lo;
+    while (at < hi) : (at += step) {
+        const end = @min(at + step, hi);
+        core.fitq.decode.rows(&r, at, end, q[(at - lo) * d ..], wt[(at - lo) * d ..]);
+    }
+    const signs = try p.inputSigns(&r, d);
+    const scratch = try L.gpa.alloc(f64, n * d);
+    defer L.gpa.free(scratch);
+    const out = try L.gpa.alloc(f32, n * d);
+    defer L.gpa.free(out);
+    core.fitq.decode.original(&r, signs, lo, hi, wt, out, scratch);
+    for (out) |v| try L.host.appendSlice(L.gpa, std.mem.asBytes(&core.bf16_round.bits(v)));
+}
+
+/// A record's whole [rows, cols] matrix as bf16 in the original basis, staged in row chunks.
+pub fn stageWhole(L: anytype, p: anytype, name: []const u8, rows: usize, cols: usize) !void {
+    var pbuf: [256]u8 = undefined;
+    var r = (try p.record(try std.fmt.bufPrint(&pbuf, "{s}{s}", .{ L.prefix, name }))).*;
+    if (r.shape[0] != rows or r.shape[1] != cols) return error.BadShape;
+    const d = r.shape[1];
+    var part: [256]u8 = undefined;
+    switch (r.kind) {
+        .@"packed" => {
+            r.parts.streams = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.streams", .{name})})).bytes;
+            r.parts.s_row = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.s_row", .{name})})).bytes;
+            r.parts.out_signs = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.out_signs", .{name})})).bytes;
+        },
+        .packedrow => {
+            r.parts.streams = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.streams", .{name})})).bytes;
+            r.parts.scale = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.scales", .{name})})).bytes;
+        },
+        .int8row, .plain8 => {
+            r.parts.u8 = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.q", .{name})})).bytes;
+            r.parts.scale = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.scales", .{name})})).bytes;
+        },
+        else => return error.BadShape,
+    }
+    const step = core.fitq.decode.rowStep(&r);
+    const q = try L.gpa.alloc(u8, step * d);
+    defer L.gpa.free(q);
+    const wt = try L.gpa.alloc(f32, step * d);
+    defer L.gpa.free(wt);
+    const out = try L.gpa.alloc(f32, step * d);
+    defer L.gpa.free(out);
+    const scratch = try L.gpa.alloc(f64, step * d);
+    defer L.gpa.free(scratch);
+    const signs: ?[]const u8 = if (r.rot_in > 1) try p.inputSigns(&r, d) else null;
+    const rotated = r.rot_in > 1 or r.rot_out > 1;
+    var at: usize = 0;
+    while (at < rows) : (at += step) {
+        const end = @min(at + step, rows);
+        const n = end - at;
+        core.fitq.decode.rows(&r, at, end, q[0 .. n * d], wt[0 .. n * d]);
+        if (rotated) {
+            core.fitq.decode.original(&r, signs.?, at, end, wt[0 .. n * d], out[0 .. n * d], scratch[0 .. n * d]);
+            for (out[0 .. n * d]) |v| try L.host.appendSlice(L.gpa, std.mem.asBytes(&core.bf16_round.bits(v)));
+        } else for (wt[0 .. n * d]) |v| try L.host.appendSlice(L.gpa, std.mem.asBytes(&core.bf16_round.bits(v)));
+    }
 }
 
 /// Layer `i`'s experts, each by its own cut of gate and up's columns and down's rows; scales in rows of the widest.

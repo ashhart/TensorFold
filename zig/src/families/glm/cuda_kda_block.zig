@@ -13,6 +13,7 @@ const projection = @import("cuda_proj.zig");
 /// The input projection [q | k | v | f_a | g_a | b] [3 heads 128 + 256 + heads][dims]: one bf16 stack, or split.
 pub const In = union(enum) {
     exl3_split: struct { qkv: cuda.exl3.Weight, rest: u64 },
+    exl3_split3: struct { q: cuda.exl3.Weight, k: cuda.exl3.Weight, v: cuda.exl3.Weight, rest: u64 },
     bf16: u64,
     split: struct { qkv: cuda.qmmf.Weight, rest: u64 }, // MXFP8 [q | k | v] for the lane (FP4-Local's), bf16 the rest
     tfq3_split: struct { q: cuda.tfq3.DenseWeight, k: cuda.tfq3.DenseWeight, v: cuda.tfq3.DenseWeight, rest: u64 },
@@ -119,6 +120,15 @@ pub fn project(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
             try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
             if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);
         },
+        .exl3_split3 => |sp| {
+            const r = set.mul1 orelse return error.FormatNotLoaded;
+            try r.run(stream, sp.q, x, x_stride, s.p, w, rows, false, set.prompt);
+            try r.run(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false, set.prompt);
+            try r.run(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false, set.prompt);
+            const one = rows == 1;
+            try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
+            if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);
+        },
         .split => |sp| { // each part on its own kernel into its columns of s.p: one row straight there, more through tmp
             // cc-defer: two row copies a window; an output row stride on the lane and glm_mm if a profile flags them
             const one = rows == 1;
@@ -187,4 +197,5 @@ pub fn chainRows(ks: *const kda.Kernels, stream: cuda.Stream, l: Layer, s: Scrat
 
 test {
     _ = @import("cuda_kda_tp3_test.zig");
+    _ = @import("cuda_kda_fitq_test.zig");
 }

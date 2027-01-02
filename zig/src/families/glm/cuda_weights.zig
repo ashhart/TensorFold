@@ -483,7 +483,8 @@ fn recipeTable(r: *const core.modelopt.Recipes) ?*const core.modelopt.Recipes {
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, tools: Tools, dir: []const u8, c: cfg.Config, share: shard.Share, layers: []const u32, mtp_load: MtpLoad) !Weights {
     if (@import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").loadWeights(gpa, io, d, stream, tools, dir, c, share, layers, mtp_load);
     if (c.exl3_mul1 and !c.fitq and share.world != 1) return error.Mul1NeedsSingleRank;
-    if (c.exl3_mul1 and c.loop.body == 0 and (mtp_load == .draft_only or (mtp_load == .full and c.mtp > 0))) return error.Mul1MtpNotLoaded;
+    // draft_only needs only the draft head (an exl3 head is read as stored); mul1 cannot serve the in-pack MTP layer.
+    if (c.exl3_mul1 and c.loop.body == 0 and mtp_load == .full and c.mtp > 0) return error.Mul1MtpNotLoaded;
     var w: Weights = .{ .gpa = gpa, .config = c, .share = share };
     errdefer w.deinit();
     const prefix = prefixOf(&c);
@@ -505,9 +506,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     if (tfq6.has(gpa, io, dir, &c)) L.tfq6 = .{ .io = io, .dir = dir };
     w.layers = try gpa.alloc(Layer, layers.len);
     try @import("cuda_load_ahead.zig").layers(&L, prefix, layers, w.layers);
-    const embedding = try L.get("embed_tokens.weight", .{});
-    try validateEmbedding(embedding, L.w.config);
-    try L.whole(embedding, .bf16);
+    if (try L.has("embed_tokens.weight", .{})) {
+        const embedding = try L.get("embed_tokens.weight", .{});
+        try validateEmbedding(embedding, L.w.config);
+        try L.whole(embedding, .bf16);
+    } else if (L.fitq) |p| try @import("cuda_fitq_load.zig").stageWhole(&L, p, "embed_tokens.weight", c.vocab, c.hidden) else return error.MissingTensor;
     w.embed = try L.put("embed", .{});
     w.norm = try L.norm("norm.weight", .{}, "norm");
     try @import("cuda_loop.zig").loadGates(&L, io, dir);
@@ -515,7 +518,8 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     if (c.exl3_mul1) {
         L.ck = &head_ck;
         L.prefix = "";
-        w.head = .{ .exl3 = try mul1.cut(&L, "lm_head", .{}, c.hidden, c.vocab, .{ .lo = 0, .hi = c.hidden }, share.vocab) };
+        // an exact head keeps the plain cut: its bf16 tensor stands beside no packed record
+        w.head = if (try L.has("lm_head.weight", .{})) try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{}) else .{ .exl3 = try mul1.cut(&L, "lm_head", .{}, c.hidden, c.vocab, .{ .lo = 0, .hi = c.hidden }, share.vocab) };
         L.ck = &ck;
         L.prefix = prefix;
     } else w.head = try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{});
