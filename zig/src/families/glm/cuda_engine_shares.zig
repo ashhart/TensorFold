@@ -10,8 +10,8 @@ const chance = @import("cuda_mtp_chance.zig");
 const config = @import("config.zig");
 const Seq = @import("cuda_engine_types.zig").Seq;
 
-/// The most shares one process holds (full GLM-5.3's three at TP=1).
-pub const max_held = 3;
+/// The most shares one process holds: full GLM-5.3's three at TP=1, or GLM-5.4's four in the checks.
+pub const max_held = 4;
 const pair_bytes = 16;
 
 /// A share past the process's first: its weights and buffers (each sequence's state for it is in Seq.more).
@@ -20,10 +20,12 @@ pub const Local = struct { w: weights.Weights, bp: fw.Buffers, bd: fw.Buffers, b
 /// Shares [first, first + count) of `total` that rank `rank` of `world` holds.
 pub const Held = struct { first: usize, count: usize, total: usize };
 
-/// Config.shares cut evenly over the ranks; 0 shares: one a rank (GLM-5.3-Flash, its sums at each world's own cut).
+/// Config.shares on a lone process or one a rank; 0 shares, or a looped model on four ranks: each world's own cut.
 pub fn held(c: *const config.Config, rank: usize, world: usize) !Held {
-    const total: usize = if (c.shares == 0) world else c.shares;
-    if (world == 0 or total % world != 0 or total / world > max_held) return error.SharesNotOnRanks;
+    const total: usize = if (c.shares == 0 or (world == 4 and c.loop.body > 0)) world else c.shares;
+    // only a lone process joins several shares: ranks of two would each sum their own alone (Engine.exchange)
+    if (world == 0 or (world > 1 and total != world) or total / world > max_held) return error.SharesNotOnRanks;
+    if (c.kv_ranks and total > @import("cuda_kv_ranks.zig").most_ranks) return error.KvRanksThree;
     const n = total / world;
     return .{ .first = rank * n, .count = n, .total = total };
 }
@@ -192,6 +194,41 @@ test "full GLM-5.3's three shares: all on one rank, one each on three; two ranks
     try std.testing.expectEqual(Held{ .first = 2, .count = 1, .total = 3 }, try held(&dsa, 2, 3));
     try std.testing.expectError(error.SharesNotOnRanks, held(&dsa, 0, 2));
     try std.testing.expectEqual(Held{ .first = 1, .count = 1, .total = 2 }, try held(&config.Config{}, 1, 2));
+}
+
+test "GLM-5.4 config: four ranks take a share each, one and three the three they had; full GLM-5.3 stays off four" {
+    const dsa: config.Config = .{ .shares = 3 };
+    var c = dsa;
+    c.loop = .{ .prelude = 26, .body = 28, .coda = 24 };
+    for (0..4) |r| {
+        try std.testing.expectEqual(Held{ .first = r, .count = 1, .total = 4 }, try held(&c, r, 4));
+        try std.testing.expectError(error.SharesNotOnRanks, held(&dsa, r, 4));
+    }
+    try std.testing.expectEqual(Held{ .first = 0, .count = 3, .total = 3 }, try held(&c, 0, 1));
+    try std.testing.expectEqual(Held{ .first = 1, .count = 1, .total = 3 }, try held(&c, 1, 3));
+    for ([_]usize{ 0, 2, 5, 6 }) |world| try std.testing.expectError(error.SharesNotOnRanks, held(&c, 0, world));
+    c.shares = 4; // the checks' lone process of four
+    try std.testing.expectEqual(Held{ .first = 0, .count = 4, .total = 4 }, try held(&c, 0, 1));
+    try std.testing.expectError(error.SharesNotOnRanks, held(&c, 0, 2));
+    c.shares = 3;
+    c.kv_ranks = true;
+    try std.testing.expectError(error.KvRanksThree, held(&c, 0, 4));
+    try std.testing.expectEqual(Held{ .first = 2, .count = 1, .total = 3 }, try held(&c, 2, 3));
+}
+
+test "GLM-5.4 config: a fourth of every axis, 16 heads and 512 expert rows in every layer, the vocabulary in 128s" {
+    var c: config.Config = .{ .dsa = true, .shares = 3, .hidden = 6144, .layers = 78, .vocab = 154880, .dense_layers = 3, .dense_inter = 12288, .moe_inter = 2048, .shared_inter = 2048, .kda_heads = 0, .mla_heads = 64, .loop = .{ .prelude = 26, .body = 28, .coda = 24 } };
+    c.enableTfqAlign();
+    var next: usize = 0;
+    for (0..4) |r| {
+        const s = try shard.Share.of(&c, r, 4);
+        try std.testing.expectEqual([_]usize{ 16, 3072, 512 }, [_]usize{ s.mla.len(), s.dense.len(), s.shared.len() });
+        for (0..c.layers) |i| try std.testing.expectEqual(@as(usize, 512), (try s.moeAt(&c, i)).len());
+        try std.testing.expectEqual(next, s.vocab.lo);
+        try std.testing.expectEqual(@as(usize, if (r < 2) 303 * 128 else 302 * 128), s.vocab.len());
+        next = s.vocab.hi;
+    }
+    try std.testing.expectEqual(@as(usize, 154880), next);
 }
 
 test "held_shares.seq omits the MTP head cache when has_drafter is true" {

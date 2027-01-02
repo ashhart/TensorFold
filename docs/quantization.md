@@ -166,10 +166,10 @@ rather than reading the codes as something else.
 
 ## GLM-5.4's FITQ 2.0 on CUDA
 
-The CUDA engine serves GLM-5.4 (`glm_loop`) from a FITQ 2.0 folder, on three ranks or on one that holds all three shares.
-It reads `fq2`, `fq2p5`, `fq4`, `fq6` and `plain8`, rotated in blocks of 128, and BF16 for every tensor the folder does not
-pack. Activations stay in floating point. All experts of a layer need one width for gate and up, and one for down. Any
-other code or rotation is refused by name at load.
+The CUDA engine serves GLM-5.4 (`glm_loop`) from a FITQ 2.0 folder, on three or four ranks, or on one that holds all
+three shares. It reads `fq2`, `fq2p5`, `fq4`, `fq6` and `plain8`, rotated in blocks of 128, and BF16 for every tensor
+the folder does not pack. Activations stay in floating point. All experts of a layer need one width for gate and up, and
+one for down. Any other code or rotation is refused by name at load.
 
 - Images and video: `--vision` is refused.
 - Several streams: each takes its own pass, and rounds shared between them are refused.

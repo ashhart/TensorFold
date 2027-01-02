@@ -82,6 +82,7 @@ pub fn explain(err: anyerror) ?[]const u8 {
         error.ClassTooSmall => "TF_GLM_KV_SPLIT: one owner class of the KV pages holds less than one stream's window (the log gives the numbers): lower --context, raise --parallel, or serve without TF_GLM_KV_SPLIT",
         error.KvRanksNeedFullGlm => "TF_GLM_KV_RANKS puts full GLM's latent rows (576 values, an index key a row) over its ranks: unset it for other models",
         error.KvRanksAlone => "TF_GLM_KV_RANKS needs TF_KV_PAGES=0, TF_GLM_PROMPT_PAIR=0 and --prompt-cache-gib 0, and no --kv-cache fp8, TF_GLM_KV_SPLIT, TF_GLM_KV_HOST or TF_GLM_GRAPHS",
+        error.KvRanksThree => "TF_GLM_KV_RANKS puts the latent rows over three ranks at most: unset it at TF_GLM_WORLD 4",
         error.KvRanksOneStream => "TF_GLM_KV_RANKS serves one stream for now: leave --parallel out, or give --parallel 1",
         error.KvRanksLists, error.KvRanksTooFar => "TF_GLM_KV_RANKS lost track of a window's rows: unset it, and report this",
         error.KvRanksKeepNoStates => "TF_GLM_KV_RANKS keeps no prompt states yet: serve with --prompt-cache-gib 0",

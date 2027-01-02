@@ -60,9 +60,9 @@ pub fn explain(ptr: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.LoopSetting => "GLM-5.4 runs each stream alone on whole BF16 KV rows: unset --kv-cache, TF_KV_PAGES and every TF_GLM_* setting for pages, pairs, solo chunks, graphs, shared rounds, batched prompts or packed weights",
         error.LoopReadsText => "GLM-5.4 reads text only on CUDA: serve without --vision",
         error.LoopCutShort => "TF_GLM_LAYERS cuts GLM-5.4 after its loop: give all its layers, or a number up to the loop's end",
-        error.SharesNotOnRanks => "GLM-5.4 sums in three shares: serve it on three ranks, or on one that holds all three",
-        error.SharesOneRankEach => "GLM-5.4 on one rank runs its three shares in one process: serve without --drafter, --vision, --mtp-confidence, prompt logprobs or structured output, or on three ranks",
-        error.SharesKeepNoStates => "GLM-5.4 on one rank keeps no prompt states yet: serve with --prompt-cache-gib 0, or on three ranks",
+        error.SharesNotOnRanks => "GLM-5.4 sums in three shares or four: serve it on three or four ranks, or on one that holds three",
+        error.SharesOneRankEach => "GLM-5.4 on one rank runs its three shares in one process: serve without --drafter, --vision, --mtp-confidence, prompt logprobs or structured output, or on three or four ranks",
+        error.SharesKeepNoStates => "GLM-5.4 on one rank keeps no prompt states yet: serve with --prompt-cache-gib 0, or on three or four ranks",
         else => native.explain(ptr, err),
     };
 }

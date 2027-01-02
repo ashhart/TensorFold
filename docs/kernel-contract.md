@@ -1907,8 +1907,10 @@ from 2^-110 up, and add each part over a tile's keys in FP32. The row rounds to 
 -11/16 with values 0 and 1 give `0x3eab`; a BF16 weight would give `0x3eac`. The transformers model rounds its weights
 to BF16 after dividing them by their sum. `tf-cuda-test glm-loop-check` holds the engine to that model's FP32
 run: each prompt's hidden rows together no further from it than the model's own BF16 run, a single row at most 1.5 times
-as far, and at most 1.25 times that run's next-token misses. The rest of this section is about `glm_loop_mla`, which the
-engine does not launch.
+as far, and at most 1.25 times that run's next-token misses. Given a share count, it holds that many shares in one
+process; given a rank, a world and an id file, it runs as one of several ranks. It prints a sha256 of its rows and tokens,
+so the ranks can be compared with each other and with one process of as many shares. The rest of this section is about
+`glm_loop_mla`, which the engine does not launch.
 
 `glm_loop_mla` runs one warp per (row, head, split) with 128-thread blocks of four heads. No block reads another
 row, so a row's bytes are the same alone or in any batch. Bank A takes the row's own top-k count in whole

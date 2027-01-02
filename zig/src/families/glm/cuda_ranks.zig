@@ -31,6 +31,7 @@ pub const Settings = struct {
     prefill_overlap: bool = false, // TF_GLM_PREFILL_OVERLAP=1: overlap final-layer tap exchange with next-chunk prep
     index_split: u32 = 2048, // TF_GLM_INDEX_SPLIT: from this position on, rank 0 splits a prompt chunk's indexer rows (0: never)
     kv_ranks: bool = false, // TF_GLM_KV_RANKS=1: one sequence's latent rows over the ranks (cuda_kv_ranks.zig)
+    shares: u32 = 0, // the checks': the shares one process holds in place of the config's (no variable sets it)
     kv_ranks_poison: bool = false, // the checks': NaN bytes under every gather of them (no variable sets it)
     dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS=1: DSA output shards, Flash over two tiled ranks or full GLM over three
     heat: ?heat.Bands = null, // TF_HEAT_HIGH and TF_HEAT_LOW (upstream's names): a prompt chunk waits on every rank's hottest zone

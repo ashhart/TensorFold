@@ -103,7 +103,7 @@ pub fn coverCheck(gpu: Gpu, checkpoint: []const u8, dc_path: []const u8, rank: c
         check.pass("rank {d} followed rank 0's steps to the end, through every cancel and discard", .{rank});
         return;
     }
-    var gl: glm.lanes.Lanes = .{ .x = .{ .e = e, .link = &link } };
+    var gl: glm.lanes.Lanes = .{ .x = .{ .e = e, .link = &link }, .alone = e.c.loop.body > 0 }; // a looped model takes a stream a pass
     defer gl.deinit();
     var cfg = try lanes.Config.init(gpu.gpa, gl.facts(), glm.lanes.max_rows, glm.lanes.max_rows - 1);
     defer cfg.deinit(gpu.gpa);

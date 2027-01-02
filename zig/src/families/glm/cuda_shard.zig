@@ -186,6 +186,7 @@ test "GLM DSA columns: full GLM's shape opts in on three tiled ranks only" {
     const full: Config = .{ .dsa = true, .hidden = 6144, .q_lora = 2048, .kv_lora = 512, .rope = 64 };
     for (0..3) |rank| try std.testing.expect((try withDsaColumns(&full, rank, 3, 3, true, true, false)).dsa_columns);
     try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&full, 0, 2, 2, true, true, false));
+    try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&full, 0, 4, 4, true, true, false));
     try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&full, 0, 3, 3, true, false, false));
     try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&full, 0, 3, 3, true, true, true));
     try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&.{}, 0, 3, 3, true, true, false)); // Flash stays TP=2

@@ -66,13 +66,19 @@ const Tokens = struct {
     ours: usize = 0,
     theirs: usize = 0,
     row: []f32 = &.{}, // a reference logits row, reused from step to step
+    seen: std.crypto.hash.sha2.Sha256 = .init(.{}), // each pass's last row and token
 
-    /// The token of the logits row at `at` against step `step` of the reference's `name`.
-    fn add(t: *Tokens, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, at: u64, name: []const u8, step: usize) !void {
+    /// The token of the logits row at `at`, made from the row at `hidden`, against step `step` of the reference `name`.
+    fn add(t: *Tokens, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, at: u64, hidden: u64, name: []const u8, step: usize) !void {
         const V = e.c.vocab;
         if (t.row.len == 0) t.row = try a.alloc(f32, V);
         var got: [1]u32 = undefined;
         try e.draw(at, 1, step, 0, &got); // greedy, over every share of the vocabulary
+        const last = try a.alloc(u8, e.c.hidden * 2);
+        try e.stream.synchronize();
+        try cuda.memory.download(e.d, hidden, last);
+        t.seen.update(last);
+        t.seen.update(std.mem.asBytes(&got));
         const key = try std.fmt.allocPrint(a, "{s}.logits", .{name});
         var picked: [2]usize = undefined;
         for (&picked, [_]*core.Checkpoint{ refs.fp32, refs.bf16 }) |*y, ck| {
@@ -89,6 +95,8 @@ const Tokens = struct {
     fn within(t: Tokens, name: []const u8) !void {
         try check.expect(t.ours * 4 <= t.theirs * 5, "{s}: {d} of {d} tokens are not fp32's, the bf16 reference {d}", .{ name, t.ours, t.rows, t.theirs });
         check.pass("{s}: {d} of {d} tokens are fp32's, the bf16 reference {d}", .{ name, t.rows - t.ours, t.rows, t.rows - t.theirs });
+        var seen = t.seen;
+        std.debug.print("rows and tokens of {d} passes: sha256 {s}\n", .{ t.rows, std.fmt.bytesToHex(seen.finalResult(), .lower) });
     }
 };
 
@@ -154,7 +162,7 @@ fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: P
         var window: [8]i32 = @splat(7);
         window[0] = @intCast(ids[p.len + step - 1]);
         try f.run(window[0 .. 1 + drafts]);
-        try tokens.add(a, e, refs, e.bd.logits, p.name, step);
+        try tokens.add(a, e, refs, e.bd.logits, e.bd.hidden, p.name, step);
         for ([_]usize{ 1, 27, 28, 29, 60, 61, 62, 140 }) |s| if (s == step)
             try compare(gpu, a, e, refs, e.bd.hidden, 1, 1, try std.fmt.allocPrint(a, "{s}.step{d}.final", .{ p.name, step }), &pooled);
         if (drafts == 0) for (shadows) |*x| try x.verify(gpu, a, &f, e, 1);
@@ -318,15 +326,20 @@ pub fn resumeRun(gpu: Gpu, checkpoint: []const u8, refs: []const u8, rank: c_int
     try resumed(gpu, a, e, ids);
 }
 
-/// `glm-loop-check <ckpt> <refs> <layers>`: a prompt after `layers` runs; with every layer, 140 steps too.
-pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []const u8) !void {
+/// `glm-loop-check <ckpt> <refs> <layers> [<shares> | <rank> <world> <id file>]`: a prompt; whole, 140 steps too.
+pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []const u8, more: []const [:0]const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const layers = try std.fmt.parseInt(u32, layers_text, 10);
+    if (more.len == 2 or more.len > 3) return error.InvalidArgument;
+    const alone = more.len < 3;
+    const shares = if (more.len == 1) try std.fmt.parseInt(u32, more[0], 10) else 0;
+    const rank = if (alone) 0 else try std.fmt.parseInt(c_int, more[0], 10);
+    const world = if (alone) 1 else try std.fmt.parseInt(c_int, more[1], 10);
     var lib = try cuda.nccl.Library.open();
     defer lib.close();
-    const comm = try @import("glm_lanes_tests.zig").openComm(gpu, &lib, 0, 1, "");
+    const comm = try @import("glm_lanes_tests.zig").openComm(gpu, &lib, rank, world, if (alone) "" else more[2]);
     defer _ = lib.api.ncclCommDestroy(comm);
     var problem: []const u8 = "";
     var set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {
@@ -335,10 +348,13 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
     };
     set.pair = false;
     set.layers = layers;
-    const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, 0, 1, .{ .capacity = 4096, .mtp = false, .settings = set });
+    set.shares = shares;
+    const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = 4096, .mtp = false, .settings = set });
     defer e.deinit();
     const loop = e.c.loop;
     try check.expect(loop.body > 0, "glm-loop-check takes a glm_loop checkpoint", .{});
+    if (shares > 0) try check.expect(e.share.world == shares and e.local.len + 1 == shares, "{d} shares held of {d}, not {d}", .{ e.local.len + 1, e.share.world, shares });
+    std.debug.print("{d} of {d} shares here\n", .{ e.local.len + 1, e.share.world });
     try gate(gpu, a, e);
     var fp32 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "fp32" }), "");
     defer core.checkpoint.cache.close(&fp32);
@@ -361,7 +377,7 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
         try compare(gpu, a, e, both, e.bp.hidden, rows, tail, name, &pass);
         if (!whole) continue;
         var shadows = [_]Shadow{ .{ .layer = loop.prelude }, .{ .layer = loop.prelude + loop.body - 1 } };
-        try tokens.add(a, e, both, e.bp.logits, p.name, 0);
+        try tokens.add(a, e, both, e.bp.logits, e.bp.hidden + (rows - 1) * e.c.hidden * 2, p.name, 0);
         try steps(gpu, a, e, both, p, ids, drafts, &shadows, &tokens);
         if (drafts == 0) check.pass("{s}: every key list of 140 steps reaches the rows written for it, layers {d} and {d}", .{ p.name, shadows[0].layer, shadows[1].layer });
     };

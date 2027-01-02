@@ -147,6 +147,7 @@ pub const Engine = struct {
             return err;
         };
         var c = try @import("config_dsa.zig").of(gpa, text);
+        if (o.settings.shares > 0) c.shares = o.settings.shares;
         try @import("cuda_kv_ranks.zig").admit(&c, o.settings);
         const is_tfq6 = !is_tfq3 and @import("cuda_tfq6.zig").has(gpa, io, checkpoint, &c);
         c.oproj = try @import("cuda_oproj.zig").wanted(io, checkpoint, &c, is_tfq6);
