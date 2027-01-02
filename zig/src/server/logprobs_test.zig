@@ -20,7 +20,7 @@ const all_bytes = blk: {
 /// Bytes as tokens, `</think>` as token 300 and an end token 301; every prompt renders as "prompt".
 pub const Text = struct {
     pub fn text(t: *@This()) model_text.Text {
-        return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource, .token_bytes = tokenBytes } };
+        return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource, .token_bytes = tokenBytes }, .raw = .{ .ctx = t, .append = append } };
     }
 
     fn piece(id: u32) []const u8 {
@@ -36,9 +36,16 @@ pub const Text = struct {
     }
 
     fn decode(_: *anyopaque, a: std.mem.Allocator, ids: []const u32) std.mem.Allocator.Error![]u8 {
+        var bytes: std.ArrayList(u8) = .empty;
+        for (ids) |id| try bytes.appendSlice(a, piece(id));
         var out: std.ArrayList(u8) = .empty;
-        for (ids) |id| try out.appendSlice(a, piece(id));
+        try @import("tokenizer").unicode.appendLossy(&out, a, bytes.items);
         return out.items;
+    }
+
+    fn append(_: *const anyopaque, out: *std.ArrayList(u8), a: std.mem.Allocator, id: u32) std.mem.Allocator.Error!bool {
+        try out.appendSlice(a, piece(id));
+        return true;
     }
 
     fn tokenBytes(_: *anyopaque, a: std.mem.Allocator, id: u32) std.mem.Allocator.Error!?[]u8 {
@@ -174,11 +181,7 @@ pub const Got = struct {
 pub const Route = enum { chat, responses, completions };
 
 pub fn send(reply: []const u32, thinking: bool, route: Route, body: []const u8) !Got {
-    return sendWith(reply, thinking, route, body, true);
-}
-
-fn sendWith(reply: []const u32, thinking: bool, route: Route, body: []const u8, prompt_rows: bool) !Got {
-    return sendCapabilities(reply, thinking, route, body, prompt_rows, true);
+    return sendCapabilities(reply, thinking, route, body, true, true);
 }
 
 fn sendCapabilities(reply: []const u32, thinking: bool, route: Route, body: []const u8, prompt_rows: bool, logprobs: bool) !Got {
@@ -450,7 +453,7 @@ test "prompt_logprobs: null first, then each prompt token with its rank before t
         .{ .route = .completions, .body = "{\"model\":\"test-model\",\"prompt\":\"abc\",\"prompt_logprobs\":1}", .rows = false },
     };
     for (refused) |c| {
-        var got = try sendWith(&reply, false, c.route, c.body, c.rows);
+        var got = try sendCapabilities(&reply, false, c.route, c.body, c.rows, true);
         defer got.deinit();
         try std.testing.expectEqual(@as(u16, 400), got.status);
     }

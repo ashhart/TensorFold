@@ -9,6 +9,7 @@ const tp = @import("tool_parse.zig");
 const mm = @import("tool_minimax.zig");
 const errors = @import("errors.zig");
 const recipient_reply = @import("recipient_reply.zig");
+const RawText = @import("inkling2_reply.zig").RawText;
 const Server = @import("server.zig").Server;
 const Cx = errors.Cx;
 const A = std.mem.Allocator;
@@ -38,12 +39,35 @@ const Shown = struct { content: []const u8, reasoning: ?[]const u8, tools: []con
 const Spelled = struct {
     raw: std.ArrayList(u8) = .empty,
     ends: std.ArrayList(usize) = .empty,
+    marked: bool = false, // the text shows a U+FFFD, from a decoder that only joins its tokens' bytes (Text.raw)
+    checked: [2]usize = .{ 0, 0 }, // the content and reasoning already searched for one
+    decoded: RawText = .{}, // `raw` as the decoder reads it, once `marked`
 
     fn add(s: *Spelled, srv: *Server, a: A, tokens: []const u32) Error!void {
         for (tokens) |id| {
             try s.raw.appendSlice(a, (try srv.text.tokenBytes(a, id)) orelse return error.Failed);
             try s.ends.append(a, s.raw.items.len);
         }
+    }
+
+    /// What the reply is laid out on: its bytes, or from the first U+FFFD its text shows, those bytes as decoded.
+    fn laid(s: *Spelled, srv: *Server, a: A, shown: Shown, finished: bool) A.Error![]const u8 {
+        // Inkling 2 joins a character across the tokens it drops, which a plain decode does not
+        if (srv.text.raw != null and !srv.text.native_inkling2) for ([_][]const u8{ shown.content, shown.reasoning orelse "" }, &s.checked) |text, *at| {
+            s.marked = s.marked or std.mem.indexOfPos(u8, text, @min(at.*, text.len), "\u{fffd}") != null;
+            at.* = text.len;
+        };
+        if (!s.marked) return s.raw.items;
+        if (finished) {
+            s.decoded = try (RawText{}).view(a, s.raw.items, true);
+            s.decoded.settled = s.raw.items.len;
+        } else try s.decoded.add(a, s.raw.items);
+        return s.decoded.text.items;
+    }
+
+    /// Where byte `at` of the text laid out lies in `raw`.
+    fn exact(s: *const Spelled, at: usize) usize {
+        return if (s.marked) s.decoded.exact(s.decoded.settled, at) else at;
     }
 
     fn from(s: *const Spelled, i: usize) usize {
@@ -80,8 +104,12 @@ pub const Live = struct {
 
     /// ``{content, reasoning_content}`` entries the text now settles, and a token stream's ``positions``; null if none.
     pub fn settle(l: *Live, srv: *Server, a: A, tokens: []const u32, thinking: bool, stops: rt.Stops, content: []const u8, reasoning: []const u8) Error!?V {
-        const visible = stops.visibleScan(l.spelled.raw.items, false, &l.scan);
-        try l.liveRanges(srv, a, visible, tokens, thinking, .{ .content = content, .reasoning = reasoning });
+        const shown: Shown = .{ .content = content, .reasoning = reasoning };
+        const marked = l.spelled.marked;
+        const text = try l.spelled.laid(srv, a, shown, false);
+        if (l.spelled.marked != marked) l.rewind();
+        const visible = stops.visibleScan(text, false, &l.scan);
+        try l.liveRanges(srv, a, visible, tokens, thinking, shown);
         const prose = try fresh(a, &l.spelled, l.ranges.items, .content, &l.sent.content, &l.tail[0]);
         const thought = try fresh(a, &l.spelled, l.ranges.items, .reasoning, &l.sent.reasoning, &l.tail[1]);
         if (prose.len == 0 and thought.len == 0) return null;
@@ -95,6 +123,13 @@ pub const Live = struct {
             try out.put(a, "positions", .{ .object = at });
         }
         return .{ .object = out };
+    }
+
+    /// Scans again from the start, past the entries sent: the places kept so far count bytes, not the text as decoded.
+    fn rewind(l: *Live) void {
+        const k = l.*;
+        l.* = .{ .rows = k.rows, .spelled = k.spelled, .sent = k.sent, .positions = k.positions, .opts = k.opts, .recipient = k.recipient, .tail = .{ .{ .skip = k.sent.content }, .{ .skip = k.sent.reasoning } } };
+        if (l.recipient) |*r| r.st = .{};
     }
 
     /// `layout` for a stream: the same ranges, rebuilt only over text added per chunk. `whole` keeps `layout`.
@@ -220,10 +255,10 @@ fn fresh(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, sent:
     const all = try pieces(a, s, ranges, channel, 0, tail.*);
     var end = tail.skip;
     while (end < all.len and all[end].settled) end += 1;
-    if (end <= tail.skip) return &.{};
+    if (end == 0 or end > all.len) return &.{};
     const batch = all[tail.skip..end];
     sent.* += batch.len;
-    const at = if (end < all.len) all[end] else batch[batch.len - 1]; // first un-emitted, else the edge of what was sent
+    const at = if (end < all.len) all[end] else all[end - 1]; // first un-emitted, else the edge of what was sent
     tail.* = .{ .range = at.range, .token = at.token, .skip = 0 };
     for (all[0..end]) |p| tail.skip += @intFromBool(p.range == at.range and p.token == at.token);
     if (end == all.len and at.hi == s.ends.items[at.token] and !ranges[at.range].open) {
@@ -247,7 +282,7 @@ pub fn project(srv: *Server, cx: *Cx, c: Capture, content: []const u8, reasoning
 fn whole(srv: *Server, a: A, c: Capture, shown: Shown, form: Form) Error!V {
     var s: Spelled = .{};
     try s.add(srv, a, c.tokens);
-    const visible = c.stops.visible(s.raw.items, false);
+    const visible = c.stops.visible(try s.laid(srv, a, shown, true), false);
     // the reply's text splits with the closer it was given, as chat_generation's finish splits it
     const text = if (c.closer.len > 0) try std.mem.concat(a, u8, &.{ visible, c.closer }) else visible;
     var messages: std.ArrayList(Range) = .empty;
@@ -316,11 +351,13 @@ fn pieces(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, inde
     const at = @min(from.range, ranges.len);
     for (ranges[at..], at..) |r, ri| {
         if (r.channel != channel or r.index != index) continue;
-        while (i < s.ends.items.len and s.ends.items[i] <= r.start) i += 1;
+        const start = s.exact(r.start);
+        const end = s.exact(r.end);
+        while (i < s.ends.items.len and s.ends.items[i] <= start) i += 1;
         var j = i;
-        while (j < s.ends.items.len and s.from(j) < r.end) : (j += 1) {
-            const lo = @max(s.from(j), r.start);
-            const hi = @min(s.ends.items[j], r.end);
+        while (j < s.ends.items.len and s.from(j) < end) : (j += 1) {
+            const lo = @max(s.from(j), start);
+            const hi = @min(s.ends.items[j], end);
             if (lo < hi) try out.append(a, .{ .token = j, .lo = lo, .hi = hi, .settled = !r.open or hi == s.ends.items[j], .range = ri });
         }
     }
@@ -479,14 +516,16 @@ test "fresh: the tail frontier holds on a token-edge piece in an open range" {
     try std.testing.expectEqual(@as(usize, 1), tail.token);
     try std.testing.expectEqual(@as(usize, 1), tail.skip);
 
-    // a closed range lets the frontier step past a token-edge piece
-    var sent2: usize = 0;
-    var tail2: Tail = .{};
+    // a closed range lets the frontier step past a token-edge piece, sent now or before a rewind
     const shut = [_]Range{.{ .start = 0, .end = 6, .channel = .content }};
-    _ = try fresh(a, &s, &shut, .content, &sent2, &tail2);
-    try std.testing.expectEqual(@as(usize, 2), sent2);
-    try std.testing.expectEqual(@as(usize, 2), tail2.token);
-    try std.testing.expectEqual(@as(usize, 0), tail2.skip);
+    for ([_]usize{ 0, 2 }) |before| {
+        var sent2 = before;
+        var tail2: Tail = .{ .skip = before };
+        _ = try fresh(a, &s, &shut, .content, &sent2, &tail2);
+        try std.testing.expectEqual(@as(usize, 2), sent2);
+        try std.testing.expectEqual(@as(usize, 2), tail2.token);
+        try std.testing.expectEqual(@as(usize, 0), tail2.skip);
+    }
 
     // the parked frontier re-derives, skips what was sent, and emits only what is new
     try s.raw.appendSlice(a, "ghi");
