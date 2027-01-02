@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Strip remaining unpinned lossy HIP and XPU runtime host paths and fail closed on lossy prompt-precision and KV flags.
+
 Wire Hopper/Blackwell programmatic dependent launch across moss_image, dots_mocr, nanbeige43, and dense rotary CUDA launchers.
 
 Auto-enable 3-rank ConnectX-7 RoCE /24 full meshes with 0-ms fallback and wire Flash Next CUDA draw waits through WFE host waiters.
