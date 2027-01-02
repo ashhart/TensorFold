@@ -1,5 +1,7 @@
 //! exl3.cu's EXL3 projections: bf16 rows rotated into fp32, then 1-16 rows a launch over the trellis tiles as stored.
 const std = @import("std");
+const builtin = @import("builtin");
+const abi = @import("abi.zig");
 const driver = @import("driver.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
@@ -71,9 +73,22 @@ pub const Kernels = struct {
     parts: memory.DeviceBuffer, // a split matrix's part totals: 16 rows x 128 columns per (column block, part)
     tickets: memory.DeviceBuffer, // per column block, parts finished; the last part resets its count to zero
     k_max: usize,
+    pdl: bool = false,
+
+    fn pdlForMajor(major: c_int) bool {
+        return major >= 9;
+    }
+
+    fn pdlSupported(d: *const Driver) bool {
+        if (builtin.is_test) return false;
+        var dev: abi.Device = 0;
+        if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+        var major: c_int = 0;
+        return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and pdlForMajor(major);
+    }
 
     pub fn resolve(d: *const Driver, mod: module.Module, k_max: usize) !Kernels {
-        var k: Kernels = .{ .decode_fns = undefined, .prompt_fns = undefined, .rotate_f_fn = try mod.function("tf_exl3_rotate_f"), .rotate_h_fn = try mod.function("tf_exl3_rotate_h"), .codebook_fn = try mod.function("tf_exl3_codebook"), .unpack_fn = try mod.function("tf_exl3_unpack"), .rotated = undefined, .parts = undefined, .tickets = undefined, .k_max = k_max };
+        var k: Kernels = .{ .decode_fns = undefined, .prompt_fns = undefined, .rotate_f_fn = try mod.function("tf_exl3_rotate_f"), .rotate_h_fn = try mod.function("tf_exl3_rotate_h"), .codebook_fn = try mod.function("tf_exl3_codebook"), .unpack_fn = try mod.function("tf_exl3_unpack"), .rotated = undefined, .parts = undefined, .tickets = undefined, .k_max = k_max, .pdl = pdlSupported(d) };
         for (&k.decode_fns, &k.prompt_fns, 0..) |*f, *p, c| {
             var name: [32]u8 = undefined;
             f.* = try mod.function(try std.fmt.bufPrintSentinel(&name, "tf_exl3_tc_{d}", .{c}, 0));
@@ -113,7 +128,7 @@ pub const Kernels = struct {
             a.add(out + at * m.n * elem);
             a.add(k.parts.ptr);
             a.add(k.tickets.ptr);
-            try launch_.launch(k.decode_fns[@backingInt(m.codebook)], .{ .grid = .{ .x = @intCast(m.n / 128), .y = @intCast(split(m.k, m.n)), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+            try launch_.launch(k.decode_fns[@backingInt(m.codebook)], .{ .grid = .{ .x = @intCast(m.n / 128), .y = @intCast(split(m.k, m.n)), .z = 1 }, .block = .{ .x = 256 }, .pdl = if (builtin.is_test) false else k.pdl }, s, &a);
         }
     }
 
@@ -133,7 +148,7 @@ pub const Kernels = struct {
             a.add(m.args());
             a.add(out + at * m.n * elem);
             a.add(@as(u32, @intFromBool(f32_out)));
-            try launch_.launch(k.prompt_fns[@backingInt(m.codebook)], .{ .grid = .{ .x = @intCast(m.n / 128), .y = @intCast((r + 63) / 64), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+            try launch_.launch(k.prompt_fns[@backingInt(m.codebook)], .{ .grid = .{ .x = @intCast(m.n / 128), .y = @intCast((r + 63) / 64), .z = 1 }, .block = .{ .x = 256 }, .pdl = if (builtin.is_test) false else k.pdl }, s, &a);
         }
     }
 
@@ -151,7 +166,7 @@ pub const Kernels = struct {
         a.add(m.suh);
         a.add(k.rotated.ptr);
         a.add(@as(u32, @intCast(m.k)));
-        try launch_.launch(f, .{ .grid = .{ .x = @intCast(m.k / 128), .y = @intCast(count), .z = 1 }, .block = .{ .x = 32 } }, s, &a);
+        try launch_.launch(f, .{ .grid = .{ .x = @intCast(m.k / 128), .y = @intCast(count), .z = 1 }, .block = .{ .x = 32 }, .pdl = if (builtin.is_test) false else k.pdl }, s, &a);
     }
 
     /// Every state's fp16 weight under `c` (65536 halves) into `out`.
@@ -208,4 +223,5 @@ test "the split comes from the shape alone and leaves no part empty" {
             try std.testing.expect(p * (n / 128) <= 2 * target_blocks and (p - 1) * per < k / 128);
         }
     }
+    try std.testing.expect(!Kernels.pdlForMajor(8) and Kernels.pdlForMajor(9) and Kernels.pdlForMajor(12));
 }

@@ -82,11 +82,16 @@ extern "C" __global__ void __launch_bounds__(32) tf_exl3_unpack(const uint8_t* T
 // Prompt rows (docs/recipes/exl3.md, Prompts): (x * suh) H times 2^-4 rounded once to fp16; 2^-3 goes on the output.
 extern "C" __global__ void __launch_bounds__(32) tf_exl3_rotate_h(const __nv_bfloat16* X, unsigned x_stride, const __half* suh,
                                                                   __half* R, unsigned r_stride) {
+  qmm_frag::grid_launch();
   const unsigned lane = threadIdx.x, row = blockIdx.y, base = blockIdx.x * 128;
+  float s[4];
+#pragma unroll
+  for (int q = 0; q < 4; ++q) s[q] = __half2float(__ldg(suh + base + lane + 32 * q));
+  qmm_frag::grid_wait();
   float v[4];
   for (int q = 0; q < 4; ++q) {
     const unsigned c = base + lane + 32 * q;
-    v[q] = __fmul_rn(__bfloat162float(X[(uint64_t)row * x_stride + c]), __half2float(suh[c]));
+    v[q] = __fmul_rn(__bfloat162float(X[(uint64_t)row * x_stride + c]), s[q]);
   }
   tf_exl3_fwht(v, lane);
   for (int q = 0; q < 4; ++q) R[(uint64_t)row * r_stride + base + lane + 32 * q] = __float2half_rn(__fmul_rn(v[q], 0.0625f));
@@ -107,6 +112,7 @@ __device__ __forceinline__ void tf_exl3_prompt_job(const __half* Xh, unsigned ro
   for (int i = 0; i < 4; ++i)
     for (int n = 0; n < 2; ++n) acc[i][n][0] = acc[i][n][1] = acc[i][n][2] = acc[i][n][3] = 0.0f;
   uint4 next = tf_exl3_words<K>(reinterpret_cast<const uint32_t*>(col), lane);
+  qmm_frag::grid_wait();
   for (unsigned ib = 0; ib < kb; ++ib) {
     // the block's 64 rows of this 128-input block, fp16, zeros past the last row
     for (unsigned i = tid; i < 64 * 16; i += 256) {
@@ -159,6 +165,7 @@ __device__ __forceinline__ void tf_exl3_prompt_job(const __half* Xh, unsigned ro
                                                                       const uint8_t* T, const __half* svh,          \
                                                                       const TfExl3Matrix m, uint8_t* Y,              \
                                                                       unsigned y_f32) {                              \
+    qmm_frag::grid_launch();                                                                                         \
     __shared__ __align__(16) float buf[64 * 128];                                                                    \
     switch (m.bits) {                                                                                                \
       case 1: tf_exl3_prompt_job<1, C>(Xh, rows, T, svh, m, Y, y_f32, buf); break;                                   \
@@ -180,11 +187,16 @@ TF_EXL3_PROMPT(2)
 // Decode rows for the tensor units: tf_exl3_rotate_h's values, each 128-block in fragment order (t4, r, 4 halves).
 extern "C" __global__ void __launch_bounds__(32) tf_exl3_rotate_f(const __nv_bfloat16* X, unsigned x_stride, const __half* suh,
                                                                   __half* R, unsigned r_stride) {
+  qmm_frag::grid_launch();
   const unsigned lane = threadIdx.x, row = blockIdx.y, base = blockIdx.x * 128;
+  float s[4];
+#pragma unroll
+  for (int q = 0; q < 4; ++q) s[q] = __half2float(__ldg(suh + base + lane + 32 * q));
+  qmm_frag::grid_wait();
   float v[4];
   for (int q = 0; q < 4; ++q) {
     const unsigned c = base + lane + 32 * q;
-    v[q] = __fmul_rn(__bfloat162float(X[(uint64_t)row * x_stride + c]), __half2float(suh[c]));
+    v[q] = __fmul_rn(__bfloat162float(X[(uint64_t)row * x_stride + c]), s[q]);
   }
   tf_exl3_fwht(v, lane);
   for (int q = 0; q < 4; ++q) {
@@ -210,10 +222,11 @@ __device__ __forceinline__ void tf_exl3_tc_job(const __half* Xh, const uint8_t* 
   const uint4* x1 = reinterpret_cast<const uint4*>(Xh + (uint64_t)(hi ? g8 + 8 : 0) * m.k + 32 * t4);
   float acc[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
   uint4 next = tf_exl3_words<K>(reinterpret_cast<const uint32_t*>(col + (uint64_t)(8 * b0) * row_bytes), lane);
+  qmm_frag::grid_wait();
   uint4 an[2][4];
   for (int q = 0; q < 4; ++q) {
-    an[0][q] = lo ? __ldg(x0 + b0 * 16 + q) : make_uint4(0, 0, 0, 0);
-    an[1][q] = hi ? __ldg(x1 + b0 * 16 + q) : make_uint4(0, 0, 0, 0);
+    an[0][q] = lo ? x0[b0 * 16 + q] : make_uint4(0, 0, 0, 0);
+    an[1][q] = hi ? x1[b0 * 16 + q] : make_uint4(0, 0, 0, 0);
   }
   for (unsigned ib = b0; ib < b1; ++ib) {
     uint32_t au[2][16];
@@ -223,8 +236,8 @@ __device__ __forceinline__ void tf_exl3_tc_job(const __half* Xh, const uint8_t* 
     }
     if (ib + 1 < b1)
       for (int q = 0; q < 4; ++q) {
-        an[0][q] = lo ? __ldg(x0 + (ib + 1) * 16 + q) : make_uint4(0, 0, 0, 0);
-        an[1][q] = hi ? __ldg(x1 + (ib + 1) * 16 + q) : make_uint4(0, 0, 0, 0);
+        an[0][q] = lo ? x0[(ib + 1) * 16 + q] : make_uint4(0, 0, 0, 0);
+        an[1][q] = hi ? x1[(ib + 1) * 16 + q] : make_uint4(0, 0, 0, 0);
       }
 #pragma unroll
     for (unsigned r = 0; r < 8; ++r) {
@@ -256,6 +269,7 @@ __device__ __forceinline__ void tf_exl3_tc_job(const __half* Xh, const uint8_t* 
   extern "C" __global__ void __launch_bounds__(256) tf_exl3_tc_##C(const __half* Xh, const uint8_t* T, const __half* svh, \
                                                                   const TfExl3Rows a, const TfExl3Matrix m, uint8_t* Y, \
                                                                   float* ws, unsigned* tickets) {                   \
+    qmm_frag::grid_launch();                                                                                         \
     __shared__ __align__(16) float zs[16 * 128];                                                                     \
     switch (m.bits) {                                                                                                \
       TF_EXL3_TC_CASE(1, C) TF_EXL3_TC_CASE(2, C) TF_EXL3_TC_CASE(3, C) TF_EXL3_TC_CASE(4, C)                        \

@@ -35,9 +35,9 @@ __device__ __forceinline__ void decode_tile_cb(const uint32_t* tile, int lane, u
 }
 // Gate+up+SwiGLU+suh_d on 32-row items with exact exl3_experts.plan K-split and 4-warp FP32 reduction order.
 template <int XR, int K2, int CB>
-__device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items,
-        const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_g,
+__device__ __forceinline__ void tgateup_exact(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items,
+        const int* counts, const int* members, const half* __restrict__ svh_g,
         const half* __restrict__ svh_u, const half* __restrict__ suh_d, half* __restrict__ xd, int K, int N,
         int xdiv, float limit, int act_mode, unsigned char* smem_raw, int* rows_sh, int held, int held_up = 0) {
     const int cb = blockIdx.x, item = blockIdx.y;
@@ -223,9 +223,11 @@ __device__ __forceinline__ void tgateup_exact(const half* __restrict__ Xg, const
 }
 // Down projection on 32-row items with exact 4-warp FP32 reduction order (d_sk = 1 for all K % 64 == 0).
 template <int K2, int CB>
-__device__ __forceinline__ void tdown_exact(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
-        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
+__device__ __forceinline__ void tdown_exact(const half* Xd, const uint64_t* __restrict__ Td,
+        const int* items, const int* counts, const int* members,
         const half* __restrict__ svh_d, float* __restrict__ y, int K, int D, int skip, const int* held = nullptr) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int cb = blockIdx.x, item = blockIdx.y;
     if (item >= counts[0]) return;
     const int e = items[3 * item];
@@ -351,11 +353,13 @@ __device__ __forceinline__ void tdown_exact(const half* __restrict__ Xd, const u
     }
 }
 template <int K2, int CB>
-__device__ __forceinline__ void prompt_gu_exact(const half* __restrict__ Xg, const half* __restrict__ Xu,
-        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items,
-        const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_g,
+__device__ __forceinline__ void prompt_gu_exact(const half* Xg, const half* Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* items,
+        const int* counts, const int* members, const half* __restrict__ svh_g,
         const half* __restrict__ svh_u, const half* __restrict__ suh_d, half* __restrict__ xd, int K, int N,
         int xdiv, float limit, int act_mode, int skip, const int* held = nullptr, const int* held_u = nullptr) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int item = blockIdx.y;
     if (item >= counts[0]) return;
     const int e = items[3 * item];

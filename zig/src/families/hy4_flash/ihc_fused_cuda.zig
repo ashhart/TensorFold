@@ -1,5 +1,6 @@
 //! Fused iHC boundary launchers (`hy4_ihc_fused`): 1-launch ticket/coop (`R <= 64`) and prefill (`R > 64`).
 const std = @import("std");
+const builtin = @import("builtin");
 const cuda = @import("cuda");
 pub const hc = @import("hc_cuda.zig");
 const hc_cuda = hc;
@@ -86,6 +87,15 @@ pub const Ihc = struct {
     sso: DeviceBuffer, // fp32 [16][8]
     yb: DeviceBuffer, // fp32 [16][3072]
     ob: DeviceBuffer, // bf16 [16][3072]
+    pdl: bool = false,
+
+    fn pdlSupported(d: *const cuda.Driver) bool {
+        if (builtin.is_test) return false;
+        var dev: cuda.abi.Device = 0;
+        if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return false;
+        var major: c_int = 0;
+        return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == cuda.abi.success and major >= 9;
+    }
 
     pub fn load(d: *const cuda.Driver) !Ihc {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -123,6 +133,7 @@ pub const Ihc = struct {
         ihc.yb = try DeviceBuffer.alloc(d, max_r * hidden * 4);
         errdefer ihc.yb.free();
         ihc.ob = try DeviceBuffer.alloc(d, max_r * hidden * 2);
+        ihc.pdl = pdlSupported(d);
         return ihc;
     }
 
@@ -183,6 +194,7 @@ pub const Ihc = struct {
             .mag = p.mag,
             .round_in = @intFromBool(p.round_in),
         };
+        const use_pdl = if (builtin.is_test) false else ihc.pdl;
         if (p.rows <= 2) {
             const upc: u32 = if (p.rows == 1) 2 else 4;
             a.rpg = 1;
@@ -192,6 +204,7 @@ pub const Ihc = struct {
                 .grid = .{ .x = nu / upc, .y = r_u32, .z = 1 },
                 .block = .{ .x = 256 },
                 .shared = ticketSmem(upc, 1, modeM(p.mode)),
+                .pdl = use_pdl,
             }, s, &la);
             return;
         }
@@ -204,7 +217,7 @@ pub const Ihc = struct {
                 .post_only => {
                     var la: cuda.Args = .{};
                     la.add(a);
-                    try cuda.launch.launch(ihc.post_vec, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 } }, s, &la);
+                    try cuda.launch.launch(ihc.post_vec, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 }, .pdl = use_pdl }, s, &la);
                     return;
                 },
             };
@@ -221,7 +234,7 @@ pub const Ihc = struct {
             if (p.mode == .post_only) {
                 var la: cuda.Args = .{};
                 la.add(a);
-                try cuda.launch.launch(ihc.post_vec, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 } }, s, &la);
+                try cuda.launch.launch(ihc.post_vec, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 }, .pdl = use_pdl }, s, &la);
                 return;
             }
             // 1-launch fused ticket boundary for R = 17..64 (rpg = 4, upc = 2, cnt[0..15]).
@@ -234,6 +247,7 @@ pub const Ihc = struct {
                 .grid = .{ .x = nu / upc, .y = (r_u32 + rpg - 1) / rpg, .z = 1 },
                 .block = .{ .x = 256 },
                 .shared = ticketSmem(upc, rpg, modeM(p.mode)),
+                .pdl = use_pdl,
             }, s, &la);
             return;
         }
@@ -242,14 +256,14 @@ pub const Ihc = struct {
             if (ihc.fused_prefill_m8) |f| {
                 var la: cuda.Args = .{};
                 la.add(a);
-                try cuda.launch.launch(f, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 } }, s, &la);
+                try cuda.launch.launch(f, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 }, .pdl = use_pdl }, s, &la);
                 return;
             }
         } else if (p.mode == .head) {
             if (ihc.fused_prefill_m4) |f| {
                 var la: cuda.Args = .{};
                 la.add(a);
-                try cuda.launch.launch(f, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 } }, s, &la);
+                try cuda.launch.launch(f, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 }, .pdl = use_pdl }, s, &la);
                 return;
             }
         }
@@ -257,7 +271,7 @@ pub const Ihc = struct {
         if (p.mode == .boundary or p.mode == .post_only or p.mode == .head) {
             var la: cuda.Args = .{};
             la.add(a);
-            try cuda.launch.launch(ihc.post_vec, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 } }, s, &la);
+            try cuda.launch.launch(ihc.post_vec, .{ .grid = .{ .x = r_u32 }, .block = .{ .x = 256 }, .pdl = use_pdl }, s, &la);
         }
         if (p.mode == .boundary or p.mode == .entry) {
             var la: cuda.Args = .{};
@@ -267,12 +281,14 @@ pub const Ihc = struct {
                     .grid = .{ .x = (r_u32 + 1) / 2 },
                     .block = .{ .x = 256 },
                     .shared = preTiledSmem(2),
+                    .pdl = use_pdl,
                 }, s, &la);
             } else {
                 try cuda.launch.launch(ihc.pre_rb4, .{
                     .grid = .{ .x = (r_u32 + 3) / 4 },
                     .block = .{ .x = 256 },
                     .shared = preTiledSmem(4),
+                    .pdl = use_pdl,
                 }, s, &la);
             }
         } else if (p.mode == .head or p.mode == .head_only) {
@@ -282,6 +298,7 @@ pub const Ihc = struct {
                 .grid = .{ .x = (r_u32 + 7) / 8 },
                 .block = .{ .x = 256 },
                 .shared = preTiledSmem(8),
+                .pdl = use_pdl,
             }, s, &la);
         }
     }

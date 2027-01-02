@@ -35,6 +35,8 @@ enum FinishFault { FINISH_SERVED, FINISH_NO_PLUS_ONE, FINISH_ALPHA_ONE };
 // AFTER: the SwiGLU clamp on silu's output, min(silu(g), L) * clip(u, -L, L) (Ling); else on its input (GLM).
 template <int FAULT, bool AFTER = false>
 __device__ __forceinline__ void plan_finish(const PlanStage a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int it = blockIdx.x, blk = blockIdx.y, lane = threadIdx.x;
     if (it >= a.counts[0]) return;
     const int e = a.items[3 * it], first = a.items[3 * it + 1], count = a.items[3 * it + 2];

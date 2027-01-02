@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "common/glue_math.cuh"
+#include "common/qmm_frag.cuh"
 #include "common/reduce.cuh"
 
 namespace tf_nemo_audio {
@@ -23,10 +24,12 @@ constexpr int PAD = FFT / 2;             // zeros before the first sample (centr
 
 // A frame a block: pre-emphasis, window, |DFT|^2, mel filters, log(mel + guard) to bf16. CTL: the last bin left out.
 template <bool CTL>
-__device__ __forceinline__ void mel(const float* __restrict__ X, long lo, long n, const bf16* __restrict__ win,
+__device__ __forceinline__ void mel(const float* X, long lo, long n, const bf16* __restrict__ win,
                                     const bf16* __restrict__ fb, const float* __restrict__ cs,
                                     const float* __restrict__ sn, bf16* __restrict__ out, int first, int valid,
                                     float preemph, float guard) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ float xw[WIN];
     __shared__ float pw[BINS];
     const int f = first + blockIdx.x;
@@ -62,8 +65,10 @@ __device__ __forceinline__ void mel(const float* __restrict__ X, long lo, long n
 
 // Each feature over `valid` frames: (x - mean) / (sd + eps), sd with n - 1, 8 warps' sums in order. CTL: sd with n.
 template <bool CTL>
-__device__ __forceinline__ void norm(const bf16* __restrict__ x, bf16* __restrict__ y, int frames, int valid,
+__device__ __forceinline__ void norm(const bf16* x, bf16* __restrict__ y, int frames, int valid,
                                      float eps) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ float part[8][32];
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, c = blockIdx.x * 32 + lane;
     float s = 0.0f;
@@ -94,10 +99,12 @@ __device__ __forceinline__ void norm(const bf16* __restrict__ x, bf16* __restric
 
 // q, k heads LayerNormed (qw set), dims (i, i + 32) turned with bf16 products, a warp a head. CTL: a c not rounded.
 template <bool CTL>
-__device__ __forceinline__ void qk(bf16* __restrict__ qkv, const bf16* __restrict__ qw, const bf16* __restrict__ qb,
+__device__ __forceinline__ void qk(bf16* qkv, const bf16* __restrict__ qw, const bf16* __restrict__ qb,
                                    const bf16* __restrict__ kw, const bf16* __restrict__ kb,
                                    const bf16* __restrict__ cs, const bf16* __restrict__ sn, int rows, int heads,
                                    int dim, float eps) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int r = blockIdx.x, slot = blockIdx.y * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (r >= rows || slot >= 2 * heads) return;
     bf16* h = qkv + (size_t)r * 3 * heads * dim + (size_t)slot * dim;
@@ -139,8 +146,10 @@ constexpr int AT_WARPS = 8, AT_TILE = 64, AT_KEYS = 1024;
 
 // Every row over every key, a warp a query row: f32 scores, sums in key order, rows up to AT_KEYS. CTL: drops a key.
 template <int D, bool CTL>
-__device__ __forceinline__ void attend(const bf16* __restrict__ qkv, bf16* __restrict__ out, int rows, int heads,
+__device__ __forceinline__ void attend(const bf16* qkv, bf16* __restrict__ out, int rows, int heads,
                                        float scale) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     constexpr int RS = D + 2, PER = D / 32;  // padded rows: a lane a key reads its own bank
     __shared__ float sc[AT_WARPS][AT_KEYS];
     __shared__ float qs[AT_WARPS][D];
@@ -205,7 +214,9 @@ __device__ __forceinline__ void attend(const bf16* __restrict__ qkv, bf16* __res
 
 // The kernel-3 conv's taps: y [r][c 3 + k] = x[r + k - 1][c], zeros past either end. CTL: the taps one row late.
 template <bool CTL>
-__device__ __forceinline__ void taps(const bf16* __restrict__ x, bf16* __restrict__ y, int rows, int width) {
+__device__ __forceinline__ void taps(const bf16* x, bf16* __restrict__ y, int rows, int width) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int r = blockIdx.x;
     for (int i = threadIdx.x; i < 3 * width; i += blockDim.x) {
         const int c = i / 3, k = i % 3, from = r + k - (CTL ? 0 : 1);
@@ -215,7 +226,9 @@ __device__ __forceinline__ void taps(const bf16* __restrict__ x, bf16* __restric
 
 // x = max(x, 0) in place, NaN kept. CTL: fmaxf, which drops a NaN.
 template <bool CTL>
-__device__ __forceinline__ void relu(bf16* __restrict__ x, long count) {
+__device__ __forceinline__ void relu(bf16* x, long count) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const long i = (long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     if (CTL)
@@ -226,8 +239,10 @@ __device__ __forceinline__ void relu(bf16* __restrict__ x, long count) {
 
 // preds [r][s] = bf16(mean over `sub` rows of bf16(sigmoid(logits))), as f32. CTL: the sigmoids not rounded.
 template <bool CTL>
-__device__ __forceinline__ void preds(const bf16* __restrict__ logits, float* __restrict__ out, int rows, int spk,
+__device__ __forceinline__ void preds(const bf16* logits, float* __restrict__ out, int rows, int spk,
                                       int sub) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= rows * spk) return;
     const int r = i / spk, s = i % spk;
@@ -241,10 +256,12 @@ __device__ __forceinline__ void preds(const bf16* __restrict__ logits, float* __
 
 // out = bf16(an + bf16(LN8(preds > thr) . K)), sn the normed activity when set; a block a row. CTL: product unrounded.
 template <bool CTL>
-__device__ __forceinline__ void fuse(const bf16* __restrict__ an, const float* __restrict__ preds,
+__device__ __forceinline__ void fuse(const bf16* an, const float* preds,
                                      const bf16* __restrict__ nw, const bf16* __restrict__ nb,
                                      const bf16* __restrict__ K, bf16* __restrict__ out, bf16* __restrict__ sn,
                                      int width, float thr, float eps) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ float a[8];
     const int r = blockIdx.x;
     if (threadIdx.x == 0) {

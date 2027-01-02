@@ -42,7 +42,10 @@ template <int K>
 __device__ __forceinline__ uint4 tf_exl3_words(const uint32_t* tile, unsigned lane) {
   constexpr unsigned ring = 256 * K, words = 8 * K;
   const unsigned i0 = ((8 * lane * K + K + ring - 16) % ring) / 32;
-  return make_uint4(tile[i0], tile[(i0 + 1) % words], tile[(i0 + 2) % words], tile[(i0 + 3) % words]);
+  return make_uint4(tf_common::ld_nc_evict_first32(tile + i0),
+                    tf_common::ld_nc_evict_first32(tile + (i0 + 1) % words),
+                    tf_common::ld_nc_evict_first32(tile + (i0 + 2) % words),
+                    tf_common::ld_nc_evict_first32(tile + (i0 + 3) % words));
 }
 
 // The eight states out of those words: the 16 stream bits that end at each value.

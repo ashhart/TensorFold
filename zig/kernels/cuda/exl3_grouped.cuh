@@ -26,11 +26,31 @@ struct GroupedArgs {
 // How a warp reads its k tiles: main's loop, or a tile ahead (sm_120 up); SKIP and STALE are the contract's faults.
 enum Load : int { PLAIN = 0, AHEAD = 1, SKIP = 2, STALE = 3 };
 
-// This lane's words of the tile at p, at word indices at (ldg_lane_words with its indices computed once a warp).
+// This lane's words of the tile at p, at word indices at (streaming evict_first on sm_90+).
 template <int LW>
 __device__ __forceinline__ void ldg_at(const uint32_t* p, const int (&at)[LW], uint32_t (&w)[LW]) {
 #pragma unroll
-    for (int l = 0; l < LW; ++l) w[l] = ldg_stream_u32(p + at[l]);
+    for (int l = 0; l < LW; ++l) w[l] = tf_common::ld_nc_evict_first32(p + at[l]);
+}
+
+// Streaming L1::no_allocate + L2::evict_first trellis tile word loads for grouped MoE experts.
+template <int K2>
+__device__ __forceinline__ void ldg_lane_words_evict(const uint32_t* tile, int lane, uint32_t (&w)[lane_words<K2>()]) {
+    if constexpr (K2 > FITQ) {
+        using C = typename FitqOf<K2>::C;
+        if constexpr (C::PLAIN) {
+#pragma unroll
+            for (int i = 0; i < lane_words<K2>(); ++i)
+                w[i] = tf_common::ld_nc_evict_first32(tile + tf_fitq2::word_at<C>(lane, i));
+        } else {
+            tf_fitq2::read_pairs<C>([&](int at) { return tf_common::ld_u2_nc_evict_first(tile + at); }, lane, w);
+        }
+        return;
+    }
+    int word, offset;
+    lane_start<K2>(lane, word, offset);
+#pragma unroll
+    for (int i = 0; i < lane_words<K2>(); ++i) w[i] = tf_common::ld_nc_evict_first32(tile + (word + i) % tile_words<K2>());
 }
 
 // PLAIN at sm_120 up is the contract's baseline alone (the served kernels read ahead): its indices before the loop.
@@ -65,7 +85,7 @@ __device__ __forceinline__ void warp_tiles(const uint32_t* T, int ntiles, int kt
     uint32_t nx[NT][LW];  // the next tile's words, in flight while this one decodes
     if (LOAD != PLAIN && nkt > 0)
 #pragma unroll
-        for (int j = 0; j < NT; ++j) ldg_lane_words<K2>(tb + j * TW, lane, nx[j]);
+        for (int j = 0; j < NT; ++j) ldg_lane_words_evict<K2>(tb + j * TW, lane, nx[j]);
     for (int i = 0; i < nkt; ++i) {
         uint32_t w[NT][LW];
         if constexpr (LOAD == PLAIN && plain_at_once) {
@@ -75,7 +95,7 @@ __device__ __forceinline__ void warp_tiles(const uint32_t* T, int ntiles, int kt
         } else if constexpr (LOAD == PLAIN) {
             const uint32_t* t0 = T + (size_t)(kt0 + i) * kstride + (size_t)nt0 * TW;
 #pragma unroll
-            for (int j = 0; j < NT; ++j) ldg_lane_words<K2>(t0 + j * TW, lane, w[j]);
+            for (int j = 0; j < NT; ++j) ldg_lane_words_evict<K2>(t0 + j * TW, lane, w[j]);
         } else {
 #pragma unroll
             for (int j = 0; j < NT; ++j)
@@ -85,7 +105,7 @@ __device__ __forceinline__ void warp_tiles(const uint32_t* T, int ntiles, int kt
             const int last = LOAD == STALE ? nkt - 1 : nkt;  // STALE: the last tile decodes the one before's words
             if (i + 1 < last)
 #pragma unroll
-                for (int j = 0; j < NT; ++j) ldg_lane_words<K2>(tb + (size_t)next * kstride + j * TW, lane, nx[j]);
+                for (int j = 0; j < NT; ++j) ldg_lane_words_evict<K2>(tb + (size_t)next * kstride + j * TW, lane, nx[j]);
         }
         const int k = (kt0 + i) * 16;
         uint32_t a[MT][4];
@@ -112,6 +132,8 @@ __device__ __forceinline__ void warp_tiles(const uint32_t* T, int ntiles, int kt
 // Program (expert u, n block, split, member tile): 16 MT members times W_q over the split's K range, in warp order.
 template <int CB, int NT, int W, int LOAD, int MT = 1, int FIXED_K2 = 0>
 __device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nblock, int zz) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (u >= a.ucount[0]) return;
     constexpr int M = 16 * MT;  // members a program
     const int TILES = (a.maxm + M - 1) / M;

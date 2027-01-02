@@ -246,6 +246,8 @@ __device__ __forceinline__ void pre_tiled_body(const Args& a) {
     float* red = coef + RB * 4;
     float* rinvo = red + 32;
     bf16* os = ring;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int t = threadIdx.x, lane = t & 31, wid = t >> 5;
     const int r0 = blockIdx.x * RB;
     const int nr = min(RB, a.R - r0);
@@ -331,7 +333,7 @@ __device__ __forceinline__ void pre_tiled_body(const Args& a) {
             const bf16* xp = xbase + static_cast<size_t>(rb + r) * NSH + c;
             float x[4][8];
 #pragma unroll
-            for (int s = 0; s < 4; ++s) unpack8(__ldg(reinterpret_cast<const uint4*>(xp + s * H)), x[s]);
+            for (int s = 0; s < 4; ++s) unpack8(*reinterpret_cast<const uint4*>(xp + s * H), x[s]);
             const float* cf = coef + (rb + r) * 4;
             float o[8];
 #pragma unroll
@@ -391,6 +393,8 @@ __device__ __forceinline__ void fused_prefill_body(const Args& a) {
     __shared__ float red[8];
     __shared__ float tots[9];
     __shared__ float coef[4];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int t = threadIdx.x, lane = t & 31, wid = t >> 5, r = blockIdx.x;
     if (r >= a.R) return;
 
@@ -398,9 +402,9 @@ __device__ __forceinline__ void fused_prefill_body(const Args& a) {
 #pragma unroll
     for (int i = 0; i < 3; ++i) {
         const int q = t + NT * i;
-        float4 v = __ldg(reinterpret_cast<const float4*>(g0) + q);
+        float4 v = reinterpret_cast<const float4*>(g0)[q];
         for (int k = 1; k < a.world; ++k) {
-            const float4 u = __ldg(reinterpret_cast<const float4*>(g0 + static_cast<size_t>(k) * a.gs) + q);
+            const float4 u = reinterpret_cast<const float4*>(g0 + static_cast<size_t>(k) * a.gs)[q];
             v.x = __fadd_rn(v.x, u.x);
             v.y = __fadd_rn(v.y, u.y);
             v.z = __fadd_rn(v.z, u.z);
@@ -498,7 +502,7 @@ __device__ __forceinline__ void fused_prefill_body(const Args& a) {
         const int c = q * 8;
         float x[4][8];
 #pragma unroll
-        for (int s = 0; s < 4; ++s) unpack8(__ldg(reinterpret_cast<const uint4*>(xr + s * H + c)), x[s]);
+        for (int s = 0; s < 4; ++s) unpack8(*reinterpret_cast<const uint4*>(xr + s * H + c), x[s]);
         float o[8];
 #pragma unroll
         for (int k = 0; k < 8; ++k) {

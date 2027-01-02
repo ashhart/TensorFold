@@ -7,6 +7,7 @@
 
 #include "../common/cp_async.cuh"
 #include "../common/glue_math.cuh"
+#include "../common/qmm_frag.cuh"
 #include "../common/reduce.cuh"
 #include "../common/vec.cuh"
 
@@ -205,6 +206,7 @@ __device__ __forceinline__ void ticket_body(const Args& a) {
     __shared__ float red[MAXRPG * 8];
     __shared__ float rinv_s[MAXRPG];
     __shared__ int last;
+    qmm_frag::grid_launch();
     const int t = threadIdx.x, lane = t & 31, wid = t >> 5;
     const int upc = NU / gridDim.x;
     const int u0 = blockIdx.x * upc;
@@ -223,7 +225,7 @@ __device__ __forceinline__ void ticket_body(const Args& a) {
     bf16* pnw_s = xpre + rpg * 4 * upc * 64;                    // [upc][2][32]
     float* pp_s = reinterpret_cast<float*>(pnw_s + upc * 64);   // [rpg][4]
 
-    // ---- entry: every load that does not depend on another, in one cp.async group ----
+    // Preload immutable static weights before waiting on the producer sublayer under PDL.
     if constexpr (M > 0) {
         const int nv = upc * M * 4 * 2 * 8;
         for (int i = t; i < nv; i += NT) {
@@ -237,6 +239,17 @@ __device__ __forceinline__ void ticket_body(const Args& a) {
         if (t < M) cp4(bs_s + t, a.base + t);
         else if (t >= 32 && t < 32 + (M == 8 ? 2 : 1)) cp4(bs_s + 8 + (t - 32), a.scale + (t - 32));
     }
+    if constexpr (POST) {
+        for (int i = t; i < upc * 8; i += NT) {
+            const int quad = i & 3, h = (i >> 2) & 1, ul = i >> 3;
+            const int u = u0 + ul, cj = u >> 3, w = u & 7;
+            cp16(pnw_s + (ul * 2 + h) * 32 + quad * 8, a.post_nw + cj * 512 + h * 256 + w * 32 + quad * 8);
+        }
+    }
+    cp_commit();
+    qmm_frag::grid_wait();
+
+    // Dynamic producer-written inputs after the dependency wait.
     {
         const int nx = nr * 4 * upc * 8;  // 16-byte pieces (r, s, ul, h, quad)
         for (int i = t; i < nx; i += NT) {
@@ -248,11 +261,6 @@ __device__ __forceinline__ void ticket_body(const Args& a) {
         }
     }
     if constexpr (POST) {
-        for (int i = t; i < upc * 8; i += NT) {
-            const int quad = i & 3, h = (i >> 2) & 1, ul = i >> 3;
-            const int u = u0 + ul, cj = u >> 3, w = u & 7;
-            cp16(pnw_s + (ul * 2 + h) * 32 + quad * 8, a.post_nw + cj * 512 + h * 256 + w * 32 + quad * 8);
-        }
         if (t < nr) cp16(pp_s + t * 4, a.post_prev + static_cast<size_t>(rbeg + t) * 4);
     }
     cp_commit();
@@ -264,14 +272,14 @@ __device__ __forceinline__ void ticket_body(const Args& a) {
         for (int r = 0; r < MAXRPG; ++r)
 #pragma unroll
             for (int j = 0; j < 12; ++j)
-                y[r][j] = r < nr ? __ldg(a.G + static_cast<size_t>(rbeg + r) * H + t + 256 * j) : 0.f;
+                y[r][j] = r < nr ? a.G[static_cast<size_t>(rbeg + r) * H + t + 256 * j] : 0.f;
         for (int k = 1; k < a.world; ++k) {
             const float* gk = a.G + static_cast<size_t>(k) * a.gs + static_cast<size_t>(rbeg) * H + t;
 #pragma unroll
             for (int r = 0; r < MAXRPG; ++r)
                 if (r < nr)
 #pragma unroll
-                    for (int j = 0; j < 12; ++j) y[r][j] = __fadd_rn(y[r][j], __ldg(gk + r * H + 256 * j));
+                    for (int j = 0; j < 12; ++j) y[r][j] = __fadd_rn(y[r][j], gk[r * H + 256 * j]);
         }
         float ss[MAXRPG];
 #pragma unroll
@@ -475,6 +483,8 @@ __device__ __forceinline__ void ticket_body(const Args& a) {
 
 // Prefill rank sum + iHC post, one row per CTA (`float4`/`uint4`, bit-equal to `tf_rank_sum` + `hy4_hc_post`).
 __device__ __forceinline__ void post_vec_body(const Args& a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ __align__(16) float ysm[H];
     __shared__ float red[8];
     const int t = threadIdx.x, lane = t & 31, wid = t >> 5, r = blockIdx.x;
@@ -483,9 +493,9 @@ __device__ __forceinline__ void post_vec_body(const Args& a) {
 #pragma unroll
     for (int i = 0; i < 3; ++i) {
         const int q = t + NT * i;
-        float4 v = __ldg(reinterpret_cast<const float4*>(g0) + q);
+        float4 v = reinterpret_cast<const float4*>(g0)[q];
         for (int k = 1; k < a.world; ++k) {
-            const float4 u = __ldg(reinterpret_cast<const float4*>(g0 + static_cast<size_t>(k) * a.gs) + q);
+            const float4 u = reinterpret_cast<const float4*>(g0 + static_cast<size_t>(k) * a.gs)[q];
             v.x = __fadd_rn(v.x, u.x);
             v.y = __fadd_rn(v.y, u.y);
             v.z = __fadd_rn(v.z, u.z);
