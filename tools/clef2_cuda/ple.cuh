@@ -54,6 +54,67 @@ __global__ void gate(const B *key,const B *query,const B *value,float *out){
     for(int k=threadIdx.x;k<2048;k+=blockDim.x)
         out[base+k]=alpha*float(value[(blockIdx.x/4)*2048+k]);
 }
+// One warp per 2048-wide item: norm(proj), norm(h), the gated dot, and
+// norm(change) folded into one launch. Every sum, product and cast runs the
+// same arithmetic in the same order as the four kernels it replaces, so its
+// change and proj_out writes are bit-identical; conv still follows because a
+// token's taps reach nine rows back.
+__global__ void fused(const B *proj, const float *h, const B *wkey, const B *wquery,
+                      const B *value, const B *wconv, float *change, B *proj_out) {
+    __shared__ float shared[32];
+    const int i = blockIdx.x, t = threadIdx.x;
+    const int base = i * 2048, row = i / 4;
+    float partial[4] = {};
+    for (int start = t * 4; start < 2048; start += 128)
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float z = float(proj[base + start + j]);
+            partial[j] = __fadd_rn(partial[j], __fmul_rn(z, z));
+        }
+    float sum = partial[0] + partial[1] + partial[2] + partial[3];
+    const float rk = rsqrtf(reduce(sum, shared) * (1.f / 2048) + 1e-6f);
+    partial[0] = partial[1] = partial[2] = partial[3] = 0;
+    for (int start = t * 4; start < 2048; start += 128)
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float z = h[base + start + j];
+            partial[j] = __fadd_rn(partial[j], __fmul_rn(z, z));
+        }
+    sum = partial[0] + partial[1] + partial[2] + partial[3];
+    const float rq = rsqrtf(reduce(sum, shared) * (1.f / 2048) + 1e-6f);
+    float dp[8] = {};
+    for (int start = t * 8; start < 2048; start += 256)
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const int k = start + j;
+            const B kv = B((float(proj[base + k]) * rk) * (1.f + float(wkey[(base & 8191) + k])));
+            const B qv = B((h[base + k] * rq) * (1.f + float(wquery[(base & 8191) + k])));
+            dp[j] += float(__hmul(kv, qv));
+        }
+    sum = dp[0] + dp[1] + dp[2] + dp[3] + dp[4] + dp[5] + dp[6] + dp[7];
+    const float score = reduce(sum, shared) * 0.02209708691207961f;
+    const float arg = score == 0 ? 0 : copysignf(sqrtf(fmaxf(fabsf(score), 1e-6f)), score);
+    const float alpha = 1.f / (1.f + expf(-arg));
+    partial[0] = partial[1] = partial[2] = partial[3] = 0;
+    for (int start = t * 4; start < 2048; start += 128) {
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float z = alpha * float(value[row * 2048 + start + j]);
+            partial[j] = __fadd_rn(partial[j], __fmul_rn(z, z));
+        }
+    }
+    sum = partial[0] + partial[1] + partial[2] + partial[3];
+    const float rc = rsqrtf(reduce(sum, shared) * (1.f / 2048) + 1e-6f);
+    for (int k = t; k < 2048; k += 32) {
+        const float cv = alpha * float(value[row * 2048 + k]);
+        change[base + k] = cv;
+        proj_out[base + k] = B((cv * rc) * (1.f + float(wconv[(base & 8191) + k])));
+    }
+}
+// fused takes over the norm and gate launches; both stay emitted as its
+// contract baseline.
+template __global__ void norm<B>(const B *, const B *, B *);
+template __global__ void norm<float>(const float *, const B *, B *);
 __global__ void conv(const B *x,const B *kernel,float *change){
     int token=blockIdx.y, k=blockIdx.x*blockDim.x+threadIdx.x;
     float y=0;
@@ -68,15 +129,12 @@ inline void apply(Ctx& c,const Weights& w,const float* h,const B* embed,float* c
     size_t start=c.mark();
     B* proj=c.alloc<B>(n*8192);
     B* key=c.alloc<B>(n*8192);
-    B* query=c.alloc<B>(n*8192);
     B* value=c.alloc<B>(n*2048);
     c.linear(embed,w("ple.key_proj.weight"),proj,n,8192,2048);
-    norm<<<4*n,32>>>(proj,w("ple.norm_key.weight"),key);
-    norm<<<4*n,32>>>(h,w("ple.norm_query.weight"),query);
     c.linear(embed,w("ple.value_proj.weight"),value,n,2048,2048);
-    gate<<<4*n,32>>>(key,query,value,change);
-    norm<<<4*n,32>>>(change,w("ple.norm_conv.weight"),proj);
-    conv<<<dim3(32,n),256>>>(proj,w("ple.conv1d.weight"),change);
+    fused<<<4*n,32>>>(proj,h,w("ple.norm_key.weight"),w("ple.norm_query.weight"),value,
+                      w("ple.norm_conv.weight"),change,key);
+    conv<<<dim3(32,n),256>>>(key,w("ple.conv1d.weight"),change);
     CUDA_TRY(cudaGetLastError());
     c.rewind(start);
 }
