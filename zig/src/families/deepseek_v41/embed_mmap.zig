@@ -9,9 +9,9 @@ const named = @import("named.zig");
 const load = @import("cuda_weights.zig");
 const partition = @import("partition.zig");
 
-/// TF_DSV41_EMBED_MMAP: unset = auto on Linux ATS GPUs, 0 = off (cuMemAlloc), 1 = enabled on ATS GPUs.
-pub fn enabled() !?bool {
-    return @import("sys").environment.read(?bool, "TF_DSV41_EMBED_MMAP", null);
+/// TF_DSV41_EMBED_MMAP: unset or 0 = cuMemAlloc, 1 = mapped on ATS GPUs; a GB10 can read another page's bytes there.
+pub fn enabled() !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_EMBED_MMAP", false);
 }
 
 /// True on Linux when the GPU natively translates host page tables (ATS / Grace-Blackwell unified memory).
@@ -22,8 +22,7 @@ pub fn supported(ctx: *const cuda.Context) bool {
 
 /// Maps this rank's BF16 `embed.weight` shard slice directly from the checkpoint file if ATS is supported.
 pub fn tryMap(w: *load.Weights, ctx: *const cuda.Context, pack: *const Pack, p: *const plan.Plan) !bool {
-    const want = try enabled();
-    if (want == false) return false;
+    if (!try enabled()) return false;
     if (!supported(ctx)) return false;
     return mapFromPack(w, pack, p);
 }
@@ -54,8 +53,8 @@ pub fn mapFromPack(w: *load.Weights, pack: *const Pack, p: *const plan.Plan) !bo
         std.posix.munmap(mem);
         return err;
     };
-    if (!quiet) std.log.scoped(.dsv41).info(
-        "dsv41 embed: mmap {d:.1} MiB from shard (ATS zero-copy, reclaimable; TF_DSV41_EMBED_MMAP=0 disables)",
+    if (!quiet) std.log.scoped(.dsv41).warn(
+        "dsv41 embed: mmap {d:.1} MiB from shard; a GB10 can read another page's bytes from it and change tokens",
         .{@as(f64, @floatFromInt(slice_len)) / (1 << 20)},
     );
     return true;
@@ -181,7 +180,7 @@ test "embed_mmap: file-mapped BF16 vocab slices match named.Builder.top byte for
     }
 }
 
-test "embed_mmap: refuses non-BF16 and odd-aligned embed weights and respects TF_DSV41_EMBED_MMAP=0 opt-out" {
+test "embed_mmap: refuses non-BF16 and odd-aligned embed weights and maps only under TF_DSV41_EMBED_MMAP=1" {
     if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
     const a = t.allocator;
     var tmp = t.tmpDir(.{});
@@ -224,7 +223,11 @@ test "embed_mmap: refuses non-BF16 and odd-aligned embed weights and respects TF
     try t.expect(w.get("embed") == null);
 
     const env = @import("sys").env;
-    _ = env.setenv("TF_DSV41_EMBED_MMAP", "0", 1);
+    _ = env.unsetenv("TF_DSV41_EMBED_MMAP");
     defer _ = env.unsetenv("TF_DSV41_EMBED_MMAP");
-    try t.expectEqual(@as(?bool, false), try enabled());
+    try t.expectEqual(false, try enabled());
+    _ = env.setenv("TF_DSV41_EMBED_MMAP", "0", 1);
+    try t.expectEqual(false, try enabled());
+    _ = env.setenv("TF_DSV41_EMBED_MMAP", "1", 1);
+    try t.expectEqual(true, try enabled());
 }
