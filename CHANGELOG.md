@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: wire coherent sm_90+ PDL and read-only loads across affine experts, sparse index, top-k, tree round, and TFQ4 kernels (#13145).
+
 - CUDA: add coherent sm_90+ PDL to shared act_rows and qk_rows kernels (#13138).
 
 - Lanes grammar: preserve all rows when a forced chain terminates and roll back cleanly on error (#13141).
