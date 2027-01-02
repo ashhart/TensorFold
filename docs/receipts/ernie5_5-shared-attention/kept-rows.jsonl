@@ -1,0 +1,16 @@
+{"prompt":"four-0","temperature":0.0,"send":1,"prompt_tokens":8051,"cached":0,"token_sha256":"dc2f967d628903403c53d2ad607712d995609ef106bde629a3548805f559b2d3"}
+{"prompt":"four-1","temperature":0.0,"send":1,"prompt_tokens":8054,"cached":0,"token_sha256":"0a92438693df8914e53281b2884db86051dab2f84bf8675d3c9478a5eeddf11b"}
+{"prompt":"four-2","temperature":0.0,"send":1,"prompt_tokens":8051,"cached":11,"token_sha256":"ffeb160bebc595d696d5b84678e981be2e08998bbfde19f372da5e6bde16c807"}
+{"prompt":"four-3","temperature":0.0,"send":1,"prompt_tokens":8054,"cached":11,"token_sha256":"9ac363044c842568d56b4f8e12d3b2efd93669b8b4119f8175678ad939eeca47"}
+{"prompt":"four-0","temperature":0.0,"send":2,"prompt_tokens":8051,"cached":8045,"token_sha256":"dc2f967d628903403c53d2ad607712d995609ef106bde629a3548805f559b2d3"}
+{"prompt":"four-1","temperature":0.0,"send":2,"prompt_tokens":8054,"cached":8048,"token_sha256":"0a92438693df8914e53281b2884db86051dab2f84bf8675d3c9478a5eeddf11b"}
+{"prompt":"four-2","temperature":0.0,"send":2,"prompt_tokens":8051,"cached":8045,"token_sha256":"ffeb160bebc595d696d5b84678e981be2e08998bbfde19f372da5e6bde16c807"}
+{"prompt":"four-3","temperature":0.0,"send":2,"prompt_tokens":8054,"cached":8048,"token_sha256":"9ac363044c842568d56b4f8e12d3b2efd93669b8b4119f8175678ad939eeca47"}
+{"prompt":"four-0","temperature":1.0,"send":1,"prompt_tokens":8051,"cached":8045,"token_sha256":"ac54b80c2541e80b130413b1a419f9d3837c02d763cdad329db30816f9a77db0"}
+{"prompt":"four-1","temperature":1.0,"send":1,"prompt_tokens":8054,"cached":8048,"token_sha256":"655224e466bd06270c269e1e6c00e61c875f7adb45a2a2cab74b8fdf4fe06d58"}
+{"prompt":"four-2","temperature":1.0,"send":1,"prompt_tokens":8051,"cached":8045,"token_sha256":"a55bbffa73c1f53917637622877c02d5a19c61b3bd89c2969ff75cc7154cd7b8"}
+{"prompt":"four-3","temperature":1.0,"send":1,"prompt_tokens":8054,"cached":8048,"token_sha256":"09810b7e9eb3801096bcb0865131461aa64f2d557eeac4841f9b5c14901a4fca"}
+{"prompt":"four-0","temperature":1.0,"send":2,"prompt_tokens":8051,"cached":8045,"token_sha256":"ac54b80c2541e80b130413b1a419f9d3837c02d763cdad329db30816f9a77db0"}
+{"prompt":"four-1","temperature":1.0,"send":2,"prompt_tokens":8054,"cached":8048,"token_sha256":"655224e466bd06270c269e1e6c00e61c875f7adb45a2a2cab74b8fdf4fe06d58"}
+{"prompt":"four-2","temperature":1.0,"send":2,"prompt_tokens":8051,"cached":8045,"token_sha256":"a55bbffa73c1f53917637622877c02d5a19c61b3bd89c2969ff75cc7154cd7b8"}
+{"prompt":"four-3","temperature":1.0,"send":2,"prompt_tokens":8054,"cached":8048,"token_sha256":"09810b7e9eb3801096bcb0865131461aa64f2d557eeac4841f9b5c14901a4fca"}
