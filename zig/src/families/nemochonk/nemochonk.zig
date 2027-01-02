@@ -46,6 +46,7 @@ test {
     _ = @import("dflash2_test.zig");
     _ = @import("backend_test.zig");
     _ = shard_stage;
+    _ = shards;
     _ = moe_compact;
     _ = snapshot;
 }

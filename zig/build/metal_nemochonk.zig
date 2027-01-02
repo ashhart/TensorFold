@@ -44,7 +44,10 @@ pub fn module(
                 .root_source_file = b.path("zig/src/families/nemochonk/core_bridge.zig"),
                 .target = target,
                 .optimize = optimize,
-                .imports = &.{.{ .name = "core", .module = engine }},
+                .imports = &.{
+                    .{ .name = "core", .module = engine },
+                    .{ .name = "engine_api", .module = engine.import_table.get("engine_api").? },
+                },
             }) },
         },
     });

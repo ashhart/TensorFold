@@ -121,6 +121,7 @@ fn readOn(gauge: anytype, want: u64, fd: platform.c.fd_t, dest: []u8, at: u64, b
         var got: usize = 0;
         while (got < skip + take) { // a read past the file's end comes back short once the bytes asked for are in
             const n = platform.c.pread(fd, buf.ptr + got, span - got, @intCast(lo + got));
+            if (n < 0 and platform.c.errno(n) == .INTR) continue;
             if (n <= 0) return error.ShortRead;
             got += @intCast(n);
         }
