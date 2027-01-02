@@ -41,10 +41,11 @@ pub fn run(a: std.mem.Allocator, _: std.Io, _: Profile) anyerror!g.Tally {
     lists[lists.len - 1] = .init(a, &r, s, &l, 16, true, true);
     defer for (&lists) |*item| item.deinit();
     for (&lists) |*item| try kernels.append(a, item.kernel());
-    var screens: [6]screen.Case = .{
+    var screens: [7]screen.Case = .{
         .initEdges(a, &r, s, &l),
         .init(a, &r, s, &l, 1, .none),
         .init(a, &r, s, &l, 4, .none),
+        .initTp2(a, &r, s, &l),
         .init(a, &r, s, &l, 1, .prune),
         .init(a, &r, s, &l, 1, .bound),
         .init(a, &r, s, &l, 1, .nonfinite),

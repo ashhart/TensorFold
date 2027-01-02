@@ -86,17 +86,6 @@ pub fn build(
         try buffers.append(gpa, b);
         @field(sc, f) = b.base();
     }
-    const eye = try gpa.alloc(u16, k * k);
-    defer gpa.free(eye);
-    @memset(eye, 0);
-    for (0..k) |i| eye[i * k + i] = 0x3c00;
-    var x = try hip.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(eye));
-    defer x.free();
-    const ones = try gpa.alloc(u16, n);
-    defer gpa.free(ones);
-    @memset(ones, 0x3c00);
-    var ones_svh = try hip.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(ones));
-    defer ones_svh.free();
     var w = try hip.DeviceBuffer.alloc(d, 128 * n * 4);
     defer w.free();
     var wsq = try hip.DeviceBuffer.alloc(d, sl.wsqBytes(n));
@@ -110,14 +99,14 @@ pub fn build(
         .enorm4 = sc.enorm4,
         .enorm6 = sc.enorm6,
     };
-    try sl.build(l, x.base(), w.base(), wsq.base(), ones_svh.base(), one, planes, k, stream.handle);
+    try sl.buildDirect(l, w.base(), wsq.base(), one, planes, k, stream.handle);
     try stream.synchronize();
     return sc;
 }
 
 /// Whether `screened` can run for a non-prefill decode round of `rows` rows on `m`.
 pub fn takes(m: *const model.Model, rows: usize) bool {
-    if (m.head_screen == null or m.tp != null or m.act != .bf16) return false;
+    if (m.head_screen == null or m.act != .bf16) return false;
     if (rows == 0 or rows > @import("forward.zig").max_segs) return false;
     return sl.takes(@min(rows, sl.most_rows), m.head.k, m.head.n);
 }
@@ -131,6 +120,11 @@ pub fn reserveArena(o: Ops, m: *const model.Model, rows: usize) !void {
     _ = try o.arena.take(rows * m.head.n * 2);
     _ = try o.arena.take(part * m.head.k * 2);
     _ = try o.arena.take(part * m.head.n * 4);
+    if (m.tp) |c| {
+        _ = try o.arena.take(c.world * part * 4);
+        _ = try o.arena.take(part * 8);
+        _ = try o.arena.take(c.world * part * 8);
+    }
 }
 
 /// Stage per-row top-k thresholds before `e.round`; a row needing full logits marks the round full (no screen).
@@ -158,7 +152,8 @@ pub fn stageK(e: anytype, reqs: anytype) void {
 pub fn roundLogits(e: anytype, o: Ops, mixed: Tensor, rows: usize) !Tensor {
     const m = &e.weights.model;
     e.drawer.screen_argmaxed = false;
-    const can_screen = !e.drawer.full_round and m.head_screen != null and takes(m, rows) and mixed.kind == .bf16 and o.fused() and !o.prefill;
+    const tp_ok = m.tp == null or (e.drawer.greedy_round and rows <= e.drawer.rows);
+    const can_screen = !e.drawer.full_round and tp_ok and m.head_screen != null and takes(m, rows) and mixed.kind == .bf16 and o.fused() and !o.prefill;
     if (!can_screen) return e.logits(o, mixed, rows);
     const sc = m.head_screen.?;
     const n: usize = m.head.n;
@@ -175,7 +170,7 @@ pub fn roundLogits(e: anytype, o: Ops, mixed: Tensor, rows: usize) !Tensor {
             const sub_y: Tensor = .{ .ptr = y.ptr + r0 * n * 2, .kind = .bf16 };
             try screenedInto(o, m, sub_mix, sub_y, part, &e.driver, null, true);
             if (rows <= e.drawer.rows) {
-                try sl.argmax(o.l, sub_y.ptr, sc.list, sc.surv_list, @backingInt(sub_y.kind), part, e.cfg.vocab, use_hot, e.drawer.argmaxAt() + r0 * 4, o.stream);
+                try finishArgmax(o, m, sc, sub_y, part, e.cfg.vocab, use_hot, e.drawer.argmaxAt() + r0 * 4);
             }
         }
         e.drawer.screen_argmaxed = rows <= e.drawer.rows;
@@ -184,10 +179,24 @@ pub fn roundLogits(e: anytype, o: Ops, mixed: Tensor, rows: usize) !Tensor {
     const k_host = std.mem.sliceAsBytes(e.drawer.screenK(rows));
     try screenedInto(o, m, mixed, y, rows, &e.driver, k_host, skip_y);
     if (rows <= e.drawer.rows) {
-        try sl.argmax(o.l, y.ptr, sc.list, sc.surv_list, @backingInt(y.kind), rows, e.cfg.vocab, use_hot, e.drawer.argmaxAt(), o.stream);
+        try finishArgmax(o, m, sc, y, rows, e.cfg.vocab, use_hot, e.drawer.argmaxAt());
         e.drawer.screen_argmaxed = true;
     }
     return y;
+}
+
+fn finishArgmax(o: Ops, m: *const model.Model, sc: Screen, y: Tensor, rows: usize, vocab: usize, use_hot: usize, out: u64) !void {
+    if (m.tp) |c| {
+        const mark_at = o.arena.mark();
+        defer o.arena.release(mark_at);
+        const local_pairs = try o.arena.take(rows * 8);
+        const gathered_pairs = try o.arena.take(c.world * rows * 8);
+        try sl.argmaxPair(o.l, y.ptr, sc.list, sc.surv_list, @backingInt(y.kind), rows, m.head.n, use_hot, c.rank * m.head.n, local_pairs, o.stream);
+        if (o.stream != hip.counting) try c.allGather(local_pairs, gathered_pairs, 2 * rows, .i32, o.stream);
+        try sl.tpArgmaxMerge(o.l, gathered_pairs, rows, c.world, out, o.stream);
+    } else {
+        try sl.argmax(o.l, y.ptr, sc.list, sc.surv_list, @backingInt(y.kind), rows, vocab, use_hot, out, o.stream);
+    }
 }
 
 /// Recompute exact full logits from `mixed` when a screened round has a row requiring full logits.
@@ -262,6 +271,11 @@ fn screenedInto(o: Ops, m: *const model.Model, mixed: Tensor, y: Tensor, rows: u
         .n = @intCast(n),
         .hot = @intCast(use_hot),
     }, o.stream);
+    if (skip_y) if (m.tp) |c| {
+        const best_all = try o.arena.take(c.world * rows * 4);
+        if (o.stream != hip.counting) try c.allGather(sc.best_val, best_all, rows, .f32, o.stream);
+        try sl.tpTighten(o.l, best_all, sc.bub4, sc.list, sc.best_val, sc.need_s2, rows, nb, use_hot, c.world, o.stream);
+    };
     try sl.refine(o.l, .{
         .xh = xh,
         .codes2 = sc.codes2,

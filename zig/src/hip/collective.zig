@@ -56,6 +56,8 @@ pub const Comm = struct {
     vtable: *const VTable,
     rank: usize,
     world: usize,
+    /// Collectives queue plain GPU kernels safe to capture directly inside one HIP graph without cuts.
+    graph_capturable: bool = false,
 
     pub const VTable = struct {
         all_reduce: *const fn (ptr: *anyopaque, send: u64, recv: u64, n: usize, dtype: Dtype, stream: abi.Stream) Error!void,
