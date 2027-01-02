@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(server): cut redundant scans and allocations in drama prompt, ernie tool writer, and chat cli reply
+
 Make the Flash Next PDL source host gate and disassembler fixtures portable to Windows.
 
 - CUDA: wire coherent sm_90+ PDL across FITQ rotation producers and GDN prep kernels.
