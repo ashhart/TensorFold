@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Fix Darwin checkpoint mapping tests and parallel allocation-failure sweep cleanup.
+
 - CUDA: wire coherent sm_90+ PDL across FITQ rotation producers and GDN prep kernels.
 
 - CUDA: coalesce paged KV snapshots, stage GB10 ATS downloads, and wire WFE waits across remaining families (#13142).
