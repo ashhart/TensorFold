@@ -412,7 +412,15 @@ pub fn Ops(comptime G: type) type {
                 else => return error.Qwen4LayerKind,
             };
             try o.at(.gdn);
-            const input = try o.pack(x, &.{ w.qkv, w.z, w.b, w.a });
+            const input = blk: {
+                if (comptime G.kind == .cuda and @hasField(G, "prompt_active")) {
+                    if (x.rows > 128 and o.gpu.prompt_active) {
+                        const prompt = if (o.gpu.prompt) |*k| k else return error.Qwen4PromptFormat;
+                        if (try prompt.packGdn(o, &w, x)) |packed_input| break :blk packed_input;
+                    }
+                }
+                break :blk try o.pack(x, &.{ w.qkv, w.z, w.b, w.a });
+            };
             try o.note(phys_layer, "linear_attn", "projections", input);
             const out = try o.take(x.rows, o.model.c.valueWidth());
             const sums = try o.scratch.take(x.rows, o.model.c.valueWidth() / 32, .f32);
