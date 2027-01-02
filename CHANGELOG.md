@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Discover Windows HIP SDK bin rocBLAS and hipBLASLt libraries with recording-loader tests and cross-compiled PE fixtures.
+
 Fix Darwin checkpoint mapping tests and parallel allocation-failure sweep cleanup.
 
 - CUDA: wire coherent sm_90+ PDL across FITQ rotation producers and GDN prep kernels.
