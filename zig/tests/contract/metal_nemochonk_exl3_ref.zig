@@ -118,12 +118,45 @@ pub fn pairRepack(a: std.mem.Allocator, raw: []const u8, K: usize, N: usize, til
     return out;
 }
 
-/// Unpack raw [K/16, N/16, tile_b] mcg trellis to transposed [N, K] f16 matrix.
+pub fn tileBytes(bits: u8) usize {
+    return switch (bits) {
+        6 => 192,
+        4 => 128,
+        35 => 112,
+        3 => 96,
+        25 => 80,
+        else => unreachable,
+    };
+}
+
+pub fn moePrefix(bits: u8) []const u8 {
+    return switch (bits) {
+        35 => "nc_xp_exl3_k3p5_",
+        3 => "nc_xp_exl3_k3_",
+        25 => "nc_xp_exl3_k2p5_",
+        4 => "nc_xp_exl3_",
+        else => unreachable,
+    };
+}
+
+/// Unpack raw [K/16, N/16, tile_b] EXL3 trellis (mcg for 6/4/3, mul1 for 3.5/2.5) to [N, K] f16.
 pub fn unpackTransposedF16(a: std.mem.Allocator, bits: u8, raw: []const u8, N: usize, K: usize) ![]f16 {
     const tr_i16 = std.mem.bytesAsSlice(i16, @as([]align(2) const u8, @alignCast(raw)));
     const wq = try a.alloc(f16, K * N);
     defer a.free(wq);
-    fmt.unpack(.{ .halves = if (bits == 3) 6 else 8 }, .mcg, tr_i16, K / 16, N / 16, wq);
+    const halves: u16 = switch (bits) {
+        6 => 12,
+        4 => 8,
+        35 => 7,
+        3 => 6,
+        25 => 5,
+        else => unreachable,
+    };
+    const codebook: fmt.Codebook = switch (bits) {
+        35, 25 => .mul1,
+        else => .mcg,
+    };
+    fmt.unpack(.{ .halves = halves }, codebook, tr_i16, K / 16, N / 16, wq);
     const wt = try a.alloc(f16, N * K);
     for (0..K) |ki| {
         const row = wq[ki * N ..][0..N];

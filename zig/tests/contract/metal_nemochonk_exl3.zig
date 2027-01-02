@@ -1,4 +1,4 @@
-//! Five-gate Metal contract suite for NemoChonk 4.0/3.0 bpw EXL3 dense, dequant, and pruned MoE kernels.
+//! Five-gate Metal contract suite for NemoChonk EXL3 (6/4/3 mcg dense, 4/3 mcg + 3.5/2.5 mul1 MoE) kernels.
 const std = @import("std");
 const mtl = @import("metal");
 const contract = @import("contract");
@@ -18,7 +18,7 @@ const deq_why = "exact packed integer trellis codebook unpack with zero reductio
 const deq_nan = "packed integer trellis states only: every decoded fp16 codebook value is finite";
 
 const Kind = enum { rot_in, rot_out, relu2_rot, deq_f16, dense, pruned_moe };
-const Control = enum { none, flip_suh, bad_mcg, drop_active_i };
+const Control = enum { none, flip_suh, bad_mcg, bad_mul1, drop_active_i };
 
 const Variant = struct {
     name: []const u8,
@@ -33,14 +33,19 @@ const variants = [_]Variant{
     .{ .name = base ++ "rot_in", .kind = .rot_in },
     .{ .name = base ++ "rot_out", .kind = .rot_out, .splits = 4 },
     .{ .name = base ++ "rot_out_relu2_rot_in", .kind = .relu2_rot, .splits = 4 },
+    .{ .name = base ++ "nax k6_deq_f16", .kind = .deq_f16, .bits = 6, .nax = true },
     .{ .name = base ++ "nax k4_deq_f16", .kind = .deq_f16, .bits = 4, .nax = true },
     .{ .name = base ++ "nax k3_deq_f16", .kind = .deq_f16, .bits = 3, .nax = true },
+    .{ .name = base ++ "nax dense k6", .kind = .dense, .bits = 6, .nax = true },
     .{ .name = base ++ "nax dense k4", .kind = .dense, .bits = 4, .nax = true },
     .{ .name = base ++ "nax dense k3", .kind = .dense, .bits = 3, .nax = true },
     .{ .name = base ++ "nax pruned_moe k4", .kind = .pruned_moe, .bits = 4, .nax = true },
+    .{ .name = base ++ "nax pruned_moe k3p5", .kind = .pruned_moe, .bits = 35, .nax = true },
     .{ .name = base ++ "nax pruned_moe k3", .kind = .pruned_moe, .bits = 3, .nax = true },
+    .{ .name = base ++ "nax pruned_moe k2p5", .kind = .pruned_moe, .bits = 25, .nax = true },
     .{ .name = base ++ "control: rot_in flips suh sign", .kind = .rot_in, .ctl = .flip_suh },
     .{ .name = base ++ "nax control: k4_deq_f16 corrupts mcg", .kind = .deq_f16, .bits = 4, .nax = true, .ctl = .bad_mcg },
+    .{ .name = base ++ "nax control: pruned_moe k3p5 corrupts mul1", .kind = .pruned_moe, .bits = 35, .nax = true, .ctl = .bad_mul1 },
     .{ .name = base ++ "nax control: moe ignores active_i mask", .kind = .pruned_moe, .bits = 4, .nax = true, .ctl = .drop_active_i },
 };
 
@@ -151,13 +156,13 @@ pub const Probe = struct {
                 try mtl.Pipeline.init(device, lib, "nc_exl3_rot_in", false),
         };
         errdefer p.deinit();
-        const k3 = (v.bits == 3);
         switch (v.kind) {
             .rot_in => {},
             .rot_out => p.p_rot_out = try mtl.Pipeline.init(device, lib, "nc_exl3_rot_out", false),
             .relu2_rot => p.p_relu2 = try mtl.Pipeline.init(device, lib, "nc_exl3_rot_out_relu2_rot_in", false),
             .deq_f16 => {
-                const fn_n: [:0]const u8 = if (k3) "nc_exl3_k3_deq_f16" else "nc_exl3_k4_deq_f16";
+                var nb: [48]u8 = undefined;
+                const fn_n = try ref.fmtZ(&nb, "nc_exl3_k{d}_deq_f16", .{v.bits});
                 p.p_deq = if (v.ctl == .bad_mcg)
                     try compileControl(a, device, .dense, true, fn_n, "0xCBAC1FEDu", "0xCBAC1FEFu")
                 else
@@ -165,7 +170,8 @@ pub const Probe = struct {
             },
             .dense => {
                 p.p_rot_out = try mtl.Pipeline.init(device, lib, "nc_exl3_rot_out", false);
-                p.p_deq = try mtl.Pipeline.init(device, lib, if (k3) "nc_exl3_k3_deq_f16" else "nc_exl3_k4_deq_f16", false);
+                var db: [48]u8 = undefined;
+                p.p_deq = try mtl.Pipeline.init(device, lib, try ref.fmtZ(&db, "nc_exl3_k{d}_deq_f16", .{v.bits}), false);
                 p.p_prefill = try mtl.Pipeline.init(device, lib, "nc_exl3_fp16_gemm_out", false);
                 const ms = [_][]const u8{ "1", "2", "4", "8", "16", "32" };
                 for (ms, 0..) |m, i| {
@@ -181,24 +187,30 @@ pub const Probe = struct {
                 p.p_gather = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_gather_x", false);
                 p.p_w2_out = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_w2_out", false);
                 p.p_combine = try mtl.Pipeline.init(device, lib, "nc_xp_exl3_combine_norm_bf16", false);
-                const pref = if (k3) "nc_xp_exl3_k3_" else "nc_xp_exl3_";
+                const pref = ref.moePrefix(v.bits);
                 const ms = [_][]const u8{ "1", "8", "16", "32" };
                 for (ms, 0..) |m, i| {
                     var nb: [48]u8 = undefined;
                     const n1 = try ref.fmtZ(&nb, "{s}w1_act_m{s}", .{ pref, m });
                     p.p_w1_act[i] = if (v.ctl == .drop_active_i)
                         try compileControl(a, device, .moe_dec, true, n1, "if (col < active_i)", "if (true)")
+                    else if (v.ctl == .bad_mul1)
+                        try compileControl(a, device, .moe_dec, true, n1, "0x83DCD12Du", "0x83DCD12Fu")
                     else
                         try mtl.Pipeline.init(device, lib, n1, false);
                     const n2 = try ref.fmtZ(&nb, "{s}w2_m{s}", .{ pref, m });
                     p.p_w2_dec[i] = try mtl.Pipeline.init(device, lib, n2, false);
                 }
-                const np1: [:0]const u8 = if (k3) "nc_xp_exl3_k3_w1_p128_act" else "nc_xp_exl3_w1_p128_act";
+                var pb: [48]u8 = undefined;
+                const np1 = try ref.fmtZ(&pb, "{s}w1_p128_act", .{pref});
                 p.p_w1_p128 = if (v.ctl == .drop_active_i)
                     try compileControl(a, device, .moe_prefill, true, np1, "if (col < active_i)", "if (true)")
+                else if (v.ctl == .bad_mul1)
+                    try compileControl(a, device, .moe_prefill, true, np1, "0x83DCD12Du", "0x83DCD12Fu")
                 else
                     try mtl.Pipeline.init(device, lib, np1, false);
-                p.p_w2_p128 = try mtl.Pipeline.init(device, lib, if (k3) "nc_xp_exl3_k3_w2_p128_out" else "nc_xp_exl3_w2_p128_out", false);
+                const np2 = try ref.fmtZ(&pb, "{s}w2_p128_out", .{pref});
+                p.p_w2_p128 = try mtl.Pipeline.init(device, lib, np2, false);
             },
         }
         return p;
@@ -306,7 +318,7 @@ pub const Probe = struct {
                 p.r_out = try p.rig.output(rows * N * 2);
             },
             .deq_f16 => {
-                const tile_b: usize = if (p.v.bits == 3) 96 else 128;
+                const tile_b: usize = ref.tileBytes(p.v.bits);
                 const raw = try p.a.alignedAlloc(u8, .@"2", (K / 16) * (N / 16) * tile_b);
                 defer p.a.free(raw);
                 rng.bytes(raw);
@@ -317,7 +329,7 @@ pub const Probe = struct {
                 p.r_out = try p.rig.output(N * K * 2);
             },
             .dense => {
-                const tile_b: usize = if (p.v.bits == 3) 96 else 128;
+                const tile_b: usize = ref.tileBytes(p.v.bits);
                 const raw = try p.a.alignedAlloc(u8, .@"2", (K / 16) * (N / 16) * tile_b);
                 defer p.a.free(raw);
                 rng.bytes(raw);
@@ -387,7 +399,7 @@ pub const Probe = struct {
                 e.dispatchGroups(mtl.Size.of((N / 128 + 3) / 4, rows, 1), mtl.Size.of(128, 1, 1));
             },
             .deq_f16 => {
-                const pair_b: u64 = if (p.v.bits == 3) 192 else 256;
+                const pair_b: u64 = ref.tileBytes(p.v.bits) * 2;
                 const da = ref.DenseArgs{ .rows = 0, .n = N, .k = K, .ks = pair_b, .ns = (K / 16) * pair_b };
                 e.setPipeline(p.p_deq.?);
                 e.setBuffer(p.r_tr.buf, p.r_tr.off, 0);
@@ -396,7 +408,7 @@ pub const Probe = struct {
                 e.dispatchGroups(mtl.Size.of(N / 32, (K / 16 + 3) / 4, 1), mtl.Size.of(128, 1, 1));
             },
             .dense => {
-                const pair_b: u64 = if (p.v.bits == 3) 192 else 256;
+                const pair_b: u64 = ref.tileBytes(p.v.bits) * 2;
                 const da = ref.DenseArgs{ .rows = rows, .n = N, .k = K, .ks = pair_b, .ns = (K / 16) * pair_b };
                 e.setPipeline(p.p_rot_in);
                 e.setBuffer(p.r_in0.buf, p.r_in0.off, 0);

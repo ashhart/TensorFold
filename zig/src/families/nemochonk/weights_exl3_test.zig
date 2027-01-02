@@ -95,13 +95,24 @@ test "nemochonk metal EXL3 enforces positive 128-element FWHT tile multiples on 
     try t.expectError(error.TensorShape, weights_exl3.validateFusedDenseDims(&.{ 256, 256 }, 144));
     try t.expectError(error.Overflow, weights_exl3.validateFusedDenseDims(&.{ 0xFFFF_FF80, 128 }, 128));
 
-    // Trellis shape validation enforces rank-3 [K/16, N/16, 64|48] on 128-aligned dims only.
+    // Trellis shape validation enforces rank-3 [K/16, N/16, 96|64|48] for dense and [64|56|48|40] for MoE.
+    try t.expectEqual(@as(u8, 6), try weights_exl3.validateTrellisShape(3, .{ 192, 256, 96, 1 }, 4096, 3072));
     try t.expectEqual(@as(u8, 4), try weights_exl3.validateTrellisShape(3, .{ 192, 256, 64, 1 }, 4096, 3072));
     try t.expectEqual(@as(u8, 3), try weights_exl3.validateTrellisShape(3, .{ 192, 256, 48, 1 }, 4096, 3072));
+    try t.expectError(error.TensorShape, weights_exl3.validateTrellisShape(3, .{ 192, 256, 56, 1 }, 4096, 3072));
+    try t.expectError(error.TensorShape, weights_exl3.validateTrellisShape(3, .{ 192, 256, 40, 1 }, 4096, 3072));
     try t.expectError(error.TensorShape, weights_exl3.validateTrellisShape(3, .{ 9, 9, 64, 1 }, 144, 144));
     try t.expectError(error.TensorShape, weights_exl3.validateTrellisShape(2, .{ 192, 256, 64, 1 }, 4096, 3072));
     try t.expectError(error.TensorShape, weights_exl3.validateTrellisShape(3, .{ 192, 256, 32, 1 }, 4096, 3072));
     try t.expectError(error.TensorShape, weights_exl3.validateTrellisShape(3, .{ 191, 256, 64, 1 }, 4096, 3072));
+
+    try t.expectEqual(@as(u8, 4), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 64, 1 }, 256, 768));
+    try t.expectEqual(@as(u8, 35), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 56, 1 }, 256, 768));
+    try t.expectEqual(@as(u8, 3), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 48, 1 }, 256, 768));
+    try t.expectEqual(@as(u8, 25), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 40, 1 }, 256, 768));
+    try t.expectError(error.TensorShape, weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 96, 1 }, 256, 768));
+    try t.expectError(error.TensorShape, weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 32, 1 }, 256, 768));
+    try t.expectError(error.TensorShape, weights_exl3.validateMoeTrellisShape(2, .{ 48, 16, 56, 1 }, 256, 768));
 }
 
 test "nemochonk metal EXL3 validates shared .suh presence and bit equality across fused stems and experts" {
@@ -197,8 +208,12 @@ test "nemochonk metal EXL3 validates MoE dims, signed active_i, padded widths, a
 
     // 4bpw: latent=768 (48 tiles), padded=128 (8 tiles), tile_b=128 -> 2*(48*8*128) + 2*(128*2) + 768*2 = 100352
     try t.expectEqual(@as(usize, 100352), try weights_exl3.checkedExpertSlabBytes(768, 128, 128));
+    // 3.5bpw: tile_b=112 -> 2*(48*8*112) + 2*256 + 1536 = 88064
+    try t.expectEqual(@as(usize, 88064), try weights_exl3.checkedExpertSlabBytes(768, 128, 112));
     // 3bpw: tile_b=96 -> 2*(48*8*96) + 2*256 + 1536 = 75776
     try t.expectEqual(@as(usize, 75776), try weights_exl3.checkedExpertSlabBytes(768, 128, 96));
+    // 2.5bpw: tile_b=80 -> 2*(48*8*80) + 2*256 + 1536 = 63488
+    try t.expectEqual(@as(usize, 63488), try weights_exl3.checkedExpertSlabBytes(768, 128, 80));
     try t.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytes(0, 128, 128));
     try t.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytes(768, 64, 128));
     try t.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytes(768, 128, 0));

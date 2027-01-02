@@ -13,7 +13,7 @@ pub fn prepareMoe(p: anytype, rows: usize, L: usize, fill: g.Fill, rng: std.Rand
     const active_is = [E]u32{ 0, 127, 128, 257 };
     const padded_is = [E]u32{ 128, 128, 128, 384 };
     p.max_pad = 384;
-    const tile_b: usize = if (p.v.bits == 3) 96 else 128;
+    const tile_b: usize = ref.tileBytes(p.v.bits);
     const pair_b: usize = tile_b * 2;
     const pairs = rows * topk;
 
