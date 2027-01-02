@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: wire GB10 WFE waits and eliminate DSV4.1 greedy pinned double-copy
+
 Fix Darwin checkpoint mapping tests and parallel allocation-failure sweep cleanup.
 
 perf(server): add SIMD scanning and stack buffers across six request and reply hot paths
