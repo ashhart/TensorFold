@@ -32,9 +32,9 @@ pub fn checkGrowthHeld(engine: api.Engine, budget: u64, ledger: *const kv.Ledger
 
 /// Other admitted jobs' leases count as used until they end; `ledger` is the host's, read under its lock.
 pub fn checkHeld(engine: api.Engine, request: *const api.Request, budget: u64, ledger: ?*const kv.Ledger) api.SubmitError!void {
-    if (request.max_tokens == 0 and !request.promptOnly()) return error.MemoryPressure;
-    const memory = engine.memory(false) orelse return error.MemoryPressure;
     const info = engine.info();
+    if (request.max_tokens == 0 and !request.promptOnly() and !info.warm_turns) return error.MemoryPressure;
+    const memory = engine.memory(false) orelse return error.MemoryPressure;
     const estimated = if (info.ledger) |price| blk: {
         const bytes = price.cost(price.ctx, @intCast(request.prompt.len), request.max_tokens);
         break :blk if (ledger) |l| l.price(bytes) else bytes;

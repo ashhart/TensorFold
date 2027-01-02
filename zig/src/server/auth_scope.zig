@@ -127,7 +127,7 @@ const inferring = [_][]const u8{
     "/api/embed",           "/api/embeddings",      "/api/show",               "/v1/sessions/verify",
     "/apply-template",      "/v1/apply-template",   "/responses/input_tokens", "/v1/responses/input_tokens",
     "/v1/cache/touch",
-} ++ [_][]const u8{ "/chat/completions/render", "/v1/chat/completions/render" };
+} ++ [_][]const u8{ "/chat/completions/render", "/v1/chat/completions/render", "/v1/prefill" };
 
 /// A gated request a key may make: the route as the dispatcher reads it, matched exactly, never by suffix.
 pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {

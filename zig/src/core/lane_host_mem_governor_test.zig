@@ -544,3 +544,29 @@ test "serving governor: pressure recovering after one drop preserves other idle 
     try std.testing.expectEqual(@as(u64, 1), store.counts.evicted);
     try std.testing.expect(r.meter.reads >= 2);
 }
+
+test "serving governor: warm prefill-ahead (max_tokens=0) admits under headroom and refuses under pressure" {
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    priced(&r, .{});
+    r.meter.active = 1000;
+    var b: Box = .{};
+    const prompt: [16]u32 = @splat(7);
+    const warm_req: api.Request = .{ .prompt = &prompt, .max_tokens = 0, .drafts = false };
+    // Without warm_turns support, max_tokens=0 fails closed even with ample memory headroom.
+    r.host.info_.warm_turns = false;
+    try std.testing.expectError(error.MemoryPressure, r.host.engine().submitWithBudget(10_000, 1, &warm_req, .{ .ctx = &b, .event = Box.event }));
+    // With warm_turns enabled and headroom, max_tokens=0 warm prefill admits through budget check and LaneHost queue.
+    r.host.info_.warm_turns = true;
+    try r.host.engine().submitWithBudget(10_000, 2, &warm_req, .{ .ctx = &b, .event = Box.event });
+    try std.testing.expect(r.host.admitOne());
+    try std.testing.expect(b.done and b.n == 0);
+    try std.testing.expectEqual(@as(u64, 0), r.host.kv.?.promised);
+    // Oversized prompt or real allocator pressure still refuses fail-closed with MemoryPressure.
+    const huge: [1200]u32 = @splat(7);
+    const too_big: api.Request = .{ .prompt = &huge, .max_tokens = 0, .drafts = false };
+    try std.testing.expectError(error.MemoryPressure, r.host.engine().submitWithBudget(10_000, 3, &too_big, .{ .ctx = &b, .event = Box.event }));
+    r.meter.active = 9500;
+    try std.testing.expectError(error.MemoryPressure, r.host.engine().submitWithBudget(10_000, 4, &warm_req, .{ .ctx = &b, .event = Box.event }));
+}
