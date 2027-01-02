@@ -422,6 +422,7 @@ fn checkPartEntry(r: *const check.Record, logical: []const u8, e: st.Entry, why:
     const ok: bool = switch (r.kind) {
         .@"packed" => if (std.mem.eql(u8, logical, "streams")) e.dtype == .u32 and e.rank == 3 and e.shape[0] == k / 16 and e.shape[1] == n / 16 and e.shape[2] == r.code2.?.spec().W else if (std.mem.eql(u8, logical, "s_row")) e.dtype == .f32 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "out_signs") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
         .plain8 => if (std.mem.eql(u8, logical, "u8")) e.dtype == .u8 and e.rank == 2 and e.shape[0] == n and e.shape[1] == k else if (std.mem.eql(u8, logical, "s_row")) e.dtype == .f32 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "out_signs") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
+        .int8row => if (std.mem.eql(u8, logical, "u8")) e.dtype == .u8 and e.rank == 2 and e.shape[0] == n and e.shape[1] == k else std.mem.eql(u8, logical, "scale") and e.dtype == .f16 and e.rank == 1 and e.shape[0] == n,
         .signs => std.mem.eql(u8, logical, "bits") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
         .exact => std.mem.eql(u8, logical, "data") and e.dtype == r.dtype.? and e.rank == r.rank and std.mem.eql(usize, e.shape[0..e.rank], r.shape[0..r.rank]),
         else => false,
