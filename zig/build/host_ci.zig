@@ -146,6 +146,7 @@ const linux_fast = [_][]const u8{
     "test-dsv41-ssd-pack-host",
     "test-dsv41-ssd-reader-host",
     "test-dsv41-ssd-runtime-host",
+    "test-nemochonk-h2",
 };
 
 const linux_hip = [_][]const u8{
@@ -452,6 +453,7 @@ const macos_fast = [_][]const u8{
     "test-tokenizer-host",
     "test-dist-metal-std-host",
     "test-espa-expert-stream-host",
+    "test-nemochonk-h2",
 };
 
 const macos_lanes = [_][]const u8{

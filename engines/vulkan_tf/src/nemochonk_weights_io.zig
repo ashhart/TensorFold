@@ -179,7 +179,7 @@ pub const ShardMeta = struct {
         if (index_bytes_opt == null) {
             const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
             try sm.paths.append(a, single);
-            try sm.scanHeader(gpa, single, 0);
+            try sm.scanHeader(gpa, single, 0, null);
             return sm;
         }
         const index_bytes = index_bytes_opt.?;
@@ -201,12 +201,14 @@ pub const ShardMeta = struct {
             const sp = try std.fs.path.join(a, &.{ dir, fname });
             const sidx: u32 = @intCast(sm.paths.items.len);
             try sm.paths.append(a, sp);
-            try sm.scanHeader(gpa, sp, sidx);
+            try sm.scanHeader(gpa, sp, sidx, .{ .map = &wm.object, .file = fname });
         }
         return sm;
     }
 
-    fn scanHeader(self: *ShardMeta, gpa: std.mem.Allocator, path: []const u8, sidx: u32) !void {
+    const Indexed = struct { map: *const std.json.ObjectMap, file: []const u8 };
+
+    fn scanHeader(self: *ShardMeta, gpa: std.mem.Allocator, path: []const u8, sidx: u32, indexed: ?Indexed) !void {
         var rd = try ShardReader.open(gpa, path);
         defer rd.close();
         var len_buf: [8]u8 = undefined;
@@ -227,6 +229,12 @@ pub const ShardMeta = struct {
         while (it.next()) |entry| {
             const name = entry.key_ptr.*;
             if (std.mem.eql(u8, name, "__metadata__") or !isTextTensor(name)) continue;
+            // A linked base shard can still contain an older copy of an indexed projection.
+            if (indexed) |index| {
+                const owner = index.map.get(name) orelse continue;
+                if (owner != .string) return error.InvalidCheckpoint;
+                if (!std.mem.eql(u8, owner.string, index.file)) continue;
+            }
             if (entry.value_ptr.* != .object) continue;
             const offs = entry.value_ptr.object.get("data_offsets") orelse continue;
             if (offs != .array or offs.array.items.len != 2) continue;
