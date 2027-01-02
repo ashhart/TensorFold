@@ -14,6 +14,7 @@ pub const dense_mma = owner.dense_mma;
 pub const dense_tiled = owner.dense_tiled;
 pub const loop = owner.loop;
 pub const loop_mma = owner.loop_mma;
+pub const loop_verify = owner.loop_verify;
 pub const runtime = owner.runtime;
 pub const tree = owner.tree;
 pub const small_ops = owner.small_ops;

@@ -477,6 +477,8 @@ pub const Model = struct {
             if (l.precision == .tfq3) has_tfq3 = true;
             if (l.precision == .tfq5) has_tfq5 = true;
         }
+        if (m.config.quant == .modelopt_nvfp4 and !has_tfq3 and !has_tfq5 and m.device.generation() == 17)
+            try m.loop.loadVerify(m.device);
         if (has_tfq3) m.tfq3_pipes = try ink2_tfq3.Pipelines.load(m.device);
         errdefer if (m.tfq3_pipes) |*p| p.deinit();
         if (has_tfq5) m.tfq5_pipes = try tfq5_metal.MoePipelines.load(m.device);

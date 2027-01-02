@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "generated_at_utc": "2026-12-29T13:38:40Z",
+  "claim": "I compare DFlash2 verification throughput on the same NVFP4 target, using a plain check and the fixed prompt pack.",
+  "git": {
+    "base_sha": "0a393499d03c5139650f07221a5afad28c5c0860",
+    "head_sha": "b0c65884b8911dc203d936ddda5473675406feba"
+  },
+  "environment": {
+    "chip": "apple-m5-ultra",
+    "os": "darwin",
+    "arch": "arm64",
+    "checkpoint_id": "thinkingmachines/Inkling-2-Mini@ed40e7da625f594fc9c4990f5f66be24873c22d7",
+    "draft": true,
+    "base_binary_sha256": "5d85e612252c80527bbb837b61b6b582266f3d2f70120f6821a77fadc5ed0071",
+    "head_binary_sha256": "e5bc01b5c445ce8c943cf6c6404a74a788fac8f25d19bedd88123be4a2d277e3"
+  },
+  "control": {
+    "prompt_id": "prose_seeded",
+    "seed_a": 424242,
+    "seed_b": 989898,
+    "base_token_sha256": "b00ea143b812759fc634f81c8b235dfd0419d748363c22acb60bb9fa2a9f640c",
+    "alt_token_sha256": "2a89a9664dbb7df534f52204d57beab12e8812725039087dd7dbeabcd60b372f",
+    "diverged": true
+  },
+  "draft_check": {
+    "prompt_id": "prose_greedy",
+    "plain_token_sha256": "7dd34b31bb5b3c0811377144cad50d1c3db467e5809f1d3e714b22d2cbb5c2ee",
+    "draft_token_sha256": "7dd34b31bb5b3c0811377144cad50d1c3db467e5809f1d3e714b22d2cbb5c2ee",
+    "equal": true
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "index": 0,
+      "arm": "base",
+      "agg_tok_s": 84.626
+    },
+    {
+      "index": 1,
+      "arm": "head",
+      "agg_tok_s": 87.573
+    },
+    {
+      "index": 2,
+      "arm": "head",
+      "agg_tok_s": 87.783
+    },
+    {
+      "index": 3,
+      "arm": "base",
+      "agg_tok_s": 86.471
+    }
+  ],
+  "summary": {
+    "mean_base_tok_s": 85.549,
+    "mean_head_tok_s": 87.678,
+    "gain_pct": 2.489,
+    "base_noise_pct": 2.18
+  },
+  "prompts": {
+    "prose_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 38,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "7dd34b31bb5b3c0811377144cad50d1c3db467e5809f1d3e714b22d2cbb5c2ee",
+        "output_sha256": "b00fcaf49d6d26e6a77a9e069c43c5d139087eb6d430853bf1605c05771b704f",
+        "tok_s": 66.631,
+        "ttft_s": 0.1549
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 38,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "7dd34b31bb5b3c0811377144cad50d1c3db467e5809f1d3e714b22d2cbb5c2ee",
+        "output_sha256": "b00fcaf49d6d26e6a77a9e069c43c5d139087eb6d430853bf1605c05771b704f",
+        "tok_s": 67.142,
+        "ttft_s": 0.1548
+      },
+      "token_equal": true
+    },
+    "code_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 44,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "cb0bb08bdfd67b3f3adcc602d49c7d5e5071ee06ad383bebe5dcb95060d96d91",
+        "output_sha256": "a1bb02b3c94ab35f9317b424fb7b1393f15c32462e3d5b045a65113ff8d8e884",
+        "tok_s": 75.349,
+        "ttft_s": 0.1578
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 44,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "cb0bb08bdfd67b3f3adcc602d49c7d5e5071ee06ad383bebe5dcb95060d96d91",
+        "output_sha256": "a1bb02b3c94ab35f9317b424fb7b1393f15c32462e3d5b045a65113ff8d8e884",
+        "tok_s": 76.398,
+        "ttft_s": 0.157
+      },
+      "token_equal": true
+    },
+    "reasoning_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 53,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "a5bdfc9f4521f6907cdffd86fd0fec679caa1d10cb3e1fbf5ebe7732dfd03fc1",
+        "output_sha256": "4946ec6f49db91f80c0e480c716bdf83cf3af8bcff0742830e59fa0402528e1b",
+        "tok_s": 98.883,
+        "ttft_s": 0.1652
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 53,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "a5bdfc9f4521f6907cdffd86fd0fec679caa1d10cb3e1fbf5ebe7732dfd03fc1",
+        "output_sha256": "4946ec6f49db91f80c0e480c716bdf83cf3af8bcff0742830e59fa0402528e1b",
+        "tok_s": 99.92,
+        "ttft_s": 0.1647
+      },
+      "token_equal": true
+    },
+    "prose_seeded": {
+      "base": {
+        "tokens": 64,
+        "prompt_tokens": 30,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "b00ea143b812759fc634f81c8b235dfd0419d748363c22acb60bb9fa2a9f640c",
+        "output_sha256": "9c1b26cfb4e3bf4f5ddd462ad1d3f42544ad8d4d62b342184846a2e48e78a6cb",
+        "tok_s": 78.466,
+        "ttft_s": 0.1372
+      },
+      "head": {
+        "tokens": 64,
+        "prompt_tokens": 30,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "b00ea143b812759fc634f81c8b235dfd0419d748363c22acb60bb9fa2a9f640c",
+        "output_sha256": "9c1b26cfb4e3bf4f5ddd462ad1d3f42544ad8d4d62b342184846a2e48e78a6cb",
+        "tok_s": 79.69,
+        "ttft_s": 0.1348
+      },
+      "token_equal": true
+    },
+    "logprobs_long": {
+      "base": {
+        "tokens": 16384,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "f792ddcb4cff0a7415947f8ee6693ad4dd3955a3200a33563d4f463ee580f291",
+        "output_sha256": "2f5307aac5b1d406ce1ec4fcd2692eb2bc6011188037d9320cc7606c0227aa3d",
+        "tok_s": 86.723,
+        "ttft_s": 0.1711
+      },
+      "head": {
+        "tokens": 16384,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "f792ddcb4cff0a7415947f8ee6693ad4dd3955a3200a33563d4f463ee580f291",
+        "output_sha256": "2f5307aac5b1d406ce1ec4fcd2692eb2bc6011188037d9320cc7606c0227aa3d",
+        "tok_s": 88.048,
+        "ttft_s": 0.1681
+      },
+      "token_equal": true
+    }
+  },
+  "exactness_sha256": "c549b3e6faa0dd19c6de561e8faf46266e4d472a1a54671586a144a6287c4dac",
+  "receipt_sha256": "4a87986b8e8475e057622fec3e943e3b65acc7f87cc0a2583046e6203e21d7a6"
+}

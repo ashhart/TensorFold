@@ -108,10 +108,18 @@ pub fn messageRow(s: *state.Scratch, core: usize, role: usize, i: usize) Ref {
     return at(s.messages, ((i * state.message_entries + core * 4 + role) * state.hidden) * 4);
 }
 
+/// Only the original M5 model loads this pipeline. A chain supplied as parents is still a parented window.
+fn verifyGates(m: *const Model, segments: []const Segment, rows: usize, options: Options) bool {
+    return rows >= loop.mma_rows and rows <= 16 and options.all and !options.prompt and !options.decode and
+        segments.len == 1 and segments[0].parents == null and segments[0].cache.pending == rows and
+        m.loop.gates_verify != null and !m.serial_chains;
+}
+
 /// One controller over every row: m's rows are a token's message entries apart; the bits equal per-row `loop.gates`.
-pub fn gates(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, h: Ref, msg: Ref, c: model_file.Controller, out: Ref, rows: usize, single_rank: bool) !void {
+pub fn gates(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, h: Ref, msg: Ref, c: model_file.Controller, out: Ref, rows: usize, single_rank: bool, verify: bool) !void {
     const stride: u32 = state.message_entries * state.hidden;
-    switch (explain.reportGate(rows, m.loop.gates_mma != null)) {
+    switch (explain.reportGate(rows, m.loop.gates_mma != null, verify)) {
+        .verify => return loop.gatesVerify(&m.loop, e, l(h), l(msg), l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), @intCast(rows)),
         .mma => return loop.gatesRows(&m.loop, e, l(h), l(msg), stride, l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), @intCast(rows)),
         .scalar => {
             loop.encodeGates(mtl.ComputeEncoder, &m.loop, e, l(h), l(msg), l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), 1, single_rank);
@@ -184,7 +192,7 @@ pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, r
     e.barrier();
 }
 
-pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, rows: usize, pre_fused: bool, pre_fused_norm: bool, single_rank: bool) !void {
+pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, rows: usize, pre_fused: bool, pre_fused_norm: bool, single_rank: bool, verify: bool) !void {
     const lp = m.weight_plan.at(v.layer);
     const w = &m.weights.layers[v.layer];
     if (v.layer == 0) {
@@ -207,8 +215,8 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
         }
         if (rows == 1 and m.fewer_launches) {
             loop.gatesDecode(&m.loop, e, &roles, true);
-        } else if (rows == 1 or (m.loop.gates_mma != null and rows >= loop.mma_rows)) {
-            for (controllers[0..3], 0..) |c, role| try gates(m, e, s, arRow(s, if (lp.kind == .local) 0 else role, rows, 0, false), messageRow(s, core, role, 0), c, arRow(s, role, rows, 0, true), rows, single_rank);
+        } else if (rows == 1 or verify or (m.loop.gates_mma != null and rows >= loop.mma_rows)) {
+            for (controllers[0..3], 0..) |c, role| try gates(m, e, s, arRow(s, if (lp.kind == .local) 0 else role, rows, 0, false), messageRow(s, core, role, 0), c, arRow(s, role, rows, 0, true), rows, single_rank, verify);
         } else {
             explain.reportRoles(rows, roles.len);
             loop.gatesEach(&m.loop, e, &roles, @intCast(rows), state.message_entries * state.hidden);
@@ -294,6 +302,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         base += seg.rows;
     }
     if (total != rows) return error.Inkling2Segments;
+    const verify = verifyGates(m, segments, rows, options);
     if (options.ids == null) {
         for (ids) |id| if (id >= m.config.text.vocab) return error.Inkling2Token;
         @memcpy(s.ids.slice(u32, rows), ids);
@@ -348,7 +357,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .attention, vi);
-        try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, options.prompt, single_rank, trace, &scope, vi);
+        try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, options.prompt, single_rank, verify, trace, &scope, vi);
         if (trace == null and commit.pieceBoundary(vi, visits.len, m.commit_visits)) {
             try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
             for (segments) |seg| if (seg.cache.pending != null) {
@@ -411,7 +420,7 @@ pub fn serialVisitPreAttn(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scra
     }
     if (v.pass > 1 and v.layer == 6) bankAndReset(m, e, s, 1);
     if (v.layer != 0 and !prev_fused) widen(m, e, at(s.p, 0), at(s.partial, 0), state.hidden);
-    try prepareAttentionInputs(m, e, s, v, 1, prev_fused, false, m.serial_chains);
+    try prepareAttentionInputs(m, e, s, v, 1, prev_fused, false, m.serial_chains, false);
 }
 
 /// Single-row attention stage for the CPU-affine4 serial reference.
@@ -431,7 +440,7 @@ pub fn serialVisitPostAttn(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scr
     forward_attention.staticPostConv(m, e, s, cache, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0), 0, 1, false);
     glue.attnPartialAr(&m.glue, e, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), at(s.mlp_ar, 0), 1, lp.mlp_sources, if (lp.boundary) lp.blocks_in + 1 else 0);
     if (v.hasMessages()) {
-        try gates(m, e, s, at(s.mlp_ar, 0), messageRow(s, v.layer - 6, 3, 0), w.controllers.?[3], at(s.mlp_gated, 0), 1, m.serial_chains);
+        try gates(m, e, s, at(s.mlp_ar, 0), messageRow(s, v.layer - 6, 3, 0), w.controllers.?[3], at(s.mlp_gated, 0), 1, m.serial_chains, false);
         norm(m, e, at(s.mlp_gated, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
     } else norm(m, e, at(s.mlp_ar, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
     glue.router(&m.glue, e, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_ids, 0), at(s.route_weights, 0), 1);
@@ -457,4 +466,38 @@ pub fn serialFinalNormAndCommit(m: *const Model, e: mtl.ComputeEncoder, s: *stat
     for (0..state.visit_slots) |slot| for (2..state.conv_states) |cs| {
         copyBf16(m, e, cache.staged(slot, cs, 1), cache.history(slot, cs), 3 * state.convWidth(cs));
     };
+}
+
+test "strided gates require exactly one straight pending verify window on an eligible model" {
+    var m: Model = undefined;
+    m.loop.gates_verify = .{ .id = @ptrFromInt(1) };
+    m.serial_chains = false;
+    var cache: state.Cache = undefined;
+    var seg = Segment{ .cache = &cache, .rows = 8 };
+    const all = Options{ .all = true };
+    const expect = std.testing.expect;
+    for (1..18) |n| {
+        seg.rows = n;
+        cache.pending = n;
+        try expect(verifyGates(&m, &.{seg}, n, all) == (n >= 8 and n <= 16));
+    }
+    seg.rows = 8;
+    cache.pending = 8;
+    try expect(!verifyGates(&m, &.{seg}, 8, .{}));
+    try expect(!verifyGates(&m, &.{seg}, 8, .{ .all = true, .prompt = true }));
+    try expect(!verifyGates(&m, &.{seg}, 8, .{ .all = true, .decode = true }));
+    try expect(!verifyGates(&m, &.{ seg, seg }, 16, all));
+    seg.parents = &.{ -1, 0, 1, 2, 3, 4, 5, 6 };
+    try expect(!verifyGates(&m, &.{seg}, 8, all));
+    seg.parents = null;
+    cache.pending = null;
+    try expect(!verifyGates(&m, &.{seg}, 8, all));
+    cache.pending = 7;
+    try expect(!verifyGates(&m, &.{seg}, 8, all));
+    cache.pending = 8;
+    m.serial_chains = true;
+    try expect(!verifyGates(&m, &.{seg}, 8, all));
+    m.serial_chains = false;
+    m.loop.gates_verify = null;
+    try expect(!verifyGates(&m, &.{seg}, 8, all));
 }

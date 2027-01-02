@@ -13,6 +13,7 @@ pub const dense_tiled = @import("inkling2/dense_sources.zig").dense_tiled;
 pub const experts_units = @import("inkling2/experts_sources.zig").experts_units;
 pub const loop = @import("inkling2/loop_sources.zig").loop;
 pub const loop_mma = @import("inkling2/loop_sources.zig").loop_mma;
+pub const loop_verify = @import("inkling2/loop_sources.zig").loop_verify;
 pub const runtime = @import("inkling2/runtime_sources.zig").runtime;
 pub const tree = @import("inkling2/tree_sources.zig").tree;
 pub const small_ops = @import("inkling2/small_ops_sources.zig").small_ops;
