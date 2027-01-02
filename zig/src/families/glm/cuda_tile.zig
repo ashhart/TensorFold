@@ -48,7 +48,7 @@ fn addProj(l: *std.ArrayList(Lin), gpa: std.mem.Allocator, p: *projection.Proj, 
     switch (p.*) {
         .bf16 => |*w| try add(l, gpa, w, n, k),
         .exl3_beside => |*q| try add(l, gpa, &q.rest, n - q.first.n, k),
-        .exl3, .exl3_pair, .fp8g, .mxfp8, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair, .tfq6 => {},
+        .exl3, .exl3_pair, .fp8g, .mxfp8, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair, .tfq6, .tfq6_pair => {},
     }
 }
 
@@ -84,7 +84,7 @@ fn layerLinears(gpa: std.mem.Allocator, l: *Layer, list: *std.ArrayList(Lin)) !v
                 try add(list, gpa, &b.gu, 2 * x.width, x.dims);
                 try add(list, gpa, &b.down, x.dims, x.width);
             },
-            .exl3, .nvfp4, .mxfp8, .tfq3, .tfq5 => {},
+            .exl3, .nvfp4, .mxfp8, .tfq3, .tfq5, .tfq6 => {},
         },
         .moe => |*x| {
             try addProj(list, gpa, &x.shared_gu, 2 * x.shared, x.routed.dims);

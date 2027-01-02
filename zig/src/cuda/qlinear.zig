@@ -78,7 +78,7 @@ pub const Weight = union(enum) {
     bf16: qmmf.Weight, // unquantized: the checkpoint's bf16 values
     q8_0: ggml.Weight, // ggml Q8_0 packed by ggml.Kernels.pack
     iq2xxs: ggml.Weight, // ggml IQ2_XXS packed by ggml.Kernels.pack
-    tfq6: tfq6.DenseWeight, // TFQ v6 at 6 bits under A8 (tfq6_project.zig)
+    tfq6: tfq6.DenseWeight, // TFQ v6 at 6 bits, under A8 or on FP16 inputs (tfq6_project.zig)
 
     pub fn outputs(w: Weight) usize {
         return switch (w) {

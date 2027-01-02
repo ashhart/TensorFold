@@ -6,8 +6,8 @@ const ranks = @import("cuda_ranks.zig");
 const env = @import("sys").env;
 
 pub const model_type = @import("config_loop.zig").model_type;
-/// Text in FITQ 2.0: the pack's records name each width.
-pub const formats: []const []const u8 = &.{"fitq"};
+/// Text in FITQ 2.0, or in one of its own releases with TFQ v6 experts beside it.
+pub const formats: []const []const u8 = &.{ "fitq", "tfq6" };
 pub const default_context = native.default_context;
 pub const ceiling_switch = native.ceiling_switch;
 pub const raisedCeiling = native.raisedCeiling;
@@ -18,7 +18,7 @@ pub const snap_grid = native.snap_grid;
 pub const explains_open = native.explains_open;
 pub const Room = native.Room;
 pub const Options = native.Options;
-pub const takes_drafter = false;
+pub const takes_drafter = true;
 pub const Peer = native.Peer;
 pub const LoneRun = native.LoneRun;
 pub const Loaded = native.Loaded;
@@ -58,8 +58,11 @@ const defaults = [_][2][:0]const u8{ .{ "TF_KV_PAGES", "off" }, .{ "TF_GLM_PROMP
 pub fn explain(ptr: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.LoopSetting => "GLM-5.4 runs each stream alone on whole BF16 KV rows: unset --kv-cache, TF_KV_PAGES and every TF_GLM_* setting for pages, pairs, solo chunks, graphs, shared rounds, batched prompts or packed weights",
+        error.LoopFormat => "GLM-5.4 is served on CUDA from a FITQ 2.0 folder, or from one of its releases with TFQ v6 experts beside it (moe_L03.tffp6 and on): a release's own routed experts are not read",
         error.LoopReadsText => "GLM-5.4 reads text only on CUDA: serve without --vision",
         error.LoopCutShort => "TF_GLM_LAYERS cuts GLM-5.4 after its loop: give all its layers, or a number up to the loop's end",
+        error.DrafterCutShort => "DFlash2 reads GLM-5.4 at its last layers, which TF_GLM_LAYERS cuts off: unset it, or serve without --drafter",
+        error.DrafterTapOutside => "DFlash2 reads GLM-5.4 between its loop's end and its last layer, and this checkpoint's loop is split elsewhere: serve without --drafter",
         error.SharesNotOnRanks => "GLM-5.4 sums in three shares: serve it on three ranks, or on one that holds all three",
         error.SharesOneRankEach => "GLM-5.4 on one rank runs its three shares in one process: serve without --drafter, --vision, --mtp-confidence, prompt logprobs or structured output, or on three ranks",
         error.SharesKeepNoStates => "GLM-5.4 on one rank keeps no prompt states yet: serve with --prompt-cache-gib 0, or on three ranks",
@@ -99,7 +102,7 @@ test "GLM-5.4 config: images, shared rounds and batched prompts are refused befo
         try std.testing.expectError(error.LoopSetting, open(gpa, std.testing.io, undefined, "/missing", null, o));
         _ = env.unsetenv(name);
     }
-    for ([_]anyerror{ error.LoopReadsText, error.LoopSetting, error.LoopCutShort, error.SharesNotOnRanks, error.SharesOneRankEach, error.SharesKeepNoStates }) |e|
+    for ([_]anyerror{ error.LoopReadsText, error.LoopSetting, error.LoopFormat, error.LoopCutShort, error.DrafterCutShort, error.DrafterTapOutside, error.SharesNotOnRanks, error.SharesOneRankEach, error.SharesKeepNoStates }) |e|
         try std.testing.expect(std.mem.indexOf(u8, explain(null, e).?, "GLM-5.4") != null); // not another model's words
 }
 

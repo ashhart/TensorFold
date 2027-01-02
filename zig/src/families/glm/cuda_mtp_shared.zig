@@ -74,7 +74,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
             }
         }
         if (k_prop > 0) {
-            try latent.expandV(f.set(), f.stream, b.dsa.ol, a.wv, b.dsa.vn, prop_rows, a.heads, a.dv, a.lw);
+            try dsa_block.expand(f.set(), f.stream, a, b.dsa.ol, b.dsa.vn, prop_rows);
             try dsa_block.fill(f.set(), f.stream, a, b.dsa, 0, prop_rows, fw.Forward.slot(r, prop_rows));
         }
     }

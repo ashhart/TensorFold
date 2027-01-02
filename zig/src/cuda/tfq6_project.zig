@@ -1,6 +1,7 @@
-//! A TFQ v6 matrix at 6 bits under A8 as a projection: any number of bf16 rows in and out, a row's bits its own.
+//! A TFQ v6 matrix at 6 bits as a projection: any number of bf16 rows in and out, a row's bits its own.
 const std = @import("std");
 const tfq6 = @import("tfq6.zig");
+const f16_ = @import("tfq6_f16.zig");
 const Stream = @import("stream.zig").Stream;
 
 /// Rows whose inputs are quantized at once for the prompt tile.
@@ -11,11 +12,12 @@ pub fn reserve(k: *tfq6.Kernels, inputs: usize, outputs: usize) !void {
     return k.reserve(at_once * inputs, tfq6.rows_max * outputs);
 }
 
-/// `rows` rows of `x`, `ldx` apart (0: packed), packed at `out`: up to eight in one launch, else the prompt tile.
+/// `rows` rows of `x`, `ldx` apart (0: packed), packed at `out`: under A8 up to eight a launch, else the prompt tile.
 pub fn project(k: *const tfq6.Kernels, s: Stream, w: tfq6.DenseWeight, x: u64, ldx: usize, out: u64, rows: usize) !void {
     const from = if (ldx == 0) w.effK() else ldx;
     const to = w.effN();
-    if (w.rate_x2 != 12 or !w.prefersA8()) return error.Tfq6NeedsSixBitsA8;
+    if (!w.prefersA8()) return f16_.project(k, s, w, x, from, out, to, rows, false, false);
+    if (w.rate_x2 != 12) return error.Tfq6NeedsSixBitsA8;
     if (rows <= tfq6.rows_max) return k.projectA8(s, w, x, from, out, to, rows, false, false);
     if (w.k == 0 or from < w.effK()) return error.InvalidTfq6Geometry;
     const xq = k.x_i8 orelse return error.Tfq6ScratchNotReserved;

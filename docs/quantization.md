@@ -167,13 +167,45 @@ rather than reading the codes as something else.
 ## GLM-5.4's FITQ 2.0 on CUDA
 
 The CUDA engine serves GLM-5.4 (`glm_loop`) from a FITQ 2.0 folder, on three ranks or on one that holds all three shares.
-It reads `fq2`, `fq2p5`, `fq4`, `fq6` and `plain8`, rotated in blocks of 128, and BF16 for every tensor the folder does not
-pack. Activations stay in floating point. All experts of a layer need one width for gate and up, and one for down. Any
-other code or rotation is refused by name at load.
+It reads routed experts in `fq2`, `fq2p5` or `fq4`, and the other packed tensors in `fq4`, `fq6` or `plain8`. Rotations
+are in blocks of 128, and `plain8` is rotated on its input side alone. Every tensor the folder does not pack is read as
+BF16. Activations stay in floating point. All experts of a layer need one width for gate and up, and one for down. A
+routed expert in another code is refused by its name before any layer loads, in the layers that are to load. Any other
+tensor in another code, or another rotation, is refused when its layer loads.
 
 - Images and video: `--vision` is refused.
 - Several streams: each takes its own pass, and rounds shared between them are refused.
-- Drafts: the model's own MTP layer drafts, and `--drafter` is refused.
+- Drafts: the model's own MTP layer, or DFlash2 with `--drafter`, on three ranks. One rank holding all three shares
+  refuses `--drafter`, and so does a model cut short by `TF_GLM_LAYERS`.
+
+## GLM-5.4's TFQ v6 on CUDA
+
+The same engine, within the same limits, serves GLM-5.4 from a folder with one of its releases' `config.json` (BF16 or
+MXFP8), that release's tensors without the routed experts, and the routed experts as TFQ v6 files: `moe_L03.tffp6` to
+`moe_L77.tffp6`, and `moe_L78.tffp6` for the MTP layer. Activations stay in floating point: the experts take BF16 inputs
+whether or not their files are marked A8. Beside the MXFP8 release, an input turned by its matrix's signs and Hadamard
+blocks is rounded once to FP16 for the tensor cores, as EXL3's is, and the sums are FP32. Beside the BF16 release it
+stays FP32, which reads a prompt more slowly. `o_proj_L*.tffp6` files, which take their inputs in 8 bits, are not
+read: `o_proj` comes from a `proj_L*.tffp6` file, or from the release's own tensors, which the folder keeps.
+
+`proj_L00.tffp6` to `proj_L78.tffp6` may hold some of their layer's own matrices as TFQ v6 at 6 bits, under the
+checkpoint's names: `q_a`, `kv_a`, `q_b` and `o_proj`, the indexer's `wq_b`, the shared expert's three, and the dense
+MLP's in layers 0 to 2. They take BF16 inputs as the experts do, also from a file marked A8. A matrix that a layer's
+file does not hold comes from the release's tensors, which the folder keeps, and one that it holds has the rows and
+columns of the release's. `q_a` with `kv_a`, a gate with its up, a dense MLP's three and the two halves of `kv_b` come
+from the file together or not at all: with a part of them the layer is refused. So is a file that holds any other
+name, or another layer's. The indexer's `wk` is always the release's. Only GLM-5.4 beside its MXFP8 release reads these
+files: any other folder of TFQ v6 experts that holds one is refused.
+
+`kv_b` lies in such a file as two matrices, so that every head begins a 128x128 block. `kv_b_proj.keys` is 512 rows by
+256 columns a head: that head's 192 key rows, transposed, and 64 zeros. `kv_b_proj.values` is 256 rows a head by 512
+columns. Each head then multiplies its own columns by its own blocks.
+
+- A release's own routed experts are not read: without layer 3's file it is refused before any layer loads, unless
+  `TF_GLM_LAYERS` stops before layer 3.
+- A later body layer without its file is refused by that layer's name.
+- Without layer 78's file, the MTP layer's experts must be in the safetensors: NVFP4, or BF16, which the load turns into
+  NVFP4. `--no-drafts` leaves that layer unread.
 
 ## GLM-5.3-Flash's float32 tensors on CUDA
 

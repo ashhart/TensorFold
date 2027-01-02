@@ -18,6 +18,7 @@ pub const Proj = union(enum) {
     tfq5: cuda.tfq5.DenseWeight,
     tfq5_pair: [2]cuda.tfq5.DenseWeight,
     tfq6: cuda.tfq6.DenseWeight,
+    tfq6_pair: [2]cuda.tfq6.DenseWeight,
 };
 
 /// x [m][k] (rows `x_stride` apart) by `w` into out [m][n]: bf16, or fp32 with `wide`; `part` the bf16 path's slices.
@@ -81,9 +82,15 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
             return tk.dense(stream, q, x, x_stride, out, n, m, false, wide, set.tfq5_prefill);
         },
         .tfq6 => |q| {
-            if (q.n != n or q.k != k) return error.ShapeMismatch;
+            if (q.effN() != n or q.effK() != k) return error.ShapeMismatch;
             const tk = set.tfq6 orelse return error.FormatNotLoaded;
-            return tk.projectA8(stream, q, x, x_stride, out, n, m, false, wide);
+            return tk.projectDense(stream, q, x, x_stride, out, n, m, false, wide);
+        },
+        .tfq6_pair => |p| {
+            if (p[0].effN() + p[1].effN() != n or p[0].effK() != k or p[1].effK() != k) return error.ShapeMismatch;
+            const tk = set.tfq6 orelse return error.FormatNotLoaded;
+            try tk.projectDense(stream, p[0], x, x_stride, out, n, m, false, wide);
+            return tk.projectDense(stream, p[1], x, x_stride, out + p[0].effN() * @as(usize, if (wide) 4 else 2), n, m, false, wide);
         },
         .tfq5_pair => |p| {
             if (p[0].n + p[1].n != n or p[0].k != k or p[1].k != k) return error.ShapeMismatch;

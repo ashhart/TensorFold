@@ -116,6 +116,7 @@ pub fn launchMoe(
         .fp32 = true,
     };
     if (act.ptr == 0) return error.Tfq6ScratchNotReserved;
+    if (l.fp16) return @import("tfq6_moe_f16.zig").run(k, stream, l, x, x_stride, picks, pick_stride, ey, out_slot_stride, rows, top_k, mode, param0, param1, in_f32, out_f32, act);
     const cap_rows = act.elements / (try std.math.mul(usize, top_k, l.inter));
     if (cap_rows == 0) return error.Tfq6ScratchNotReserved;
     const many = rows >= 2 and !l.solo;

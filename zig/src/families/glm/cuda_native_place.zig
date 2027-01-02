@@ -38,7 +38,7 @@ pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64
     const c = @import("config_dsa.zig").of(a, text) catch return total;
     const s = shard.Share.of(&c, p.rank, p.world) catch return total;
     const f = s.part(&c);
-    const shards = c.dsa and @import("cuda_tfq6.zig").has(a, io, dir, &c) and (@import("cuda_oproj.zig").has(io, dir) catch false);
+    const shards = c.dsa and @import("cuda_tfq6.zig").has(a, io, dir, &c) and (@import("cuda_oproj.zig").wanted(io, dir, &c, true) catch false);
     const thin = @import("cuda_thin_bytes.zig");
     const setting = ranks.environment("TF_GLM_LAYERS");
     const whole = thin.count(a, io, dir, total, setting, .{ .prefix = @import("cuda_weights.zig").prefixOf(&c), .layers = c.layers, .mtp = drafts and @import("cuda_mtp_load.zig").local(&c, @import("cuda_tfq3.zig").isTfq3(a, io, dir)), .oproj = !shards });

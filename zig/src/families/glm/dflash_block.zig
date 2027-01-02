@@ -7,7 +7,6 @@ const mm = @import("cuda_mm.zig");
 const q4 = @import("cuda_q4.zig");
 const df = @import("dflash.zig");
 const Drafter = df.Drafter;
-const D = df.D;
 const BLOCK = df.BLOCK;
 
 fn go(f: cuda.Function, grid: cuda.Dim3, threads: u32, e: anytype, a: *cuda.Args) !void {
@@ -15,7 +14,7 @@ fn go(f: cuda.Function, grid: cuda.Dim3, threads: u32, e: anytype, a: *cuda.Args
 }
 
 fn set(e: anytype) glue.Set {
-    return .{ .glue = &e.m.glue, .mm = if (e.m.tiled) &e.m.mm else null, .packs = e.m.packs };
+    return .{ .glue = &e.m.glue, .mm = if (e.m.tiled) &e.m.mm else null, .packs = e.m.packs, .mul1 = if (e.m.mul1) |*r| r else null };
 }
 
 /// out[m, n] = x[m, k] . w^T, bf16 out (`wide`: fp32, glm_mm only): 4 bits 16 rows a launch, or glm_mm.
@@ -82,6 +81,7 @@ fn gather(e: anytype, buf: u64, bytes: usize) !void {
 
 /// `N` context rows (cin, cpos, crings uploaded) through fc, the hidden norm and each layer's k, v into the rings.
 pub fn ingestPass(dr: *Drafter, e: anytype, N: usize) !void {
+    const D = dr.shape.d;
     try lin(dr, e, dr.cin, dr.fc, dr.c1, N, false);
     try glue.rmsnorm(set(e), e.stream, dr.c1, D, dr.hnorm, dr.ctx, D, null, df.EPS, N, D);
     for (dr.layers, 0..) |l, li| {
@@ -93,12 +93,13 @@ pub fn ingestPass(dr: *Drafter, e: anytype, N: usize) !void {
         a.add(dr.crings);
         a.add(@as(i32, @intCast(li)));
         a.add(df.EPS);
-        a.add(df.THETA);
-        try go(dr.k.ctx_kv, .{ .x = @intCast(N), .y = 8 }, 64, e, &a);
+        a.add(dr.shape.theta);
+        try go(dr.k.ctx_kv, .{ .x = @intCast(N), .y = @intCast(dr.shape.kvw / dr.shape.hd) }, @intCast(dr.shape.hd / 2), e, &a);
     }
 }
 
 fn conv(dr: *const Drafter, e: anytype, z: u64, which: i32, base: u64, out: u64, add: bool, M: usize) !void {
+    const D = dr.shape.d;
     var a: cuda.Args = .{};
     a.add(z);
     a.add(dr.dyn);
@@ -106,12 +107,17 @@ fn conv(dr: *const Drafter, e: anytype, z: u64, which: i32, base: u64, out: u64,
     a.add(base);
     a.add(out);
     a.add(@as(i32, @intFromBool(add)));
-    try go(dr.k.conv, .{ .x = @intCast(M), .y = D / 1024 }, 256, e, &a);
+    try go(dr.k.conv, .{ .x = @intCast(M), .y = @intCast(D / 1024) }, 256, e, &a);
 }
 
 /// The block pass for `S` streams (tables uploaded): embed, 5 layers, norm, each rank's 16 best a row, gathered.
 pub fn pass(dr: *Drafter, e: anytype, S: usize, rank0: bool) !void {
     const M = S * BLOCK;
+    const shape = &dr.shape;
+    const D = shape.d;
+    const kvh: u32 = @intCast(shape.kvw / shape.hd);
+    const qh: u32 = @intCast(shape.qh);
+    const half: u32 = @intCast(shape.hd / 2); // rotate-half's pairs, a thread each
     try glue.embedB16(set(e), e.stream, dr.ids, e.w.embed, dr.x, M, D, 1);
     for (dr.layers, 0..) |l, li| {
         // attention, wrapped in the attention conv
@@ -122,27 +128,27 @@ pub fn pass(dr: *Drafter, e: anytype, S: usize, rank0: bool) !void {
         {
             var a: cuda.Args = .{};
             a.add(dr.qkv);
-            a.add(@as(i32, @intCast(df.QKV)));
+            a.add(@as(i32, @intCast(shape.qkv())));
             a.add(l.qn);
             a.add(l.kn);
             a.add(dr.bpos);
             a.add(df.EPS);
-            a.add(df.THETA);
+            a.add(shape.theta);
             a.add(dr.q);
             a.add(dr.kb);
             a.add(dr.vb);
-            try go(dr.k.block_qkv, .{ .x = @intCast(M), .y = 32 + 8 }, 64, e, &a);
+            try go(dr.k.block_qkv, .{ .x = @intCast(M), .y = qh + kvh }, half, e, &a);
         }
         {
             var a: cuda.Args = .{};
             for ([_]u64{ dr.q, dr.kb, dr.vb, dr.rings, dr.starts, dr.froms }) |p| a.add(p);
             a.add(@as(i32, @intCast(li)));
-            a.add(df.SCALE);
+            a.add(shape.scale);
             for ([_]u64{ dr.pm, dr.pl, dr.pacc }) |p| a.add(p);
-            try go(dr.k.attn_part, .{ .x = @intCast(S), .y = 8, .z = df.CH }, 256, e, &a);
+            try go(dr.k.attn_part, .{ .x = @intCast(S), .y = kvh, .z = df.CH }, 256, e, &a);
             var b: cuda.Args = .{};
             for ([_]u64{ dr.pm, dr.pl, dr.pacc, dr.att }) |p| b.add(p);
-            try go(dr.k.attn_merge, .{ .x = @intCast(M), .y = df.QH }, df.HD, e, &b);
+            try go(dr.k.attn_merge, .{ .x = @intCast(M), .y = qh }, @intCast(shape.hd), e, &b);
         }
         try lin(dr, e, dr.att, l.o, dr.a, M, false);
         try conv(dr, e, dr.a, 1, l.a_base + 2 * D * 2, dr.x, true, M);
@@ -167,7 +173,7 @@ pub fn pass(dr: *Drafter, e: anytype, S: usize, rank0: bool) !void {
             a.add(dr.a);
             a.add(@as(i32, @intCast(M)));
             a.add(@as(i32, @intCast(dr.world)));
-            try go(dr.k.sumn, .{ .x = @intCast(M), .y = D / 1024 }, 256, e, &a);
+            try go(dr.k.sumn, .{ .x = @intCast(M), .y = @intCast(D / 1024) }, 256, e, &a);
         } else try linB(dr, e, dr.act, l.down, dr.a, M, false);
         try conv(dr, e, dr.a, 1, l.m_base + 2 * D * 2, dr.x, true, M);
     }

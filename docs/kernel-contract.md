@@ -1870,6 +1870,14 @@ one-row `tf_tfq6_decode_a8_r12` launches, with columns summed in two slices as i
 A 128-column block's int8 dot is exact in int32 and enters the FP32 sum as one term, so gate 4 replays the sum over
 blocks, each at its own scale. FP16 and BF16 replays must miss by over 100x, and a control that puts the host's BF16
 replay in place of the kernel's outputs goes red at `sums`.
+GLM-5.4's 6-bit matrices take their inputs on tensor cores (`tfq6_f16_rows.cuh`), also from a file marked A8, whose mark
+the loader drops. `tf_tfq6_f16_rotate` turns each row by the matrix's signs and FWHT-128 in FP32 and rounds it once to
+FP16. `tf_tfq6_f16_rows` (16 rows a block, a slice of the columns each) and `tf_tfq6_f16_prompt` (64 rows) sum the dots
+in FP32 in one order, set by the matrix's shape alone: each slice of the columns in order, then the slices. The same
+command holds 1 to 130 rows to their one-row launches byte for byte, and gate 4 replays the sum from the rounded
+inputs. The A16 decode kernel, which rounds no input, posing as these rows is the control. `tfq6-heads` holds
+`kv_b`'s two matrices, a head's blocks each and its columns in order (`tfq6_f16_heads.cuh`), to their one-row launches
+byte for byte and near float64; its controls give every head the next one's blocks.
 
 Group-limited routing for a few rows (`moe_glue.cu`, `tf_moe_topk_sigmoid_score_groups_row`) gives each row a block,
 an expert a thread, where the warp form gives a row one warp. `cuda.moe_glue` keeps the warp form as default and takes
@@ -1887,6 +1895,16 @@ control that reads the next row's picks, red. For several streams, `tf_tfq6_moe_
 planned windows of 1 to 100 rows and 8 to 512 slots against the one-row launches, with a control that reads the next
 row's picks and a refusal past 512 slots. `tfq6_moe_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc
 13.3 compiles the same registers and shared bytes.
+
+TFQ v6 experts on FP16 inputs (`tfq6_moe_f16.cuh`, `MoeLayer.fp16`): `tf_tfq6_moe_gu_f16_16` and
+`tf_tfq6_moe_down_f16_16` take up to 16 rows of one expert, and the `_64` pair a prompt's 64. An input is turned by
+its matrix's signs and FWHT-128 in FP32 and rounded once to FP16. The int8 weights are exact in FP16, and the tensor
+cores' dots are summed in FP32: a 128-column block from zero, then scaled into the row's sum, in column order. Every
+tile uses that one order, so a row's bytes do not depend on the rows beside it. `tf-cuda-test tfq6-expert-rows` holds
+windows of 1 to 100 rows to their one-row launches, five times each, with NaN, infinities and values past FP16's range
+once turned in the input, one expert over several tiles, and a control that reads the next row's picks. It also
+compares three rows with float64 on the same rounded inputs: within 1e-4 of the outputs' size, where the A16 kernels,
+which round no input, must stand further off. Later compilers' usage is pending.
 
 Inkling 2 Mini's Metal DFlash 2 selector adds `tf_ink2_df2_walk_sample` (`zig/kernels/metal/inkling2/dflash2_sample.metal`,
 registered in `inkling2_dflash2_metal_records.zig` with 256 threads and 528 bytes of threadgroup memory, tested by

@@ -149,6 +149,24 @@ test "GLM FITQ: another code, another rotation, a wrong shape or a cut inside a 
     try testing.expectError(error.UnsupportedExl3Width, load.cut(&m, &f, "p", .{}, 128, 128, all, all));
 }
 
+test "GLM FITQ: a routed expert no grouped kernel reads is refused from its record, in a layer that loads" {
+    var m: Mock = .init(testing.allocator);
+    defer m.deinit();
+    var f: Folder = .{ .signs = try signsOf(&m) };
+    for ([_]?codes.Code{ .fq4, .fq6, null }) |code| try f.add(&m, "m.layers.5.mlp.down_proj", code, 128, 128);
+    for ([_]codes.Code{ .fq2, .fq2p5, .fq4 }) |code| try f.add(&m, "m.layers.5.mlp.experts.0.down", code, 128, 128);
+    try load.expertCodes(f.records.items, "m.", 6, null);
+    for ([_]?codes.Code{ .fq3, .fq6, null }) |code| {
+        try f.add(&m, "m.layers.5.mlp.experts.1.down", code, 128, 128);
+        try testing.expectError(error.UnsupportedExl3Width, load.expertCodes(f.records.items, "m.", 6, null));
+        try testing.expectError(error.UnsupportedExl3Width, load.expertCodes(f.records.items, "m.", 2, 5)); // the MTP layer
+        try load.expertCodes(f.records.items, "m.", 5, null); // not loaded
+        try load.expertCodes(f.records.items, "m.", 2, 6);
+        try load.expertCodes(f.records.items, "other.", 6, 5);
+        _ = f.records.pop();
+    }
+}
+
 test "GLM FITQ: a layer's experts upload each one's own columns and rows, one table a projection, and one shared rotation" {
     var m: Mock = .init(testing.allocator);
     defer m.deinit();
