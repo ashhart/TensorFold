@@ -59,9 +59,20 @@ pub const Capture = struct {
     }
 };
 
-/// Stable float64 normalization of the actual FP32 head values, rounded only at the public Row boundary.
-pub fn score(values: []const f32, token: u32, k: u8) !lanes.logprob.Row {
-    if (values.len == 0 or token >= values.len or k > lanes.logprob.max_top) return error.LogprobRow;
+/// Decision labels retain raw FP32 bits; only the decisions API needs vocabulary mass.
+pub fn labels(values: []const f32, ids: []const u32, out: []f64, mass: bool) !f64 {
+    if (ids.len == 0 or ids.len != out.len) return error.LogprobRow;
+    for (ids, out) |id, *v| {
+        if (id >= values.len) return error.LogprobRow;
+        v.* = values[id];
+        if (!std.math.isFinite(v.*)) return error.NonFiniteLogit;
+    }
+    if (!mass) return 0;
+    const norm = try normalizer(values);
+    return norm.maximum + norm.mass;
+}
+
+fn normalizer(values: []const f32) !struct { maximum: f64, mass: f64 } {
     var maximum: f64 = -std.math.inf(f64);
     for (values) |v| {
         if (std.math.isNan(v) or v == std.math.inf(f32)) return error.NonFiniteLogit;
@@ -70,7 +81,15 @@ pub fn score(values: []const f32, token: u32, k: u8) !lanes.logprob.Row {
     if (!std.math.isFinite(maximum)) return error.NoFiniteLogit;
     var sum: f64 = 0;
     for (values) |v| sum += @exp(@as(f64, v) - maximum);
-    const mass = @log(sum);
+    return .{ .maximum = maximum, .mass = @log(sum) };
+}
+
+/// Stable float64 normalization of the actual FP32 head values, rounded only at the public Row boundary.
+pub fn score(values: []const f32, token: u32, k: u8) !lanes.logprob.Row {
+    if (values.len == 0 or token >= values.len or k > lanes.logprob.max_top) return error.LogprobRow;
+    const norm = try normalizer(values);
+    const maximum = norm.maximum;
+    const mass = norm.mass;
     var out: lanes.logprob.Row = .{ .token = token, .logprob = @floatCast((@as(f64, values[token]) - maximum) - mass) };
     const want = @min(@as(usize, k), values.len);
     for (values, 0..) |v, id| {
@@ -87,4 +106,16 @@ pub fn score(values: []const f32, token: u32, k: u8) !lanes.logprob.Row {
     for (out.ids[0..out.count], out.logprobs[0..out.count]) |id, *lp|
         lp.* = @floatCast((@as(f64, values[id]) - maximum) - mass);
     return out;
+}
+
+test "decision labels: raw order, full vocabulary mass, and invalid inputs" {
+    var out: [2]f64 = undefined;
+    const values: []const f32 = &.{ 2, 9, -1 };
+    try std.testing.expectEqual(@as(f64, 0), try labels(values, &.{ 2, 0 }, &out, false));
+    try std.testing.expectEqualSlices(f64, &.{ -1, 2 }, &out);
+    const expected = 9 + @log(1 + @exp(@as(f64, -7)) + @exp(@as(f64, -10)));
+    try std.testing.expectApproxEqAbs(expected, try labels(values, &.{ 2, 0 }, &out, true), 1e-12);
+    try std.testing.expectError(error.LogprobRow, labels(values, &.{ 2, 3 }, &out, false));
+    const invalid: []const f32 = &.{ 2, std.math.nan(f32), -1 };
+    try std.testing.expectError(error.NonFiniteLogit, labels(invalid, &.{ 2, 0 }, &out, true));
 }

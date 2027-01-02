@@ -97,13 +97,14 @@ pub const Lanes = struct {
     }
     pub fn backend(x: *Lanes) be.Backend {
         const pieces = x.target.pieces();
-        if (pieces and x.opts.steps) return .{ .ptr = x, .vtable = if (x.target.vtable.prompt_rows != null) &vtable_steps_rows else &vtable_steps, .chunk_invariant = true };
-        if (x.target.vtable.prompt_rows != null) return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces_rows else &vtable_rows };
-        return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces else &vtable };
+        const score = x.target.vtable.score != null;
+        const table = @import("lane_score.zig").table;
+        if (pieces and x.opts.steps) return .{ .ptr = x, .vtable = if (x.target.vtable.prompt_rows != null) table(vtable_steps_rows, score) else table(vtable_steps, score), .chunk_invariant = true };
+        if (x.target.vtable.prompt_rows != null) return .{ .ptr = x, .vtable = if (pieces) table(vtable_pieces_rows, score) else table(vtable_rows, score) };
+        return .{ .ptr = x, .vtable = if (pieces) table(vtable_pieces, score) else table(vtable, score) };
     }
     const vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = probabilities, .tree = heldTree, .held = heldChain, .release = release, .first_masked = firstMasked, .first_row = firstRow };
-    /// a target that runs prompts in pieces (iface.Target begin / piece / finish): the round planner may use them
-    const vtable_pieces: be.Backend.VTable = blk: {
+    const vtable_pieces: be.Backend.VTable = blk: { // Targets with prompt pieces can participate in planned rounds.
         var v = vtable;
         v.begin = begin;
         v.piece = piece;
