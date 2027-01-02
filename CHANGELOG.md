@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Harden parser bounds, clipping, and saturating timeout arithmetic across cluster wire, fabric packet, Drama 3, GLM load plan, H3 VAE, benchmark receipt, and OCR draw modules.
+
 Harden parser bounds and checked arithmetic across Qwen3.5 layers, Gemma 4, H3, Inkling 2, LFM3, NemoChonk vision, and Zonos 3 loaders.
 
 Optimize tokenizer unigram/precompiled decoding and add a zero-allocation stack fast path for streaming tool-call typed values.
