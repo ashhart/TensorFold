@@ -29,6 +29,7 @@
   - Under BF16 output: single RNE `f32_to_bf16` store (`lsb = (u >> 16u) & 1u; bias = 0x7fffu + lsb; uint16_t((u + bias) >> 16u)`, NaN -> `(u >> 16u) | 0x0040u`).
   - Under `-DACT_F32`: store raw `float32` output directly.
   - Must never read or write outside `[0, M*N)` (guard tail poison checks in `stage1_fixture.zig`).
+- **Shared source**: the four shaders include `bf16_store.glsl` (the BF16 store) and `qmm_params.glsl` (the push constants).
 
 ---
 

@@ -2,6 +2,7 @@
 
 #version 460
 
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 #ifdef SUBGROUP_FOLD
@@ -62,19 +63,7 @@ float bf16_load(uint16_t bits) {
   return uintBitsToFloat(uint(bits) << 16u);
 }
 
-// Round an f32 accumulator to BF16, ties to even: the high half-word is kept,
-// and the low half rounds it up past the half-way point, or on a tie when the
-// kept lsb is odd. A NaN keeps its sign and class with the quiet bit raised.
-uint16_t bf16_store(float value) {
-  uint bits = floatBitsToUint(value);
-  uint high = bits >> 16u;
-  if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) {
-    return uint16_t(high | 0x0040u);
-  }
-  uint low = bits & 0xffffu;
-  bool up = low > 0x8000u || (low == 0x8000u && (high & 1u) != 0u);
-  return uint16_t(high + (up ? 1u : 0u));
-}
+#include "bf16_store.glsl"
 
 
 // Match Ash8c Metal gdn_pre lane 0: bf16-round s and softplus; keep g f32.
