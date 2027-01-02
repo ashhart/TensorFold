@@ -44,4 +44,15 @@ const ok = (name: string) => { passed++; console.log(`  ✓ ${name}`) }
   ok('approval policy for web_fetch is scoped to the host and asks in Full Auto')
 }
 
+{
+  const query = userMentionedHosts(['read https://example.com/?next=evil.com and contact user@other.net'])
+  assert.ok(query.has('example.com'), 'the explicit URL host remains vetted')
+  assert.ok(!query.has('evil.com'), 'a URL query host is not a bare-host endorsement')
+  assert.ok(!query.has('other.net'), 'an email domain is not a bare-host endorsement')
+  assert.equal(webFetchNeedsApproval({ url: 'https://evil.com/' }, ['read https://example.com/?next=evil.com']), true)
+  assert.equal(webFetchNeedsApproval({ url: 'https://other.net/' }, ['contact user@other.net']), true)
+  assert.equal(webFetchNeedsApproval({ url: 'https://example.com/' }, ['example.com?next=evil.com']), false, 'an explicit bare host survives query stripping')
+  ok('URL queries and email domains do not vet unrelated fetch hosts')
+}
+
 console.log(`\n${passed} passed`)

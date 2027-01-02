@@ -22,8 +22,13 @@ export async function recordPreTurnCheckpoint(input: {
 }
 
 export async function resolveThreadRunCwd(thread: Pick<Thread, 'kind' | 'cwd' | 'workspaceBoundary'>, workspace: WorkspaceLocation | null, boundary = thread.workspaceBoundary): Promise<string> {
+  if (boundary === 'home') {
+    const chatWithoutWorkspace = thread.kind === 'chat' && !thread.cwd && !workspace
+    if (chatWithoutWorkspace) return thread.cwd
+    const cwd = thread.cwd || (thread.kind === 'chat' && workspace?.kind === 'local' ? workspace.path : '')
+    return resolvePairedWorkspace(cwd, workspace)
+  }
   if (thread.kind === 'chat') return thread.cwd
-  if (boundary === 'home') return resolvePairedWorkspace(thread.cwd, workspace)
   if (workspace?.kind === 'ssh') {
     const remotePath = String(workspace.path || '').trim()
     if (!remotePath) throw new Error('Choose a remote workspace folder before running workspace tools.')

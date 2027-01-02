@@ -9,6 +9,9 @@ import { assertThreadChildSupported } from '../../../shared/thread-child-policy'
 import { canRecallThread } from '../../agent/session-recall'
 import { scopeProjectMemoryEntries } from '../../agent/project-memory'
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { runAgent } from '../../agent/loop'
 import { assertProviderEndpoint } from '../../agent/security'
 import { runControllerAction } from '../../agent/controller'
@@ -367,6 +370,7 @@ export function createToolContextRuntime(deps: ToolContextRuntimeDeps): ToolCont
       }
     }
     const project = run?.thread?.projectId ? store.projects.find((p) => p.id === run.thread?.projectId) : null
+    const confinedChat = run?.thread?.kind === 'chat' && (run.thread.workspaceBoundary === 'home' || project?.workspaceBoundary === 'home')
     const cloudModelContext = !!run?.provider && run.provider.kind !== 'local'
     const capturedMemoryOwner = memoryOwner ? store.threads.find((thread) => thread.id === memoryOwner.id) : null
     const recallProjectMemory = () => {
@@ -375,7 +379,26 @@ export function createToolContextRuntime(deps: ToolContextRuntimeDeps): ToolCont
       if (!effectiveThreadMemoryPolicy(childOwner ?? {}, memoryPolicy).useExisting) return []
       return scopeProjectMemoryEntries(store.projectMemory, project.id)
     }
-    const workspace = run?.thread?.workspace ?? project?.workspace ?? null
+    // A confined chat must not inherit an outside project workspace through the
+    // project fallback. Its own cwd/workspace is checked synchronously as well,
+    // because fullToolContext is intentionally synchronous.
+    const workspace = run?.thread?.workspace ?? (confinedChat ? null : project?.workspace) ?? null
+    if (confinedChat) {
+      const candidate = workspace?.path || run?.thread?.cwd || (confinedChat ? project?.workspace?.path || project?.cwd || '' : '')
+      if (candidate) {
+        let canonical = ''
+        let home = ''
+        try {
+          canonical = realpathSync(candidate)
+          home = realpathSync(os.homedir())
+        } catch {
+          throw new Error('A home-confined chat workspace could not be canonicalized; choose a directory inside the home folder.')
+        }
+        if (workspace?.kind === 'ssh' || canonical === path.parse(canonical).root || canonical === home || !canonical.startsWith(home + path.sep)) {
+          throw new Error('A home-confined chat cannot use a workspace outside the home folder.')
+        }
+      }
+    }
     const backend = sshManager.backendForWorkspace(workspace)
     if (workspace?.kind === 'ssh' && backend?.kind !== 'ssh') {
       throw new Error('The SSH workspace disconnected before tool execution; refusing to fall back to the local filesystem.')
