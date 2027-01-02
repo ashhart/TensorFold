@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (GB10): enable SM121 Inkling 2 row-dot and FP8 small-row dispatch.
+
 - Server: skip session-park sweeps during model hot-switch and synchronize engine swap (#13132).
 
 Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router bias on Vulkan.
