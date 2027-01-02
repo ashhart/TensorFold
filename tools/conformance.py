@@ -76,8 +76,9 @@ def reply_row(status: int, doc) -> dict:
     row["sha"] = sha if isinstance(sha, str) and SHA256.fullmatch(sha) else None
     usage = doc.get("usage") if isinstance(doc.get("usage"), dict) else {}
     details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
-    row["prompt"] = count(usage.get("prompt_tokens"))
-    row["cached"] = count(details.get("cached_tokens"))
+    row["prompt"] = prompt = count(usage.get("prompt_tokens"))
+    cached = count(details.get("cached_tokens"))
+    row["cached"] = cached if prompt is not None and cached is not None and cached <= prompt else None
     row["tokens"] = count(usage.get("completion_tokens"))
     spec = doc.get("speculative") if isinstance(doc.get("speculative"), dict) else {}
     row["accepted"], row["drafted"] = count(spec.get("accepted")), count(spec.get("drafted"))

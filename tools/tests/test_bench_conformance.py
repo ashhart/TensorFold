@@ -168,6 +168,17 @@ class ComparisonTests(unittest.TestCase):
         self.assertFalse(warm_fresh["passed"])
         self.assertIn("--prompt-cache-gib 0", warm_fresh["line"])
         self.assertFalse(resumed_gate(turns([0], [0]))["passed"])
+        self.assertFalse(resumed_gate(turns([0, 0], [0, 10]))["passed"])
+
+    def test_unverified_prompt_cannot_prove_a_cold_or_resumed_turn(self):
+        cold = reply_row(200, doc(cached=0))
+        warm = {**reply_row(200, doc(cached=9)), "turn": 1}
+        for prompt in (None, True, -1, "9", 9.0):
+            with self.subTest(prompt=prompt):
+                fresh = reply_row(200, doc(prompt=prompt, cached=0))
+                resumed = {**reply_row(200, doc(prompt=prompt, cached=1)), "turn": 1}
+                self.assertFalse(resumed_gate([(fresh, warm)])["passed"])
+                self.assertFalse(resumed_gate([(cold, resumed)])["passed"])
 
     def test_refusals_need_status_and_text(self):
         expect = {"status": 400, "error": "n must be 1"}
@@ -202,9 +213,11 @@ class LifecycleVerdictTests(unittest.TestCase):
 
     def test_evict_needs_a_kept_prompt_that_leaves(self):
         def row(cached, sha="a"):
-            return {**reply_row(200, doc(sha=sha * 64)), "cached": cached}
+            return reply_row(200, doc(sha=sha * 64, prompt=25, cached=cached))
         ok = evict_gate(row(0), [row(0), row(25)], row(0), [row(0)], True, self.BASE)
         self.assertTrue(ok["passed"], ok["line"])
+        impossible = evict_gate(row(0), [row(0), row(26)], row(25), [row(0)], True, self.BASE)
+        self.assertFalse(impossible["passed"])
         cases = {"vacuous": (row(0), [row(0), row(0)], row(0), [row(0)], True, self.BASE),
                  "nothing evicted": (row(0), [row(0), row(25)], row(25), [], True, self.BASE),
                  "1 unequal": (row(0), [row(0), row(25)], row(0, "b"), [row(0)], True, self.BASE),
