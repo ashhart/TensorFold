@@ -1,4 +1,4 @@
-//! NemoChonk EXL3 4.0/3.0 bpw dense and dead-neuron-pruned MoE CUDA launches for gate 5.
+//! NemoChonk EXL3 and FITQ 2.0 (fq3 dense, fq2p5 MoE) CUDA launches for gate 5.
 const std = @import("std");
 const registry = @import("registry.zig");
 const limits = @import("limits.zig");
@@ -28,6 +28,12 @@ pub const records = [_]R{
     rec("nc_exl3_dense", "nc_exl3_k3_small", 128),
     rec("nc_exl3_dense", "nc_exl3_k4_p64", 256),
     rec("nc_exl3_dense", "nc_exl3_k3_p64", 256),
+    rec("nc_exl3_dense", "nc_fq2_rot_out", 128),
+    rec("nc_exl3_dense", "nc_fq2_rot_out_relu2_rot_in", 128),
+    rec("nc_exl3_dense", "nc_fq2_k3_small_m4", 128),
+    rec("nc_exl3_dense", "nc_fq2_k3_small_m8", 128),
+    rec("nc_exl3_dense", "nc_fq2_k3_small", 128),
+    rec("nc_exl3_dense", "nc_fq2_k3_p64", 256),
     // nc_exl3_moe_dec
     rec("nc_exl3_moe_dec", "nc_xp_exl3_bucket", 256),
     rec("nc_exl3_moe_dec", "nc_xp_exl3_gather_x", 128),
@@ -47,12 +53,23 @@ pub const records = [_]R{
     rec("nc_exl3_moe_dec", "nc_xp_exl3_k3_w2_m4", 256),
     rec("nc_exl3_moe_dec", "nc_xp_exl3_k3_w2_m8", 256),
     rec("nc_exl3_moe_dec", "nc_xp_exl3_k3_w2_m16", 256),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_act_rot_in", 128),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_w2_out", 128),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_w2_out_combine", 32),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_k2p5_w1_m4", 256),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_k2p5_w1_m8", 256),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_k2p5_w1_m16", 256),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_k2p5_w2_m4", 256),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_k2p5_w2_m8", 256),
+    rec("nc_exl3_moe_dec", "nc_xp_fq2_k2p5_w2_m16", 256),
     rec("nc_exl3_moe_dec", "nc_rms_norm_f32_to_bf16", 256),
     // nc_exl3_moe_prefill
     rec("nc_exl3_moe_prefill", "nc_xp_exl3_w1_p64", 256),
     rec("nc_exl3_moe_prefill", "nc_xp_exl3_w2_p64", 256),
     rec("nc_exl3_moe_prefill", "nc_xp_exl3_k3_w1_p64", 256),
     rec("nc_exl3_moe_prefill", "nc_xp_exl3_k3_w2_p64", 256),
+    rec("nc_exl3_moe_prefill", "nc_xp_fq2_k2p5_w1_p64", 256),
+    rec("nc_exl3_moe_prefill", "nc_xp_fq2_k2p5_w2_p64", 256),
 };
 
 test "NemoChonk EXL3 CUDA: every launch is unique, registered once, and fits every SM on nvcc 13.3" {

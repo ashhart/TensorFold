@@ -1,13 +1,17 @@
-// NemoChonk SM12.1 4.0/3.0 bpw EXL3 (mcg) dense rotations, decode MMA, and bit-exact 64-row prefill MMA.
+// NemoChonk SM12.1 4.0/3.0 bpw EXL3 (mcg) and FITQ 2.0 (fq3) dense rotations, decode MMA, and 64-row prefill MMA.
 #include "nc_common.cuh"
 #include "../exl3_decode.cuh"
 
 using namespace tf_exl3;
 
-// Streaming L1::no_allocate + L2::evict_first EXL3 trellis lane-word load via shared tf_common helper.
+// Streaming L1::no_allocate + L2::evict_first EXL3 / FITQ 2.0 tile lane-word load.
 template <int K2>
 __device__ __forceinline__ void nc_exl3_ldg_lane_evict(
     const uint32_t* tile, int lane, uint32_t (&w)[lane_words<K2>()]) {
+  if constexpr (K2 > FITQ) {
+    ldg_lane_words<K2>(tile, lane, w);
+    return;
+  }
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   int word, offset;
   lane_start<K2>(lane, word, offset);
@@ -164,10 +168,12 @@ __device__ __forceinline__ void nc_exl3_small_impl(
   const uint32_t kt0 = (k_tiles * my_p) / n_parts;
   const uint32_t kt1 = (k_tiles * (my_p + 1u)) / n_parts;
 
+  const uint32_t in_off = static_cast<uint32_t>(input_at<K2>(static_cast<int>(t)));
+  constexpr uint32_t IN_PAIR = static_cast<uint32_t>(input_pair<K2>());
   const bool live0 = g < a.rows;
   const bool live1 = (MAX_R > 8u) && ((g + 8u) < a.rows);
-  const half* x0 = X + static_cast<uint64_t>(live0 ? g : 0u) * a.k + kt0 * 16u + 2u * t;
-  const half* x1 = X + static_cast<uint64_t>(live1 ? (g + 8u) : 0u) * a.k + kt0 * 16u + 2u * t;
+  const half* x0 = X + static_cast<uint64_t>(live0 ? g : 0u) * a.k + kt0 * 16u + in_off;
+  const half* x1 = X + static_cast<uint64_t>(live1 ? (g + 8u) : 0u) * a.k + kt0 * 16u + in_off;
   const uint8_t* r0 = trellis + static_cast<uint64_t>(kt0) * a.ks + static_cast<uint64_t>(w0 / 16u) * a.ns;
 
   float d0[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -187,8 +193,8 @@ __device__ __forceinline__ void nc_exl3_small_impl(
       uint32_t af[4];
       af[0] = live0 ? *reinterpret_cast<const uint32_t*>(x0) : 0u;
       af[1] = live1 ? *reinterpret_cast<const uint32_t*>(x1) : 0u;
-      af[2] = live0 ? *reinterpret_cast<const uint32_t*>(x0 + 8u) : 0u;
-      af[3] = live1 ? *reinterpret_cast<const uint32_t*>(x1 + 8u) : 0u;
+      af[2] = live0 ? *reinterpret_cast<const uint32_t*>(x0 + IN_PAIR) : 0u;
+      af[3] = live1 ? *reinterpret_cast<const uint32_t*>(x1 + IN_PAIR) : 0u;
       x0 += 16u;
       x1 += 16u;
 
@@ -386,12 +392,14 @@ __device__ __forceinline__ void nc_exl3_p64_impl(
         decode_lane<K2, CB_MCG>(w, static_cast<int>(lane), b0, b1);
 
         const uint32_t k_off = sub * 16u;
+        const uint32_t in_off = static_cast<uint32_t>(input_at<K2>(static_cast<int>(t)));
+        constexpr uint32_t IN_PAIR = static_cast<uint32_t>(input_pair<K2>());
         auto run_m = [&](uint32_t mb, float (&cc)[2][4]) {
           uint32_t af[4];
-          af[0] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g) * XLD + k_off + 2u * t);
-          af[1] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g + 8u) * XLD + k_off + 2u * t);
-          af[2] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g) * XLD + k_off + 8u + 2u * t);
-          af[3] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g + 8u) * XLD + k_off + 8u + 2u * t);
+          af[0] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g) * XLD + k_off + in_off);
+          af[1] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g + 8u) * XLD + k_off + in_off);
+          af[2] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g) * XLD + k_off + IN_PAIR + in_off);
+          af[3] = *reinterpret_cast<const uint32_t*>(sm_x[cur] + (mb + g + 8u) * XLD + k_off + IN_PAIR + in_off);
           mma16816(cc[0], af, b0);
           mma16816(cc[1], af, b1);
         };
@@ -458,4 +466,109 @@ extern "C" __global__ void __launch_bounds__(256) nc_exl3_k3_p64(
     float* __restrict__ sums,
     NcExl3DenseArgs a) {
   nc_exl3_p64_impl<6>(X, trellis, sums, a);
+}
+
+// FITQ 2.0 (fq3: 3.0 bpw) output epilogues and bit-exact Tensor Core MMA kernels.
+
+// Sum splits FP32 partials -> * srow (FP32) -> FWHT128 -> * svh (+-1 FP16) -> BF16 Y.
+extern "C" __global__ void __launch_bounds__(128) nc_fq2_rot_out(
+    const float* sums,
+    const float* __restrict__ srow,
+    const half* __restrict__ svh,
+    __nv_bfloat16* __restrict__ y,
+    NcExl3RotOutArgs a) {
+  qmm_frag::grid_launch();
+  const uint32_t blk = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  const uint32_t row = blockIdx.y;
+  const uint32_t lane = threadIdx.x & 31u;
+  if (row >= a.rows || blk * 128u >= a.n) return;
+  const uint32_t col = blk * 128u + lane * 4u;
+  const float4 sr = __ldg(reinterpret_cast<const float4*>(srow + col));
+  const uint2 sv2 = __ldg(reinterpret_cast<const uint2*>(svh + col));
+  const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&sv2.x));
+  const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&sv2.y));
+  const uint64_t stride = static_cast<uint64_t>(a.rows) * a.n;
+  const uint64_t off = static_cast<uint64_t>(row) * a.n + col;
+  qmm_frag::grid_wait();
+  float4 acc = *reinterpret_cast<const float4*>(sums + off);
+  for (uint32_t s = 1u; s < a.splits; ++s) {
+    const float4 p = *reinterpret_cast<const float4*>(sums + off + static_cast<uint64_t>(s) * stride);
+    acc.x += p.x; acc.y += p.y; acc.z += p.z; acc.w += p.w;
+  }
+  float v[4] = {
+      __fmul_rn(acc.x, sr.x),
+      __fmul_rn(acc.y, sr.y),
+      __fmul_rn(acc.z, sr.z),
+      __fmul_rn(acc.w, sr.w),
+  };
+  fwht128(v, static_cast<int>(lane));
+  const float4 out4 = make_float4(
+      (v[0] * HAD_SCALE) * s0.x,
+      (v[1] * HAD_SCALE) * s0.y,
+      (v[2] * HAD_SCALE) * s1.x,
+      (v[3] * HAD_SCALE) * s1.y);
+  *reinterpret_cast<uint2*>(y + static_cast<uint64_t>(row) * a.y_stride + col) = nc_pack_bf4(out4);
+}
+
+// Fused FITQ 2.0 W1 rot_out -> nc_clamped_relu2 -> W2 rot_in for DenseFFN & Shared experts.
+extern "C" __global__ void __launch_bounds__(128) nc_fq2_rot_out_relu2_rot_in(
+    const float* sums,
+    const float* __restrict__ srow_w1,
+    const half* __restrict__ svh_w1,
+    const half* __restrict__ suh_w2,
+    half* __restrict__ act_rot,
+    NcExl3Relu2RotArgs a) {
+  qmm_frag::grid_launch();
+  const uint32_t blk = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  const uint32_t row = blockIdx.y;
+  const uint32_t lane = threadIdx.x & 31u;
+  if (row >= a.rows || blk * 128u >= a.n) return;
+  const uint32_t col = blk * 128u + lane * 4u;
+  const float4 sr = __ldg(reinterpret_cast<const float4*>(srow_w1 + col));
+  const uint2 sv2 = __ldg(reinterpret_cast<const uint2*>(svh_w1 + col));
+  const float2 s0 = __half22float2(*reinterpret_cast<const half2*>(&sv2.x));
+  const float2 s1 = __half22float2(*reinterpret_cast<const half2*>(&sv2.y));
+  const uint2 su2 = __ldg(reinterpret_cast<const uint2*>(suh_w2 + col));
+  const float2 u0 = __half22float2(*reinterpret_cast<const half2*>(&su2.x));
+  const float2 u1 = __half22float2(*reinterpret_cast<const half2*>(&su2.y));
+  const float sv[4] = { s0.x, s0.y, s1.x, s1.y };
+  const float su[4] = { u0.x, u0.y, u1.x, u1.y };
+  const uint64_t stride = static_cast<uint64_t>(a.rows) * a.n;
+  const uint64_t off = static_cast<uint64_t>(row) * a.n + col;
+  qmm_frag::grid_wait();
+  float4 acc = *reinterpret_cast<const float4*>(sums + off);
+  for (uint32_t s = 1u; s < a.splits; ++s) {
+    const float4 p = *reinterpret_cast<const float4*>(sums + off + static_cast<uint64_t>(s) * stride);
+    acc.x += p.x; acc.y += p.y; acc.z += p.z; acc.w += p.w;
+  }
+  float v[4] = {
+      __fmul_rn(acc.x, sr.x),
+      __fmul_rn(acc.y, sr.y),
+      __fmul_rn(acc.z, sr.z),
+      __fmul_rn(acc.w, sr.w),
+  };
+  fwht128(v, static_cast<int>(lane));
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const float x = nc_bf16_round((v[j] * HAD_SCALE) * sv[j]);
+    const float act = nc_bf16_round(nc_clamped_relu2(x, a.clamp_scale));
+    v[j] = act * su[j];
+  }
+  fwht128(v, static_cast<int>(lane));
+  const half2 o0 = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
+  const half2 o1 = __floats2half2_rn(v[2] * HAD_SCALE, v[3] * HAD_SCALE);
+  *reinterpret_cast<uint2*>(act_rot + off) =
+      make_uint2(*reinterpret_cast<const uint32_t*>(&o0), *reinterpret_cast<const uint32_t*>(&o1));
+}
+
+NC_EXL3_SMALL_DEF(nc_fq2_k3_small_m4, FITQ + 6, 4u)
+NC_EXL3_SMALL_DEF(nc_fq2_k3_small_m8, FITQ + 6, 8u)
+NC_EXL3_SMALL_DEF(nc_fq2_k3_small, FITQ + 6, 16u)
+
+extern "C" __global__ void __launch_bounds__(256) nc_fq2_k3_p64(
+    const half* X,
+    const uint8_t* __restrict__ trellis,
+    float* __restrict__ sums,
+    NcExl3DenseArgs a) {
+  nc_exl3_p64_impl<FITQ + 6>(X, trellis, sums, a);
 }
