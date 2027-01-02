@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (GB10): enable SM121 Inkling 2 row-dot and FP8 small-row dispatch.
+
 - GLM (CUDA): prevent window-graph shared budget subtraction underflow.
 
 - GLM (CUDA): fix tensor-parallel sparse index RoPE shard offset calculation.
