@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA persistent pinned staging & Grace WFE waits:** Eliminate per-step temporary pinned staging bounces across Qwen3.5, GLM, Ripple, and Ling and route GLM control/snapshot waits through `Engine.waiter`.
+
 - Server: preserve logprob entries when the decoder emits U+FFFD. Thanks to @Bizuayeu.
 
 Enable native BF16 MTP drafting, Metal vision, and adapters for Qwen4 UTQ checkpoints.
