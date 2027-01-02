@@ -56,6 +56,7 @@ test "HIP record counts stay pinned in their owning files" {
         @import("hip_records_muse_glimmer.zig").records.len,
         @import("hip_records_muse_glimmer_vision.zig").records.len,
         @import("hip_records_mg_attention.zig").records.len,
+        @import("hip_records_nemochonk.zig").records.len,
         @import("hip_records_joint.zig").records.len,
         @import("hip_records_lighton_ocr.zig").records.len,
         @import("hip_records_pair.zig").records.len,

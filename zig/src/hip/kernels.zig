@@ -41,6 +41,8 @@ pub const Group = enum {
     muse_glimmer,
     mg_attention,
     muse_glimmer_vision,
+    nemochonk_mxfp4,
+    nemochonk_dense,
 };
 pub const group_count = @typeInfo(Group).@"enum".field_names.len;
 

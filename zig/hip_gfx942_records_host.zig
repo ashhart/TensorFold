@@ -4,17 +4,31 @@ const core = @import("core");
 const records = core.contract.hip_records;
 const cdna = records.gfx942;
 const t = std.testing;
+const nemochonk_count = 19;
+
 test "gfx942 resources: every receiving main launch is measured and supported resources fit" {
-    try t.expectEqual(@as(usize, 670), records.records.len);
+    try t.expectEqual(@as(usize, 670 + nemochonk_count), records.records.len);
     try t.expectEqual(@as(usize, 955), cdna.rows.len);
     try t.expectEqual(@as(usize, 0), try cdna.check(t.allocator, &records.records, false));
     var unavailable: usize = 0;
     var exact_list_served: usize = 0;
     var head_screen_traps: usize = 0;
+    var nemochonk_traps: usize = 0;
     for (records.records) |r| {
         const row = cdna.find(cdna.launchSymbol(r.launch)) orelse return error.MissingMeasurement;
         if (cdna.isUnserved(row.symbol)) {
             unavailable += 1;
+            if (std.mem.startsWith(u8, r.launch.image, "nemochonk_")) {
+                try t.expect(!row.usage.served);
+                try t.expectEqual(0, row.usage.vgprs);
+                try t.expectEqual(6, row.usage.sgprs);
+                try t.expectEqual(0, row.agprs);
+                try t.expectEqual(0, row.usage.lds);
+                try t.expectEqual(0, row.usage.private);
+                try t.expectEqual(64, row.usage.wave);
+                try t.expectEqual(r.launch.threads, row.usage.bound);
+                nemochonk_traps += 1;
+            }
             if (std.mem.startsWith(u8, row.symbol, "tf_exl3_head_screen_")) {
                 try t.expectEqual(@as(u32, 0), row.usage.vgprs);
                 try t.expectEqual(@as(u32, 6), row.usage.sgprs);
@@ -27,7 +41,8 @@ test "gfx942 resources: every receiving main launch is measured and supported re
             exact_list_served += 1;
         }
     }
-    try t.expectEqual(@as(usize, 130), unavailable);
+    try t.expectEqual(@as(usize, 130 + nemochonk_count), unavailable);
+    try t.expectEqual(nemochonk_count, nemochonk_traps);
     try t.expectEqual(@as(usize, 14), head_screen_traps);
     try t.expectEqual(@as(usize, 12), exact_list_served);
     var unmeasured = records.records[0];

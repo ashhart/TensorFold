@@ -2,6 +2,14 @@
 pub const Profile = @import("contract_entry.zig").Profile;
 pub const Entry = @import("contract_entry.zig").Entry;
 
+const nc = @import("nemochonk/contract.zig");
+const arch = @import("hip").kernels.arch;
+// The host runner compiles every entry. Other targets contain only traps for this family.
+const nano = if (arch.len == 0 or @import("std").mem.eql(u8, arch, "gfx1151")) [_]Entry{
+    .{ .group = .nemochonk_mxfp4, .run = nc.mxfp4 },
+    .{ .group = .nemochonk_dense, .run = nc.dense },
+} else [_]Entry{};
+
 pub const entries = [_]Entry{
     .{ .group = .draft_wmma, .wmma12_only = true, .run = @import("contract_draft_wmma.zig").run },
     .{ .group = .exl3, .run = @import("contract_exl3_entry.zig").run },
@@ -24,10 +32,32 @@ pub const entries = [_]Entry{
     .{ .group = .muse_glimmer, .run = @import("contract_muse_glimmer.zig").run },
     .{ .group = .mg_attention, .run = @import("contract_mg_attn.zig").run },
     .{ .group = .muse_glimmer_vision, .run = @import("contract_muse_glimmer_vision.zig").run },
-};
+} ++ nano;
 
 comptime { // one entry a group, so `image <group>` never has to choose
     for (entries, 0..) |e, i| for (entries[0..i]) |f| {
         if (e.group == f.group) @compileError("two contract entries for group " ++ @tagName(e.group));
     };
+}
+
+test {
+    _ = @import("nemochonk/contract_host.zig");
+}
+
+test "NemoChonk gate: both WMMA11 selectors resolve exactly their own contract records" {
+    const std = @import("std");
+    const a = std.testing.allocator;
+    const table = @import("core").contract.hip_records.records;
+    const select = @import("contract_select.zig");
+    var bad: []const u8 = "";
+    try std.testing.expectEqual(2, nano.len);
+    for (nano, [_]usize{ 9, 10 }) |expected, count| {
+        const name = @tagName(expected.group);
+        const choice = try select.resolve(a, &entries, &table, name, &bad);
+        defer a.free(choice.records);
+        try std.testing.expect(!choice.entry.wmma12_only);
+        try std.testing.expectEqual(expected.group, choice.entry.group);
+        try std.testing.expectEqual(count, choice.records.len);
+        for (choice.records) |r| try std.testing.expectEqualStrings(name, r.launch.image);
+    }
 }
