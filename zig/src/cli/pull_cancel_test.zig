@@ -8,6 +8,8 @@ const FakeHub = @import("pull_fake_hub.zig").FakeHub;
 const Client = @import("pull_test_client.zig").Client;
 const platform = @import("sys");
 const t = std.testing;
+const net = std.Io.net;
+const windows = @import("builtin").os.tag == .windows;
 
 const Stop = struct {
     var calls: u32 = 0;
@@ -20,18 +22,58 @@ const Stop = struct {
     }
 };
 
-test "boot pull cancellation: a stalled worker read observes the managed stop before the stall timeout" {
-    const io = http.forClient(t.io);
-    const loopback: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-    var server = loopback.listen(io, .{}) catch |err| switch (err) {
-        error.AddressFamilyUnsupported, error.NetworkDown => return error.SkipZigTest,
-        else => return err,
-    };
-    defer server.deinit(io);
-    const stream = try server.socket.address.connect(io, .{ .mode = .stream });
-    defer stream.close(io);
-    const peer = try server.accept(io);
-    defer peer.close(io);
+fn openPipe() error{PipeFailed}![2]std.c.fd_t {
+    var ends: [2]std.c.fd_t = undefined;
+    if (std.c.pipe(&ends) != 0) return error.PipeFailed;
+    return ends;
+}
+
+const StalledRead = union(enum) {
+    tcp: struct { stream: net.Stream, peer: net.Stream },
+    pipe: [2]std.c.fd_t,
+
+    fn open(io: std.Io) !StalledRead {
+        return openTcp(io) catch |err| {
+            if (windows or err == error.Canceled) return err;
+            // Sandbox denials can surface as Unexpected at any stage of TCP setup.
+            return .{ .pipe = try openPipe() };
+        };
+    }
+
+    fn openTcp(io: std.Io) !StalledRead {
+        const loopback: net.IpAddress = .{ .ip4 = .loopback(0) };
+        var server = loopback.listen(io, .{}) catch |err| {
+            if (windows and (err == error.AddressFamilyUnsupported or err == error.NetworkDown)) return error.SkipZigTest;
+            return err;
+        };
+        defer server.deinit(io);
+        const stream = try server.socket.address.connect(io, .{ .mode = .stream });
+        errdefer stream.close(io);
+        return .{ .tcp = .{ .stream = stream, .peer = try server.accept(io) } };
+    }
+
+    fn handle(read: StalledRead) net.Socket.Handle {
+        return switch (read) {
+            .tcp => |pair| pair.stream.socket.handle,
+            .pipe => |ends| if (windows) unreachable else ends[0],
+        };
+    }
+
+    fn deinit(read: StalledRead, io: std.Io) void {
+        switch (read) {
+            .tcp => |pair| {
+                pair.peer.close(io);
+                pair.stream.close(io);
+            },
+            .pipe => |ends| {
+                if (windows) unreachable;
+                for (ends) |fd| _ = std.c.close(fd);
+            },
+        }
+    }
+};
+
+fn expectStalledReadCanceled(io: std.Io, handle: net.Socket.Handle) !void {
     const route = @import("pull_route.zig");
     const old_stall = route.settings.stall_s;
     defer route.settings.stall_s = old_stall;
@@ -42,9 +84,77 @@ test "boot pull cancellation: a stalled worker read observes the managed stop be
     var byte: [1]u8 = undefined;
     var buffers = [_][]u8{&byte};
     const start = std.Io.Clock.awake.now(io);
-    try t.expectError(error.Canceled, io.vtable.operate(io.userdata, .{ .net_read = .{ .socket_handle = stream.socket.handle, .data = &buffers } }));
+    try t.expectError(error.Canceled, io.vtable.operate(io.userdata, .{ .net_read = .{ .socket_handle = handle, .data = &buffers } }));
     try t.expect(start.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds() < std.time.ns_per_s);
     try t.expect(Stop.calls >= 4);
+}
+
+test "boot pull cancellation: a stalled worker read observes the managed stop before the stall timeout" {
+    const io = http.forClient(t.io);
+    const read = try StalledRead.open(io);
+    defer read.deinit(io);
+    try expectStalledReadCanceled(io, read.handle());
+}
+
+const DeniedLoopback = struct {
+    const Stage = enum { listen, connect, accept };
+    stage: Stage,
+    opened: [2]?std.c.fd_t = @splat(null),
+
+    // Real descriptors stand in for partially opened sockets without needing any network access.
+    fn descriptor(denied: *DeniedLoopback, address: *const net.IpAddress, index: usize) error{SystemResources}!net.Socket {
+        const ends = openPipe() catch return error.SystemResources;
+        _ = std.c.close(ends[1]);
+        denied.opened[index] = ends[0];
+        return .{ .handle = ends[0], .address = address.* };
+    }
+
+    fn listen(userdata: ?*anyopaque, address: *const net.IpAddress, _: net.IpAddress.ListenOptions) net.IpAddress.ListenError!net.Socket {
+        const denied: *DeniedLoopback = @ptrCast(@alignCast(userdata));
+        if (denied.stage == .listen) return error.Unexpected;
+        return denied.descriptor(address, 0);
+    }
+
+    fn connect(userdata: ?*anyopaque, address: *const net.IpAddress, _: net.IpAddress.ConnectOptions) net.IpAddress.ConnectError!net.Socket {
+        const denied: *DeniedLoopback = @ptrCast(@alignCast(userdata));
+        if (denied.stage == .connect) return error.AccessDenied;
+        return denied.descriptor(address, 1);
+    }
+
+    fn accept(_: ?*anyopaque, _: net.Socket.Handle, _: net.Server.AcceptOptions) net.Server.AcceptError!net.Socket {
+        return error.BlockedByFirewall;
+    }
+
+    fn close(_: ?*anyopaque, sockets: []const net.Socket) void {
+        for (sockets) |socket| _ = std.c.close(socket.handle);
+    }
+};
+
+test "boot pull cancellation: denied POSIX loopback falls back to a pipe and closes every descriptor" {
+    if (comptime windows) return error.SkipZigTest;
+    const io = http.forClient(t.io);
+    var vtable = io.vtable.*;
+    vtable.netListenIp = DeniedLoopback.listen;
+    vtable.netConnectIp = DeniedLoopback.connect;
+    vtable.netAccept = DeniedLoopback.accept;
+    vtable.netClose = DeniedLoopback.close;
+    for ([_]DeniedLoopback.Stage{ .listen, .connect, .accept }) |stage| {
+        var denied: DeniedLoopback = .{ .stage = stage };
+        const setup: std.Io = .{ .userdata = &denied, .vtable = &vtable };
+        const ends = blk: {
+            const read = try StalledRead.open(setup);
+            defer read.deinit(setup);
+            try t.expect(read == .pipe);
+            try expectStalledReadCanceled(io, read.handle());
+            break :blk read.pipe;
+        };
+        try t.expectEqual(stage != .listen, denied.opened[0] != null);
+        try t.expectEqual(stage == .accept, denied.opened[1] != null);
+        for (denied.opened) |maybe_fd| if (maybe_fd) |fd| {
+            try t.expectEqual(.BADF, std.posix.errno(std.c.fcntl(fd, std.c.F.GETFD)));
+        };
+        for (ends) |fd| try t.expectEqual(.BADF, std.posix.errno(std.c.fcntl(fd, std.c.F.GETFD)));
+    }
 }
 
 test "boot pull cancellation: a pre-cancelled managed pull makes no cache or network changes" {
