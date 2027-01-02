@@ -31,6 +31,8 @@ pub const Dsml = struct {
     inferred: bool = false,
     emitted_end: usize = 0,
     flushed: bool = false,
+    spelling_fixed: bool = false,
+    scan: tool_dsml.ValueScan = .{},
     value_sent: usize = 0, // the open value's next byte to send
     output_start: usize = 0, // deltas belonging to earlier blocks stay if this one is invalid
     index_start: i64 = -1,
@@ -75,7 +77,7 @@ pub fn refused(s: anytype, text: []const u8, start: usize) Refused {
     }
     // no closer since the last read
     if (!s.finished and reply_text.findTag(text, from, sp.close) == null) return .wait;
-    const past = tool_closers.pastValues(text, body, sp.close, sp.param_open, sp.param_close, s.finished);
+    const past = tool_dsml.pastValues(text, body, sp.close, tool_dsml.choose(text[body..], sp), s.finished);
     return if (tool_closers.found(past)) |at| .{ .closed = at + sp.close.len } else .wait;
 }
 
@@ -139,9 +141,17 @@ fn name(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Erro
 fn params(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!Next {
     const d = &s.dsml;
     const i = word(text, &d.at) orelse return .wait;
+    if (!d.spelling_fixed and tool_dsml.alternate(d.sp)) {
+        switch (tagAt(text, i, tool_dsml.native.param_open)) {
+            .part => return .wait,
+            .whole => d.sp = &tool_dsml.native,
+            .no => {},
+        }
+    }
     const param = tagAt(text, i, d.sp.param_open);
     const close = tagAt(text, i, d.sp.invoke_close);
     if (param == .whole) {
+        d.spelling_fixed = true;
         d.from = i + d.sp.param_open.len;
         d.at = d.from;
         d.stage = .key;
@@ -193,6 +203,7 @@ fn key(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error
     d.from = at + (if (typed) json_flag.len else if (is_string) string_flag.len else bare_flag.len);
     d.at = d.from;
     d.value_sent = d.from;
+    d.scan = .{ .at = d.from };
     s.buffer.clearRetainingCapacity();
     d.stage = .value;
     return .more;
@@ -201,9 +212,7 @@ fn key(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error
 /// A parameter's value: a string's JSON bytes as they arrive, or a JSON value whole at its closer.
 fn value(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!Next {
     const d = &s.dsml;
-    const from = @max(d.from, d.at -| (longest(d.sp) - 1));
-    // the value runs to its own closer: an invoke or block closer before it is its text, as tool_dsml reads it
-    const end = std.mem.indexOfPos(u8, text, from, d.sp.param_close);
+    const end = d.scan.end(text, d.sp);
     const e = end orelse {
         const raw_end = text.len - closerTail(text[@min(d.from, text.len)..], d.sp);
         const safe_end = if (d.typed or d.inferred or raw_end <= d.value_sent) raw_end else d.value_sent + @import("tool_stream_utf8.zig").completePrefix(text[d.value_sent..raw_end]);
@@ -275,11 +284,6 @@ fn tagAt(text: []const u8, i: usize, tag: []const u8) Tag {
 fn has(text: []const u8, from: usize, at: usize, end: usize, tag: []const u8) bool {
     const lo = @max(from, at -| (tag.len - 1));
     return lo < end and std.mem.indexOf(u8, text[lo..end], tag) != null;
-}
-
-/// The longest closer a value watches for.
-fn longest(sp: *const tool_dsml.Spelling) usize {
-    return @max(sp.param_close.len, @max(sp.invoke_close.len, sp.close.len));
 }
 
 /// How many bytes at the end of a value could begin one of the closers it watches for.
