@@ -73,6 +73,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GEMMA4_ARGMAX_GRAPH", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (1 puts a greedy round's argmax in the target graph; default 1)" },
     .{ .name = "TF_GEMMA4_V_ONLY", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (1: V-only global pages)" },
     .{ .name = "TF_MINIMAX_Q8_GROUPED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 groups MiniMax-M3's 8-bit decode experts; default 0)" },
+    .{ .name = "TF_THOR_QSA_SELECT", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in Thor sm_110a tcgen05 QSA block scores and Top-512 radix selector)" },
     .{ .name = "TF_THOR_UNION", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in Thor sm_110 262K sparse block-union pre-pass)" },
     .{ .name = "TF_THOR_VL1_MASK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in Thor sm_110 bit-exact speculative dead-row MoE pick mask)" },
     .{ .name = "XPU_A8_BITS", .scope = .xpu, .kind = .bit_width, .forms = "4 or 8" },
