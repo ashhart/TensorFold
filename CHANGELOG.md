@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- LTX-2: add RoPE dimension and bounds validation guards (closes #6719).
+
 - Core: vectorize Tekken, SentencePiece, UMT5 scanning and batched token-stream digests.
 
 - Server/Core: accelerate stream-tool scanning, OCR query decoding, and cut-argument string recovery.
