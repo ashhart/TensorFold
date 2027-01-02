@@ -22,6 +22,7 @@ pub fn expertUnit(format: @import("config.zig").Format) u32 {
     return switch (format) {
         .exl3 => 128,
         .release_fp8 => 64,
+        .oqh => 256,
     };
 }
 

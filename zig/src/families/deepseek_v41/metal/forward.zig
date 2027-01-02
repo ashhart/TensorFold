@@ -208,6 +208,8 @@ fn engram(x: *const Ctx, e: mtl.ComputeEncoder, b: *const Bufs, l: *const weight
         try x.x3ProjWave(e, v, b.emb, b.ekv, false);
     } else if (bf16) |v| {
         try g.mv(&x.p.glue, e, b.emb, v.w, b.ekv, x.rows, v.k, v.n, false);
+    } else if (w.wkv.mxfp8) {
+        try pipelines.oqh.aux(x.p.oqh, e, b.emb, w.wkv.w, w.wkv.s, b.ekv, x.rows, 0, w.wkv.k, w.wkv.n);
     } else {
         // the projection on the MMA tile at the rows it takes (the same bits), else on the row kernel
         const t = pipelines.fp8_tile;
@@ -391,7 +393,7 @@ fn encodeRange(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs, l
     for (lo..hi) |i| {
         const w = &m.layers[i];
         const a = i % 2;
-        const can_layer = can_fuse and w.x3 == null and w.tfq6 == null;
+        const can_layer = can_fuse and w.x3 == null and w.tfq6 == null and w.oqh_experts == null;
         const fuse_next = can_layer and i + 1 < hi and std.mem.indexOfScalar(u32, c.engram_layers.items(), m.layers[i + 1].layer) == null;
         const fuse_head = can_layer and run_head and hi == m.layers.len and i + 1 == hi;
         const next: ?@import("moe.zig").NextPre = if (fuse_next)

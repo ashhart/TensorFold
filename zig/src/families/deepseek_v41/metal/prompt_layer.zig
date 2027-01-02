@@ -61,7 +61,7 @@ pub const Px = struct {
 
     /// A dense FP8 projection by the prompt MMA tiles (each row's bits equal the decode row kernel's).
     pub fn proj(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, rows: u32) !void {
-        // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
+        if (w.oqh) |mat| return pipelines.oqh.dense(x.p.oqh, e, mat, in, out, rows, false);
         if (w.n == 0) return error.UnwiredExl3Projection;
         try mma.encode(&x.p.mma, e, cv(mma.Ref, in), cv(mma.Ref, w.w), cv(mma.Ref, w.s), cv(mma.Ref, out), .{ .k = w.k, .n = w.n, .rows = rows, .out = .bf16 });
     }
@@ -155,7 +155,7 @@ pub fn publish(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, io:
 
 /// q for rows [o, b), window keys for [k, b) through the linear window, compressor, indexer, attention, output.
 fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows: Rows) !void {
-    if (x.stop == .none and w.x3 == null) return fast.attentionFast(x, e, w, rows);
+    if (x.stop == .none and w.x3 == null and w.wq_a.oqh == null) return fast.attentionFast(x, e, w, rows);
     const c = x.c;
     const s = x.s;
     const gp = &x.p.glue;
@@ -175,7 +175,7 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     const g0 = @max(k -| back, rows.wmin);
     if (k > g0) g.scatter(gp, e, plus(whole(region.window), @as(usize, g0 % nw) * D * 2), s.lin, s.metaAt(s.rec.iota + back + g0 - x.a), k - g0, D * 2, 1);
     e.barrier();
-    try x.lin(e, x.at(s.hq, k, 2 * H), w, .wkv, x.at(s.kv, k, 2 * D), nk);
+    try x.lin(e, x.at(if (w.wq_a.oqh != null) s.hn else s.hq, k, 2 * H), w, .wkv, x.at(s.kv, k, 2 * D), nk);
     e.barrier();
     g.rmsnorm(gp, e, x.at(s.kv, k, 2 * D), w.kv_norm, if (fast.hasFusedNorm(x)) x.at(s.kvr, k, 2 * D) else x.at(s.kvn, k, 2 * D), nk, D, c.eps);
     e.barrier();
@@ -193,13 +193,12 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
     } else e.barrier();
     try cut(x, .kv);
     if (no == 0) return;
-    // q: wq_a, q_norm, wq_b and RoPE on each head's last 64 dims
-    try x.lin(e, x.at(s.hq, o, 2 * H), w, .wq_a, x.at(s.qa, o, 2 * c.q_lora), no);
+    try x.lin(e, x.at(if (w.wq_a.oqh != null) s.hn else s.hq, o, 2 * H), w, .wq_a, x.at(s.qa, o, 2 * c.q_lora), no);
     e.barrier();
     try cl.normq(x.p, e, x.at(s.qa, o, 2 * c.q_lora), w.q_norm, x.at(s.qr, o, 2 * c.q_lora), x.at(s.qrq, o, 2 * c.q_lora), no, c.q_lora, c.eps);
     e.barrier();
     const QH = c.heads * D;
-    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .wq_b, if (fast.hasFusedNorm(x)) x.at(s.qrope, o, 2 * QH) else x.at(s.q, o, 2 * QH), no);
+    try x.lin(e, x.at(if (w.wq_b.oqh != null) s.qr else s.qrq, o, 2 * c.q_lora), w, .wq_b, if (fast.hasFusedNorm(x)) x.at(s.qrope, o, 2 * QH) else x.at(s.q, o, 2 * QH), no);
     e.barrier();
     try fast.ropeDirectFast(x, e, x.at(s.q, o, 2 * QH), x.at(s.qrope, o, 2 * QH), x.rec(pos, o), table, no, c.heads, D);
     e.barrier();
@@ -232,6 +231,7 @@ pub fn attnCoreAndOut(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Lay
 
 /// The release's bf16 linear `f` (comp_wkv, comp_wgate, ix_wk) of `rows` rows, or an EXL3 pack's trellis group of it.
 fn half(x: *const Px, e: mtl.ComputeEncoder, in: Ref, w: *const weights.Layer, comptime f: []const u8, out: Ref, rows: u32, k: u32, n: u32, f32_out: bool) !void {
+    if (comptime std.mem.eql(u8, f, "ix_wk")) if (w.ix_wk_oqh) |mat| return pipelines.oqh.dense(x.p.oqh, e, mat, in, out, rows, f32_out);
     if (w.x3) |*m| if (@field(m.m, f)) |gx| return x.x3Proj(e, gx, in, out, rows, f32_out);
     return x.mv(e, in, @field(w, f) orelse return error.MissingProjection, out, rows, k, n, f32_out);
 }
@@ -284,7 +284,7 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
     const s = x.s;
     const n = x.b - o;
     const IX = c.index_heads * c.index_dim;
-    try x.lin(e, x.at(s.qrq, o, 2 * c.q_lora), w, .ix_wq_b, if (fast.hasFusedNorm(x)) x.at(s.ixqr, o, 2 * IX) else x.at(s.ixq, o, 2 * IX), n);
+    try x.lin(e, x.at(if (w.wq_b.oqh != null) s.qr else s.qrq, o, 2 * c.q_lora), w, .ix_wq_b, if (fast.hasFusedNorm(x)) x.at(s.ixqr, o, 2 * IX) else x.at(s.ixq, o, 2 * IX), n);
     try x.mv(e, x.at(s.hn, o, 2 * c.hidden), w.ix_wp.?, x.at(s.ixw, o, 2 * c.index_heads), n, c.hidden, c.index_heads, false);
     e.barrier();
     try fast.ropeDirectFast(x, e, x.at(s.ixq, o, 2 * IX), x.at(s.ixqr, o, 2 * IX), x.rec(s.rec.pos, o), x.table(w.layer), n, c.index_heads, c.index_dim);
@@ -337,7 +337,7 @@ pub fn moeSeq(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u
     const H = c.hidden;
     const W = c.expert_width;
     const K = c.topk;
-    if (x.stop == .none and !x.expert_loop and w.x3 == null and w.tfq6 == null) return fast.moeFast(x, e, w, o);
+    if (x.stop == .none and !x.expert_loop and w.x3 == null and w.tfq6 == null and w.oqh_experts == null) return fast.moeFast(x, e, w, o);
     const hn2 = x.at(s.hn2, o, 2 * H);
     try x.mv(e, hn2, w.gate_w, x.at(s.logits, o, 4 * c.experts), R, H, c.experts, true);
     e.barrier();
@@ -346,7 +346,9 @@ pub fn moeSeq(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u
     try cut(x, .route);
     ex.use(e, w.backing());
     if (w.x3) |*m| return moeExl3(x, e, m, o);
-    if (w.tfq6) |*m| {
+    if (w.oqh_experts) |mats| {
+        try pipelines.oqh.routed(x.p.oqh, e, mats, hn2, x.at(s.picks, o, 4 * K), x.at(s.wts, o, 4 * K), s.act, s.eout, x.at(s.yr, o, 4 * H), R, K, H, W, c.swiglu_limit, c.experts);
+    } else if (w.tfq6) |*m| {
         try cl.actqRows(x.p, e, hn2, x.at(s.hq2, o, 2 * H), R, H);
         e.barrier();
         try expertsTfq6(x, e, o, m);
@@ -361,12 +363,12 @@ pub fn moeSeq(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, o: u
         }
     }
     try cut(x, .experts);
-    try x.proj(e, x.at(s.hq2, o, 2 * H), w.shared[0], x.at(s.sg, o, 2 * W), R);
-    try x.proj(e, x.at(s.hq2, o, 2 * H), w.shared[2], x.at(s.su, o, 2 * W), R);
+    try x.proj(e, if (w.oqh_experts != null) hn2 else x.at(s.hq2, o, 2 * H), w.shared[0], x.at(s.sg, o, 2 * W), R);
+    try x.proj(e, if (w.oqh_experts != null) hn2 else x.at(s.hq2, o, 2 * H), w.shared[2], x.at(s.su, o, 2 * W), R);
     e.barrier();
     cl.swiglu(x.p, e, x.at(s.sg, o, 2 * W), x.at(s.su, o, 2 * W), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R * W, c.swiglu_limit);
     e.barrier();
-    try x.proj(e, x.at(s.sactq, o, 2 * W), w.shared[1], x.at(s.sout, o, 2 * H), R);
+    try x.proj(e, x.at(if (w.oqh_experts != null) s.sact else s.sactq, o, 2 * W), w.shared[1], x.at(s.sout, o, 2 * H), R);
     e.barrier();
     cl.join(x.p, e, x.at(s.yr, o, 4 * H), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), R * H);
     e.barrier();

@@ -71,12 +71,13 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
             }
         }
     }
+    const input = if (w.wq_a.oqh != null) s.hn else s.hq;
     if (!batched) {
         if (x.p.fp8_dec != null and w.x3 == null) {
-            try x.projDual(e, s.hq, ctx_.fp8Of(w, .wq_a) orelse return error.MissingProjection, s.qa, ctx_.fp8Of(w, .wkv) orelse return error.MissingProjection, s.kv);
+            try x.projDual(e, input, ctx_.fp8Of(w, .wq_a) orelse return error.MissingProjection, s.qa, ctx_.fp8Of(w, .wkv) orelse return error.MissingProjection, s.kv);
         } else {
-            try x.linWave(e, s.hq, w, .wq_a, s.qa);
-            try x.linWave(e, s.hq, w, .wkv, s.kv);
+            try x.linWave(e, input, w, .wq_a, s.qa);
+            try x.linWave(e, input, w, .wkv, s.kv);
         }
         if (kv_src) try compressIn(x, e, w, ratio);
     }
@@ -129,14 +130,15 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
     e.barrier();
     if (fin) |m| f.mixFinish(&x.p.fused, e, m, R);
     // wq_b (+ ix_wq_b) by `proj`, then RoPE: the fused FP8 kernels' trees change with the row count (#11182)
+    const query = if (w.wq_b.oqh != null) s.qr else s.qrq;
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (ix_src and x.p.fp8_dec != null and w.x3 == null) {
-        try x.projDual(e, s.qrq, ctx_.fp8Of(w, .wq_b) orelse return error.MissingProjection, s.q, ctx_.fp8Of(w, .ix_wq_b) orelse return error.MissingProjection, s.ixq);
+        try x.projDual(e, query, ctx_.fp8Of(w, .wq_b) orelse return error.MissingProjection, s.q, ctx_.fp8Of(w, .ix_wq_b) orelse return error.MissingProjection, s.ixq);
     } else if (if (ix_src) qrqWave(x, w) else null) |wave| {
         try x.x3ProjWaveBatch(e, &wave, false);
     } else {
-        try x.linWave(e, s.qrq, w, .wq_b, s.q);
-        if (ix_src) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
+        try x.linWave(e, query, w, .wq_b, s.q);
+        if (ix_src) try x.linWave(e, query, w, .ix_wq_b, s.ixq);
     }
     if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
     e.barrier();
@@ -144,7 +146,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
     if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
     if (kv_src) {
         const wk: ?weights.X3Matrix = if (w.x3) |*m| m.m.ix_wk else null;
-        if (wk) |v| try x.x3Proj(e, v, s.latn, s.ik, false) else {
+        if (w.ix_wk_oqh) |mat| try pipelines.oqh.dense(x.p.oqh, e, mat, s.latn, s.ik, R, false) else if (wk) |v| try x.x3Proj(e, v, s.latn, s.ik, false) else {
             const iwk = w.ix_wk orelse return error.MissingProjection;
             try g.mv(gp, e, s.latn, iwk, s.ik, R, D, c.index_dim, false);
         }
@@ -264,6 +266,11 @@ pub fn output(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
     const ol = c.o_lora;
     try f.actq(&x.p.fused, e, cv(f.Ref, s.o), cv(f.Ref, s.oq), g.Strides{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
     e.barrier();
+    if (w.wo_a_bf16) |a| {
+        try pipelines.oqh.aux(x.p.oqh, e, s.oq, a, a, s.ob, R, G, kg, ol);
+        e.barrier();
+        return x.linWave(e, s.ob, w, .wo_b, s.aout);
+    }
     if (w.x3) |*m| {
         // an EXL3 pack holds each group of wo_a as its own matrix: one launch a group, its input and output R rows on
         if (batchable(x) and G <= 8) {

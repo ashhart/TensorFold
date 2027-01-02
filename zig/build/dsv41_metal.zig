@@ -252,6 +252,9 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const pkg_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
     test_step.dependOn(&pkg_run.step);
     b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal: the package's host checks alone, no device run").dependOn(&pkg_run.step);
+    const oqh_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "oQh", "grouped wo_a" } }));
+    oqh_run.has_side_effects = true; // a device run: never cached
+    b.step("test-dsv41-oqh-contract", "DeepSeek-V4.1 Metal: oQh v2 kernels against the float64 contract reference, controls planted").dependOn(&oqh_run.step);
     const published = b.addRunArtifact(b.addTest(.{
         .root_module = p.pkg,
         .filters = &.{"published admission:"},

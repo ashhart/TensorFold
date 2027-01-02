@@ -208,7 +208,8 @@ pub const Scratch = struct {
         s.xnax_ind = s.xcodes;
         s.xscales = L.take(s, &off, xb[2]);
         s.xdq = L.take(s, &off, xb[5]);
-        s.moe_scratch = .{ .act_bytes = P * W * 2, .eout_bytes = P * H * 2 };
+        const pair_bytes: usize = if (c.format == .oqh) 4 else 2;
+        s.moe_scratch = .{ .act_bytes = P * W * pair_bytes, .eout_bytes = P * H * pair_bytes };
         s.act = L.take(s, &off, s.moe_scratch.act_bytes);
         s.eout = L.take(s, &off, s.moe_scratch.eout_bytes);
         s.yr = L.take(s, &off, R * H * 4);
