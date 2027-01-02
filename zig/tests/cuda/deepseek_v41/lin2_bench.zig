@@ -220,9 +220,9 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels, reps_arg: ?[]const u8) !void {
     };
     check.pass("lin2 linear2: {d} launches equal to linear_kernel byte for byte", .{cases});
 
-    // -- bits: dense3, every width, (WK, MINB) instance, one and four k splits -------------------------------------
+    // -- bits: dense3, every lin2 width (K2=16 has no lin2 program: dense3-k16 checks it), one and four k splits --
     cases = 0;
-    for (dense.dense3_k2s) |k2| for (dense.lanes_cfgs) |c| for ([_][3]usize{ .{ 2048, 1024, 1 }, .{ 4096, 512, 4 } }) |sh| {
+    for (dense.lin2_k2s) |k2| for (dense.lanes_cfgs) |c| for ([_][3]usize{ .{ 2048, 1024, 1 }, .{ 4096, 512, 4 } }) |sh| {
         const wk: usize = c[0];
         const per_warp = sh[0] / 16 / sh[2] / wk;
         if ((sh[0] / 16) % (sh[2] * wk) != 0 or per_warp % dense.groupSteps(k2) != 0) continue;
@@ -240,7 +240,7 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels, reps_arg: ?[]const u8) !void {
     // -- bits: the cluster reduction, every width and (WK, MINB), split counts 2 / 4 / 8, 1-32 rows -----------------
     cases = 0;
     const cl_rows = [_]usize{ 1, 6, 12, 16, 17, 24, 29, 32 };
-    for (dense.dense3_k2s) |k2| for (dense.lanes_cfgs) |c| for ([_][3]usize{ .{ 2048, 1024, 2 }, .{ 4096, 512, 4 }, .{ 4096, 1024, 8 } }) |sh| {
+    for (dense.lin2_k2s) |k2| for (dense.lanes_cfgs) |c| for ([_][3]usize{ .{ 2048, 1024, 2 }, .{ 4096, 512, 4 }, .{ 4096, 1024, 8 } }) |sh| {
         const wk: usize = c[0];
         const per_warp = sh[0] / 16 / sh[2] / wk;
         if ((sh[0] / 16) % (sh[2] * wk) != 0 or per_warp == 0 or per_warp % dense.groupSteps(k2) != 0) continue;

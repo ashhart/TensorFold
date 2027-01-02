@@ -45,7 +45,7 @@ pub fn strides(k: usize, k2: u32) [2]i64 {
 pub const max_seg = 8; // x3seg.cu MAXSEG
 pub const rows_max = 128; // fused_proj.ROWS / dense3.ROWS: rows a launch
 pub const x3seg_k2s = [_]u32{ 4, 6, 8, 10, 12, 16 };
-pub const dense3_k2s = [_]u32{ 4, 6, 8, 10, 12 };
+pub const dense3_k2s = [_]u32{ 4, 6, 8, 10, 12, 16 };
 
 /// fused_proj.Seg: one projection as the kernel sees it, and where its output goes (buffer `out`, column `col`).
 pub const Seg = struct {
@@ -246,6 +246,7 @@ pub const lin2Mode = lin2.lin2Mode;
 pub const lin2ModeWk = lin2.lin2ModeWk;
 pub const twoTile = lin2.twoTile;
 pub const Lin2 = lin2.Lin2;
+pub const lin2_k2s = lin2.lin2_k2s; // dense3 widths with lin2 programs (no 16)
 
 /// x3seg's (WK, MINB) instances (TF_SEG_WIDTH: WK 8 takes any minb) and dense3's (TF_D3_WIDTH).
 pub const seg_cfgs = [_][2]u32{ .{ 4, 3 }, .{ 4, 2 }, .{ 8, 1 } };
@@ -407,9 +408,10 @@ pub const Ops = struct {
         }
         const cfg = ci orelse return error.Unsupported;
         var f = o.f.lanes[ki][cfg];
+        const lki = std.mem.indexOfScalar(u32, &lin2.lin2_k2s, k2);
         const width_ok = if (o.f.lin2) |l2| (if (wk == 8) l2.mode.wk8 else l2.mode.wk4) else false;
         // TF_DSV41_LIN2_CLUSTER: a column block's split programs in one cluster, partials reduced in shared memory
-        if (o.f.lin2) |l2| if (l2.mode.cluster) if (clusterSplits(tab, M)) |sk| {
+        if (lki) |li| if (o.f.lin2) |l2| if (l2.mode.cluster) if (clusterSplits(tab, M)) |sk| {
             const two = twoTile(M);
             if (!two or (l2.mode.lanes and width_ok)) {
                 const j: usize = (if (two) @as(usize, 2) else 0) + @intFromBool(wk == 8);
@@ -420,11 +422,11 @@ pub const Ops = struct {
                 a.add(@backingInt(y_dtype));
                 a.add(int(M));
                 const shared = redSmem(wk, M) + 16 * t * 128 * 4;
-                return cuda.launch.launch(l2.lanesc[ki][j], .{ .grid = .{ .x = dim(programs), .y = 1, .z = 1 }, .block = .{ .x = dim(wk * 32) }, .shared = dim(shared), .cluster = .{ .x = sk, .y = 1, .z = 1 }, .pdl = pdl }, o.s, &a);
+                return cuda.launch.launch(l2.lanesc[li][j], .{ .grid = .{ .x = dim(programs), .y = 1, .z = 1 }, .block = .{ .x = dim(wk * 32) }, .shared = dim(shared), .cluster = .{ .x = sk, .y = 1, .z = 1 }, .pdl = pdl }, o.s, &a);
             }
         };
-        if (o.f.lin2) |l2| if (l2.mode.lanes and twoTile(M) and width_ok) {
-            f = l2.lanes[ki][if (wk == 8) 1 else 0]; // TF_DSV41_LIN2: the same programs, one pass over the weights
+        if (lki) |li| if (o.f.lin2) |l2| if (l2.mode.lanes and twoTile(M) and width_ok) {
+            f = l2.lanes[li][if (wk == 8) 1 else 0]; // TF_DSV41_LIN2: the same programs, one pass over the weights
         };
         try o.tableLaunch(f, tab, y_dtype, M, programs, wk, pdl);
     }
@@ -557,4 +559,17 @@ test "TF_DSV41_LIN2_CLUSTER: the reader, and the launches the cluster variant ta
     try t.expectEqual(@as(?u32, null), clusterSplits(tab, 8));
     for (&tab.s) |*x| x.SK = 16; // past the portable cluster size
     try t.expectEqual(@as(?u32, null), clusterSplits(tab, 8));
+}
+
+test "dense3 K2=16 uses single-step load groups and builds valid segment layouts" {
+    const t = std.testing;
+    try t.expectEqual(@as(usize, 1), groupSteps(16));
+    try t.expect(std.mem.indexOfScalar(u32, &dense3_k2s, 16) != null);
+    try t.expect(std.mem.indexOfScalar(u32, &lin2.lin2_k2s, 16) == null);
+    try t.expectEqual([2]i64{ 512, 512 * 256 }, strides(4096, 16));
+    const segs = [_]Seg{.{ .k = 4096, .n = 512, .k2 = 16, .sk = 4, .wk = 4 }};
+    const lay = try layout(&segs, 4);
+    try t.expectEqual(@as(usize, 1), lay.n_launches);
+    try t.expectEqual(@as(u32, 16), lay.launches[0].k2);
+    try t.expectEqual(@as(usize, 16), lay.launches[0].programs);
 }
