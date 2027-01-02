@@ -54,6 +54,40 @@ test "safetensors shared: inconsistent ranges and oversized dimensions have one 
     }
 }
 
+test "safetensors shared: trailing JSON token takes precedence over an unsupported dtype" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const json = "{\"w\":{\"dtype\":\"UNKNOWN\",\"shape\":[],\"data_offsets\":[0,1]}}";
+    try std.testing.expectError(error.UnsupportedDType, st.parseHeader(mem, json, 1));
+    try std.testing.expectError(error.BadDType, ck.parseHeader(mem, 0, try image(mem, json, 1)));
+    try std.testing.expectError(error.SyntaxError, st.parseHeader(mem, json ++ " {}", 1));
+    try std.testing.expectError(error.BadHeader, ck.parseHeader(mem, 0, try image(mem, json ++ " {}", 1)));
+}
+
+test "safetensors shared: a duplicate tensor name takes precedence over its unsupported dtype" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const json = "{\"w\":{\"dtype\":\"UNKNOWN\"},\"\\u0077\":{}}";
+    try std.testing.expectError(error.DuplicateField, st.parseHeader(mem, json, 1));
+    try std.testing.expectError(error.BadHeader, ck.parseHeader(mem, 0, try image(mem, json, 1)));
+}
+
+test "safetensors shared: an invalid tensor value does not hide duplicate keys" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const cases = [_][]const u8{
+        "{\"w\":[{\"x\":0,\"x\":1}]}",
+        "{\"w\":[],\"other\":{\"extra\":{\"x\":0,\"x\":1}}}",
+    };
+    for (cases) |json| {
+        try std.testing.expectError(error.DuplicateField, st.parseHeader(mem, json, 1));
+        try std.testing.expectError(error.BadHeader, ck.parseHeader(mem, 0, try image(mem, json, 1)));
+    }
+}
+
 test "safetensors shared: valid dtype and shape sweeps preserve tensor bytes names order and roles" {
     const dtypes = [_][]const u8{ "BOOL", "U8", "I8", "U16", "I16", "BF16", "F16", "U32", "I32", "F32", "U64", "I64", "F64", "F8_E4M3", "F8_E5M2", "F8_E8M0" };
     for (dtypes) |dt| for (0..9) |rows| for (0..5) |rank| {
