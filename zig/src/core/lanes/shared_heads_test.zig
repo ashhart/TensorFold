@@ -115,6 +115,17 @@ test "drafter shared prices: shared_most holds heads to rounds of that many stre
     for (fixed.heads) |n| try t.expect(n > 0);
 }
 
+test "drafter shared prices: a lane depth that the drafter cannot hold leaves shared_most" {
+    for ([_]bool{ true, false }) |heads| {
+        const most: u32 = if (heads) 2 else 1; // a drafter that drafts only alone serves 1
+        const m: lanes.Model = .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .speculate = true, .drafts = 4, .shared_heads = heads, .shared_most = most, .lane_depth = 3 };
+        var cfg = try lanes.Config.init(a, m, 8, 7);
+        defer cfg.deinit(a);
+        try t.expectEqual(@as(u32, if (heads) 3 else 0), cfg.k.lane_depth);
+        try t.expectEqual(if (heads) 0 else most, cfg.shared_most);
+    }
+}
+
 test "drafter shared prices: a stream opening ahead of rounds past shared_most asks for no first drafts" {
     for ([_]u32{ 2, 0 }) |most| {
         const m: lanes.Model = .{ .exact_width = 8, .hidden_rows = true, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 4, .allocate_shared_drafts = true, .shared_most = most };
