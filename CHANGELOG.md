@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: wire GB10 WFE waits and eliminate DSV4.1 greedy pinned double-copy
+
 Serve Agnes 3.1 Pro with its DFlash2 drafter on Flash Next Metal.
 
 Make the Flash Next PDL source host gate and disassembler fixtures portable to Windows.
