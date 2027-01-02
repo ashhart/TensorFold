@@ -265,7 +265,7 @@ pub const Buffers = struct {
             rows * c.i_heads * c.i_dim * 2,   partial_rows * HL * lw * 4, partial_rows * HL * 4,
             partial_rows * HL * 4,
             4, // dummy
-            @min(seg, sparse.select_rows) * np_max * 4,
+            sparse.scoreRoom(seg, np_max) * 4,
             sel.bytes, // ls: the list rows, and on a decode's buffers its select's bit words
             rows * sparse.select_list * 4,
             (if (prefill) rows + s.world else rows) * (c.i_topk / c.kpool) * 8, // pools; a split's equal blocks end at most world - 1 rows past them

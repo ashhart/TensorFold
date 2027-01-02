@@ -14,6 +14,17 @@ pub const select_list = 1024;
 pub const score_loop_from = 64;
 pub const score_loop = 32;
 pub const select_rows = 512;
+const score_cells = 1 << 27; // fp32 scores a launch aims at: 512 rows over 262,144 pools, 128 over 1,048,576
+
+/// Rows one score launch takes over `np` pools, in whole 64s: a row's scores and picks are its own in any block.
+pub fn blockRows(np: usize) usize {
+    return std.math.clamp(score_cells / @max(np, 1) / 64 * 64, 64, select_rows);
+}
+
+/// Scores a buffer holds for blocks of up to `rows` rows over any bucket up to `np` pools.
+pub fn scoreRoom(rows: usize, np: usize) usize {
+    return @max(@min(rows, 64) * np, @min(@min(rows, select_rows) * np, score_cells));
+}
 /// A row's token list: the 512 pools' tokens, then the incomplete pool's up to 3.
 pub const width = topk_pools * pool + pool - 1;
 
@@ -123,7 +134,7 @@ pub fn headScale(heads: usize) f32 {
     return @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(heads))));
 }
 
-/// The scratch of one selectTokens: scores fp32 [min(rows, 512)][np], and with np past select_list the list rows.
+/// The scratch of one selectTokens: scores fp32 (scoreRoom's), and with np past select_list the list rows.
 pub const Scratch = struct {
     scores: u64,
     ls: u64,
@@ -160,7 +171,7 @@ pub fn selectTokensProfile(set: glue.Set, ops: cuda.Module, stream: cuda.Stream,
     const prof = @import("cuda_prof.zig");
     try g.check();
     const np_max = poolBucket(host_pos, rows, np_max_cap, g);
-    const b = @min(rows, select_rows);
+    const b = @min(rows, blockRows(np_max));
     const loop: usize = if (rows >= score_loop_from) score_loop else 1;
     const add = try ops.function("tf_glm_add_i32");
     const per = if (split) |x| cdiv(rows, x.world) else rows;
@@ -253,6 +264,22 @@ test "sparse.py's sizing rules" {
     try std.testing.expectEqual(@as(usize, 2051), width);
     try std.testing.expectEqual(width, (Geometry{}).width());
     try std.testing.expectEqual(@as(f32, @floatCast(1.0 / 5.656854249492381)), headScale(32));
+}
+
+test "GLM index: blocks of score rows shrink past 262,144 pools, and every bucket's fits the buffer made for the window" {
+    for ([_]usize{ 1024, 65536, 262144 }) |np| try std.testing.expectEqual(@as(usize, 512), blockRows(np));
+    try std.testing.expectEqual(@as(usize, 128), blockRows(1 << 20));
+    try std.testing.expectEqual(@as(usize, 1 << 27), scoreRoom(2048, 1 << 20));
+    const full: Geometry = .{ .pool = 1, .topk = 2048 }; // a 1M window: its rows see a key more than they end at
+    for ([_]usize{ 262143, 262144, 524288, 1 << 20 }, [_]usize{ 512, 256, 128, 64 }) |end, rows|
+        try std.testing.expectEqual(rows, blockRows(poolBucket(end - 512, 512, (1 << 20) + 64, full)));
+    for ([_]usize{ 4096, 262144, 300000, 700000, 1 << 20, 1 << 22 }) |cap| for ([_]usize{ 1, 32, 64, 683, 2048 }) |rows| {
+        var pos: usize = 0;
+        while (pos + rows <= cap) : (pos += @max(1, cap / 61)) {
+            const np = poolBucket(pos, rows, cap, .{ .pool = 1, .topk = 2048 });
+            try std.testing.expect(@min(rows, blockRows(np)) * np <= scoreRoom(rows, cap));
+        }
+    };
 }
 
 test "GLM index: a decode select's scan covers the last row's pools in spans, and none when the merge takes rows whole" {
