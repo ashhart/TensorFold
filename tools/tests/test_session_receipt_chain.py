@@ -303,6 +303,29 @@ class SessionReceiptChainTests(unittest.TestCase):
             self.assertIn("ERROR:", got.stderr)
             self.assertNotIn("Traceback", got.stdout + got.stderr)
 
+    def test_document_nesting_limit_in_notes(self):
+        chain = _fixture()
+        # Chain, turns, turn and notes consume four levels. Quoted brackets do not count.
+        value = 'quoted "[' + '{"' * 256 + '\\'
+        for _ in range(252):
+            value = [value]
+        notes = chain["turns"][0]["notes"] = {"nested": value}
+        for flag in ("--check", "--head"):
+            result = self.run_cli(chain, flag)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        notes["nested"] = {"extra": value}
+        for flag in ("--check", "--head"):
+            result = self.run_cli(chain, flag)
+            self.assert_failure(result, "json", "document")
+            self.assertEqual(self.failures(result), [("document", "json", "JSON nesting too deep")])
+
+    def test_nesting_beyond_decoder_recursion_limit_fails_cleanly(self):
+        raw = "[" * 2000 + "]" * 2000
+        for flag in ("--check", "--head"):
+            result = self.run_cli(None, flag, raw=raw)
+            self.assert_failure(result, "json", "document")
+            self.assertNotIn("Traceback", result.stderr)
+
     def test_overflow_floats_refused_as_document_json(self):
         raws = []
         chain = _fixture()
