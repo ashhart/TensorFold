@@ -1,5 +1,7 @@
 //! A handoff's manifest: each layer's page rows (protocol 1, MCDMA's kv-handoff.md) or recurrent parts (protocol 2).
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadManifest);
 const wire = @import("wire.zig");
 const Allocator = std.mem.Allocator;
 
@@ -297,18 +299,15 @@ fn parseRecurrent(arena: Allocator, o: std.json.ObjectMap) Error!Layer {
 }
 
 fn asObject(v: std.json.Value) ?std.json.ObjectMap {
-    return if (v == .object) v.object else null;
+    return read.object(v) catch null;
 }
 
 fn int(o: std.json.ObjectMap, key: []const u8) Error!u64 {
-    const v = o.get(key) orelse return error.BadManifest;
-    if (v != .integer or v.integer < 0) return error.BadManifest;
-    return @intCast(v.integer);
+    return read.int(u64, o, key, .{ .min = 0 });
 }
 
 fn str(o: std.json.ObjectMap, key: []const u8) Error![]const u8 {
-    const v = o.get(key) orelse return error.BadManifest;
-    return if (v == .string) v.string else error.BadManifest;
+    return read.string(o, key);
 }
 
 test "a manifest writes byte for byte as json.dumps and parses back" {

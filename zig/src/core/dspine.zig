@@ -1,5 +1,7 @@
 //! DSpine (Tencent's code-bridge block drafter) for any backend: its config contract and the exact-sender table walk.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadDraftConfig);
 const bf16 = @import("bf16_round");
 
 /// The serial second pass's candidates a row (head_topk), as every backend's table fixes them.
@@ -42,34 +44,24 @@ pub fn declared(root: std.json.Value) bool {
 }
 
 fn object(o: std.json.ObjectMap, key: []const u8) !std.json.ObjectMap {
-    const v = o.get(key) orelse return error.BadDraftConfig;
-    return if (v == .object) v.object else error.BadDraftConfig;
+    return read.object(o.get(key) orelse return error.BadDraftConfig);
 }
 
 fn text(o: std.json.ObjectMap, key: []const u8, want: []const u8) !void {
-    const v = o.get(key) orelse return error.BadDraftConfig;
-    if (v != .string) return error.BadDraftConfig;
-    if (!std.mem.eql(u8, v.string, want)) return error.UnsupportedDraftConfig;
+    const s = try read.string(o, key);
+    if (!std.mem.eql(u8, s, want)) return error.UnsupportedDraftConfig;
 }
 
 fn flag(o: std.json.ObjectMap, key: []const u8, want: bool) !void {
-    const v = o.get(key) orelse return error.BadDraftConfig;
-    if (v != .bool) return error.BadDraftConfig;
-    if (v.bool != want) return error.UnsupportedDraftConfig;
+    if (try read.flag(o, key) != want) return error.UnsupportedDraftConfig;
 }
 
 fn int(o: std.json.ObjectMap, key: []const u8) !usize {
-    const v = o.get(key) orelse return error.BadDraftConfig;
-    if (v != .integer or v.integer <= 0) return error.BadDraftConfig;
-    return @intCast(v.integer);
+    return read.int(usize, o, key, .{ .min = 1 });
 }
 
 fn num(o: std.json.ObjectMap, key: []const u8) !f64 {
-    const v: f64 = switch (o.get(key) orelse return error.BadDraftConfig) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => return error.BadDraftConfig,
-    };
+    const v = try read.floatField(o, key);
     return if (std.math.isFinite(v) and v > 0) v else error.BadDraftConfig;
 }
 

@@ -1,5 +1,9 @@
 //! Muse-Glimmer-1.5-30B CUDA text configuration parser and hybrid geometry validator.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read_invalid = config_fields.Family(error.InvalidConfig);
+const read_missing = config_fields.Family(error.MissingField);
+const read_bad = config_fields.Family(error.BadConfig);
 
 pub const model_type = "muse_glimmer";
 pub const text_type = "muse_glimmer_text";
@@ -341,43 +345,27 @@ fn checkedU32(i: i64) !u32 {
 }
 
 fn optU32(o: std.json.ObjectMap, k: []const u8, default: u32) !u32 {
-    const v = o.get(k) orelse return default;
-    return switch (v) {
-        .null => default,
-        .integer => |i| checkedU32(i),
-        else => error.InvalidConfig,
-    };
+    return read_invalid.optInt(u32, o, k, .absent, .{ .min = 0, .max = std.math.maxInt(u32) }, default);
 }
 
 fn jsonStr(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
-    const v = o.get(k) orelse return null;
-    return if (v == .string) v.string else null;
+    return read_bad.optString(o, k);
 }
 
 fn jsonBool(o: std.json.ObjectMap, k: []const u8) bool {
-    const v = o.get(k) orelse return false;
-    return v == .bool and v.bool;
+    return read_bad.optFlag(o, k, .absent, false) catch false;
 }
 
 fn jsonUsize(o: std.json.ObjectMap, k: []const u8) ?usize {
-    const v = o.get(k) orelse return null;
-    return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else null,
-        else => null,
-    };
+    return read_bad.maybeInt(usize, o, k, .absent, .{ .min = 0 }) catch null;
 }
 
 fn needUsize(o: std.json.ObjectMap, k: []const u8) !usize {
-    return jsonUsize(o, k) orelse error.MissingField;
+    return read_missing.int(usize, o, k, .{ .min = 0 });
 }
 
 fn jsonNum(v: std.json.Value) !f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        .number_string => |s| std.fmt.parseFloat(f64, s) catch return error.BadConfig,
-        else => error.BadConfig,
-    };
+    return read_bad.float(v) catch if (v == .number_string) std.fmt.parseFloat(f64, v.number_string) catch return error.BadConfig else error.BadConfig;
 }
 
 fn needNum(o: std.json.ObjectMap, k: []const u8) !f64 {

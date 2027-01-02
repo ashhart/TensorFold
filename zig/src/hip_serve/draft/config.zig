@@ -1,5 +1,7 @@
 //! DFlash2's config.json for the HIP engine, validated against the target and the HIP tap ring.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadDraftConfig);
 
 /// Rows behind a stream's newest chunk the target's tap ring keeps: the drafter's window fits in them.
 pub const tap_window = 2048;
@@ -160,16 +162,12 @@ pub const Config = struct {
 
 /// A size, count or divisor: positive, so a zero can't reach a remainder or an empty allocation.
 fn int(o: std.json.ObjectMap, key: []const u8) !usize {
-    const v = try whole(o, key);
-    if (v == 0) return error.BadDraftConfig;
-    return v;
+    return read.int(usize, o, key, .{ .min = 1 });
 }
 
 /// A token id: any whole number.
 fn whole(o: std.json.ObjectMap, key: []const u8) !usize {
-    const v = o.get(key) orelse return error.BadDraftConfig;
-    if (v != .integer or v.integer < 0) return error.BadDraftConfig;
-    return @intCast(v.integer);
+    return read.int(usize, o, key, .{ .min = 0 });
 }
 
 /// A norm epsilon or a RoPE base: positive and nonzero as an f32, so no zero, sign or infinity reaches the kernels.
@@ -182,13 +180,9 @@ fn positive(o: std.json.ObjectMap, key: []const u8) !f32 {
 }
 
 fn num(o: std.json.ObjectMap, key: []const u8) !f64 {
-    return number(o.get(key) orelse return error.BadDraftConfig);
+    return read.floatField(o, key);
 }
 
 fn number(v: std.json.Value) !f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadDraftConfig,
-    };
+    return read.float(v);
 }
