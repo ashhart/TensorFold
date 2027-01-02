@@ -214,6 +214,8 @@ pub const DfPipelines = struct {
     q8_nax_m4_f32: ?mtl.Pipeline = null,
     q4_quant: ?mtl.Pipeline = null,
     q4_nax_f32: ?mtl.Pipeline = null,
+    q4_nax_m2_f32: ?mtl.Pipeline = null,
+    q4_nax_m4_f32: ?mtl.Pipeline = null,
 
     pub const DispatchPipe = struct {
         pipe: mtl.Pipeline,
@@ -264,6 +266,27 @@ pub const DfPipelines = struct {
         return null;
     }
 
+    /// Selects the Q4_g64 SK=8 NAX lm_head M-tile height (0 when NAX is unavailable -> fallback).
+    pub fn selectQ4LmHeadBm(rows: u32, has_nax: bool) u32 {
+        if (!has_nax or rows == 0 or rows > 128) return 0;
+        if (rows > 32) return 64;
+        if (rows > 16) return 32;
+        return 16;
+    }
+
+    pub fn q4LmHeadPipeForRows(p: *const DfPipelines, rows: u32) ?DispatchPipe {
+        const want_bm = selectQ4LmHeadBm(rows, true);
+        if (want_bm == 0) return null;
+        if (want_bm >= 64) {
+            if (p.q4_nax_m4_f32) |pipe| return .{ .pipe = pipe, .threads = 256, .bm = 64 };
+        }
+        if (want_bm >= 32) {
+            if (p.q4_nax_m2_f32) |pipe| return .{ .pipe = pipe, .threads = 256, .bm = 32 };
+        }
+        if (p.q4_nax_f32) |pipe| return .{ .pipe = pipe, .threads = 256, .bm = 16 };
+        return null;
+    }
+
     fn optPipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) ?mtl.Pipeline {
         return mtl.Pipeline.init(dev, lib, name, false) catch null;
     }
@@ -295,6 +318,8 @@ pub const DfPipelines = struct {
             .q8_nax_m4_f32 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_m4_f32") else null,
             .q4_quant = if (use_nax) optPipe(dev, lib, "mg_q4g64_quant_packed") else null,
             .q4_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_f32") else null,
+            .q4_nax_m2_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_m2_f32") else null,
+            .q4_nax_m4_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_m4_f32") else null,
         };
     }
 
@@ -315,7 +340,8 @@ pub const DfPipelines = struct {
         const opt_pipes = [_]?mtl.Pipeline{
             p.q8_quant,       p.q8_nax_bf16,   p.q8_nax_f32,          p.q8_nax_gu_swiglu,
             p.q8_nax_m2_bf16, p.q8_nax_m2_f32, p.q8_nax_m2_gu_swiglu, p.q8_nax_m4_bf16,
-            p.q8_nax_m4_f32,  p.q4_quant,      p.q4_nax_f32,
+            p.q8_nax_m4_f32,  p.q4_quant,      p.q4_nax_f32,          p.q4_nax_m2_f32,
+            p.q4_nax_m4_f32,
         };
         for (opt_pipes) |mp| if (mp) |q| q.deinit();
     }
