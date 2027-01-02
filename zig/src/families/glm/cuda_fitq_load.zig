@@ -28,10 +28,14 @@ pub const Pack = struct {
     }
 
     pub fn record(p: *const Pack, name: []const u8) !*const Record {
-        return p.header.index().find(name) orelse {
-            std.log.warn("{s}: not in {s}", .{ name, v2.manifest_filename });
+        const idx = p.header.index();
+        if (idx.find(name)) |r| return r;
+        if (idx.skip(name)) |s| {
+            std.log.warn("{s}: the container skipped it, so no loader can read it: {s}", .{ name, s.why });
             return error.MissingTensor;
-        };
+        }
+        std.log.warn("{s}: not in {s}", .{ name, v2.manifest_filename });
+        return error.MissingTensor;
     }
 
     pub fn inputSigns(p: *Pack, r: *const Record, k: usize) ![]const u8 {
