@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen27(metal): pair two row blocks per weight read for 5-, 6-, and 8-bit weights
+
 perf(core,server): add zero-alloc FITQ JSON strings, SIMD URL checks, and stack direct-gather
 
 security(parsers): harden server, picture, tokenizer, checkpoint, and H3 parser bounds
