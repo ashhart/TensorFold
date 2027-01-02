@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk CUDA: add coherent PDL loads, direct GPU lane fork, and pinned boot loaders (#13130).
+
 - NemoChonk CUDA: accelerate head-screen scan, 4-stream cuBLAS overlap, and vision scratch reuse (#13129).
 
 - NemoChonk CUDA: add prefill/TP/vision/DSA-topk sm_90+ PDL, vectorized reductions, and register-cached LayerNorm (#13128).
