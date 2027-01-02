@@ -74,6 +74,7 @@ pub const Proj = struct {
     a: std.mem.Allocator,
     rig: rig_.Rig,
     which: Which,
+    pool: ?*k.LinuxPool = null,
     runs: usize = 0,
     f: ?Affine = null,
     l: k.Linear = undefined,
@@ -144,8 +145,8 @@ pub const Proj = struct {
         }
         switch (p.which) {
             .half => p.halfRows(),
-            .tail => try k.projectOn(p.l, p.xf, p.xs, shape.rows / 8 * 8, p.out, threads),
-            else => try k.projectOn(p.l, p.xf, p.xs, shape.rows, p.out, threads),
+            .tail => if (p.pool) |pool| try pool.projectOn(p.l, p.xf, p.xs, shape.rows / 8 * 8, p.out, threads) else try k.projectOn(p.l, p.xf, p.xs, shape.rows / 8 * 8, p.out, threads),
+            else => if (p.pool) |pool| try pool.projectOn(p.l, p.xf, p.xs, shape.rows, p.out, threads) else try k.projectOn(p.l, p.xf, p.xs, shape.rows, p.out, threads),
         }
         if (p.which == .writes) p.x[p.x.len - 1] ^= 1;
     }

@@ -46,6 +46,7 @@ pub const Norm = struct {
     a: std.mem.Allocator,
     rig: rig_.Rig,
     which: Which,
+    pool: ?*k.LinuxPool = null,
     runs: usize = 0,
     r: ?rows_.Rows = null,
     x: []u16 = &.{},
@@ -93,20 +94,20 @@ pub const Norm = struct {
         const threads = 1 + n.runs % @import("contract_projection.zig").thread_counts;
         n.runs += 1;
         switch (n.which) {
-            .norm => try k.rmsnormOn(n.x, n.w, r.eps, r.shape.rows, n.out, threads),
+            .norm => if (n.pool) |pool| try pool.rmsnormOn(n.x, n.w, r.eps, r.shape.rows, n.out, threads) else try k.rmsnormOn(n.x, n.w, r.eps, r.shape.rows, n.out, threads),
             .sanitize => {
                 const clean = n.scratch[0..n.x.len];
                 for (clean, n.x) |*v, h| v.* = if (std.math.isFinite(k.f32of(h))) h else 0;
-                try k.rmsnormOn(clean, n.w, r.eps, r.shape.rows, n.out, threads);
+                if (n.pool) |pool| try pool.rmsnormOn(clean, n.w, r.eps, r.shape.rows, n.out, threads) else try k.rmsnormOn(clean, n.w, r.eps, r.shape.rows, n.out, threads);
             },
             .in_place => {
-                try k.rmsnormOn(n.x, n.w, r.eps, r.shape.rows, n.out, threads);
+                if (n.pool) |pool| try pool.rmsnormOn(n.x, n.w, r.eps, r.shape.rows, n.out, threads) else try k.rmsnormOn(n.x, n.w, r.eps, r.shape.rows, n.out, threads);
                 @memcpy(n.x, n.out);
             },
             .shift => {
                 const shifted = n.scratch[0..width];
                 for (shifted, 0..) |*v, i| v.* = n.w[(i + 1) % width];
-                try k.rmsnormOn(n.x, shifted, r.eps, r.shape.rows, n.out, threads);
+                if (n.pool) |pool| try pool.rmsnormOn(n.x, shifted, r.eps, r.shape.rows, n.out, threads) else try k.rmsnormOn(n.x, shifted, r.eps, r.shape.rows, n.out, threads);
             },
             .bf16 => for (0..r.shape.rows) |row| {
                 const x = n.x[row * width ..][0..width];
