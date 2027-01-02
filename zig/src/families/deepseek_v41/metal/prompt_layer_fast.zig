@@ -86,7 +86,7 @@ pub fn ffnAndPostFast(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Lay
     const mix_f = [3]Ref{ x.at(io.pre_out, o, 16), x.at(s.mix_f[1], o, 16), x.at(s.mix_f[2], o, 64) };
     pf.postPrenormActq(p, e, cv(pf.Ref, x.at(s.aout, o, 2 * H)), cv(pf.Ref, x.at(io.x, o, 8 * H)), cv(pf.Ref, x.at(s.mix_a[1], o, 16)), cv(pf.Ref, x.at(s.mix_a[2], o, 64)), cv(pf.Ref, x.at(s.mix_a[0], o, 16)), cv(pf.Ref, w.ffn_norm), cv(pf.Ref, x.at(s.x1, o, 8 * H)), cv(pf.Ref, x.at(s.hn2, o, 2 * H)), cv(pf.Ref, x.at(s.hq2, o, 2 * H)), n, H, c.eps);
     e.barrier();
-    if (x.stop == .none and !x.expert_loop and w.x3 == null and w.tfq6 == null) {
+    if (x.stop == .none and !x.expert_loop and w.x3 == null and w.tfq6 == null and w.oqh_experts == null) {
         try moeAndPostFast(x, e, w, io, mix_f, o);
         return;
     }
@@ -494,9 +494,13 @@ pub fn encodeOutput(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer
     const ol = c.o_lora;
     try actqFast(x, e, x.at(s.o, o, 2 * c.heads * c.head_dim), s.oq, .{ .k = kg, .nb = R, .na = G, .sa = kg, .sb = c.heads * c.head_dim, .ta = R * kg, .tb = kg });
     e.barrier();
-    try encodeWoA(x, e, w, R, G, kg, ol);
-    if (w.x3 == null) e.barrier();
-    try actqFast(x, e, s.oa, s.ob, .{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
+    if (w.wo_a_bf16) |a| {
+        try pipelines.oqh.aux(x.p.oqh, e, s.oq, a, a, s.ob, R, G, kg, ol);
+    } else {
+        try encodeWoA(x, e, w, R, G, kg, ol);
+        if (w.x3 == null) e.barrier();
+        try actqFast(x, e, s.oa, s.ob, .{ .k = ol, .nb = R, .na = G, .sa = R * ol, .sb = ol, .ta = ol, .tb = G * ol });
+    }
     const aout = x.at(s.aout, o, 2 * c.hidden);
     e.barrier();
     try x.lin(e, s.ob, w, .wo_b, aout, R);

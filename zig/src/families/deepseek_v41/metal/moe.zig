@@ -40,6 +40,25 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
         separate.plan_256 = null;
         return encodeFused(x, e, w, separate, j, fin, next);
     }
+    if (w.oqh_experts) |mats| {
+        const s = x.s;
+        const R = x.rows;
+        const H = c.hidden;
+        const W = c.expert_width;
+        const cl = @import("calls.zig");
+        try g.mv(&x.p.glue, e, s.hn2, w.gate_w, s.logits, R, H, sh.experts, true);
+        try sharedUp(x, e, w, s.hn2);
+        e.barrier();
+        if (fin) |mix| f.mixFinish(&x.p.fused, e, mix, R);
+        g.route(sh.route, e, @import("non_bos_guard.zig").decode(x, w), R, sh.topk, c.routed_scale);
+        cl.swiglu(x.p, e, s.sg, s.su, s.sact, s.sactq, R * W, c.swiglu_limit);
+        e.barrier();
+        try sharedDown(x, e, w, s.sact);
+        try pipelines.oqh.routed(x.p.oqh, e, mats, s.hn2, s.picks, s.wts, s.act, s.eout, s.yr, R, sh.topk, H, W, c.swiglu_limit);
+        cl.join(x.p, e, s.yr, s.sout, s.mout, R * H);
+        e.barrier();
+        return cl.hcpost(x.p, e, s.mout, j.res, j.post, j.comb, j.out, R, H);
+    }
     if (w.x3) |*m| return @import("moe_exl3.zig").encode(x, e, w, m, sh, j, fin);
     if (w.tfq6) |*m| return @import("moe_tfq6.zig").encode(x, e, w, m, sh, j, fin);
     const s = x.s;
@@ -133,7 +152,7 @@ pub fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, i
     const s = x.s;
     const w1 = w.shared[0];
     const w3 = w.shared[2];
-    if (w1.w.buf.id != w3.w.buf.id or w1.s.buf.id != w3.s.buf.id) {
+    if (w1.oqh != null or w1.w.buf.id != w3.w.buf.id or w1.s.buf.id != w3.s.buf.id) {
         try x.proj(e, in, w1, s.sg, false);
         return x.proj(e, in, w3, s.su, false);
     }

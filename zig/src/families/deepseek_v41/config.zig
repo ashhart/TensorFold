@@ -47,12 +47,13 @@ pub const Rope = struct {
 /// The attention a layer runs: sliding window only, KV source + indexer, own indexer on a source's keys, or reuse.
 pub const Mode = enum { swa, full, reindex, reuse };
 
-/// How the checkpoint stores its weights: the EXL3 trellises or the release's own FP8 blocks and MXFP4 experts.
-pub const Format = enum { exl3, release_fp8 };
+/// Text projection storage; oQh uses mixed-width routed trellises and a separate auxiliary quantization map.
+pub const Format = enum { exl3, release_fp8, oqh };
 
 pub const Config = struct {
-    /// how the checkpoint stores its weights; the release's own format is admitted beside the EXL3 trellises
     format: Format = .exl3,
+    /// Packed words per 256 weights, one per routed layer, checked against both expert projections.
+    oqh_words: [64]u8 = @splat(0),
     /// true when backbone routed experts use TFQ shards alongside FP8 dense/shared and MXFP4 DSpark
     tfq6_moe: bool = false,
     vocab: u32 = 129280,
@@ -228,7 +229,8 @@ pub const Config = struct {
             .metadata => try requireMetadata(top, text),
             .shapes => c.format = try requireFormat(top),
         }
-        if (check != .shapes) try c.validateRelease();
+        if (check != .shapes or c.format == .oqh) try c.validateRelease();
+        if (c.format == .oqh) try @import("config_oqh.zig").require(&c, top);
         return c;
     }
 
@@ -436,6 +438,7 @@ pub fn tiny() Config {
 fn requireFormat(top: std.json.ObjectMap) !Format {
     const model = top.get("model_type") orelse return error.MissingField;
     if (model != .string or !std.mem.eql(u8, model.string, "deepseek_v41")) return error.UnsupportedCheckpoint;
+    if (top.contains("omlx_oqh")) return .oqh;
     const quant = top.get("quantization_config") orelse return error.MissingField;
     if (quant != .object) return error.BadConfig;
     const method = quant.object.get("quant_method") orelse return error.MissingField;

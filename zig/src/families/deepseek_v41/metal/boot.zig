@@ -120,6 +120,7 @@ pub const Boot = struct {
         const slots: u32 = if (tail) 1 else o.slots;
         const blocks = try blocksOf(c.dspark_block);
         c.dspark_block = blocks.wide;
+        try admission.checkVision(c, o.vision);
         admission.checkDrafts(c, o.drafts) catch |err| {
             std.log.err("dsv41 metal: DSpark drafts need mtp blocks with targets, routed experts and a block of 1-16;", .{});
             std.log.err("dsv41 metal: this {s} pack does not carry them: serve it with --no-drafts", .{@tagName(c.format)});

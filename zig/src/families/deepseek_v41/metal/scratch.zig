@@ -182,8 +182,9 @@ pub const Scratch = struct {
         for (&s.plan, [4]usize{ 12 * P, 4, 4 * P, 4 * P }) |*m, n| m.* = L.take(s, &off, n);
         s.xq = L.take(s, &off, R * H * 2);
         s.xqs = L.take(s, &off, R * H / 8);
-        s.act = L.take(s, &off, P * W * 2);
-        s.eout = L.take(s, &off, P * H * 2);
+        const pair_bytes: usize = if (c.format == .oqh) 4 else 2;
+        s.act = L.take(s, &off, P * W * pair_bytes);
+        s.eout = L.take(s, &off, P * H * pair_bytes);
         s.yr = L.take(s, &off, R * H * 4);
         inline for (.{ "sg", "su", "sact", "sactq" }) |f| @field(s, f) = L.take(s, &off, R * W * 2);
         s.fp8s = L.take(s, &off, fp8Scratch(c));

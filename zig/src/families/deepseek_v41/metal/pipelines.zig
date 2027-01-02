@@ -28,6 +28,7 @@ pub const fold = @import("fold.zig");
 pub const exl3 = @import("exl3_lane.zig");
 pub const Mode = exl3.Mode;
 pub const gate_fast = @import("gate_fast.zig");
+pub const oqh = @import("oqh.zig");
 pub const tfq6 = @import("moe_tfq6.zig");
 pub const topk_bounded = @import("topk_bounded.zig");
 
@@ -102,6 +103,7 @@ pub const Pipelines = struct {
     /// an EXL3 pack's projections, gate/up and routed experts; null for the release's format
     x3: ?exl3.Pipes,
     /// native Metal 4 TFQ routed MoE pipelines; null when no .tffp6 shards are present
+    oqh: ?oqh.Pipelines = null,
     tfq6: ?tfq6.Pipelines = null,
     fold: fold.Pipelines,
     gate_fast: gate_fast.Pipelines,
@@ -134,6 +136,8 @@ pub const Pipelines = struct {
         try check(c);
         var p: Pipelines = undefined;
         p.tfq6 = null;
+        p.oqh = if (c.format == .oqh) try oqh.Pipelines.load(device) else null;
+        errdefer if (p.oqh) |*o| o.deinit();
         p.fp8 = try fp8.Pipelines.load(device);
         errdefer p.fp8.deinit();
         p.tile = try fp8_tile.Pipelines.load(device);
@@ -240,6 +244,7 @@ pub const Pipelines = struct {
         p.fused.deinit();
         p.hc.deinit();
         if (p.x3) |*x| x.deinit();
+        if (p.oqh) |*o| o.deinit();
         if (p.tfq6) |*t| t.deinit();
         p.glue_k.deinit();
         p.fold.deinit();
