@@ -177,14 +177,14 @@ fn check(
     );
 }
 
-/// An EXL3 checkpoint's admission (exl3_admit.zig): one rank, its names, its bytes and one stream in `room`.
+/// An EXL3 checkpoint's admission (exl3_admit.zig): ranks, names, per-rank bytes and one stream in `room`.
 fn checkExl3(a: std.mem.Allocator, c: *const config.Config, text: []const u8, o: anytype, room: u64, host_kv: bool, problem: *[]const u8) Refused!void {
     const enabled = @import("sys").environment.read(bool, "TF_FLASHNEXT_HIP_EXL3", false) catch
         return refuse(a, problem, "TF_FLASHNEXT_HIP_EXL3 must be 0 or 1", .{});
     if (!enabled) return refuse(a, problem, "Flash Next EXL3 on HIP is unqualified; explicit TF_FLASHNEXT_HIP_EXL3=1 is required for checkpoint validation of FP16 expert activation arithmetic", .{});
     var missing: []const u8 = "";
-    const v = @import("exl3_admit.zig").admitWithKv(a, c, text, o.world, o.window, room, scratch_bytes, host_kv, &missing) catch |err| return switch (err) {
-        error.Exl3OneRank => refuse(a, problem, "Flash Next EXL3 on HIP serves on one GPU; serve without --tp", .{}),
+    const v = @import("exl3_admit.zig").admitRank(a, c, text, o.world, o.rank, o.window, room, scratch_bytes, host_kv, &missing) catch |err| return switch (err) {
+        error.UnevenSplit => refuse(a, problem, "--tp {d} does not split Flash Next EXL3's heads, experts, vocabulary and 128-wide blocks evenly", .{o.world}),
         error.MissingExl3Tensor => refuse(a, problem, "the EXL3 checkpoint's index lacks {s}", .{missing}),
         error.UnsupportedExl3Mtp => refuse(a, problem, "Flash Next EXL3 on HIP supports a single sparse-attention MTP layer", .{}),
         else => refuse(a, problem, "the EXL3 checkpoint's index is unreadable ({s})", .{@errorName(err)}),
@@ -192,9 +192,9 @@ fn checkExl3(a: std.mem.Allocator, c: *const config.Config, text: []const u8, o:
     if (!v.fits) return refuse(
         a,
         problem,
-        "Flash Next EXL3 holds {d:.2} GiB of weights ({d:.1} GiB of n-gram tables in host memory) and {d:.1} GiB of " ++
-            "scratch, of the {d:.2} GiB this card grants: a {d}-token window does not fit (at most {d}); lower --context",
-        .{ gibs(v.weights), gibs(v.host), gibs(scratch_bytes), gibs(room), o.window, v.most },
+        "Flash Next EXL3 on {d} rank(s) holds {d:.2} GiB of weights a rank ({d:.1} GiB of n-gram tables in host memory) " ++
+            "and {d:.1} GiB of scratch, of the {d:.2} GiB this card grants: a {d}-token window does not fit (at most {d}); lower --context",
+        .{ o.world, gibs(v.weights), gibs(v.host), gibs(scratch_bytes), gibs(room), o.window, v.most },
     );
 }
 

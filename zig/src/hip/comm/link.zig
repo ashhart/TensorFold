@@ -252,6 +252,18 @@ pub const Link = struct {
         try l.peer(0).read(std.mem.sliceAsBytes(out.items), null);
     }
 
+    /// Two-rank symmetric byte exchange over the sealed link: rank 0 writes then reads, rank 1 reads then writes.
+    pub fn exchangeBytes(l: *const Link, send_buf: []const u8, recv_buf: []u8) Error!void {
+        if (l.world != 2 or send_buf.len != recv_buf.len) return error.BadRank;
+        if (l.rank == 0) {
+            try l.peer(0).write(send_buf);
+            try l.peer(0).read(recv_buf, null);
+        } else {
+            try l.peer(0).read(recv_buf, null);
+            try l.peer(0).write(send_buf);
+        }
+    }
+
     /// A startup step: each follower's outcome to rank 0, rank 0's verdict to all; a rank whose link closed refuses.
     pub fn agree(l: *const Link, mine: agree_.Step, how: agree_.How) Error!agree_.Verdict {
         if (l.rank != 0) {

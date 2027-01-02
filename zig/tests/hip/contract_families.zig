@@ -24,6 +24,7 @@ pub const entries = [_]Entry{
     .{ .group = .muse_glimmer, .run = @import("contract_muse_glimmer.zig").run },
     .{ .group = .mg_attention, .run = @import("contract_mg_attn.zig").run },
     .{ .group = .muse_glimmer_vision, .run = @import("contract_muse_glimmer_vision.zig").run },
+    .{ .group = .p2p_comm, .run = @import("contract_p2p.zig").run },
 };
 
 comptime { // one entry a group, so `image <group>` never has to choose

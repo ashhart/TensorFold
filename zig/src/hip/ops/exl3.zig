@@ -10,13 +10,14 @@ const Matrix = quant.exl3.Matrix;
 
 const most_yz = @import("../launch.zig").most_yz;
 
-/// matmul(x, proj) on a trellis matrix: fp32 when `f32_out` (or x is fp16), else x's kind rounded once.
+/// matmul(x, proj) on a trellis matrix: fp32 when `f32_out` or `proj.partial` (or x is fp16), else x's kind.
 pub fn project(o: Ops, x: Tensor, proj: Projection, h: Matrix, m: usize, f32_out: bool) Error!Tensor {
-    if (m == 0 or h.experts != 1 or proj.partial or h.mul24 or h.packed_nb) return error.BadShape;
+    if (m == 0 or h.experts != 1 or h.mul24 or h.packed_nb) return error.BadShape;
     const k: usize = proj.k;
     const n: usize = proj.n;
     const xh = try o.arena.take(m * k * 2);
-    const kind: t.Kind = if (f32_out or x.kind != .bf16) .f32 else .bf16;
+    const wide = f32_out or proj.partial;
+    const kind: t.Kind = if (wide or x.kind != .bf16) .f32 else .bf16;
     const out: Tensor = .{ .ptr = try o.arena.take(m * n * kind.size()), .kind = kind };
     try launch.rotIn(o.l, x.ptr, @backingInt(x.kind), h.suh, xh, m, k, o.stream);
     if (m > 16) {
@@ -24,7 +25,7 @@ pub fn project(o: Ops, x: Tensor, proj: Projection, h: Matrix, m: usize, f32_out
     } else {
         try launch.linear(o.l, xh, launch.stored(h.trellis, h.halves, n), h.svh, out.ptr, @backingInt(kind), m, k, n, o.stream);
     }
-    if (f32_out or kind == x.kind or x.kind == .f32) return out;
+    if (wide or kind == x.kind or x.kind == .f32) return out;
     const narrow: Tensor = .{ .ptr = try o.arena.take(m * n * 2), .kind = x.kind };
     try o.cast(out, narrow, m * n);
     return narrow;
@@ -33,7 +34,7 @@ pub fn project(o: Ops, x: Tensor, proj: Projection, h: Matrix, m: usize, f32_out
 /// Batched single-expert trellis linear into strided fp32 `y` (`WK=4`, 0-ULP bit-exact with `routed`).
 pub fn sharedStrided(o: Ops, x: Tensor, proj: Projection, rows: usize, y: u64, y_stride: usize) Error!void {
     const h = proj.exl3 orelse return error.BadShape;
-    if (rows == 0 or h.experts != 1 or proj.partial or h.mul24 or h.packed_nb) return error.BadShape;
+    if (rows == 0 or h.experts != 1 or h.mul24 or h.packed_nb) return error.BadShape;
     const k: usize = proj.k;
     const n: usize = proj.n;
     const xh = try o.arena.take(rows * k * 2);
