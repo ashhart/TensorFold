@@ -13,6 +13,10 @@ const seconds = @import("cuda_engine.zig").seconds;
 const Ops = dense.dflash2_ops.Ops;
 const Inner = df.drafter.Drafter(lanes);
 const Buffer = cuda.DeviceBuffer;
+const Context = df.operators.Context;
+
+/// The blocks a timed pass stacks: a stream's alone, up to the most one pass takes.
+const stacks = [_]u32{ 1, 2, 4, df.execution.max_streams };
 
 /// Acceptance by depth, until a stream has its own.
 pub const prior = [_]f64{ 0.63, 0.62, 0.68, 0.75, 0.73, 0.77, 0.74 };
@@ -28,7 +32,8 @@ pub const Draft = struct {
     rows: Buffer, // tapped rows out of a stream's ring, in order: the drafter reads one run of them
     inner: Inner,
     absorb_ms: f64, // one row's absorb pass, timed at load
-    hold: [1]lanes.hold_price.HoldCost, // one block pass, timed at load: a shared round's streams hold in turn
+    holds: [2 * stacks.len]lanes.hold_price.HoldCost, // so many streams' blocks: a pass timed at load, past eight two
+    timed: usize, // of those: a block's alone until `reserve` times the stacked ones
     table: lanes.drafter.Drafter.VTable, // the shared drafter's, its facts with this family's guard and bytes
 
     /// The draft at `dir` as `bits` prepares it, its config refused before any tensor; the engine's taps armed last.
@@ -55,7 +60,8 @@ pub const Draft = struct {
         errdefer x.silu.unload();
         const kernels: dense.dflash2_ops.Kernels = .{ .lane = &m.lane, .norms = &e.k.norms, .embed = &e.k.emb, .silu_mul = try x.silu.function("tf_lfm2_silu_mul") };
         const streams = dense.backend.round_rows; // slots alone: a stream's caches are made as it opens
-        x.ops = try Ops.init(gpa, .{ .d = e.ctx.d, .s = e.stream, .k = kernels, .embed = e.w.embed.w, .head = head, .hidden = e.c.hidden, .vocab = e.c.vocab, .round_head = true }, &x.graph, streams, form.mode);
+        const stack = stackOf(form.mode);
+        x.ops = try Ops.init(gpa, .{ .d = e.ctx.d, .s = e.stream, .k = kernels, .embed = e.w.embed.w, .head = head, .hidden = e.c.hidden, .vocab = e.c.vocab, .round_head = true, .stack = stack }, &x.graph, streams, form.mode);
         errdefer x.ops.deinit();
         x.rows = try Buffer.alloc(e.ctx.d, df.drafter.chunk * @as(usize, c.tapWidth()) * 2);
         errdefer {
@@ -66,13 +72,15 @@ pub const Draft = struct {
         x.gpa = gpa;
         x.io = io;
         x.target = target;
-        x.inner = try Inner.init(gpa, x.ops.ops(), &x.graph, .{ .ptr = x, .taps = tapped, .cache = cache }, c.depth(), 0, streams);
+        x.inner = try Inner.init(gpa, x.ops.ops(), &x.graph, .{ .ptr = x, .taps = tapped, .cache = cache, .taps_stacked = tappedStacked }, c.depth(), 0, streams);
         errdefer x.inner.deinit();
         x.inner.preparation = form;
-        x.absorb_ms = try x.absorbMs();
-        const block = try x.blockMs();
+        x.absorb_ms = try x.absorbMs(1);
+        const block = try x.blockMs(1);
         x.inner.step_ms = block / @as(f64, @floatFromInt(c.depth()));
-        x.hold = .{.{ .streams = 1, .depth = c.depth(), .ms = block }};
+        x.holds[0] = .{ .streams = 1, .depth = c.depth(), .ms = block };
+        x.timed = 1;
+        x.inner.stack, x.inner.absorb_streams, x.inner.batched = .{ stack, stack, stack > 1 };
         const width = if (form.mode == .bf16_reference) "BF16" else if (x.ops.head_copy == null) "NVFP4" else "NVFP4 on a copy of the head";
         std.log.info("nemotron: DFlash2 drafts {d} a block in {s}, {d:.2} ms a pass, {d:.2} ms an absorb", .{ c.depth(), width, block, x.absorb_ms });
         x.wire();
@@ -102,10 +110,18 @@ pub const Draft = struct {
         return .{ .kind = "DFlash2", .lazy = true, .ptr = &x.inner, .vtable = &x.table };
     }
 
-    /// The draft caches of the first `streams` slots, made now rather than at a request.
+    /// The draft caches of the first `streams` slots, made now rather than at a request; their stacked blocks timed.
     pub fn reserve(x: *Draft, streams: u32) !void {
         if (streams > x.inner.entries.len) return error.DFlash2TooManyStreams;
         for (0..streams) |i| _ = try x.ops.reset(i);
+        while (x.timed < stacks.len and stacks[x.timed] <= @min(streams, x.inner.stack)) : (x.timed += 1) {
+            const n = stacks[x.timed];
+            const absorb = try x.absorbMs(n);
+            const ms = try x.blockMs(n);
+            x.holds[x.timed] = .{ .streams = n, .depth = x.inner.depth, .ms = stackCost(ms, absorb, x.absorb_ms) };
+            std.log.info("nemotron: DFlash2 drafts {d} streams' blocks in {d:.2} ms a pass, {d:.2} ms an absorb", .{ n, ms, absorb });
+        }
+        if (x.timed == stacks.len) x.timed += secondPasses(&x.holds, streams, x.absorb_ms);
     }
 
     /// The shared drafter's facts: a plain round competes with a drafted one, and owes its rows until the next draft.
@@ -121,19 +137,27 @@ pub const Draft = struct {
         f.copy_match = 12; // beside these drafts a copy needs a longer match, as in qwen3_5 and Inkling
         f.zero_streams = true;
         f.limit_shared_drafts = true;
-        f.hold_costs = &x.hold;
-        f.lone_chances = true; // the block's own; shared rounds, whose blocks run one after another, price them by the rates
+        f.hold_costs = x.holds[0..x.timed];
+        f.lone_chances = true; // the block's own; a shared round prices its blocks by the rates
         return f;
     }
 
-    /// One row's absorb pass in ms, the fastest of eight.
-    fn absorbMs(x: *Draft) !f64 {
-        const handle = try x.ops.reset(0);
+    /// An absorb pass of a row from each of `n` slots: the fastest of eight, in ms.
+    fn absorbMs(x: *Draft, n: u32) !f64 {
+        const span = x.graph.config.span();
+        var rows: [df.execution.max_streams]df.execution.Span = undefined;
+        var next: [rows.len]Context = undefined;
+        for (rows[0..n], next[0..n], 0..) |*r, *c, i| {
+            r.* = .{ .stream = @intCast(i), .first = @intCast(i), .rows = 1 };
+            c.* = kept(try x.ops.reset(i), 0, span);
+        }
         var best = std.math.inf(f64);
         for (0..8) |i| {
+            const before = next;
+            for (next[0..n]) |*c| c.* = kept(c.cache, i + 1, span);
+            const positions: [rows.len]u64 = @splat(i);
             const t0 = std.Io.Clock.awake.now(x.io);
-            const span = x.graph.config.span();
-            try df.execution.append(x.inner.ops, &x.graph, x.inner.preparation, kept(handle, i, span), try x.ops.tapView(x.rows.ptr, 1), &.{i}, kept(handle, i + 1, span));
+            try df.execution.appendStacked(x.inner.ops, &x.graph, x.inner.preparation, before[0..n], .{ .taps = try x.ops.tapView(x.rows.ptr, n), .positions = positions[0..n], .spans = rows[0..n] }, next[0..n]);
             try x.target.e.stream.synchronize();
             best = @min(best, seconds(x.io, t0) * 1e3);
         }
@@ -141,20 +165,34 @@ pub const Draft = struct {
     }
 
     /// The context a cache holds after `end` rows: a window's, less the row a block starts from.
-    pub fn kept(handle: u64, end: u64, span: u64) df.operators.Context {
+    pub fn kept(handle: u64, end: u64, span: u64) Context {
         return .{ .cache = handle, .begin = end -| (span - 1), .end = end };
     }
 
-    /// One block pass's ms over one context row, the fastest of eight (the first ones pay the driver's stalls).
-    fn blockMs(x: *Draft) !f64 {
-        const handle = try x.ops.reset(0);
-        const next: df.operators.Context = .{ .cache = handle, .begin = 0, .end = 1 };
-        try df.execution.append(x.inner.ops, &x.graph, x.inner.preparation, .{ .cache = handle, .begin = 0, .end = 0 }, try x.ops.tapView(x.rows.ptr, 1), &.{0}, next);
+    /// A pass of `n` slots' blocks, a context row each: the fastest of eight, in ms (the driver stalls the first).
+    fn blockMs(x: *Draft, n: u32) !f64 {
+        const ops = x.inner.ops;
+        const c = x.graph.config;
+        const absorbed: [df.execution.max_streams]?df.execution.Absorb = @splat(null); // before the clock starts
+        var streams: [absorbed.len]df.execution.Stream = undefined;
+        for (streams[0..n], 0..) |*s, i| {
+            const handle = try x.ops.reset(i);
+            s.* = .{ .context = .{ .cache = handle, .begin = 0, .end = 1 }, .anchor = 0 };
+            try df.execution.append(ops, &x.graph, x.inner.preparation, .{ .cache = handle, .begin = 0, .end = 0 }, try x.ops.tapView(x.rows.ptr, 1), &.{0}, s.context);
+        }
         var best = std.math.inf(f64);
         for (0..8) |_| {
             const t0 = std.Io.Clock.awake.now(x.io);
-            var l = try df.execution.forwardBlock(x.inner.ops, &x.graph, x.inner.preparation, next, 0, x.graph.config.block);
-            l.deinit();
+            if (n == 1) {
+                var l = try df.execution.forwardBlock(ops, &x.graph, x.inner.preparation, streams[0].context, 0, c.block);
+                l.deinit();
+            } else {
+                const frame = try ops.vtable.begin(ops.ptr);
+                defer ops.vtable.release(ops.ptr, frame);
+                var ls: [absorbed.len]df.operators.Lattice = undefined;
+                try df.execution.absorbBlocks(ops, &x.graph, x.inner.preparation, frame, absorbed[0..n], null, streams[0..n], c.block, ls[0..n]);
+                for (ls[0..n]) |*l| l.deinit();
+            }
             best = @min(best, seconds(x.io, t0) * 1e3);
         }
         return best;
@@ -169,18 +207,26 @@ pub const Draft = struct {
         return @ptrCast(@alignCast(p));
     }
 
-    /// The stream's tapped rows [start, start + count) out of its ring, which wraps, as one run.
     fn tapped(p: *anyopaque, s: *lanes.Stream, start: u64, count: u32) anyerror!df.operators.View {
+        return tappedStacked(p, &.{s}, &.{start}, &.{count});
+    }
+
+    /// Each stream's tapped rows [start, start + count) out of its ring, which wraps, as one run after another.
+    fn tappedStacked(p: *anyopaque, streams: []const *lanes.Stream, starts: []const u64, counts: []const u32) anyerror!df.operators.View {
         const x = of(p);
         const e = x.target.e;
-        const l = x.target.lanes.getPtr(s) orelse return error.UnknownStream;
-        const ring = l.seq.taps orelse return error.TapsNotArmed;
-        if (count == 0 or count > df.drafter.chunk) return error.DFlash2AbsorbRows;
         const row = @as(usize, x.graph.config.tapWidth()) * 2;
-        for (spans(start, count, e.tap_rows)) |r| if (r.n > 0) {
-            try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoDAsync_v2(x.rows.ptr + r.to * row, ring.ptr + r.from * row, r.n * row, e.stream.handle), "cuMemcpyDtoDAsync");
-        };
-        return x.ops.tapView(x.rows.ptr, count);
+        var rows: u32 = 0;
+        for (streams, starts, counts) |s, start, count| {
+            const l = x.target.lanes.getPtr(s) orelse return error.UnknownStream;
+            const ring = l.seq.taps orelse return error.TapsNotArmed;
+            if (count == 0 or count > df.drafter.chunk - rows) return error.DFlash2AbsorbRows;
+            for (spans(start, count, e.tap_rows)) |r| if (r.n > 0) {
+                try e.ctx.d.check(e.ctx.d.api.cuMemcpyDtoDAsync_v2(x.rows.ptr + (rows + r.to) * row, ring.ptr + r.from * row, r.n * row, e.stream.handle), "cuMemcpyDtoDAsync");
+            };
+            rows += count;
+        }
+        return x.ops.tapView(x.rows.ptr, rows);
     }
 
     /// The stream's draft caches: the drafter's entry for it (or the first free one) names them.
@@ -191,6 +237,26 @@ pub const Draft = struct {
         return error.DFlash2TooManyStreams;
     }
 };
+
+/// Streams one pass takes. A BF16 drafter's blocks run one by one: a cheaper pass would draft more of what it misses.
+pub fn stackOf(mode: df.operators.Mode) u32 {
+    return if (mode == .bf16_reference) 1 else df.execution.max_streams;
+}
+
+/// What several streams' drafts cost past the lone absorb a round is charged: their stacked blocks and rows.
+pub fn stackCost(block_ms: f64, stacked_ms: f64, absorb_ms: f64) f64 {
+    return block_ms + stacked_ms - absorb_ms;
+}
+
+/// Prices the streams past a full stack, whose blocks take a second pass, after the timed ones; how many it added.
+pub fn secondPasses(holds: *[2 * stacks.len]lanes.hold_price.HoldCost, streams: u32, absorb_ms: f64) usize {
+    const full = holds[stacks.len - 1];
+    for (holds[0..stacks.len], holds[stacks.len..], 0..) |one, *two, i| {
+        if (full.streams + one.streams > streams) return i;
+        two.* = .{ .streams = full.streams + one.streams, .depth = full.depth, .ms = full.ms + one.ms + absorb_ms };
+    }
+    return stacks.len;
+}
 
 /// Rows a stream's ring holds: the drafter's window and a verify's rows past it.
 pub fn ringRows(c: config.Config) usize {

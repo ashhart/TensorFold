@@ -37,6 +37,7 @@ test {
     _ = nvfp4_draft;
     _ = dflash2_attention;
     _ = @import("dflash2_attention_test.zig");
+    _ = @import("dflash2_stack_test.zig");
     _ = @import("tap_rows.zig");
     _ = @import("native_test.zig");
     _ = @import("put_test.zig");

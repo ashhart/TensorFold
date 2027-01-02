@@ -14,7 +14,7 @@ pub fn Source(comptime L: type) type {
         taps: *const fn (ptr: *anyopaque, s: *L.Stream, start: u64, count: u32) anyerror!op.View,
         /// The stream's draft key/value caches (a nonzero handle), empty for a new stream.
         cache: *const fn (ptr: *anyopaque, s: *L.Stream) anyerror!u64,
-        /// Optional multi-stream stacked tap copy into one contiguous view for batched absorb+block frames.
+        /// Optional stacked taps for a batched frame. Without them, absorb first and stack only the blocks.
         taps_stacked: ?*const fn (ptr: *anyopaque, streams: []const *L.Stream, starts: []const u64, counts: []const u32) anyerror!op.View = null,
     };
 }
@@ -41,8 +41,9 @@ fn uniform24(seed: u64, stream_id: u64, abs_pos: u32, vocab_id: u32) f32 {
 pub const chunk = 128;
 /// The most any target's append takes.
 pub const most_absorb = 512;
-/// Streams batched into one stacked DFlash2 absorb+block frame.
+/// Streams batched into one stacked DFlash2 absorb+block frame, unless the target's ops take more (`stack`).
 pub const max_batch = 4;
+const most_stack = execution.max_streams;
 /// TF_QWEN4_DFLASH_SHARED_2=1: block rows a reader takes in a shared pass of exactly two (8 rows in all).
 pub const pair_rows = 4;
 pub fn Drafter(comptime L: type) type {
@@ -72,7 +73,9 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         lone_only: bool = false,
         /// Ops supports batched `encodeStacked` + `encodeStreams` + `lattices` in one frame.
         batched: bool = false,
+        stack: u32 = max_batch, // streams a batched frame stacks at most
         absorb_rows: u32 = chunk, // rows one append takes at most
+        absorb_streams: u32 = 1, // streams whose rows one append stacks at most, ahead of their blocks (`taps_stacked`)
         /// Rows a reader in a round of exactly two drafting readers (0: off, every round keeps the stock block).
         pair_block: u32 = 0,
         pair_rounds: u64 = 0, // rounds drafted in one shared pass of 2 x `pair_block` rows
@@ -80,7 +83,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         stream_bytes: usize = 0, // per-slot draft cache device bytes once opened (Facts.stream_bytes)
         lazy_rows: u32 = 0, // rows a round without drafts may owe, where the target keeps them (Facts.lazy_rows)
         shared_costs: []const L.config.Cost = &.{}, // the target's round ms by rows, timed at load (Facts.shared_costs)
-        hold_costs: []const L.hold_price.HoldCost = &.{}, // one block's ms (Facts.hold_costs)
+        hold_costs: []const L.hold_price.HoldCost = &.{}, // blocks' ms by how many share a pass (Facts.hold_costs)
         hold_row_ms: f64 = 0, // and a context row's (Facts.hold_row_ms)
         verify_row_ms: f64 = 0, // the target's own, behind each verified row (Facts.verify_row_ms)
         shared_most: u32 = 0, // the most streams a shared round holds blocks for (Facts.shared_most)
@@ -142,14 +145,58 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
             if (cache == 0) return error.DFlash2Cache;
             e.* = .{ .stream = s, .context = .{ .cache = cache, .begin = 0, .end = 0 } };
         }
+        /// The next rows of several streams, on their way into one append.
+        const Pass = struct {
+            entries: [most_stack]*Entry = undefined,
+            spans: [most_stack]Span = undefined,
+            positions: [most_absorb]u64 = undefined,
+            n: u32 = 0,
+            rows: u32 = 0,
+
+            fn add(x: *Pass, e: *Entry, rows: u32) void {
+                x.entries[x.n] = e;
+                x.spans[x.n] = .{ .stream = x.n, .first = x.rows, .rows = rows };
+                for (x.positions[x.rows..][0..rows], e.context.end..) |*q, at| q.* = at;
+                x.n += 1;
+                x.rows += rows;
+            }
+            fn run(x: *Pass, d: *Self) !void {
+                const n = x.n;
+                const positions = x.positions[0..x.rows];
+                var streams: [most_stack]*L.Stream = undefined;
+                var starts: [most_stack]u64 = undefined;
+                var counts: [most_stack]u32 = undefined;
+                var contexts: [most_stack]op.Context = undefined;
+                var nexts: [most_stack]op.Context = undefined;
+                for (x.entries[0..n], x.spans[0..n], 0..) |e, s, k| {
+                    streams[k], starts[k], counts[k], contexts[k] = .{ e.stream.?, e.context.end, s.rows, e.context };
+                    const end = e.context.end + s.rows;
+                    nexts[k] = .{ .cache = e.context.cache, .begin = @max(e.context.begin, end -| (d.graph.config.span() - 1)), .end = end };
+                }
+                if (n == 1) {
+                    const view = try d.source.taps(d.source.ptr, streams[0], starts[0], counts[0]);
+                    try execution.append(d.ops, d.graph, d.preparation, contexts[0], view, positions, nexts[0]);
+                } else if (n > 1) {
+                    const view = try d.source.taps_stacked.?(d.source.ptr, streams[0..n], starts[0..n], counts[0..n]);
+                    try execution.appendStacked(d.ops, d.graph, d.preparation, contexts[0..n], .{ .taps = view, .positions = positions, .spans = x.spans[0..n] }, nexts[0..n]);
+                }
+                for (x.entries[0..n], nexts[0..n]) |e, next| e.context = next;
+                x.n = 0;
+                x.rows = 0;
+            }
+        };
         /// Committed rows in order, a stream's back-to-back items as one; held rows are skipped, a gap is refused.
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = of(p);
+            const most = std.math.clamp(d.absorb_rows, 1, most_absorb);
+            const among = if (d.source.taps_stacked == null) 1 else std.math.clamp(d.absorb_streams, 1, most_stack);
+            var pass: Pass = .{};
             var joined: ?u64 = null; // where a run of one stream's back-to-back items began
             for (items, 1..) |item, after| {
                 const e = try d.entry(item.stream);
                 e.count = 0;
                 if (item.rows != null) return error.DFlash2TreeRows;
+                if (std.mem.indexOfScalar(*Entry, pass.entries[0..pass.n], e) != null) try pass.run(d);
                 const start = joined orelse item.start;
                 joined = null;
                 if (after < items.len and items[after].stream == item.stream and items[after].rows == null and items[after].start == item.start + item.features.rows) {
@@ -163,17 +210,15 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 const first = @max(start, end -| (span - 1));
                 if (e.context.begin == e.context.end and first > e.context.end) e.context = .{ .cache = e.context.cache, .begin = first, .end = first };
                 if (start > e.context.end) return error.DFlash2ContextGap;
-                var positions: [most_absorb]u64 = undefined;
-                while (e.context.end < end) {
-                    const n: u32 = @intCast(@min(d.absorb_rows, most_absorb, end - e.context.end));
-                    for (positions[0..n], 0..) |*q, i| q.* = e.context.end + i;
-                    const view = try d.source.taps(d.source.ptr, item.stream, e.context.end, n);
-                    const last = e.context.end + n;
-                    const next: op.Context = .{ .cache = e.context.cache, .begin = @max(e.context.begin, last -| (span - 1)), .end = last };
-                    try execution.append(d.ops, d.graph, d.preparation, e.context, view, positions[0..n], next);
-                    e.context = next;
+                var from = e.context.end;
+                while (from < end) {
+                    const n: u32 = @intCast(@min(most - pass.rows, end - from));
+                    pass.add(e, n);
+                    from += n;
+                    if (pass.rows == most or pass.n == among) try pass.run(d);
                 }
             }
+            try pass.run(d);
         }
         fn select(d: *Self, e: *Entry, lattice: op.Lattice, pending: u32, position: u64, n: u32, sampling: ?L.Sampling) !void {
             const KeyedNoise = struct {
@@ -228,10 +273,13 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 }
             }
             const pair = pairBlock(d.pair_block, d.graph.config.block, holds);
-            if (d.batched and d.source.taps_stacked != null and holds.len >= 2 and absorbs.len <= round_capacity and holds.len <= round_capacity) {
-                if (try d.draftRoundBatched(absorbs, holds, pair orelse d.graph.config.block)) return;
+            // rows that share no frame with their blocks: absorbed first, then the blocks stacked alone
+            const left: []const dr.Absorb = if (d.batched and (d.source.taps_stacked == null or d.absorb_streams > 1)) &.{} else absorbs;
+            if (left.len < absorbs.len) try absorb(p, absorbs);
+            if (d.batched and holds.len >= 2 and left.len <= round_capacity and holds.len <= round_capacity) {
+                if (try d.draftRoundBatched(left, holds, pair orelse d.graph.config.block)) return;
             }
-            if (absorbs.len > 0) try absorb(p, absorbs);
+            if (left.len > 0) try absorb(p, left);
             if (holds.len > 0) try hold(p, holds);
         }
         /// The shared pass's rows a reader: `pair` only for exactly two readers each drafting fewer than `pair`.
@@ -242,7 +290,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
         }
         fn draftRoundBatched(d: *Self, absorbs: []const dr.Absorb, holds: []const dr.Hold, block: u32) anyerror!bool {
             const span: u64 = d.graph.config.span();
-            if (block < 2 or block > 16 or max_batch * block > chunk) return false;
+            if (block < 2 or block > 16 or d.stack > most_stack or d.stack * block > chunk) return false;
             var matched: [round_capacity]bool = @splat(false);
             var hold_abs: [round_capacity]?usize = @splat(null);
             for (holds, 0..) |h_item, hi| {
@@ -264,7 +312,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
             }
             var off: usize = 0;
             while (off < holds.len) {
-                const take = @min(max_batch, holds.len - off);
+                const take = @min(d.stack, holds.len - off);
                 if (take == 1) {
                     const hi = off;
                     if (hold_abs[hi]) |ai| {
@@ -275,13 +323,13 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                     off += 1;
                     continue;
                 }
-                var entries_b: [max_batch]*Entry = undefined;
-                var nexts: [max_batch]op.Context = undefined;
-                var streams_b: [max_batch]execution.Stream = undefined;
-                var abs_streams: [max_batch]*L.Stream = undefined;
-                var abs_starts: [max_batch]u64 = undefined;
-                var abs_counts: [max_batch]u32 = undefined;
-                var spans_b: [max_batch]Span = undefined;
+                var entries_b: [most_stack]*Entry = undefined;
+                var nexts: [most_stack]op.Context = undefined;
+                var streams_b: [most_stack]execution.Stream = undefined;
+                var abs_streams: [most_stack]*L.Stream = undefined;
+                var abs_starts: [most_stack]u64 = undefined;
+                var abs_counts: [most_stack]u32 = undefined;
+                var spans_b: [most_stack]Span = undefined;
                 var positions: [chunk]u64 = undefined;
                 var abs_n: usize = 0;
                 var total_abs: u32 = 0;
@@ -333,7 +381,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 for (0..take) |k| entries_b[k].count = 0;
                 const frame = try d.ops.vtable.begin(d.ops.ptr);
                 defer d.ops.vtable.release(d.ops.ptr, frame);
-                var txs: [max_batch]u64 = undefined;
+                var txs: [most_stack]u64 = undefined;
                 var tx_made: usize = 0;
                 errdefer for (0..tx_made) |k| d.ops.vtable.context_abort(d.ops.ptr, txs[k]);
                 for (0..take) |k| {
@@ -347,7 +395,7 @@ fn drafterType(comptime L: type, comptime capacity: ?usize) type {
                 for (0..take) |k| try d.ops.vtable.context_stage(d.ops.ptr, txs[k], frame, nexts[k]);
                 const output = try execution.encodeStreams(d.ops, d.graph, d.preparation, streams_b[0..take], frame, block, &.{});
                 d.pair_rounds += @intFromBool(block != d.graph.config.block);
-                var out_lattices: [max_batch]op.Lattice = undefined;
+                var out_lattices: [most_stack]op.Lattice = undefined;
                 try d.ops.vtable.lattices(d.ops.ptr, frame, output.head, output.projected, d.graph.config, block, out_lattices[0..take]);
                 defer for (out_lattices[0..take]) |*l| l.deinit();
                 for (out_lattices[0..take]) |l| try l.check(d.graph.config);

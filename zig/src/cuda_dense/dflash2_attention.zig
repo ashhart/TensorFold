@@ -1,4 +1,4 @@
-//! The dense DFlash2 head's attention: a stream's block over its own kept rows, in as many launches as its heads need.
+//! The dense DFlash2 head's attention: each stream's block over its own kept rows, in the launches its heads need.
 const std = @import("std");
 const cuda = @import("cuda");
 const df = @import("dflash");
@@ -18,41 +18,48 @@ pub const Split = struct {
     }
 };
 
-/// One stream's block rows over its kept rows (its window, or all of them for a full layer), then the block.
-pub fn attend(o: *ops.Ops, context: df.operators.Context, layer: u32, rows: usize, q: u64, k: u64, v: u64, y: u64) !void {
+/// Each stream's `rows` block rows over its kept rows (its window, or all of them for a full layer), then the block.
+pub fn attend(o: *ops.Ops, streams: []const df.operators.Context, layer: u32, rows: usize, q: u64, k: u64, v: u64, y: u64) !void {
     const c = o.c;
-    const x = try o.cacheOf(context.cache);
     const window: u64 = c.layerWindow(layer);
-    const first = @max(context.begin, context.end -| (window - 1));
-    if (x.end != context.end or first < x.begin) return error.BadDraftContext;
-    const kept: usize = @intCast(context.end - first);
-    const qh = try o.take(rows * c.heads, c.head_dim);
-    const kh = try o.take(rows * c.kv_heads, c.head_dim);
-    const vh = try o.take(rows * c.kv_heads, c.head_dim);
-    try o.heads(q, rows, c.heads, rows, 0, qh.ptr);
-    try o.heads(k, rows, c.kv_heads, rows, 0, kh.ptr);
-    try o.heads(v, rows, c.kv_heads, rows, 0, vh.ptr);
-    const half = o.cap * @as(usize, c.kvWidth()) * 2;
-    if (kept > 0) {
-        try o.heads(x.keys[layer].ptr, kept, c.kv_heads, o.cap, first, o.gather.ptr);
-        try o.heads(x.values[layer].ptr, kept, c.kv_heads, o.cap, first, o.gather.ptr + half);
+    const all = rows * streams.len;
+    const qh = try o.take(all * c.heads, c.head_dim);
+    const kh = try o.take(all * c.kv_heads, c.head_dim);
+    const vh = try o.take(all * c.kv_heads, c.head_dim);
+    try o.heads(q, all, c.heads, all, 0, qh.ptr);
+    try o.heads(k, all, c.kv_heads, all, 0, kh.ptr);
+    try o.heads(v, all, c.kv_heads, all, 0, vh.ptr);
+    const half = o.gatherBytes() / 2;
+    var table: [df.execution.max_streams][2]u64 = undefined;
+    var lens: [df.execution.max_streams]i32 = undefined;
+    var reach: usize = @intCast(window - 1);
+    for (streams, table[0..streams.len], lens[0..streams.len], 0..) |context, *at, *len, i| {
+        const x = try o.cacheOf(context.cache);
+        const first = @max(context.begin, context.end -| (window - 1));
+        if (x.end != context.end or first < x.begin) return error.BadDraftContext;
+        const kept: usize = @intCast(context.end - first);
+        at.* = .{ o.gather.ptr + 2 * i * half, o.gather.ptr + (2 * i + 1) * half };
+        len.* = @intCast(kept);
+        // a full layer sees every kept row: its window reaches past the oldest from the block's last row
+        if (c.full[layer]) reach = @max(reach, kept + rows);
+        if (kept > 0) {
+            try o.heads(x.keys[layer].ptr, kept, c.kv_heads, o.cap, first, at[0]);
+            try o.heads(x.values[layer].ptr, kept, c.kv_heads, o.cap, first, at[1]);
+        }
     }
-    const table = [2]u64{ o.gather.ptr, o.gather.ptr + half };
-    try o.put(ops.at_table, std.mem.sliceAsBytes(&table));
-    try o.put(ops.at_lens, std.mem.sliceAsBytes(&[1]i32{@intCast(kept)}));
-    // a full layer sees every kept row: its window reaches past the oldest from the block's last row
-    const reach: usize = if (c.full[layer]) kept + rows else @intCast(window - 1);
+    try o.put(ops.at_table, std.mem.sliceAsBytes(table[0..streams.len]));
+    try o.put(ops.at_lens, std.mem.sliceAsBytes(lens[0..streams.len]));
     const split = try Split.of(c.heads, c.kv_heads);
-    const shape: cuda.block_attention.Shape = .{ .h = split.per * c.kv_heads, .hk = c.kv_heads, .rows = rows, .block = rows, .window = reach, .scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim))), .causal = c.causal };
+    const shape: cuda.block_attention.Shape = .{ .h = split.per * c.kv_heads, .hk = c.kv_heads, .rows = all, .block = rows, .window = reach, .scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim))), .causal = c.causal };
     if (split.parts == 1) return o.attention.?.run(o.t.s, qh.ptr, kh.ptr, vh.ptr, o.small.ptr + ops.at_table, o.small.ptr + ops.at_lens, y, shape);
-    const plane = split.per * rows * c.head_dim * 2; // a key head's queries in one launch, head-major
+    const plane = split.per * all * c.head_dim * 2; // a key head's queries in one launch, head-major
     const cell = split.per * c.head_dim * 2; // and their outputs in one row
     for (0..split.parts) |part| {
-        const qp = try o.take(rows * shape.h, c.head_dim);
-        const yp = try o.take(rows, shape.h * c.head_dim);
+        const qp = try o.take(all * shape.h, c.head_dim);
+        const yp = try o.take(all, shape.h * c.head_dim);
         try planes(o, qh.ptr + part * plane, split.parts * plane, qp.ptr, plane, plane, c.kv_heads);
         try o.attention.?.run(o.t.s, qp.ptr, kh.ptr, vh.ptr, o.small.ptr + ops.at_table, o.small.ptr + ops.at_lens, yp.ptr, shape);
-        try planes(o, yp.ptr, cell, y + part * cell, split.parts * cell, cell, rows * c.kv_heads);
+        try planes(o, yp.ptr, cell, y + part * cell, split.parts * cell, cell, all * c.kv_heads);
     }
 }
 

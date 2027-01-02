@@ -7,6 +7,7 @@ const bf16 = @import("bf16_weights.zig");
 const nvfp4 = @import("nvfp4_draft.zig");
 const mdl = @import("model.zig");
 const attend_ = @import("dflash2_attention.zig");
+const lattices_ = @import("dflash2_lattice.zig");
 
 const op = df.operators;
 const dw = df.weights;
@@ -16,24 +17,36 @@ const Buffer = cuda.DeviceBuffer;
 
 /// Rows one absorb pass takes.
 pub const absorb_rows = df.drafter.most_absorb;
-const scratch_bytes: usize = 64 << 20;
+/// Block rows one stacked pass takes.
+pub const block_rows = df.drafter.chunk;
 const Conv = extern struct { rows: u32, width: u32, group: u32, block: u32, branch: u32, residual: u32 };
 const Rope = extern struct { rows: u32, heads: u32, dim: u32 };
 const Heads = extern struct { n: u32, heads: u32, dim: u32, cap: u32, begin: u64 };
-const Topk = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
-/// The small per-call words: ids and positions i32, the attention table and length, RoPE's table, top-k.
+/// The small per-call words: ids and positions i32, the streams' attention table and lengths, RoPE's table, top-k rows.
 const at_ids = 0;
 pub const at_table = 512;
-pub const at_lens = 528;
+pub const at_lens = at_table + df.execution.max_streams * 16;
 const at_pos = 1024;
-const at_vals = 3072;
-const at_top = 4096;
-const at_turns = 5120;
-const small_bytes = at_turns + df.rope.max_bytes;
+const at_turns = at_pos + absorb_rows * 4;
+pub const at_vals = at_turns + df.rope.max_bytes;
+pub const at_top = at_vals + top_bytes;
+const top_bytes = block_rows * 16 * 4;
+const small_bytes = at_top + top_bytes;
 
 /// Rows a slot's rings hold: a full draft's keep the served context and never wrap, a sliding one's need a pass more.
 pub fn ringRows(c: dcfg.Config) usize {
     return @as(usize, c.span()) - 1 + @as(usize, if (c.allFull()) df.drafter.chunk else absorb_rows);
+}
+
+/// Scratch a frame takes: `stack` streams' blocks, or a pass of absorbs.
+pub fn scratchBytes(c: dcfg.Config, stack: usize) usize {
+    return @max(64 << 20, if (stack > 1) blockBytes(c, stack * c.block) else 0);
+}
+
+/// Scratch a frame of `rows` block rows takes: each view a layer makes, the head's, and each view's alignment.
+pub fn blockBytes(c: dcfg.Config, rows: usize) usize {
+    const layer = 8 * @as(usize, c.hidden) + 2 * c.dynamicWidth() + 7 * c.qWidth() + 6 * c.kvWidth() + 3 * c.intermediate;
+    return rows * 2 * (c.layers * layer + 2 * @as(usize, c.hidden) + c.rank + c.vocab) + c.layers * (64 * 256);
 }
 
 /// The upload buffer: the most bf16 rows a matrix has (gate and up stacked, fusion, attention) and what rounding adds.
@@ -56,6 +69,7 @@ pub const Target = struct {
     head: Weight,
     hidden: usize,
     vocab: usize,
+    stack: usize = 1, // streams whose blocks one pass may stack
     round_head: bool = false, // a drafter in NVFP4 drafts on such a copy of a bf16 head; the target verifies with its own
 
     /// The head such a drafter copies: a bf16 one, where the family asks for it.
@@ -88,10 +102,12 @@ pub const Ops = struct {
     used: usize = 0,
     part: Buffer = undefined,
     small: Buffer = undefined,
-    gather: Buffer = undefined, // a layer's kept keys then values, head-major ([kv_heads, kept, dim] each)
+    gather: Buffer = undefined, // a layer's kept keys then values a stream, head-major ([kv_heads, kept, dim] each)
     taps: Rows = .{ .ptr = 0, .rows = 0, .width = 0, .stride = 0 },
     views: std.ArrayList(Rows) = .empty,
     caches: []Cache,
+    begun: [df.execution.max_streams]u64 = undefined, // the frame's open contexts, in a stacked append's order
+    opened: usize = 0,
     cap: usize,
     /// RoPE's table as last sent.
     turned: struct { positions: [absorb_rows]u64 = undefined, rows: usize = 0, dim: u32 = 0, theta: f64 = 0 } = .{},
@@ -113,9 +129,9 @@ pub const Ops = struct {
         o.rope_fn = try o.mod.?.function("tf_q4d2_rope");
         o.heads_fn = try o.mod.?.function("tf_q4d2_heads");
         o.topk_fn = try o.topk_mod.?.function("tf_ink2_df2_topk16");
-        o.scratch = try o.own(scratch_bytes);
+        o.scratch = try o.own(scratchBytes(c, t.stack));
         o.small = try o.own(small_bytes);
-        o.gather = try o.own(2 * o.cap * c.kvWidth() * 2);
+        o.gather = try o.own(t.stack * o.gatherBytes());
         try o.upload(g);
         return o;
     }
@@ -179,7 +195,7 @@ pub const Ops = struct {
         for (o.fused.items) |w| for (1..absorb_rows + 1) |m| {
             most = @max(most, o.t.k.lane.partBytes(m, w));
         };
-        for (1..o.c.block + 1) |m| most = @max(most, o.t.k.lane.partBytes(m, o.draftHead()));
+        for (1..o.t.stack * o.c.block + 1) |m| most = @max(most, o.t.k.lane.partBytes(m, o.draftHead()));
         o.part = try o.own(@max(most, 256));
     }
 
@@ -202,7 +218,7 @@ pub const Ops = struct {
         return o.bound.get(key(t)) orelse error.DFlash2UnboundWeight;
     }
 
-    fn dropCache(o: *Self, x: *Cache) void {
+    pub fn dropCache(o: *Self, x: *Cache) void {
         for (x.keys) |*b| b.free();
         for (x.values) |*b| b.free();
         if (x.keys.len > 0) o.a.free(x.keys);
@@ -253,7 +269,7 @@ pub const Ops = struct {
         return r;
     }
 
-    fn dense(o: *Self, v: op.View) !Rows {
+    pub fn dense(o: *Self, v: op.View) !Rows {
         const r = try o.get(v);
         if (r.stride != r.width) return error.DraftOperatorShape;
         return r;
@@ -266,7 +282,7 @@ pub const Ops = struct {
 
     pub fn take(o: *Self, rows: usize, width: usize) !Rows {
         const bytes = std.mem.alignForward(usize, rows * width * 2, 256);
-        if (o.used + bytes > scratch_bytes) return error.DFlash2Scratch;
+        if (o.used + bytes > o.scratch.len) return error.DFlash2Scratch;
         defer o.used += bytes;
         return .{ .ptr = o.scratch.ptr + o.used, .rows = rows, .width = width, .stride = width };
     }
@@ -275,7 +291,7 @@ pub const Ops = struct {
         try mdl.put(o.t.d, o.t.s, o.small.ptr + at, bytes);
     }
 
-    fn launch(o: *Self, f: cuda.Function, x: u32, y: u32, threads: u32, args: *cuda.Args) !void {
+    pub fn launch(o: *Self, f: cuda.Function, x: u32, y: u32, threads: u32, args: *cuda.Args) !void {
         try cuda.launch.launch(f, .{ .grid = .{ .x = x, .y = y }, .block = .{ .x = threads } }, o.t.s, args);
     }
 
@@ -300,6 +316,7 @@ pub const Ops = struct {
         const o = of(p);
         o.views.clearRetainingCapacity();
         o.used = 0;
+        o.opened = 0;
         o.last_fused = null;
         return 1;
     }
@@ -418,18 +435,25 @@ pub const Ops = struct {
         try o.launch(o.heads_fn, @intCast(n), h, 128, &args);
     }
 
-    /// The block's rows over the stream's kept rows (its window, or all of them for a full layer), then the block.
+    /// The head-major keys and values one stream's attention reads: its ring's rows at most.
+    pub fn gatherBytes(o: *const Self) usize {
+        return 2 * o.cap * @as(usize, o.c.kvWidth()) * 2;
+    }
+
+    /// Each stream's block over its own kept rows, then the block: one launch a head group for all of them.
     fn attention_(p: *anyopaque, _: u64, s: op.Attention) !op.View {
         const o = of(p);
         const c = o.c;
-        if (s.streams.len != 0 or s.layer >= c.layers or s.mask != .all_slots) return error.BadDraftContext;
+        if (s.layer >= c.layers or s.mask != .all_slots) return error.BadDraftContext;
         const q = try o.dense(s.query);
         const k = try o.dense(s.keys);
         const v = try o.dense(s.values);
-        const rows = q.rows;
-        if (c.head_dim != 128 or rows == 0 or rows > 16 or k.rows != rows or v.rows != rows) return error.DraftOperatorShape;
-        const y = try o.take(rows, c.qWidth());
-        try attend_.attend(o, s.context, s.layer, rows, q.ptr, k.ptr, v.ptr, y.ptr);
+        const one = [1]op.Context{s.context};
+        const streams: []const op.Context = if (s.streams.len > 0) s.streams else &one;
+        const rows = q.rows / streams.len;
+        if (c.head_dim != 128 or rows == 0 or rows > 16 or rows * streams.len != q.rows or k.rows != q.rows or v.rows != q.rows or streams.len > o.t.stack) return error.DraftOperatorShape;
+        const y = try o.take(q.rows, c.qWidth());
+        try attend_.attend(o, streams, s.layer, rows, q.ptr, k.ptr, v.ptr, y.ptr);
         return o.view(y);
     }
 
@@ -469,50 +493,28 @@ pub const Ops = struct {
         return .{ .logits = try o.view(y) };
     }
 
-    /// Each row's top-k and its selector projection, read back after the stream drains.
     fn lattice(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config) !op.Lattice {
+        var out: [1]op.Lattice = undefined;
+        try lattices_.read(of(p), h, projected, c, 0, &out);
+        return out[0];
+    }
+
+    /// Every stream's `block` rows without its anchor's.
+    fn lattices(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config, block: u32, out: []op.Lattice) !void {
+        if (h.logits.rows != out.len * block) return error.DraftOperatorShape;
+        try lattices_.read(of(p), h, projected, c, 1, out);
+    }
+
+    fn streamAppend(p: *anyopaque, frame: u64, stream: u32, layer: u32, keys: op.View, values: op.View, positions: []const u64) !void {
         const o = of(p);
-        const logits = try o.dense(h.logits);
-        const hidden = try o.dense(projected);
-        const rows = logits.rows;
-        if (h.token_ids != null or hidden.width != c.rank or hidden.rows != rows or c.topk > 16 or rows * c.topk > 256) return error.DraftOperatorShape;
-        var args: cuda.Args = .{};
-        args.add(logits.ptr);
-        args.add(Topk{ .rows = @intCast(rows), .vocab = @intCast(logits.width), .k = c.topk, .stride = @intCast(logits.stride) });
-        args.add(o.small.ptr + at_vals);
-        args.add(o.small.ptr + at_top);
-        try o.launch(o.topk_fn, @intCast(rows), 1, 256, &args);
-        var out: op.Lattice = .{ .gpa = o.a, .depth = @intCast(rows), .topk = c.topk, .rank = c.rank, .candidates = try o.a.alloc(u32, rows * c.topk), .unary = undefined, .projected = undefined };
-        errdefer o.a.free(out.candidates);
-        out.unary = try o.a.alloc(f32, out.candidates.len);
-        errdefer o.a.free(out.unary);
-        out.projected = try o.a.alloc(f32, rows * c.rank);
-        errdefer o.a.free(out.projected);
-        const raw = try o.a.alloc(u16, out.projected.len);
-        defer o.a.free(raw);
-        try o.t.s.synchronize();
-        try o.small.download(at_vals, std.mem.sliceAsBytes(out.unary));
-        try o.small.download(at_top, std.mem.sliceAsBytes(out.candidates));
-        const rows_buf: Buffer = .{ .d = o.t.d, .ptr = hidden.ptr, .len = raw.len * 2, .borrowed = true };
-        try rows_buf.download(0, std.mem.sliceAsBytes(raw));
-        for (o.caches) |*x| x.staged = null; // the frame is read back: a staged range is kept
-        for (out.projected, raw) |*f, r| f.* = @bitCast(@as(u32, r) << 16);
-        for (out.candidates, out.unary) |id, v| if (id >= logits.width or !std.math.isFinite(v)) return error.DraftLatticeFinite;
-        return out;
-    }
-
-    fn lattices(_: *anyopaque, _: u64, _: op.Head, _: op.View, _: dcfg.Config, _: u32, _: []op.Lattice) !void {
-        return error.DFlash2NotBatched;
-    }
-
-    fn streamAppend(_: *anyopaque, _: u64, _: u32, _: u32, _: op.View, _: op.View, _: []const u64) !void {
-        return error.DFlash2NotBatched;
+        if (stream >= o.opened) return error.BadDraftContext;
+        return contextAppend(p, o.begun[stream], frame, layer, keys, values, positions);
     }
 
     fn contextBegin(p: *anyopaque, context: op.Context) !u64 {
         const o = of(p);
         const x = try o.cacheOf(context.cache);
-        if (x.pending or x.staged != null) return error.BadDraftContext;
+        if (x.pending or x.staged != null or o.opened == o.begun.len) return error.BadDraftContext;
         // nothing kept: the cache re-bases on the drafter's context
         if (x.begin == x.end and context.begin == context.end) {
             x.begin = context.end;
@@ -520,6 +522,8 @@ pub const Ops = struct {
         }
         if (x.end != context.end or x.begin > context.begin) return error.BadDraftContext;
         x.pending = true;
+        o.begun[o.opened] = context.cache;
+        o.opened += 1;
         return context.cache;
     }
 

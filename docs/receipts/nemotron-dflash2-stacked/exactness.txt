@@ -1,0 +1,38 @@
+Replies with --drafter against the same request with "draft": false, four launches; on1 to on8: so many at once; off, off1: "draft": false itself
+greedy off replies 8 equal 8 tokens 1841 tok/round 1.00 accepted/drafted 0 / 0
+greedy off1 replies 8 equal 8 tokens 1841 tok/round 1.00 accepted/drafted 0 / 0
+greedy on1 replies 32 equal 32 tokens 7364 tok/round 2.61 accepted/drafted 4512 / 6574
+greedy on2 replies 32 equal 32 tokens 7364 tok/round 2.45 accepted/drafted 4332 / 8868
+greedy on4 replies 32 equal 32 tokens 7364 tok/round 1.48 accepted/drafted 2366 / 3900
+greedy on8 replies 32 equal 32 tokens 7364 tok/round 1.42 accepted/drafted 2146 / 2973
+seeded off replies 8 equal 8 tokens 1676 tok/round 1.00 accepted/drafted 0 / 0
+seeded off1 replies 8 equal 8 tokens 1676 tok/round 1.00 accepted/drafted 0 / 0
+seeded on1 replies 32 equal 32 tokens 6704 tok/round 2.54 accepted/drafted 4032 / 7072
+seeded on2 replies 32 equal 32 tokens 6704 tok/round 1.87 accepted/drafted 3083 / 6002
+seeded on4 replies 32 equal 32 tokens 6704 tok/round 1.34 accepted/drafted 1652 / 2296
+seeded on8 replies 32 equal 32 tokens 6704 tok/round 1.37 accepted/drafted 1776 / 2548
+differs or failed: []
+
+From aee98ff0ef, before this moved onto main: replies over long prompts with --drafter, one, two, four and eight at once, greedy and seeded, against one at a time with "draft": false
+greedy off: 8 replies, prompts of 2,947 to 11,740 tokens, 1,189 tokens, differ []
+greedy on1: 8 replies, prompts of 2,947 to 11,740 tokens, 1,189 tokens, differ []
+greedy on2: 8 replies, prompts of 2,947 to 11,740 tokens, 1,189 tokens, differ []
+greedy on4: 8 replies, prompts of 2,947 to 11,740 tokens, 1,189 tokens, differ []
+greedy on8: 8 replies, prompts of 2,947 to 11,740 tokens, 1,189 tokens, differ []
+greedy on8b: 8 replies, prompts of 2,947 to 11,740 tokens, 1,189 tokens, differ []
+seeded off: 8 replies, prompts of 2,947 to 11,740 tokens, 1,172 tokens, differ []
+seeded on1: 8 replies, prompts of 2,947 to 11,740 tokens, 1,172 tokens, differ []
+seeded on2: 8 replies, prompts of 2,947 to 11,740 tokens, 1,172 tokens, differ []
+seeded on4: 8 replies, prompts of 2,947 to 11,740 tokens, 1,172 tokens, differ []
+seeded on8: 8 replies, prompts of 2,947 to 11,740 tokens, 1,172 tokens, differ []
+seeded on8b: 8 replies, prompts of 2,947 to 11,740 tokens, 1,172 tokens, differ []
+long: 96 replies, 0 differ
+
+tensorfold-native verify, with --drafter, eight at once
+TensorFold Bit-Exactness Verification
+  [PASS] repeat_deterministic      256 tokens  0 diffs  sha256:9ad268be9dc9
+  [PASS] drafted_equals_plain      256 tokens  0 diffs  sha256:9ad268be9dc9  (accepted: 229/235 drafted)
+  [PASS] resumed_equals_fresh      256 tokens  0 diffs  sha256:4942f4aca766  (cached: 1724 tok)
+  [PASS] concurrent_equals_solo   2048 tokens  0 diffs  sha256:d414821ec8af  (shared decode >= 70753037 us)
+Verdict: PASS (4/4 checks passed, 0 token diffs)
+Seal SHA-256: 07adbe2d2562b99ad7b77f7be438dd2181fcefa95adaeb08a0dd17b4e792c0d4
