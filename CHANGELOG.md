@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+core(kv_window): roll back lease and low watermark on failed resumeAt
+
 lanes: add exact single-pass SIMD sampling for bounded top-k and no-nucleus rows
 
 fitq2: explain why the reader refuses required output_mask features
