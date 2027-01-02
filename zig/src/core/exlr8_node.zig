@@ -1,6 +1,8 @@
 //! A node's share of an EXLR8 release: halves [16 r / n, 16 (r + 1) / n) of every expert, and the record a pull leaves.
 
 const std = @import("std");
+const config_fields = @import("config_fields");
+const fields = config_fields.Family(error.NotAnExlr8Node);
 const Io = std.Io;
 
 pub const slices = @import("exlr8_slices.zig");
@@ -85,32 +87,21 @@ pub const Record = struct {
 
     pub fn parse(arena: std.mem.Allocator, text: []const u8) !Record {
         const v = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.NotAnExlr8Node;
-        if (v != .object) return error.NotAnExlr8Node;
-        const o = v.object;
-        if (!std.mem.eql(u8, str(o, "format") orelse "", "exlr8-node-v1")) return error.NotAnExlr8Node;
-        const rank = std.math.cast(u8, int(o, "rank") orelse return error.NotAnExlr8Node) orelse return error.NotAnExlr8Node;
-        const ranks = std.math.cast(u8, int(o, "ranks") orelse return error.NotAnExlr8Node) orelse return error.NotAnExlr8Node;
+        const o = try fields.object(v);
+        if (!std.mem.eql(u8, fields.optString(o, "format") orelse "", "exlr8-node-v1")) return error.NotAnExlr8Node;
+        const rank = try fields.int(u8, o, "rank", .{ .min = 0, .max = std.math.maxInt(u8) });
+        const ranks = try fields.int(u8, o, "ranks", .{ .min = 0, .max = std.math.maxInt(u8) });
         return .{
-            .repo = str(o, "repo") orelse return error.NotAnExlr8Node,
-            .revision = str(o, "revision") orelse return error.NotAnExlr8Node,
-            .set_id = str(o, "set_id") orelse return error.NotAnExlr8Node,
-            .profile = str(o, "profile") orelse return error.NotAnExlr8Node,
+            .repo = try fields.string(o, "repo"),
+            .revision = try fields.string(o, "revision"),
+            .set_id = try fields.string(o, "set_id"),
+            .profile = try fields.string(o, "profile"),
             .node = try Node.init(rank, ranks),
-            .expert_bytes = int(o, "expert_bytes") orelse return error.NotAnExlr8Node,
-            .whole_files = std.math.cast(u32, int(o, "whole_files") orelse return error.NotAnExlr8Node) orelse return error.NotAnExlr8Node,
+            .expert_bytes = try fields.int(u64, o, "expert_bytes", .{ .min = 0 }),
+            .whole_files = try fields.int(u32, o, "whole_files", .{ .min = 0, .max = std.math.maxInt(u32) }),
         };
     }
 };
-
-fn str(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
-    const v = o.get(key) orelse return null;
-    return if (v == .string) v.string else null;
-}
-
-fn int(o: std.json.ObjectMap, key: []const u8) ?u64 {
-    const v = o.get(key) orelse return null;
-    return if (v == .integer and v.integer >= 0) @intCast(v.integer) else null;
-}
 
 /// The release's weight set ID: sha256 over "<path> <size> <sha256>\n" of every weight file, sorted by path.
 pub fn setId(lines: []const []const u8) [32]u8 {
