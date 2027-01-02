@@ -15,6 +15,11 @@ __device__ __forceinline__ uint32_t ld_relaxed_gpu(const uint32_t* p) {
     asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
 }
+__device__ __forceinline__ uint32_t ld_acquire_gpu(const uint32_t* p) {
+    uint32_t v;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
 __device__ __forceinline__ uint32_t ld_relaxed_sys(const uint32_t* p) {
     uint32_t v;
     asm volatile("ld.relaxed.sys.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
@@ -31,15 +36,22 @@ __device__ __forceinline__ uint4 ld_relaxed_sys4(const uint4* p) {
                  : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p) : "memory");
     return v;
 }
+__device__ __forceinline__ void st_relaxed_sys4(uint4* p, uint4 v) {
+    asm volatile("st.relaxed.sys.global.v4.u32 [%0], {%1, %2, %3, %4};"
+                 ::"l"(p), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w) : "memory");
+}
 __device__ __forceinline__ void st_relaxed_sys(uint32_t* p, uint32_t v) {
     asm volatile("st.relaxed.sys.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
+}
+__device__ __forceinline__ void st_release_sys(uint32_t* p, uint32_t v) {
+    asm volatile("st.release.sys.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 __device__ __forceinline__ void st_release_gpu(uint32_t* p, uint32_t v) {
     asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 __device__ __forceinline__ uint32_t arrive(uint32_t* p) {
     uint32_t old;
-    asm volatile("atom.relaxed.gpu.global.add.u32 %0, [%1], 1;" : "=r"(old) : "l"(p) : "memory");
+    asm volatile("atom.acq_rel.gpu.global.add.u32 %0, [%1], 1;" : "=r"(old) : "l"(p) : "memory");
     return old;
 }
 __device__ __forceinline__ void fence_sys() { asm volatile("fence.sc.sys;" ::: "memory"); }
@@ -57,19 +69,19 @@ __device__ __forceinline__ void gather_body(
     uint32_t* stage = counters + 2 + klass;
     uint32_t* tail = counters + 2 + K_CLASSES + klass;
     if (ld_relaxed_gpu(counters + K_POISON) != 0u) return;
-    const uint32_t seq = ld_relaxed_gpu(counters + K_EPOCH) + 1u;
+    const uint32_t seq = ld_acquire_gpu(counters + K_EPOCH) + 1u;
     const uint32_t slot = seq & 1u;
     const int at = blockIdx.x * blockDim.x + tid, stride = gridDim.x * blockDim.x;
 
     uint4* mine = reinterpret_cast<uint4*>(send + (long long)slot * slot_bytes);  // 1. stage
-    for (int i = at; i < packs; i += stride) mine[i] = in[i];
+    for (int i = at; i < packs; i += stride) st_relaxed_sys4(mine + i, in[i]);
     __syncthreads();
     if (tid == 0) {  // 2. the doorbell, by the last block to stage
         fence_sys();
         if ((arrive(stage) + 1u) % gridDim.x == 0u) {
-            st_relaxed_sys(ctrl + C_NBYTES + slot, (uint32_t)packs * 16u);
             fence_sys();
-            st_relaxed_sys(ctrl + C_SEQ, seq);
+            st_relaxed_sys(ctrl + C_NBYTES + slot, (uint32_t)packs * 16u);
+            st_release_sys(ctrl + C_SEQ, seq);
         }
     }
     if (tid < peers * n_hca) {  // 3. every peer's stripes: one thread a (peer, HCA) flag
