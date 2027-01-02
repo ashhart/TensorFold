@@ -7,9 +7,9 @@ const tensors = @import("tensors.zig");
 const ngram = @import("ngram.zig");
 const host_pages = @import("../host_pages.zig");
 const tables_fp8 = @import("tables_fp8.zig");
+const tables_trellis = @import("tables_trellis.zig");
 /// The parked workers a gather spreads over: no backend in them, so the CUDA n-gram reader shares them.
 const pool = @import("../host_pool.zig");
-
 /// One shard's packed rows and their group tables, as mapped.
 pub const Shard = struct { words: []const u8, scales: []const u8, biases: []const u8 };
 
@@ -40,7 +40,7 @@ pub const Rows = struct {
     table_dtype: core.checkpoint.DType = .bf16,
     /// BF16 rows as the source stores them (`bits` 16): no scales or biases.
     raw: bool = false,
-
+    trellis: ?tables_trellis.Trellis = null,
     /// Bytes of a row's packed words, and of its scales (as of its biases).
     pub fn wordBytes(r: *const Rows) usize {
         return r.dims * r.bits / 8;
@@ -125,7 +125,7 @@ pub const Workers = struct {
 
     /// Whether a row of `ids` holds a page no gather asked for yet (a warm gather copies alone, waking no worker).
     pub fn cold(w: *Workers, r: *const Rows, ids: []const u32) bool {
-        const wb = r.wordBytes();
+        const wb = tables_trellis.srcBytes(r);
         const tb = r.tableBytes();
         for (ids) |id| {
             const at = r.locate(id) catch continue;
@@ -156,17 +156,18 @@ const Parts = struct {
         const first = @min(self.ids.len, i * self.per);
         const last = @min(self.ids.len, first + self.per);
         const wb = self.r.wordBytes();
+        const src_wb = tables_trellis.srcBytes(self.r);
         const tb = self.r.tableBytes();
-        for (self.ids[first..last]) |id| self.ask(id, wb, tb);
+        for (self.ids[first..last]) |id| self.ask(id, src_wb, tb);
         for (self.ids[first..last], first..) |id, n| {
             if (n + 8 < last) if (self.r.locate(self.ids[n + 8])) |pf| {
                 const psh = self.r.shards[pf.shard];
-                @prefetch(psh.words.ptr + pf.row * wb, .{ .rw = .read, .locality = 1 });
+                @prefetch(psh.words.ptr + pf.row * src_wb, .{ .rw = .read, .locality = 1 });
                 if (tb != 0) @prefetch(psh.scales.ptr + pf.row * tb, .{ .rw = .read, .locality = 1 });
             } else |_| {};
             const at = try self.r.locate(id);
             const sh = self.r.shards[at.shard];
-            @memcpy(self.words[n * wb ..][0..wb], sh.words[at.row * wb ..][0..wb]);
+            tables_trellis.copyRow(self.r, sh, at, id, self.words[n * wb ..][0..wb]);
             if (tb != 0) @memcpy(self.scales[n * tb ..][0..tb], sh.scales[at.row * tb ..][0..tb]);
             if (tb != 0) @memcpy(self.biases[n * tb ..][0..tb], sh.biases[at.row * tb ..][0..tb]);
         }

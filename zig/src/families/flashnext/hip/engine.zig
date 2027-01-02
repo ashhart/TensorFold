@@ -154,8 +154,12 @@ pub const Engine = struct {
         e.weights = if (exl3) try @import("exl3_load.zig").load(gpa, &e.driver, &e.ck, &e.cfg, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers, .exl3)) else try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.?.mtp_root, if (tfq6.?.has_tfq6) .{ .io = io, .dir = dir } else null);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
-        e.tables = if (exl3)
-            try tables_bf16.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, @import("tensors.zig").transformers)
+        const ple_layer = e.weights.model.ple.layer;
+        const ple_prefix = @import("tensors.zig").transformers;
+        e.tables = if (exl3 and tables_bf16.hasTrellis(gpa, &e.ck, ple_layer, ple_prefix))
+            try tables_bf16.initTrellis(e.keep.allocator(), &e.ck, io, &e.cfg, ple_layer, ple_prefix)
+        else if (exl3)
+            try tables_bf16.init(e.keep.allocator(), &e.ck, io, &e.cfg, ple_layer, ple_prefix)
         else
             try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, index.ngramSpelling(map), try index.ngramLayout(map, &e.cfg), e.act, tfq6.?.has_tfq6);
         // 1: the gather's threads must be gone before anything they read is freed (deinit runs last to first)

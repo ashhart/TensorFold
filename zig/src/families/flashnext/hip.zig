@@ -44,6 +44,7 @@ test {
     _ = tables;
     _ = @import("hip/tables_fp8.zig");
     _ = @import("hip/tables_bf16.zig");
+    _ = @import("hip/tables_trellis_test.zig");
     _ = @import("hip/exl3_admit.zig");
     _ = @import("hip/exl3_load.zig");
     _ = @import("hip/draft_head.zig");
