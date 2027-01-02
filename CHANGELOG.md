@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: preserve logprob entries when the decoder emits U+FFFD. Thanks to @Bizuayeu.
+
 Enable native BF16 MTP drafting, Metal vision, and adapters for Qwen4 UTQ checkpoints.
 
 - Tools: add fail-closed bit-exact Qwen4 saved node dump comparator. Thanks to @ThinkOffApp.
