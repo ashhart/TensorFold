@@ -144,6 +144,12 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
 
 const ShaderVariant = struct { name: []const u8, src: []const u8, defines: []const []const u8 };
 
+/// Adds a shader and the headers the Q4 projections share, so an edit to a header recompiles the images that use it.
+pub fn addShader(b: *std.Build, cmd: *std.Build.Step.Run, src: []const u8) void {
+    cmd.addFileArg(b.path(src));
+    for ([_][]const u8{ "bf16_store.glsl", "qmm_params.glsl" }) |name| cmd.addFileInput(b.path("zig/kernels/vulkan").path(b, name));
+}
+
 /// The stage 1 closure's shader images: one variant per op path the host code names in ops.Shaders.
 pub const shader_variants = [_]ShaderVariant{
     .{ .name = "qmm_bf16", .src = "zig/kernels/vulkan/qmm.comp", .defines = &.{"-DUSE_BF16"} },
@@ -371,7 +377,7 @@ pub fn serverModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
         for (img.defines) |d| cmd.addArg(d);
         cmd.addArg("-o");
         const spv = cmd.addOutputFileArg(b.fmt("{s}.spv", .{img.name}));
-        cmd.addFileArg(b.path(img.src));
+        addShader(b, cmd, img.src);
         _ = files.addCopyFile(spv, b.fmt("{s}.spv", .{img.name}));
         src.appendSlice(b.allocator, b.fmt("pub const {s} align(4) = @embedFile(\"{s}.spv\").*;\n", .{ img.name, img.name })) catch @panic("OOM");
     }
