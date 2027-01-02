@@ -410,10 +410,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         }
         /// Streams the opened budget would hold at 4K, 16K and 32K of context each: a startup estimate.
         fn capacityOf(c: *const cfg.Config, e: anytype) Api.stream_capacity.Estimate {
-            const sc = Api.stream_capacity;
             const admission = @import("native_admission.zig");
+            const sc = Api.stream_capacity;
             var costs: [sc.contexts.len]u64 = undefined;
-            for (&costs, sc.contexts) |*b, ctx| b.* = admission.streamBytes(c, e.o.window, ctx) catch 0;
+            for (&costs, sc.contexts) |*b, ctx| b.* = admission.streamBytesMode(c, e.o.window, ctx, e.slots[0].state.hasFrameRotation()) catch 0;
             return sc.estimate(admission.streamRoom(e.plan, e.o), costs, admission.max_streams);
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {

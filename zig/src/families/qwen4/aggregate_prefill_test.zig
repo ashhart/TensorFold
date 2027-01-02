@@ -575,3 +575,7 @@ test "Qwen4 aggregate prefill: the environment flag defaults off and refuses mal
     try t.expect(try env.value(bool, "TF_QWEN4_AGG_PREFILL", "1", false));
     for ([_][]const u8{ "", "2", "true", "-1", " 1" }) |raw| try t.expectError(error.InvalidEnvironment, env.value(bool, "TF_QWEN4_AGG_PREFILL", raw, false));
 }
+
+test {
+    _ = @import("aggregate_rotation_test.zig");
+}

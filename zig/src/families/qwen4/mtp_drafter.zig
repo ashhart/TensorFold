@@ -58,9 +58,10 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         gpu_chain: if (has_gpu_chain) ?ChainRuntime else void = if (has_gpu_chain) null else {},
         chain_budget: if (has_gpu_chain) u64 else void = if (has_gpu_chain) 0 else {},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
-        pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
+        pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget_with_ring: u64, why: *cfg.Problem) !*Self {
             try @import("mtp_config.zig").check(&e.c, why);
             if (depth == 0 or depth > max_depth) return why.reject("MTP draft depth");
+            const budget = admission.mtpBudget(budget_with_ring, 0, try e.pendingDeviceReservation());
             const split = MtpLayer != void and Block.splitFp8(&e.c, &e.reader);
             const part: Placed.Part = if (split) .mtp_fp8 else .mtp;
             const schema = @import("weights.zig");

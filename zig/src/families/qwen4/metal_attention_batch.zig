@@ -177,7 +177,7 @@ pub fn encodeBatch(
         if (rows == 0 or rows > max_batch_rows or row_off + rows > 128) return false;
         const st = seg.state;
         if (comptime @hasField(@TypeOf(st.*), "vision")) {
-            if (st.vision != null) return false;
+            if (st.visionValue() != null) return false;
         }
         const p: qsa.Call = .{ .rows = rows, .start = st.base_pos, .capacity = st.layout.capacity, .eps = g.c.eps };
         const plan = BatchPlan.init(geo, p) catch return false;

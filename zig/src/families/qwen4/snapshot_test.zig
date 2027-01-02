@@ -95,10 +95,11 @@ test "Qwen4 prompt state: a full prompt includes its own last logits, with no ta
     try std.testing.expectError(error.Qwen4SnapshotLogits, snap.restoreWithLogits(&s, @splat(4), last));
     try std.testing.expectEqual(before, b.copies);
     try snap.captureWithLogits(&s, @splat(4), last);
+    try std.testing.expectEqualSlices(u8, buffer[0 .. c.vocab * 2], snap.buffer[snap.payload_bytes..][0 .. c.vocab * 2]);
     @memset(buffer, 0);
     try s.reset();
     try snap.restoreWithLogits(&s, @splat(4), last);
     try std.testing.expectEqual(@as(usize, 2), s.pos);
     try std.testing.expectEqualSlices(u32, &.{ 3, 5 }, s.history());
-    for (buffer) |byte| try std.testing.expectEqual(@as(u8, 0x3f), byte);
+    for (buffer[0 .. c.vocab * 2]) |byte| try std.testing.expectEqual(@as(u8, 0x3f), byte);
 }

@@ -62,7 +62,7 @@ pub fn sequence(s: *State, b: *Recorder) !void {
         b.note(&.{ 7, s.pos });
     }
     for ([_]usize{ 0, 3, 0, 6 }, [_]usize{ 3, 3, 6, 6 }) |k, n| {
-        try s.beginMode(n, true);
+        try s.beginMode(n, true, .full_or_zero);
         try fill(s, run, (&[_]u32{ 5, 6, 7, 8, 9, 10 })[0..n]);
         try s.keep(k);
         run += 1;

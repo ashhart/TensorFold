@@ -53,8 +53,9 @@ test "Qwen4 mapped engine: chosen capacities allocate real slots and CUDA bypass
         try t.expectEqual(@as(usize, 1), e.o.streams);
         try t.expect(e.o.capacity >= 32 and e.o.capacity < o.capacity);
         try t.expectEqual(e.o.streams, e.slots.len);
-        try t.expectEqual(e.o.capacity, e.slots[0].state.layout.capacity);
-        try t.expectEqual(try e.slots[0].state.layout.deviceBytes(16), e.plan.state);
+        const admitted_layout = try @import("state_layout.zig").Layout.of(&e.c, e.o.capacity);
+        try t.expectEqualDeep(admitted_layout, e.slots[0].state.layout);
+        try t.expectEqual(try admitted_layout.deviceBytes(e.o.window), e.plan.state);
         var line: [512]u8 = undefined;
         const message = try e.mapped_selection.?.describe(&line);
         try t.expect(std.mem.indexOf(u8, message, "reserve") != null);

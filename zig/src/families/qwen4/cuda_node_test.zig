@@ -27,6 +27,9 @@ test "Qwen4 CUDA nodes: the real probability-store and merge bodies preserve the
     defer old.deinit();
     const corrected = try std.json.parseFromSlice(f.Oracle, a, f.cuda_reference, .{});
     defer corrected.deinit();
+    try t.expectEqual(old.value.tokens.len, old.value.logits.len);
+    try t.expectEqual(corrected.value.tokens.len, corrected.value.logits.len);
+    try t.expectEqualSlices(u32, old.value.tokens, corrected.value.tokens[0..old.value.tokens.len]);
     const columns = [_]usize{ 1, 2, 4, 5, 6, 7, 8, 10 };
     const words = [_]u16{ 0x3f7f, 0xc03d, 0xbfb6, 0x3e4a, 0xc018, 0xbe02, 0x3f6d, 0xbee2 };
     const bf = @import("core").quant.convert.bf16;
@@ -35,9 +38,10 @@ test "Qwen4 CUDA nodes: the real probability-store and merge bodies preserve the
         try t.expect(want != bf(@floatCast(old.value.logits[1][col])));
     }
     var different: usize = 0;
-    for (old.value.logits, corrected.value.logits) |before, after| for (before, after) |x, y| {
-        different += @intFromBool(bf(@floatCast(x)) != bf(@floatCast(y)));
-    };
+    for (old.value.logits, corrected.value.logits[0..old.value.logits.len]) |before, after| {
+        try t.expectEqual(before.len, after.len);
+        for (before, after) |x, y| different += @intFromBool(bf(@floatCast(x)) != bf(@floatCast(y)));
+    }
     try t.expectEqual(@as(usize, 219), different);
 }
 

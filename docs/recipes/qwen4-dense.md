@@ -21,6 +21,14 @@ It owns HC, the GDN/QSA boundary, optional PLE and the dense or routed feed-forw
 Qwen4 uses the shared projection and pointwise operators and geometry specializations of maintained mixer sources.
 Existing Flash Next factories retain their fixed checkpoint dimensions and their arithmetic.
 The new native adapters use the existing engine API, lane host, prompt cache and verification machinery.
+The standalone Qwen4 CUDA engine has an experimental split, rotating FP32 GDN state path behind
+`TF_QWEN4_GDN_FRAME_ROTATION=1`; it is default-off and is not qualified for checkpoint-level parity or performance.
+Admission reserves projection storage for the maximum configured verification window. It allocates lazily on the first
+multi-row arbitrary-prefix verify, then stays resident until engine teardown. Split tracing, Qwen4 KV pages, loop4hc
+schedules and HC Cascade are refused until their layouts are integrated and qualified. The setting is read only by this
+Qwen4 engine. Flash Next state ownership remains on its existing route.
+Full-or-zero prefill avoids projection allocation, but still uses the existing non-recurrent row frames and CUDA prefill
+window. This work does not remove that restriction; reducing those frames is a separate integration with #6553.
 
 Living Weights currently has a [host QSA backward and CUDA/Metal implementation plan](qwen4-living-weights.md).
 That mathematical check does not enable a Qwen4 learner or qualify a device gradient.
@@ -57,8 +65,10 @@ Before advertising a released checkpoint, check its config and tensor names, run
 and run fresh/drafted/concurrent/resumed/prompt-cut model comparisons with its actual tokenizer and weights.
 Measure cold prefill, decode and memory on each claimed GPU; no rate or memory-fit claim is established here.
 
-The explicit synthetic device gates generate the same nonzero safetensors through the real checkpoint writer.
-They load the serving native engine and compare all 384 BF16 logits and 12 GPU greedy picks with a binary64 fixture.
+The explicit synthetic device gates generate deterministic nonzero safetensors through the real checkpoint writer.
+The baseline gate loads the serving native engine and compares all 384 BF16 logits and 12 GPU greedy picks with its
+binary64 fixture. The separate 16-row rotation fixture is reproducible from the command and hashes in
+`fixtures/native-cuda-rotation-binary64.md`.
 Metal uses its FP32 split-softmax probability profile; CUDA retains its BF16 tensor-core probability profile.
 The Metal reference declares FP32 RMS scalar and rotary scalar nodes, including its stored FP32 frequency table.
 No comparison tolerance or logit mask is used. These backend profiles do not claim HF or cross-backend byte parity.
@@ -81,6 +91,49 @@ zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=121
 ./zig-out/bin/tf-cuda-test qwen4
 zig build kernel-contract -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=121
 ```
+
+The `qwen4` runner uses per-engine policies so its traced node oracle and resident reference stay unsplit while a
+separate production CUDA engine runs the split replay gate. It also checks that split tracing is explicitly refused,
+then compares resident state, split replay state and split accepted-prefix state for every accepted prefix in the
+16-row verification window. The comparison includes recurrent matrices, convolution and PLE tails, valid KV/indexer
+rows, token history, and the following decode logits and token picks. It additionally exercises two split streams with
+mixed acceptance, prefix restore, cancellation, lane release and reuse:
+
+```sh
+./zig-out/bin/tf-cuda-test qwen4
+```
+
+The focused CUDA runner uses the same production engine and device gate. For a released checkpoint that fits both
+layouts, it can also check 102 scored cases (plus two warmups) over two distinct token histories and every acceptance
+count in a 16-row window. It reads a resident reference before committing a split verification, then checks the
+committed logical state and subsequent decode. CUDA events bracket the ordinary keep call; the times include replay
+and commit when replay is required.
+
+```sh
+zig build compile-qwen4-cuda-device -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=120
+./zig-out/bin/tf-qwen4-cuda-device MODEL resident > resident.log 2>&1
+python3 tools/zig/qwen4_rotation_receipt.py reference resident.log resident.json
+./zig-out/bin/tf-qwen4-cuda-device MODEL split resident.json > split.log 2>&1
+python3 tools/zig/qwen4_rotation_receipt.py compare resident.log split.log comparison.json
+```
+
+For a directory containing the matching `norms.fatbin` and `qwen4_gdn.fatbin` for both SM120 and SM121, the
+focused runner can also check the GDN compile resource records with:
+
+```sh
+./zig-out/bin/tf-qwen4-cuda-device limits FATBIN_DIRECTORY
+```
+
+The runner prints separate PASS receipts for the traced baseline node oracle, resident device reference, split-trace
+refusal, and split production replay. The resident engines explicitly disable frame rotation; normal engine startup
+still reads the default-off `TF_QWEN4_GDN_FRAME_ROTATION` setting. The split gate explicitly enables the policy and
+does not depend on the process environment for control flow.
+
+With `TF_QWEN4_GDN_FRAME_ROTATION_METRICS=1`, engine teardown reports per-stream submitted recurrent copy payload, recurrent kernel-store payload, snapshot copy
+payload, projection copy payload, reserved and resident rollback bytes, and verification-width/accepted-prefix
+histograms. These are deterministic software counters; physical DRAM traffic and replay/commit latency are unmeasured.
+The synthetic checkpoint does not replace released-checkpoint parity or SM120/SM121 measurements for plain and
+drafted serving, latency, throughput, memory high-water, context capacity, cancellation and checkpoint exactness.
 
 `zig build compile-cuda-tests` with the same options emits the runner without installing or executing it.
 The normal CUDA contract collects the Qwen4 operators and their planted controls, and resolves all four images

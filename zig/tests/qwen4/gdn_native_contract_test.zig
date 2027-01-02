@@ -4,7 +4,7 @@ const core = @import("core");
 const common = @import("../../src/families/qwen4/gdn_contract.zig");
 const a = std.testing.allocator;
 extern fn tf_q4_gdn_native_cpu(c_int, c_int, [*]const [*]const u8, [*]u8, [*]u8, [*]u8, c_int, c_int, c_uint) void;
-extern fn tf_q4_cuda_gdn_native_cpu(c_int, c_int, [*]const [*]const u8, [*]u8, [*]u8, c_int, c_int, c_uint) void;
+extern fn tf_q4_cuda_gdn_native_cpu(c_int, c_int, [*]const [*]const u8, [*]u8, [*]u8, c_int, c_int, c_uint, u64) void;
 fn Backend(comptime use_cuda: bool) type {
     return struct {
         const B = @This();
@@ -32,7 +32,12 @@ fn Backend(comptime use_cuda: bool) type {
         }
         pub fn launch(b: *B, _: *Rig, f: common.Fixture, repeat: u32) !void {
             std.debug.assert(f.p.keys == 1 and f.p.values == 2);
-            if (use_cuda) tf_q4_cuda_gdn_native_cpu(@intCast(@backingInt(f.p.gate)), @intCast(@backingInt(b.control)), &b.inputs, b.output.ptr, b.state.ptr, @intCast(f.p.rows), f.p.weight_flags, repeat) else tf_q4_gdn_native_cpu(@intCast(@backingInt(f.p.gate)), @intCast(@backingInt(b.control)), &b.inputs, b.output.ptr, b.state.ptr, b.tail.ptr, @intCast(f.p.rows), f.p.weight_flags, repeat);
+            if (use_cuda) {
+                const gdn = @import("../../src/families/qwen4/cuda_gdn.zig");
+                const sizes = try gdn.sizes(f.p);
+                const stride = try gdn.recurrenceStride(f.p, sizes.state);
+                tf_q4_cuda_gdn_native_cpu(@intCast(@backingInt(f.p.gate)), @intCast(@backingInt(b.control)), &b.inputs, b.output.ptr, b.state.ptr, @intCast(f.p.rows), f.p.weight_flags, repeat, @intCast(stride / 4));
+            } else tf_q4_gdn_native_cpu(@intCast(@backingInt(f.p.gate)), @intCast(@backingInt(b.control)), &b.inputs, b.output.ptr, b.state.ptr, b.tail.ptr, @intCast(f.p.rows), f.p.weight_flags, repeat);
         }
     };
 }
@@ -73,6 +78,41 @@ test "Qwen4 GDN native contract: real MSL readout and state bodies with source c
 }
 test "Qwen4 GDN native contract: real CUDA readout and state bodies with source controls and f64 bounds" {
     try exercise(true);
+}
+test "Qwen4 GDN CUDA replay: every final-only prefix matches the original per-row state and output" {
+    const gdn = @import("../../src/families/qwen4/cuda_gdn.zig");
+    const rows = 16;
+    for ([_]u4{ 3, 7, 11, 15 }) |weight_flags| for ([_]gdn.Gate{ .silu, .sigmoid }) |gate| for ([_]u64{ 0x6556, 0x6453, 0xdeadbeef }) |seed| {
+        var fixture_arena: std.heap.ArenaAllocator = .init(a);
+        defer fixture_arena.deinit();
+        const fixture = try common.Fixture.make(fixture_arena.allocator(), .{ .rows = rows, .keys = 1, .values = 2, .eps = 1e-6, .gate = gate, .weight_flags = weight_flags }, .state, .random, seed);
+        const sizes = try gdn.sizes(fixture.p);
+        const full_state = try a.alignedAlloc(u8, .@"16", rows * sizes.state);
+        defer a.free(full_state);
+        const prefix_state = try a.alignedAlloc(u8, .@"16", sizes.state);
+        defer a.free(prefix_state);
+        const full_output = try a.alignedAlloc(u8, .@"16", sizes.output);
+        defer a.free(full_output);
+        const prefix_output = try a.alignedAlloc(u8, .@"16", sizes.output);
+        defer a.free(prefix_output);
+        const initial = std.mem.bytesAsSlice(f32, fixture.inputs[3]);
+        try std.testing.expect(std.mem.indexOfNone(f32, initial, &.{0}) != null);
+        @memset(full_state, 0xcd);
+        @memset(prefix_state, 0xcd);
+        @memset(full_output, 0xcd);
+        @memset(prefix_output, 0xcd);
+        var input_ptrs: [7][*]const u8 = undefined;
+        for (fixture.inputs, 0..) |input, i| input_ptrs[i] = input.ptr;
+        tf_q4_cuda_gdn_native_cpu(@intCast(@backingInt(fixture.p.gate)), 0, input_ptrs[0..].ptr, full_output.ptr, full_state.ptr, @intCast(rows), fixture.p.weight_flags, 0, @intCast(sizes.state / 4));
+        const row_output_bytes = sizes.output / rows;
+        for (1..rows + 1) |accepted| {
+            @memset(prefix_state, 0xcd);
+            @memset(prefix_output, 0xcd);
+            tf_q4_cuda_gdn_native_cpu(@intCast(@backingInt(fixture.p.gate)), 0, input_ptrs[0..].ptr, prefix_output.ptr, prefix_state.ptr, @intCast(accepted), fixture.p.weight_flags, 0, 0);
+            try std.testing.expectEqualSlices(u8, full_state[(accepted - 1) * sizes.state ..][0..sizes.state], prefix_state);
+            try std.testing.expectEqualSlices(u8, full_output[0 .. accepted * row_output_bytes], prefix_output[0 .. accepted * row_output_bytes]);
+        }
+    };
 }
 fn negativeSilu(comptime use_cuda: bool) !void {
     const Case = common.Case(core.contract, Backend(use_cuda));

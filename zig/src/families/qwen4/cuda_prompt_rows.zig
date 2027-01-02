@@ -17,7 +17,7 @@ pub fn eligible(prompt: bool, ahead: bool, capped: bool, vision: bool, count: us
 pub fn begin(e: anytype, items: anytype, tokens: []const u32, prompt: bool, p: *cfg.Problem) ?*Work {
     if (comptime !@hasField(@TypeOf(e.gpu), "prompt_rows")) return null;
     const g = &e.gpu;
-    if (items.len != 1 or !eligible(prompt, g.ple_readahead, g.ple_bound != null, items[0].state.vision != null, tokens.len)) return null;
+    if (items.len != 1 or !eligible(prompt, g.ple_readahead, g.ple_bound != null, items[0].state.visionValue() != null, tokens.len)) return null;
     return start(e.a, &g.prompt_rows, &e.model, &g.ple_history, tokens, p) catch null;
 }
 

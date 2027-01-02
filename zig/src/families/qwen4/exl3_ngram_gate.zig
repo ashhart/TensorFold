@@ -189,7 +189,7 @@ pub fn run(comptime G: type, comptime D: type, comptime L: type, comptime read: 
     // Every input row is equal in one prompt call and in independent decode calls.
     try S.reset(kl, rl);
     for (ids, 0..) |_, i| {
-        try Gate.equal("K4 prefill == decode", s.k.slice(first, i, i + 1), try s.one(kl, rl, ids[i..][0..1]));
+        try Gate.equal("K4 prefill == decode", try s.k.slice(first, i, i + 1), try s.one(kl, rl, ids[i..][0..1]));
         try s.keep(kl, rl, 1);
     }
     try S.reset(kl, rl);
@@ -197,7 +197,7 @@ pub fn run(comptime G: type, comptime D: type, comptime L: type, comptime read: 
     try s.keep(kl, rl, 5);
     try s.restoreKept(kl);
     try s.restoreKept(rl);
-    try Gate.equal("K4 saved/resumed suffix == fresh", s.k.slice(first, 5, ids.len), try s.one(kl, rl, ids[5..]));
+    try Gate.equal("K4 saved/resumed suffix == fresh", try s.k.slice(first, 5, ids.len), try s.one(kl, rl, ids[5..]));
     try s.keep(kl, rl, ids.len - 5);
     // Retain actual free-running solo continuations, then demand identical tokens/logits with both streams active.
     var solo_left: [steps]Gate.Output = undefined;
@@ -226,16 +226,16 @@ pub fn run(comptime G: type, comptime D: type, comptime L: type, comptime read: 
         const both = try s.pair(&.{ .{ .state = &kl.state, .tokens = ids[cut_a..] }, .{ .state = &kr.state, .tokens = other[cut_b..] } }, &.{ .{ .state = &rl.state, .tokens = ids[cut_a..] }, .{ .state = &rr.state, .tokens = other[cut_b..] } });
         const na = ids.len - cut_a;
         const nb = other.len - cut_b;
-        try Gate.equal("K4 concurrent left == solo", s.k.slice(first, cut_a, ids.len), s.k.slice(both, 0, na));
-        try Gate.equal("K4 concurrent right == solo", s.k.slice(second, cut_b, other.len), s.k.slice(both, na, na + nb));
+        try Gate.equal("K4 concurrent left == solo", try s.k.slice(first, cut_a, ids.len), try s.k.slice(both, 0, na));
+        try Gate.equal("K4 concurrent right == solo", try s.k.slice(second, cut_b, other.len), try s.k.slice(both, na, na + nb));
         try s.keep(kl, rl, na);
         try s.keep(kr, rr, nb);
         next_left = first.picks[first.picks.len - 1];
         next_right = second.picks[second.picks.len - 1];
         for (0..steps) |i| {
             const out = try s.pair(&.{ .{ .state = &kl.state, .tokens = &.{next_left} }, .{ .state = &kr.state, .tokens = &.{next_right} } }, &.{ .{ .state = &rl.state, .tokens = &.{next_left} }, .{ .state = &rr.state, .tokens = &.{next_right} } });
-            try Gate.equal("K4 concurrent generated left == solo", solo_left[i], s.k.slice(out, 0, 1));
-            try Gate.equal("K4 concurrent generated right == solo", solo_right[i], s.k.slice(out, 1, 2));
+            try Gate.equal("K4 concurrent generated left == solo", solo_left[i], try s.k.slice(out, 0, 1));
+            try Gate.equal("K4 concurrent generated right == solo", solo_right[i], try s.k.slice(out, 1, 2));
             next_left = out.picks[0];
             next_right = out.picks[1];
             try s.keep(kl, rl, 1);
