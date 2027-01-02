@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Active KV spill test wait ceiling:** Align active KV spill fixture and policy test wait ceilings with the shared 60-second monotonic disk-test deadline.
+
 qwen27(metal): pair two row blocks per weight read for 5-, 6-, and 8-bit weights
 
 - **Flash Next CUDA TP keep fast path:** Short-circuit settled full-accept tensor-parallel `keep` RPCs and add socket-free settled-keep and follower-sync coverage (`cuda_rank_engine.zig`, `cuda_rank_verify.zig`).
