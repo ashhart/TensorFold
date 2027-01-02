@@ -201,10 +201,32 @@ test "active_i validation rejects negative, oversized, and unaligned widths" {
 test "checkedExpertSlabBytes rejects bad alignment and arithmetic overflow" {
     const b4 = try weights_exl3.checkedExpertSlabBytes(768, 256, 128);
     try std.testing.expectEqual(@as(usize, 2 * (48 * 16 * 128) + 2 * 512 + 1536), b4);
+    const b35 = try weights_exl3.checkedExpertSlabBytes(768, 256, 112);
+    try std.testing.expectEqual(@as(usize, 2 * (48 * 16 * 112) + 2 * 512 + 1536), b35);
+    const b25 = try weights_exl3.checkedExpertSlabBytes(768, 256, 80);
+    try std.testing.expectEqual(@as(usize, 2 * (48 * 16 * 80) + 2 * 512 + 1536), b25);
     try std.testing.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytes(64, 128, 128));
     try std.testing.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytes(128, 100, 128));
     try std.testing.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytes(128, 128, 0));
     try std.testing.expectError(error.Overflow, weights_exl3.checkedExpertSlabBytes(768, 4096, std.math.maxInt(usize)));
+}
+
+test "trellis shape validation enforces supported dense (6/4/3) and MoE (4/3.5/3/2.5) widths fail-closed" {
+    try std.testing.expectEqual(@as(u8, 6), try weights_exl3.validateDenseTrellisShape(3, .{ 192, 256, 96, 1 }, 4096, 3072));
+    try std.testing.expectEqual(@as(u8, 4), try weights_exl3.validateDenseTrellisShape(3, .{ 192, 256, 64, 1 }, 4096, 3072));
+    try std.testing.expectEqual(@as(u8, 3), try weights_exl3.validateDenseTrellisShape(3, .{ 192, 256, 48, 1 }, 4096, 3072));
+    try std.testing.expectError(error.TensorShape, weights_exl3.validateDenseTrellisShape(3, .{ 192, 256, 56, 1 }, 4096, 3072));
+    try std.testing.expectError(error.TensorShape, weights_exl3.validateDenseTrellisShape(3, .{ 192, 256, 40, 1 }, 4096, 3072));
+    try std.testing.expectError(error.TensorShape, weights_exl3.validateDenseTrellisShape(2, .{ 192, 256, 96, 1 }, 4096, 3072));
+    try std.testing.expectError(error.TensorShape, weights_exl3.validateDenseTrellisShape(3, .{ 8, 8, 96, 1 }, 144, 128));
+
+    try std.testing.expectEqual(@as(u8, 4), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 64, 1 }, 256, 768));
+    try std.testing.expectEqual(@as(u8, 35), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 56, 1 }, 256, 768));
+    try std.testing.expectEqual(@as(u8, 3), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 48, 1 }, 256, 768));
+    try std.testing.expectEqual(@as(u8, 25), try weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 40, 1 }, 256, 768));
+    try std.testing.expectError(error.TensorShape, weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 96, 1 }, 256, 768));
+    try std.testing.expectError(error.TensorShape, weights_exl3.validateMoeTrellisShape(3, .{ 48, 16, 32, 1 }, 256, 768));
+    try std.testing.expectError(error.TensorShape, weights_exl3.validateMoeTrellisShape(2, .{ 48, 16, 56, 1 }, 256, 768));
 }
 
 test "mixed EXL3 and BF16 FFN pairs are rejected at load and layer dispatch without aborting" {

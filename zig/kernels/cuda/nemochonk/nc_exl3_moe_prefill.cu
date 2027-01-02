@@ -1,4 +1,4 @@
-// NemoChonk SM12.1 4.0/3.0 bpw EXL3 grouped MoE prefill MMA kernels with fused FWHT128 epilogue.
+// NemoChonk SM12.1 EXL3 (4/3 mcg, 3.5/2.5 mul1) grouped MoE prefill MMA kernels with fused FWHT128 epilogue.
 #include "nc_exl3_moe_common.cuh"
 
 // Fused Prefill grouped EXL3 Tensor Core MMA + FWHT128 epilogue (bmax=64, 8 warps x 16 N-cols = 128 cols/CTA).
@@ -15,6 +15,7 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
     float clamp_scale) {
   constexpr uint32_t TILE_B = static_cast<uint32_t>(tile_words<K2>() * 4);
   constexpr uint32_t PAIR_B = TILE_B * 2u;
+  constexpr Codebook CB = (K2 == 5 || K2 == 7) ? CB_MUL1 : CB_MCG;
   constexpr uint32_t XLD = 40u;
   union SharedBuf {
     half sm_x[2][64 * XLD];
@@ -148,7 +149,7 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
         }
 
         uint32_t b0[2], b1[2];
-        decode_lane<K2, CB_MCG>(w, static_cast<int>(lane), b0, b1);
+        decode_lane<K2, CB>(w, static_cast<int>(lane), b0, b1);
 
         const uint32_t k_off = sub * 16u;
         auto run_m = [&](uint32_t mb, float (&cc)[2][4]) {
@@ -224,5 +225,9 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
 
 NC_XP_EXL3_P64_W1(nc_xp_exl3_w1_p64, 8)
 NC_XP_EXL3_P64_W2(nc_xp_exl3_w2_p64, 8)
+NC_XP_EXL3_P64_W1(nc_xp_exl3_k3p5_w1_p64, 7)
+NC_XP_EXL3_P64_W2(nc_xp_exl3_k3p5_w2_p64, 7)
 NC_XP_EXL3_P64_W1(nc_xp_exl3_k3_w1_p64, 6)
 NC_XP_EXL3_P64_W2(nc_xp_exl3_k3_w2_p64, 6)
+NC_XP_EXL3_P64_W1(nc_xp_exl3_k2p5_w1_p64, 5)
+NC_XP_EXL3_P64_W2(nc_xp_exl3_k2p5_w2_p64, 5)

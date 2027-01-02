@@ -35,8 +35,12 @@ pub const Fns = struct {
     rot_in: cuda.Function,
     rot_out: cuda.Function,
     relu2_rot: cuda.Function,
+    k6_p64: cuda.Function,
     k4_p64: cuda.Function,
     k3_p64: cuda.Function,
+    k6_m4: cuda.Function,
+    k6_m8: cuda.Function,
+    k6_m16: cuda.Function,
     k4_m4: cuda.Function,
     k4_m8: cuda.Function,
     k4_m16: cuda.Function,
@@ -54,16 +58,32 @@ pub const Fns = struct {
     w2_m4: cuda.Function,
     w2_m8: cuda.Function,
     w2_m16: cuda.Function,
+    k3p5_w1_m4: cuda.Function,
+    k3p5_w1_m8: cuda.Function,
+    k3p5_w1_m16: cuda.Function,
+    k3p5_w2_m4: cuda.Function,
+    k3p5_w2_m8: cuda.Function,
+    k3p5_w2_m16: cuda.Function,
     k3_w1_m4: cuda.Function,
     k3_w1_m8: cuda.Function,
     k3_w1_m16: cuda.Function,
     k3_w2_m4: cuda.Function,
     k3_w2_m8: cuda.Function,
     k3_w2_m16: cuda.Function,
+    k2p5_w1_m4: cuda.Function,
+    k2p5_w1_m8: cuda.Function,
+    k2p5_w1_m16: cuda.Function,
+    k2p5_w2_m4: cuda.Function,
+    k2p5_w2_m8: cuda.Function,
+    k2p5_w2_m16: cuda.Function,
     w1_p64: cuda.Function,
     w2_p64: cuda.Function,
+    k3p5_w1_p64: cuda.Function,
+    k3p5_w2_p64: cuda.Function,
     k3_w1_p64: cuda.Function,
     k3_w2_p64: cuda.Function,
+    k2p5_w1_p64: cuda.Function,
+    k2p5_w2_p64: cuda.Function,
     rms_norm: cuda.Function,
 
     pub fn load(m0: cuda.Module, m1: cuda.Module, m2: cuda.Module) !Fns {
@@ -71,8 +91,12 @@ pub const Fns = struct {
             .rot_in = try m0.function("nc_exl3_rot_in"),
             .rot_out = try m0.function("nc_exl3_rot_out"),
             .relu2_rot = try m0.function("nc_exl3_rot_out_relu2_rot_in"),
+            .k6_p64 = try m0.function("nc_exl3_k6_p64"),
             .k4_p64 = try m0.function("nc_exl3_k4_p64"),
             .k3_p64 = try m0.function("nc_exl3_k3_p64"),
+            .k6_m4 = try m0.function("nc_exl3_k6_small_m4"),
+            .k6_m8 = try m0.function("nc_exl3_k6_small_m8"),
+            .k6_m16 = try m0.function("nc_exl3_k6_small"),
             .k4_m4 = try m0.function("nc_exl3_k4_small_m4"),
             .k4_m8 = try m0.function("nc_exl3_k4_small_m8"),
             .k4_m16 = try m0.function("nc_exl3_k4_small"),
@@ -90,16 +114,32 @@ pub const Fns = struct {
             .w2_m4 = try m1.function("nc_xp_exl3_w2_m4"),
             .w2_m8 = try m1.function("nc_xp_exl3_w2_m8"),
             .w2_m16 = try m1.function("nc_xp_exl3_w2_m16"),
+            .k3p5_w1_m4 = try m1.function("nc_xp_exl3_k3p5_w1_m4"),
+            .k3p5_w1_m8 = try m1.function("nc_xp_exl3_k3p5_w1_m8"),
+            .k3p5_w1_m16 = try m1.function("nc_xp_exl3_k3p5_w1_m16"),
+            .k3p5_w2_m4 = try m1.function("nc_xp_exl3_k3p5_w2_m4"),
+            .k3p5_w2_m8 = try m1.function("nc_xp_exl3_k3p5_w2_m8"),
+            .k3p5_w2_m16 = try m1.function("nc_xp_exl3_k3p5_w2_m16"),
             .k3_w1_m4 = try m1.function("nc_xp_exl3_k3_w1_m4"),
             .k3_w1_m8 = try m1.function("nc_xp_exl3_k3_w1_m8"),
             .k3_w1_m16 = try m1.function("nc_xp_exl3_k3_w1_m16"),
             .k3_w2_m4 = try m1.function("nc_xp_exl3_k3_w2_m4"),
             .k3_w2_m8 = try m1.function("nc_xp_exl3_k3_w2_m8"),
             .k3_w2_m16 = try m1.function("nc_xp_exl3_k3_w2_m16"),
+            .k2p5_w1_m4 = try m1.function("nc_xp_exl3_k2p5_w1_m4"),
+            .k2p5_w1_m8 = try m1.function("nc_xp_exl3_k2p5_w1_m8"),
+            .k2p5_w1_m16 = try m1.function("nc_xp_exl3_k2p5_w1_m16"),
+            .k2p5_w2_m4 = try m1.function("nc_xp_exl3_k2p5_w2_m4"),
+            .k2p5_w2_m8 = try m1.function("nc_xp_exl3_k2p5_w2_m8"),
+            .k2p5_w2_m16 = try m1.function("nc_xp_exl3_k2p5_w2_m16"),
             .w1_p64 = try m2.function("nc_xp_exl3_w1_p64"),
             .w2_p64 = try m2.function("nc_xp_exl3_w2_p64"),
+            .k3p5_w1_p64 = try m2.function("nc_xp_exl3_k3p5_w1_p64"),
+            .k3p5_w2_p64 = try m2.function("nc_xp_exl3_k3p5_w2_p64"),
             .k3_w1_p64 = try m2.function("nc_xp_exl3_k3_w1_p64"),
             .k3_w2_p64 = try m2.function("nc_xp_exl3_k3_w2_p64"),
+            .k2p5_w1_p64 = try m2.function("nc_xp_exl3_k2p5_w1_p64"),
+            .k2p5_w2_p64 = try m2.function("nc_xp_exl3_k2p5_w2_p64"),
             .rms_norm = try m1.function("nc_rms_norm_f32_to_bf16"),
         };
     }
@@ -120,23 +160,30 @@ pub fn launchRotOut(f: *const Fns, s: cuda.Stream, sums: u64, svh: u64, y: u64, 
 }
 
 pub fn launchSmall(f: *const Fns, s: cuda.Stream, bits: u8, x_rot: u64, trellis: u64, sums: u64, rows: u32, n: u32, k: u32, splits: u32, grid_z: u32) !void {
-    const tile_b: u64 = if (bits == 3) 96 else 128;
+    const tile_b: u64 = ref.tileWordsOf(bits) * 2;
     var a: cuda.Args = .{};
     for ([_]u64{ x_rot, trellis, sums }) |p| a.add(p);
     a.add(DenseArgs{ .rows = rows, .n = n, .k = k, .splits = splits, .ks = (n / 16) * tile_b, .ns = tile_b });
-    const fk = if (bits == 3)
-        (if (rows <= 4) f.k3_m4 else if (rows <= 8) f.k3_m8 else f.k3_m16)
-    else
-        (if (rows <= 4) f.k4_m4 else if (rows <= 8) f.k4_m8 else f.k4_m16);
+    const fk = switch (bits) {
+        6 => if (rows <= 4) f.k6_m4 else if (rows <= 8) f.k6_m8 else f.k6_m16,
+        3 => if (rows <= 4) f.k3_m4 else if (rows <= 8) f.k3_m8 else f.k3_m16,
+        4 => if (rows <= 4) f.k4_m4 else if (rows <= 8) f.k4_m8 else f.k4_m16,
+        else => unreachable,
+    };
     try cuda.launch.launch(fk, .{ .grid = .{ .x = n >> 5, .y = 1, .z = grid_z }, .block = .{ .x = 128 } }, s, &a);
 }
 
 pub fn launchP64(f: *const Fns, s: cuda.Stream, bits: u8, x_rot: u64, trellis: u64, sums: u64, rows: u32, n: u32, k: u32, splits: u32) !void {
-    const tile_b: u64 = if (bits == 3) 96 else 128;
+    const tile_b: u64 = ref.tileWordsOf(bits) * 2;
     var a: cuda.Args = .{};
     for ([_]u64{ x_rot, trellis, sums }) |p| a.add(p);
     a.add(DenseArgs{ .rows = rows, .n = n, .k = k, .splits = splits, .ks = (n / 16) * tile_b, .ns = tile_b });
-    const fk = if (bits == 3) f.k3_p64 else f.k4_p64;
+    const fk = switch (bits) {
+        6 => f.k6_p64,
+        3 => f.k3_p64,
+        4 => f.k4_p64,
+        else => unreachable,
+    };
     try cuda.launch.launch(fk, .{ .grid = .{ .x = n >> 7, .y = (rows + 63) / 64, .z = splits }, .block = .{ .x = 256 } }, s, &a);
 }
 
@@ -188,7 +235,6 @@ pub fn launchMoe(f: *const Fns, s: cuda.Stream, bits: u8, is_pre: bool, d_in: [6
     for ([_]u64{ d_in[2], d_scr[5], d_scr[6], d_scr[7], d_scr[8] }) |p| ba.add(p);
     ba.add(ma);
     try cuda.launch.launch(f.bucket, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, s, &ba);
-    const is_k3 = bits == 3;
     if (is_pre) {
         var ga: cuda.Args = .{};
         for ([_]u64{ d_scr[0], d_scr[6], d_scr[8], d_scr[1] }) |p| ga.add(p);
@@ -198,11 +244,25 @@ pub fn launchMoe(f: *const Fns, s: cuda.Stream, bits: u8, is_pre: bool, d_in: [6
         var w1a: cuda.Args = .{};
         for ([_]u64{ d_scr[1], d_in[4], d_scr[5], d_scr[8], d_scr[3] }) |p| w1a.add(p);
         w1a.add(ma);
-        try cuda.launch.launch(if (is_k3) f.k3_w1_p64 else f.w1_p64, .{ .grid = .{ .x = (ref.moe_max_pad + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 } }, s, &w1a);
+        const fw1_p = switch (bits) {
+            25 => f.k2p5_w1_p64,
+            3 => f.k3_w1_p64,
+            35 => f.k3p5_w1_p64,
+            4 => f.w1_p64,
+            else => unreachable,
+        };
+        try cuda.launch.launch(fw1_p, .{ .grid = .{ .x = (ref.moe_max_pad + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 } }, s, &w1a);
         var w2a: cuda.Args = .{};
         for ([_]u64{ d_scr[3], d_in[4], d_scr[5], d_scr[8], d_scr[4] }) |p| w2a.add(p);
         w2a.add(ma);
-        try cuda.launch.launch(if (is_k3) f.k3_w2_p64 else f.w2_p64, .{ .grid = .{ .x = (L + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 } }, s, &w2a);
+        const fw2_p = switch (bits) {
+            25 => f.k2p5_w2_p64,
+            3 => f.k3_w2_p64,
+            35 => f.k3p5_w2_p64,
+            4 => f.w2_p64,
+            else => unreachable,
+        };
+        try cuda.launch.launch(fw2_p, .{ .grid = .{ .x = (L + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 } }, s, &w2a);
         var ca: cuda.Args = .{};
         for ([_]u64{ d_scr[4], d_scr[7], d_in[3], d_out }) |p| ca.add(p);
         ca.add(rows);
@@ -214,7 +274,13 @@ pub fn launchMoe(f: *const Fns, s: cuda.Stream, bits: u8, is_pre: bool, d_in: [6
         var w1a: cuda.Args = .{};
         for ([_]u64{ d_scr[0], d_in[4], d_scr[5], d_scr[6], d_scr[8], d_scr[2] }) |p| w1a.add(p);
         w1a.add(ma);
-        const fw1 = if (is_k3) (if (rows <= 4) f.k3_w1_m4 else if (rows <= 8) f.k3_w1_m8 else f.k3_w1_m16) else (if (rows <= 4) f.w1_m4 else if (rows <= 8) f.w1_m8 else f.w1_m16);
+        const fw1 = switch (bits) {
+            25 => if (rows <= 4) f.k2p5_w1_m4 else if (rows <= 8) f.k2p5_w1_m8 else f.k2p5_w1_m16,
+            3 => if (rows <= 4) f.k3_w1_m4 else if (rows <= 8) f.k3_w1_m8 else f.k3_w1_m16,
+            35 => if (rows <= 4) f.k3p5_w1_m4 else if (rows <= 8) f.k3p5_w1_m8 else f.k3p5_w1_m16,
+            4 => if (rows <= 4) f.w1_m4 else if (rows <= 8) f.w1_m8 else f.w1_m16,
+            else => unreachable,
+        };
         try cuda.launch.launch(fw1, .{ .grid = .{ .x = ref.moe_max_pad >> 5, .y = max_bkt }, .block = .{ .x = 256 } }, s, &w1a);
         var aa: cuda.Args = .{};
         for ([_]u64{ d_scr[2], d_in[4], d_in[2], d_scr[6], d_scr[8], d_scr[3] }) |p| aa.add(p);
@@ -223,7 +289,13 @@ pub fn launchMoe(f: *const Fns, s: cuda.Stream, bits: u8, is_pre: bool, d_in: [6
         var w2a: cuda.Args = .{};
         for ([_]u64{ d_scr[3], d_in[4], d_scr[5], d_scr[8], d_scr[2] }) |p| w2a.add(p);
         w2a.add(ma);
-        const fw2 = if (is_k3) (if (rows <= 4) f.k3_w2_m4 else if (rows <= 8) f.k3_w2_m8 else f.k3_w2_m16) else (if (rows <= 4) f.w2_m4 else if (rows <= 8) f.w2_m8 else f.w2_m16);
+        const fw2 = switch (bits) {
+            25 => if (rows <= 4) f.k2p5_w2_m4 else if (rows <= 8) f.k2p5_w2_m8 else f.k2p5_w2_m16,
+            3 => if (rows <= 4) f.k3_w2_m4 else if (rows <= 8) f.k3_w2_m8 else f.k3_w2_m16,
+            35 => if (rows <= 4) f.k3p5_w2_m4 else if (rows <= 8) f.k3p5_w2_m8 else f.k3p5_w2_m16,
+            4 => if (rows <= 4) f.w2_m4 else if (rows <= 8) f.w2_m8 else f.w2_m16,
+            else => unreachable,
+        };
         try cuda.launch.launch(fw2, .{ .grid = .{ .x = L >> 5, .y = max_bkt }, .block = .{ .x = 256 } }, s, &w2a);
         var ca: cuda.Args = .{};
         for ([_]u64{ d_scr[2], d_in[4], d_in[2], d_scr[7], d_in[3], d_out }) |p| ca.add(p);

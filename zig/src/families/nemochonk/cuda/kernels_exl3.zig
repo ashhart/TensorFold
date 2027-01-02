@@ -1,4 +1,4 @@
-// CUDA SM12.1 4.0/3.0 bpw EXL3 (mcg) dense, fused FFN, and pruned MoE kernel handles & wrappers.
+// CUDA SM12.1 EXL3 (6/4/3 mcg dense, 4/3 mcg + 3.5/2.5 mul1 MoE) kernel handles & wrappers.
 const std = @import("std");
 const cuda = @import("cuda");
 const opts = @import("nemochonk_cuda_options");
@@ -60,6 +60,10 @@ pub const Funcs = struct {
     rot_in: Function,
     rot_out: Function,
     rot_out_relu2_rot_in: Function,
+    k6_small_m4: Function,
+    k6_small_m8: Function,
+    k6_small: Function,
+    k6_p64: Function,
     k4_small_m4: Function,
     k4_small_m8: Function,
     k4_small: Function,
@@ -80,16 +84,32 @@ pub const Funcs = struct {
     xp_w2_m4: Function,
     xp_w2_m8: Function,
     xp_w2_m16: Function,
+    xp_k3p5_w1_m4: Function,
+    xp_k3p5_w1_m8: Function,
+    xp_k3p5_w1_m16: Function,
+    xp_k3p5_w2_m4: Function,
+    xp_k3p5_w2_m8: Function,
+    xp_k3p5_w2_m16: Function,
     xp_k3_w1_m4: Function,
     xp_k3_w1_m8: Function,
     xp_k3_w1_m16: Function,
     xp_k3_w2_m4: Function,
     xp_k3_w2_m8: Function,
     xp_k3_w2_m16: Function,
+    xp_k2p5_w1_m4: Function,
+    xp_k2p5_w1_m8: Function,
+    xp_k2p5_w1_m16: Function,
+    xp_k2p5_w2_m4: Function,
+    xp_k2p5_w2_m8: Function,
+    xp_k2p5_w2_m16: Function,
     xp_w1_p64: Function,
     xp_w2_p64: Function,
+    xp_k3p5_w1_p64: Function,
+    xp_k3p5_w2_p64: Function,
     xp_k3_w1_p64: Function,
     xp_k3_w2_p64: Function,
+    xp_k2p5_w1_p64: Function,
+    xp_k2p5_w2_p64: Function,
     rms_norm_f32_to_bf16: Function,
     pdl: bool = false,
 
@@ -98,6 +118,10 @@ pub const Funcs = struct {
             .rot_in = try m_dense.function("nc_exl3_rot_in"),
             .rot_out = try m_dense.function("nc_exl3_rot_out"),
             .rot_out_relu2_rot_in = try m_dense.function("nc_exl3_rot_out_relu2_rot_in"),
+            .k6_small_m4 = try m_dense.function("nc_exl3_k6_small_m4"),
+            .k6_small_m8 = try m_dense.function("nc_exl3_k6_small_m8"),
+            .k6_small = try m_dense.function("nc_exl3_k6_small"),
+            .k6_p64 = try m_dense.function("nc_exl3_k6_p64"),
             .k4_small_m4 = try m_dense.function("nc_exl3_k4_small_m4"),
             .k4_small_m8 = try m_dense.function("nc_exl3_k4_small_m8"),
             .k4_small = try m_dense.function("nc_exl3_k4_small"),
@@ -118,16 +142,32 @@ pub const Funcs = struct {
             .xp_w2_m4 = try m_moe_dec.function("nc_xp_exl3_w2_m4"),
             .xp_w2_m8 = try m_moe_dec.function("nc_xp_exl3_w2_m8"),
             .xp_w2_m16 = try m_moe_dec.function("nc_xp_exl3_w2_m16"),
+            .xp_k3p5_w1_m4 = try m_moe_dec.function("nc_xp_exl3_k3p5_w1_m4"),
+            .xp_k3p5_w1_m8 = try m_moe_dec.function("nc_xp_exl3_k3p5_w1_m8"),
+            .xp_k3p5_w1_m16 = try m_moe_dec.function("nc_xp_exl3_k3p5_w1_m16"),
+            .xp_k3p5_w2_m4 = try m_moe_dec.function("nc_xp_exl3_k3p5_w2_m4"),
+            .xp_k3p5_w2_m8 = try m_moe_dec.function("nc_xp_exl3_k3p5_w2_m8"),
+            .xp_k3p5_w2_m16 = try m_moe_dec.function("nc_xp_exl3_k3p5_w2_m16"),
             .xp_k3_w1_m4 = try m_moe_dec.function("nc_xp_exl3_k3_w1_m4"),
             .xp_k3_w1_m8 = try m_moe_dec.function("nc_xp_exl3_k3_w1_m8"),
             .xp_k3_w1_m16 = try m_moe_dec.function("nc_xp_exl3_k3_w1_m16"),
             .xp_k3_w2_m4 = try m_moe_dec.function("nc_xp_exl3_k3_w2_m4"),
             .xp_k3_w2_m8 = try m_moe_dec.function("nc_xp_exl3_k3_w2_m8"),
             .xp_k3_w2_m16 = try m_moe_dec.function("nc_xp_exl3_k3_w2_m16"),
+            .xp_k2p5_w1_m4 = try m_moe_dec.function("nc_xp_exl3_k2p5_w1_m4"),
+            .xp_k2p5_w1_m8 = try m_moe_dec.function("nc_xp_exl3_k2p5_w1_m8"),
+            .xp_k2p5_w1_m16 = try m_moe_dec.function("nc_xp_exl3_k2p5_w1_m16"),
+            .xp_k2p5_w2_m4 = try m_moe_dec.function("nc_xp_exl3_k2p5_w2_m4"),
+            .xp_k2p5_w2_m8 = try m_moe_dec.function("nc_xp_exl3_k2p5_w2_m8"),
+            .xp_k2p5_w2_m16 = try m_moe_dec.function("nc_xp_exl3_k2p5_w2_m16"),
             .xp_w1_p64 = try m_moe_prefill.function("nc_xp_exl3_w1_p64"),
             .xp_w2_p64 = try m_moe_prefill.function("nc_xp_exl3_w2_p64"),
+            .xp_k3p5_w1_p64 = try m_moe_prefill.function("nc_xp_exl3_k3p5_w1_p64"),
+            .xp_k3p5_w2_p64 = try m_moe_prefill.function("nc_xp_exl3_k3p5_w2_p64"),
             .xp_k3_w1_p64 = try m_moe_prefill.function("nc_xp_exl3_k3_w1_p64"),
             .xp_k3_w2_p64 = try m_moe_prefill.function("nc_xp_exl3_k3_w2_p64"),
+            .xp_k2p5_w1_p64 = try m_moe_prefill.function("nc_xp_exl3_k2p5_w1_p64"),
+            .xp_k2p5_w2_p64 = try m_moe_prefill.function("nc_xp_exl3_k2p5_w2_p64"),
             .rms_norm_f32_to_bf16 = try m_moe_dec.function("nc_rms_norm_f32_to_bf16"),
         };
     }
@@ -184,10 +224,12 @@ pub const Ops = struct {
         args.add(w.trellis.ptr);
         args.add(sums.ptr);
         args.add(kt.Exl3DenseArgs{ .rows = rows, .n = w.N, .k = w.K, .splits = splits, .ks = w.ks, .ns = w.ns });
-        const fn_k = if (w.bits == 3)
-            (if (rows <= 4) f.k3_small_m4 else if (rows <= 8) f.k3_small_m8 else f.k3_small)
-        else
-            (if (rows <= 4) f.k4_small_m4 else if (rows <= 8) f.k4_small_m8 else f.k4_small);
+        const fn_k = switch (w.bits) {
+            6 => if (rows <= 4) f.k6_small_m4 else if (rows <= 8) f.k6_small_m8 else f.k6_small,
+            3 => if (rows <= 4) f.k3_small_m4 else if (rows <= 8) f.k3_small_m8 else f.k3_small,
+            4 => if (rows <= 4) f.k4_small_m4 else if (rows <= 8) f.k4_small_m8 else f.k4_small,
+            else => return error.TensorShape,
+        };
         try launch(fn_k, .{ .grid = .{ .x = w.N >> 5, .y = 1, .z = splits }, .block = .{ .x = 128 }, .pdl = f.pdl }, s, &args);
     }
 
@@ -197,7 +239,12 @@ pub const Ops = struct {
         args.add(w.trellis.ptr);
         args.add(sums.ptr);
         args.add(kt.Exl3DenseArgs{ .rows = rows, .n = w.N, .k = w.K, .splits = splits, .ks = w.ks, .ns = w.ns });
-        const fn_k = if (w.bits == 3) f.k3_p64 else f.k4_p64;
+        const fn_k = switch (w.bits) {
+            6 => f.k6_p64,
+            3 => f.k3_p64,
+            4 => f.k4_p64,
+            else => return error.TensorShape,
+        };
         try launch(fn_k, .{ .grid = .{ .x = w.N >> 7, .y = (rows + 63) / 64, .z = splits }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
@@ -344,7 +391,7 @@ pub const Ops = struct {
         }
 
         const max_bkt: u32 = if (is_prefill) @min(mw.e_count + pairs / 64 + 16, pairs) else @min(mw.e_count, pairs);
-        const is_k3 = (mw.bits == 3);
+        const bits = mw.bits;
 
         if (is_prefill) {
             var args = Args{};
@@ -354,7 +401,13 @@ pub const Ops = struct {
             args.add(scr.bcount.ptr);
             args.add(scr.act_rot.ptr);
             args.add(ma);
-            const fn_w1 = if (is_k3) f.xp_k3_w1_p64 else f.xp_w1_p64;
+            const fn_w1 = switch (bits) {
+                25 => f.xp_k2p5_w1_p64,
+                3 => f.xp_k3_w1_p64,
+                35 => f.xp_k3p5_w1_p64,
+                4 => f.xp_w1_p64,
+                else => return error.TensorShape,
+            };
             try launch(fn_w1, .{ .grid = .{ .x = (max_i + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
         } else {
             {
@@ -366,10 +419,13 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.sums.ptr);
                 args.add(ma);
-                const w1_fn = if (is_k3)
-                    (if (rows <= 4) f.xp_k3_w1_m4 else if (rows <= 8) f.xp_k3_w1_m8 else f.xp_k3_w1_m16)
-                else
-                    (if (rows <= 4) f.xp_w1_m4 else if (rows <= 8) f.xp_w1_m8 else f.xp_w1_m16);
+                const w1_fn = switch (bits) {
+                    25 => if (rows <= 4) f.xp_k2p5_w1_m4 else if (rows <= 8) f.xp_k2p5_w1_m8 else f.xp_k2p5_w1_m16,
+                    3 => if (rows <= 4) f.xp_k3_w1_m4 else if (rows <= 8) f.xp_k3_w1_m8 else f.xp_k3_w1_m16,
+                    35 => if (rows <= 4) f.xp_k3p5_w1_m4 else if (rows <= 8) f.xp_k3p5_w1_m8 else f.xp_k3p5_w1_m16,
+                    4 => if (rows <= 4) f.xp_w1_m4 else if (rows <= 8) f.xp_w1_m8 else f.xp_w1_m16,
+                    else => return error.TensorShape,
+                };
                 try launch(w1_fn, .{ .grid = .{ .x = max_i >> 5, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
@@ -394,7 +450,13 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.xp_out.ptr);
                 args.add(ma);
-                const fn_w2 = if (is_k3) f.xp_k3_w2_p64 else f.xp_w2_p64;
+                const fn_w2 = switch (bits) {
+                    25 => f.xp_k2p5_w2_p64,
+                    3 => f.xp_k3_w2_p64,
+                    35 => f.xp_k3p5_w2_p64,
+                    4 => f.xp_w2_p64,
+                    else => return error.TensorShape,
+                };
                 try launch(fn_w2, .{ .grid = .{ .x = (latent + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
@@ -417,10 +479,13 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.sums.ptr);
                 args.add(ma);
-                const w2_fn = if (is_k3)
-                    (if (rows <= 4) f.xp_k3_w2_m4 else if (rows <= 8) f.xp_k3_w2_m8 else f.xp_k3_w2_m16)
-                else
-                    (if (rows <= 4) f.xp_w2_m4 else if (rows <= 8) f.xp_w2_m8 else f.xp_w2_m16);
+                const w2_fn = switch (bits) {
+                    25 => if (rows <= 4) f.xp_k2p5_w2_m4 else if (rows <= 8) f.xp_k2p5_w2_m8 else f.xp_k2p5_w2_m16,
+                    3 => if (rows <= 4) f.xp_k3_w2_m4 else if (rows <= 8) f.xp_k3_w2_m8 else f.xp_k3_w2_m16,
+                    35 => if (rows <= 4) f.xp_k3p5_w2_m4 else if (rows <= 8) f.xp_k3p5_w2_m8 else f.xp_k3p5_w2_m16,
+                    4 => if (rows <= 4) f.xp_w2_m4 else if (rows <= 8) f.xp_w2_m8 else f.xp_w2_m16,
+                    else => return error.TensorShape,
+                };
                 try launch(w2_fn, .{ .grid = .{ .x = latent >> 5, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {

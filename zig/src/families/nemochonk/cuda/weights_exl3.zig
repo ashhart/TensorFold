@@ -1,4 +1,4 @@
-// Streaming EXL3 4.0/3.0 bpw (mcg) weight loader for CUDA SM12.1 dense projections and pruned MoE slabs.
+// Streaming EXL3 (6/4/3 mcg dense, 4/3 mcg + 3.5/2.5 mul1 MoE) weight loader for CUDA SM12.1.
 const std = @import("std");
 const cuda = @import("cuda");
 const config = @import("../config.zig");
@@ -71,6 +71,31 @@ pub fn validateFfnPair(w1_exl3: bool, w2_exl3: bool) !void {
     if (w1_exl3 != w2_exl3) return error.MixedExl3FfnPair;
 }
 
+/// Validate rank-3 dense EXL3 trellis dimensions against 128-aligned shapes and return 6, 4, or 3 bpw.
+pub fn validateDenseTrellisShape(rank: u8, shape: [4]u32, full_N: u32, full_K: u32) error{TensorShape}!u8 {
+    if (full_N < 128 or full_N % 128 != 0 or full_K < 128 or full_K % 128 != 0) return error.TensorShape;
+    if (rank != 3 or shape[0] != full_K / 16 or shape[1] != full_N / 16) return error.TensorShape;
+    return switch (shape[2]) {
+        96 => 6,
+        64 => 4,
+        48 => 3,
+        else => error.TensorShape,
+    };
+}
+
+/// Validate rank-3 routed MoE EXL3 trellis dimensions and return bpw code (4, 35=3.5, 3, 25=2.5).
+pub fn validateMoeTrellisShape(rank: u8, shape: [4]u32, padded_i: u32, latent: u32) error{TensorShape}!u8 {
+    if (padded_i < 128 or padded_i % 128 != 0 or latent < 128 or latent % 128 != 0) return error.TensorShape;
+    if (rank != 3 or shape[0] != latent / 16 or shape[1] != padded_i / 16) return error.TensorShape;
+    return switch (shape[2]) {
+        64 => 4,
+        56 => 35,
+        48 => 3,
+        40 => 25,
+        else => error.TensorShape,
+    };
+}
+
 // Verify every stem in a fused EXL3 projection group has an identical FP16 `.suh` input transform.
 pub fn loadValidatedSharedSuh(shards: *const Shards, stems: []const []const u8, K: u32, out_suh: []u8, tmp_suh: []u8) !void {
     if (stems.len == 0 or out_suh.len != @as(usize, K) * 2 or tmp_suh.len != out_suh.len) return error.TensorShape;
@@ -112,7 +137,7 @@ fn uploadBytes(d: *const Driver, stream: Stream, dst_ptr: u64, src: []const u8, 
     if (src.len > 0) try stream.synchronize();
 }
 
-/// Try to load a single 4.0/3.0 bpw mcg EXL3 dense weight, optionally sliced on 128-aligned N/K.
+/// Try to load a single 6.0/4.0/3.0 bpw mcg EXL3 dense weight, optionally sliced on 128-aligned N/K.
 pub fn tryLoadDenseSlice(
     gpa: std.mem.Allocator,
     d: *const Driver,
@@ -133,12 +158,7 @@ pub fn tryLoadDenseSlice(
     var b: [192]u8 = undefined;
     const tr_name = try fmt(&b, "{s}.trellis", .{stem});
     const tr_loc = (try shards.getOptional(tr_name, .i16, &.{})) orelse return null;
-    if (tr_loc.rank != 3 or tr_loc.shape[0] != full_K / 16 or tr_loc.shape[1] != full_N / 16) return error.TensorShape;
-    const bits: u8 = switch (tr_loc.shape[2]) {
-        64 => 4,
-        48 => 3,
-        else => return error.TensorShape,
-    };
+    const bits = try validateDenseTrellisShape(tr_loc.rank, tr_loc.shape, full_N, full_K);
     const tile_b: usize = @as(usize, tr_loc.shape[2]) * 2;
     const su_loc = try shards.get(try fmt(&b, "{s}.suh", .{stem}), .f16, &.{full_K});
     const sv_loc = try shards.get(try fmt(&b, "{s}.svh", .{stem}), .f16, &.{full_N});
@@ -218,13 +238,8 @@ pub fn tryLoadFusedDenseSlices(
         }
         return null;
     };
-    if (tr0.rank != 3 or tr0.shape[0] != K / 16 or tr0.shape[1] != full_ns[0] / 16) return error.TensorShape;
+    const bits = try validateDenseTrellisShape(tr0.rank, tr0.shape, full_ns[0], K);
     const tile_i16: u32 = tr0.shape[2];
-    const bits: u8 = switch (tile_i16) {
-        64 => 4,
-        48 => 3,
-        else => return error.TensorShape,
-    };
     const tile_b: usize = @as(usize, tile_i16) * 2;
     const host_su = try gpa.alloc(u8, @as(usize, K) * 2);
     defer gpa.free(host_su);
@@ -290,7 +305,7 @@ pub fn tryLoadFusedDenseSlices(
     };
 }
 
-/// Try to load a dead-neuron-pruned variable-active_i 4.0/3.0 bpw EXL3 MoE layer for [e_lo, e_lo + e_count).
+/// Try to load a dead-neuron-pruned EXL3 MoE layer (4/3 mcg, 3.5/2.5 mul1) for [e_lo, e_lo + e_count).
 pub fn tryLoadMoeEp(
     gpa: std.mem.Allocator,
     d: *const Driver,
@@ -329,13 +344,8 @@ pub fn tryLoadMoeEp(
     const e0_v = try validateActiveI(act_raw[@as(usize, e_lo) * 4 ..][0..4], c.moe_inter);
     const probe_name = try fmt(&b, "{s}.experts.{d}.w1.trellis", .{ prefix, e_lo });
     const probe_loc = (try shards.getOptional(probe_name, .i16, &.{})) orelse return null;
-    if (probe_loc.rank != 3 or probe_loc.shape[0] != c.latent / 16 or probe_loc.shape[1] != e0_v.padded / 16) return error.TensorShape;
+    const bits = try validateMoeTrellisShape(probe_loc.rank, probe_loc.shape, e0_v.padded, c.latent);
     const tile_i16: u32 = probe_loc.shape[2];
-    const bits: u8 = switch (tile_i16) {
-        64 => 4,
-        48 => 3,
-        else => return error.TensorShape,
-    };
     const tile_b: usize = @as(usize, tile_i16) * 2;
     const pair_b: usize = tile_b * 2;
 
