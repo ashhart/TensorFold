@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(cuda): remove pinned double-copy and sync H2D stalls across Nemotron, Gemma 4, and DeepSeek-V4.1
+
 Add 2D-grid linear, grouped MoE, and tiled plain HIP EXL3 kernels with mixed-NaN parity
 
 Adopt shared config_fields helpers across six family config parsers
