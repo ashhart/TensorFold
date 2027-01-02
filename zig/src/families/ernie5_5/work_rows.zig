@@ -26,6 +26,8 @@ pub fn init(m: anytype) !void {
     const width = m.store.width();
     const hca_nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
     const hca_part = hca_nch * rows * a.heads;
+    // the compressor's rows off their rings: a call's that wraps, a round's of several streams
+    const wrapped: usize = if (m.store.stRing() < positions) rows else if (split) @min(rows, @import("batch.zig").max_rows) else 0;
     m.hb = .{
         .store = 0,
         .st = 0,
@@ -49,7 +51,7 @@ pub fn init(m: anytype) !void {
         .y = 0,
         .halves = 0,
         .parts = if (split) std.mem.zeroes(cuda.mla.Partials) else try parts(m, hca_part, hd),
-        .st_wrap = if (m.store.stRing() < positions) try m.buf(rows * 2 * hd * 4) else 0,
+        .st_wrap = if (wrapped > 0) try m.buf(wrapped * 2 * hd * 4) else 0,
     };
     if (!split) try fullHca(m, &m.hb, c, rows);
     const dsa_part = (list + 511) / 512 * rows * ml.heads;

@@ -29,7 +29,7 @@ pub const Prices = struct {
         try prices.measure(x, io, p);
         x.parallel = p;
         prices.apply(facts, p);
-        std.log.info("ernie5_5: shared FFN on {d} streams, {d} verify widths in {d:.2} ms", .{ p, prices.len, elapsed(io, t0) });
+        std.log.info("ernie5_5: shared rounds on {d} streams, {d} verify widths in {d:.2} ms", .{ p, prices.len, elapsed(io, t0) });
     }
 
     fn apply(prices: *const Prices, facts: *lanes.Model, p: u32) void {

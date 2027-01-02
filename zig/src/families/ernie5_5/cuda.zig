@@ -35,6 +35,7 @@ test {
     _ = @import("backend.zig");
     _ = @import("batch.zig");
     _ = @import("batch_test.zig");
+    _ = @import("round_test.zig");
     _ = @import("batch_serve.zig");
     _ = @import("load_test.zig");
     _ = @import("pack_test.zig");

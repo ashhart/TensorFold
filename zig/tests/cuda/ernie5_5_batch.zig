@@ -23,10 +23,10 @@ fn put(m: *Model, ptr: u64, src: []const u8) !void {
     try view(m, ptr, src.len).upload(0, src);
 }
 
-/// Copy only live rows. The six planes have the full window stride even at width one.
+/// Copy only live rows, taps where a window writes them. The six planes have the full window stride even at width one.
 fn capture(a: std.mem.Allocator, m: *Model, offset: usize, n: usize, half: bool) ![]u8 {
     const taps = m.taps.?;
-    const rb = taps.rowBytes();
+    const rb = if (m.mine(0)) taps.rowBytes() else 0;
     const wide = @as(usize, m.w.config.hidden) * m.w.config.hc.streams * 2;
     const logits: usize = if (half) 6 * 4 else 4 * m.w.config.vocab;
     const out = try a.alloc(u8, n * (rb + wide + logits));
@@ -109,6 +109,77 @@ fn windows(m: *Model, widths: []const usize, reverse: bool) !void {
         try m.rewind(st, p.pos + 1);
         try m.feedWindow(st, &.{ 41, 99 });
         try check.sameBytes("batch rewind and suffix", try capture(a, m, 0, 2, false), kept[i]);
+    }
+}
+
+/// Starts whose two rounds cross a compressor block's end, the rings' (159 and 256), a page's or DSA's first choice.
+const borders = [_][4]usize{ .{ 126, 250, 508, 2174 }, .{ 155, 5, 1021, 634 } };
+const kept_rows = 3;
+
+/// Four streams alone, then in shared rounds of full windows in either order: the same logits and the same kept state.
+fn edges(gpu: check.Gpu, shared: *const Model) !void {
+    var m = try Model.init(gpu.gpa, gpu.d, shared.s, shared.w, shared.k, 32, 2560, true);
+    defer m.deinit();
+    m.peer = shared.peer;
+    m.batch_ffn = true;
+    try m.page(5 * ernie.model.Paging.pages(2560));
+    m.shufflePages(3);
+    var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const v = m.w.config.vocab;
+    const tokens = try a.alloc(u32, 2560);
+    for (tokens, 0..) |*id, i| id.* = @intCast((i * 7919 + 31) % @min(v, 100000));
+    for (borders, 0..) |starts, set| {
+        var rows: [4][2][]u8 = undefined;
+        var states: [4][]const u8 = undefined;
+        for (starts, 0..) |at, i| {
+            var st = try m.openFor(2560);
+            defer m.close(&st);
+            try m.feed(&st, tokens[i..][0..at]);
+            for (0..2) |turn| {
+                try m.feedWindow(&st, tokens[500 * turn + 40 * i ..][0..8]);
+                rows[i][turn] = try a.alloc(u8, 8 * v * 4);
+                try read(&m, m.logits, rows[i][turn]);
+                try m.rewind(&st, at + (turn + 1) * kept_rows);
+            }
+            states[i] = (try ernie.snap.save(a, &m, &st, st.len)).bytes;
+        }
+        for ([_]bool{ false, true }) |reverse| {
+            var all: [4]Stream = undefined;
+            var live: [4]*Stream = undefined;
+            var opened: usize = 0;
+            defer for (live[0..opened]) |st| m.close(st);
+            for (&all, &live, 0..) |*st, *p, j| {
+                const i = if (reverse) 3 - j else j;
+                st.* = try m.openFor(2560);
+                p.* = st;
+                opened += 1;
+                try m.feed(st, tokens[i..][0..starts[i]]);
+            }
+            const got = try a.alloc(u8, 8 * v * 4);
+            for (0..2) |turn| {
+                var b: Batch = .{};
+                for (live, 0..) |st, j| {
+                    const i = if (reverse) 3 - j else j;
+                    try b.add(j, st.len, tokens[500 * turn + 40 * i ..][0..8], false);
+                }
+                try check.expect(m.accepts(&b, &live), "edge round refused", .{});
+                try m.batchBody(&b, &live);
+                for (b.parts(), live, 0..) |p, st, j| {
+                    const i = if (reverse) 3 - j else j;
+                    try m.head(st, p.offset, p.n, false);
+                    try read(&m, m.logits, got);
+                    try check.sameBytes("edge round's logits", got, rows[i][turn]);
+                    try m.rewind(st, starts[i] + (turn + 1) * kept_rows);
+                }
+            }
+            for (live, 0..) |st, j| {
+                const i = if (reverse) 3 - j else j;
+                try check.sameBytes("edge round's kept state", (try ernie.snap.save(a, &m, st, st.len)).bytes, states[i]);
+            }
+        }
+        std.debug.print("ernie5_5-batch: streams from {any}: two shared rounds, {d} rows kept of each, as alone (set {d})\n", .{ starts, kept_rows, set });
     }
 }
 
@@ -267,10 +338,11 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     if (m.peer != null) try sampledHeads(&m);
     for (0..w.layers.len) |li| try projections(&m, li);
     try slots(&m, &w.layers[w.layers.len - 1].ffn.moe);
-    for ([_][]const usize{ &.{ 1, 1 }, &.{ 1, 2 }, &.{ 1, 3 }, &.{ 7, 8 }, &.{ 8, 8 }, &.{ 1, 8, 3, 5 }, &.{ 7, 7, 7, 7 }, &.{ 5, 8, 8, 8 }, &.{ 6, 8, 8, 8 }, &.{ 7, 8, 8, 8 }, &.{ 8, 8, 8, 8 } }) |widths| {
+    for ([_][]const usize{ &.{ 1, 1 }, &.{ 1, 2 }, &.{ 1, 3 }, &.{ 1, 7 }, &.{ 1, 8 }, &.{ 7, 8 }, &.{ 8, 8 }, &.{ 1, 8, 3, 5 }, &.{ 7, 7, 7, 7 }, &.{ 5, 8, 8, 8 }, &.{ 6, 8, 8, 8 }, &.{ 7, 8, 8, 8 }, &.{ 8, 8, 8, 8 } }) |widths| {
         try windows(&m, widths, false);
         try windows(&m, widths, true);
     }
+    try edges(gpu, &m);
     if (m.peer) |p| {
         // Both watchers must expect a closed line before either rank can leave.
         cuda.tp_watch.ended();

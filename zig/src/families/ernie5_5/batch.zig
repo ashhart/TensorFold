@@ -4,6 +4,8 @@ const Batch = @This();
 
 pub const max_windows = 4;
 pub const width = 8;
+/// The most rows a round's windows hold together.
+pub const max_rows = max_windows * width;
 pub const Part = struct { id: u64, pos: usize, offset: usize, n: usize, half: bool };
 
 windows: [max_windows]Part = undefined,
