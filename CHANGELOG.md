@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Serve Agnes 3.1 Pro with its DFlash2 drafter on Flash Next Metal.
+
 docs,tools: strip retired lossy option references from recipes and tests
 
 build(metal): remove fast FP32 profile in metal_std and pin safe precise heads flags
