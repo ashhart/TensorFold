@@ -2,9 +2,9 @@
 
 // 1. SINGLE-DISPATCH FUSED DECODE KERNEL (conv1d + SiLU + 3-Householder state + gate + o_norm) Grid: (24 heads
 extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
-    const __nv_bfloat16* __restrict__ qkvg,
+    const __nv_bfloat16* qkvg,
     __nv_bfloat16* __restrict__ y,
-    const GdpSeg* __restrict__ segs,
+    const GdpSeg* segs,
     GdpState base,
     GdpWeights w,
     GdpArgs a) {
@@ -254,9 +254,9 @@ extern "C" __global__ void __launch_bounds__(512) nc_gdp_dec(
 
 // 2. 96-BLOCK (48-SM SATURATED) COMMITTED DECODE (nseg == 1, commit, kept == 0, rows <= 4)! Stage A
 extern "C" __global__ void __launch_bounds__(128) nc_gdp_dec4_commit(
-    const __nv_bfloat16* __restrict__ qkvg,
+    const __nv_bfloat16* qkvg,
     float* __restrict__ gdp_u,
-    const GdpSeg* __restrict__ segs,
+    const GdpSeg* segs,
     GdpState base,
     GdpWeights w,
     GdpArgs a) {
@@ -387,11 +387,11 @@ extern "C" __global__ void __launch_bounds__(128) nc_gdp_dec4_commit(
 
 // Grid: (96, 1, 1), Block: (64, 1, 1).
 extern "C" __global__ void __launch_bounds__(64) nc_gdp_onorm_tail(
-    const __nv_bfloat16* __restrict__ qkvg,
-    const float* __restrict__ gdp_u,
+    const __nv_bfloat16* qkvg,
+    const float* gdp_u,
     const __nv_bfloat16* __restrict__ o_norm,
     __nv_bfloat16* __restrict__ y,
-    const GdpSeg* __restrict__ segs,
+    const GdpSeg* segs,
     GdpState base,
     GdpArgs a) {
   qmm_frag::grid_launch();
@@ -439,9 +439,9 @@ extern "C" __global__ void __launch_bounds__(64) nc_gdp_onorm_tail(
 
 // 3. GENERIC 3-STAGE FALLBACK (also nc_gdp_onorm is reused after Chunkwise MMA!)
 extern "C" __global__ void __launch_bounds__(256) nc_gdp_conv(
-    __nv_bfloat16* __restrict__ qkvg,
+    __nv_bfloat16* qkvg,
     float* __restrict__ gdp_gb,
-    const GdpSeg* __restrict__ segs,
+    const GdpSeg* segs,
     GdpState base,
     GdpWeights w,
     GdpArgs a) {

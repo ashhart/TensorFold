@@ -2,27 +2,29 @@
 
 // 6a. Exact LBF11 Rescore over compacted unique 32-row blocks.
 extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_lbf11(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm_lo, const uint32_t* __restrict__ bp_lo,
     const uint32_t* __restrict__ eo_lo, const uint8_t* __restrict__ es_lo, uint32_t eb_lo, uint32_t lo_N,
     const uint8_t* __restrict__ sm_hi, const uint32_t* __restrict__ bp_hi,
     const uint32_t* __restrict__ eo_hi, const uint8_t* __restrict__ es_hi, uint32_t eb_hi,
-    const uint32_t* __restrict__ uni,
-    const uint32_t* __restrict__ umask,
-    const uint32_t* __restrict__ ucount_ptr,
-    const float* __restrict__ inv_t_arr,
-    const float* __restrict__ lo_scaled,
+    const uint32_t* uni,
+    const uint32_t* umask,
+    const uint32_t* ucount_ptr,
+    const float* inv_t_arr,
+    const float* lo_scaled,
     uint32_t V,
     uint32_t K,
     uint32_t x_stride,
     uint32_t sample_mode,
     uint32_t sample_cap,
-    unsigned long long* __restrict__ best_u64,
+    unsigned long long* best_u64,
     uint32_t* __restrict__ sample_ids,
     float* __restrict__ sample_vals,
     uint32_t* __restrict__ sample_cnt,
-    uint32_t* __restrict__ row_fallback,
+    uint32_t* row_fallback,
     uint32_t* __restrict__ fallback_any) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const uint32_t ucount = *ucount_ptr;
   if (blockIdx.x >= ucount) return;
 
@@ -72,7 +74,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_lbf11(
           for (uint32_t c = 0u; c < 4u; ++c) {
             if (c < cnt) {
               const uint4* xq = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(r_id[c]) * x_stride);
-              acc[c] = hs_bf16_dot8(__ldg(xq + g * 32u + lane), wv, acc[c]);
+              acc[c] = hs_bf16_dot8(xq[g * 32u + lane], wv, acc[c]);
             }
           }
         }
@@ -121,31 +123,34 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_lbf11(
 
 // 6b. Exact BF16 Rescore over compacted unique 32-row blocks.
 extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_bf16(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ w_lo, uint32_t lo_N,
     const __nv_bfloat16* __restrict__ w_hi,
-    const uint32_t* __restrict__ uni,
-    const uint32_t* __restrict__ umask,
-    const uint32_t* __restrict__ ucount_ptr,
-    const float* __restrict__ inv_t_arr,
-    const float* __restrict__ lo_scaled,
+    const uint32_t* uni,
+    const uint32_t* umask,
+    const uint32_t* ucount_ptr,
+    const float* inv_t_arr,
+    const float* lo_scaled,
     uint32_t V,
     uint32_t K,
     uint32_t x_stride,
     uint32_t sample_mode,
     uint32_t sample_cap,
-    unsigned long long* __restrict__ best_u64,
+    unsigned long long* best_u64,
     uint32_t* __restrict__ sample_ids,
     float* __restrict__ sample_vals,
     uint32_t* __restrict__ sample_cnt,
-    uint32_t* __restrict__ row_fallback,
+    uint32_t* row_fallback,
     uint32_t* __restrict__ fallback_any) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   const uint32_t ucount = *ucount_ptr;
   if (blockIdx.x >= ucount) return;
 
   const uint32_t sg = threadIdx.x >> 5;
   const uint32_t lane = threadIdx.x & 31u;
   const uint32_t G = K >> 8;
+  const uint64_t pol = tf_common::ld_nc_evict_pol();
 
   for (uint32_t idx = blockIdx.x; idx < ucount; idx += gridDim.x) {
     const uint32_t blk = uni[idx];
@@ -182,12 +187,12 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_bf16(
           const uint32_t blocks = K >> 3;
           if (lane < 8u) {
             for (uint32_t b = lane; b < blocks; b += 8u) {
-              const uint4 wv = __ldg(wq + b);
+              const uint4 wv = tf_common::ld_nc_evict(wq + b, pol);
 #pragma unroll
               for (uint32_t c = 0u; c < 4u; ++c) {
                 if (c < cnt) {
                   const uint4* xq = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(r_id[c]) * x_stride);
-                  acc[c] = hs_bf16_dot8(__ldg(xq + b), wv, acc[c]);
+                  acc[c] = hs_bf16_dot8(xq[b], wv, acc[c]);
                 }
               }
             }
@@ -195,12 +200,12 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_bf16(
         } else {
           for (uint32_t g = 0u; g < G; ++g) {
             const uint32_t b = g * 32u + lane;
-            const uint4 wv = __ldg(wq + b);
+            const uint4 wv = tf_common::ld_nc_evict(wq + b, pol);
 #pragma unroll
             for (uint32_t c = 0u; c < 4u; ++c) {
               if (c < cnt) {
                 const uint4* xq = reinterpret_cast<const uint4*>(X + static_cast<uint64_t>(r_id[c]) * x_stride);
-                acc[c] = hs_bf16_dot8(__ldg(xq + b), wv, acc[c]);
+                acc[c] = hs_bf16_dot8(xq[b], wv, acc[c]);
               }
             }
           }
@@ -250,18 +255,20 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_rescore_bf16(
 
 // 7a. Fixed-shape CUDA-graph-safe fail-closed LBF11 greedy fallback (no-op in ~1.5 us when *fallback_any == 0).
 extern "C" __global__ void __launch_bounds__(128) nc_hs_fallback_lbf11(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const uint8_t* __restrict__ sm_lo, const uint32_t* __restrict__ bp_lo,
     const uint32_t* __restrict__ eo_lo, const uint8_t* __restrict__ es_lo, uint32_t eb_lo, uint32_t lo_N,
     const uint8_t* __restrict__ sm_hi, const uint32_t* __restrict__ bp_hi,
     const uint32_t* __restrict__ eo_hi, const uint8_t* __restrict__ es_hi, uint32_t eb_hi,
-    const uint32_t* __restrict__ fallback_any,
-    const uint32_t* __restrict__ row_fallback,
+    const uint32_t* fallback_any,
+    const uint32_t* row_fallback,
     uint32_t V,
     uint32_t K,
     uint32_t x_stride,
     uint32_t rows,
     HsPartOut* __restrict__ parts) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   if (*fallback_any == 0u) return;
   __shared__ float s_bv[4];
   __shared__ uint32_t s_bi[4];
@@ -303,16 +310,18 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_fallback_lbf11(
 
 // 7b. Fixed-shape CUDA-graph-safe fail-closed BF16 greedy fallback (no-op when *fallback_any == 0).
 extern "C" __global__ void __launch_bounds__(128) nc_hs_fallback_bf16(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ w_lo, uint32_t lo_N,
     const __nv_bfloat16* __restrict__ w_hi,
-    const uint32_t* __restrict__ fallback_any,
-    const uint32_t* __restrict__ row_fallback,
+    const uint32_t* fallback_any,
+    const uint32_t* row_fallback,
     uint32_t V,
     uint32_t K,
     uint32_t x_stride,
     uint32_t rows,
     HsPartOut* __restrict__ parts) {
+  qmm_frag::grid_launch();
+  qmm_frag::grid_wait();
   if (*fallback_any == 0u) return;
   __shared__ float s_bv[4];
   __shared__ uint32_t s_bi[4];
@@ -351,16 +360,18 @@ extern "C" __global__ void __launch_bounds__(128) nc_hs_fallback_bf16(
 
 // 8. Finalize greedy winning token (and optional winning logit) from screened best_u64 or fallback parts.
 extern "C" __global__ void __launch_bounds__(256) nc_hs_finalize(
-    const unsigned long long* __restrict__ best_u64,
-    const uint32_t* __restrict__ row_fallback,
-    const HsPartOut* __restrict__ parts,
+    const unsigned long long* best_u64,
+    const uint32_t* row_fallback,
+    const HsPartOut* parts,
     uint32_t n_parts,
     uint32_t rows,
     uint32_t* __restrict__ out_tok,
     float* __restrict__ out_val) {
+  qmm_frag::grid_launch();
   __shared__ float s_v[8];
   __shared__ uint32_t s_i[8];
   const uint32_t r = blockIdx.x;
+  qmm_frag::grid_wait();
   if (r >= rows) return;
   const uint32_t tid = threadIdx.x;
 

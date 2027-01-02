@@ -23,21 +23,23 @@ __device__ __forceinline__ float4 nc_df2_ld4(const __nv_bfloat16* p) {
 
 // Target block-readout tap: scatter [rows, width] BF16 into [rows, taps, width] slot `at`.
 extern "C" __global__ void __launch_bounds__(64) nc_tap(
-    const __nv_bfloat16* __restrict__ R, NcTapArgs a, __nv_bfloat16* __restrict__ F) {
+    const __nv_bfloat16* R, NcTapArgs a, __nv_bfloat16* __restrict__ F) {
   qmm_frag::grid_launch();
   const uint32_t d4 = blockIdx.x * 64u + threadIdx.x, r = blockIdx.y;
-  if (d4 * 4u >= a.width || r >= a.rows) return;
   const uint32_t w4 = a.width >> 2;
   qmm_frag::grid_wait();
+  if (d4 * 4u >= a.width || r >= a.rows) return;
   reinterpret_cast<uint2*>(F)[(static_cast<uint64_t>(r) * a.taps + a.at) * w4 + d4] =
       reinterpret_cast<const uint2*>(R)[static_cast<uint64_t>(r) * w4 + d4];
 }
 
 // Unscaled target tok_embeddings lookup (split lo/hi at half_v) -> FP32 residual rows.
 extern "C" __global__ void __launch_bounds__(64) nc_df2_embed(
-    const uint32_t* __restrict__ ids, const __nv_bfloat16* __restrict__ E_lo,
+    const uint32_t* ids, const __nv_bfloat16* __restrict__ E_lo,
     const __nv_bfloat16* __restrict__ E_hi, uint32_t half_v, Df2NormArgs a, float* __restrict__ R) {
+  qmm_frag::grid_launch();
   const uint32_t d4 = blockIdx.x * 64u + threadIdx.x, r = blockIdx.y;
+  qmm_frag::grid_wait();
   if (d4 * 4u >= a.width || r >= a.rows) return;
   const uint32_t tok = ids[r];
   const __nv_bfloat16* tbl = (tok < half_v) ? E_lo : E_hi;
@@ -48,13 +50,13 @@ extern "C" __global__ void __launch_bounds__(64) nc_df2_embed(
 
 // Qwen3/Ricursive RMSNorm over FP32 residual rows, with optional BF16-rounded residual addition into R.
 extern "C" __global__ void __launch_bounds__(256) nc_df2_norm(
-    float* __restrict__ R, const __nv_bfloat16* __restrict__ X,
+    float* R, const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ w, Df2NormArgs a, __nv_bfloat16* __restrict__ out) {
   qmm_frag::grid_launch();
   const uint32_t row = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
-  if (row >= a.rows) return;
   __shared__ float part[8];
   qmm_frag::grid_wait();
+  if (row >= a.rows) return;
   float* r = R + static_cast<uint64_t>(row) * a.width;
   const __nv_bfloat16* x = X + static_cast<uint64_t>(row) * a.width;
   float sum = 0.0f;
@@ -76,15 +78,15 @@ extern "C" __global__ void __launch_bounds__(256) nc_df2_norm(
 
 // Qwen3/Ricursive RMSNorm over BF16 rows (fc output -> hidden_norm). Grid: (rows), Block: 256.
 extern "C" __global__ void __launch_bounds__(256) nc_df2_norm16(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ w,
     Df2NormArgs a,
     __nv_bfloat16* __restrict__ out) {
   qmm_frag::grid_launch();
   const uint32_t row = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
-  if (row >= a.rows) return;
   __shared__ float part[8];
   qmm_frag::grid_wait();
+  if (row >= a.rows) return;
   const __nv_bfloat16* x = X + static_cast<uint64_t>(row) * a.width;
   float sum = 0.0f;
   for (uint32_t i = t; i < a.width; i += 256u) {
@@ -106,15 +108,15 @@ extern "C" __global__ void __launch_bounds__(256) nc_df2_norm16(
 
 // Dynamic causal block conv: side 0 prepare, side 1 finish, taps=4; grid ((width+255)/256, rows), block 256.
 extern "C" __global__ void __launch_bounds__(256) nc_df2_conv(
-    const __nv_bfloat16* __restrict__ X,
-    const __nv_bfloat16* __restrict__ D,
+    const __nv_bfloat16* X,
+    const __nv_bfloat16* D,
     const __nv_bfloat16* __restrict__ base,
     Df2ConvArgs a,
     __nv_bfloat16* __restrict__ Y) {
   qmm_frag::grid_launch();
   const uint32_t ch = blockIdx.x * 256u + threadIdx.x, r = blockIdx.y;
-  if (ch >= a.width || r >= a.rows) return;
   qmm_frag::grid_wait();
+  if (ch >= a.width || r >= a.rows) return;
   const uint32_t g = ch / (a.width / a.groups);
   const __nv_bfloat16* d = D + static_cast<uint64_t>(r) * 2u * a.taps * a.groups +
                            static_cast<uint64_t>(a.side) * a.taps * a.groups;
@@ -132,18 +134,18 @@ extern "C" __global__ void __launch_bounds__(256) nc_df2_conv(
 
 // Fused conv(side=1) + BF16 residual add + RMSNorm (0-ULP identical). Grid: (rows), Block: 256.
 extern "C" __global__ void __launch_bounds__(256) nc_df2_conv_add_norm(
-    float* __restrict__ R,
-    const __nv_bfloat16* __restrict__ X,
-    const __nv_bfloat16* __restrict__ D,
+    float* R,
+    const __nv_bfloat16* X,
+    const __nv_bfloat16* D,
     const __nv_bfloat16* __restrict__ base,
     const __nv_bfloat16* __restrict__ nw,
     Df2ConvNormArgs a,
     __nv_bfloat16* __restrict__ out) {
   qmm_frag::grid_launch();
   const uint32_t row = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
-  if (row >= a.rows) return;
   __shared__ float part[8];
   qmm_frag::grid_wait();
+  if (row >= a.rows) return;
   float* r = R + static_cast<uint64_t>(row) * a.width;
   const uint32_t g_div = a.width / a.groups;
   const uint32_t r_mod = row % a.block;
@@ -179,7 +181,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_df2_conv_add_norm(
 
 // Per-head RMSNorm (head_dim=128) + NeoX Half-Split RoPE into Q and K/V ring; grid (heads+kv_heads, rows), block 32.
 extern "C" __global__ void __launch_bounds__(32) nc_df2_prep(
-    const __nv_bfloat16* __restrict__ X,
+    const __nv_bfloat16* X,
     const __nv_bfloat16* __restrict__ qw,
     const __nv_bfloat16* __restrict__ kw,
     Df2PrepArgs a,
@@ -188,8 +190,8 @@ extern "C" __global__ void __launch_bounds__(32) nc_df2_prep(
     __nv_bfloat16* __restrict__ V) {
   qmm_frag::grid_launch();
   const uint32_t unit = blockIdx.x, row = blockIdx.y, lane = threadIdx.x;
-  if (unit >= a.heads + a.kv_heads || row >= a.rows) return;
   qmm_frag::grid_wait();
+  if (unit >= a.heads + a.kv_heads || row >= a.rows) return;
   const bool is_q = unit < a.heads;
   const uint32_t head = is_q ? unit : (unit - a.heads);
   const uint64_t qk_off = static_cast<uint64_t>(row) * a.stride + (is_q ? a.q_off : a.k_off) + static_cast<uint64_t>(head) * 128u;
@@ -244,9 +246,9 @@ extern "C" __global__ void __launch_bounds__(32) nc_df2_prep(
 
 // Sliding/global bidirectional block GQA attention (strict IEEE expf + coherent PDL): Block=(32, G, 1).
 extern "C" __global__ void __launch_bounds__(128) nc_df2_attend(
-    const __nv_bfloat16* __restrict__ Q,
-    const __nv_bfloat16* __restrict__ K,
-    const __nv_bfloat16* __restrict__ V,
+    const __nv_bfloat16* Q,
+    const __nv_bfloat16* K,
+    const __nv_bfloat16* V,
     Df2VecArgs a,
     float* __restrict__ PM,
     float* __restrict__ PL,
@@ -255,6 +257,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_df2_attend(
   const uint32_t kv = blockIdx.x, row = blockIdx.y, z = blockIdx.z;
   const uint32_t lane = threadIdx.x, g = threadIdx.y;
   const uint32_t G = a.heads / a.groups;
+  qmm_frag::grid_wait();
   if (kv >= a.groups || row >= a.rows || z >= a.blocks || g >= G) return;
   const uint32_t head = kv * G + g;
   const uint64_t slot = (static_cast<uint64_t>(head) * a.rows + row) * a.blocks + z;
@@ -264,7 +267,6 @@ extern "C" __global__ void __launch_bounds__(128) nc_df2_attend(
   const uint32_t blk = a.first + z;
   const uint32_t from = (lo > blk * 128u) ? lo : (blk * 128u);
   const uint32_t to = (a.hi < blk * 128u + 128u) ? a.hi : (blk * 128u + 128u);
-  qmm_frag::grid_wait();
   if (from >= to) {
     if (lane == 0u) { PM[slot] = -INFINITY; PL[slot] = 0.0f; }
     return;
@@ -307,15 +309,15 @@ extern "C" __global__ void __launch_bounds__(128) nc_df2_attend(
 
 // Merge attention chunk partials for each (head, row) into BF16 O [rows, heads*128]; grid (heads, rows), block 32.
 extern "C" __global__ void __launch_bounds__(32) nc_df2_attend_merge(
-    const float* __restrict__ PM,
-    const float* __restrict__ PL,
-    const float* __restrict__ PO,
+    const float* PM,
+    const float* PL,
+    const float* PO,
     Df2VecArgs a,
     __nv_bfloat16* __restrict__ O) {
   qmm_frag::grid_launch();
   const uint32_t head = blockIdx.x, row = blockIdx.y, lane = threadIdx.x;
-  if (head >= a.heads || row >= a.rows) return;
   qmm_frag::grid_wait();
+  if (head >= a.heads || row >= a.rows) return;
   const uint64_t base = (static_cast<uint64_t>(head) * a.rows + row) * a.blocks;
   float top = -INFINITY;
   for (uint32_t z = 0u; z < a.blocks; ++z) {
@@ -342,13 +344,13 @@ extern "C" __global__ void __launch_bounds__(32) nc_df2_attend_merge(
 
 // Unclamped SwiGLU on stacked gate|up rows: bf16(bf16(silu(g)) * u). Grid: ((width+255)/256, rows), Block: 256.
 extern "C" __global__ void __launch_bounds__(256) nc_df2_silu(
-    const __nv_bfloat16* __restrict__ GU,
+    const __nv_bfloat16* GU,
     Df2ActArgs a,
     __nv_bfloat16* __restrict__ A) {
   qmm_frag::grid_launch();
   const uint32_t c = blockIdx.x * 256u + threadIdx.x, r = blockIdx.y;
-  if (c >= a.width || r >= a.rows) return;
   qmm_frag::grid_wait();
+  if (c >= a.width || r >= a.rows) return;
   const uint64_t at = static_cast<uint64_t>(r) * 2u * a.width + c;
   const float g = __bfloat162float(GU[at]);
   const float e = expf(-fabsf(g));
@@ -359,17 +361,17 @@ extern "C" __global__ void __launch_bounds__(256) nc_df2_silu(
 
 // Stage 1 zero-atomic split-vocab Top-k (k<=32) over BF16 logits (2048/chunk); grid (chunks, rows), block 256.
 extern "C" __global__ void __launch_bounds__(256) nc_df2_topk32_part(
-    const uint16_t* __restrict__ logits,
+    const uint16_t* logits,
     Df2TopkArgs p,
     float* __restrict__ pvals,
     uint32_t* __restrict__ pids,
     const uint32_t* __restrict__ lut) {
   qmm_frag::grid_launch();
   const uint32_t chunk = blockIdx.x, row = blockIdx.y, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
+  qmm_frag::grid_wait();
   if (chunk >= p.chunks || row >= p.rows) return;
   const uint32_t idx0 = chunk * 2048u + t * 8u;
   const uint16_t* x = logits + static_cast<uint64_t>(row) * p.stride;
-  qmm_frag::grid_wait();
 
   float rv[8];
   uint32_t ri[8];
@@ -458,15 +460,15 @@ extern "C" __global__ void __launch_bounds__(256) nc_df2_topk32_part(
 
 // Stage 2 merge chunks*k candidates per row -> exact final top-k (<=16 regs/th); grid (rows), block 256.
 extern "C" __global__ void __launch_bounds__(256) nc_df2_topk32_join(
-    const float* __restrict__ pvals,
-    const uint32_t* __restrict__ pids,
+    const float* pvals,
+    const uint32_t* pids,
     Df2TopkArgs p,
     float* __restrict__ vals_out,
     uint32_t* __restrict__ ids_out) {
   qmm_frag::grid_launch();
   const uint32_t row = blockIdx.x, t = threadIdx.x, sg = t >> 5, lane = t & 31u;
-  if (row >= p.rows) return;
   qmm_frag::grid_wait();
+  if (row >= p.rows) return;
   const uint32_t total = p.chunks * p.k;
   const uint64_t row_base = static_cast<uint64_t>(row) * total;
   float rv[16];
@@ -524,13 +526,13 @@ extern "C" __global__ void __launch_bounds__(256) nc_df2_topk32_join(
 
 // 32-warp parallel CandidateSelector greedy walk (all 32 candidates in parallel); grid 1, block 1024.
 extern "C" __global__ void __launch_bounds__(1024) nc_df2_walk(
-    const float* __restrict__ UV,
-    const uint32_t* __restrict__ UI,
-    const __nv_bfloat16* __restrict__ H,
+    const float* UV,
+    const uint32_t* UI,
+    const __nv_bfloat16* H,
     const __nv_bfloat16* __restrict__ A,
     const __nv_bfloat16* __restrict__ B,
     Df2WalkArgs a,
-    uint32_t* __restrict__ seq,
+    uint32_t* seq,
     float* __restrict__ probs_out) {
   qmm_frag::grid_launch();
   __shared__ float ah[256], cscore[32];

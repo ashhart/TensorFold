@@ -20,7 +20,7 @@ __device__ __forceinline__ uint4 nc_pack_bf8(float4 a, float4 b) {
 
 // Inline-scales single-pass Read from 3 wide streams + RMSNorm (1 or 2 reads). Grid: (rows, 1, 1), Block: (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm_fast(
-    const __nv_bfloat16* __restrict__ streams,
+    const __nv_bfloat16* streams,
     const __nv_bfloat16* __restrict__ norm_w1,
     __nv_bfloat16* __restrict__ out1,
     const __nv_bfloat16* __restrict__ norm_w2,
@@ -32,21 +32,22 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm_fast(
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
-  if (r >= a.rows) return;
-
   const bool has_read2 = (a.flags & 2u) != 0u;
   const uint32_t D = a.D;
   const uint32_t D8 = D >> 3;
   const bool w1_16 = ((reinterpret_cast<uintptr_t>(norm_w1) & 15u) == 0u);
   const bool w2_16 = has_read2 && ((reinterpret_cast<uintptr_t>(norm_w2) & 15u) == 0u);
   uint4 nw1_v[2], nw2_v[2];
-  uint32_t pcnt = 0u;
-  for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
-    if (w1_16) nw1_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w1) + d8);
-    if (w2_16) nw2_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w2) + d8);
-    pcnt++;
+  if (r < a.rows) {
+    uint32_t pcnt = 0u;
+    for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
+      if (w1_16) nw1_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w1) + d8);
+      if (w2_16) nw2_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w2) + d8);
+      pcnt++;
+    }
   }
   qmm_frag::grid_wait();
+  if (r >= a.rows) return;
   const uint4* base = reinterpret_cast<const uint4*>(streams + static_cast<uint64_t>(r) * 3u * D);
 
   float4 m1a[2], m1b[2], m2a[2], m2b[2];
@@ -118,9 +119,9 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_read_norm_fast(
 
 // Inline-scales Fused Wide Write + Next Wide Read (1 or 2) + RMSNorm. Grid: (rows, 1, 1), Block: (256, 1, 1).
 extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read_fast(
-    __nv_bfloat16* __restrict__ streams,
-    const __nv_bfloat16* __restrict__ update,
-    const __nv_bfloat16* __restrict__ extra_update,
+    __nv_bfloat16* streams,
+    const __nv_bfloat16* update,
+    const __nv_bfloat16* extra_update,
     const __nv_bfloat16* __restrict__ norm_w1,
     __nv_bfloat16* __restrict__ out1,
     const __nv_bfloat16* __restrict__ norm_w2,
@@ -132,8 +133,6 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read_fast(
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
   const uint32_t lane = t & 31u;
-  if (r >= a.rows) return;
-
   const bool has_extra = (a.flags & 1u) != 0u;
   const bool has_read2 = (a.flags & 2u) != 0u;
   const uint32_t D = a.D;
@@ -141,13 +140,16 @@ extern "C" __global__ void __launch_bounds__(256) nc_wide_write_read_fast(
   const bool w1_16 = ((reinterpret_cast<uintptr_t>(norm_w1) & 15u) == 0u);
   const bool w2_16 = has_read2 && ((reinterpret_cast<uintptr_t>(norm_w2) & 15u) == 0u);
   uint4 nw1_v[2], nw2_v[2];
-  uint32_t pcnt = 0u;
-  for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
-    if (w1_16) nw1_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w1) + d8);
-    if (w2_16) nw2_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w2) + d8);
-    pcnt++;
+  if (r < a.rows) {
+    uint32_t pcnt = 0u;
+    for (uint32_t d8 = t; d8 < D8; d8 += 256u) {
+      if (w1_16) nw1_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w1) + d8);
+      if (w2_16) nw2_v[pcnt] = __ldg(reinterpret_cast<const uint4*>(norm_w2) + d8);
+      pcnt++;
+    }
   }
   qmm_frag::grid_wait();
+  if (r >= a.rows) return;
   uint4* base = reinterpret_cast<uint4*>(streams + static_cast<uint64_t>(r) * 3u * D);
   const uint4* upd = reinterpret_cast<const uint4*>(update + static_cast<uint64_t>(r) * D);
   const uint4* ext = reinterpret_cast<const uint4*>(extra_update + static_cast<uint64_t>(r) * D);
