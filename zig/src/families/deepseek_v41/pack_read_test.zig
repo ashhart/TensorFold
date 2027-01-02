@@ -25,6 +25,10 @@ test "DeepSeek pack reads: owned bytes equal the mapping across chunks, strides 
     const want = mapped.get("w").?.bytes;
     var p = try pack.Pack.open(a, io, dir);
     defer p.deinit();
+    if (@import("builtin").os.tag == .macos and try @import("sys").environment.loadDirectMetal()) {
+        try t.expect(p.direct_handles.items[0] != null);
+        try t.expect(p.direct_handles.items[0].?.nocache);
+    }
     const spans = [_]core.exl3_layout.Span{
         .{ .offset = 0, .len = n },
         .{ .offset = 1, .len = reads.limit + 17 },
@@ -51,6 +55,22 @@ test "DeepSeek pack reads: owned bytes equal the mapping across chunks, strides 
     }
     var byte: [1]u8 = undefined;
     try t.expectError(error.BadSpan, p.read(io, p.get("w").?, .{ .offset = n, .len = 1 }, &byte));
+}
+
+test "DeepSeek pack reads: a multi-GiB buffered tensor reports truncation instead of Darwin EINVAL" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "tiny", .data = "ab" });
+    const f = try tmp.dir.openFile(io, "tiny", .{});
+    defer f.close(io);
+    // Layer zero's packed gate/up tensor size; only the first destination page is touched.
+    const out = try std.posix.mmap(null, 2_831_155_200, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(out);
+    var scratch: reads.Scratch = .{};
+    defer scratch.deinit(a);
+    try t.expectError(error.ShortRead, reads.readSpan(a, io, null, f, 1, .{ .offset = 0, .len = out.len }, out, &scratch));
+    try t.expectEqual(@as(u8, 'b'), out[0]);
 }
 
 test "DeepSeek pack reads: 65 shards load without a gather source cap" {

@@ -6,6 +6,7 @@ const glue = @import("glue.zig");
 const experts = @import("experts.zig");
 const mapped = @import("mapped.zig");
 const x3w = @import("weights_exl3.zig");
+pub const oqh_weights = @import("weights_oqh.zig");
 const tfq6w = @import("weights_tfq6.zig");
 const sources = @import("kernel_sources");
 pub const Tfq6Desc = tfq6w.ExpertDesc;
@@ -29,8 +30,20 @@ pub const max_backing = 8;
 /// Distinct mapped shard buffers one layer may read while keeping slot 0 for its arena.
 pub const max_shard_backing = max_backing - 1;
 
-/// A dense FP8 projection: E4M3 codes [n][k] and E8M0 scales [n/32][k/32].
-pub const Fp8 = struct { w: Ref, s: Ref, k: u32, n: u32 };
+/// Dense projection: block FP8 unless tagged as MXFP8 (per-row scales) or an oQh trellis.
+pub const Fp8 = struct { w: Ref, s: Ref, k: u32, n: u32, oqh: ?OqhMatrix = null, mxfp8: bool = false };
+
+pub const OqhMatrix = struct {
+    words: Ref,
+    rscale: Ref,
+    isign: Ref,
+    osign: Ref,
+    k: u32,
+    n: u32,
+    w: u32,
+    rot: u32,
+    shared_isign: bool = false,
+};
 
 /// A dense bf16 projection `{block}.{suffix}.weight` [n][k], its f16 source rounded once at fill.
 pub const DenseHalf = struct { w: Ref, k: u32, n: u32 };
@@ -102,6 +115,9 @@ pub const Layer = struct {
     x3: ?x3w.Layer = null,
     /// optional zero-copy TFQ (`moe_L{ll}.tffp6`) routed expert shard replacing MXFP4 on backbone layers
     tfq6: ?tfq6w.Layer = null,
+    oqh_experts: ?[2]OqhMatrix = null,
+    wo_a_bf16: ?Ref = null,
+    ix_wk_oqh: ?OqhMatrix = null,
 
     /// the arena, then each mapped shard buffer a tensor of this layer lives in
     back: [max_backing]mtl.Buffer = undefined,
@@ -156,6 +172,12 @@ pub const Layer = struct {
 };
 
 /// Tensors queued by name, then read into one arena in a single pass (`fill`).
+pub fn reserve(size: *usize, bytes: usize) !usize {
+    const off = (try std.math.add(usize, size.*, 255)) & ~@as(usize, 255);
+    size.* = try std.math.add(usize, off, bytes);
+    return off;
+}
+
 pub const Loader = struct {
     a: std.mem.Allocator,
     pack: *const Pack,
@@ -180,14 +202,13 @@ pub const Loader = struct {
             try l.note(p.buf);
             return .{ .buf = p.buf, .off = p.off };
         };
-        const n: usize = @intCast(info.nbytes);
+        const n = std.math.cast(usize, info.nbytes) orelse return error.Overflow;
         const bytes = switch (into) {
             .raw => n,
-            .f32 => n / info.dtype.size() * 4,
-            .bf16, .bf16_exact => n / info.dtype.size() * 2,
+            .f32 => try std.math.mul(usize, n / info.dtype.size(), 4),
+            .bf16, .bf16_exact => try std.math.mul(usize, n / info.dtype.size(), 2),
         };
-        const off = std.mem.alignForward(usize, l.size, 256);
-        l.size = off + bytes;
+        const off = try reserve(&l.size, bytes);
         try l.items.append(l.a, .{ .info = info, .into = into, .at = off });
         return .{ .off = off };
     }
@@ -396,16 +417,24 @@ pub fn loadStored(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *c
     const block = try names.blockPrefix(c, layer, &block_buf);
     const nat = try names.blockNatives(c, layer);
     var off: [24]Place = undefined;
-    for (nat.items(), 0..) |spec, i| off[i] = try l.native(block, spec);
+    if (stored != .oqh) for (nat.items(), 0..) |spec, i| {
+        off[i] = try l.native(block, spec);
+    };
     var w: Layer = undefined;
     w.layer = layer;
     w.gate_bvl = null;
     w.non_bos_bias = null;
     w.x3 = null;
     w.tfq6 = null;
-    // the block's storage picks the projections: the release's FP8 and MXFP4, or an EXL3 pack's trellises
+    w.oqh_experts = null;
+    w.wo_a_bf16 = null;
+    w.ix_wk_oqh = null;
     switch (stored) {
         .release_fp8 => try loadFp8(&w, &l, a, io, device, block, c, layer, use_tfq6),
+        .oqh => {
+            if (use_tfq6) return error.UnsupportedProjection;
+            if (layer >= c.layers) try @import("draft_oqh.zig").loadStage(&w, &l, io, device, c, layer, &off) else try oqh_weights.load(&w, &l, io, device, c, layer, &off);
+        },
         .exl3 => try x3w.load(&w, &l, a, io, device, block, c, layer),
     }
     for (nat.items(), 0..) |spec, i| {
@@ -459,6 +488,7 @@ pub fn loadTop(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *cons
 pub fn loadTopFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config, map: ?*Map) !Top {
     var l: Loader = .{ .a = a, .pack = pack, .map = map };
     defer l.items.deinit(a);
+    if (c.format == .oqh) return oqh_weights.loadTop(&l, io, device, c);
     var off: [3]Place = undefined;
     // an EXL3 pack keeps embed in bf16 and its head as a trellis group
     const heads: []const []const u8 = if (c.format == .exl3) &.{"embed.weight"} else &.{ "embed.weight", "head.weight" };
@@ -496,6 +526,10 @@ pub fn loadTopFrom(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *
     };
 }
 
+test {
+    _ = oqh_weights;
+}
+
 test "fp8 projection shapes omit indexer on non-index layers and include it when present" {
     var l: Layer = undefined;
     l.wq_a = .{ .w = .{ .buf = undefined }, .s = .{ .buf = undefined }, .k = 16, .n = 32 };
@@ -514,4 +548,20 @@ test "fp8 projection shapes omit indexer on non-index layers and include it when
     try std.testing.expectEqual(@as(usize, 7), indexed.len);
     try std.testing.expectEqualStrings("ix_wq_b", indexed[6].name);
     try std.testing.expectEqual(@as(u32, 256), indexed[6].w.n);
+}
+
+test "reserve overflow leaves size unchanged" {
+    var s: usize = std.math.maxInt(usize) - 10;
+    try std.testing.expectError(error.Overflow, reserve(&s, 0));
+    try std.testing.expectEqual(std.math.maxInt(usize) - 10, s);
+    var t: usize = 256;
+    try std.testing.expectError(error.Overflow, reserve(&t, std.math.maxInt(usize)));
+    try std.testing.expectEqual(@as(usize, 256), t);
+}
+
+test "reserve returns aligned offset and advances size" {
+    var s: usize = 300;
+    const off = try reserve(&s, 100);
+    try std.testing.expectEqual(@as(usize, 512), off);
+    try std.testing.expectEqual(@as(usize, 612), s);
 }

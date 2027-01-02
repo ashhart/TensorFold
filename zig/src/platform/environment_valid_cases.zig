@@ -389,6 +389,7 @@ pub const valid = @import("environment_wo_fast_valid.zig").cases(Case) ++ [_]Cas
     .{ .name = "TF_DSV41_ENGRAM_DIR", .raw = "engram-rows", .n = 0 },
     .{ .name = "TF_DSV41_ENGRAM_VERIFY", .raw = "full", .n = 1 },
     .{ .name = "TF_DSV41_ENGRAM_CACHE", .raw = "0", .n = 0 },
+    .{ .name = "TF_LOCAL_OQH_MTP", .raw = "1", .n = 1 },
     .{ .name = "TF_DSV41_DSPARK_BLOCK", .raw = "7", .n = 7 },
     .{ .name = "TF_DSV41_MARKOV_GPU", .raw = "1", .n = 1 },
     .{ .name = "TF_DSV41_MARKOV_TOPK", .raw = "0", .n = 0 },

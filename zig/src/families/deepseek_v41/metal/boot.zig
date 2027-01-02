@@ -12,7 +12,6 @@ const rope = @import("rope.zig");
 const scratch = @import("scratch.zig");
 const forward = @import("forward.zig");
 const round_prof = @import("round_clock_prof.zig");
-
 const serve = @import("serve.zig");
 const target_ = @import("target.zig");
 const vision = @import("vision.zig");
@@ -22,7 +21,6 @@ const pool_bufs = @import("pool_bufs.zig");
 const kv = @import("kv.zig");
 const admission = @import("load_admission.zig");
 const eng_st = @import("engram_safetensors.zig");
-
 const Config = host.config.Config;
 const eh = host.engram_host;
 const er = host.engram_rows;
@@ -118,8 +116,10 @@ pub const Boot = struct {
         if (tail) try host.stage_range.validate(c);
         const first_layer: u32 = if (tail) host.stage_range.ranges[2].first else 0;
         const slots: u32 = if (tail) 1 else o.slots;
+        if (c.format == .oqh and o.drafts) try admission.checkBlock(c.dspark_block, try environment.read(u32, "TF_DSV41_DSPARK_BLOCK", default_block));
         const blocks = try blocksOf(c.dspark_block);
         c.dspark_block = blocks.wide;
+        try admission.checkVision(c, o.vision);
         admission.checkDrafts(c, o.drafts) catch |err| {
             std.log.err("dsv41 metal: DSpark drafts need mtp blocks with targets, routed experts and a block of 1-16;", .{});
             std.log.err("dsv41 metal: this {s} pack does not carry them: serve it with --no-drafts", .{@tagName(c.format)});
@@ -158,6 +158,10 @@ pub const Boot = struct {
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
+        if (c.format == .oqh and o.drafts) {
+            if (tail or slots != 1 or context > 4096 or o.small) return error.UnsupportedDraftConfiguration;
+            try @import("draft_oqh.zig").checkPack(a, io, dir, o.bound, &pack);
+        }
         const has_tfq6 = try @import("weights_tfq6.zig").detectActive(io, dir, c, first_layer, o.bound != null);
         if (has_tfq6) try b.p.enableTfq6(b.device);
         b.w = try model_weights.Model.loadRangeWith(a, io, b.device, b.queue, &pack, c, first_layer, null, has_tfq6);

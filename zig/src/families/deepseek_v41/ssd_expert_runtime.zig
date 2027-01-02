@@ -32,6 +32,7 @@ pub fn admitDevice(sm: u32, ats_supported: bool, format: config.Format) RuntimeE
     if (sm != 121 or !ats_supported) return error.UnsupportedDevice;
     switch (format) {
         .exl3, .release_fp8 => {},
+        .oqh => return error.UnsupportedFormat,
     }
 }
 

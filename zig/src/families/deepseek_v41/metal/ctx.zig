@@ -110,6 +110,14 @@ pub const Ctx = struct {
     pub fn projBatch(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, f32_out: bool, b: fp8.Batch) !void {
         // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
         if (w.n == 0 or w.k == 0) return error.UnwiredExl3Projection;
+        if (w.mxfp8) {
+            if (b.n != 1 or f32_out or w.k % 32 != 0) return error.BadDraftShape;
+            return pipelines.oqh.aux(x.p.oqh, e, in, w.w, w.s, out, x.rows, 0, w.k, w.n);
+        }
+        if (w.oqh) |mat| {
+            if (b.n != 1) return error.BadOqhShape;
+            return pipelines.oqh.dense(x.p.oqh, e, mat, in, out, x.rows, f32_out);
+        }
         const call: fp8.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .split = fp8.splitOf(w.k), .out = if (f32_out) .f32 else .bf16 };
         if (x.p.fp8_dec) |*dp| {
             if (pipelines.fp8_nax_dec.fits(call, b.n)) return pipelines.fp8_nax_dec.encode(dp, e, cv(fp8.Ref, in), cv(fp8.Ref, w.w), cv(fp8.Ref, w.s), cv(fp8.Ref, out), call, b);

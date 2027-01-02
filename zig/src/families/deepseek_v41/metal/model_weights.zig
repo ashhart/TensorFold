@@ -69,6 +69,7 @@ pub const Model = struct {
         const enabled = try guard.parse(@import("sys").environment.rawText("TF_DS_NON_BOS_GUARD"));
         try guard.geometry(enabled, c.layers, c.experts);
         if (first_layer >= c.layers) return error.LayerOrder;
+        if (c.format == .oqh) _ = try weights.oqh_weights.validate(a, pack, c, first_layer);
         const m = try a.create(Model);
         errdefer a.destroy(m);
         var map = try Map.open(a, device, pack);

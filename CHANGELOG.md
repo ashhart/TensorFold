@@ -198,11 +198,15 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 
 - Split Ling Metal sparse window attention into three ordered bit-exact steps (+2.28% on M5 Ultra) (#12793)
 
+- dsv41 Metal: stream FP8 Engram rows from language_model shards with plural scales (#12387).
+
 - Save DeepSeek V4.1 Metal prompt cache on release when the final linear window kept all rows (#12765)
 
 - Enable world-4 default CUDA admission for DeepSeek-V4.1-Flash-1214 release weights while keeping TFQ world-4 refusal (#11774)
 
 - Add Gemini-compatible HTTP API surface (`generateContent` and `streamGenerateContent`) for Gemini CLI and SDK clients (#12992)
+
+- dsv41 Metal: register oQh projections, activation and reduction with the GPU contract (#12682).
 
 - Remove four unwired prototype islands (25 dead files) and ratchet unwired-island baseline to 95 (#12978)
 
@@ -210,11 +214,15 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 
 - Stage opt-in SiLU*up and RMSNorm fusions inside Qwen2.7 Metal scalar GEMVs (#7841)
 
+- dsv41 Metal: load oQh v2 text checkpoints with bounded shard reads and dense and routed projections (#12510).
+
 - Add native Zig turn-chained session receipt builder and Ed25519 signer (#12984)
 
 - Migrate Flash Next, Inkling 2, Kimi K3, Qwen3, and Qwen3.5 config parsers to shared `config_fields` helpers (#12964)
 
 - Fix silent tool-call drops on malformed or split streaming envelopes while preserving exact prose and tool output (#12981)
+
+- dsv41 Metal: gate packed oQh DSpark on explicit opt-in (#13035).
 
 - Wire five previously unreferenced CPU unit test suites into CI (#12972)
 
@@ -227,6 +235,8 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 - Add backend, memory-budget, and parameter-range filtering to `tensorfold models` (#12969)
 
 - Place alignas before __shared__ in HIP DFlash2 kernels and add a source-tree order check (#12960)
+
+- dsv41: bound buffered shard reads and retain successful Darwin F_NOCACHE descriptors (#13068).
 
 - **Priced-windows grammar row exclusion:** Excludes grammar-generated and hint rows from `TF_GLM_PRICED_WINDOWS=1` calibration bins and preserves selected-table prefix costs across cut windows (fixes #12923).
 
