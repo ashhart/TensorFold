@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan shared BF16 rounding and QMM push constants:** Share `bf16_store.glsl` and `qmm_params.glsl` across six Vulkan shaders with identical compiled token output.
+
 - **Qwen4 and TFQ CUDA shared helpers:** Deduplicate repeated Qwen4 hyper-connection row helpers and TFQ CUDA kernel bodies while keeping bit-exact arithmetic.
 
 - **Flash Next CUDA TP keep fast path:** Short-circuit settled full-accept tensor-parallel `keep` RPCs and add socket-free settled-keep and follower-sync coverage (`cuda_rank_engine.zig`, `cuda_rank_verify.zig`).
