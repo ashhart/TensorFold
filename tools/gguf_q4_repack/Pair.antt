@@ -1,0 +1,13 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from std.Path use ◌≡◌
+
+abbrev pub pack : ℕ → ℕ → ℕ
+pack a b = (a % 16 + 16 * (b % 16)) + 256 * (a / 16 + 16 * (b / 16))
+
+pub digits : (a b : ℕ) → a < 256 → b < 256
+    → (pack a b < 65536)
+      × ((pack a b % 16) ≡ (a % 16))
+      × ((pack a b / 16 % 16) ≡ (b % 16))
+      × ((pack a b / 256 % 16) ≡ (a / 16))
+      × ((pack a b / 4096) ≡ (b / 16))
+digits a b ha hb = (omega, omega, omega, omega, omega)
