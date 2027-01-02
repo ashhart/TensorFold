@@ -60,6 +60,17 @@ pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projectio
     }
 }
 
+/// Some rows of one projection call: where their input, group sums and output start.
+const Part = struct { x: Ref, xs: ?quant.Sums, y: Ref, rows: u32 };
+/// The two calls of a prompt whose full dispatches pair and whose shorter tail keeps single blocks; null for one call.
+pub fn split(k: *const quant.Kernels, p: projection.Linear, x: Ref, xs: ?quant.Sums, y: Ref, rows: u32, cut: [2]u32) ?[2]Part {
+    const whole = @import("quant_schedule.zig").pairedRows(k.long_prompt, k.prompt, p.bits, rows);
+    if (whole == 0) return null;
+    const xr = Ref{ .buffer = x.buffer, .offset = x.offset + @as(usize, whole) * p.k * 2 };
+    const yr = Ref{ .buffer = y.buffer, .offset = y.offset + @as(usize, whole) * p.n * @as(usize, if (cut[1] > 0) 4 else 2) };
+    return .{ .{ .x = x, .xs = xs, .y = y, .rows = whole }, .{ .x = xr, .xs = sumsAt(xs, whole), .y = yr, .rows = rows - whole } };
+}
+
 /// The group sums from row `at` on.
 fn sumsAt(xs: ?quant.Sums, at: usize) ?quant.Sums {
     const s = xs orelse return null;
