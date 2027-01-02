@@ -46,4 +46,22 @@ TF_INLINE float tf_wo_wide_quad(const float q[8], int control) {
     const float d0 = tf_wo_wide_round(c[0] + c[2], control), d1 = tf_wo_wide_round(c[1] + c[3], control);
     return tf_wo_wide_round(d0 + d1, control);
 }
+// A full SIMD group covers 32 whole groups of 64 BF16 weights in one pass.
+TF_INLINE bool tf_wo_wide_single(TfWeightOnly p) {
+    return p.rows == 1 && p.format == 0 && p.group == 64 && p.n <= 8192 &&
+           (p.k == 2048 || p.k == 4096 || p.k == 8192);
+}
+// Keep the four virtual lanes' xor-2 and xor-1 additions in registers, then use the same eight-way tree.
+TF_INLINE float tf_wo_wide_group(TF_DATA const unsigned short* x, TF_DATA const unsigned char* w,
+                                 TF_DATA const unsigned char* s, TF_DATA const unsigned char* b,
+                                 TfWeightOnly p, int col, int first, int control) {
+    float q[4][8];
+    for (int t = 0; t < 4; ++t) tf_wo_wide_sums(x, w, s, b, p, 0, col, first, t, control, q[t]);
+    for (int j = 0; j < 8; ++j) {
+        const float even = tf_wo_wide_round(q[0][j] + q[2][j], control);
+        const float odd = tf_wo_wide_round(q[1][j] + q[3][j], control);
+        q[0][j] = tf_wo_wide_round(even + odd, control);
+    }
+    return tf_wo_wide_quad(q[0], control);
+}
 #endif

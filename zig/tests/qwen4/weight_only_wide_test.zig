@@ -149,3 +149,19 @@ test "weight-only wide: planted lane order, tree order and group order are each 
         try std.testing.expectEqual(@as(usize, 0), try differ(f, 4, 0));
     };
 }
+
+test "weight-only wide: only one-row BF16 with complete groups takes the lane-per-group path" {
+    const Case = struct { rows: usize = 1, n: usize = 7, k: usize = 2048, single: bool = false };
+    const cases = [_]Case{
+        .{ .single = true }, .{ .k = 4096, .single = true }, .{ .k = 8192, .single = true },
+        .{ .rows = 2 },      .{ .k = 1984 },                 .{ .k = 2112 },
+        .{ .n = 8193 },
+    };
+    for (cases, 0..) |c, i| {
+        const f = (try Fixture.init(variants[0], c.rows, c.n, c.k, i + 1)).?;
+        defer f.deinit();
+        try std.testing.expectEqual(@as(usize, 0), try differ(f, 0, 0));
+        // Plant 4 drops the last lane of every full pass only in the specialized path.
+        try std.testing.expectEqual(c.single, try differ(f, 0, 4) != 0);
+    }
+}
