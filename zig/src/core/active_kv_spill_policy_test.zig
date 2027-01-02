@@ -29,10 +29,10 @@ fn token(want: u32, m: Meta) bool {
     return m.tokens.len > 0 and m.tokens[0] == want;
 }
 fn take(s: *Store) !*tier_mod.data.Blob {
-    const until = std.Io.Clock.awake.now(t.io).toNanoseconds() + std.time.ns_per_s;
+    const until = support.waits.deadline();
     while (true) {
         if (s.recall({}, all, 0)) |b| return b;
-        if (std.Io.Clock.awake.now(t.io).toNanoseconds() > until) return error.NoReadySpill;
+        if (support.rows.write.nowNs() > until) return error.NoReadySpill;
         try std.Io.sleep(t.io, .fromMilliseconds(1), .awake);
     }
 }
