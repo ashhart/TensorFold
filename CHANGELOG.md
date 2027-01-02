@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools: add fail-closed bit-exact Qwen4 saved node dump comparator. Thanks to @ThinkOffApp.
+
 Add config_fields.Family.intValue and adopt shared typed config decoding across Inkling2, LFM2, Nemotron, RADIO, and SenseNova Loop.
 
 Preserve shared_most draft limit when requested lane depth cannot apply to drafter
