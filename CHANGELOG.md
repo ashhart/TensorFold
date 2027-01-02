@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+core(kv_window): roll back lease and low watermark on failed resumeAt
+
 Add config_fields.Family.intValue and adopt shared typed config decoding across Inkling2, LFM2, Nemotron, RADIO, and SenseNova Loop.
 
 Add bounded Vulkan Qwen4 NVFP4 expert pool over shared slabs with standalone admission
