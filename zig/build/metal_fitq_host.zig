@@ -1,6 +1,6 @@
 //! Isolated Metal FITQ storage, arithmetic and source contracts on hosts without a GPU.
 const std = @import("std");
-pub fn steps(b: *std.Build, all: *std.Build.Step) *std.Build.Step {
+pub fn steps(b: *std.Build, engine: *std.Build.Module, all: *std.Build.Step) *std.Build.Step {
     const step = b.step("test-metal-fitq-host", "Metal FITQ 1.0 file tiles, FP32 oracle, dispatch and residency contracts");
     all.dependOn(step);
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
@@ -34,6 +34,36 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) *std.Build.Step {
         moe_run.setCwd(b.path("."));
         moe_step.dependOn(&moe_run.step);
         step.dependOn(&moe_run.step);
+    }
+    const exact_step = b.step("test-metal-fitq2-exact-nax-host", "FITQ 2.0 exact NAX host ABI, MockEnc, and symbol tests");
+    for ([_]std.builtin.OptimizeMode{ .debug, .safe, .fast }) |mode| {
+        const fitq = b.createModule(.{ .root_source_file = b.path("zig/src/core/fitq.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+        const exact_records = b.createModule(.{ .root_source_file = b.path("zig/src/core/contract/fitq2_exact_nax_records.zig"), .target = b.graph.host });
+        const exact_root = b.createModule(.{
+            .root_source_file = b.path("zig/src/metal/fitq2_exact_nax_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "fitq", .module = fitq }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "exact_records", .module = exact_records } },
+        });
+        const exact_run = b.addRunArtifact(b.addTest(.{ .root_module = exact_root, .filters = &.{"FITQ2 EXACT NAX"} }));
+        exact_run.setCwd(b.path("."));
+        exact_step.dependOn(&exact_run.step);
+        step.dependOn(&exact_run.step);
+
+        // Exact CPU reference tests run here as a host root, without Metal.
+        const ref_root = b.createModule(.{
+            .root_source_file = b.path("zig/tests/contract/metal_fitq2_exact_nax_ref.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{.{ .name = "tensorfold", .module = engine }},
+        });
+        const ref_run = b.addRunArtifact(b.addTest(.{ .root_module = ref_root, .filters = &.{"FITQ2 exact math"} }));
+        ref_run.setCwd(b.path("."));
+        exact_step.dependOn(&ref_run.step);
+        step.dependOn(&ref_run.step);
     }
     return step;
 }
