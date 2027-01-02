@@ -1,5 +1,7 @@
 //! `tfq-profiles-v1` JSON manifest parser and canonical 16 KiB-aligned `TFP5` v5 shard writer.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.InvalidTfq5Manifest);
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 
@@ -415,29 +417,19 @@ fn writeU64(dst: *[8]u8, v: u64) void {
     std.mem.writeInt(u64, dst, v, .little);
 }
 fn getStr(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
-    const v = o.get(k) orelse return null;
-    return if (v == .string) v.string else null;
+    return read.optString(o, k);
 }
 fn getBool(o: std.json.ObjectMap, k: []const u8) ?bool {
-    const v = o.get(k) orelse return null;
-    return if (v == .bool) v.bool else null;
+    return read.maybeFlag(o, k, .absent) catch null;
 }
 fn getU64(o: std.json.ObjectMap, k: []const u8) ?u64 {
-    return asU64(o.get(k) orelse return null);
+    return read.maybeInt(u64, o, k, .absent, .{ .min = 0 }) catch null;
 }
 fn asU64(v: std.json.Value) ?u64 {
-    return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else null,
-        else => null,
-    };
+    return read.intValue(u64, v, .{ .min = 0 }) catch null;
 }
 fn getF64(o: std.json.ObjectMap, k: []const u8) ?f64 {
-    const v = o.get(k) orelse return null;
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => null,
-    };
+    return read.maybeFloat(o, k, .absent) catch null;
 }
 fn parseHex64(s: []const u8) !u64 {
     const clean = if (std.mem.startsWith(u8, s, "0x") or std.mem.startsWith(u8, s, "0X")) s[2..] else s;
