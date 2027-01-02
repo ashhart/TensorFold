@@ -82,6 +82,15 @@ pub const Pipelines = struct {
         return if (p.split_fits[i]) i else null;
     }
 
+    fn selectSplit(p: *const Pipelines, rows: usize, t: Tables) ?usize {
+        if (rows > max_rows) return null;
+        return if (t.sets != 0) p.splitFor(rows, t.sets) else job.autoSplit(t.count, t.blocks, rows, p.split_fits);
+    }
+
+    fn groupWidth(split: ?usize) usize {
+        return 256 * (if (split) |i| job.splits[i][1] else @as(usize, 1));
+    }
+
     pub fn deinit(p: *Pipelines) void {
         p.rotate.deinit();
         for (p.project) |q| q.deinit();
@@ -122,8 +131,7 @@ pub fn encodeProject(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tabl
     try fits(x, ((rows - 1) * x_stride + 128) * 4);
     try fits(y, ((rows - 1) * y_stride + 128) * @as(usize, if (y_f32) 4 else 2));
     const batched = rows > max_rows;
-    const sets = if (batched) 1 else if (t.sets != 0) t.sets else job.sets(t.count, t.blocks, rows);
-    const split = if (batched) null else p.splitFor(rows, sets);
+    const split = p.selectSplit(rows, t);
     e.setPipeline(if (batched) p.project[capacities.len - 1] else if (split) |i| p.split[i] else p.project[job.capacity(rows)]);
     e.setBuffer(x.buf, x.off, 0);
     e.setBuffer(t.weights, 0, 1);
@@ -136,15 +144,14 @@ pub fn encodeProject(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tabl
     const m = members orelse Ref{ .buf = t.jobs };
     e.setBuffer(m.buf, m.off, 8);
     const height = if (batched) (rows + max_rows - 1) / max_rows else 1;
-    e.dispatchGroups(.{ .width = t.count, .height = height }, .{ .width = if (split != null) 256 * sets else 256 });
+    e.dispatchGroups(.{ .width = t.count, .height = height }, .{ .width = Pipelines.groupWidth(split) });
 }
 
 /// encodeProject with its threadgroup count read on the GPU (three u32 at `args`): jobs a kernel wrote.
 pub fn encodeProjectIndirect(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tables, y: Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool, members: Ref, args: Ref) !void {
     if (rows == 0 or rows > max_rows) return error.InvalidExlr8Rows;
     try fits(args, 12);
-    const sets = if (t.sets != 0) t.sets else job.sets(t.count, t.blocks, rows);
-    const split = p.splitFor(rows, sets);
+    const split = p.selectSplit(rows, t);
     e.setPipeline(if (split) |i| p.split[i] else p.project[job.capacity(rows)]);
     e.setBuffer(x.buf, x.off, 0);
     e.setBuffer(t.weights, 0, 1);
@@ -155,7 +162,7 @@ pub fn encodeProjectIndirect(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref,
     e.setValue(Rows{ .rows = @intCast(rows), .x_stride = @intCast(x_stride), .y_stride = @intCast(y_stride), .y_f32 = @intFromBool(y_f32) }, 6);
     e.setBuffer(y.buf, y.off, 7);
     e.setBuffer(members.buf, members.off, 8);
-    e.dispatchIndirect(args.buf, args.off, .{ .width = if (split != null) 256 * sets else 256 });
+    e.dispatchIndirect(args.buf, args.off, .{ .width = Pipelines.groupWidth(split) });
 }
 
 /// One simdgroup per (row, 128-block) over `blocks` output blocks; sv[e] indexes slot e's block scales.

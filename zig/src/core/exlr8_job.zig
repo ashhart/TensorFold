@@ -20,7 +20,7 @@ pub const splits = [_][2]usize{ .{ 1, 2 }, .{ 1, 4 }, .{ 2, 2 }, .{ 2, 4 }, .{ 4
 /// Sets for `count` jobs of `blocks` blocks at `rows` rows: few long jobs leave cores idle, so their blocks split.
 pub fn sets(count: usize, blocks: usize, rows: usize) usize {
     if (count == 0 or blocks < 32 or rows > 4) return 1;
-    if (count <= 24 and rows <= 2) return 4;
+    if ((count <= 24 or (count <= 40 and blocks >= 64)) and rows <= 2) return 4;
     return if (count <= 160) 2 else 1;
 }
 
@@ -29,6 +29,15 @@ pub fn split(rows: usize, s: usize) ?usize {
     if (s < 2) return null;
     const cap = capacities[capacity(rows)];
     for (splits, 0..) |k, i| if (k[0] == cap and k[1] == s) return i;
+    return null;
+}
+
+/// Auto dispatch retries a narrower split before choosing the one-set kernel.
+pub fn autoSplit(count: usize, blocks: usize, rows: usize, fits: [splits.len]bool) ?usize {
+    var s = sets(count, blocks, rows);
+    while (s > 1) : (s /= 2) {
+        if (split(rows, s)) |i| if (fits[i]) return i;
+    }
     return null;
 }
 
@@ -128,6 +137,9 @@ test "the argument structs keep the kernels' layouts, and windows find their cap
     try std.testing.expectEqual(@as(usize, 4), capacity(9));
     try std.testing.expectEqual(@as(usize, 2), sets(48, 64, 1));
     try std.testing.expectEqual(@as(usize, 4), sets(24, 64, 2));
+    try std.testing.expectEqual(@as(usize, 4), sets(32, 96, 1));
+    try std.testing.expectEqual(@as(usize, 4), sets(40, 64, 2));
+    try std.testing.expectEqual(@as(usize, 2), sets(32, 32, 1));
     try std.testing.expectEqual(@as(usize, 2), sets(48, 64, 3));
     try std.testing.expectEqual(@as(usize, 1), sets(432, 8, 1));
     try std.testing.expectEqual(@as(usize, 2), sets(144, 48, 1));
@@ -136,4 +148,17 @@ test "the argument structs keep the kernels' layouts, and windows find their cap
     try std.testing.expectEqual(@as(?usize, 4), split(3, 2));
     try std.testing.expectEqual(@as(?usize, null), split(3, 4));
     try std.testing.expectEqual(@as(?usize, null), split(1, 1));
+}
+
+test "EXLR8 expanded split falls back according to each pipeline's threadgroup limit" {
+    for (1..3) |rows| {
+        const two = split(rows, 2).?;
+        const four = split(rows, 4).?;
+        var fits: [splits.len]bool = @splat(true);
+        try std.testing.expectEqual(@as(?usize, four), autoSplit(32, 64, rows, fits));
+        fits[four] = false; // Cannot launch 1024 threads.
+        try std.testing.expectEqual(@as(?usize, two), autoSplit(32, 64, rows, fits));
+        fits[two] = false; // Cannot launch 512 threads either.
+        try std.testing.expectEqual(@as(?usize, null), autoSplit(32, 64, rows, fits));
+    }
 }
