@@ -75,9 +75,11 @@ def valid_version(version):
         raise ValueError("version component overflow")
 
 
-def regular(path):
+def regular(path, max_bytes=None):
     if path.is_symlink() or not path.is_file():
         raise ValueError("expected regular release input: " + path.name)
+    if max_bytes is not None and path.stat().st_size > max_bytes:
+        raise ValueError("release input exceeds size budget: " + path.name)
     return path.read_bytes()
 
 
@@ -206,7 +208,7 @@ def unpack_checked(archive, version, platform, destination, companion=True):
     name = f"tensorfold-{version}-{platform}"
     if archive.name != name + extension:
         raise ValueError("archive name does not match version and platform")
-    archive_bytes = regular(archive)
+    archive_bytes = regular(archive, MAX_TOTAL_BYTES)
     if companion:
         expected = regular(archive.with_name(archive.name + ".sha256")).decode().splitlines()
         if expected != [digest(archive_bytes) + "  " + archive.name]:

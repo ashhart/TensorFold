@@ -80,6 +80,20 @@ class Tokens(unittest.TestCase):
     def test_solo_prefix(self):
         self.assertTrue(pr.prefix_equal(u32(7, 8), u32(7, 8, 1, 2), 2))
         self.assertFalse(pr.prefix_equal(u32(7, 9), u32(7, 8, 1, 2), 2))
+        self.assertFalse(pr.prefix_equal(u32(7, 8, 9), u32(7, 8, 1, 2), 2))
+        self.assertFalse(pr.prefix_equal(u32(7, 8), u32(7), 2))
+
+    def test_cells_fail_when_every_arm_fails(self):
+        class FailedRunner:
+            def whole(self, set_):
+                return {"ok": False, "summary": None, "_data": b"same"}
+
+            def ring(self, set_):
+                return {"ok": False, "summary": None, "_data": b"same"}
+
+        args = types.SimpleNamespace(streams=[2], repeats=1, loopback=True, tokens=2)
+        row = pr.cells(FailedRunner(), args)[0]
+        self.assertFalse(row["tokens_equal_across_arms"])
 
 
 class Report(unittest.TestCase):

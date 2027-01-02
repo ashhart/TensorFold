@@ -108,7 +108,7 @@ esac
 # runs inside the checker, so it behaves the same on every host.
 "$path_checker" "$build_root" --tree "$stage"
 # Hash every shipped file; keep relative paths so checks survive relocation.
-(cd "$stage"; find . -type f ! -name SHA256SUMS | LC_ALL=C sort | while IFS= read -r file; do sha "$file"; done) > "$stage/SHA256SUMS"
+(cd "$stage"; find . -type f ! -path './SHA256SUMS' | LC_ALL=C sort | while IFS= read -r file; do sha "$file"; done) > "$stage/SHA256SUMS"
 # no macOS metadata or builder identity in the entries (Linux tar warned once per entry)
 if tar --version 2>/dev/null | grep -q bsdtar; then owner="--no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root"; else owner="--owner=0 --group=0 --numeric-owner"; fi
 # shellcheck disable=SC2086
