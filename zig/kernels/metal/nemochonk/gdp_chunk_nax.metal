@@ -39,7 +39,8 @@ inline short2 nc_nax_home(ushort l) {
   threadgroup bfloat Unet[C * LD]; // 4.6 KB
 
   using namespace mpp::tensor_ops;
-  constexpr auto shape_nn = matmul2d_descriptor(16, 32, 16, false, false, true, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto shape_nn = matmul2d_descriptor(
+      16, 32, 16, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<shape_nn, execution_simdgroup> op;
   auto left = op.template get_left_input_cooperative_tensor<bfloat, bfloat, float>();
   auto right = op.template get_right_input_cooperative_tensor<bfloat, bfloat, float>();

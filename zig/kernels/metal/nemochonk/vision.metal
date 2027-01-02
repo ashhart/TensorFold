@@ -239,8 +239,10 @@ inline short2 nc_vis_nax_home(ushort l) {
   }
 
   using namespace mpp::tensor_ops;
-  constexpr auto shape_qk = matmul2d_descriptor(16, 32, 16, false, true, true, matmul2d_descriptor::mode::multiply_accumulate);
-  constexpr auto shape_pv = matmul2d_descriptor(16, 32, 16, false, false, true, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto shape_qk = matmul2d_descriptor(
+      16, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  constexpr auto shape_pv = matmul2d_descriptor(
+      16, 32, 16, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<shape_qk, execution_simdgroup> op_qk;
   matmul2d<shape_pv, execution_simdgroup> op_pv;
   auto lq = op_qk.template get_left_input_cooperative_tensor<bfloat, bfloat, float>();

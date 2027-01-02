@@ -192,7 +192,7 @@ inline void nc_dsa_load_kv32(
         }
         op_pv.run(p1s, v0s, b0);
       }
-      if (blk + 32u < n_keys) threadgroup_barrier(mem_flags::mem_threadgroup);
+      threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
     #pragma clang loop unroll(full)
@@ -264,7 +264,7 @@ inline void nc_dsa_load_kv32(
           o0[i] *= sm_a0[uint(o0.get_multidimensional_index(i)[1])];
       }
       op_pv.run(p0s, v0s, o0);
-      if (blk + 32u < n_keys) threadgroup_barrier(mem_flags::mem_threadgroup);
+      threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     #pragma clang loop unroll(full)
     for (uint hi = 0; hi < 2u; ++hi) if (lane == 0u) sm_a0[sg * 2u + hi] = (rl[hi] > 0.0f) ? (1.0f / rl[hi]) : 0.0f;
@@ -508,10 +508,10 @@ inline void nc_dsa_load_kv32_sm(
       }
     }
     op_pv.run(ps, v0s, o0);
-    if (blk + 32u < n_keys) {
-      if (sparse != 0u && tid < 32u) sm_idx[tid] = (blk + 32u + tid < n_keys) ? idx_row[blk + 32u + tid] : 0u;
-      threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (blk + 32u < n_keys && sparse != 0u && tid < 32u) {
+      sm_idx[tid] = (blk + 32u + tid < n_keys) ? idx_row[blk + 32u + tid] : 0u;
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
   #pragma clang loop unroll(full)
