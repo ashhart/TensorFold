@@ -249,6 +249,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             while (copies.next()) |b| g.backend.release(b.*);
             if (g.regrouped_a) |a| g.regrouped.deinit(a);
             if (g.marks) |*m| for (m) |*e| e.deinit();
+            if (PleStaging != void and g.c.ple_count > 0) {
+                std.log.info("Qwen4 CUDA PLE pinned staging high-water: {d} B (configured cap: {d} B)", .{ g.ple_staging.highWater(), g.ple_staging.limit });
+            }
             if (g.ple_bound) |bound| bound.destroy();
             if (PleStaging != void) g.ple_staging.deinit();
             if (g.prompt_rows) |work| work.destroy();

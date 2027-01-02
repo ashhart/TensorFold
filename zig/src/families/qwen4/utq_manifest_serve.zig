@@ -18,13 +18,34 @@ pub const cuda_utq_enabled = true;
 pub const metal_utq_enabled = true;
 pub const ple_staging_limit_name = "TF_QWEN4_PLE_STAGING_BYTES";
 pub const ple_staging_default_limit: usize = 8 << 20;
+const ple_staging_min_limit: usize = 4096;
+const ple_staging_max_limit: usize = 64 << 20;
+
+/// The configured pinned buffer budget, before checking that one token row fits it.
+pub fn pleStagingBytes() !usize {
+    return try pleStagingBytesOf(try env.read(u64, ple_staging_limit_name, ple_staging_default_limit));
+}
+
+fn pleStagingBytesOf(value: u64) !usize {
+    const bytes = std.math.cast(usize, value) orelse return error.Qwen4PleStagingRange;
+    if (bytes < ple_staging_min_limit or bytes > ple_staging_max_limit) return error.Qwen4PleStagingRange;
+    return bytes;
+}
 
 /// Single source of truth for CUDA BF16 PLE staging-row admission (`TF_QWEN4_PLE_STAGING_BYTES`).
 pub fn pleStagingLimit(dim: usize, p: *cfg.Problem) !usize {
-    const limit: usize = @intCast(env.read(u64, ple_staging_limit_name, ple_staging_default_limit) catch
-        return p.reject(ple_staging_limit_name ++ " expects a whole byte count from 4096 to 67108864"));
+    const limit = pleStagingBytes() catch
+        return p.reject(ple_staging_limit_name ++ " expects a whole byte count from 4096 to 67108864");
     if (dim > limit / @sizeOf(u16)) return p.reject(ple_staging_limit_name ++ " cannot fit one BF16 PLE token row");
     return limit;
+}
+
+test "Qwen4 PLE staging admission validates the configured byte cap boundaries" {
+    try std.testing.expectEqual(ple_staging_min_limit, try pleStagingBytesOf(ple_staging_min_limit));
+    try std.testing.expectEqual(ple_staging_default_limit, try pleStagingBytesOf(ple_staging_default_limit));
+    try std.testing.expectEqual(ple_staging_max_limit, try pleStagingBytesOf(ple_staging_max_limit));
+    try std.testing.expectError(error.Qwen4PleStagingRange, pleStagingBytesOf(ple_staging_min_limit - 1));
+    try std.testing.expectError(error.Qwen4PleStagingRange, pleStagingBytesOf(ple_staging_max_limit + 1));
 }
 
 /// Single source of truth for Qwen4 native geometry admission shared by `native_admission.check` and `info`.

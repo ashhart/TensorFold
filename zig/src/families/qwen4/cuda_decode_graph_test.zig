@@ -320,8 +320,12 @@ test "Qwen4 CUDA: graph PLE staging cap matches Staging.plan and TF_QWEN4_PLE_ST
     const MockC = struct {
         pub const copy_source = struct {
             pub const Stage = struct {
+                pub const Buffer = struct { bytes: []u8 };
                 pub const minimum_capacity: usize = 4096;
-                pub fn deinit(_: *@This()) void {}
+                buf: ?Buffer = null,
+                pub fn deinit(s: *@This()) void {
+                    s.buf = null;
+                }
             };
         };
     };

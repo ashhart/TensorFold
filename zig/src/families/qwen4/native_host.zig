@@ -112,6 +112,15 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.next = retained;
             retained = h;
         }
+        fn deviceRoom(platform: *P, a: std.mem.Allocator, io: std.Io, has_ple: bool) !u64 {
+            if (@hasDecl(P, "roomForPle")) return platform.roomForPle(a, io, has_ple);
+            return platform.room(a, io);
+        }
+        fn pinnedRoom(platform: *P, a: std.mem.Allocator, io: std.Io, has_ple: bool) !u64 {
+            if (@hasDecl(P, "pinnedRoomForPle")) return platform.pinnedRoomForPle(a, io, has_ple);
+            if (@hasDecl(P, "pinnedRoom")) return platform.pinnedRoom(a, io);
+            return 0;
+        }
         /// A failed completion keeps the entire parent chain, and blocks a new load until recovery proves it idle.
         pub fn recover() bool {
             lock();
@@ -169,6 +178,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
+            if (@hasDecl(P, "pleAdmission")) try P.pleAdmission(a, io, o, &c, p);
             const cuda_window = if (E.Gpu.kind == .cuda and try cuda_prefill.requested(p)) blk: {
                 try cuda_prefill.check(&c, p);
                 break :blk cuda_prefill.window;
@@ -205,7 +215,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             }
             const decision_bytes = if (@hasDecl(P, "decisionBytes")) try P.decisionBytes(a, io, o, cap, uses_tfp6) else 0;
             if (o.tp > 1 and (decision_bytes == 0 or uses_tfp6 or !@hasDecl(P, "followDecisions"))) return p.reject("Qwen4: --tp 2|4 splits Clef-2 decisions with BF16 experts only");
-            const room = (try platform.room(a, io)) -| decision_bytes;
+            const room = (try deviceRoom(platform, a, io, c.ple_count > 0)) -| decision_bytes;
             var cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
             if (cache > room) {
                 if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -240,7 +250,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     }
                     continue;
                 }
-                const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
+                const pinned: u64 = if (mode == .host and (@hasDecl(P, "pinnedRoom") or @hasDecl(P, "pinnedRoomForPle"))) pinnedRoom(platform, a, io, c.ple_count > 0) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
                 const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
                 // Clef requires one complete recurrence tile even when a wider prefill would fit.
@@ -302,7 +312,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
             if (has_ds) if (ds_dir) |dir| {
-                if (DS.reserve(e.o.streams, e.featureRows()) > (try platform.room(a, io)) -| cache) return error.Qwen4PathDoesNotFit;
+                if (DS.reserve(e.o.streams, e.featureRows()) > (try deviceRoom(platform, a, io, e.c.ple_count > 0)) -| cache) return error.Qwen4PathDoesNotFit;
                 h.dspark = try DS.init(a, e, &h.adapter, dir);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dspark.?.drafter());
                 h.wrap_ready = true;
@@ -329,7 +339,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             // A pack's own MTP head drafts by default; without one (or refused by name) copied drafts remain.
             if (!h.wrap_ready and o.drafts and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) mtp: {
                 var why: cfg.Problem = .{};
-                const room_now = platform.room(a, io) catch 0;
+                const room_now = deviceRoom(platform, a, io, e.c.ple_count > 0) catch 0;
                 // the default reads the prompt in long head passes; an explicit depth keeps a pass a prompt step
                 const absorb_rows: usize = if (o.mtp_drafts == null) Mtp.prompt_rows else e.o.window;
                 const ring = if (cuda_window == 0) 0 else blk: {
