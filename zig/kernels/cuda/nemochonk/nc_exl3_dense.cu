@@ -1,4 +1,4 @@
-// NemoChonk SM12.1 4.0/3.0 bpw EXL3 (mcg) dense rotations, decode MMA, and bit-exact 64-row prefill MMA.
+// NemoChonk SM12.1 6.0/4.0/3.0 bpw EXL3 (mcg) dense rotations, decode MMA, and bit-exact 64-row prefill MMA.
 #include "nc_common.cuh"
 #include "../exl3_decode.cuh"
 
@@ -140,7 +140,7 @@ extern "C" __global__ void __launch_bounds__(128) nc_exl3_rot_out_relu2_rot_in(
       make_uint2(*reinterpret_cast<const uint32_t*>(&o0), *reinterpret_cast<const uint32_t*>(&o1));
 }
 
-// 3.0/4.0 bpw mcg dense Tensor Core MMA matmul for 1..16 rows with fixed K-split across MAX_R=4,8,16.
+// 6.0/4.0/3.0 bpw mcg dense Tensor Core MMA matmul for 1..16 rows with fixed K-split across MAX_R=4,8,16.
 template <int K2, uint32_t MAX_R>
 __device__ __forceinline__ void nc_exl3_small_impl(
     const half* X,
@@ -243,6 +243,9 @@ __device__ __forceinline__ void nc_exl3_small_impl(
     nc_exl3_small_impl<K2, MR>(X, trellis, sums, a); \
   }
 
+NC_EXL3_SMALL_DEF(nc_exl3_k6_small_m4, 12, 4u)
+NC_EXL3_SMALL_DEF(nc_exl3_k6_small_m8, 12, 8u)
+NC_EXL3_SMALL_DEF(nc_exl3_k6_small, 12, 16u)
 NC_EXL3_SMALL_DEF(nc_exl3_k4_small_m4, 8, 4u)
 NC_EXL3_SMALL_DEF(nc_exl3_k4_small_m8, 8, 8u)
 NC_EXL3_SMALL_DEF(nc_exl3_k4_small, 8, 16u)
@@ -442,6 +445,14 @@ __device__ __forceinline__ void nc_exl3_p64_impl(
   if (has_m1) emit_strip(16u, c1);
   if (has_m2) emit_strip(32u, c2);
   if (has_m3) emit_strip(48u, c3);
+}
+
+extern "C" __global__ void __launch_bounds__(256) nc_exl3_k6_p64(
+    const half* X,
+    const uint8_t* __restrict__ trellis,
+    float* __restrict__ sums,
+    NcExl3DenseArgs a) {
+  nc_exl3_p64_impl<12>(X, trellis, sums, a);
 }
 
 extern "C" __global__ void __launch_bounds__(256) nc_exl3_k4_p64(

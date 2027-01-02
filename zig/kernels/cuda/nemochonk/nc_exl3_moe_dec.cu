@@ -1,4 +1,4 @@
-// NemoChonk SM12.1 dead-neuron-pruned 4.0/3.0 bpw EXL3 MoE bucketing, decode MMA, and combine kernels.
+// NemoChonk SM12.1 dead-neuron-pruned EXL3 (4/3 mcg, 3.5/2.5 mul1) MoE bucketing, decode MMA, and combine kernels.
 #include "nc_exl3_moe_common.cuh"
 
 // Group active (row, slot) pairs belonging to local experts [e_lo, e_lo + e_count) into <=bmax buckets.
@@ -270,6 +270,7 @@ __device__ __forceinline__ void nc_xp_exl3_sk8_impl(
     uint32_t topk) {
   constexpr uint32_t TILE_B = static_cast<uint32_t>(tile_words<K2>() * 4);
   constexpr uint32_t PAIR_B = TILE_B * 2u;
+  constexpr Codebook CB = (K2 == 5 || K2 == 7) ? CB_MUL1 : CB_MCG;
   __shared__ float part[8][MAX_R][32];
   qmm_frag::grid_launch();
   const uint32_t bi = blockIdx.y;
@@ -329,8 +330,8 @@ __device__ __forceinline__ void nc_xp_exl3_sk8_impl(
       }
 
       uint32_t b0[2], b1[2], b2[2], b3[2];
-      decode_lane<K2, CB_MCG>(w_lo, static_cast<int>(lane), b0, b1);
-      decode_lane<K2, CB_MCG>(w_hi, static_cast<int>(lane), b2, b3);
+      decode_lane<K2, CB>(w_lo, static_cast<int>(lane), b0, b1);
+      decode_lane<K2, CB>(w_hi, static_cast<int>(lane), b2, b3);
       mma16816(d0, af, b0);
       mma16816(d1, af, b1);
       mma16816(d2, af, b2);
@@ -376,9 +377,15 @@ __device__ __forceinline__ void nc_xp_exl3_sk8_impl(
 NC_XP_EXL3_W1_DEF(nc_xp_exl3_w1_m4, 8, 4u)
 NC_XP_EXL3_W1_DEF(nc_xp_exl3_w1_m8, 8, 8u)
 NC_XP_EXL3_W1_DEF(nc_xp_exl3_w1_m16, 8, 16u)
+NC_XP_EXL3_W1_DEF(nc_xp_exl3_k3p5_w1_m4, 7, 4u)
+NC_XP_EXL3_W1_DEF(nc_xp_exl3_k3p5_w1_m8, 7, 8u)
+NC_XP_EXL3_W1_DEF(nc_xp_exl3_k3p5_w1_m16, 7, 16u)
 NC_XP_EXL3_W1_DEF(nc_xp_exl3_k3_w1_m4, 6, 4u)
 NC_XP_EXL3_W1_DEF(nc_xp_exl3_k3_w1_m8, 6, 8u)
 NC_XP_EXL3_W1_DEF(nc_xp_exl3_k3_w1_m16, 6, 16u)
+NC_XP_EXL3_W1_DEF(nc_xp_exl3_k2p5_w1_m4, 5, 4u)
+NC_XP_EXL3_W1_DEF(nc_xp_exl3_k2p5_w1_m8, 5, 8u)
+NC_XP_EXL3_W1_DEF(nc_xp_exl3_k2p5_w1_m16, 5, 16u)
 
 #define NC_XP_EXL3_W2_DEF(SYM, K2, MR) \
   extern "C" __global__ void __launch_bounds__(256) SYM( \
@@ -390,9 +397,15 @@ NC_XP_EXL3_W1_DEF(nc_xp_exl3_k3_w1_m16, 6, 16u)
 NC_XP_EXL3_W2_DEF(nc_xp_exl3_w2_m4, 8, 4u)
 NC_XP_EXL3_W2_DEF(nc_xp_exl3_w2_m8, 8, 8u)
 NC_XP_EXL3_W2_DEF(nc_xp_exl3_w2_m16, 8, 16u)
+NC_XP_EXL3_W2_DEF(nc_xp_exl3_k3p5_w2_m4, 7, 4u)
+NC_XP_EXL3_W2_DEF(nc_xp_exl3_k3p5_w2_m8, 7, 8u)
+NC_XP_EXL3_W2_DEF(nc_xp_exl3_k3p5_w2_m16, 7, 16u)
 NC_XP_EXL3_W2_DEF(nc_xp_exl3_k3_w2_m4, 6, 4u)
 NC_XP_EXL3_W2_DEF(nc_xp_exl3_k3_w2_m8, 6, 8u)
 NC_XP_EXL3_W2_DEF(nc_xp_exl3_k3_w2_m16, 6, 16u)
+NC_XP_EXL3_W2_DEF(nc_xp_exl3_k2p5_w2_m4, 5, 4u)
+NC_XP_EXL3_W2_DEF(nc_xp_exl3_k2p5_w2_m8, 5, 8u)
+NC_XP_EXL3_W2_DEF(nc_xp_exl3_k2p5_w2_m16, 5, 16u)
 
 // Fused L2-resident W2 FWHT128 + BF16 round + weighted EP-local combine -> FP32 lat_sum[rows, L].
 extern "C" __global__ void __launch_bounds__(32) nc_xp_exl3_w2_out_combine(

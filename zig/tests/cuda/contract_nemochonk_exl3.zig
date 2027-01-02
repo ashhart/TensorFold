@@ -120,7 +120,7 @@ const Case = struct {
         const a = self.rig.gpu.gpa;
         var prng = std.Random.DefaultPrng.init(seed ^ 0x5EED_1210);
         const rng = prng.random();
-        const tile_i16: usize = if (self.entry.bits == 3) 48 else 64;
+        const tile_i16: usize = ref.tileWordsOf(self.entry.bits);
 
         switch (self.entry.kind) {
             .rot_in => {

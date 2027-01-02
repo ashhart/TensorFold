@@ -48,7 +48,25 @@ pub fn clampedRelu2(x: f64, scale: f64) f64 {
 }
 
 pub fn widthOf(bits: u8) fmt.Width {
-    return .{ .halves = if (bits == 3) 6 else 8 };
+    return .{ .halves = switch (bits) {
+        6 => 12,
+        4 => 8,
+        35 => 7,
+        3 => 6,
+        25 => 5,
+        else => unreachable,
+    } };
+}
+
+pub fn codebookOf(bits: u8) fmt.Codebook {
+    return switch (bits) {
+        35, 25 => .mul1,
+        else => .mcg,
+    };
+}
+
+pub fn tileWordsOf(bits: u8) usize {
+    return widthOf(bits).tileWords();
 }
 
 pub fn repackPairs(gpa: std.mem.Allocator, raw: []const u8, k_tiles: usize, n_tiles: usize, tile_b: usize) ![]u8 {
@@ -88,7 +106,7 @@ fn dotF64(x: []const f64, w: []const f64) struct { sum: f64, l1: f64 } {
 fn unpackTransposedF64(a: std.mem.Allocator, bits: u8, trellis: []const i16, n: usize, k: usize) ![]f64 {
     const wq = try a.alloc(f16, k * n);
     defer a.free(wq);
-    fmt.unpack(widthOf(bits), .mcg, trellis, k / 16, n / 16, wq);
+    fmt.unpack(widthOf(bits), codebookOf(bits), trellis, k / 16, n / 16, wq);
     const wt = try a.alloc(f64, n * k);
     for (0..k) |ki| {
         const row = wq[ki * n ..][0..n];
