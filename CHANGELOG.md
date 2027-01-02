@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(server): add SIMD scanning and stack buffers across six request and reply hot paths
+
 Serve Agnes 3.1 Pro with its DFlash2 drafter on Flash Next Metal.
 
 Align speculative loopCut with commit detection and trim uncommitted KV path rows on early non-finishing breaks in core lanes.
