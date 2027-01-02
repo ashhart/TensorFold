@@ -2,7 +2,7 @@
 const std = @import("std");
 pub const source = @import("metal_tfq6_sources.zig").block_source;
 
-pub const Control = enum { production, quant_scale, dot_index, gate_up_order, gate_up_scales, down_order, expert_bound, nan_zero, nan_payload };
+pub const Control = enum { production, quant_scale, dot_index, dot_one, gate_up_order, gate_up_scales, down_order, expert_bound, nan_zero, nan_payload };
 
 /// The one text a control replaces and its replacement; production edits nothing.
 fn edit(control: Control) ?[2][]const u8 {
@@ -12,6 +12,8 @@ fn edit(control: Control) ?[2][]const u8 {
         .quant_scale => .{ "float sc = (amax > 0.0f) ? (amax / 127.0f) : 0.0f;\n    float inv_sc = (amax > 0.0f) ? (1.0f / sc) : 0.0f;\n    dst[lane]       = int8_t(clamp(rint(vx.x * inv_sc)", "float sc = (amax > 0.0f) ? (amax / 126.0f) : 0.0f;\n    float inv_sc = (amax > 0.0f) ? (1.0f / sc) : 0.0f;\n    dst[lane]       = int8_t(clamp(rint(vx.x * inv_sc)" },
         // block dots stored under the mirrored column block, so each meets another block's scales
         .dot_index => .{ "* n_bc + bc] = acc[m];", "* n_bc + (n_bc - 1u - bc)] = acc[m];" },
+        // Drop the last eight weights only when the one-row path runs.
+        .dot_one => .{ "sum = tfq6_fma8_exact(w2, w3, xp[2], xp[3], sum);", "if (t != 7u) sum = tfq6_fma8_exact(w2, w3, xp[2], xp[3], sum);" },
         // gate and up summed from the last column block down: a different FP32 rounding chain
         .gate_up_order => .{ "    for (uint bc = 0u; bc < n_bc; ++bc) {\n        float wsc_g", "    for (uint bc0 = 0u; bc0 < n_bc; ++bc0) {\n        const uint bc = n_bc - 1u - bc0;\n        float wsc_g" },
         // up read with the gate's block scales
