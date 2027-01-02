@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA/Fabric: add persistent pinned staging, decode-feedback waiter teardown, and batched TP idle polling.
+
 - CUDA: add GB10 Spark WFE barriers, zero-alloc LiLiCorr feature extraction, and pinned staging (#13143).
 
 - CUDA: add pinned logprob staging with failed-wait quarantine and contiguous L2 persistence spans on DeepSeek-V4.1, Inkling 2, and Ricursive.
