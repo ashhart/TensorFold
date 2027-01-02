@@ -509,7 +509,7 @@ test "Metal launch map: NemoChonk DSA long launches support M1-M5" {
     try std.testing.expectEqual(@as(usize, 8), long_count);
 }
 
-test "Metal launch map: NemoChonk EXL3 launches map (7 Metal 3 M1-M5 + 48 Metal 4 NAX M5-only)" {
+test "Metal launch map: NemoChonk EXL3/FITQ 2.0 launches map (10 Metal 3 M1-M5 + 73 Metal 4 NAX M5-only)" {
     var m3_count: usize = 0;
     var nax_count: usize = 0;
     for (registry.all_metal) |d| {
@@ -528,8 +528,8 @@ test "Metal launch map: NemoChonk EXL3 launches map (7 Metal 3 M1-M5 + 48 Metal 
             m3_count += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 7), m3_count);
-    try std.testing.expectEqual(@as(usize, 48), nax_count);
+    try std.testing.expectEqual(@as(usize, 10), m3_count);
+    try std.testing.expectEqual(@as(usize, 73), nax_count);
 }
 
 test "Metal launch map: Muse Glimmer NAX prefill attention launches are M5-only and resolve" {

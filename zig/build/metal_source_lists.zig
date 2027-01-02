@@ -22,7 +22,7 @@ pub const kimi_deps = [_][]const u8{
 
 /// NemoChonk (Mistral 5 Nano) kernels: one metallib, sharing nc_common.h.
 pub const nemochonk_dir = "zig/kernels/metal/nemochonk";
-pub const nemochonk_headers = [_][]const u8{ "nc_common.h", "dense_common.h", "experts_common.h", "gdp_common.h", "lbf11_common.h", "exl3_common.h" };
+pub const nemochonk_headers = [_][]const u8{ "nc_common.h", "dense_common.h", "experts_common.h", "gdp_common.h", "lbf11_common.h", "exl3_common.h", "fq2_moe_common.h" };
 pub const nemochonk_kernels = [_][]const u8{
     "wide_res.metal",
     "wide_res_fast.metal",
@@ -39,6 +39,9 @@ pub const nemochonk_kernels = [_][]const u8{
     "exl3_moe_plan.metal",
     "exl3_moe_dec.metal",
     "exl3_moe_prefill.metal",
+    "fq2_dense.metal",
+    "fq2_moe_dec.metal",
+    "fq2_moe_prefill.metal",
     "experts.metal",
     "experts_nax.metal",
     "experts_nax_dec.metal",

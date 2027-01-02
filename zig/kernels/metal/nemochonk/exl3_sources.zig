@@ -8,6 +8,10 @@ pub const exl3_dense_prefill = @embedFile("exl3_dense_prefill.metal");
 pub const exl3_moe_plan = @embedFile("exl3_moe_plan.metal");
 pub const exl3_moe_dec = @embedFile("exl3_moe_dec.metal");
 pub const exl3_moe_prefill = @embedFile("exl3_moe_prefill.metal");
+pub const fq2_dense = @embedFile("fq2_dense.metal");
+pub const fq2_moe_common = @embedFile("fq2_moe_common.h");
+pub const fq2_moe_dec = @embedFile("fq2_moe_dec.metal");
+pub const fq2_moe_prefill = @embedFile("fq2_moe_prefill.metal");
 
 pub const Unit = enum {
     dense,
@@ -15,6 +19,9 @@ pub const Unit = enum {
     moe_plan,
     moe_dec,
     moe_prefill,
+    fq2_dense,
+    fq2_moe_dec,
+    fq2_moe_prefill,
 };
 
 fn stripPragmaOnce(a: std.mem.Allocator, src: []const u8) ![]u8 {
@@ -46,6 +53,17 @@ pub fn standalone(a: std.mem.Allocator, unit: Unit, nax_src: []const u8) ![]u8 {
         .moe_plan => exl3_moe_plan,
         .moe_dec => exl3_moe_dec,
         .moe_prefill => exl3_moe_prefill,
+        .fq2_dense => fq2_dense,
+        .fq2_moe_dec => {
+            const h2 = try expandOnce(a, fq2_moe_common, "#include \"exl3_common.h\"", h1);
+            defer a.free(h2);
+            return expandOnce(a, fq2_moe_dec, "#include \"fq2_moe_common.h\"", h2);
+        },
+        .fq2_moe_prefill => {
+            const h2 = try expandOnce(a, fq2_moe_common, "#include \"exl3_common.h\"", h1);
+            defer a.free(h2);
+            return expandOnce(a, fq2_moe_prefill, "#include \"fq2_moe_common.h\"", h2);
+        },
     };
     return expandOnce(a, body, "#include \"exl3_common.h\"", h1);
 }

@@ -47,7 +47,13 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         if (!assemble) return @as(Launch, undefined);
         const ex = @import("nemochonk_exl3_sources");
         const is_nax = std.mem.startsWith(u8, d.name, "nemochonk exl3 nax ");
-        const unit: ex.Unit = if (std.mem.indexOf(u8, d.name, " dense_prefill ") != null)
+        const unit: ex.Unit = if (std.mem.indexOf(u8, d.name, " fq2_dense ") != null)
+            .fq2_dense
+        else if (std.mem.indexOf(u8, d.name, " fq2_moe_dec ") != null)
+            .fq2_moe_dec
+        else if (std.mem.indexOf(u8, d.name, " fq2_moe_prefill ") != null)
+            .fq2_moe_prefill
+        else if (std.mem.indexOf(u8, d.name, " dense_prefill ") != null)
             .dense_prefill
         else if (std.mem.indexOf(u8, d.name, " moe_prefill ") != null)
             .moe_prefill
