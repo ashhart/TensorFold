@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Strip load-time online lossy requantization on XPU and fail closed on Flash Next online MXFP8 head conversion.
+
 perf(server): cut redundant scans and allocations in drama prompt, ernie tool writer, and chat cli reply
 
 docs,tools: strip retired lossy option references from recipes and tests
