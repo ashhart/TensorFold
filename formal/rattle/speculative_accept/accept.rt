@@ -1,0 +1,94 @@
+fn chain_accept_len(draft: u64, pick: u64, k: u64) -> u64 {
+    let mut i = 0u64;
+    while i < k {
+        let d = rt_load(draft + i * 8, 8);
+        let p = rt_load(pick + i * 8, 8);
+        if d != p {
+            break;
+        }
+        i = i + 1;
+    }
+    i
+}
+
+fn keep_child(i: u64, q: u64, parent_kept: u64) -> u64 {
+    if q < i {
+        if parent_kept != 0 { 1 } else { 0 }
+    } else {
+        0
+    }
+}
+
+fn tree_next_child(tokens: u64, parents: u64, n: u64, at: u64, want: u64) -> u64 {
+    let mut r = 1u64;
+    while r < n {
+        let p = rt_load(parents + r * 8, 8);
+        let tok = rt_load(tokens + r * 8, 8);
+        if p == at {
+            if tok == want {
+                return r;
+            }
+        }
+        r = r + 1;
+    }
+    0
+}
+
+fn check_chain() -> u64 {
+    let draft = rt_alloc(32, 8);
+    let pick = rt_alloc(32, 8);
+    if draft == 0 { return 1; }
+    if pick == 0 { rt_free(draft); return 2; }
+    rt_store(draft, 8, 10);
+    rt_store(draft + 8, 8, 20);
+    rt_store(draft + 16, 8, 30);
+    rt_store(draft + 24, 8, 40);
+    rt_store(pick, 8, 10);
+    rt_store(pick + 8, 8, 20);
+    rt_store(pick + 16, 8, 99);
+    rt_store(pick + 24, 8, 40);
+    let a1 = chain_accept_len(draft, pick, 4);
+    rt_store(pick, 8, 77);
+    let a2 = chain_accept_len(draft, pick, 4);
+    rt_store(pick, 8, 10);
+    rt_store(pick + 16, 8, 30);
+    let a3 = chain_accept_len(draft, pick, 4);
+    rt_free(draft);
+    rt_free(pick);
+    if a1 != 2 { return 3; }
+    if a2 != 0 { return 4; }
+    if a3 != 4 { return 5; }
+    0
+}
+
+fn check_tree() -> u64 {
+    if keep_child(2, 0, 1) != 1 { return 6; }
+    if keep_child(2, 0, 0) != 0 { return 7; }
+    if keep_child(2, 2, 1) != 0 { return 8; }
+    if keep_child(2, 5, 1) != 0 { return 9; }
+    let tokens = rt_alloc(32, 8);
+    let parents = rt_alloc(32, 8);
+    if tokens == 0 { return 10; }
+    if parents == 0 { rt_free(tokens); return 11; }
+    rt_store(tokens, 8, 5);
+    rt_store(tokens + 8, 8, 6);
+    rt_store(tokens + 16, 8, 7);
+    rt_store(tokens + 24, 8, 8);
+    rt_store(parents, 8, 999);
+    rt_store(parents + 8, 8, 0);
+    rt_store(parents + 16, 8, 0);
+    rt_store(parents + 24, 8, 1);
+    let n1 = tree_next_child(tokens, parents, 4, 0, 7);
+    let n2 = tree_next_child(tokens, parents, 4, 0, 99);
+    rt_free(tokens);
+    rt_free(parents);
+    if n1 != 2 { return 12; }
+    if n2 != 0 { return 13; }
+    0
+}
+
+fn main() -> u8 {
+    let c = check_chain();
+    if c != 0 { return c as u8; }
+    check_tree() as u8
+}
