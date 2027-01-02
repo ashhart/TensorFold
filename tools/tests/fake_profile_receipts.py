@@ -93,11 +93,12 @@ def solo_receipt(tps=100.0, prompts=("fibonacci-raw", "gpu-chat-no-think"), dige
 def resumed_receipt(seconds=1.0, phase="ready", qualified=True):
     """A bench_warm_turns.py receipt: a qualified warm pass with a cold first turn and a resumed continuation."""
     return {"schema_version": 1, "phase": phase, "case_id": "4k", "model": "fake", "temperature": 0,
+            "continuation_prompt_tokens_tokenizer": 4097,
             "seed": 1234, "prompt_fixture_sha256": "f" * 64, "qualified": qualified,
             "assertions": {"first_turn_starts_cold": True, "continuation_cache_requirement": True},
             "first_turn": {"complete": True, "completion_tokens": 8, "cached_tokens": 0,
                            "token_sha256": sha("first"), "client_end_to_end_seconds": seconds},
-            "continuation": {"complete": True, "completion_tokens": 8, "cached_tokens": 4096,
+            "continuation": {"complete": True, "completion_tokens": 8, "cached_tokens": 4096, "prompt_tokens": 4097,
                              "token_sha256": sha("continuation"), "client_end_to_end_seconds": seconds,
                              "client_ttft_seconds": seconds / 2}}
 

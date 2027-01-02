@@ -423,6 +423,22 @@ class BundleTests(unittest.TestCase):
                 verdict = verify_bundle(META, receipts)
                 self.assertTrue(verdict["passed"], verdict["failures"])
 
+    def test_resumed_hit_requires_at_least_one_prompt_length(self):
+        for arm in ("stable", "candidate"):
+            for missing in ("usage", "tokenizer", "both"):
+                with self.subTest(arm=arm, missing=missing):
+                    receipts = full_bundle()
+                    doc = receipts[arm + "_resumed"]
+                    if missing != "tokenizer":
+                        del doc["continuation"]["prompt_tokens"]
+                    if missing != "usage":
+                        del doc["continuation_prompt_tokens_tokenizer"]
+                    if missing == "both":
+                        self.refuses(receipts, arm, "cached_tokens", "no prompt length")
+                    else:
+                        verdict = verify_bundle(META, receipts)
+                        self.assertTrue(verdict["passed"], verdict["failures"])
+
     def test_a_resumed_phase_or_binding_that_differs_fails(self):
         cases = {"phases differ": (lambda r: r["candidate_resumed"].update(phase="yield"),
                                    "receipt 'phase' differs between the arms"),
