@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Auto-enable 3-rank ConnectX-7 RoCE /24 full meshes with 0-ms fallback and wire Flash Next CUDA draw waits through WFE host waiters.
+
 Make the Flash Next PDL source host gate and disassembler fixtures portable to Windows.
 
 - CUDA: wire coherent sm_90+ PDL across FITQ rotation producers and GDN prep kernels.
