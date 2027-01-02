@@ -61,6 +61,7 @@ pub const Exl3DenseWeight = struct {
     trellis: Ref,
     suh: Ref,
     svh: Ref,
+    srow: Ref = .{},
     N: u32,
     K: u32,
     ks: u64,

@@ -151,12 +151,14 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
         decode_lane<K2, CB_MCG>(w, static_cast<int>(lane), b0, b1);
 
         const uint32_t k_off = sub * 16u;
+        const uint32_t in_off = static_cast<uint32_t>(input_at<K2>(static_cast<int>(t)));
+        constexpr uint32_t IN_PAIR = static_cast<uint32_t>(input_pair<K2>());
         auto run_m = [&](uint32_t mb, float (&cc)[2][4]) {
           uint32_t af[4];
-          af[0] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g) * XLD + k_off + 2u * t);
-          af[1] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g + 8u) * XLD + k_off + 2u * t);
-          af[2] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g) * XLD + k_off + 8u + 2u * t);
-          af[3] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g + 8u) * XLD + k_off + 8u + 2u * t);
+          af[0] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g) * XLD + k_off + in_off);
+          af[1] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g + 8u) * XLD + k_off + in_off);
+          af[2] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g) * XLD + k_off + IN_PAIR + in_off);
+          af[3] = *reinterpret_cast<const uint32_t*>(sm.sm_x[cur] + (mb + g + 8u) * XLD + k_off + IN_PAIR + in_off);
           mma16816(cc[0], af, b0);
           mma16816(cc[1], af, b1);
         };
@@ -199,7 +201,11 @@ __device__ __forceinline__ void nc_xp_exl3_p64_fused_impl(
       sm.ep[g + 8u][c_sub + 8u] = cc[1][2];  sm.ep[g + 8u][c_sub + 9u] = cc[1][3];
     }
     __syncthreads();
-    nc_xp_exl3_fused_epilogue<IS_W1, 8u, 16u>(sm.ep, d, out_ptr, col0, b.offset + mb, r_cnt, out_stride, clamp_scale, warp, lane);
+    if constexpr (K2 > FITQ) {
+      nc_xp_fq2_fused_epilogue<IS_W1, 8u, 16u>(sm.ep, d, out_ptr, col0, b.offset + mb, r_cnt, out_stride, clamp_scale, warp, lane);
+    } else {
+      nc_xp_exl3_fused_epilogue<IS_W1, 8u, 16u>(sm.ep, d, out_ptr, col0, b.offset + mb, r_cnt, out_stride, clamp_scale, warp, lane);
+    }
   };
 
   emit_strip(0u, (b.count < 16u) ? b.count : 16u, c0);
@@ -226,3 +232,5 @@ NC_XP_EXL3_P64_W1(nc_xp_exl3_w1_p64, 8)
 NC_XP_EXL3_P64_W2(nc_xp_exl3_w2_p64, 8)
 NC_XP_EXL3_P64_W1(nc_xp_exl3_k3_w1_p64, 6)
 NC_XP_EXL3_P64_W2(nc_xp_exl3_k3_w2_p64, 6)
+NC_XP_EXL3_P64_W1(nc_xp_fq2_k2p5_w1_p64, FITQ + 5)
+NC_XP_EXL3_P64_W2(nc_xp_fq2_k2p5_w2_p64, FITQ + 5)

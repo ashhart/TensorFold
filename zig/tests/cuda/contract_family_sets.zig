@@ -92,6 +92,7 @@ pub const Sets = struct {
     ling: *@import("contract_ling.zig").Set,
     vonly: *@import("contract_window_vonly.zig").Set,
     nemochonk_exl3: *@import("contract_nemochonk_exl3.zig").Set,
+    nemochonk_fq2: *@import("contract_nemochonk_fq2.zig").Set,
     nemochonk_tp: *@import("contract_nemochonk_tp.zig").Set,
     nemochonk_dsa_topk: *@import("contract_nemochonk_dsa_topk.zig").Set,
     nemochonk_head_screen: *@import("contract_nemochonk_head_screen.zig").Set,
@@ -304,6 +305,8 @@ pub const Sets = struct {
         errdefer ling.deinit();
         const nemochonk_exl3 = try @import("contract_nemochonk_exl3.zig").Set.init(gpu, s, a, list);
         errdefer nemochonk_exl3.deinit();
+        const nemochonk_fq2 = try @import("contract_nemochonk_fq2.zig").Set.init(gpu, s, a, list);
+        errdefer nemochonk_fq2.deinit();
         const nemochonk_tp = try @import("contract_nemochonk_tp.zig").Set.init(gpu, s, controls, a, list);
         errdefer nemochonk_tp.deinit();
         const nemochonk_dsa_topk = try @import("contract_nemochonk_dsa_topk.zig").Set.init(gpu, s, controls, a, list);
@@ -399,6 +402,7 @@ pub const Sets = struct {
             .flashnext_scale_idx = flashnext_scale_idx,
             .ling = ling,
             .nemochonk_exl3 = nemochonk_exl3,
+            .nemochonk_fq2 = nemochonk_fq2,
             .nemochonk_tp = nemochonk_tp,
             .nemochonk_dsa_topk = nemochonk_dsa_topk,
             .nemochonk_head_screen = nemochonk_head_screen,
@@ -412,6 +416,7 @@ pub const Sets = struct {
         sets.nemochonk_head_screen.deinit();
         sets.nemochonk_dsa_topk.deinit();
         sets.nemochonk_tp.deinit();
+        sets.nemochonk_fq2.deinit();
         sets.nemochonk_exl3.deinit();
         sets.sioq_v098.deinit();
         sets.exl3_mul1_prompt.deinit();

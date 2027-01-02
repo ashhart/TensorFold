@@ -291,12 +291,14 @@ __device__ __forceinline__ void nc_xp_exl3_sk8_impl(
   const uint32_t kt0 = (k_tiles * warp) / 8u;
   const uint32_t kt1 = (k_tiles * (warp + 1u)) / 8u;
 
+  const uint32_t in_off = static_cast<uint32_t>(input_at<K2>(static_cast<int>(t)));
+  constexpr uint32_t IN_PAIR = static_cast<uint32_t>(input_pair<K2>());
   const bool live0 = g < b.count;
   const bool live1 = (MAX_R > 8u) && ((g + 8u) < b.count);
   const uint32_t r0_idx = live0 ? (IS_W1 ? (bucket_pairs[b.offset + g] / topk) : (b.offset + g)) : 0u;
   const uint32_t r1_idx = live1 ? (IS_W1 ? (bucket_pairs[b.offset + g + 8u] / topk) : (b.offset + g + 8u)) : 0u;
-  const half* x0 = X + static_cast<uint64_t>(r0_idx) * x_stride + kt0 * 16u + 2u * t;
-  const half* x1 = X + static_cast<uint64_t>(r1_idx) * x_stride + kt0 * 16u + 2u * t;
+  const half* x0 = X + static_cast<uint64_t>(r0_idx) * x_stride + kt0 * 16u + in_off;
+  const half* x1 = X + static_cast<uint64_t>(r1_idx) * x_stride + kt0 * 16u + in_off;
   const uint8_t* base_tr = IS_W1 ? d->w1_trellis : d->w2_trellis;
   const uint64_t n_stride = IS_W1 ? d->w1_n_stride : d->w2_n_stride;
   const uint8_t* r0 = base_tr + static_cast<uint64_t>(blockIdx.x) * n_stride + static_cast<uint64_t>(kt0) * PAIR_B;
@@ -316,8 +318,8 @@ __device__ __forceinline__ void nc_xp_exl3_sk8_impl(
       uint32_t af[4];
       af[0] = live0 ? *reinterpret_cast<const uint32_t*>(x0) : 0u;
       af[1] = live1 ? *reinterpret_cast<const uint32_t*>(x1) : 0u;
-      af[2] = live0 ? *reinterpret_cast<const uint32_t*>(x0 + 8u) : 0u;
-      af[3] = live1 ? *reinterpret_cast<const uint32_t*>(x1 + 8u) : 0u;
+      af[2] = live0 ? *reinterpret_cast<const uint32_t*>(x0 + IN_PAIR) : 0u;
+      af[3] = live1 ? *reinterpret_cast<const uint32_t*>(x1 + IN_PAIR) : 0u;
       x0 += 16u;
       x1 += 16u;
 
@@ -484,3 +486,109 @@ extern "C" __global__ void __launch_bounds__(256) nc_rms_norm_f32_to_bf16(
     }
   }
 }
+
+// FITQ 2.0 (fq2p5: 2.5 bpw) dead-neuron-pruned MoE decode MMA and epilogue kernels.
+
+extern "C" __global__ void __launch_bounds__(128) nc_xp_fq2_act_rot_in(
+    const float* sums_w1,
+    const NcExl3Expert* __restrict__ desc,
+    const uint32_t* tids,
+    const uint32_t* bucket_pairs,
+    const uint32_t* bucket_count,
+    half* __restrict__ act_rot,
+    NcExl3MoeArgs a) {
+  qmm_frag::grid_launch();
+  const uint32_t pos = blockIdx.y;
+  const uint32_t blk = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  const uint32_t lane = threadIdx.x & 31u;
+  qmm_frag::grid_wait();
+  if (pos >= bucket_count[1]) return;
+  const uint32_t pair = bucket_pairs[pos];
+  const uint32_t e = tids[pair];
+  if (e < a.e_lo || e >= a.e_lo + a.e_count) return;
+  const NcExl3Expert* d = desc + (e - a.e_lo);
+  const uint32_t base = blk * 128u;
+  if (base >= d->padded_i) return;
+
+  const uint32_t col = base + lane * 4u;
+  const uint64_t row_off = static_cast<uint64_t>(pos) * a.max_inter;
+  const float4 sv = *reinterpret_cast<const float4*>(sums_w1 + row_off + col);
+  float v[4] = { sv.x, sv.y, sv.z, sv.w };
+  nc_xp_fq2_finish(v, static_cast<int>(lane), reinterpret_cast<const float*>(d->w1_svh) + col);
+
+  const uint2 su2 = __ldg(reinterpret_cast<const uint2*>(d->w2_suh + col));
+  const float2 u0 = __half22float2(*reinterpret_cast<const half2*>(&su2.x));
+  const float2 u1 = __half22float2(*reinterpret_cast<const half2*>(&su2.y));
+  const float suh[4] = { u0.x, u0.y, u1.x, u1.y };
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    float act = 0.0f;
+    if (col + static_cast<uint32_t>(j) < d->active_i) {
+      const float x = nc_bf16_round(v[j]);
+      act = nc_bf16_round(nc_clamped_relu2(x, a.clamp_scale));
+    }
+    v[j] = act * suh[j];
+  }
+  fwht128(v, static_cast<int>(lane));
+  const half2 o0 = __floats2half2_rn(v[0] * HAD_SCALE, v[1] * HAD_SCALE);
+  const half2 o1 = __floats2half2_rn(v[2] * HAD_SCALE, v[3] * HAD_SCALE);
+  *reinterpret_cast<uint2*>(act_rot + row_off + col) =
+      make_uint2(*reinterpret_cast<const uint32_t*>(&o0), *reinterpret_cast<const uint32_t*>(&o1));
+}
+
+extern "C" __global__ void __launch_bounds__(128) nc_xp_fq2_w2_out(
+    const float* sums_w2, const NcExl3Expert* __restrict__ desc, const uint32_t* tids,
+    const uint32_t* bucket_pairs, const uint32_t* bucket_count, __nv_bfloat16* __restrict__ xp_out,
+    NcExl3MoeArgs a) {
+  qmm_frag::grid_launch();
+  const uint32_t pos = blockIdx.y;
+  const uint32_t blk = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  const uint32_t lane = threadIdx.x & 31u;
+  if (blk * 128u >= a.latent) return;
+  qmm_frag::grid_wait();
+  if (pos >= bucket_count[1]) return;
+  const uint32_t e = tids[bucket_pairs[pos]];
+  if (e < a.e_lo || e >= a.e_lo + a.e_count) return;
+  const NcExl3Expert* d = desc + (e - a.e_lo);
+  const uint32_t col = blk * 128u + lane * 4u;
+  const uint64_t off = static_cast<uint64_t>(pos) * a.latent + col;
+  const float4 sv = *reinterpret_cast<const float4*>(sums_w2 + off);
+  float v[4] = { sv.x, sv.y, sv.z, sv.w };
+  nc_xp_fq2_finish(v, static_cast<int>(lane), reinterpret_cast<const float*>(d->w2_svh) + col);
+  *reinterpret_cast<uint2*>(xp_out + off) = nc_pack_bf4(make_float4(v[0], v[1], v[2], v[3]));
+}
+
+extern "C" __global__ void __launch_bounds__(32) nc_xp_fq2_w2_out_combine(
+    const float* sums_w2, const NcExl3Expert* __restrict__ desc, const uint32_t* tids,
+    const uint32_t* where, const float* tw, float* __restrict__ lat_sum, NcExl3MoeArgs a) {
+  qmm_frag::grid_launch();
+  const uint32_t r = blockIdx.x;
+  const uint32_t blk = blockIdx.y;
+  const uint32_t lane = threadIdx.x;
+  if (r >= a.rows || blk * 128u >= a.latent) return;
+  const uint32_t col = blk * 128u + lane * 4u;
+  qmm_frag::grid_wait();
+  float4 acc = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  const uint32_t base_p = r * a.topk;
+  for (uint32_t k = 0u; k < a.topk; ++k) {
+    const uint32_t wh = where[base_p + k];
+    if (wh == 0xFFFFFFFFu) continue;
+    const NcExl3Expert* d = desc + (tids[base_p + k] - a.e_lo);
+    const float wk = tw[base_p + k];
+    const float4 sv = *reinterpret_cast<const float4*>(sums_w2 + static_cast<uint64_t>(wh) * a.latent + col);
+    float v[4] = { sv.x, sv.y, sv.z, sv.w };
+    nc_xp_fq2_finish(v, static_cast<int>(lane), reinterpret_cast<const float*>(d->w2_svh) + col);
+    acc.x = fmaf(wk, nc_bf16_round(v[0]), acc.x);
+    acc.y = fmaf(wk, nc_bf16_round(v[1]), acc.y);
+    acc.z = fmaf(wk, nc_bf16_round(v[2]), acc.z);
+    acc.w = fmaf(wk, nc_bf16_round(v[3]), acc.w);
+  }
+  *reinterpret_cast<float4*>(lat_sum + static_cast<uint64_t>(r) * a.latent + col) = acc;
+}
+
+NC_XP_EXL3_W1_DEF(nc_xp_fq2_k2p5_w1_m4, FITQ + 5, 4u)
+NC_XP_EXL3_W1_DEF(nc_xp_fq2_k2p5_w1_m8, FITQ + 5, 8u)
+NC_XP_EXL3_W1_DEF(nc_xp_fq2_k2p5_w1_m16, FITQ + 5, 16u)
+NC_XP_EXL3_W2_DEF(nc_xp_fq2_k2p5_w2_m4, FITQ + 5, 4u)
+NC_XP_EXL3_W2_DEF(nc_xp_fq2_k2p5_w2_m8, FITQ + 5, 8u)
+NC_XP_EXL3_W2_DEF(nc_xp_fq2_k2p5_w2_m16, FITQ + 5, 16u)

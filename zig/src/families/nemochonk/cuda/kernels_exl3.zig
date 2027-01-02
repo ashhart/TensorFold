@@ -1,4 +1,4 @@
-// CUDA SM12.1 4.0/3.0 bpw EXL3 (mcg) dense, fused FFN, and pruned MoE kernel handles & wrappers.
+// CUDA SM12.1 EXL3 (mcg) and FITQ 2.0 (fq3 dense, fq2p5 MoE) kernel handles & wrappers.
 const std = @import("std");
 const cuda = @import("cuda");
 const opts = @import("nemochonk_cuda_options");
@@ -68,12 +68,21 @@ pub const Funcs = struct {
     k3_small_m8: Function,
     k3_small: Function,
     k3_p64: Function,
+    fq2_rot_out: Function,
+    fq2_rot_out_relu2_rot_in: Function,
+    fq2_k3_small_m4: Function,
+    fq2_k3_small_m8: Function,
+    fq2_k3_small: Function,
+    fq2_k3_p64: Function,
     xp_bucket: Function,
     xp_gather_x: Function,
     xp_act_rot_in: Function,
     xp_w2_out: Function,
     xp_combine_local: Function,
     xp_w2_out_combine: Function,
+    xp_fq2_act_rot_in: Function,
+    xp_fq2_w2_out: Function,
+    xp_fq2_w2_out_combine: Function,
     xp_w1_m4: Function,
     xp_w1_m8: Function,
     xp_w1_m16: Function,
@@ -86,10 +95,18 @@ pub const Funcs = struct {
     xp_k3_w2_m4: Function,
     xp_k3_w2_m8: Function,
     xp_k3_w2_m16: Function,
+    xp_fq2_k2p5_w1_m4: Function,
+    xp_fq2_k2p5_w1_m8: Function,
+    xp_fq2_k2p5_w1_m16: Function,
+    xp_fq2_k2p5_w2_m4: Function,
+    xp_fq2_k2p5_w2_m8: Function,
+    xp_fq2_k2p5_w2_m16: Function,
     xp_w1_p64: Function,
     xp_w2_p64: Function,
     xp_k3_w1_p64: Function,
     xp_k3_w2_p64: Function,
+    xp_fq2_k2p5_w1_p64: Function,
+    xp_fq2_k2p5_w2_p64: Function,
     rms_norm_f32_to_bf16: Function,
     pdl: bool = false,
 
@@ -106,12 +123,21 @@ pub const Funcs = struct {
             .k3_small_m8 = try m_dense.function("nc_exl3_k3_small_m8"),
             .k3_small = try m_dense.function("nc_exl3_k3_small"),
             .k3_p64 = try m_dense.function("nc_exl3_k3_p64"),
+            .fq2_rot_out = try m_dense.function("nc_fq2_rot_out"),
+            .fq2_rot_out_relu2_rot_in = try m_dense.function("nc_fq2_rot_out_relu2_rot_in"),
+            .fq2_k3_small_m4 = try m_dense.function("nc_fq2_k3_small_m4"),
+            .fq2_k3_small_m8 = try m_dense.function("nc_fq2_k3_small_m8"),
+            .fq2_k3_small = try m_dense.function("nc_fq2_k3_small"),
+            .fq2_k3_p64 = try m_dense.function("nc_fq2_k3_p64"),
             .xp_bucket = try m_moe_dec.function("nc_xp_exl3_bucket"),
             .xp_gather_x = try m_moe_dec.function("nc_xp_exl3_gather_x"),
             .xp_act_rot_in = try m_moe_dec.function("nc_xp_exl3_act_rot_in"),
             .xp_w2_out = try m_moe_dec.function("nc_xp_exl3_w2_out"),
             .xp_combine_local = try m_moe_dec.function("nc_xp_exl3_combine_local"),
             .xp_w2_out_combine = try m_moe_dec.function("nc_xp_exl3_w2_out_combine"),
+            .xp_fq2_act_rot_in = try m_moe_dec.function("nc_xp_fq2_act_rot_in"),
+            .xp_fq2_w2_out = try m_moe_dec.function("nc_xp_fq2_w2_out"),
+            .xp_fq2_w2_out_combine = try m_moe_dec.function("nc_xp_fq2_w2_out_combine"),
             .xp_w1_m4 = try m_moe_dec.function("nc_xp_exl3_w1_m4"),
             .xp_w1_m8 = try m_moe_dec.function("nc_xp_exl3_w1_m8"),
             .xp_w1_m16 = try m_moe_dec.function("nc_xp_exl3_w1_m16"),
@@ -124,10 +150,18 @@ pub const Funcs = struct {
             .xp_k3_w2_m4 = try m_moe_dec.function("nc_xp_exl3_k3_w2_m4"),
             .xp_k3_w2_m8 = try m_moe_dec.function("nc_xp_exl3_k3_w2_m8"),
             .xp_k3_w2_m16 = try m_moe_dec.function("nc_xp_exl3_k3_w2_m16"),
+            .xp_fq2_k2p5_w1_m4 = try m_moe_dec.function("nc_xp_fq2_k2p5_w1_m4"),
+            .xp_fq2_k2p5_w1_m8 = try m_moe_dec.function("nc_xp_fq2_k2p5_w1_m8"),
+            .xp_fq2_k2p5_w1_m16 = try m_moe_dec.function("nc_xp_fq2_k2p5_w1_m16"),
+            .xp_fq2_k2p5_w2_m4 = try m_moe_dec.function("nc_xp_fq2_k2p5_w2_m4"),
+            .xp_fq2_k2p5_w2_m8 = try m_moe_dec.function("nc_xp_fq2_k2p5_w2_m8"),
+            .xp_fq2_k2p5_w2_m16 = try m_moe_dec.function("nc_xp_fq2_k2p5_w2_m16"),
             .xp_w1_p64 = try m_moe_prefill.function("nc_xp_exl3_w1_p64"),
             .xp_w2_p64 = try m_moe_prefill.function("nc_xp_exl3_w2_p64"),
             .xp_k3_w1_p64 = try m_moe_prefill.function("nc_xp_exl3_k3_w1_p64"),
             .xp_k3_w2_p64 = try m_moe_prefill.function("nc_xp_exl3_k3_w2_p64"),
+            .xp_fq2_k2p5_w1_p64 = try m_moe_prefill.function("nc_xp_fq2_k2p5_w1_p64"),
+            .xp_fq2_k2p5_w2_p64 = try m_moe_prefill.function("nc_xp_fq2_k2p5_w2_p64"),
             .rms_norm_f32_to_bf16 = try m_moe_dec.function("nc_rms_norm_f32_to_bf16"),
         };
     }
@@ -151,23 +185,31 @@ pub const Ops = struct {
         try launch(f.rot_in, rotConfig(K, rows, rows <= 16, f.pdl), s, &args);
     }
 
-    pub fn rotOut(f: *const Funcs, s: Stream, sums: Ref, svh: Ref, y: Ref, rows: u32, N: u32, y_stride: u32, splits: u32) !void {
+    pub fn rotOut(f: *const Funcs, s: Stream, sums: Ref, w: Exl3DenseWeight, y: Ref, rows: u32, y_stride: u32, splits: u32) !void {
+        const is_fq2 = (w.bits >= 100);
+        if (is_fq2 and w.srow.ptr == 0) return error.MissingFq2Srow;
         var args = Args{};
         args.add(sums.ptr);
-        args.add(svh.ptr);
+        if (is_fq2) args.add(w.srow.ptr);
+        args.add(w.svh.ptr);
         args.add(y.ptr);
-        args.add(kt.Exl3RotOutArgs{ .rows = rows, .n = N, .y_stride = y_stride, .splits = splits });
-        try launch(f.rot_out, rotConfig(N, rows, rows <= 16, f.pdl), s, &args);
+        args.add(kt.Exl3RotOutArgs{ .rows = rows, .n = w.N, .y_stride = y_stride, .splits = splits });
+        const fk = if (is_fq2) f.fq2_rot_out else f.rot_out;
+        try launch(fk, rotConfig(w.N, rows, rows <= 16, f.pdl), s, &args);
     }
 
-    pub fn rotOutRelu2RotIn(f: *const Funcs, s: Stream, sums: Ref, svh_w1: Ref, suh_w2: Ref, act_rot: Ref, rows: u32, N: u32, splits: u32, clamp_scale: f32) !void {
+    pub fn rotOutRelu2RotIn(f: *const Funcs, s: Stream, sums: Ref, w1: Exl3DenseWeight, suh_w2: Ref, act_rot: Ref, rows: u32, splits: u32, clamp_scale: f32) !void {
+        const is_fq2 = (w1.bits >= 100);
+        if (is_fq2 and w1.srow.ptr == 0) return error.MissingFq2Srow;
         var args = Args{};
         args.add(sums.ptr);
-        args.add(svh_w1.ptr);
+        if (is_fq2) args.add(w1.srow.ptr);
+        args.add(w1.svh.ptr);
         args.add(suh_w2.ptr);
         args.add(act_rot.ptr);
-        args.add(kt.Exl3Relu2RotArgs{ .rows = rows, .n = N, .splits = splits, .clamp_scale = clamp_scale });
-        try launch(f.rot_out_relu2_rot_in, rotConfig(N, rows, rows <= 16, f.pdl), s, &args);
+        args.add(kt.Exl3Relu2RotArgs{ .rows = rows, .n = w1.N, .splits = splits, .clamp_scale = clamp_scale });
+        const fk = if (is_fq2) f.fq2_rot_out_relu2_rot_in else f.rot_out_relu2_rot_in;
+        try launch(fk, rotConfig(w1.N, rows, rows <= 16, f.pdl), s, &args);
     }
 
     pub fn chooseSplits(N: u32, K: u32) u32 {
@@ -184,10 +226,12 @@ pub const Ops = struct {
         args.add(w.trellis.ptr);
         args.add(sums.ptr);
         args.add(kt.Exl3DenseArgs{ .rows = rows, .n = w.N, .k = w.K, .splits = splits, .ks = w.ks, .ns = w.ns });
-        const fn_k = if (w.bits == 3)
-            (if (rows <= 4) f.k3_small_m4 else if (rows <= 8) f.k3_small_m8 else f.k3_small)
-        else
-            (if (rows <= 4) f.k4_small_m4 else if (rows <= 8) f.k4_small_m8 else f.k4_small);
+        const fn_k = switch (w.bits) {
+            103 => if (rows <= 4) f.fq2_k3_small_m4 else if (rows <= 8) f.fq2_k3_small_m8 else f.fq2_k3_small,
+            3 => if (rows <= 4) f.k3_small_m4 else if (rows <= 8) f.k3_small_m8 else f.k3_small,
+            4 => if (rows <= 4) f.k4_small_m4 else if (rows <= 8) f.k4_small_m8 else f.k4_small,
+            else => return error.UnsupportedExl3Bits,
+        };
         try launch(fn_k, .{ .grid = .{ .x = w.N >> 5, .y = 1, .z = splits }, .block = .{ .x = 128 }, .pdl = f.pdl }, s, &args);
     }
 
@@ -197,13 +241,18 @@ pub const Ops = struct {
         args.add(w.trellis.ptr);
         args.add(sums.ptr);
         args.add(kt.Exl3DenseArgs{ .rows = rows, .n = w.N, .k = w.K, .splits = splits, .ks = w.ks, .ns = w.ns });
-        const fn_k = if (w.bits == 3) f.k3_p64 else f.k4_p64;
+        const fn_k = switch (w.bits) {
+            103 => f.fq2_k3_p64,
+            3 => f.k3_p64,
+            4 => f.k4_p64,
+            else => return error.UnsupportedExl3Bits,
+        };
         try launch(fn_k, .{ .grid = .{ .x = w.N >> 7, .y = (rows + 63) / 64, .z = splits }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
     }
 
     const prefill_f32_strip: u32 = 1024;
 
-    /// Dense EXL3 projection: BF16 X[rows, x_stride] -> BF16 Y[rows, y_stride].
+    /// Dense EXL3 / FITQ 2.0 projection: BF16 X[rows, x_stride] -> BF16 Y[rows, y_stride].
     pub fn dense(k: anytype, s: Stream, x: Ref, w: Exl3DenseWeight, y: Ref, scr: Exl3ScratchRefs, rows: u32, x_stride: u32, y_stride: u32) !void {
         if (rows == 0) return;
         const f = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
@@ -211,17 +260,17 @@ pub const Ops = struct {
         try rotIn(f, s, x, w.suh, scr.x_rot, rows, w.K, x_stride);
         if (rows <= 16) {
             try runMatmulSmall(f, s, scr.x_rot, w, scr.sums, rows, splits);
-            try rotOut(f, s, scr.sums, w.svh, y, rows, w.N, y_stride, splits);
+            try rotOut(f, s, scr.sums, w, y, rows, y_stride, splits);
             return;
         }
-        // Bit-exact 64-row EXL3 MMA prefill matching nc_exl3_small_impl K-split and 4-warp reduction order.
+        // Bit-exact 64-row EXL3/FITQ2 MMA prefill matching nc_exl3_small_impl K-split and 4-warp reduction order.
         if (rows > 48) {
             const strip = prefill_f32_strip / splits;
             var r0: u32 = 0;
             while (r0 < rows) {
                 const chunk = @min(strip, rows - r0);
                 try runMatmulP64(f, s, scr.x_rot.at(@as(usize, r0) * w.K * 2), w, scr.sums, chunk, splits);
-                try rotOut(f, s, scr.sums, w.svh, y.at(@as(usize, r0) * y_stride * 2), chunk, w.N, y_stride, splits);
+                try rotOut(f, s, scr.sums, w, y.at(@as(usize, r0) * y_stride * 2), chunk, y_stride, splits);
                 r0 += chunk;
             }
             return;
@@ -230,12 +279,12 @@ pub const Ops = struct {
         while (r0 < rows) {
             const chunk = @min(@as(u32, 16), rows - r0);
             try runMatmulSmall(f, s, scr.x_rot.at(@as(usize, r0) * w.K * 2), w, scr.sums, chunk, splits);
-            try rotOut(f, s, scr.sums, w.svh, y.at(@as(usize, r0) * y_stride * 2), chunk, w.N, y_stride, splits);
+            try rotOut(f, s, scr.sums, w, y.at(@as(usize, r0) * y_stride * 2), chunk, y_stride, splits);
             r0 += chunk;
         }
     }
 
-    /// Fused DenseFFN / Shared-Expert EXL3: X -> W1 -> rot_out+clamped_relu2+rot_in -> W2 -> Y.
+    /// Fused DenseFFN / Shared-Expert EXL3/FITQ2: X -> W1 -> rot_out+clamped_relu2+rot_in -> W2 -> Y.
     pub fn denseFfn(
         k: anytype,
         s: Stream,
@@ -255,9 +304,9 @@ pub const Ops = struct {
         try rotIn(f, s, x, w1.suh, scr.x_rot, rows, w1.K, w1.K);
         if (rows <= 16) {
             try runMatmulSmall(f, s, scr.x_rot, w1, scr.sums, rows, sp1);
-            try rotOutRelu2RotIn(f, s, scr.sums, w1.svh, w2.suh, act_rot, rows, w1.N, sp1, clamp_scale);
+            try rotOutRelu2RotIn(f, s, scr.sums, w1, w2.suh, act_rot, rows, sp1, clamp_scale);
             try runMatmulSmall(f, s, act_rot, w2, scr.sums, rows, sp2);
-            try rotOut(f, s, scr.sums, w2.svh, y, rows, w2.N, w2.N, sp2);
+            try rotOut(f, s, scr.sums, w2, y, rows, w2.N, sp2);
             return;
         }
         if (rows > 48) {
@@ -266,7 +315,7 @@ pub const Ops = struct {
             while (r0 < rows) {
                 const chunk = @min(strip1, rows - r0);
                 try runMatmulP64(f, s, scr.x_rot.at(@as(usize, r0) * w1.K * 2), w1, scr.sums, chunk, sp1);
-                try rotOutRelu2RotIn(f, s, scr.sums, w1.svh, w2.suh, act_rot.at(@as(usize, r0) * w1.N * 2), chunk, w1.N, sp1, clamp_scale);
+                try rotOutRelu2RotIn(f, s, scr.sums, w1, w2.suh, act_rot.at(@as(usize, r0) * w1.N * 2), chunk, sp1, clamp_scale);
                 r0 += chunk;
             }
             const strip2 = prefill_f32_strip / sp2;
@@ -274,7 +323,7 @@ pub const Ops = struct {
             while (r0 < rows) {
                 const chunk = @min(strip2, rows - r0);
                 try runMatmulP64(f, s, act_rot.at(@as(usize, r0) * w2.K * 2), w2, scr.sums, chunk, sp2);
-                try rotOut(f, s, scr.sums, w2.svh, y.at(@as(usize, r0) * w2.N * 2), chunk, w2.N, w2.N, sp2);
+                try rotOut(f, s, scr.sums, w2, y.at(@as(usize, r0) * w2.N * 2), chunk, w2.N, sp2);
                 r0 += chunk;
             }
             return;
@@ -283,9 +332,9 @@ pub const Ops = struct {
         while (r0 < rows) {
             const chunk = @min(@as(u32, 16), rows - r0);
             try runMatmulSmall(f, s, scr.x_rot.at(@as(usize, r0) * w1.K * 2), w1, scr.sums, chunk, sp1);
-            try rotOutRelu2RotIn(f, s, scr.sums, w1.svh, w2.suh, act_rot, chunk, w1.N, sp1, clamp_scale);
+            try rotOutRelu2RotIn(f, s, scr.sums, w1, w2.suh, act_rot, chunk, sp1, clamp_scale);
             try runMatmulSmall(f, s, act_rot, w2, scr.sums, chunk, sp2);
-            try rotOut(f, s, scr.sums, w2.svh, y.at(@as(usize, r0) * w2.N * 2), chunk, w2.N, w2.N, sp2);
+            try rotOut(f, s, scr.sums, w2, y.at(@as(usize, r0) * w2.N * 2), chunk, w2.N, sp2);
             r0 += chunk;
         }
     }
@@ -344,7 +393,7 @@ pub const Ops = struct {
         }
 
         const max_bkt: u32 = if (is_prefill) @min(mw.e_count + pairs / 64 + 16, pairs) else @min(mw.e_count, pairs);
-        const is_k3 = (mw.bits == 3);
+        const is_fq2 = (mw.bits >= 100);
 
         if (is_prefill) {
             var args = Args{};
@@ -354,7 +403,12 @@ pub const Ops = struct {
             args.add(scr.bcount.ptr);
             args.add(scr.act_rot.ptr);
             args.add(ma);
-            const fn_w1 = if (is_k3) f.xp_k3_w1_p64 else f.xp_w1_p64;
+            const fn_w1 = switch (mw.bits) {
+                125 => f.xp_fq2_k2p5_w1_p64,
+                3 => f.xp_k3_w1_p64,
+                4 => f.xp_w1_p64,
+                else => return error.UnsupportedExl3Bits,
+            };
             try launch(fn_w1, .{ .grid = .{ .x = (max_i + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
         } else {
             {
@@ -366,10 +420,12 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.sums.ptr);
                 args.add(ma);
-                const w1_fn = if (is_k3)
-                    (if (rows <= 4) f.xp_k3_w1_m4 else if (rows <= 8) f.xp_k3_w1_m8 else f.xp_k3_w1_m16)
-                else
-                    (if (rows <= 4) f.xp_w1_m4 else if (rows <= 8) f.xp_w1_m8 else f.xp_w1_m16);
+                const w1_fn = switch (mw.bits) {
+                    125 => if (rows <= 4) f.xp_fq2_k2p5_w1_m4 else if (rows <= 8) f.xp_fq2_k2p5_w1_m8 else f.xp_fq2_k2p5_w1_m16,
+                    3 => if (rows <= 4) f.xp_k3_w1_m4 else if (rows <= 8) f.xp_k3_w1_m8 else f.xp_k3_w1_m16,
+                    4 => if (rows <= 4) f.xp_w1_m4 else if (rows <= 8) f.xp_w1_m8 else f.xp_w1_m16,
+                    else => return error.UnsupportedExl3Bits,
+                };
                 try launch(w1_fn, .{ .grid = .{ .x = max_i >> 5, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
@@ -381,7 +437,8 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.act_rot.ptr);
                 args.add(ma);
-                try launch(f.xp_act_rot_in, rotConfig(max_i, pairs, true, f.pdl), s, &args);
+                const fn_act = if (is_fq2) f.xp_fq2_act_rot_in else f.xp_act_rot_in;
+                try launch(fn_act, rotConfig(max_i, pairs, true, f.pdl), s, &args);
             }
         }
 
@@ -394,7 +451,12 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.xp_out.ptr);
                 args.add(ma);
-                const fn_w2 = if (is_k3) f.xp_k3_w2_p64 else f.xp_w2_p64;
+                const fn_w2 = switch (mw.bits) {
+                    125 => f.xp_fq2_k2p5_w2_p64,
+                    3 => f.xp_k3_w2_p64,
+                    4 => f.xp_w2_p64,
+                    else => return error.UnsupportedExl3Bits,
+                };
                 try launch(fn_w2, .{ .grid = .{ .x = (latent + 127) >> 7, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
@@ -417,10 +479,12 @@ pub const Ops = struct {
                 args.add(scr.bcount.ptr);
                 args.add(scr.sums.ptr);
                 args.add(ma);
-                const w2_fn = if (is_k3)
-                    (if (rows <= 4) f.xp_k3_w2_m4 else if (rows <= 8) f.xp_k3_w2_m8 else f.xp_k3_w2_m16)
-                else
-                    (if (rows <= 4) f.xp_w2_m4 else if (rows <= 8) f.xp_w2_m8 else f.xp_w2_m16);
+                const w2_fn = switch (mw.bits) {
+                    125 => if (rows <= 4) f.xp_fq2_k2p5_w2_m4 else if (rows <= 8) f.xp_fq2_k2p5_w2_m8 else f.xp_fq2_k2p5_w2_m16,
+                    3 => if (rows <= 4) f.xp_k3_w2_m4 else if (rows <= 8) f.xp_k3_w2_m8 else f.xp_k3_w2_m16,
+                    4 => if (rows <= 4) f.xp_w2_m4 else if (rows <= 8) f.xp_w2_m8 else f.xp_w2_m16,
+                    else => return error.UnsupportedExl3Bits,
+                };
                 try launch(w2_fn, .{ .grid = .{ .x = latent >> 5, .y = max_bkt }, .block = .{ .x = 256 }, .pdl = f.pdl }, s, &args);
             }
             {
@@ -432,7 +496,8 @@ pub const Ops = struct {
                 args.add(tw.ptr);
                 args.add(scr.lat_sum.ptr);
                 args.add(ma);
-                try launch(f.xp_w2_out_combine, .{ .grid = .{ .x = rows, .y = latent >> 7 }, .block = .{ .x = 32 }, .pdl = f.pdl }, s, &args);
+                const fn_comb = if (is_fq2) f.xp_fq2_w2_out_combine else f.xp_w2_out_combine;
+                try launch(fn_comb, .{ .grid = .{ .x = rows, .y = latent >> 7 }, .block = .{ .x = 32 }, .pdl = f.pdl }, s, &args);
             }
         }
     }

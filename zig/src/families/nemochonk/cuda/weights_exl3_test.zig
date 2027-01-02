@@ -471,3 +471,115 @@ test "tryLoadMoeEp rejects invalid active_i and mixed dense FFN pairs, and parti
         try std.testing.expect(m.exl3_moe == null);
     }
 }
+
+test "FITQ 2.0 shape checks, word pairing, slab sizing, and fake-shard dense/MoE loading" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const t = std.testing;
+
+    try t.expectEqual(@as(u8, 103), try weights_exl3.validateFq2StreamShape(3, .{ 8, 8, 24, 0 }, 128, 128, false));
+    try t.expectEqual(@as(u8, 125), try weights_exl3.validateFq2StreamShape(3, .{ 8, 8, 20, 0 }, 128, 128, true));
+    try t.expectError(error.TensorShape, weights_exl3.validateFq2StreamShape(3, .{ 8, 8, 20, 0 }, 128, 128, false));
+    try t.expectError(error.TensorShape, weights_exl3.validateFq2StreamShape(3, .{ 8, 8, 24, 0 }, 128, 128, true));
+    try t.expectError(error.TensorShape, weights_exl3.validateFq2StreamShape(2, .{ 8, 8, 24, 0 }, 128, 128, false));
+    try t.expectError(error.TensorShape, weights_exl3.validateFq2StreamShape(3, .{ 8, 8, 24, 0 }, 64, 128, false));
+
+    try t.expectEqual(weights_exl3.StemKind.none, try weights_exl3.checkFusedStemKinds(&.{ .none, .none }));
+    try t.expectEqual(weights_exl3.StemKind.fq2, try weights_exl3.checkFusedStemKinds(&.{ .fq2, .fq2, .fq2 }));
+    try t.expectError(error.MixedExl3FusedGroup, weights_exl3.checkFusedStemKinds(&.{ .exl3, .fq2 }));
+    try t.expectError(error.MixedExl3FusedGroup, weights_exl3.checkFusedStemKinds(&.{ .none, .fq2 }));
+    try t.expectError(error.TensorShape, weights_exl3.checkFusedStemKinds(&.{}));
+
+    var fq3_tile: [24 * 4]u8 = undefined;
+    for (0..24) |i| std.mem.writeInt(u32, fq3_tile[i * 4 ..][0..4], @intCast(i), .little);
+    weights_exl3.pairWordsBufferInPlace(&fq3_tile, 24, 16);
+    const want_fq3 = [24]u32{ 0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15, 16, 20, 17, 21, 18, 22, 19, 23 };
+    for (want_fq3, 0..) |w, i| try t.expectEqual(w, std.mem.readInt(u32, fq3_tile[i * 4 ..][0..4], .little));
+
+    var fq25_tile: [20 * 4]u8 = undefined;
+    for (0..20) |i| std.mem.writeInt(u32, fq25_tile[i * 4 ..][0..4], @intCast(i), .little);
+    weights_exl3.pairWordsBufferInPlace(&fq25_tile, 20, 20);
+    const want_fq25 = [20]u32{ 0, 10, 1, 11, 2, 12, 3, 13, 4, 14, 5, 15, 6, 16, 7, 17, 8, 18, 9, 19 };
+    for (want_fq25, 0..) |w, i| try t.expectEqual(w, std.mem.readInt(u32, fq25_tile[i * 4 ..][0..4], .little));
+
+    const sb = try weights_exl3.checkedExpertSlabBytesEx(768, 256, 80, 4);
+    try t.expectEqual(@as(usize, 2 * (48 * 16 * 80) + 1024 + 512 + 3072), sb);
+    try t.expectError(error.InvalidExl3ActiveInter, weights_exl3.checkedExpertSlabBytesEx(768, 256, 80, 3));
+
+    FakeDriver.reset();
+    const d = FakeDriver.make();
+    const stream = cuda.Stream{ .d = &d, .handle = null };
+    var stage_mem: [64 * 1024]u8 align(16) = undefined;
+    const h_stage = cuda.HostBuffer{ .d = &d, .bytes = stage_mem[0..] };
+
+    var suh: [256]u8 = undefined;
+    fillU16Pattern(&suh, 0x3C00);
+    var srow: [128 * 4]u8 = @splat(0);
+    var fq3_buf: [8 * 8 * 24 * 4]u8 = @splat(0);
+    var fq25_buf: [8 * 8 * 20 * 4]u8 = @splat(0);
+    var tr4_buf: [8 * 8 * 128]u8 = @splat(0);
+    var act_ok: [8]u8 = undefined;
+    std.mem.writeInt(i32, act_ok[0..4], 128, .little);
+    std.mem.writeInt(i32, act_ok[4..8], 128, .little);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const specs = [_]TensorSpec{
+        .{ .name = "fq.a.fq2_streams", .dtype = "I32", .shape = &.{ 8, 8, 24 }, .data = &fq3_buf },
+        .{ .name = "fq.a.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "fq.a.svh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "fq.a.fq2_srow", .dtype = "F32", .shape = &.{128}, .data = &srow },
+        .{ .name = "fq.b.fq2_streams", .dtype = "I32", .shape = &.{ 8, 8, 24 }, .data = &fq3_buf },
+        .{ .name = "fq.b.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "fq.b.svh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "fq.b.fq2_srow", .dtype = "F32", .shape = &.{128}, .data = &srow },
+        .{ .name = "ex.a.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr4_buf },
+        .{ .name = "both.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr4_buf },
+        .{ .name = "both.fq2_streams", .dtype = "I32", .shape = &.{ 8, 8, 24 }, .data = &fq3_buf },
+        .{ .name = "m.experts.active_i", .dtype = "I32", .shape = &.{2}, .data = &act_ok },
+        .{ .name = "m.experts.0.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "m.experts.1.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "m.experts.0.w1.fq2_streams", .dtype = "I32", .shape = &.{ 8, 8, 20 }, .data = &fq25_buf },
+        .{ .name = "m.experts.0.w2.fq2_streams", .dtype = "I32", .shape = &.{ 8, 8, 20 }, .data = &fq25_buf },
+        .{ .name = "m.experts.0.w1.fq2_svh", .dtype = "F32", .shape = &.{128}, .data = &srow },
+        .{ .name = "m.experts.0.w2.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "m.experts.0.w2.fq2_svh", .dtype = "F32", .shape = &.{128}, .data = &srow },
+        .{ .name = "m.experts.1.w1.fq2_streams", .dtype = "I32", .shape = &.{ 8, 8, 20 }, .data = &fq25_buf },
+        .{ .name = "m.experts.1.w2.fq2_streams", .dtype = "I32", .shape = &.{ 8, 8, 20 }, .data = &fq25_buf },
+        .{ .name = "m.experts.1.w1.fq2_svh", .dtype = "F32", .shape = &.{128}, .data = &srow },
+        .{ .name = "m.experts.1.w2.suh", .dtype = "F16", .shape = &.{128}, .data = &suh },
+        .{ .name = "m.experts.1.w2.fq2_svh", .dtype = "F32", .shape = &.{128}, .data = &srow },
+    };
+    try writeFakeShardDir(gpa, io, tmp.dir, minimalParamsJson(), &specs);
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    var sh = try shards_mod.Shards.open(gpa, io, dir_path);
+    defer sh.deinit();
+    var owned = wt.Owned{ .gpa = gpa, .d = &d };
+    defer owned.deinit();
+
+    const w_single = (try weights_exl3.tryLoadDenseSlice(gpa, &d, stream, &sh, &owned, h_stage, "fq.a", 128, 128, 0, 128, 0, 128)).?;
+    try t.expectEqual(@as(u8, 103), w_single.bits);
+    try t.expect(w_single.srow.ptr != 0);
+    const w_fused = (try weights_exl3.tryLoadFusedDenseSlices(gpa, &d, stream, &sh, &owned, h_stage, &.{ "fq.a", "fq.b" }, &.{ 128, 128 }, &.{ 0, 0 }, &.{ 128, 128 }, 128)).?;
+    try t.expectEqual(@as(u8, 103), w_fused.bits);
+    try t.expectEqual(@as(u32, 256), w_fused.N);
+    try t.expect(w_fused.srow.ptr != 0);
+    try t.expectError(error.TensorShape, weights_exl3.tryLoadDenseSlice(gpa, &d, stream, &sh, &owned, h_stage, "both", 128, 128, 0, 128, 0, 128));
+    try t.expectError(error.MixedExl3FusedGroup, weights_exl3.tryLoadFusedDenseSlices(gpa, &d, stream, &sh, &owned, h_stage, &.{ "fq.a", "ex.a" }, &.{ 128, 128 }, &.{ 0, 0 }, &.{ 128, 128 }, 128));
+
+    var c = config.Config{};
+    c.hidden = 128;
+    c.moe_inter = 256;
+    c.latent = 128;
+    c.experts = 2;
+    var moe = (try weights_exl3.tryLoadMoeEp(gpa, &d, stream, &c, "m", &sh, &owned, h_stage, 0, 1)).?;
+    defer moe.slab.free();
+    try t.expectEqual(@as(u8, 125), moe.bits);
+
+    // Dispatch fails closed when a FITQ 2.0 weight is missing srow.
+    var no_srow = w_single;
+    no_srow.srow = .{};
+    var f_stub: kernels_exl3.Funcs = undefined;
+    try t.expectError(error.MissingFq2Srow, kernels_exl3.Ops.rotOut(&f_stub, stream, .{ .ptr = 0x100 }, no_srow, .{ .ptr = 0x200 }, 1, 128, 1));
+}
