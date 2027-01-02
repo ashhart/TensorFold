@@ -109,12 +109,7 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     if ((o.tp != 1 or (o.given.rank and o.rank != 0)) and !ranked) return no_ranks;
     // ahead of the drafter's and --learn-conversations' refusals (--spill-gib sets that flag), on a line of its own
     if (o.spill == .evicted and F != nemotron.native and @import("cuda_disk.zig").keptDisk(F) == null) return "--spill-gib keeps evicted states on disk for Nemotron, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 only on CUDA: serve this model without it";
-    // GLM's disk store writes every rank's part between passes and stages nothing at eviction (cuda_glm_disk.attach)
-    if (@import("cuda_glm_disk.zig").serves(F) and o.spill != .off) {
-        const name = if (F == @import("glm_cuda").native_dsa) "full GLM-5.3" else "GLM-5.3-Flash";
-        return std.fmt.comptimePrint("--spill-gib: {s} on CUDA keeps states on disk " ++
-            "with --learn-conversations alone; serve it without it", .{name});
-    }
+    if (@import("cuda_glm_disk.zig").declined(F, o)) |why| return why;
     if (o.drafter != null and !(@hasDecl(F, "takes_drafter") and F.takes_drafter)) {
         if (@hasDecl(F, "drafter_refusal")) return F.drafter_refusal; // a family without an MTP head says so itself
         return "--drafter loads a separate drafter, and this CUDA family drafts with its own MTP head: serve without --drafter";

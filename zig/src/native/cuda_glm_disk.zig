@@ -17,6 +17,18 @@ pub fn serves(comptime F: type) bool {
     return F == glm.native or F == glm.native_dsa;
 }
 
+/// What GLM's disk store declines before any read. The server's own default store asks here too, and then stays off.
+pub fn declined(comptime F: type, o: api.Open) ?[]const u8 {
+    if (comptime !serves(F)) return null;
+    const full = F == glm.native_dsa;
+    // the store writes every rank's part between passes and stages nothing at eviction (attach)
+    if (o.spill != .off) return std.fmt.comptimePrint("--spill-gib: {s} on CUDA keeps states on disk " ++
+        "with --learn-conversations alone; serve it without it", .{if (full) "full GLM-5.3" else "GLM-5.3-Flash"});
+    if (full and o.learn_conversations and glm.kv_ranks.asked()) return "--learn-conversations: TF_GLM_KV_RANKS leaves a kept state's rows on their ranks, " ++
+        "and a state on disk holds rank 0's for all: serve without one of them";
+    return null;
+}
+
 pub const image: rows.Image = .{ .header = .{ .bytes = 8, .check = checkHeader }, .parts = parts, .gather = gather, .blank = blank, .scatter = scatter, .whole = whole };
 
 fn checkHeader(bytes: []const u8) !void {

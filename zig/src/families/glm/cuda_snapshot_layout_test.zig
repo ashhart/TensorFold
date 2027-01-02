@@ -226,6 +226,36 @@ test "cache shape: full GLM-5.3's 57 shared layers keep latent rows alone, on pa
     try t.expectEqual(@as(usize, 1 + 22 * 4 + 57 + 1), plan.count); // a shared cache: its latent rows only
 }
 
+test "GLM KV thirds: a kept state is a rank's own rows, left with the index keys in the slot, and the MTP layer's whole" {
+    var d = Fake.driver();
+    var layers: [78]weights.Layer = undefined;
+    var w: weights.Weights = undefined;
+    var st = try fullFixture(&d, &w, &layers);
+    st.deinit();
+    w.config.dsa = true;
+    w.config.kv_ranks = true;
+    w.share = try shard.Share.of(&w.config, 1, 3);
+    for (3..78) |i| w.config.shared.set(i);
+    st = try state.State.init(t.allocator, &d, &w, 4096);
+    defer st.deinit();
+    for ([_][2]usize{ .{ 1000, 1000 }, .{ 2048, 2048 }, .{ 3000, 2048 + 318 } }) |x| { // of 952 rows, 318, 317 and 317
+        const whole = try layout.Plan.init(&st, &w.config, x[0], x[0], 0);
+        const split = try layout.Plan.resident(&st, &w.config, x[0], x[0], 0);
+        try t.expectEqual(whole.len, split.small.len + split.latent.len);
+        try t.expectEqual(@as(usize, 78 + 3), split.latent.count); // every layer's rows, and three layers' keys
+        for (split.latent.parts[0..split.latent.count]) |p| {
+            const keys = for (st.caches[0..3]) |c| {
+                if (p.live == c.pk) break true;
+            } else false;
+            try t.expectEqual(if (keys) (x[0] + 2) * 256 else x[1] * 1152, p.len);
+        }
+        const mtp = for (split.small.parts[0..split.small.count]) |p| {
+            if (p.live == st.mtp_caches.lc) break p.len;
+        } else 0;
+        try t.expectEqual(x[0] * 1152, mtp);
+    }
+}
+
 test "cache shape: index keys stay in GLM-5.3-Flash's ring of index_ring rows, a rebase keeping whole pools" {
     var d = Fake.driver();
     var layers: [2]weights.Layer = undefined;

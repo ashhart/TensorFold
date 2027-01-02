@@ -38,9 +38,14 @@ pub fn streams(on: bool, count: u32, fixed: bool) error{KvRanksOneStream}!u32 {
     return if (fixed) error.KvRanksOneStream else 1;
 }
 
+/// Whether the environment asks for such a cache, before an engine reads its settings.
+pub fn asked() bool {
+    return std.mem.eql(u8, @import("cuda_ranks.zig").environment("TF_GLM_KV_RANKS") orelse "0", "1");
+}
+
 /// The streams this server opens: one with TF_GLM_KV_RANKS=1, else as asked.
 pub fn requestedLanes(count: u32, fixed: bool) error{KvRanksOneStream}!u32 {
-    return streams(std.mem.eql(u8, @import("cuda_ranks.zig").environment("TF_GLM_KV_RANKS") orelse "0", "1"), count, fixed);
+    return streams(asked(), count, fixed);
 }
 
 /// A step over several streams is refused at its entry, before another rank hears of it or a sequence is bound.
