@@ -344,6 +344,7 @@ fn badCandidate(words: []const i32) bool {
 
 fn uploadIds(dr: *const Drafter, e: anytype, ids: []const i32) !void {
     try @import("cuda_forward.zig").checkTokenIds(ids, e.c.vocab);
+    if (e.w.table) |*t| try t.send(e.d, ids, 0, e.stream);
     try block.upload(dr, e, dr.ids, std.mem.sliceAsBytes(ids));
 }
 
@@ -376,7 +377,9 @@ test "GLM embedding: DFlash generated IDs are checked before their upload" {
     var dr: Drafter = undefined;
     dr.ids = 0;
     const stream: cuda.Stream = .{ .d = &d, .handle = null };
-    const e = .{ .d = &d, .stream = stream, .c = @import("config.zig").Config{ .vocab = 154880 } };
+    var w: @import("cuda_weights.zig").Weights = undefined;
+    w.table = null;
+    const e = .{ .d = &d, .w = &w, .stream = stream, .c = @import("config.zig").Config{ .vocab = 154880 } };
     for ([_][2]i32{ .{ 154880, MASK }, .{ -1, MASK }, .{ 0, 154880 }, .{ MASK, -1 } }) |ids| {
         try std.testing.expectError(error.BadTokenId, uploadIds(&dr, &e, &ids));
         try std.testing.expectEqual(0, Fake.calls);

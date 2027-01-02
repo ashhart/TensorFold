@@ -184,6 +184,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GLM_DSA_COLUMNS` | release, tool, test | other |
 | `TF_GLM_DSCORES` | release, tool, test | other |
 | `TF_GLM_DSEL` | release, tool, test | other |
+| `TF_GLM_EMBED_FILE` | release, tool, test | other |
 | `TF_GLM_EXPERT_FORM` | release, tool, test | other |
 | `TF_GLM_GATHER_POST` | release, tool, test | other |
 | `TF_GLM_GRAPHS` | release, tool, test | other |

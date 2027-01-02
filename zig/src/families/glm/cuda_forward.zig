@@ -5,6 +5,7 @@ const cuda = @import("cuda");
 const cfg = @import("config.zig");
 const weights = @import("cuda_weights.zig");
 const glue = @import("cuda_glue.zig");
+const embed_file = @import("cuda_embed_file.zig");
 const kda = cuda.kda;
 const b16 = @import("cuda_b16.zig");
 const cuda_pdl = @import("cuda_pdl.zig");
@@ -435,7 +436,7 @@ pub const Forward = struct {
     pub fn kernels(f: *const Forward, R: usize, head: bool) !void {
         const c = &f.ranks[0].w.config;
         const embed_stamp = prof_mod.span(f.prof, f.stream, .embed);
-        for (f.ranks) |r| try glue.embedB16(f.set(), f.stream, r.b.ids, r.w.embed, r.b.x, R, c.hidden, c.hc);
+        for (f.ranks) |r| try embed_file.embed(f.set(), f.stream, r.w, r.b.ids, 0, r.b.x, R, c.hidden, c.hc);
         if (f.images) |im| for (f.ranks) |r| try im.v.splice(f.stream, im.slot, r.st.pos, r.st.pos + R, r.b.x, c.hc);
         embed_stamp.end();
         if (f.prof) |p| p.mark(f.stream, .embed);
@@ -533,6 +534,7 @@ pub const Forward = struct {
         const layer_stamp = trace.span(f.stream, .mtp_layer);
         defer layer_stamp.end();
         try checkTokenIds(ids, f.ranks[0].w.config.vocab);
+        for (f.ranks) |r| if (r.w.table) |*t| if (device_id == null) try t.send(f.d, ids, 0, f.stream) else return error.TableNeedsHostIds;
         const c = &f.ranks[0].w.config;
         const D: usize = c.hidden;
         // every rank shares this buffer and this row count, so every rank takes the same path and the gathers match
@@ -551,7 +553,7 @@ pub const Forward = struct {
             const m = r.w.mtp.?;
             const b = r.b;
             const embed_stamp = trace.span(f.stream, .embed);
-            try glue.embedB16(f.set(), f.stream, b.ids, r.w.embed, b.me, n, D, 1);
+            try embed_file.embed(f.set(), f.stream, r.w, b.ids, 0, b.me, n, D, 1);
             // the head reads each row's next token: an image's rows one place on
             if (f.images) |im| try im.v.splice(f.stream, im.slot, r.st.mtp_len + 1, r.st.mtp_len + 1 + n, b.me, 1);
             if (r.st.mtp_len == 0) try f.d.check(f.d.api.cuMemsetD8Async(b.me, 0, D * 2, f.stream.handle), "cuMemsetD8Async"); // position 0's embedding is zeroed

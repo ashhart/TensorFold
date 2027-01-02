@@ -14,12 +14,15 @@ const Fake = struct {
     }
 };
 
-fn check(comptime mtp: bool, id: i32, expected: anyerror, expect_upload: bool) !void {
+const Path = enum { window, mtp, shared_mtp };
+
+fn check(comptime path: Path, id: i32, expected: anyerror, expect_upload: bool) !void {
     var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
     d.api.cuMemHostAlloc = Fake.hostAlloc;
     var w: weights.Weights = undefined;
     w.config = .{ .vocab = 128 };
     w.mtp = null;
+    w.table = null;
     var b: forward.Buffers = undefined;
     b.rows = 1;
     b.prefill = false;
@@ -31,11 +34,12 @@ fn check(comptime mtp: bool, id: i32, expected: anyerror, expect_upload: bool) !
     st.ring_rows = 1;
     st.mtp_len = 0;
     st.mtp_base = 0;
-    const ranks = [_]forward.Rank{.{ .w = &w, .st = &st, .b = &b }};
+    const segs = [_]forward.Seg{.{ .st = &st, .row0 = 0, .rows = 1 }};
+    const ranks = [_]forward.Rank{.{ .w = &w, .st = &st, .b = &b, .segs = if (path == .shared_mtp) &segs else &.{} }};
     var f: forward.Forward = undefined;
     f.d = &d;
     f.ranks = &ranks;
-    if (mtp) {
+    if (path != .window) {
         const m: weights.Mtp = undefined;
         w.mtp = m;
         try std.testing.expectError(expected, f.mtpMode(&.{id}, &.{0}, false));
@@ -46,12 +50,12 @@ fn check(comptime mtp: bool, id: i32, expected: anyerror, expect_upload: bool) !
 }
 
 test "GLM embedding: negative and out-of-vocabulary IDs refuse before CUDA upload" {
-    inline for (.{ false, true }) |mtp| {
-        try check(mtp, -1, error.BadTokenId, false);
-        try check(mtp, 128, error.BadTokenId, false);
+    inline for (.{ .window, .mtp, .shared_mtp }) |path| {
+        try check(path, -1, error.BadTokenId, false);
+        try check(path, 128, error.BadTokenId, false);
     }
 }
 
 test "GLM embedding: the greatest valid ID still reaches the CUDA upload" {
-    inline for (.{ false, true }) |mtp| try check(mtp, 127, error.NotReady, true);
+    inline for (.{ .window, .mtp, .shared_mtp }) |path| try check(path, 127, error.NotReady, true);
 }

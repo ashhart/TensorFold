@@ -4,6 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const fw = @import("cuda_forward.zig");
 const glue = @import("cuda_glue.zig");
+const embed_file = @import("cuda_embed_file.zig");
 const latent = @import("cuda_latent.zig");
 const dsa_block = @import("cuda_dsa_block.zig");
 const engine = @import("cuda_engine.zig");
@@ -36,6 +37,7 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
     if (at0 != n) return error.BadWindow;
     if (!f.ranks[0].b.prefill and k_prop > engine.max_shared) return error.WindowTooWide;
     const c = &f.ranks[0].w.config;
+    try fw.checkTokenIds(ids, c.vocab);
     const D: usize = c.hidden;
     for (f.ranks, hidden) |r, h| {
         if (r.w.mtp == null) return error.NoMtpHead;
@@ -44,11 +46,12 @@ pub fn mtpMode(f: *const fw.Forward, ids: []const i32, hidden: []const u64, prop
             if (g.row0 != g0.row0 or g.rows != g0.rows or g.propose != g0.propose) return error.BadWindow;
             try g.st.readyMtp(f.stream, g.rows);
         }
+        if (r.w.table) |*t| try t.send(f.d, ids, 0, f.stream);
         try cuda.copy_source.enqueue(f.d, r.b.ids, std.mem.sliceAsBytes(ids), f.stream);
         if (h != r.b.hin) try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.hin, h, n * D * 2, f.stream.handle), "cuMemcpyDtoDAsync");
         const m = r.w.mtp.?;
         const b = r.b;
-        try glue.embedB16(f.set(), f.stream, b.ids, r.w.embed, b.me, n, D, 1);
+        try embed_file.embed(f.set(), f.stream, r.w, b.ids, 0, b.me, n, D, 1);
         for (r.segs) |g| {
             if (f.images) |im| try im.v.splice(f.stream, g.image_slot, g.st.mtp_len + 1, g.st.mtp_len + 1 + g.rows, b.me + g.row0 * D * 2, 1);
             if (g.st.mtp_len == 0) try f.d.check(f.d.api.cuMemsetD8Async(b.me + g.row0 * D * 2, 0, D * 2, f.stream.handle), "cuMemsetD8Async");

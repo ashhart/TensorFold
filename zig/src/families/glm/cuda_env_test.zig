@@ -37,6 +37,7 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_PRICED_WINDOWS" },
     .{ .name = "TF_GLM_MTP_CHAIN" },
     .{ .name = "TF_GLM_DSA_COLUMNS" },
+    .{ .name = "TF_GLM_EMBED_FILE", .default = true },
     .{ .name = "TF_GLM_KV_RANKS" },
     .{ .name = "TF_GLM_TFQ3_GROUPED_MOE" },
 };

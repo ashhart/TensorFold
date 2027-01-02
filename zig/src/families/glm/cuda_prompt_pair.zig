@@ -163,6 +163,7 @@ test "a prompt step takes the next chunk when it holds min_rows or more and no k
 fn uploadIds(pair: *const Pair, e: anytype, ids_a: []const i32, ids_b: []const i32) !void {
     try fw.checkTokenIds(ids_a, e.c.vocab);
     try fw.checkTokenIds(ids_b, e.c.vocab);
+    if (e.w.table) |*t| for ([_][]const i32{ ids_a, ids_b }, [_]usize{ 0, ids_a.len }) |ids, at| try t.send(e.d, ids, at, e.stream);
     try cuda.copy_source.enqueue(e.d, e.bp.ids, std.mem.sliceAsBytes(ids_a), e.stream);
     try cuda.copy_source.enqueue(e.d, pair.bp.ids, std.mem.sliceAsBytes(ids_b), e.stream);
 }
@@ -202,7 +203,9 @@ test "GLM embedding: paired prefill checks both ID slices before either upload" 
     var bp: fw.Buffers = undefined;
     bp.ids = 0;
     const stream: cuda.Stream = .{ .d = &d, .handle = null };
-    const e = .{ .d = &d, .bp = &bp, .stream = stream, .c = @import("config.zig").Config{ .vocab = 128 } };
+    var w: weights.Weights = undefined;
+    w.table = null;
+    const e = .{ .d = &d, .bp = &bp, .w = &w, .stream = stream, .c = @import("config.zig").Config{ .vocab = 128 } };
     for ([_][2][2]i32{ .{ .{ 128, 0 }, .{ 0, 0 } }, .{ .{ 0, 0 }, .{ 128, 0 } }, .{ .{ -1, 0 }, .{ 0, 0 } }, .{ .{ 0, 0 }, .{ 0, -1 } } }) |ids| {
         try std.testing.expectError(error.BadTokenId, uploadIds(&pair, &e, &ids[0], &ids[1]));
         try std.testing.expectEqual(0, Fake.calls);

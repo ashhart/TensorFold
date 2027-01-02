@@ -126,6 +126,7 @@ pub fn share_states(p: *anyopaque, snaps: usize, parallel: u32, planned: ?kv.Bud
 /// Rank 0, its pool attached: choose the expert form and publish MTP's window prices, timed or kept.
 pub fn priceWindows(p: *anyopaque, io: std.Io, ctx: *const cuda.Context, dir: []const u8, facts: lanes.Model) !lanes.Model {
     const own: *Owned = @ptrCast(@alignCast(p));
+    if (own.e.w.table) |*t| t.warm(); // all is loaded, and the room for caches counted
     own.lanes.costs = try @import("cuda_lane_costs.zig").price(own.gpa, io, ctx, dir, own.lanes.x) orelse return facts;
     var repriced = own.lanes.factsWithCopies(own.copies);
     repriced.draft_kv = facts.draft_kv;
@@ -363,6 +364,7 @@ fn finishRank(a: OpenArgs) !Loaded {
     // every rank loaded and agreed (cuda_ranks) before the first step; the digest names what they agreed on
     cuda.memory_receipt.emit(@intCast(p.rank), .load_end, false);
     if (p.rank != 0) { // a follower never serves: it runs rank 0's steps, frees what it owns, then leaves the process
+        if (own.e.w.table) |*t| t.warm();
         startup_phase(own, .following);
         follow.follow(own.e, &own.link) catch |err| {
             std.log.err("rank {d}: following rank 0 stopped ({s})", .{ p.rank, @errorName(err) });

@@ -12,18 +12,20 @@ const rows = 4;
 /// What one checkpoint gives: each prompt's first token and two drafts, then every verify row's bf16 logits.
 const Run = struct { heads: [lengths.len][3]u32, logits: []u16, vocab: usize };
 
-fn one(gpu: Gpu, a: std.mem.Allocator, lib: *const cuda.nccl.Library, checkpoint: []const u8) !Run {
+fn one(gpu: Gpu, a: std.mem.Allocator, lib: *const cuda.nccl.Library, checkpoint: []const u8, filed: ?bool) !Run {
     const glm = @import("glm_cuda");
     const comm = try @import("glm_lanes_tests.zig").openComm(gpu, lib, 0, 1, "");
     defer _ = lib.api.ncclCommDestroy(comm);
     var problem: []const u8 = "";
-    const set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {
+    var set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {
         std.debug.print("REFUSE {s}\n", .{problem});
         return err;
     };
+    if (filed) |v| set.embed_file = v;
     const capacity = 8256;
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, lib, comm, 0, 1, .{ .capacity = capacity, .mtp = true, .settings = set });
     defer e.deinit();
+    if (filed) |v| try check.expect((e.w.table != null) == v, "glm-twin-check: the token table is not {s} as asked, so there is nothing to compare", .{if (v) "in its file" else "loaded"});
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, lib, comm, e.stream, capacity);
     defer link.deinit();
     const x: glm.follow.Leader = .{ .e = e, .link = &link };
@@ -55,14 +57,22 @@ fn wide(h: u16) f64 {
     return @as(f32, @bitCast(@as(u32, h) << 16));
 }
 
+/// `second`: a checkpoint, or `file`: the first's token table left in its file against loaded, bit for bit.
 pub fn run(gpu: Gpu, first: []const u8, second: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     var lib = try cuda.nccl.Library.open();
     defer lib.close();
-    const p = try one(gpu, a, &lib, first);
-    const q = try one(gpu, a, &lib, second);
+    if (std.mem.eql(u8, second, "file")) {
+        const at = try one(gpu, a, &lib, first, true);
+        const in = try one(gpu, a, &lib, first, false);
+        try check.expect(std.meta.eql(at.heads, in.heads), "first tokens and drafts: {any} from the file, {any} loaded", .{ at.heads, in.heads });
+        try check.sameBytes("glm-twin-check: every verify logit, the token table in its file against loaded", std.mem.sliceAsBytes(at.logits), std.mem.sliceAsBytes(in.logits));
+        return check.pass("glm-twin-check: a token table left in its file gives a loaded one's {d} rows of logits bit for bit", .{lengths.len * windows * rows});
+    }
+    const p = try one(gpu, a, &lib, first, null);
+    const q = try one(gpu, a, &lib, second, null);
     try check.expect(p.vocab == q.vocab, "vocabularies {d} and {d}", .{ p.vocab, q.vocab });
     const V = p.vocab;
     for (lengths, 0..) |len, i| {

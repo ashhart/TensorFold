@@ -42,9 +42,11 @@ pub fn load(e: anytype, h: Held, how: anytype) !void {
         for (out[0..made]) |*l| deinitOne(l);
         e.gpa.free(out);
     }
+    var tools = e.m.tools();
+    tools.embed_file = e.settings.embed_file;
     for (out, 1..) |*l, j| {
         const s = try shard.Share.of(&e.c, h.first + j, h.total);
-        const w = try weights.load(e.gpa, e.io, e.d, e.stream, e.m.tools(), how.checkpoint, e.c, s, how.layers, how.mtp);
+        const w = try weights.load(e.gpa, e.io, e.d, e.stream, tools, how.checkpoint, e.c, s, how.layers, how.mtp);
         l.w = try @import("cuda_load_owner.zig").finish(w, how.tiler, @TypeOf(how.tiler).apply);
         errdefer l.w.deinit();
         l.bp = try fw.Buffers.init(e.d, &l.w, e.bp.rows, true, e.capacity, e.m.mla_ovn);
