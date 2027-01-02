@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Enable native BF16 MTP drafting, Metal vision, and adapters for Qwen4 UTQ checkpoints.
+
 Preserve shared_most draft limit when requested lane depth cannot apply to drafter
 
 perf(cuda): remove pinned double-copy and sync H2D stalls across Nemotron, Gemma 4, and DeepSeek-V4.1
@@ -94,7 +96,6 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
-- Qwen4 UTQ enables BF16 MTP drafts by default on Metal and CUDA, plus vision, Loop4HC and HC-Cascade on Metal (#12987).
 
 ## 1.5.3
 
