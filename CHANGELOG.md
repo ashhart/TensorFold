@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA TP keep fast path:** Short-circuit settled full-accept tensor-parallel `keep` RPCs and add socket-free settled-keep and follower-sync coverage (`cuda_rank_engine.zig`, `cuda_rank_verify.zig`).
+
 - Server: preserve logprob entries when the decoder emits U+FFFD. Thanks to @Bizuayeu.
 
 Enable native BF16 MTP drafting, Metal vision, and adapters for Qwen4 UTQ checkpoints.
