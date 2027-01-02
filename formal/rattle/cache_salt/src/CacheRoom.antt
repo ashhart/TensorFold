@@ -1,0 +1,54 @@
+-- Formal model of zig/src/core/cache_room.zig and zig/src/core/cache_credits.zig:
+-- budget cap clamping, restored/borrowed eviction immunity, monotone eviction, and credit layout bounds.
+from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Nat use div-add-mod, mod-lt
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+-- cache_room.fit: store.budget = @min(h.cache_cap, bytes)
+pub clamped_budget : ℕ → ℕ → ℕ
+clamped_budget cap req = min cap req
+
+-- Eviction eligibility: never evict the snapshot currently being restored or any borrowed slot.
+pub evictable : Bool → Bool → Bool
+evictable is_restoring is_borrowed = not is_restoring && not is_borrowed
+
+-- cache_credits.Layout.count: @min(l.units, (bytes -| 1) / l.unit + 1)
+pub credit_count : ℕ → ℕ → ℕ → ℕ
+credit_count unit units bytes = min units ((bytes - 1) / unit + 1)
+
+-- Theorem 1: Clamped cache budget never exceeds host cache_cap.
+pub budget_le_cap : (cap req : ℕ) → clamped_budget cap req ≤ cap
+unfolding clamped_budget
+budget_le_cap cap req = omega
+
+-- Theorem 2: Clamped cache budget never exceeds the room callback's requested bytes.
+pub budget_le_req : (cap req : ℕ) → clamped_budget cap req ≤ req
+unfolding clamped_budget
+budget_le_req cap req = omega
+
+-- Theorem 3: Restoring handle is unconditionally immune to eviction.
+pub restoring_never_evicted : (is_borrowed : Bool) → evictable true is_borrowed ≡ false
+unfolding evictable
+restoring_never_evicted false = refl
+restoring_never_evicted true = refl
+
+-- Theorem 4: Borrowed handle is unconditionally immune to eviction.
+pub borrowed_never_evicted : (is_restoring : Bool) → evictable is_restoring true ≡ false
+unfolding evictable
+borrowed_never_evicted false = refl
+borrowed_never_evicted true = refl
+
+-- Theorem 5: Evicting any positive-size entry strictly decreases held bytes (ensuring termination).
+pub evict_strictly_decreases : (held entry_bytes : ℕ) → 0 < entry_bytes → entry_bytes ≤ held → held - entry_bytes < held
+evict_strictly_decreases held entry_bytes hpos hle = omega
+
+-- Theorem 6: Valid credit layout count is always in [1, units].
+pub credit_count_bounds : (unit units bytes : ℕ) → 0 < unit → 0 < units → (1 ≤ credit_count unit units bytes) × (credit_count unit units bytes ≤ units)
+unfolding credit_count
+credit_count_bounds unit units bytes hunit hunits = (omega, omega)
+
+-- Theorem 7: Whenever bytes fit within total pool capacity (units * unit), credit_count covers bytes.
+pub credit_count_covers_bytes : (unit units bytes : ℕ) → 0 < unit → bytes ≤ units * unit → bytes ≤ credit_count unit units bytes * unit
+unfolding credit_count
+credit_count_covers_bytes unit units bytes hunit hfit = grind (div-add-mod (bytes - 1) unit, mod-lt (bytes - 1) hunit)

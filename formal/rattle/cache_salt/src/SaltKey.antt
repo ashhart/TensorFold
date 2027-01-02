@@ -1,0 +1,168 @@
+-- Formal model of zig/src/core/cache_salt_key.zig:
+-- bit-31 disk exclusion, within-salt injectivity, high-bit prefix necessity, and tail preservation.
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use
+    bit_or-lt-two-pow, bit_xor_cancel_left, bit_xor_cancel_right, bit_xor-lt-two-pow,
+    bit_xor-mod-two-pow, eq_of_test_bit-eq, test_bit, test_bit-bit_and, test_bit-bit_or,
+    test_bit-mod-two-pow, test_bit-two-pow, test_bit-two-pow-sub-one, two-pow-lt-two-pow,
+    two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub disk_bit : ℕ
+disk_bit = 2 ^ 31
+
+pub low31_mask : ℕ
+low31_mask = 2 ^ 31 - 1
+
+pub u32_limit : ℕ
+u32_limit = 2 ^ 32
+
+pub salted_words : ℕ
+salted_words = 4
+
+-- Word 0 transformation: 0x8000_0000 | ((w ^ m) & 0x7fff_ffff)
+pub salt_word0 : ℕ → ℕ → ℕ
+salt_word0 w m = bit_or (2 ^ 31) (bit_and (bit_xor w m) (2 ^ 31 - 1))
+
+-- Words 1..3 transformation: full-width 32-bit XOR
+pub salt_word_later : ℕ → ℕ → ℕ
+salt_word_later w m = bit_xor (w % 2 ^ 32) (m % 2 ^ 32)
+
+-- General word-at-index transformation for an accepted key (words >= 4 untouched).
+pub salt_at : ℕ → ℕ → ℕ → ℕ
+salt_at i w m = cond (eqb i 0) (salt_word0 w m) (cond (ltb i salted_words) (salt_word_later w m) w)
+
+-- Helper: bit_and x (2^31 - 1) equals x % 2^31.
+and_low31_eq_mod : (x : ℕ) → bit_and x (2 ^ 31 - 1) ≡ x % 2 ^ 31
+and_low31_eq_mod x = eq_of_test_bit-eq (bit_and x (2 ^ 31 - 1)) (x % 2 ^ 31) go
+  where
+    go : (i : ℕ) → test_bit (bit_and x (2 ^ 31 - 1)) i ≡ test_bit (x % 2 ^ 31) i
+    go i =
+        test_bit-bit_and x (2 ^ 31 - 1) i
+        ∙ ap (λ b. test_bit x i && b) (test_bit-two-pow-sub-one 31 i)
+        ∙ comm_and (test_bit x i) (ltb i 31)
+        ∙ sym (test_bit-mod-two-pow 31 x i)
+      where
+        comm_and : (a b : Bool) → (a && b) ≡ (b && a)
+        comm_and false false = refl
+        comm_and false true = refl
+        comm_and true false = refl
+        comm_and true true = refl
+
+-- Theorem 1: Word 0 ALWAYS sets bit 31 (the prompt-cache disk-exclusion marker).
+pub word0_sets_disk_bit : (w m : ℕ) → test_bit (salt_word0 w m) 31 ≡ true
+unfolding salt_word0
+word0_sets_disk_bit w m =
+    test_bit-bit_or (2 ^ 31) (bit_and (bit_xor w m) (2 ^ 31 - 1)) 31
+    ∙ ap (λ b. b || test_bit (bit_and (bit_xor w m) (2 ^ 31 - 1)) 31) (test_bit-two-pow 31 31)
+
+-- Theorem 2: Word 0 always stays within u32 (< 2^32).
+pub word0_in_u32 : (w m : ℕ) → salt_word0 w m < 2 ^ 32
+unfolding salt_word0
+word0_in_u32 w m = bit_or-lt-two-pow 32 (2 ^ 31) (bit_and (bit_xor w m) (2 ^ 31 - 1)) lt_db lt_lo
+  where
+    lt_db : 2 ^ 31 < 2 ^ 32
+    lt_db = two-pow-lt-two-pow 31 32 omega
+
+    lt_lo : bit_and (bit_xor w m) (2 ^ 31 - 1) < 2 ^ 32
+    lt_lo = rw (and_low31_eq_mod (bit_xor w m)) (omega (mod-lt (bit_xor w m) (two-pow-pos 31), lt_db))
+
+-- Helper: salt_word0 w m % 2^31 equals bit_xor (w % 2^31) (m % 2^31).
+word0_low31 : (w m : ℕ) → salt_word0 w m % 2 ^ 31 ≡ bit_xor (w % 2 ^ 31) (m % 2 ^ 31)
+unfolding salt_word0
+word0_low31 w m = eq_of_test_bit-eq (bit_or (2 ^ 31) (bit_and (bit_xor w m) (2 ^ 31 - 1)) % 2 ^ 31) (bit_xor (w % 2 ^ 31) (m % 2 ^ 31)) go
+  where
+    go : (i : ℕ) → test_bit (bit_or (2 ^ 31) (bit_and (bit_xor w m) (2 ^ 31 - 1)) % 2 ^ 31) i ≡ test_bit (bit_xor (w % 2 ^ 31) (m % 2 ^ 31)) i
+    go i =
+        test_bit-mod-two-pow 31 (bit_or (2 ^ 31) (bit_and (bit_xor w m) (2 ^ 31 - 1))) i
+        ∙ ap (λ b. ltb i 31 && b) (
+            test_bit-bit_or (2 ^ 31) (bit_and (bit_xor w m) (2 ^ 31 - 1)) i
+            ∙ ap (λ b. b || test_bit (bit_and (bit_xor w m) (2 ^ 31 - 1)) i) (test_bit-two-pow 31 i)
+            ∙ ap (λ b. eqb i 31 || b) (
+                ap (λ x. test_bit x i) (and_low31_eq_mod (bit_xor w m))
+                ∙ test_bit-mod-two-pow 31 (bit_xor w m) i))
+        ∙ collapse i (test_bit (bit_xor w m) i)
+        ∙ sym (
+            ap (λ x. test_bit x i) (sym (bit_xor-mod-two-pow 31 w m))
+            ∙ test_bit-mod-two-pow 31 (bit_xor w m) i)
+      where
+        collapse : (j : ℕ) (b : Bool) → (ltb j 31 && (eqb j 31 || (ltb j 31 && b))) ≡ (ltb j 31 && b)
+        collapse j b = elim (ltb j 31) as (λ t. (ltb j 31 ≡ t) → (t && (eqb j 31 || (t && b))) ≡ (t && b)) [
+          | false ↦ λ _. refl
+          | true ↦ λ h. ap (λ e. e || b) (not_eq j h)
+        ] refl
+          where
+            not_eq : (j : ℕ) → ltb j 31 ≡ true → eqb j 31 ≡ false
+            not_eq j hj = elim (eqb j 31) as (λ e. (eqb j 31 ≡ e) → e ≡ false) [
+              | false ↦ λ _. refl
+              | true ↦ λ he. absurd (omega ((ltb-eq-true_iff j 31).0 hj, (eqb-eq-true_iff j 31).0 he))
+            ] refl
+
+-- Theorem 3: Word 0 is injective for every fixed salt across all 31-bit text tokens (0 collisions).
+pub word0_injective : (w1 w2 m : ℕ) → w1 < 2 ^ 31 → w2 < 2 ^ 31 → salt_word0 w1 m ≡ salt_word0 w2 m → w1 ≡ w2
+word0_injective w1 w2 m h1 h2 eq =
+    sym (mod-eq_of_lt h1)
+    ∙ sym (bit_xor_cancel_right (w1 % 2 ^ 31) (m % 2 ^ 31))
+    ∙ ap (λ x. bit_xor x (m % 2 ^ 31)) step
+    ∙ bit_xor_cancel_right (w2 % 2 ^ 31) (m % 2 ^ 31)
+    ∙ mod-eq_of_lt h2
+  where
+    step : bit_xor (w1 % 2 ^ 31) (m % 2 ^ 31) ≡ bit_xor (w2 % 2 ^ 31) (m % 2 ^ 31)
+    step = sym (word0_low31 w1 m) ∙ ap (λ x. x % 2 ^ 31) eq ∙ word0_low31 w2 m
+
+-- Theorem 4: Distinct low-31 salt masks cannot produce the same word 0 for any fixed token.
+pub word0_mask_injective : (w m1 m2 : ℕ) → m1 < 2 ^ 31 → m2 < 2 ^ 31 → salt_word0 w m1 ≡ salt_word0 w m2 → m1 ≡ m2
+word0_mask_injective w m1 m2 h1 h2 eq =
+    sym (mod-eq_of_lt h1)
+    ∙ sym (bit_xor_cancel_left (w % 2 ^ 31) (m1 % 2 ^ 31))
+    ∙ ap (λ x. bit_xor (w % 2 ^ 31) x) step
+    ∙ bit_xor_cancel_left (w % 2 ^ 31) (m2 % 2 ^ 31)
+    ∙ mod-eq_of_lt h2
+  where
+    step : bit_xor (w % 2 ^ 31) (m1 % 2 ^ 31) ≡ bit_xor (w % 2 ^ 31) (m2 % 2 ^ 31)
+    step = sym (word0_low31 w m1) ∙ ap (λ x. x % 2 ^ 31) eq ∙ word0_low31 w m2
+
+-- Theorem 5: Words 1..3 (full 32-bit XOR) are injective for every fixed salt across all u32 tokens (including bit 31).
+pub word_later_injective : (w1 w2 m : ℕ) → w1 < 2 ^ 32 → w2 < 2 ^ 32 → salt_word_later w1 m ≡ salt_word_later w2 m → w1 ≡ w2
+unfolding salt_word_later
+word_later_injective w1 w2 m h1 h2 eq =
+    sym (mod-eq_of_lt h1)
+    ∙ sym (bit_xor_cancel_right (w1 % 2 ^ 32) (m % 2 ^ 32))
+    ∙ ap (λ x. bit_xor x (m % 2 ^ 32)) eq
+    ∙ bit_xor_cancel_right (w2 % 2 ^ 32) (m % 2 ^ 32)
+    ∙ mod-eq_of_lt h2
+
+-- Theorem 6: Words 1..3 remain within u32 (< 2^32).
+pub word_later_in_u32 : (w m : ℕ) → salt_word_later w m < 2 ^ 32
+unfolding salt_word_later
+word_later_in_u32 w m = bit_xor-lt-two-pow 32 (w % 2 ^ 32) (m % 2 ^ 32) (mod-lt w (two-pow-pos 32)) (mod-lt m (two-pow-pos 32))
+
+-- Theorem 7: Why refusing high-bit word 0 is mandatory — unrejected high-bit w + 2^31 collides with w.
+pub high_bit_word0_collides : (w m : ℕ) → w < 2 ^ 31 → salt_word0 (w + 2 ^ 31) m ≡ salt_word0 w m
+unfolding salt_word0
+high_bit_word0_collides w m hw =
+    ap (λ x. bit_or (2 ^ 31) x) (
+        and_low31_eq_mod (bit_xor (w + 2 ^ 31) m)
+        ∙ bit_xor-mod-two-pow 31 (w + 2 ^ 31) m
+        ∙ ap (λ x. bit_xor x (m % 2 ^ 31)) mod_add
+        ∙ sym (bit_xor-mod-two-pow 31 w m)
+        ∙ sym (and_low31_eq_mod (bit_xor w m)))
+  where
+    mod_add : (w + 2 ^ 31) % 2 ^ 31 ≡ w % 2 ^ 31
+    mod_add = omega (mod-eq_of_lt hw)
+
+-- Theorem 8: Tail words (index >= 4) are preserved verbatim without masking.
+pub tail_preserved : (i w m : ℕ) → salted_words ≤ i → salt_at i w m ≡ w
+unfolding salt_at salted_words
+tail_preserved i w m hi =
+    ap (λ b. cond b (salt_word0 w m) (cond (ltb i 4) (salt_word_later w m) w)) eq0_false
+    ∙ ap (λ b. cond b (salt_word_later w m) w) lt4_false
+  where
+    eq0_false : eqb i 0 ≡ false
+    eq0_false = (eqb-eq-false_iff i 0).1 (λ h. omega (hi, h))
+
+    lt4_false : ltb i 4 ≡ false
+    lt4_false = (ltb-eq-false_iff i 4).1 hi

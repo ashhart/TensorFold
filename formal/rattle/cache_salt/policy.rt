@@ -1,0 +1,72 @@
+fn reject_high_bit(w0: u64) -> u64 {
+    if (w0 & 2147483648) != 0 { 1 } else { 0 }
+}
+
+fn salt_word0(w: u64, m: u64) -> u64 {
+    2147483648 | ((w ^ m) & 2147483647)
+}
+
+fn salt_word_later(w: u64, m: u64) -> u64 {
+    (w & 4294967295) ^ (m & 4294967295)
+}
+
+fn salt_at(i: u64, w: u64, m: u64) -> u64 {
+    if i == 0 {
+        salt_word0(w, m)
+    } else {
+        if i < 4 { salt_word_later(w, m) } else { w & 4294967295 }
+    }
+}
+
+fn clamped_budget(cap: u64, req: u64) -> u64 {
+    if req < cap { req } else { cap }
+}
+
+fn evictable(is_restoring: u64, is_borrowed: u64) -> u64 {
+    if is_restoring != 0 {
+        0
+    } else {
+        if is_borrowed != 0 { 0 } else { 1 }
+    }
+}
+
+fn credit_count(unit: u64, units: u64, bytes: u64) -> u64 {
+    let dec = if bytes == 0 { 0 } else { bytes - 1 };
+    let need = dec / unit + 1;
+    if need < units { need } else { units }
+}
+
+fn main() -> u8 {
+    let mask = 305419896u64;
+    if reject_high_bit(0) != 0 { return 1; }
+    if reject_high_bit(2147483647) != 0 { return 2; }
+    if reject_high_bit(2147483648) != 1 { return 3; }
+    if reject_high_bit(4294967295) != 1 { return 4; }
+
+    let mut tok = 0u64;
+    while tok < 256 {
+        let s = salt_word0(tok, mask);
+        if (s & 2147483648) == 0 { return 5; }
+        if s >= 4294967296 { return 6; }
+        let s_next = salt_word0(tok + 1, mask);
+        if s == s_next { return 7; }
+        let s_hi = salt_word0(tok + 2147483648, mask);
+        if s_hi != s { return 8; }
+        let l1 = salt_word_later(tok, mask);
+        let l2 = salt_word_later(tok | 2147483648, mask);
+        if l1 == l2 { return 9; }
+        if salt_at(4, tok | 2147483648, mask) != (tok | 2147483648) { return 10; }
+        tok = tok + 1;
+    }
+
+    if clamped_budget(500, 200) != 200 { return 11; }
+    if clamped_budget(500, 800) != 500 { return 12; }
+    if evictable(1, 0) != 0 { return 13; }
+    if evictable(0, 1) != 0 { return 14; }
+    if evictable(0, 0) != 1 { return 15; }
+    if credit_count(1048576, 8, 0) != 1 { return 16; }
+    if credit_count(1048576, 8, 1048576) != 1 { return 17; }
+    if credit_count(1048576, 8, 1048577) != 2 { return 18; }
+    if credit_count(1048576, 8, 99999999) != 8 { return 19; }
+    0
+}
