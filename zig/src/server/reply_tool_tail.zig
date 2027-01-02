@@ -1,8 +1,10 @@
 //! The first byte of a suffix made only of whole call envelopes and whitespace.
+const std = @import("std");
 const reply = @import("reply_text.zig");
 const reply_code = @import("reply_code.zig");
+const tool_mistral_scan = @import("tool_mistral_scan.zig");
 
-pub fn start(text: []const u8, openers: reply.Openers) ?usize {
+pub fn start(a: std.mem.Allocator, text: []const u8, openers: reply.Openers) std.mem.Allocator.Error!?usize {
     var pos: usize = 0;
     var tail: ?usize = null;
     var code: reply_code.Scanner = .{};
@@ -28,9 +30,12 @@ pub fn start(text: []const u8, openers: reply.Openers) ?usize {
             pos = payload;
             continue;
         }
-        const end = reply.findTag(text, payload, tags[1]) orelse return null;
+        const after = if (std.mem.eql(u8, tags[1], "\x00"))
+            try tool_mistral_scan.envelopeEnd(a, text, payload) orelse return null
+        else
+            (reply.findTag(text, payload, tags[1]) orelse return null) + tags[1].len;
         if (tail == null or reply.pyStrip(text[pos..at]).len > 0) tail = at;
-        pos = end + tags[1].len;
+        pos = after;
         code.jumpTo(pos);
     }
 }

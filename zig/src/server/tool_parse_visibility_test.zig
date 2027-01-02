@@ -148,7 +148,7 @@ test "complete calls inside inline code or fenced blocks stay prose whole and st
         }
     }
     const tail = "Thought.\n```xml\n<tool_call>lookup<arg_key>q</arg_key><arg_value>x</arg_value></tool_call>\n```";
-    try std.testing.expect(tail_mod.start(tail, rt.shared_openers) == null);
+    try std.testing.expect((try tail_mod.start(std.testing.allocator, tail, rt.shared_openers)) == null);
 }
 
 test "single-call TextFilter keeps unclosed quoted openers and stray backtick does not block later call" {
