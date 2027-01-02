@@ -17,12 +17,6 @@ const prefix = tensors.transformers;
 /// One stored trellis matrix (n, k): its words, suh and svh as the checkpoint holds them, and its width.
 const Stored = struct { trellis: Tensor, suh: Tensor, svh: Tensor, halves: u8, n: usize, k: usize };
 
-fn flat(bytes: []const u8) Tensor {
-    var shape: [core.safetensors.max_rank]usize = @splat(1);
-    shape[0] = bytes.len;
-    return .{ .dtype = .u8, .rank = 1, .shape = shape, .bytes = bytes };
-}
-
 /// Validates and reads one mul1 trellis matrix `stem` from `ck`: whole-bit tiles, 128-wide blocks, no bias.
 fn readStored(a: Allocator, ck: *core.checkpoint.Checkpoint, stem: []const u8) !Stored {
     const mul1 = try std.fmt.allocPrint(a, "{s}.mul1", .{stem});
@@ -64,8 +58,8 @@ const Loader = struct {
         return std.fmt.allocPrint(l.a, "{s}.{s}.weight", .{ stem, name });
     }
 
-    fn put(l: *const Loader, t: Tensor) !u64 {
-        return (try l.up.uploader().tensor(t)).ptr;
+    fn put(l: *Loader, t: Tensor) !u64 {
+        return l.up.putBytes(t.bytes);
     }
 
     fn stored(l: *const Loader, stem: []const u8) !Stored {
@@ -73,7 +67,7 @@ const Loader = struct {
     }
 
     /// The trellis matrix `stem` on the device.
-    fn exl3(l: *const Loader, stem: []const u8) !Projection {
+    fn exl3(l: *Loader, stem: []const u8) !Projection {
         const m = try l.stored(stem);
         return .{ .n = @intCast(m.n), .k = @intCast(m.k), .exl3 = .{
             .trellis = try l.put(m.trellis),
@@ -83,46 +77,46 @@ const Loader = struct {
         } };
     }
 
-    /// Experts 0..count of a layer's `which` projection as one stack: one shape and width, each expert's in order.
-    fn stack(l: *const Loader, layer_stem: []const u8, which: []const u8, count: usize) !Projection {
+    /// Experts 0..count of a layer's `which` projection as one stack: streams trellis directly without host copy.
+    fn stack(l: *Loader, layer_stem: []const u8, which: []const u8, count: usize) !Projection {
         var buf: [256]u8 = undefined;
         const first = try l.stored(try tensors.expert(&buf, layer_stem, 0, which));
         const tw = first.trellis.bytes.len;
-        const words = try l.a.alloc(u8, count * tw);
+        var tr_w = try l.up.begin(count * tw);
         const suh = try l.a.alloc(u8, count * first.k * 2);
         const svh = try l.a.alloc(u8, count * first.n * 2);
         for (0..count) |e| {
             const m = if (e == 0) first else try l.stored(try tensors.expert(&buf, layer_stem, e, which));
             if (m.halves != first.halves or m.k != first.k or m.n != first.n) return error.UnevenExl3Experts;
-            @memcpy(words[e * tw ..][0..tw], m.trellis.bytes);
+            try tr_w.append(m.trellis.bytes);
             @memcpy(suh[e * first.k * 2 ..][0 .. first.k * 2], m.suh.bytes);
             @memcpy(svh[e * first.n * 2 ..][0 .. first.n * 2], m.svh.bytes);
         }
         return .{ .n = @intCast(first.n), .k = @intCast(first.k), .exl3 = .{
-            .trellis = try l.put(flat(words)),
-            .suh = try l.put(flat(suh)),
-            .svh = try l.put(flat(svh)),
+            .trellis = try tr_w.done(),
+            .suh = try l.up.putBytes(suh),
+            .svh = try l.up.putBytes(svh),
             .halves = first.halves,
             .experts = @intCast(count),
         } };
     }
 
     /// An fp16 matrix (n, k) as stored, with `under`'s rows stacked below it (one product for both) when given.
-    fn plain(l: *const Loader, name: []const u8, under: ?[]const u8) !Projection {
+    fn plain(l: *Loader, name: []const u8, under: ?[]const u8) !Projection {
         const w = try l.ck.get(name);
         if (w.dtype != .f16 or w.rank != 2) return error.UnexpectedExl3Tensor;
-        var t = w;
-        if (under) |u| {
+        var n_rows = w.shape[0];
+        const ptr = if (under) |u| blk: {
             const v = try l.ck.get(u);
             if (v.dtype != .f16 or v.rank != 2 or v.shape[1] != w.shape[1]) return error.UnexpectedExl3Tensor;
-            const bytes = try l.a.alloc(u8, w.bytes.len + v.bytes.len);
-            @memcpy(bytes[0..w.bytes.len], w.bytes);
-            @memcpy(bytes[w.bytes.len..], v.bytes);
-            t.shape[0] += v.shape[0];
-            t.bytes = bytes;
-        }
-        const handle: quant.Handle = .{ .dense = .{ .weight = try l.put(t), .dtype = .f16 } };
-        return .{ .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]), .handle = handle };
+            n_rows += v.shape[0];
+            var wr = try l.up.begin(w.bytes.len + v.bytes.len);
+            try wr.append(w.bytes);
+            try wr.append(v.bytes);
+            break :blk try wr.done();
+        } else try l.put(w);
+        const handle: quant.Handle = .{ .dense = .{ .weight = ptr, .dtype = .f16 } };
+        return .{ .n = @intCast(n_rows), .k = @intCast(w.shape[1]), .handle = handle };
     }
 
     /// A float tensor widened to fp32 values.
@@ -134,18 +128,18 @@ const Loader = struct {
     }
 
     /// A float tensor on the device as fp32 (a conv's taps, A_log, dt_bias, the gated norm's weight).
-    fn vector(l: *const Loader, name: []const u8) !u64 {
-        return l.put(flat(std.mem.sliceAsBytes(try l.floats(name))));
+    fn vector(l: *Loader, name: []const u8) !u64 {
+        return l.up.putBytes(std.mem.sliceAsBytes(try l.floats(name)));
     }
 
     /// A centred RMSNorm's fp32 scale from its stored value (tensors.centred).
-    fn scale(l: *const Loader, name: []const u8) !u64 {
+    fn scale(l: *Loader, name: []const u8) !u64 {
         const v = try l.floats(name);
         for (v) |*x| x.* = tensors.centred(x.*, l.around_one);
-        return l.put(flat(std.mem.sliceAsBytes(v)));
+        return l.up.putBytes(std.mem.sliceAsBytes(v));
     }
 
-    fn hc(l: *const Loader, base: []const u8, inject: bool) !model.Hc {
+    fn hc(l: *Loader, base: []const u8, inject: bool) !model.Hc {
         const t = tensors.hc;
         return .{
             .scale = try l.scale(try l.named(base, t.norm)),
@@ -154,7 +148,7 @@ const Loader = struct {
         };
     }
 
-    fn linear(l: *const Loader, base: []const u8) !model.Linear {
+    fn linear(l: *Loader, base: []const u8) !model.Linear {
         const t = tensors.linear;
         return .{
             .qkv = try l.exl3(try l.named(base, t.qkv)),
@@ -170,7 +164,7 @@ const Loader = struct {
         };
     }
 
-    fn sparse(l: *const Loader, base: []const u8) !model.Sparse {
+    fn sparse(l: *Loader, base: []const u8) !model.Sparse {
         const t = tensors.sparse;
         return .{
             .q = try l.exl3(try l.named(base, t.q)),
@@ -186,7 +180,7 @@ const Loader = struct {
     }
 
     /// The router's rows in fp32 with the shared expert's gate last, the routed stacks and the shared expert.
-    fn moe(l: *const Loader, base: []const u8, c: *const config.Config) !model.Routed {
+    fn moe(l: *Loader, base: []const u8, c: *const config.Config) !model.Routed {
         const t = tensors.moe;
         const gate = try l.floats(try l.weight(base, t.gate));
         const shared_gate = try l.floats(try l.weight(base, t.shared_gate));
@@ -206,7 +200,7 @@ const Loader = struct {
             return error.UnexpectedExl3Tensor;
         }
         return .{
-            .rows32 = try l.put(flat(std.mem.sliceAsBytes(rows))),
+            .rows32 = try l.up.putBytes(std.mem.sliceAsBytes(rows)),
             .top_k = c.topk,
             .rows = c.experts + 1,
             .exact = true,
@@ -221,7 +215,7 @@ const Loader = struct {
         };
     }
 
-    fn layer(l: *const Loader, base: []const u8, c: *const config.Config, kind: config.Kind) !model.Layer {
+    fn layer(l: *Loader, base: []const u8, c: *const config.Config, kind: config.Kind) !model.Layer {
         return .{
             .ahc = try l.hc(try l.named(base, tensors.hc.attn), true),
             .mhc = try l.hc(try l.named(base, tensors.hc.mlp), true),
@@ -233,7 +227,7 @@ const Loader = struct {
         };
     }
 
-    fn ple(l: *const Loader, base: []const u8, index: usize) !model.Ple {
+    fn ple(l: *Loader, base: []const u8, index: usize) !model.Ple {
         const t = tensors.ple;
         return .{
             .layer = index,
@@ -284,6 +278,7 @@ pub fn load(
         .around_one = around_one,
     };
     defer l.up.deinit();
+    l.up.enableAsync();
     w.layers = try gpa.alloc(model.Layer, c.layers);
     var ple: ?model.Ple = null;
     // each layer read past the page cache by threads, the next while one uploads; the n-gram layer stays mapped
@@ -336,6 +331,7 @@ pub fn load(
             .draft = head,
         };
     };
+    try l.up.finish();
     return w;
 }
 
