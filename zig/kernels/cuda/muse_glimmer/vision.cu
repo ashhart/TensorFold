@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "common/qmm_frag.cuh"
 #include "common/reduce.cuh"
 
 namespace mg_vis {
@@ -32,10 +33,12 @@ __device__ __forceinline__ float gelu_erf(float x) {
 
 // Patch projection (f32[N, K] @ bf16[D, K]^T) + bilinear 2D pos embedding -> bf16[N, D].
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_vis_patch_embed(const float* __restrict__ pixels, const uint16_t* __restrict__ W,
+tf_mg_vis_patch_embed(const float* pixels, const uint16_t* __restrict__ W,
                       const uint16_t* __restrict__ pos_emb, uint16_t* __restrict__ out,
                       uint32_t N, uint32_t K, uint32_t D, uint32_t gh, uint32_t gw,
                       uint32_t pos_h, uint32_t pos_w, uint32_t use_ij) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t r = blockIdx.y;
     const uint32_t warp = threadIdx.x >> 5;
     const uint32_t lane = threadIdx.x & 31u;
@@ -100,10 +103,12 @@ tf_mg_vis_patch_embed(const float* __restrict__ pixels, const uint16_t* __restri
 
 // Standard FP32 LayerNorm: y = ((x - mean) * rsqrt(var + eps)) * w + b.
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_layer_norm(const uint16_t* __restrict__ X, const uint16_t* __restrict__ W,
+tf_mg_vis_layer_norm(const uint16_t* X, const uint16_t* __restrict__ W,
                      const uint16_t* __restrict__ B, uint16_t* __restrict__ Y,
                      uint32_t rows, uint32_t D, float eps) {
     __shared__ float scratch[mg_vis::kWarps256];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t r = blockIdx.x;
     if (r >= rows) return;
     const int64_t base = static_cast<int64_t>(r) * D;
@@ -132,9 +137,11 @@ tf_mg_vis_layer_norm(const uint16_t* __restrict__ X, const uint16_t* __restrict_
 
 // Weightless FP32 RMSNorm (perception_emb_norm): y = x * rsqrt(mean(x^2) + eps).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_rms_norm_weightless(const uint16_t* __restrict__ X, uint16_t* __restrict__ Y,
+tf_mg_vis_rms_norm_weightless(const uint16_t* X, uint16_t* __restrict__ Y,
                               uint32_t rows, uint32_t D, float eps) {
     __shared__ float scratch[mg_vis::kWarps256];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t r = blockIdx.x;
     if (r >= rows) return;
     const int64_t base = static_cast<int64_t>(r) * D;
@@ -154,8 +161,10 @@ tf_mg_vis_rms_norm_weightless(const uint16_t* __restrict__ X, uint16_t* __restri
 
 // In-place y[r, d] += b[d]. Grid: (ceilDiv(D, 32), ceilDiv(rows, 8), 1), Block: (32, 8, 1).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_add_bias(uint16_t* __restrict__ Y, const uint16_t* __restrict__ B,
+tf_mg_vis_add_bias(uint16_t* Y, const uint16_t* __restrict__ B,
                    uint32_t rows, uint32_t D) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t r = blockIdx.y * blockDim.y + threadIdx.y;
     if (d >= D || r >= rows) return;
@@ -165,8 +174,10 @@ tf_mg_vis_add_bias(uint16_t* __restrict__ Y, const uint16_t* __restrict__ B,
 
 // In-place y[r, d] = gelu_erf(y[r, d] + b[d]).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_bias_gelu(uint16_t* __restrict__ Y, const uint16_t* __restrict__ B,
+tf_mg_vis_bias_gelu(uint16_t* Y, const uint16_t* __restrict__ B,
                     uint32_t rows, uint32_t D) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t r = blockIdx.y * blockDim.y + threadIdx.y;
     if (d >= D || r >= rows) return;
@@ -176,7 +187,9 @@ tf_mg_vis_bias_gelu(uint16_t* __restrict__ Y, const uint16_t* __restrict__ B,
 
 // In-place y[r, d] = gelu_erf(y[r, d]).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_gelu(uint16_t* __restrict__ Y, uint32_t rows, uint32_t D) {
+tf_mg_vis_gelu(uint16_t* Y, uint32_t rows, uint32_t D) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t r = blockIdx.y * blockDim.y + threadIdx.y;
     if (d >= D || r >= rows) return;
@@ -186,8 +199,10 @@ tf_mg_vis_gelu(uint16_t* __restrict__ Y, uint32_t rows, uint32_t D) {
 
 // Residual update: res[r, d] = res[r, d] + upd[r, d] + b[d].
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_bias_res_add(uint16_t* __restrict__ res, const uint16_t* __restrict__ upd,
+tf_mg_vis_bias_res_add(uint16_t* res, const uint16_t* upd,
                        const uint16_t* __restrict__ B, uint32_t rows, uint32_t D) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t r = blockIdx.y * blockDim.y + threadIdx.y;
     if (d >= D || r >= rows) return;
@@ -198,8 +213,10 @@ tf_mg_vis_bias_res_add(uint16_t* __restrict__ res, const uint16_t* __restrict__ 
 
 // Row permutation: dst[r, d] = src[perm[r], d] (D multiple of 4).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_permute(const uint16_t* __restrict__ src, uint16_t* __restrict__ dst,
-                  const uint32_t* __restrict__ perm, uint32_t rows, uint32_t D) {
+tf_mg_vis_permute(const uint16_t* src, uint16_t* __restrict__ dst,
+                  const uint32_t* perm, uint32_t rows, uint32_t D) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t d4 = D >> 2;
     const uint32_t x = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t r = blockIdx.y * blockDim.y + threadIdx.y;
@@ -212,9 +229,11 @@ tf_mg_vis_permute(const uint16_t* __restrict__ src, uint16_t* __restrict__ dst,
 
 // In-place NeoX half-split 2D RoPE on Q and K ([rows, n_heads, head_dim]).
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_rope2d(uint16_t* __restrict__ Q, uint16_t* __restrict__ K,
+tf_mg_vis_rope2d(uint16_t* Q, uint16_t* K,
                  const float* __restrict__ cos_tbl, const float* __restrict__ sin_tbl,
                  uint32_t rows, uint32_t n_heads, uint32_t head_dim, uint32_t half_dim) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t x = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t r = blockIdx.y * blockDim.y + threadIdx.y;
     const uint32_t total = n_heads * half_dim;
@@ -239,11 +258,13 @@ tf_mg_vis_rope2d(uint16_t* __restrict__ Q, uint16_t* __restrict__ K,
 
 // Bidirectional tiled FlashAttention for ViT (head_dim = 96, 16 heads, 4 warps/block).
 extern "C" __global__ void __launch_bounds__(128)
-tf_mg_vis_attn(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ K,
-               const uint16_t* __restrict__ V, uint16_t* __restrict__ O,
-               const uint2* __restrict__ seg_bounds, uint32_t rows, uint32_t n_heads,
+tf_mg_vis_attn(const uint16_t* Q, const uint16_t* K,
+               const uint16_t* V, uint16_t* __restrict__ O,
+               const uint2* seg_bounds, uint32_t rows, uint32_t n_heads,
                uint32_t head_dim, uint32_t full_attn, float sm_scale) {
     (void)head_dim;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t h = blockIdx.x;
     const uint32_t row0 = blockIdx.y * 4u;
     if (h >= n_heads || row0 >= rows) return;
@@ -337,8 +358,10 @@ tf_mg_vis_attn(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ K,
 
 // Video spatial 2x2 average pooling in FP32: [gh * gw, D] -> [(gh/2) * (gw/2), D].
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_video_pool(const uint16_t* __restrict__ src, uint16_t* __restrict__ dst,
+tf_mg_vis_video_pool(const uint16_t* src, uint16_t* __restrict__ dst,
                      uint32_t gh, uint32_t gw, uint32_t D) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t oh = gh >> 1;
     const uint32_t ow = gw >> 1;
     const uint32_t n_out = oh * ow;
@@ -359,8 +382,10 @@ tf_mg_vis_video_pool(const uint16_t* __restrict__ src, uint16_t* __restrict__ ds
 
 // 2x2 channel-major pixel shuffle: [gh * gw, D] -> [(gh/2) * (gw/2), D * 4].
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_vis_pixel_shuffle(const uint16_t* __restrict__ src, uint16_t* __restrict__ dst,
+tf_mg_vis_pixel_shuffle(const uint16_t* src, uint16_t* __restrict__ dst,
                         uint32_t gh, uint32_t gw, uint32_t D) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t oh = gh >> 1;
     const uint32_t ow = gw >> 1;
     const uint32_t n_out = oh * ow;
@@ -382,8 +407,10 @@ tf_mg_vis_pixel_shuffle(const uint16_t* __restrict__ src, uint16_t* __restrict__
 
 // Overwrites `count` FP32 residual rows `dst[dst_row + r, :]` with BF16 vision embeddings `src[src_row + r, :]`.
 extern "C" __global__ void __launch_bounds__(256)
-tf_mg_embed_override_f32(const uint16_t* __restrict__ src, float* __restrict__ dst,
+tf_mg_embed_override_f32(const uint16_t* src, float* dst,
                          uint32_t count, uint32_t D, uint32_t src_row, uint32_t dst_row) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint32_t d = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t r = blockIdx.y * blockDim.y + threadIdx.y;
     if (d >= D || r >= count) return;

@@ -193,6 +193,8 @@ __global__ void __launch_bounds__(C::THREADS, (Lay<K2, LANES, C>::MINB)) pfd_ker
     constexpr int BM = C::BM, KS = C::KS, NST = C::NST, CPR = C::CPR, LDA = C::LDA, MT = C::MT, NT = C::NT;
     constexpr int TW = L::TW;
     extern __shared__ __align__(128) unsigned char smem[];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int wm = warp / C::WN, wn = warp % C::WN;
     const int g = lane >> 2, t = lane & 3;
@@ -363,6 +365,8 @@ __global__ void __launch_bounds__(128) pfd_dequant_kernel(const uint32_t* __rest
     using L = Lay<K2, LANES, C>;
     __shared__ __align__(16) uint32_t W[2 * 8 * 4 * K2];
     __shared__ __align__(16) uint4 D[2 * 8 * 32];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int ks = blockIdx.x, pn = blockIdx.y, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     for (int i = threadIdx.x; i < 2 * 8 * K2; i += 128) {
         const int kk = i / (8 * K2), q = i % (8 * K2);
