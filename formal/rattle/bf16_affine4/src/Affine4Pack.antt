@@ -1,0 +1,56 @@
+-- Formal model of zig/src/core/affine4_host.zig low-bit-first 4-bit nibble packing and group-64 layout:
+-- u32 bounds, exact 8-lane round-trip unpack, packing injectivity, and group-64 word-count conservation.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from std.Path use ◌≡◌
+
+-- Pack 8 4-bit quantized codes (low nibble first) into one u32 word.
+pub pack8 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+pack8 q0 q1 q2 q3 q4 q5 q6 q7 =
+    q0
+    + q1 * 16
+    + q2 * 256
+    + q3 * 4096
+    + q4 * 65536
+    + q5 * 1048576
+    + q6 * 16777216
+    + q7 * 268435456
+
+-- Unpack 4-bit nibble at lane `i` (0..7): (word >> (4 * i)) & 0xf.
+pub unpack_lane : ℕ → ℕ → ℕ
+unpack_lane w i = (w / 2 ^ (4 * i)) % 16
+
+-- Theorem 1: Packing 8 valid 4-bit nibbles always fits in a u32 (< 2^32).
+pub pack8_in_u32 : (q0 q1 q2 q3 q4 q5 q6 q7 : ℕ) →
+    q0 < 16 → q1 < 16 → q2 < 16 → q3 < 16 → q4 < 16 → q5 < 16 → q6 < 16 → q7 < 16 →
+    pack8 q0 q1 q2 q3 q4 q5 q6 q7 < 2 ^ 32
+unfolding pack8
+pack8_in_u32 q0 q1 q2 q3 q4 q5 q6 q7 h0 h1 h2 h3 h4 h5 h6 h7 = omega
+
+-- Theorem 2: Unpacking any lane always yields a valid 4-bit nibble (< 16).
+pub unpack_lane_lt_16 : (w i : ℕ) → unpack_lane w i < 16
+unfolding unpack_lane
+unpack_lane_lt_16 w i = omega
+
+-- Theorem 3: Exact round-trip unpack across all 8 lanes of a packed u32 word.
+pub unpack_pack8_all : (q0 q1 q2 q3 q4 q5 q6 q7 : ℕ) →
+    q0 < 16 → q1 < 16 → q2 < 16 → q3 < 16 → q4 < 16 → q5 < 16 → q6 < 16 → q7 < 16 →
+    let w = pack8 q0 q1 q2 q3 q4 q5 q6 q7 in
+    (unpack_lane w 0 ≡ q0) × (unpack_lane w 1 ≡ q1) × (unpack_lane w 2 ≡ q2) × (unpack_lane w 3 ≡ q3) ×
+    (unpack_lane w 4 ≡ q4) × (unpack_lane w 5 ≡ q5) × (unpack_lane w 6 ≡ q6) × (unpack_lane w 7 ≡ q7)
+unfolding pack8 unpack_lane
+unpack_pack8_all q0 q1 q2 q3 q4 q5 q6 q7 h0 h1 h2 h3 h4 h5 h6 h7 =
+    (omega, omega, omega, omega, omega, omega, omega, omega)
+
+-- Theorem 4: Injectivity — equal packed u32 words imply identical 4-bit codes in all 8 lanes.
+pub pack8_injective : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) →
+    a0 < 16 → a1 < 16 → a2 < 16 → a3 < 16 → a4 < 16 → a5 < 16 → a6 < 16 → a7 < 16 →
+    b0 < 16 → b1 < 16 → b2 < 16 → b3 < 16 → b4 < 16 → b5 < 16 → b6 < 16 → b7 < 16 →
+    pack8 a0 a1 a2 a3 a4 a5 a6 a7 ≡ pack8 b0 b1 b2 b3 b4 b5 b6 b7 →
+    (a0 ≡ b0) × (a1 ≡ b1) × (a2 ≡ b2) × (a3 ≡ b3) × (a4 ≡ b4) × (a5 ≡ b5) × (a6 ≡ b6) × (a7 ≡ b7)
+unfolding pack8
+pack8_injective a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 ha0 ha1 ha2 ha3 ha4 ha5 ha6 ha7 hb0 hb1 hb2 hb3 hb4 hb5 hb6 hb7 heq =
+    (omega, omega, omega, omega, omega, omega, omega, omega)
+
+-- Theorem 5: Group-64 layout exactness — every 64-weight group maps to exactly 8 u32 words.
+pub group64_word_ratio : (groups : ℕ) → (groups * 64) / 8 ≡ groups * 8
+group64_word_ratio groups = omega
