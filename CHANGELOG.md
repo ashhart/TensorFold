@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Batch TP spin waits, graph key capacity, pinned readout D2H, and decode feedback reuse
+
 Preserve shared_most draft limit when requested lane depth cannot apply to drafter
 
 cli(boot-progress): match Windows shard paths and honor stalled pull cancellation
