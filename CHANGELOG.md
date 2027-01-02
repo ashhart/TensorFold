@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+docs,tools: strip retired lossy option references from recipes and tests
+
 build(metal): remove fast FP32 profile in metal_std and pin safe precise heads flags
 
 Auto-enable 3-rank ConnectX-7 RoCE /24 full meshes with 0-ms fallback and wire Flash Next CUDA draw waits through WFE host waiters.
