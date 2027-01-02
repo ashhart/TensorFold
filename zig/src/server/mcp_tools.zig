@@ -137,21 +137,35 @@ pub fn call(c: *mcp.Call) !*json.Object {
     return switch (c.tool) {
         .machine => machine(c),
         .models => cache.models(c),
-        .info => cache.info(c, args.strField("model").?),
-        .pull => cache.pull(c, args.strField("repo").?, args.strField("revision")),
-        .serve => serve.start(c, .{ .model = args.strField("model").?, .context = if (args.get("context")) |n| n.int64() else null, .drafter = args.strField("drafter") }),
-        .stop => serve.stop(c, args.strField("id").?),
+        .info => cache.info(c, args.strField("model") orelse return failed(c.a, "info needs model", .{})),
+        .pull => cache.pull(c, args.strField("repo") orelse return failed(c.a, "pull needs repo", .{}), args.strField("revision")),
+        .serve => serve.start(c, .{
+            .model = args.strField("model") orelse return failed(c.a, "serve needs model", .{}),
+            .context = if (args.get("context")) |n| n.int64() else null,
+            .drafter = args.strField("drafter"),
+        }),
+        .stop => serve.stop(c, args.strField("id") orelse return failed(c.a, "stop needs id", .{})),
         .status => serve.status(c),
         .tune_catalog => tune.catalog(c.a, args.strField("backend"), if (args.get("all")) |v| v == .bool and v.bool else false),
-        .tune_show => tune.show(c, args.strField("device").?, args.strField("checkpoint").?),
-        .tune_verify => tune.verify(c, args.strField("path").?),
-        .tune_reset => tune.reset(c, args.strField("device"), args.strField("checkpoint"), args.get("confirm").?.bool),
+        .tune_show => tune.show(
+            c,
+            args.strField("device") orelse return failed(c.a, "tune_show needs device", .{}),
+            args.strField("checkpoint") orelse return failed(c.a, "tune_show needs checkpoint", .{}),
+        ),
+        .tune_verify => tune.verify(c, args.strField("path") orelse return failed(c.a, "tune_verify needs path", .{})),
+        .tune_reset => blk: {
+            const confirm_v = args.get("confirm") orelse return failed(c.a, "tune_reset needs confirm", .{});
+            if (confirm_v != .bool) return failed(c.a, "tune_reset: confirm must be true or false", .{});
+            break :blk tune.reset(c, args.strField("device"), args.strField("checkpoint"), confirm_v.bool);
+        },
     };
 }
 
 /// The first way ``args`` breaks the tool's schema: an unknown or empty argument, a wrong type, a missing one.
 fn check(a: Allocator, s: Spec, args: Value) !?[]const u8 {
     const tool = @tagName(s.tool);
+    if (args != .object and args != .null)
+        return try std.fmt.allocPrint(a, "{s}: arguments must be a JSON object", .{tool});
     if (args == .object) for (args.object.keys(), args.object.values()) |key, v| {
         const p = for (s.params) |p| {
             if (std.mem.eql(u8, p.name, key)) break p;
@@ -258,4 +272,16 @@ fn machine(c: *mcp.Call) !*json.Object {
     try o.put(a, "backend", .{ .string = backend });
     try o.put(a, "model_types", .{ .array = types });
     return answered(a, text.written(), o);
+}
+
+test "mcp_tools check rejects non-object JSON arguments" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]Value{ .{ .array = &.{} }, .{ .string = "bad" }, .{ .bool = true } }) |bad| {
+        const why = try check(a, specOf(.machine), bad);
+        try std.testing.expect(why != null);
+        try std.testing.expect(std.mem.indexOf(u8, why.?, "JSON object") != null);
+    }
+    try std.testing.expect((try check(a, specOf(.machine), .null)) == null);
 }

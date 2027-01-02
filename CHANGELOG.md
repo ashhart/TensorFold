@@ -4,6 +4,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Harden fabric, Engram, SSE, MCP, hub, DFloat11, Semi-AR, and setup JSON bounds checks.
+
+- **Opt-in `POST /v1/prefill` endpoint:** Warm prompt caches via a foreground `max_tokens=0` pass with shared `cache_salt.resolve` per-key isolation, memory-governor admission pricing, and structured HTTP 501 refusals.
+
+- **Active KV spill test wait ceiling:** Align active KV spill fixture and policy test wait ceilings with the shared 60-second monotonic disk-test deadline.
+
 qwen27(metal): pair two row blocks per weight read for 5-, 6-, and 8-bit weights
 
 - **Flash Next CUDA TP keep fast path:** Short-circuit settled full-accept tensor-parallel `keep` RPCs and add socket-free settled-keep and follower-sync coverage (`cuda_rank_engine.zig`, `cuda_rank_verify.zig`).
