@@ -4,7 +4,7 @@
 namespace tf_fitq {
 
 // Local-SMEM M=1 fused rot_2048 + non-atomic st_cg4 plain8_u1 (128t, MB=4, 10 KiB SMEM, 0 spills, 0 red_add).
-FQ_DEV void rot_u1_plain8_2k_body(const SegTab& segs, int nseg, const uint16_t* __restrict__ in, const uint32_t* __restrict__ isign) {
+FQ_DEV void rot_u1_plain8_2k_body(const SegTab& segs, int nseg, const uint16_t* in, const uint32_t* __restrict__ isign) {
     extern __shared__ int4 dec_sm[];
     int8_t* s_xq = reinterpret_cast<int8_t*>(dec_sm);
     float* tmp = reinterpret_cast<float*>(s_xq + 2048);
@@ -227,7 +227,7 @@ FQ_DEV void narrow_wn_fq10_body(const SegTab& segs, int nseg, int rows) {
 }
 
 // Local-SMEM M=1 fused rot_4096 and narrow_plain8 decode (256 threads, 20 KiB shared memory).
-FQ_DEV void narrow_rot_plain8_m1_body(const Seg& seg, const uint16_t* __restrict__ in, const uint32_t* __restrict__ isign) {
+FQ_DEV void narrow_rot_plain8_m1_body(const Seg& seg, const uint16_t* in, const uint32_t* __restrict__ isign) {
     extern __shared__ int4 dec_sm[];
     int8_t* s_xq = reinterpret_cast<int8_t*>(dec_sm);
     float* tmp = reinterpret_cast<float*>(s_xq + 4096);

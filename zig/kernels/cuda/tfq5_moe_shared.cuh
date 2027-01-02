@@ -6,8 +6,8 @@
 #define TFQ5M_GU_ARGS \
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, \
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas, \
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ x, \
-    const int32_t* __restrict__ picks, void* __restrict__ act_out, \
+    const uint16_t* __restrict__ lut_f16, const void* x, \
+    const int32_t* picks, void* __restrict__ act_out, \
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k, \
     uint32_t pick_stride, uint32_t x_stride, uint32_t act_mode, \
     float param0, float param1, uint32_t flags
@@ -100,8 +100,8 @@ __device__ __forceinline__ void tfq5s_routed_gu(TFQ5M_GU_ARGS, uint32_t slot_fla
 #define TFQ5M_DOWN_ARGS \
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, \
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas, \
-    const uint16_t* __restrict__ lut_f16, const void* __restrict__ act_in, \
-    const int32_t* __restrict__ picks, void* __restrict__ ey, \
+    const uint16_t* __restrict__ lut_f16, const void* act_in, \
+    const int32_t* picks, void* __restrict__ ey, \
     uint32_t dims, uint32_t inter, uint32_t experts, uint32_t top_k, \
     uint32_t pick_stride, uint32_t out_slot_stride, uint32_t flags
 #define TFQ5M_DOWN_PASS words, scales, su_sv, metas, lut_f16, act_in, picks, ey, dims, inter, experts, top_k, \
@@ -265,7 +265,7 @@ __device__ __forceinline__ void tfq5s_chain(float (&acc)[N][4], const uint2* con
         for (int i = 0; i < N; ++i) {
             const uint2* t = w[i] + (static_cast<size_t>(c[i] >> 3) * kg + g) * 1024u + (c[i] & 7u) * 128u + lane;
 #pragma unroll
-            for (uint32_t kt = 0u; kt < 4u; ++kt) b[i][kt] = __ldg(t + kt * 32u);
+            for (uint32_t kt = 0u; kt < 4u; ++kt) b[i][kt] = tf_common::ld_u2_nc_evict_first(t + kt * 32u);
         }
 #pragma unroll
         for (uint32_t kt = 0u; kt < 4u; ++kt) {
@@ -351,11 +351,15 @@ __device__ __forceinline__ uint32_t tfq5s_block(const Tfq5Shared& p) {
 
 // The routed kernels with the shared expert's blocks in grid rows [0, extra) ahead of their own.
 extern "C" __global__ __launch_bounds__(256, TFQ5S_MINB) void tf_tfq5_moe_gu_swiglu_sx(TFQ5M_GU_ARGS, Tfq5Shared sh) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (blockIdx.y < sh.extra) return tfq5s_gu(sh, tfq5s_block(sh));
     tfq5s_routed_gu(TFQ5M_GU_PASS, blockIdx.y - sh.extra);
 }
 
 extern "C" __global__ __launch_bounds__(256, TFQ5S_MINB) void tf_tfq5_moe_down_sx(TFQ5M_DOWN_ARGS, Tfq5Shared sh) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (blockIdx.y < sh.extra) return tfq5s_down(sh, tfq5s_block(sh));
     tfq5s_routed_down(TFQ5M_DOWN_PASS, blockIdx.y - sh.extra);
 }

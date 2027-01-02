@@ -1,4 +1,5 @@
 // FITQ decode instances (t2, t2p5, t3, t3p5, t4, t5, t6, plain8): 1..128 rows, u4v, table, narrow, 8p, 16k.
+#include "common/qmm_frag.cuh"
 #include "fitq_rot.cuh"
 #include "fitq_narrow.cuh"
 #include "fitq_dec64.cuh"
@@ -7,9 +8,11 @@
 
 #define TF_FITQ_DEC(NAME, DEC, NTX, MB)                                                                                \
     extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_##NAME##_##NTX(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_FULL, NTX, 4, 1, NTX == 2 && MB == 4>(segs, nseg, rows);          \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_##NAME##_##NTX##_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_ACC, NTX, 4, 1, NTX == 2 && MB == 4>(segs, nseg, rows);           \
     }
 
@@ -40,9 +43,11 @@ TF_FITQ_DEC(plain8_hp, T8Pipe, 1, 3)
 // Split-trellis zero-sum u4v instances: _4v (1..4 rows for t3p5..t6) and _8v (5..8 rows for t3p5/t4).
 #define TF_FITQ_DEC_U4V(NAME, DEC, MB)                                                                                 \
     extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_##NAME(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows, const __grid_constant__ tf_fitq::VsTab vs) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_FULL, 1, 4>(segs, nseg, rows, vs);                                \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_##NAME##_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows, const __grid_constant__ tf_fitq::VsTab vs) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_ACC, 1, 4>(segs, nseg, rows, vs);                                 \
     }
 TF_FITQ_DEC_U4V(t3p5_4v, Fq10T3p5U4v, 2)
@@ -59,18 +64,22 @@ TF_FITQ_DEC(t6, Fq10T6, 4, 1) TF_FITQ_DEC(plain8, T8, 4, 1)
 
 // Compact 32 KiB 2-half reduction plain8 for 17..32 rows (occ86=2 on 99 KiB GPUs, zero spills).
 extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_dec_plain8_4c(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::gdec_plain8_4c_body<tf_fitq::V_FULL>(segs, nseg, rows);
 }
 extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_dec_plain8_4c_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::gdec_plain8_4c_body<tf_fitq::V_ACC>(segs, nseg, rows);
 }
 
 // 33..64 rows (two 32-row halves on neighbouring CTAs).
 #define TF_FITQ_DEC64(NAME, DEC)                                                                                       \
     extern "C" __global__ void __launch_bounds__(128, 1) tf_fitq_dec_##NAME##_8(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_FULL, 4, 4, 2>(segs, nseg, rows);                                 \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(128, 1) tf_fitq_dec_##NAME##_8_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_ACC, 4, 4, 2>(segs, nseg, rows);                                  \
     }
 TF_FITQ_DEC64(t2, SyAv4f4) TF_FITQ_DEC64(t2p5, SyAvT2p5) TF_FITQ_DEC64(t3, SyAvT3)
@@ -80,9 +89,11 @@ TF_FITQ_DEC64(t6, Fq10T6) TF_FITQ_DEC64(plain8, T8)
 // 33..64 rows with each weight tile read once (fitq_dec64.cuh).
 #define TF_FITQ_DEC64P(NAME, DEC)                                                                                      \
     extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_dec_##NAME##_8p(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec64_body<tf_fitq::DEC, tf_fitq::V_FULL>(segs, nseg, rows);                                        \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(128, 2) tf_fitq_dec_##NAME##_8p_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec64_body<tf_fitq::DEC, tf_fitq::V_ACC>(segs, nseg, rows);                                         \
     }
 TF_FITQ_DEC64P(t2, SyAv4f4) TF_FITQ_DEC64P(t2p5, SyAvT2p5) TF_FITQ_DEC64P(t3, SyAvT3)
@@ -92,9 +103,11 @@ TF_FITQ_DEC64P(t6, Fq10T6) TF_FITQ_DEC64P(plain8, T8)
 // 65..128 rows (four 32-row quarters on neighbouring CTAs).
 #define TF_FITQ_DEC128(NAME, DEC)                                                                                      \
     extern "C" __global__ void __launch_bounds__(128, 1) tf_fitq_dec_##NAME##_16(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_FULL, 4, 4, 4>(segs, nseg, rows);                                 \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(128, 1) tf_fitq_dec_##NAME##_16_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_ACC, 4, 4, 4>(segs, nseg, rows);                                  \
     }
 TF_FITQ_DEC128(t2, SyAv4f4) TF_FITQ_DEC128(t2p5, SyAvT2p5) TF_FITQ_DEC128(t3, SyAvT3)
@@ -104,9 +117,11 @@ TF_FITQ_DEC128(t6, Fq10T6) TF_FITQ_DEC128(plain8, T8)
 // 65..128 rows as stream-K shares (fitq_sk.cuh).
 #define TF_FITQ_DEC16K(NAME, DEC)                                                                                      \
     extern "C" __global__ void __launch_bounds__(128, 1) tf_fitq_dec_##NAME##_16k(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_sk_body<tf_fitq::DEC, tf_fitq::V_FULL>(segs, nseg, rows);                                        \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(128, 1) tf_fitq_dec_##NAME##_16k_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_sk_body<tf_fitq::DEC, tf_fitq::V_ACC>(segs, nseg, rows);                                         \
     }
 TF_FITQ_DEC16K(t2, SyAv4f4) TF_FITQ_DEC16K(t2p5, SyAvT2p5) TF_FITQ_DEC16K(t3, SyAvT3)
@@ -115,7 +130,8 @@ TF_FITQ_DEC16K(t6, Fq10T6) TF_FITQ_DEC16K(plain8, T8)
 
 // Device-built segment tables for routed experts (Kernels.decodeTable).
 #define TF_FITQ_DEC_TABLE(NAME, DEC, MB)                                                                               \
-    extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_table_##NAME(const tf_fitq::Seg* __restrict__ segs, int nseg, int rows) { \
+    extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_table_##NAME(const tf_fitq::Seg* segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_body<tf_fitq::DEC, tf_fitq::V_FULL, 2, 4, 1, MB == 4>(segs, nseg, rows);                        \
     }
 TF_FITQ_DEC_TABLE(t2, SyAv4f4, 4) TF_FITQ_DEC_TABLE(t2p5, SyAvT2p5, 4) TF_FITQ_DEC_TABLE(t3, SyAvT3, 4)
@@ -125,9 +141,11 @@ TF_FITQ_DEC_TABLE(t6, Fq10T6, 2) TF_FITQ_DEC_TABLE(plain8, T8, 2)
 // Narrow one-segment launches of fewer 128-row blocks than SMs (fitq_narrow.cuh).
 #define TF_FITQ_NARROW(NAME, DEC, NTX)                                                                                 \
     extern "C" __global__ void __launch_bounds__(256, 1) tf_fitq_dec_narrow_##NAME##_##NTX(const tf_fitq::Seg seg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::narrow_body<tf_fitq::DEC, tf_fitq::V_FULL, NTX>(seg, rows);                                           \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(256, 1) tf_fitq_dec_narrow_##NAME##_##NTX##_sums(const tf_fitq::Seg seg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::narrow_body<tf_fitq::DEC, tf_fitq::V_ACC, NTX>(seg, rows);                                            \
     }
 TF_FITQ_NARROW(t2, SyAv4f4, 1) TF_FITQ_NARROW(t2, SyAv4f4, 2)
@@ -138,9 +156,11 @@ TF_FITQ_NARROW(t4, Fq10T4, 1) TF_FITQ_NARROW(t4, Fq10T4, 2)
 TF_FITQ_NARROW(t5, Fq10T5, 1) TF_FITQ_NARROW(t5, Fq10T5, 2)
 TF_FITQ_NARROW(t6, Fq10T6, 1) TF_FITQ_NARROW(t6, Fq10T6, 2)
 extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_dec_narrow_plain8_1(const tf_fitq::Seg seg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_body<tf_fitq::T8, tf_fitq::V_FULL, 1>(seg, rows);
 }
 extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_dec_narrow_plain8_1_sums(const tf_fitq::Seg seg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_body<tf_fitq::T8, tf_fitq::V_ACC, 1>(seg, rows);
 }
 TF_FITQ_NARROW(plain8, T8, 2)
@@ -150,6 +170,7 @@ TF_FITQ_DEC_U4V(t3p5_4v_mb3, Fq10T3p5U4v, 3)
 
 #define TF_FITQ_DEC_SK_U4V(NAME, DEC, MB)                                                                              \
     extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_sk_##NAME(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows, const __grid_constant__ tf_fitq::VsTab vs) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_sk_small_body<tf_fitq::DEC, tf_fitq::V_FULL, 1>(segs, nseg, rows, vs);                           \
     }
 TF_FITQ_DEC_SK_U4V(t3p5_4v, Fq10T3p5U4v, 3)
@@ -159,6 +180,7 @@ TF_FITQ_DEC_SK_U4V(t6_4v, Fq10T6U4v, 2)
 
 #define TF_FITQ_DEC_SK(NAME, DEC, NTX, MB)                                                                             \
     extern "C" __global__ void __launch_bounds__(128, MB) tf_fitq_dec_sk_##NAME(const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) { \
+        qmm_frag::grid_launch(); qmm_frag::grid_wait();                                                                \
         tf_fitq::gdec_sk_small_body<tf_fitq::DEC, tf_fitq::V_FULL, NTX>(segs, nseg, rows);                             \
     }
 TF_FITQ_DEC_SK(t3p5_p3_1, Fq10T3p5P, 1, 3)
@@ -176,9 +198,11 @@ TF_FITQ_DEC(plain8_hp, T8Pipe, 2, 2)
 
 // Compact 1-row (1u) plain8 (4 warps x 4 CTAs/SM = 16 warps/SM, 2 KiB SMEM, 0 spills, exact divisor of kt=32/64).
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_plain8_u1(const __grid_constant__ tf_fitq::SegTab segs, int nseg) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::t8_u1_body<4, tf_fitq::V_FULL>(segs, nseg);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_plain8_u1_sums(const __grid_constant__ tf_fitq::SegTab segs, int nseg) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::t8_u1_body<4, tf_fitq::V_ACC>(segs, nseg);
 }
 
@@ -188,45 +212,56 @@ extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_plain8_u1_sums(
 
 extern "C" __global__ void __launch_bounds__(128, 3) tf_fitq_dec_rot_sk_plain8_u1(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, const uint16_t* in, const uint32_t* isign) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::rot_sk_t8_u1_body(segs, nseg, in, isign);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_rot_sk_t5_m1_2k(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, const uint16_t* in, const uint32_t* isign) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::rot_sk_fq10p_m1_body<tf_fitq::Fq10T5P, 2048>(segs, nseg, in, isign);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_rot_sk_t6_m1_2k(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, const uint16_t* in, const uint32_t* isign) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::rot_sk_fq10p_m1_body<tf_fitq::Fq10T6P, 2048>(segs, nseg, in, isign);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_rot_sk_t6_m1_4k(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, const uint16_t* in, const uint32_t* isign) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::rot_sk_fq10p_m1_body<tf_fitq::Fq10T6P, 4096>(segs, nseg, in, isign);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_rot_u1_plain8_2k(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, const uint16_t* in, const uint32_t* isign) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::rot_u1_plain8_2k_body(segs, nseg, in, isign);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_narrow_wn_t4_1(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_wn_fq10_body<tf_fitq::Fq10T4, 1>(segs, nseg, rows);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_narrow_wn_t5_1(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_wn_fq10_body<tf_fitq::Fq10T5, 1>(segs, nseg, rows);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_narrow_wn_t5_2(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_wn_fq10_body<tf_fitq::Fq10T5, 2>(segs, nseg, rows);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_narrow_wn_t6_1(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_wn_fq10_body<tf_fitq::Fq10T6, 1>(segs, nseg, rows);
 }
 extern "C" __global__ void __launch_bounds__(128, 4) tf_fitq_dec_narrow_wn_t6_2(
         const __grid_constant__ tf_fitq::SegTab segs, int nseg, int rows) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_wn_fq10_body<tf_fitq::Fq10T6, 2>(segs, nseg, rows);
 }
 extern "C" __global__ void __launch_bounds__(256, 1) tf_fitq_dec_rot_narrow_plain8_m1(
         const tf_fitq::Seg seg, const uint16_t* in, const uint32_t* isign) {
+    qmm_frag::grid_launch(); qmm_frag::grid_wait();
     tf_fitq::narrow_rot_plain8_m1_body(seg, in, isign);
 }

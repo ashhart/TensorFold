@@ -3,7 +3,7 @@
 
 namespace {
 
-__device__ __forceinline__ void w5_rot2048_4w(const uint16_t* __restrict__ src, const uint32_t* __restrict__ isign,
+__device__ __forceinline__ void w5_rot2048_4w(const uint16_t* src, const uint32_t* __restrict__ isign,
                                               float* __restrict__ sm_f, int8_t* __restrict__ fx,
                                               float* __restrict__ famax, int* __restrict__ fsum,
                                               float* __restrict__ r_mx, int* __restrict__ r_sum) {
@@ -14,7 +14,7 @@ __device__ __forceinline__ void w5_rot2048_4w(const uint16_t* __restrict__ src, 
         const uint4* p4 = reinterpret_cast<const uint4*>(src + base);
 #pragma unroll
         for (int k = 0; k < 2; ++k) {
-            const uint4 u = __ldg(p4 + k);
+            const uint4 u = p4[k];
             const uint32_t ww[4] = {u.x, u.y, u.z, u.w};
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
@@ -94,7 +94,7 @@ __device__ __forceinline__ void w5_rot2048_4w(const uint16_t* __restrict__ src, 
     }
 }
 
-__device__ __forceinline__ void w5_act_rot256_2w(const uint16_t* __restrict__ hgu_row, const uint32_t* __restrict__ sg,
+__device__ __forceinline__ void w5_act_rot256_2w(const uint16_t* hgu_row, const uint32_t* __restrict__ sg,
                                                  int8_t* __restrict__ fx, float* __restrict__ famax, int* __restrict__ fsum,
                                                  float* __restrict__ r_mx, int* __restrict__ r_sum) {
     using namespace tf_fitq;
@@ -296,7 +296,7 @@ __device__ __forceinline__ void w6_burst_kloop_4w(
         const uint4* wp = base + size_t(k0 + w) * WCH * 32;
 #pragma unroll
         for (int c = 0; c < WCH; ++c) {
-            const uint4 v = w6_ldg_cs4(wp + c * 32);
+            const uint4 v = ldg_stream16(wp + c * 32);
             wd[4 * c] = v.x; wd[4 * c + 1] = v.y; wd[4 * c + 2] = v.z; wd[4 * c + 3] = v.w;
         }
     }
@@ -325,7 +325,7 @@ __device__ __forceinline__ void w6_burst_kloop_4w(
     if (k0 + w < k1) {
 #pragma unroll 1
         for (int kt = k0 + w; kt < k1; kt += 4) {
-            const uint4 b = x_act ? __ldg(reinterpret_cast<const uint4*>(xrow + 16 * t + kt * KSPAN))
+            const uint4 b = x_act ? *reinterpret_cast<const uint4*>(xrow + 16 * t + kt * KSPAN)
                                   : make_uint4(0u, 0u, 0u, 0u);
             if constexpr (USE_U4) {
                 u4_fq10_tile_x<Dec>(acc, accs, wd, u4l, b);
@@ -343,7 +343,7 @@ __device__ __forceinline__ void w6_burst_kloop_4w(
                 const uint4* wp = base + size_t(kt + 4) * WCH * 32;
 #pragma unroll
                 for (int c = 0; c < WCH; ++c) {
-                    const uint4 v = w6_ldg_cs4(wp + c * 32);
+                    const uint4 v = ldg_stream16(wp + c * 32);
                     wd[4 * c] = v.x; wd[4 * c + 1] = v.y; wd[4 * c + 2] = v.z; wd[4 * c + 3] = v.w;
                 }
             }

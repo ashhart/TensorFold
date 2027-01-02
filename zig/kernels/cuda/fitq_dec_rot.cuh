@@ -4,7 +4,7 @@
 namespace tf_fitq {
 
 // Local-SMEM M=1 fused rot_2048 + Stream-K plain8_u1 (128t, MB=3, 10 KiB SMEM, 0 spills, 0 global xq write/read).
-FQ_DEV void rot_sk_t8_u1_body(const SegTab& segs, int nseg, const uint16_t* __restrict__ in, const uint32_t* __restrict__ isign) {
+FQ_DEV void rot_sk_t8_u1_body(const SegTab& segs, int nseg, const uint16_t* in, const uint32_t* __restrict__ isign) {
     extern __shared__ int4 dec_sm[];
     int8_t* s_xq = reinterpret_cast<int8_t*>(dec_sm);
     float* tmp = reinterpret_cast<float*>(s_xq + 2048);
@@ -144,8 +144,8 @@ struct DecW3Global<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_
 
     FQ_DEV void load(const uint4* __restrict__ p, int wr) {
         static_assert(KS_C == 8, "DecW3Global requires KS_C == 8");
-        const uint4 c = ldg_b16(p + wr * 32);
-        const uint32_t pw = __ldg(reinterpret_cast<const uint32_t*>(p + ((wr + 3) & 3) * 32) + 3);
+        const uint4 c = ldg_stream16(p + wr * 32);
+        const uint32_t pw = tf_common::ld_nc_evict_first32(reinterpret_cast<const uint32_t*>(p + ((wr + 3) & 3) * 32) + 3);
         wc[0] = pw; wc[1] = c.x; wc[2] = c.y; wc[3] = c.z; wc[4] = c.w;
         constexpr int C_CH = Dec::W_C / 4;
         if constexpr (F_BITS == 4) {
@@ -155,8 +155,8 @@ struct DecW3Global<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_
             wf[4] = f1.x; wf[5] = f1.y; wf[6] = f1.z; wf[7] = f1.w;
         } else if constexpr (F_BITS == 3) {
             const int bch = C_CH + ((3 * wr) >> 1);
-            const uint4 f0 = ldg_b16(p + bch * 32);
-            const uint4 f1 = ldg_b16(p + (bch + 1) * 32);
+            const uint4 f0 = ldg_stream16(p + bch * 32);
+            const uint4 f1 = ldg_stream16(p + (bch + 1) * 32);
             if ((wr & 1) == 0) {
                 wf[0] = f0.x; wf[1] = f0.y; wf[2] = f0.z; wf[3] = f0.w; wf[4] = f1.x; wf[5] = f1.y;
             } else {
@@ -207,7 +207,7 @@ struct DecW3Global<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_
 
 // Local-SMEM M=1 fused rot_2048 and warp-partitioned-N Stream-K decode for t5/t6.
 template <class Dec, int K_DIM>
-FQ_DEV void rot_sk_fq10p_m1_body(const SegTab& segs, int nseg, const uint16_t* __restrict__ in, const uint32_t* __restrict__ isign) {
+FQ_DEV void rot_sk_fq10p_m1_body(const SegTab& segs, int nseg, const uint16_t* in, const uint32_t* __restrict__ isign) {
     extern __shared__ int4 dec_sm[];
     int8_t* s_xq = reinterpret_cast<int8_t*>(dec_sm);
     float* tmp = reinterpret_cast<float*>(s_xq + K_DIM);

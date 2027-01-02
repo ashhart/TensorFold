@@ -25,7 +25,7 @@ __device__ __forceinline__ float norm_weight(__nv_bfloat16 w) {
 
 // Row `row` by 256 threads: h = bf16(h + r) (r optional), x = bf16(w * (h * inv)), XS (optional) group sums.
 template <bool SHIFT = false>
-__device__ __forceinline__ void norm_row(__nv_bfloat16* __restrict__ H, const __nv_bfloat16* __restrict__ R,
+__device__ __forceinline__ void norm_row(__nv_bfloat16* H, const __nv_bfloat16* R,
                                          const __nv_bfloat16* __restrict__ W, __nv_bfloat16* __restrict__ X, float eps, int D,
                                          float* __restrict__ XS, size_t row) {
     constexpr int MAXE = 32;
@@ -124,7 +124,7 @@ __device__ __forceinline__ void norm_row(__nv_bfloat16* __restrict__ H, const __
 }
 
 // bf16(silu(gate) * up) of four values at i (8-byte aligned).
-__device__ __forceinline__ uint2 mlp_act4(const __nv_bfloat16* __restrict__ GATE, const __nv_bfloat16* __restrict__ UP, long long i) {
+__device__ __forceinline__ uint2 mlp_act4(const __nv_bfloat16* GATE, const __nv_bfloat16* UP, long long i) {
     const uint2 gw = *reinterpret_cast<const uint2*>(GATE + i), uw = *reinterpret_cast<const uint2*>(UP + i);
     const __nv_bfloat16* gb = reinterpret_cast<const __nv_bfloat16*>(&gw);
     const __nv_bfloat16* ub = reinterpret_cast<const __nv_bfloat16*>(&uw);
