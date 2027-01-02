@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda(exl3_quant): wire Hopper and Blackwell PDL across all 23 EXL3 quantizer kernels
+
 Add 2D-grid linear, grouped MoE, and tiled plain HIP EXL3 kernels with mixed-NaN parity
 
 Adopt shared config_fields helpers across six family config parsers
