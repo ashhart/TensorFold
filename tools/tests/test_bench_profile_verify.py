@@ -382,6 +382,25 @@ class BundleTests(unittest.TestCase):
         verdict = verify_bundle(META, receipts)
         self.assertTrue(verdict["passed"], verdict["failures"])
 
+    def test_resumed_matching_hashes_require_matching_counts_per_turn(self):
+        receipts = full_bundle()
+        for arm in ("stable", "candidate"):
+            doc = receipts[arm + "_resumed"]
+            doc["first_turn"]["completion_tokens"] = 3
+            doc["continuation"]["completion_tokens"] = 13
+        verdict = verify_bundle(META, receipts)
+        self.assertTrue(verdict["passed"], verdict["failures"])
+
+        for turn, count in (("first_turn", 13), ("continuation", 3)):
+            with self.subTest(turn=turn):
+                changed = copy.deepcopy(receipts)
+                changed["candidate_resumed"][turn]["completion_tokens"] = count
+                self.refuses(changed, turn, "completion_tokens")
+
+        receipts["candidate_resumed"]["first_turn"]["completion_tokens"] = 13
+        receipts["candidate_resumed"]["continuation"]["completion_tokens"] = 3
+        self.refuses(receipts, "first_turn", "continuation", "completion_tokens")
+
     def test_optional_resumed_receipts_pass_and_fail(self):
         verdict = verify_bundle(META, full_bundle())
         self.assertTrue(verdict["passed"], verdict["failures"])
