@@ -3,6 +3,7 @@
 // stats: per-row (m, s) in float64, sum order not torch's (the keep-count guard absorbs it); pack: [vals, cols + id0].
 
 #include <cstdint>
+#include "common/qmm_frag.cuh"
 
 namespace dsv41_sampling {
 
@@ -22,8 +23,10 @@ __device__ __forceinline__ double warp_sum(double v) {
 }
 
 // One CTA a row: rows [rows, C] fp32 (row stride ld), out float64 [rows, 2].
-__global__ void __launch_bounds__(NT) stats_kernel(const float* __restrict__ lg, long long ld, int C, double t,
+__global__ void __launch_bounds__(NT) stats_kernel(const float* lg, long long ld, int C, double t,
                                                    double* __restrict__ out) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ double red[NT / 32];
     __shared__ double s_m;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -61,8 +64,10 @@ __global__ void __launch_bounds__(NT) stats_kernel(const float* __restrict__ lg,
 }
 
 // One CTA a row: vals fp32 [rows, k], cols int64 [rows, k] -> out fp32 [rows, 2k].
-__global__ void __launch_bounds__(256) pack_kernel(const float* __restrict__ vals, const long long* __restrict__ cols,
+__global__ void __launch_bounds__(256) pack_kernel(const float* vals, const long long* cols,
                                                    int k, int id0, float* __restrict__ out) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const long long r = blockIdx.x;
     for (int j = threadIdx.x; j < k; j += blockDim.x) {
         out[r * 2 * k + j] = vals[r * k + j];
@@ -103,8 +108,10 @@ __device__ __forceinline__ float row_max(const float* pm, int chunks) {
 }  // namespace dsv41_sampling_split
 
 extern "C" __global__ void __launch_bounds__(dsv41_sampling_split::NT)
-dsv41_sampling_stats_max(const float* __restrict__ lg, long long ld, int C, int chunk, float* __restrict__ pmax) {
+dsv41_sampling_stats_max(const float* lg, long long ld, int C, int chunk, float* __restrict__ pmax) {
     using namespace dsv41_sampling_split;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ float red[NT / 32];
     const float* row = lg + (long long)blockIdx.y * ld;
     const int c0 = blockIdx.x * chunk, c1 = min(C, c0 + chunk);
@@ -118,9 +125,11 @@ dsv41_sampling_stats_max(const float* __restrict__ lg, long long ld, int C, int 
 }
 
 extern "C" __global__ void __launch_bounds__(dsv41_sampling_split::NT)
-dsv41_sampling_stats_sum(const float* __restrict__ lg, long long ld, int C, int chunk, double t,
-                         const float* __restrict__ pmax, double* __restrict__ psum) {
+dsv41_sampling_stats_sum(const float* lg, long long ld, int C, int chunk, double t,
+                         const float* pmax, double* __restrict__ psum) {
     using namespace dsv41_sampling_split;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ double red[NT / 32];
     const int chunks = gridDim.x;
     const float* row = lg + (long long)blockIdx.y * ld;
@@ -140,9 +149,11 @@ dsv41_sampling_stats_sum(const float* __restrict__ lg, long long ld, int C, int 
 }
 
 extern "C" __global__ void __launch_bounds__(32)
-dsv41_sampling_stats_fin(const float* __restrict__ pmax, const double* __restrict__ psum, int chunks,
+dsv41_sampling_stats_fin(const float* pmax, const double* psum, int chunks,
                          double* __restrict__ out) {
     using namespace dsv41_sampling_split;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (threadIdx.x != 0) return;
     const long long i = blockIdx.x;
     double s = 0.0;
@@ -178,10 +189,12 @@ __device__ __forceinline__ bool better(double sa, unsigned long long ka, double 
 }  // namespace dsv41_sampling_gumbel
 
 extern "C" __global__ void __launch_bounds__(dsv41_sampling_gumbel::NT)
-dsv41_sampling_gumbel_chunk_v2(const float* __restrict__ lg, long long ld, int C, int chunk, int id0,
-                            const unsigned long long* __restrict__ bcast, double t,
+dsv41_sampling_gumbel_chunk_v2(const float* lg, long long ld, int C, int chunk, int id0,
+                            const unsigned long long* bcast, double t,
                             double* __restrict__ pscore, unsigned long long* __restrict__ pid) {
     using namespace dsv41_sampling_gumbel;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ double red_s[NT / 32];
     __shared__ unsigned long long red_i[NT / 32];
     __shared__ unsigned int red_bad[NT / 32];
@@ -245,9 +258,11 @@ dsv41_sampling_gumbel_chunk_v2(const float* __restrict__ lg, long long ld, int C
 }
 
 extern "C" __global__ void __launch_bounds__(32)
-dsv41_sampling_gumbel_fin_v2(const double* __restrict__ pscore, const unsigned long long* __restrict__ pid, int chunks,
+dsv41_sampling_gumbel_fin_v2(const double* pscore, const unsigned long long* pid, int chunks,
                           double* __restrict__ out) {
     using namespace dsv41_sampling_gumbel;
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     if (threadIdx.x != 0) return;
     const long long r = blockIdx.x;
     double best_s = -__longlong_as_double(0x7FF0000000000000LL);

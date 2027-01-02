@@ -8,6 +8,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include "common/cp_async.cuh"
+#include "common/qmm_frag.cuh"
 
 namespace dsv41_rg {
 
@@ -104,7 +105,7 @@ __device__ __noinline__ void prune_pass(const Prune& P, int K, int kit, int* pic
 }
 
 // One row's selection by one warp (lane l holds experts l + 32 i).
-__device__ __forceinline__ void select_row(const float* lg, const float* __restrict__ bias, int E, int K, int slots,
+__device__ __forceinline__ void select_row(const float* lg, const float* bias, int E, int K, int slots,
                                            float scale, float eps, int kit, int* pick, float* wts, int* psh,
                                            int lane, const Prune& P) {
     float s[EPL], ch[EPL];
@@ -281,6 +282,8 @@ __global__ void __launch_bounds__(NW * 32) gemv_kernel(const Args a) {
     constexpr int XT = (XU + NW * 32 - 1) / (NW * 32);
     static_assert(PD < NV, "ring shorter than a row");
     __shared__ __align__(16) uint16_t xsh[2][RT][CK];
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
 
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int r0 = blockIdx.y * RT;
@@ -300,7 +303,7 @@ __global__ void __launch_bounds__(NW * 32) gemv_kernel(const Args a) {
             const int u = tid + NW * 32 * q, row = u / (CK / 8), col = (u % (CK / 8)) * 8;
             xr[q] = make_uint4(0u, 0u, 0u, 0u);
             if (u < XU && row < nr)
-                xr[q] = __ldg(reinterpret_cast<const uint4*>(a.x + (size_t)(r0 + row) * a.xs + c * CK + col));
+                xr[q] = *reinterpret_cast<const uint4*>(a.x + (size_t)(r0 + row) * a.xs + c * CK + col);
         }
     };
     auto xstore = [&](int buf, const uint4 (&xr)[XT]) {

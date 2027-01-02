@@ -7,6 +7,7 @@
 // ctl (pinned, mapped): ctl[0] = armed round, ctl[ready] = last published round; on timeout ctl[err] = layer slot.
 #include <cstdint>
 #include <cuda_runtime.h>
+#include "common/qmm_frag.cuh"
 
 namespace dsv41_engram_gate {
 
@@ -24,6 +25,8 @@ __device__ __forceinline__ unsigned long long now_ns() {
 
 __global__ void gate_copy_kernel(long long* ctl, int ready, int err_slot, const unsigned char* base, long long stride,
                                  unsigned char* dst, long long nbytes, long long timeout_ns, int vec) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     __shared__ long long want_s;
     if (threadIdx.x == 0) {
         const long long want = ld_acquire_sys(ctl);

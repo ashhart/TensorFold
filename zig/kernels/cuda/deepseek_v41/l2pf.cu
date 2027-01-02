@@ -8,6 +8,7 @@
 
 #include <cuda_runtime.h>
 #include <stdint.h>
+#include "common/qmm_frag.cuh"
 
 namespace tfl2pf {
 
@@ -47,6 +48,8 @@ __device__ __forceinline__ void range(const uint8_t *p, uint64_t bytes, uint32_t
 // table: n pairs of int64 (device address, bytes)
 template <bool Bulk>
 __global__ void __launch_bounds__(256) segments_kernel(const int64_t *table, int n, uint32_t chunk) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const uint64_t index = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
     for (int s = 0; s < n; s++) {
@@ -63,6 +66,8 @@ template <bool Bulk>
 __global__ void __launch_bounds__(256) experts_kernel(const int32_t *ids, const int32_t *count, int maxu,
                                                       const int64_t *bases, int nmat, int64_t stride_bytes,
                                                       int64_t bytes, int64_t experts, uint32_t chunk) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int n = min(static_cast<int>(*count), maxu);
     for (int u = blockIdx.x; u < n; u += gridDim.x) {
         const int64_t e = static_cast<int64_t>(ids[u]);

@@ -22,6 +22,11 @@ pub const Gpu = struct {
     split: bool,
     /// top-k keys of every fp32 bit (topk_keys.cu's wide kernel), else of bf16-valued logits
     wide: bool,
+    /// Reusable pinned host stage; only holds a proven-idle buffer (unconfirmed copies go to copy_source.retainPinned).
+    download_stage: ?cuda.HostBuffer = null,
+
+    const download_stage_min: usize = 4096;
+    const download_stage_cap: usize = 16 << 20;
 
     /// `wide`: the logits keep every fp32 bit (the release: Kernels.wideLogits), else bf16-valued (EXL3's kit).
     pub fn init(d: *const cuda.Driver, stream: cuda.Stream, kernels: *const dk.Kernels, wide: bool) !Gpu {
@@ -43,6 +48,10 @@ pub const Gpu = struct {
     }
 
     pub fn deinit(g: *Gpu) void {
+        if (g.download_stage) |*b| {
+            b.free();
+            g.download_stage = null;
+        }
         for (&g.bufs) |*b| if (b.*) |*x| x.free();
         g.fns.unload();
     }
@@ -95,8 +104,36 @@ pub const Gpu = struct {
         return b.*.?.ptr;
     }
 
-    fn download(p: *anyopaque, src: u64, dst: []u8) anyerror!void {
+    fn ensureDownloadStage(g: *Gpu, bytes: usize) ?*cuda.HostBuffer {
+        if (bytes > download_stage_cap) return null;
+        if (g.download_stage == null or g.download_stage.?.bytes.len < bytes) {
+            if (g.download_stage) |*b| {
+                b.free();
+                g.download_stage = null;
+            }
+            const cap = @min(download_stage_cap, @max(bytes, download_stage_min));
+            g.download_stage = cuda.HostBuffer.alloc(g.d, cap) catch return null;
+        }
+        return &g.download_stage.?;
+    }
+
+    pub fn download(p: *anyopaque, src: u64, dst: []u8) anyerror!void {
         const g = self_(p);
+        if (dst.len == 0) {
+            try g.stream.synchronize();
+            return;
+        }
+        if (g.ensureDownloadStage(dst.len)) |stage| {
+            try g.d.check(g.d.api.cuMemcpyDtoHAsync_v2(stage.bytes.ptr, src, dst.len, g.stream.handle), "cuMemcpyDtoHAsync");
+            g.stream.synchronize() catch |e| {
+                const pinned = g.download_stage.?;
+                g.download_stage = null;
+                cuda.copy_source.retainPinned(g.d, pinned, g.stream);
+                return e;
+            };
+            @memcpy(dst, stage.bytes[0..dst.len]);
+            return;
+        }
         try g.stream.synchronize();
         try cuda.DeviceBuffer.download(.{ .d = g.d, .ptr = src, .len = dst.len }, 0, dst);
     }

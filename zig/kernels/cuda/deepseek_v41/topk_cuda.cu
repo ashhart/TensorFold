@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 #include <cooperative_groups.h>
+#include "common/qmm_frag.cuh"
 
 namespace dsv41_topk {
 namespace cg = cooperative_groups;
@@ -78,6 +79,8 @@ __global__ void __launch_bounds__(NT, 1) topk_kernel(Args a) {
     __shared__ int ex[2];                                        // (above, equal) of this CTA, read by the cluster
     __shared__ int dec[4];
     const int SL = NT * J.ept, lo = rank * SL, n = max(0, min(SL, J.nk - lo));
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     const int q = a.pos64 ? static_cast<int>(static_cast<const long long*>(a.pos)[r])
                           : static_cast<const int*>(a.pos)[0] + r;
     const int nvis = (q + 1) / a.ratio;

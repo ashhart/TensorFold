@@ -86,6 +86,14 @@ fn load(out: *abi.Module, _: ?*const anyopaque) callconv(.c) abi.Result {
 fn unload(_: abi.Module) callconv(.c) abi.Result {
     return 0;
 }
+fn ctxGetDevice(out: *abi.Device) callconv(.c) abi.Result {
+    out.* = 0;
+    return 0;
+}
+fn deviceGetAttr(out: *c_int, _: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+    out.* = 0;
+    return 0;
+}
 pub fn collect() !void {
     return collectWithLimit(262144);
 }
@@ -98,6 +106,8 @@ pub fn collectWithLimit(optin: u32) !void {
     driver.api.cuOccupancyMaxActiveBlocksPerMultiprocessor = occupancy;
     driver.api.cuModuleLoadData = load;
     driver.api.cuModuleUnload = unload;
+    driver.api.cuCtxGetDevice = ctxGetDevice;
+    driver.api.cuDeviceGetAttribute = deviceGetAttr;
     var m: [images.len]cuda.Module = undefined;
     for (&m, 0..) |*mod, i| mod.* = .{ .d = &driver, .handle = @ptrFromInt(i + 1) };
     @import("catalog_geometry.zig").experts(try dk.exl3.Functions.resolve(m[0], m[1], m[2], m[3], m[19], m[24], m[26], m[28], optin));

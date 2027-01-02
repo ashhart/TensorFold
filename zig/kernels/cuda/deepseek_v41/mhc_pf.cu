@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 #include "common/cp_async.cuh"
+#include "common/qmm_frag.cuh"
 #include "mhc_parts.cuh"
 
 namespace dsv41_mhc_pf {
@@ -66,6 +67,8 @@ __device__ __forceinline__ void fn8(const unsigned char* fns, int j, int m, int 
 // POST: the post from the gathered partials; COLL 1 = c is stream 0, 2 = the pre-mix; TAP: the DSpark taps (POST)
 template <bool POST, int COLL, bool FN32, bool TAP>
 __global__ void __launch_bounds__(NT, 2) site_kernel(const Args a) {
+    qmm_frag::grid_launch();
+    qmm_frag::grid_wait();
     extern __shared__ __align__(16) unsigned char sm[];
     uint16_t* xs = reinterpret_cast<uint16_t*>(sm);                          // [4][BM][PB]
     uint16_t* cs = reinterpret_cast<uint16_t*>(sm + Lay<FN32>::XS);           // [BM][PB]
@@ -134,8 +137,8 @@ __global__ void __launch_bounds__(NT, 2) site_kernel(const Args a) {
         }
         float cv[8];
         if (COLL == 2 && ok) {
-            const float q0 = __ldg(a.pre + r * 4), q1 = __ldg(a.pre + r * 4 + 1);
-            const float q2 = __ldg(a.pre + r * 4 + 2), q3 = __ldg(a.pre + r * 4 + 3);
+            const float q0 = a.pre[r * 4], q1 = a.pre[r * 4 + 1];
+            const float q2 = a.pre[r * 4 + 2], q3 = a.pre[r * 4 + 3];
 #pragma unroll
             for (int k = 0; k < 8; ++k)
                 cv[k] = bfr(__fadd_rn(__fadd_rn(__fadd_rn(__fmul_rn(q0, x[0][k]), __fmul_rn(q1, x[1][k])),
