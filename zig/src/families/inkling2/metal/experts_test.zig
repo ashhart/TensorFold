@@ -1,6 +1,66 @@
 //! Host-only M3 format, layout, BF16-rounding and dispatch-geometry tests.
 const std = @import("std");
 const p = @import("experts_plan.zig");
+const ex = @import("experts.zig");
+
+/// `tf_ink2_band_compact` on the host beside the expert-major enumeration; the bands, as thread 127 leaves in the grid.
+fn worklist(counts: *const [128]u32) !usize {
+    var totals: [4]usize = @splat(0);
+    var cover: [128][1024]u8 = @splat(@splat(0));
+    var k: usize = 0;
+    var bands: usize = 0;
+    for (counts, 0..) |c, e| {
+        const b: usize = (c + 31) / 32;
+        var first = totals[e / 32];
+        for (totals[0 .. e / 32]) |t| first += t;
+        for (0..b) |i| {
+            try std.testing.expectEqual(k, first + i);
+            for (32 * i..@min(32 * i + 32, c)) |m| cover[e][m] += 1;
+            k += 1;
+        }
+        totals[e / 32] += b;
+        bands = first + b;
+    }
+    try std.testing.expectEqual(k, bands);
+    try std.testing.expect(bands <= 380);
+    var bad: u32 = 0;
+    for (counts, 0..) |c, e| for (0..c) |m| {
+        bad += @intFromBool(cover[e][m] != 1);
+    };
+    try std.testing.expectEqual(@as(u32, 0), bad);
+    return bands;
+}
+
+test "the band worklist is every expert's bands once, in order, within the exact bound at every width" {
+    for (1..1025) |rows| {
+        const r: u32 = @intCast(rows);
+        const pairs = r * 8;
+        var counts: [128]u32 = @splat(0);
+        // The bound's witness: through 16 rows a pair its own expert, through 32 every expert one pair, then 32-blocks.
+        if (rows > 32) {
+            const q = (pairs - 128) / 32;
+            for (&counts, 0..) |*c, e| c.* = 1 + 32 * @as(u32, @intCast(q * (e + 1) / 128 - q * e / 128));
+            counts[0] += pairs - 128 - q * 32;
+        } else if (rows > 16) {
+            @memset(&counts, 1);
+            @memset(counts[0 .. pairs - 128], 2);
+        } else @memset(counts[0..pairs], 1);
+        try std.testing.expectEqual(@as(usize, if (rows <= 16) pairs else if (rows <= 32) 128 else 124 + r / 4), try worklist(&counts));
+        @memset(&counts, 0);
+        @memset(counts[0..8], r);
+        _ = try worklist(&counts);
+    }
+    var edges: [128]u32 = @splat(0);
+    for ([_]u32{ 0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 511, 512, 513, 992, 993, 1023, 1024 }, [_]usize{ 0, 31, 32, 63, 64, 95, 96, 127, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }) |c, e| edges[e] = c;
+    _ = try worklist(&edges);
+    const nv = p.Call{ .rows = 1024, .k = 2304, .n = 1152, .format = .nvfp4 };
+    try std.testing.expect(ex.flatEligible(true, nv) and !ex.flatEligible(false, nv));
+    // 512 rows stay direct, 513 go flat; top-k 2 or 9, MXFP8 and 64 experts stay direct.
+    for ([_]p.Call{
+        .{ .rows = 512, .k = 2304, .n = 1152, .format = .nvfp4 },             .{ .rows = 513, .k = 1152, .n = 2304, .format = .nvfp4 },  .{ .rows = 1024, .k = 2304, .n = 1152, .topk = 2, .format = .nvfp4 },
+        .{ .rows = 1024, .k = 2304, .n = 1152, .topk = 9, .format = .nvfp4 }, .{ .rows = 1024, .k = 2304, .n = 1152, .format = .mxfp8 }, .{ .rows = 1024, .k = 2304, .n = 1152, .experts = 64, .format = .nvfp4 },
+    }) |c| try std.testing.expectEqual(c.rows == 513, ex.flatEligible(true, c));
+}
 
 fn bf16Chain(terms: []const f32, stride: usize, first: usize) f32 {
     var sum: f32 = 0;

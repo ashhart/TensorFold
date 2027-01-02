@@ -98,7 +98,7 @@ test "unchanged libraries and old prompt prefixes equal main; new depth suffix i
     try equal(ink.prompt_attention_pre_m5, 47896, "c182621c183b1a33b8ea3ebc34bb2995b72d5028b7fcf8de2d90f5a37177e618");
     try equal(ink.glue, 51347, "eeb96d4d1a9c056dcc49efdd050e5a46ff6b0ae2f2adf7ced91b51d9c793d502");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
-    try equal(ink.experts_units, 75820, "62306b93de9cbfe1ce27ea205762986ae76ca12dbcdc6b18ad65c8e2b322ebc4");
+    try equal(ink.experts_units, 85326, "8af4485aa4cd469f5e341eab60049792079b28bd3792dc9ca1b4b4e791ad2fbc");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
     try equal(ink.dense_tiled, 13947, "fff3ea42444f09a9dd72e01ad529daa4fcbde61124ffd5bdb0c11b2386a3b32d");
