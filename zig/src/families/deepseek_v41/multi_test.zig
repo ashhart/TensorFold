@@ -349,3 +349,44 @@ test "TF_DSV41_CUDA_FUSE_DEC stays off by default and switches decode and prefil
         }
     }
 }
+
+test "cuda_native_ops replaces _rope, _rms, and _plain with native glue calls in decode, prefill, and rowmode" {
+    const rowmode = @import("rowmode.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    const w = try widths(a);
+    var opts = options();
+    opts.r1 = true;
+    opts.cuda_native_ops = true;
+    // Layer 1 (.swa) and layer 2 (.full indexer) cover native _rms, _rope, and _plain paths.
+    const dec_cs = try block.emit(a, &cfg, &w, opts, &.{ 1, 2 }, 3, 16, false);
+    const pf_cs = try bp.emitPrefill(a, &cfg, &w, opts, &.{ 1, 2 }, 64, 0, false);
+    for ([_][]const calls.Call{ dec_cs, pf_cs }) |cs| {
+        var ropes: usize = 0;
+        var plains: usize = 0;
+        for (cs) |c| {
+            try testing.expect(!std.mem.eql(u8, c.name, "_rope"));
+            try testing.expect(!std.mem.eql(u8, c.name, "_rms"));
+            try testing.expect(!std.mem.eql(u8, c.name, "_plain"));
+            if (std.mem.eql(u8, c.name, "tf_dsv41_glue_v1.rope")) ropes += 1;
+            if (std.mem.eql(u8, c.name, "tf_dsv41_glue_v1.plain")) plains += 1;
+        }
+        try testing.expect(ropes > 0 and plains > 0);
+    }
+    var rms_n: usize = 0;
+    for (dec_cs) |c| if (std.mem.eql(u8, c.name, "tf_dsv41_glue_v1.rms")) {
+        rms_n += 1;
+    };
+    try testing.expect(rms_n > 0);
+    // Multi-slot rowmode rewrites tf_dsv41_glue_v1.rope POS arg (index 8) to the row table.
+    const rm_cs = try rowmode.transform(a, dec_cs, 3, .{ .slots = 2, .rmax = 4, .pts = opts.pool.?.pts });
+    var rewritten: usize = 0;
+    for (rm_cs) |c| if (std.mem.eql(u8, c.name, "tf_dsv41_glue_v1.rope")) {
+        try testing.expectEqual(@as(usize, 13), c.args.len);
+        try testing.expectEqualStrings(rowmode.table_role, c.args[8].arg.t.role.buf);
+        rewritten += 1;
+    };
+    try testing.expect(rewritten > 0);
+}

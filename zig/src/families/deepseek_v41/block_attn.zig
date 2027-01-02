@@ -17,6 +17,13 @@ const attnSplit = block.Emitter.attnSplit;
 pub fn rope(e: *Emitter, x: Arg, heads: i64, dim: i64, nope: i64) !void {
     const n = e.n;
     const xv = try e.view(x.t.role, .bf16, &.{ n, heads, dim }, &.{ heads * dim, dim, 1 }, 0);
+    if (e.o.cuda_native_ops) {
+        return e.ext("tf_dsv41_glue_v1.rope", &.{
+            xv,                .{ .i = heads * dim }, .{ .i = dim },                          xv,              .{ .i = heads * dim }, .{ .i = dim },
+            try e.ropeTable(), .{ .i = 64 },          try e.buf("w.pos64", .{}, .i64, &.{n}), .{ .i = heads }, .{ .i = nope },        .{ .i = 32 },
+            .{ .b = false },
+        });
+    }
     try e.triton("_rope", .{ n, @divExact(heads, 4), 1 }, &.{
         .{ .name = "X", .arg = xv },                                       .{ .name = "x_rs", .arg = .{ .i = heads * dim } },
         .{ .name = "x_hs", .arg = .{ .i = dim } },                         .{ .name = "OUT", .arg = xv },
@@ -125,6 +132,11 @@ pub fn exchange(e: *Emitter, src: u32, ratio: i64, sel: Arg) !Received {
 
 /// Triton `_rms` (rmsnorm.rms: a weight, bf16 in and out): `r1`'s kv_norm beside the SWA store.
 pub fn rms(e: *Emitter, x: Arg, w: Arg, out: Arg, k: i64) !void {
+    if (e.o.cuda_native_ops) {
+        return e.ext("tf_dsv41_glue_v1.rms", &.{
+            x, .{ .i = k }, w, out, .{ .i = k }, .{ .i = k }, .{ .f = 1.0 / @as(f64, @floatFromInt(k)) }, .{ .f = dec(e.cfg.eps) },
+        });
+    }
     try e.triton("_rms", .{ e.n, 1, 1 }, &.{
         .{ .name = "X", .arg = x },                                              .{ .name = "x_rs", .arg = .{ .i = k } },
         .{ .name = "W", .arg = w },                                              .{ .name = "OUT", .arg = out },
@@ -197,13 +209,20 @@ pub fn attention(e: *Emitter, L: u32) !void {
     const iw = try e.buf("L.ix_w", .{}, .bf16, &.{ n, IH });
     // index layer: fork, side indexer chain, main q group, join, attn; other layers: side SWA store, main q group
     if (indexer) e.fork();
-    if (indexer) try e.triton("_plain", .{ n, IH, 1 }, &.{
-        .{ .name = "X", .arg = x },                                                        .{ .name = "x_rs", .arg = .{ .i = D } },
-        .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
-        .{ .name = "OUT", .arg = iw },                                                     .{ .name = "K", .arg = .{ .i = D } },
-        .{ .name = "N", .arg = .{ .i = IH } },                                             .{ .name = "BK", .arg = .{ .i = 256 } },
-        .{ .name = "PDL", .arg = .{ .b = false } },                                        .{ .name = "BF16", .arg = .{ .b = true } },
-    });
+    if (indexer) {
+        const iwp = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D });
+        if (e.o.cuda_native_ops) {
+            try e.ext("tf_dsv41_glue_v1.plain", &.{ x, .{ .i = D }, iwp, .{ .i = D }, iw, .{ .i = D }, .{ .i = IH }, .{ .b = true } });
+        } else {
+            try e.triton("_plain", .{ n, IH, 1 }, &.{
+                .{ .name = "X", .arg = x },                 .{ .name = "x_rs", .arg = .{ .i = D } },
+                .{ .name = "W", .arg = iwp },               .{ .name = "w_rs", .arg = .{ .i = D } },
+                .{ .name = "OUT", .arg = iw },              .{ .name = "K", .arg = .{ .i = D } },
+                .{ .name = "N", .arg = .{ .i = IH } },      .{ .name = "BK", .arg = .{ .i = 256 } },
+                .{ .name = "PDL", .arg = .{ .b = false } }, .{ .name = "BF16", .arg = .{ .b = true } },
+            });
+        }
+    }
     e.onMain();
     // x group: wq_a, wkv (+ the compressor's on a KV source)
     const xg = try e.xGroup(L);

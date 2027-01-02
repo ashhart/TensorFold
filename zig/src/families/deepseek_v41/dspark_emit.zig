@@ -52,6 +52,11 @@ const Ds = struct {
 
     /// Triton `_rms` (rms with a weight, bf16 in and out).
     fn rms(d: *Ds, x: Arg, w: Arg, out: Arg, k: i64) !void {
+        if (d.e.o.cuda_native_ops) {
+            return d.e.ext("tf_dsv41_glue_v1.rms", &.{
+                x, .{ .i = k }, w, out, .{ .i = k }, .{ .i = k }, .{ .f = 1.0 / @as(f64, @floatFromInt(k)) }, .{ .f = E.dec(d.cfg().eps) },
+            });
+        }
         try d.e.triton("_rms", .{ d.e.n, 1, 1 }, &.{
             .{ .name = "X", .arg = x },                                              .{ .name = "x_rs", .arg = .{ .i = k } },
             .{ .name = "W", .arg = w },                                              .{ .name = "OUT", .arg = out },
@@ -231,17 +236,25 @@ const Ds = struct {
         const qf = try e.buf("L.qf", .{}, .f32, &.{ n, H, hd });
         try e.glue("widen", &.{ q, qf });
         const qr = try e.buf("L.qr", .{}, .bf16, &.{ n, H, hd });
-        try e.triton("_rope", .{ n, @divExact(H, 4), 1 }, &.{
-            .{ .name = "X", .arg = qf },                                    .{ .name = "x_rs", .arg = .{ .i = H * hd } },
-            .{ .name = "x_hs", .arg = .{ .i = hd } },                       .{ .name = "OUT", .arg = qr },
-            .{ .name = "o_rs", .arg = .{ .i = H * hd } },                   .{ .name = "o_hs", .arg = .{ .i = hd } },
-            .{ .name = "CS", .arg = try e.ropeTable() },                    .{ .name = "cs_rs", .arg = .{ .i = 64 } },
-            .{ .name = "POS", .arg = try d.i64s(d.st.positions(), &.{n}) }, .{ .name = "H", .arg = .{ .i = H } },
-            .{ .name = "NOPE", .arg = .{ .i = hd - 64 } },                  .{ .name = "NB", .arg = .{ .i = 64 } },
-            .{ .name = "HALF", .arg = .{ .i = 32 } },                       .{ .name = "BH", .arg = .{ .i = 4 } },
-            .{ .name = "INV", .arg = .{ .b = false } },                     .{ .name = "COPY", .arg = .{ .b = true } },
-            .{ .name = "PDL", .arg = .{ .b = false } },
-        });
+        if (e.o.cuda_native_ops) {
+            try e.ext("tf_dsv41_glue_v1.rope", &.{
+                qf,                .{ .i = H * hd }, .{ .i = hd },                        qr,          .{ .i = H * hd },  .{ .i = hd },
+                try e.ropeTable(), .{ .i = 64 },     try d.i64s(d.st.positions(), &.{n}), .{ .i = H }, .{ .i = hd - 64 }, .{ .i = 32 },
+                .{ .b = true },
+            });
+        } else {
+            try e.triton("_rope", .{ n, @divExact(H, 4), 1 }, &.{
+                .{ .name = "X", .arg = qf },                                    .{ .name = "x_rs", .arg = .{ .i = H * hd } },
+                .{ .name = "x_hs", .arg = .{ .i = hd } },                       .{ .name = "OUT", .arg = qr },
+                .{ .name = "o_rs", .arg = .{ .i = H * hd } },                   .{ .name = "o_hs", .arg = .{ .i = hd } },
+                .{ .name = "CS", .arg = try e.ropeTable() },                    .{ .name = "cs_rs", .arg = .{ .i = 64 } },
+                .{ .name = "POS", .arg = try d.i64s(d.st.positions(), &.{n}) }, .{ .name = "H", .arg = .{ .i = H } },
+                .{ .name = "NOPE", .arg = .{ .i = hd - 64 } },                  .{ .name = "NB", .arg = .{ .i = 64 } },
+                .{ .name = "HALF", .arg = .{ .i = 32 } },                       .{ .name = "BH", .arg = .{ .i = 4 } },
+                .{ .name = "INV", .arg = .{ .b = false } },                     .{ .name = "COPY", .arg = .{ .b = true } },
+                .{ .name = "PDL", .arg = .{ .b = false } },
+            });
+        }
         if (e.kvNormStoreOn()) try d.normStore(kv, L, true) else try d.store(kvn, L, true);
         const r = try d.ring(L, false);
         const W: i64 = cf.window;

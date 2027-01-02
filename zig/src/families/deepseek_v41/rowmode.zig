@@ -138,6 +138,11 @@ pub const Rewriter = struct {
             args[17].arg = w.col(.pos);
             return out;
         }
+        if (eq(c.name, "tf_dsv41_glue_v1.rope")) {
+            if (args.len != 13) return error.BadCall;
+            args[8].arg = w.col(.pos);
+            return out;
+        }
         return out;
     }
 

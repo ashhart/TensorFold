@@ -343,6 +343,10 @@ pub const Model = struct {
         try @import("engine_hooks.zig").open(&m.f); // the forward's later-layer hooks and prefill state
         cuda_stage.configureForward(&m.f, backbone, o);
         try @import("serve_knobs_apply.zig").applyFor(&m.f, a, io, m.tcfg.rank, o.own_prefill);
+        if (m.kernels.ops.native_ops.available() and dk.ops.native_ops.missingInAot(&m.aot)) {
+            m.f.opts.cuda_native_ops = true;
+            if (!quiet) std.log.scoped(.dsv41).info("native CUDA ops fallback enabled for _rope/_rms/_plain (AOT variants absent)", .{});
+        }
         try @import("ssd_expert_cuda.zig").attach(&m.f, &ssd_state);
         const env_ctx = try contextEnv();
         try kv_auto.bootSetup(m, gpa, io, assets, asset_names.rope, env_ctx, o, ex_on, fi_on, lazy_on, world, comm, &tr);
