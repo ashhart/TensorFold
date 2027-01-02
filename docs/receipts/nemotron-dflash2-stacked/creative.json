@@ -1,0 +1,42 @@
+[
+ {
+  "name": "ja-morning",
+  "kind": "chat",
+  "prompt": "静かな漁村の朝の情景を、五感を使って描写してください。"
+ },
+ {
+  "name": "ja-letter",
+  "kind": "chat",
+  "prompt": "久しぶりに会う古い友人への手紙を、季節の挨拶から書いてください。"
+ },
+ {
+  "name": "poem-winter",
+  "kind": "chat",
+  "prompt": "Write a free-verse poem about a lighthouse keeper's last winter. Avoid common images."
+ },
+ {
+  "name": "surreal",
+  "kind": "chat",
+  "prompt": "Tell a surreal story in which every sentence introduces a new, unrelated object."
+ },
+ {
+  "name": "ja-kanji",
+  "kind": "chat",
+  "prompt": "架空の植物を五つ考え、それぞれの名前、産地、匂い、使い道を書いてください。"
+ },
+ {
+  "name": "names",
+  "kind": "chat",
+  "prompt": "Invent forty unusual names for fictional sailing ships, no two alike in style."
+ },
+ {
+  "name": "dialogue",
+  "kind": "chat",
+  "prompt": "Write a tense dialogue between two chess players who never mention chess."
+ },
+ {
+  "name": "ja-news",
+  "kind": "chat",
+  "prompt": "1950年代の小さな港町で起きた出来事を、当時の新聞記事の文体で書いてください。"
+ }
+]
