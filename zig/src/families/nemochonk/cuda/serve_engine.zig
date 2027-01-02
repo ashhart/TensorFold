@@ -573,7 +573,7 @@ pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.InvalidExl3ActiveInter => "NemoChonk CUDA: invalid EXL3 active_i width or expert intermediate padding",
         error.Exl3KernelsNotLoaded => "NemoChonk CUDA: EXL3 CUDA modules were not initialized for this checkpoint",
         error.UnsupportedExl3DenseDispatch => "NemoChonk CUDA: unsupported EXL3 weight routed to non-EXL3 dense dispatch",
-        error.UnsupportedTpExl3 => "NemoChonk CUDA: --tp 2 is not supported for EXL3 checkpoints (use --tp 1)",
+        error.UnsupportedTpExl3 => "NemoChonk CUDA: --tp 2 EXL3 requires 128-aligned sharded dimensions and at least one expert per rank",
         error.CheckpointBytesDiffer => "NemoChonk CUDA: ranks disagree on checkpoint bytes, build, precision, or execution settings",
         error.RankNeverReady => "NemoChonk CUDA: not every TP rank reported ready before timeout",
         error.RankNeverSentId => "NemoChonk CUDA: rank 0 did not send its NCCL communicator id before timeout",

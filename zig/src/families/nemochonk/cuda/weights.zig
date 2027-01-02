@@ -159,7 +159,7 @@ fn queueDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
     const kv_dim = c.kv_heads * c.head_dim;
 
     dst.* = .{ .qkv_fused = undefined, .ix_wk_bf16 = null, .wo = undefined, .indexer = null };
-    const ex = if (world == 1) try exl3_load.tryLoadDsa(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3) else exl3_load.PairExl3{};
+    const ex = try exl3_load.tryLoadDsa(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, rank, world, has_exl3);
     if (ex.b) |ew| dst.wo = .{ .exl3 = ew } else {
         const wo = try shards.get(try fmt(&b, "{s}.attention.wo.weight", .{prefix}), .bf16, &.{ H, q_dim });
         try bld.queueLbf11ColSlice(wo, q_off, q_loc, q_dim, &dst.wo);
@@ -224,7 +224,7 @@ fn queueMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, h_stage: H
     const dp = try shards.get(try fmt(&b, "{s}.routed_expert_down_proj.weight", .{prefix}), .bf16, &.{ L, H });
     const en = try bld.rawTensor(try shards.get(try fmt(&b, "{s}.routed_expert_norm.weight", .{prefix}), .bf16, &.{L}));
     const up = try shards.get(try fmt(&b, "{s}.routed_expert_up_proj.weight", .{prefix}), .bf16, &.{ H, L });
-    const ex = if (world == 1) try exl3_load.tryLoadMoe(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, has_exl3) else exl3_load.MoeExl3{};
+    const ex = try exl3_load.tryLoadMoe(gpa, d, stream, c, prefix, shards, bld.owned, h_stage, rank, world, has_exl3);
     var ex_moe = ex.moe;
     errdefer if (ex_moe) |*em| em.slab.free();
 
@@ -320,6 +320,12 @@ pub const Model = struct {
     pub fn localGdpOutDim(m: *const Model) u32 {
         return m.localGdpHeads() * m.c.gdp_v_dim;
     }
+    pub fn localGdpQkvgDim(m: *const Model) u32 {
+        return m.c.gdpQkvgDim() / m.world;
+    }
+    pub fn localGdpDecayBetaDim(m: *const Model) u32 {
+        return m.c.gdpDecayBetaDim() / m.world;
+    }
     pub fn localGdpQkvgDbDim(m: *const Model) u32 {
         return m.c.gdpQkvgDbDim() / m.world;
     }
@@ -343,7 +349,7 @@ pub const Model = struct {
         const rank = opts.rank;
         const world = opts.world;
         try tp_mod.validateGeometry(c, rank, world);
-        if (world > 1 and shards.hasExl3()) return error.UnsupportedTpExl3;
+        if (world > 1 and shards.hasExl3()) try tp_mod.validateExl3Geometry(c, rank, world);
         if (opts.load_vision) if (c.vision) |*vc| {
             try vision_mod.validateGeometry(&c, vc);
         };
@@ -393,7 +399,7 @@ pub const Model = struct {
                     const gb = gh * c.gdp_householder;
                     const wd = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.w_decay.weight", .{ms}), .bf16, &.{ gh, H }), rank * (gh / world), gh / world);
                     const wb = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.attention.w_beta.weight", .{ms}), .bf16, &.{ gb, H }), rank * (gb / world), gb / world);
-                    const ex = if (world == 1) try exl3_load.tryLoadGdp(gpa, d, stream, &c, ms, shards, bld.owned, h_stage, &m.has_exl3) else exl3_load.PairExl3{};
+                    const ex = try exl3_load.tryLoadGdp(gpa, d, stream, &c, ms, shards, bld.owned, h_stage, rank, world, &m.has_exl3);
                     blk.mixer.gdp = .{
                         .qkvg_fused = undefined,
                         .db_bf16 = null,
@@ -431,7 +437,7 @@ pub const Model = struct {
                     const di_off = rank * di_loc;
                     blk.ffn_norm = try bld.rawTensor(try shards.get(try fmt(&b, "layers.{d}.ffn_norm.weight", .{fs}), .bf16, &.{H}));
                     blk.ffn_conn = try loadWideConn(shards, &bld, fs, "ffn", c.max_forget);
-                    const ex = if (world == 1) try exl3_load.tryLoadDenseFfn(gpa, d, stream, &c, fs, shards, bld.owned, h_stage, &m.has_exl3) else exl3_load.PairExl3{};
+                    const ex = try exl3_load.tryLoadDenseFfn(gpa, d, stream, &c, fs, shards, bld.owned, h_stage, rank, world, &m.has_exl3);
                     if (ex.a) |ew| blk.ffn.dense.w1 = .{ .exl3 = ew } else {
                         const w1 = wt.sliceAxis0(try shards.get(try fmt(&b, "layers.{d}.ffn.ffn.w1.weight", .{fs}), .bf16, &.{ c.dense_inter, H }), di_off, di_loc);
                         try bld.queueLbf11(&.{w1}, H, &blk.ffn.dense.w1);

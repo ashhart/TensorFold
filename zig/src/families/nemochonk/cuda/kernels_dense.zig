@@ -503,22 +503,24 @@ pub const Ops = struct {
         x: Ref,
         w_local: DenseWeight,
         vocab_off: u32,
+        row_lut: ?Ref,
         parts: Ref,
         local_pairs: Ref,
         da: DenseArgs,
     ) !bool {
         if (da.rows == 0 or da.rows > 16 or da.K % 256 != 0) return false;
+        const lut_ptr: u64 = if (row_lut) |r| r.ptr else 0;
         switch (w_local) {
             .lbf11 => |p| {
                 if (da.rows == 1) {
-                    const n_parts: u32 = 1024;
+                    const n_parts: u32 = if (p.N <= 16384) 256 else 1024;
                     var a = Args{};
                     a.add(x.ptr);
                     a.add(p.sm.ptr);
                     a.add(p.bp.ptr);
                     a.add(p.esc_off.ptr);
                     a.add(p.esc.ptr);
-                    a.add(@as(u64, 0));
+                    a.add(lut_ptr);
                     a.add(parts.ptr);
                     a.add(da);
                     a.add(p.e_base);
@@ -541,7 +543,7 @@ pub const Ops = struct {
                 a.add(p.bp.ptr);
                 a.add(p.esc_off.ptr);
                 a.add(p.esc.ptr);
-                a.add(@as(u64, 0));
+                a.add(lut_ptr);
                 a.add(parts.ptr);
                 a.add(da);
                 a.add(p.e_base);
@@ -553,7 +555,7 @@ pub const Ops = struct {
                 return true;
             },
             .bf16 => |p| {
-                if (da.rows != 1 or da.K > 4096) return false;
+                if (da.rows != 1 or da.K > 4096 or row_lut != null) return false;
                 var a = Args{};
                 a.add(x.ptr);
                 a.add(p.w.ptr);

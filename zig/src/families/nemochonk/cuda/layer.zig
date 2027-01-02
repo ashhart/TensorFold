@@ -24,6 +24,7 @@ pub const Ctx = struct {
     sc: *const Scratch,
     tp: tp_mod.TpGroup = .{},
     adaptive_topk: bool = false, // TENSORFOLD_NEMOCHONK_ADAPTIVE_TOPK: L8 folding on non-boundary blocks
+    defer_moe_reduce: bool = false,
 };
 
 pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
@@ -38,9 +39,9 @@ pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
     switch (g.qkvg_fused) {
         .exl3 => |ew| {
             try exl3_k.Ops.dense(k, s, sc.ref("x_mixer"), ew, sc.ref("qkvg"), sc.exl3Refs(), sc.rows, H, stride);
-            try k.denseMat(s, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, c.gdpQkvgDim()) * 2), sc.ref("lbf11_tmp_a"), false, .{
+            try k.denseMat(s, sc.ref("x_mixer"), g.db_bf16.?, sc.ref("qkvg").at(@as(usize, x.m.localGdpQkvgDim()) * 2), sc.ref("lbf11_tmp_a"), false, .{
                 .K = H,
-                .N = c.gdpDecayBetaDim(),
+                .N = x.m.localGdpDecayBetaDim(),
                 .rows = sc.rows,
                 .x_stride = H,
                 .y_stride = stride,
@@ -239,6 +240,38 @@ pub fn runDenseFfn(x: Ctx, s: Stream, df: *const weights.DenseFfn, rows: u32) !v
     try x.tp.allReduceBf16(k, s, sc.ref("f_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * c.hidden);
 }
 
+/// Finish EXL3 routed experts after EP reduction of FP32 `lat_sum`: RMSNorm -> BF16 `lat_norm` -> `up_proj`.
+pub fn runMoeRoutedExl3Finish(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
+    const c = x.c;
+    const k = x.k;
+    const sc = x.sc;
+    const H = c.hidden;
+    const L = c.latent;
+    const ef = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
+    try exl3_k.Ops.rmsNormF32ToBf16(ef, s, sc.ref("lat_sum"), m.expert_norm, sc.ref("lat_norm"), rows, L, 0, L, c.norm_eps);
+    try k.denseMat(s, sc.ref("lat_norm"), m.up_proj, sc.ref("f_out"), sc.ref("lbf11_tmp_b"), false, .{
+        .K = L,
+        .N = H,
+        .rows = rows,
+        .x_stride = L,
+        .y_stride = H,
+    });
+}
+
+/// Local EP-sharded EXL3 routed experts into FP32 `lat_sum[rows, L]` without collective reduction.
+pub fn runMoeRoutedExl3Local(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
+    var local = x;
+    local.defer_moe_reduce = true;
+    try runMoeRouted(local, s, m, rows, bi);
+}
+
+/// Compute the local TP shard of the shared expert into `s_out[rows, H]` without collective reduction.
+pub fn runMoeSharedLocal(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
+    var local = x;
+    local.defer_moe_reduce = true;
+    try runMoeShared(local, s, m, rows);
+}
+
 pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
     const c = x.c;
     const k = x.k;
@@ -266,9 +299,11 @@ pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u3
     };
 
     if (m.exl3_moe) |*em| {
-        const ef = k.exl3Funcs() orelse return error.Exl3KernelsNotLoaded;
         try exl3_k.Ops.routedMoeLocal(k, s, sc.ref("lat_in"), sc.ref("tids"), sc.ref("tw"), em, sc.exl3MoeRefs(), rows, L, c.experts, c.topk, c.clamp_scale);
-        try exl3_k.Ops.rmsNormF32ToBf16(ef, s, sc.ref("lat_sum"), m.expert_norm, sc.ref("lat_norm"), rows, L, 0, L, c.norm_eps);
+        if (x.defer_moe_reduce) return;
+        try x.tp.allReduceF32(k, s, sc.ref("lat_sum"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * L);
+        try runMoeRoutedExl3Finish(x, s, m, rows);
+        return;
     } else if (rows == 1) {
         const up_args = kernels.XpArgs{ .K = L, .N = I, .topk = c.topk, .rows = 1, .clamp_scale = c.clamp_scale };
         const dn_args = kernels.XpArgs{ .K = I, .N = L, .topk = c.topk, .rows = 1, .clamp_scale = 0.0 };
@@ -350,7 +385,9 @@ pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     if (m.shared_w1 == .exl3 or m.shared_w2 == .exl3) {
         if (m.shared_w1 != .exl3 or m.shared_w2 != .exl3) return error.MixedExl3FfnPair;
         try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), m.shared_w1.exl3, m.shared_w2.exl3, sc.ref("s_out"), sc.exl3Refs(), sc.ref("sh_act"), rows, c.clamp_scale);
-        try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+        if (!x.defer_moe_reduce) {
+            try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+        }
         return;
     }
     const I_loc = x.m.localSharedInter();
@@ -369,10 +406,33 @@ pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
         .x_stride = I_loc,
         .y_stride = H,
     });
-    try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+    if (!x.defer_moe_reduce) {
+        try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+    }
 }
 
 pub fn runMoe(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
+    if (m.exl3_moe != null and x.tp.active()) {
+        // Fuse shared-expert BF16 TP sum + routed-expert FP32 EP sum into one collective op.
+        var local = x;
+        local.defer_moe_reduce = true;
+        try runMoeRouted(local, s, m, rows, bi);
+        try runMoeShared(local, s, m, rows);
+        try x.tp.allReducePairedBf16F32(
+            x.k,
+            s,
+            x.sc.ref("s_out"),
+            rows * x.c.hidden,
+            x.sc.ref("lat_sum"),
+            rows * x.c.latent,
+            x.sc.ref("tp_send"),
+            x.sc.tp_send_bytes,
+            x.sc.ref("tp_recv"),
+            x.sc.tp_recv_bytes,
+        );
+        try runMoeRoutedExl3Finish(x, s, m, rows);
+        return;
+    }
     try runMoeRouted(x, s, m, rows, bi);
     try runMoeShared(x, s, m, rows);
 }

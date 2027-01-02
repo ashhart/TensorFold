@@ -51,6 +51,40 @@ pub fn validateGeometry(c: config.Config, rank: u32, world: u32) !void {
     }
 }
 
+/// Validate 128-aligned EXL3 block-diagonal FWHT sharding and EP expert partitioning for TP > 1.
+pub fn validateExl3Geometry(c: config.Config, rank: u32, world: u32) !void {
+    try validateGeometry(c, rank, world);
+    if (world == 1) return;
+    if (c.hidden < 128 or c.hidden % 128 != 0) return error.UnsupportedTpExl3;
+    if (c.num_gdp > 0) {
+        const dims = [_]u32{ c.gdpQDim(), c.gdpKDim(), c.gdpVDim(), c.gdpOutDim() };
+        for (dims) |dim| {
+            if (dim == 0 or dim % world != 0) return error.UnsupportedTpExl3;
+            const loc = dim / world;
+            if (loc < 128 or loc % 128 != 0) return error.UnsupportedTpExl3;
+        }
+    }
+    if (c.num_dsa > 0 or c.mtp != null) {
+        const q_dim = std.math.mul(u32, c.attn_heads, c.head_dim) catch return error.UnsupportedTpExl3;
+        const kv_dim = std.math.mul(u32, c.kv_heads, c.head_dim) catch return error.UnsupportedTpExl3;
+        if (q_dim == 0 or q_dim % world != 0) return error.UnsupportedTpExl3;
+        const q_loc = q_dim / world;
+        if (q_loc < 128 or q_loc % 128 != 0 or kv_dim < 128 or kv_dim % 128 != 0) {
+            return error.UnsupportedTpExl3;
+        }
+    }
+    if (c.num_dense_ffn > 0) {
+        const di_loc = c.dense_inter / world;
+        if (di_loc < 128 or di_loc % 128 != 0) return error.UnsupportedTpExl3;
+    }
+    if (c.num_moe > 0 or c.mtp != null) {
+        const mi_loc = c.moe_inter / world;
+        if (mi_loc < 128 or mi_loc % 128 != 0 or c.latent < 128 or c.latent % 128 != 0 or c.experts < world) {
+            return error.UnsupportedTpExl3;
+        }
+    }
+}
+
 fn roceFits(g: *const cuda.tp_group.Group, bytes: usize) bool {
     if (g.fast) |f| return f.fits(bytes);
     if (g.multi) |m| return m.fits(m.ctx, bytes);
@@ -431,4 +465,34 @@ test "tp: allowsGraphMoeOverlap enables single-GPU and RoCE TP while guarding NC
     g.multi = @as(cuda.tp_group.Multi, undefined);
     try t.expect(tp_nccl.usesRoce());
     try t.expect(tp_nccl.allowsGraphMoeOverlap());
+}
+
+test "tp: validateExl3Geometry accepts Nano/Flash TP=2 and rejects misaligned EXL3 shapes" {
+    const t = std.testing;
+    const nano = config.Config{};
+    try validateExl3Geometry(nano, 0, 2);
+    try validateExl3Geometry(nano, 1, 2);
+
+    var flash = nano;
+    flash.hidden = 5632;
+    flash.gdp_heads = 40;
+    flash.attn_heads = 32;
+    flash.dense_inter = 16384;
+    flash.moe_inter = 4096;
+    flash.latent = 1536;
+    flash.experts = 256;
+    try validateExl3Geometry(flash, 0, 2);
+    try validateExl3Geometry(flash, 1, 2);
+
+    var bad_hidden = nano;
+    bad_hidden.hidden = 3136;
+    try t.expectError(error.UnsupportedTpExl3, validateExl3Geometry(bad_hidden, 0, 2));
+
+    var bad_latent = nano;
+    bad_latent.latent = 192;
+    try t.expectError(error.UnsupportedTpExl3, validateExl3Geometry(bad_latent, 0, 2));
+
+    var bad_experts = nano;
+    bad_experts.experts = 1;
+    try t.expectError(error.UnsupportedTpExl3, validateExl3Geometry(bad_experts, 0, 2));
 }
