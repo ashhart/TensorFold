@@ -60,6 +60,7 @@ pub const Job = struct {
     fell_back: bool = false, // its saved prefix's restore fallback is counted (once a request)
     backlog: @import("lane_host_backlog.zig").Watch = .{}, // a slow reader's hold on its stream (engine thread only)
     memory_snap: ?*anyopaque = null, // Folded Memory Weights v3 transient Snap (freed on job finish)
+    mongrel_kv_snap: ?*anyopaque = null, // Mindfall MongrelKV transient Snap (freed on job finish; never unfolds on restore error)
     memory_prompt: []u32 = &.{}, // [M virtual prefix zeros ++ stripped user prompt] (gpa-owned)
     memory_refused: bool = false, // its memory prefix could not be restored: it runs its own prompt instead
     memory_version: ?u64 = null, // the published memory version its routing saw, which its reply reports
@@ -116,15 +117,22 @@ pub const Job = struct {
         return if (job.scoped) |x| x.store else null;
     }
 
-    /// #2349: a scoped job whose handed-over state failed to restore. It fails; a fresh prefill never stands in.
+    /// Scoped or MongrelKV job whose state failed to restore; fails closed with no fresh-prefill fallback.
     pub fn refusesHandover(job: *Job) bool {
-        if (job.request.scope == 0 or !job.stream.reuse_failed) return false;
+        if (!job.stream.reuse_failed) return false;
+        if (job.mongrel_kv_snap != null or job.request.mongrel_kv != null) return true;
+        if (job.request.scope == 0) return false;
         job.handover_refused = true;
         if (job.scoped) |x| x.lost = true; // later requests in this scope fail too, none prefills in its place
         return true;
     }
 
     pub const refused_reason = "handover_not_loaded: the handed-over state failed to restore, so no fresh prefill stands in for it";
+    pub const mongrel_kv_refused_reason = "mongrel_kv: backend refused state hydration, so no cold-prefill fallback stands in for it";
+
+    pub fn refusedReason(job: *const Job) []const u8 {
+        return if (job.mongrel_kv_snap != null or job.request.mongrel_kv != null) mongrel_kv_refused_reason else refused_reason;
+    }
 
     /// The backend's prompt pass stands at a mark: the cache keeps the stream's state there.
     pub fn kept(ptr: *anyopaque, s: *lanes.Stream, at: u32) void {
@@ -202,7 +210,7 @@ pub const Job = struct {
 
     /// Queue for filling: return its kept state to the store until its first call, leaving none pinned.
     pub fn lending(job: *Job) *Job {
-        if (job.request.scope != 0) return job; // #2349: a scoped job keeps its borrow, so no lookup again finds a shorter state
+        if (job.request.scope != 0 or job.request.mongrel_kv != null) return job; // keep borrow pinned so hydration/base_saved never evicts
         job.dropMaterialized();
         const e = job.entry orelse return job;
         const store = job.host.cache orelse return job;

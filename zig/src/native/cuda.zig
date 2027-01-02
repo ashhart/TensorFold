@@ -6,7 +6,6 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const nemotron = @import("nemotron");
 const family_memory = @import("cuda_family_memory.zig");
-const pool = family_memory.pool;
 const family_options = @import("cuda_options.zig");
 pub const follow = @import("cuda_follow.zig").follow;
 const lfm2 = @import("lfm2.zig");
@@ -90,6 +89,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     startup_phase: @import("cuda_startup_phase.zig").Hook = null,
     recording: ?*record.Recording = null, // --record: the recorder in front of the family's backend
     witness: ?*cuda_witness.Witness = null, // --execution-witness on its first path, closed before the family
+    mongrel_kv: ?api.MongrelKvController = null, // Mindfall MongrelKV native state hydrator (when family supports it)
     served: drafted.Served = .{ .backend = undefined, .facts = .{}, .stream_bytes = 0 }, // the family's backend, wrapped with --drafter's draft model when given
     fn followFamily(p: *anyopaque) anyerror!void {
         const h: *Host = @ptrCast(@alignCast(p));
@@ -460,8 +460,9 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     h.kv_count = if (admit != null and paged != null) kv_pages.ledgerPool(F, loaded) else null;
     const bench = if (@hasDecl(F, "benchmark")) F.benchmark(loaded.ctx) else api.Benchmark{ .ranks = 1 };
     h.witness = cuda_witness.bound(F, witness, loaded, &g.ctx, .{ @intCast(window), @intCast(streams), @intCast(segments) });
+    h.mongrel_kv = @import("cuda_mongrelkv.zig").controller(F, Host, h);
     const readouts: ?lanes.readout.Info = if (@hasField(@TypeOf(loaded), "readouts")) loaded.readouts else null;
-    try h.serve(io, served.facts, loaded.rows, familyInfo(F, .{
+    try h.serve(io, served.facts, loaded.rows, @import("cuda_family_info.zig").familyInfo(F, .{
         .benchmark_ranks = bench.ranks,
         .benchmark_group = bench.group,
         .lanes = streams,
@@ -503,7 +504,6 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h, .halt = Host.halt };
 }
 const toGib = family_memory.toGib;
-const familyInfo = @import("cuda_family_info.zig").familyInfo;
 test {
     _ = @import("cuda_qwen_host_test.zig");
     _ = @import("cuda_plan.zig"); // the switch's non-loading plan and its own shape/vision tests

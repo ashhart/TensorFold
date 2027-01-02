@@ -4,6 +4,11 @@
     .fingerprint = 0xb6dc5a482d53980a, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
+        .mongrelkv = .{
+            .url = "git+https://github.com/visorcraft/MongrelKV.git#32055651dee1cbd1549d876656e5ef5a449c1d42",
+            .hash = "N-V-__8AABr0KADcLwudyt8oZ6O2lFmq1zBjG46v5PyoVxZJ",
+            .lazy = true,
+        },
         // Optional companion package (ashhart/tf-myelin): fetched ONLY on explicit `-Dmyelin=true`
         // without `-Dmyelin-path=<dir>`. Update URL and hash when ashhart/tf-myelin is tagged.
         .tf_myelin = .{

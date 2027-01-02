@@ -11,7 +11,7 @@ const Value = json.Value;
 const Cx = errors.Cx;
 const Allocator = std.mem.Allocator;
 /// Fields a chat completion reads as they are: OpenAI's and this server's own.
-const passed = [_][]const u8{ "model", "temperature", "top_p", "top_k", "min_p", "repetition_penalty", "seed", "stream", "parallel_tool_calls", "stop", "draft", "thinking_budget", "ignore_eos", "priority", "return_token_ids", "return_progress", "chat_template_kwargs", "grammar_budget", "cache_salt", "keep_seconds", "wsp" };
+const passed = [_][]const u8{ "model", "temperature", "top_p", "top_k", "min_p", "repetition_penalty", "seed", "stream", "parallel_tool_calls", "stop", "draft", "thinking_budget", "ignore_eos", "priority", "return_token_ids", "return_progress", "chat_template_kwargs", "grammar_budget", "cache_salt", "keep_seconds", "wsp", "mongrel_kv" };
 const refused = [_][2][]const u8{
     .{ "conversation", "conversations are not supported: send previous_response_id or the items" },
     .{ "prompt", "prompt templates are not supported: send input and instructions" },
@@ -440,6 +440,7 @@ pub fn translateMode(cx: *Cx, body: Value, history: anytype, strict: bool) error
     const reasoning: Value = if (reasoning_raw != null and reasoning_raw.?.truthy()) reasoning_raw.? else .{ .object = try json.newObject(a) };
     if (reasoning != .object) return cx.refuse("reasoning must be an object");
     if (reasoning.field("effort")) |e| try chat.put(a, "reasoning_effort", e);
+    if (body.field("mongrel_kv") != null and reasoning_raw != null and reasoning_raw.? != .null) try chat.put(a, "reasoning", reasoning_raw.?);
     const rf = try format(cx, body.get("text"));
     if (rf) |f| try chat.put(a, "response_format", f);
     const echo = try json.newObject(a);

@@ -99,6 +99,15 @@ pub const Args = struct {
     idle_unload: i64 = 0,
     /// --allow-switch NAME_OR_DIR, repeatable: the targets a switch may go to (the startup model is always one).
     allow_switch: []const []const u8 = &.{},
+    /// Opt-in Mindfall MongrelKV external memory page loading (all disabled by default).
+    mongrel_kv_dirs: []const []const u8 = &.{},
+    mongrel_kv_hmac_key_file: ?[]const u8 = null,
+    mongrel_kv_base_fingerprint: ?[]const u8 = null,
+    mongrel_kv_system_prompt_sha256: ?[]const u8 = null,
+    mongrel_kv_require_base_fingerprint: bool = false,
+    mongrel_kv_require_system_prompt_sha256: bool = false,
+    mongrel_kv_allow_inline: bool = false,
+    mongrel_kv_immutable_page_cache: bool = false,
     compact_auto: bool = false,
     compact_fraction: ?f64 = null,
     compact_keep: ?u32 = null,

@@ -239,6 +239,7 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/oecp/stats")) return oecp.stats(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/boot/progress") or std.mem.eql(u8, route, "/v1/status")) if (@import("core").boot_progress.active.load(.acquire)) |state| return @import("early_health.zig").respond(state, conn, a, @import("early_health.zig").now(srv.io));
     if (route.len == 0 or std.mem.eql(u8, route, "/health")) return status.health(srv, conn, a) catch {};
+    if (std.mem.eql(u8, route, "/props")) return status.props(srv, conn, a) catch {};
     if (videos.looksLike(conn.path)) {
         if (videos.path(conn.path)) |node| return videos.get(srv, conn, a, node);
         return videos.reject(conn, a);

@@ -35,7 +35,7 @@ pub const Prefix = struct {
 
     /// Binds a prepared prefix to the exact `chat.Input` and template switches that produced it.
     pub fn bind(input: chat.Input, thinking: bool, effort: ?[]const u8, cx: *const errors.Cx, prompt_ids: []const u32, capture: prompt_mod.WarmCapture, sys: prompt_mod.SystemPrefix, rewind_len: usize, has_media: bool, prompt_cache: bool) Prefix {
-        if (input.prompt != null or input.prefill or input.messages != .array) return .{};
+        if (input.mongrel_kv != null or input.prompt != null or input.prefill or input.messages != .array) return .{};
         return .{
             .prompt_ids = prompt_ids,
             .capture = capture,
@@ -148,7 +148,7 @@ pub fn replyWith(srv: *Server, input: chat.Input, message: Value, reasoning: ?[]
 
 /// Like `replyWith`, optionally reporting exact reuse statistics for differential tests.
 pub fn replyWithStats(srv: *Server, input: chat.Input, message: Value, reasoning: ?[]const u8, thinking: bool, effort: ?[]const u8, prompt_len: usize, structured: bool, cached: Prefix, stats: ?*Stats) void {
-    if (!srv.info.warm_turns or input.prompt != null or input.messages != .array) return;
+    if (!srv.info.warm_turns or input.mongrel_kv != null or input.prompt != null or input.messages != .array) return;
     if (structured and srv.info.structured_states == .own) return; // its next turn reads states this pass cannot keep
     start(srv, input, message, reasoning, thinking, effort, prompt_len, cached, stats) catch |e| log.line("next turn: no background prefill ({s})", .{@errorName(e)});
 }

@@ -65,6 +65,8 @@ pub const Config = struct {
     speech_lock: []const u8 = @import("gpu_turn.zig").path,
     prompt_seed: bool = false, // --prompt-seed: historical prompt-keyed sampling when a request omits its seed
     cache_salt_per_key: bool = false, // --cache-salt-per-key: the matched API key salts each request's prompt cache
+    /// Opt-in Mindfall MongrelKV external memory page policy (disabled by default; zero overhead when off).
+    mongrel_kv: @import("mongrelkv").Config = .{},
     /// TENSORFOLD_REQUEST_LOG: where chat and completion bodies are appended; null: nowhere.
     request_log: ?[]const u8 = null,
     /// TENSORFOLD_REQUEST_LOG_REPLIES=1: each finished reply is appended beside its request; default 0.

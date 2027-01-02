@@ -232,7 +232,7 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
         if (s != .bool) return cx.refuse("stream must be a boolean");
         try chat.put(a, "stream", s);
     }
-    for ([_][]const u8{ "temperature", "top_p", "top_k", "repetition_penalty", "cache_salt", "keep_seconds", "wsp" }) |k| if (body.get(k)) |v| try chat.put(a, k, v);
+    for ([_][]const u8{ "temperature", "top_p", "top_k", "repetition_penalty", "cache_salt", "keep_seconds", "wsp", "mongrel_kv" }) |k| if (body.get(k)) |v| try chat.put(a, k, v);
     for ([_][]const u8{ "tool_loop_threshold", "tool_boilerplate_draft" }) |k| if (body.get(k)) |v| try chat.put(a, k, v);
     if (body.get("stop_sequences")) |stops| {
         const ok = stops == .array and for (stops.array) |s| {
@@ -302,8 +302,10 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
             try chat.put(a, "parallel_tool_calls", .{ .bool = !d.bool });
         }
     }
+    const mk_present = body.field("mongrel_kv") != null;
     const config = body.field("output_config") orelse Value{ .object = try json.newObject(a) };
     if (config != .object) return cx.refuse("output_config must be an object");
+    if (mk_present) if (body.field("output_config")) |raw_oc| try chat.put(a, "output_config", raw_oc);
     if (config.get("effort")) |e| {
         const known = e == .string and for (fields.efforts) |name| {
             if (std.mem.eql(u8, name, e.string)) break true;
@@ -323,6 +325,7 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
         try rf.put(a, "json_schema", .{ .object = js });
         try chat.put(a, "response_format", .{ .object = rf });
     }
+    if (mk_present) if (body.field("thinking")) |raw_th| try chat.put(a, "thinking", raw_th);
     const thinking = body.field("thinking") orelse blk: {
         const d = try json.newObject(a);
         try d.put(a, "type", .{ .string = "disabled" });
@@ -337,7 +340,7 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
     try kwargs.put(a, "enable_thinking", .{ .bool = enabled });
     if (keep_thinking_all) try kwargs.put(a, "clear_thinking", .{ .bool = false });
     try chat.put(a, "chat_template_kwargs", .{ .object = kwargs });
-    if (!enabled) try chat.put(a, "reasoning_effort", .{ .string = "none" });
+    if (!enabled and !(mk_present and chat.contains("reasoning_effort"))) try chat.put(a, "reasoning_effort", .{ .string = "none" });
     if (std.mem.eql(u8, t, "enabled")) {
         const budget = positiveInt(thinking.get("budget_tokens"));
         const limit = if (body.get("max_tokens")) |m| m.int64() orelse std.math.maxInt(i64) else 0;

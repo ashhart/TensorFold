@@ -10,12 +10,19 @@ const salt_key = @import("engine_api").cache_salt_key;
 /// The longest salt a request may send.
 pub const most = 1024;
 
-/// The request's ``cache_salt``: its keyed hash, or 0 when absent; a non-empty string of at most `most` bytes.
+/// Request `cache_salt` keyed hash (0 when absent); rejects NUL and hashes under the `"field"` HMAC domain.
 pub fn field(secret: *const Key, cx: *Cx, body: json.Value) errors.Refused!u64 {
     const v = body.field("cache_salt") orelse return 0;
     if (v != .string or v.string.len == 0 or v.string.len > most)
         return cx.fail(.request, "cache_salt must be a non-empty string of at most {d} bytes", .{most});
+    if (std.mem.indexOfScalar(u8, v.string, 0) != null)
+        return cx.refuse("cache_salt must not contain NUL bytes");
     return mix(secret, 0, "field", v.string);
+}
+
+/// Dedicated HMAC domain for validated MongrelKV salts (`mongrelkv:<64-hex>`), disjoint from caller salts.
+pub fn forMongrelKv(secret: *const Key, normative_salt: []const u8) u64 {
+    return mix(secret, 0, "mongrelkv", normative_salt);
 }
 
 /// --cache-salt-per-key: the salt mixed with the matched key's digest (no key matched: the salt as it is).

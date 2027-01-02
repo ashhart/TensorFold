@@ -88,6 +88,7 @@ fn validLabel(label: []const u8) bool {
 
 const listing = [_][]const u8{ "/models", "/v1/models", "/v1/voices", "/v1/audio/controls", "/v1/audio/decoders", "/api/tags", "/api/ps", "/api/version" };
 const reading = [_][]const u8{
+    "/props",
     "/v1/boot/progress",
     "/v1/status",
     "/memory",

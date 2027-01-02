@@ -185,7 +185,14 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     if (streamed and (fields.flag(body, "return_progress") orelse false) and (n > 1 or prompts.len > 0))
         return cx.refuse("return_progress cannot be served with n above 1 or a list of prompts");
     input.logprobs = logprobs;
-    input.cache_salt = try @import("cache_salt.zig").field(&srv.tool_ids, cx, body);
+    if (try @import("mongrelkv_http.zig").validate(srv, cx, raw, input.messages, is_chat, n, prompts.len)) |mk_val| {
+        input.mongrel_kv = mk_val.staged;
+        input.mongrel_kv_disable_cache_write = mk_val.disable_cache_write;
+        input.explicit_off = true;
+        input.cache_salt = @import("cache_salt.zig").forMongrelKv(&srv.tool_ids, mk_val.staged.saltSlice());
+    } else {
+        input.cache_salt = try @import("cache_salt.zig").field(&srv.tool_ids, cx, body);
+    }
     input.keep_seconds = try @import("keep_seconds.zig").field(srv.config.confidential_keep_seconds, cx, body);
     input.kept_probs = try @import("kept_probs.zig").asked(cx, body, logprobs);
     try @import("completion_echo.zig").plan(srv, cx, body, &input, !is_chat, streamed);

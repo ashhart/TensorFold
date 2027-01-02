@@ -276,3 +276,26 @@ test "Qwen4 shared prompt cache: decode-end save settles verified phase and rest
     try t.expect(!s3.reuse_failed);
     backend.release(&s3);
 }
+
+test "Qwen4 MongrelKV dropOwned retains snapshot instead of panicking or releasing on failed drain" {
+    var f = try support.Fixture.open();
+    defer f.close();
+    const backend = f.adapter.backend();
+    var s = try L.Stream.init(a, .{ .id = "mk-drop", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 4 });
+    defer s.deinit(a);
+    try backend.prefill(&s);
+    var hooks: Hooks = .{ .adapter = f.adapter };
+    defer hooks.reclaimDrained();
+    const family = hooks.snapshots();
+    const saved = try family.vtable.save(family.ptr, &s, 4);
+    const held_with_snap = f.b.held;
+    f.b.fail_drain = true;
+    hooks.dropOwned(saved);
+    try t.expectEqual(held_with_snap, f.b.held);
+    try t.expect(hooks.retained != null);
+    try t.expect(!f.e.healthy());
+    f.b.fail_drain = false;
+    try f.b.drain();
+    hooks.reclaimDrained();
+    try t.expect(f.b.held < held_with_snap);
+}

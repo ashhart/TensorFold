@@ -113,7 +113,7 @@ pub fn opening(comptime Lane: type, x: anytype, s: *Stream) !*Lane {
     var adopted = false;
     errdefer if (!adopted) for (adopt.items) |id| x.pool.?.release(id);
     const key = core.kv_prompts.cacheKey(s);
-    const pr = if (key != null and core.kv_prompts.cacheable(s)) x.prompts else null;
+    const pr = if (s.reuse.saved == null and key != null and core.kv_prompts.cacheable(s)) x.prompts else null;
     const imgs = if (pr != null) try core.kv_prompts.images(x.gpa, s.images) else &[_]core.kv_prompts.Image{};
     defer if (pr != null) x.gpa.free(imgs);
     const q: core.kv_prompts.Query = if (key) |k|

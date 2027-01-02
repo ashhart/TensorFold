@@ -74,5 +74,9 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             };
             l.a.destroy(snap);
         }
+        /// Drop a caller-owned snapshot (such as a MongrelKV hydration), retaining it on GPU drain failure.
+        pub fn dropOwned(h: *H, saved: *anyopaque) void {
+            drop(h, saved);
+        }
     };
 }

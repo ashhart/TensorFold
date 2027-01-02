@@ -52,7 +52,7 @@ pub fn pick(h: *LaneHost) ?Pick {
 pub fn refusal(h: *const LaneHost, job: *const Job) ?[]const u8 {
     const a = h.info_.admit orelse return null;
     const refuse = a.refuse orelse return null;
-    return refuse(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
+    return refuse(a.ctx, job.request.effectivePromptLen(), job.request.max_tokens);
 }
 
 /// First queued request that can never fit and why (null: none), before any pass or rank collective.
@@ -129,7 +129,7 @@ fn chooseSpfAt(h: *LaneHost, now: i96) ?usize {
             j.wait_reason = w;
             continue;
         }
-        const tokens: u32 = @intCast(@min(j.request.prompt.len, std.math.maxInt(u32)));
+        const tokens: u32 = j.request.effectivePromptLen();
         const rank = spf.Rank.queued(cfg, tokens, j.spf_wait_ticks, j.id);
         if (!alone and (h.info_.admit != null or priced) and !fits(h, j)) {
             j.wait_reason = room;
@@ -195,7 +195,7 @@ fn fits(h: *const LaneHost, job: *const Job) bool {
     if (ledger.priced(h)) return ledger.fits(h, job);
     const a = h.info_.admit.?;
     if (ledger.never(h, job) != null) return true; // past a whole class: it goes on, to its refusal by name
-    return a.fits(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens) and ledger.fitsClasses(h, job);
+    return a.fits(a.ctx, job.request.effectivePromptLen(), job.request.max_tokens) and ledger.fitsClasses(h, job);
 }
 
 /// The oldest eligible background job past the opt-in age that came before the ordinary head, else that head.
@@ -251,8 +251,8 @@ pub fn many(h: *LaneHost) bool {
         };
         took = true;
         const at = h.setup(job) orelse continue;
-        // a prompt-only job ends through `launch`: after `addStreams` nothing would complete it
-        if (h.startsAlone(job) or job.stream.promptOnly() or (h.core.fills() and !h.core.batchable(&job.stream))) { // long, image, resumed: filled
+        // prompt-only and MongrelKV jobs end through `launch` so completion and restore refusal run
+        if (job.request.mongrel_kv != null or h.startsAlone(job) or job.stream.promptOnly() or (h.core.fills() and !h.core.batchable(&job.stream))) { // long, image, resumed: filled
             _ = h.launch(job, at);
             continue;
         }
@@ -292,6 +292,10 @@ fn passes(h: *LaneHost, jobs: []const *Job, began: []const i96) error{OutOfMemor
     for (jobs, began, errs) |job, at, err| {
         if (err) |e| {
             _ = h.failedPass(job, e);
+            continue;
+        }
+        if (job.refusesHandover()) {
+            _ = h.drop(job, job.refusedReason());
             continue;
         }
         h.prefilled(job, at);

@@ -3,6 +3,7 @@ const std = @import("std");
 const lanes = @import("lanes");
 const Allocator = std.mem.Allocator;
 pub const profile = @import("profile");
+pub const mongrelkv = @import("mongrelkv");
 /// Memory-paced reads share the prompt cache's module owner.
 pub const paced_read = @import("paced_read.zig");
 pub const tfvideo = @import("tfvideo.zig");
@@ -191,6 +192,8 @@ pub const Info = struct {
     prefill_anchor: bool = false,
     prompt_cache: bool = false, // the engine keeps prompt states between requests, so ``prefilled`` counts restored tokens
     cache_salt: bool = false, // requests may carry cache_salt: the prompt cache goes by Request.cacheKey() (the lane host's), apart per salt
+    /// Mindfall MongrelKV architecture family supported by this engine (.none fails closed on all MongrelKV requests).
+    mongrel_kv_arch: mongrelkv.EngineArch = .none,
     confidential_keep: bool = false, // --confidential-keep-seconds wires a bound, a wipe and a per-key salt into its kept states
     /// Startup cache budget and the smallest state admitted by the family's existing keep plan.
     prompt_cache_capacity: ?PromptCacheCapacity = null,
@@ -339,6 +342,7 @@ pub const memory_api = @import("memory_api.zig");
 pub const MemoryOp = memory_api.MemoryOp;
 pub const MemoryResult = memory_api.MemoryResult;
 pub const MemoryController = memory_api.MemoryController;
+pub const MongrelKvController = memory_api.MongrelKvController;
 pub const MemorySnapHandle = memory_api.SnapHandle;
 pub const ImprintAskResult = enum { accepted, unsupported, refused };
 

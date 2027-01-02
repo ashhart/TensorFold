@@ -154,6 +154,7 @@ pub const Server = struct {
     recall: ?*api.recall_store.Store = null,
     witness: ?*@import("witness.zig").State = null, // serve owns GET /v1/execution/witness state; null: off
     image_cache: ?*@import("image_cache.zig").Cache = null, // --vision-image-cache-mib's prepared images; null when the flag is off
+    mk_cache: ?*@import("mongrelkv").RuntimeCache = null, // startup-cached HMAC key + base_fingerprint + digest/immutable LRU
     session_park: @import("session_park.zig").Registry = .{}, // TF_SESSION_AUTO_PARK_MS turn-boundary records
     hive: if (@import("myelin_build_options").enabled) ?*@import("tf_myelin_server").HiveRuntime else void = if (@import("myelin_build_options").enabled) null else {}, // the live Hive landscape the /v1/myelin/hive endpoints serve
     pub fn media(srv: *const Server) @import("messages.zig").Media { // late system role, think markers, efforts, the forced close
@@ -193,14 +194,44 @@ pub const Server = struct {
     fn initWithCacheKey(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store, cache_key: ?@import("ids.zig").Key) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         try @import("video_jobs.zig").validateLimits(config); // before a key is taken or a server is allocated
-        const tool_ids = if (config.tool_id_key) |key| key.take() else try @import("ids.zig").Key.random(io);
+        var eff_config = config;
+        var auto_bfp_owned: ?[]u8 = null;
+        defer if (auto_bfp_owned) |p| gpa.free(p);
+        if (eff_config.mongrel_kv.enabled() and eff_config.mongrel_kv.base_fingerprint_file == null and eff_config.model_dir.len > 0) {
+            auto_bfp_owned = try @import("mongrelkv").autoDiscoverBaseFingerprint(gpa, eff_config.model_dir);
+            if (auto_bfp_owned) |p| eff_config.mongrel_kv.base_fingerprint_file = p;
+        }
+        {
+            var mk_diag: @import("mongrelkv").Diag = .{};
+            @import("mongrelkv").validateStartupConfig(gpa, eff_config.mongrel_kv, &mk_diag) catch |err| {
+                if (mk_diag.len > 0) log.line("{s}", .{mk_diag.text()});
+                return err;
+            };
+        }
+        const tool_ids = if (eff_config.tool_id_key) |key| key.take() else try @import("ids.zig").Key.random(io);
         const cache_handle_key = cache_key orelse try @import("ids.zig").Key.random(io);
-        var slide = try slide_graph.Graph.open(gpa, io, config.slide_graph);
+        var slide = try slide_graph.Graph.open(gpa, io, eff_config.slide_graph);
         errdefer slide.deinit();
         const srv = try gpa.create(Server);
-        srv.* = .{ .tool_ids = tool_ids, .cache_handle_key = cache_handle_key, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa } };
+        srv.* = .{ .tool_ids = tool_ids, .cache_handle_key = cache_handle_key, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = eff_config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = eff_config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa } };
         slide = .{ .gpa = gpa, .io = io, .path = null, .arena = .init(gpa), .model_arena = .init(gpa) }; // moved to srv
         errdefer srv.deinit(); // a later step's failure stops the keepalive before the caller closes the engine
+        if (auto_bfp_owned) |p| {
+            srv.config.mongrel_kv.base_fingerprint_file = try srv.arena.allocator().dupe(u8, p);
+        }
+        if (srv.config.mongrel_kv.enabled() and @import("mongrelkv").build_enabled) {
+            var mk_diag: @import("mongrelkv").Diag = .{};
+            const cache_ptr = try gpa.create(@import("mongrelkv").RuntimeCache);
+            var owned = false;
+            errdefer if (!owned) gpa.destroy(cache_ptr);
+            cache_ptr.* = @import("mongrelkv").RuntimeCache.init(gpa, srv.config.mongrel_kv, &mk_diag) catch |err| {
+                if (mk_diag.len > 0) log.line("{s}", .{mk_diag.text()});
+                return err;
+            };
+            srv.mk_cache = cache_ptr;
+            owned = true;
+            srv.config.mongrel_kv = cache_ptr.applyToConfig(srv.config.mongrel_kv);
+        }
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
         if (comptime @import("myelin_build_options").enabled) srv.hive = try @import("tf_myelin_server").HiveRuntime.init(gpa, io); // its Hive console
         try srv.video_jobs.setLimits(config);
@@ -257,6 +288,11 @@ pub const Server = struct {
         if (srv.cortheon) |c| c.deinit();
         srv.prompt_memo.deinit();
         if (srv.image_cache) |c| c.destroy();
+        if (srv.mk_cache) |c| {
+            c.deinit();
+            srv.gpa.destroy(c);
+            srv.mk_cache = null;
+        }
         @import("session_park_live.zig").deinit(srv); // queued asks keep the engine's own reference
         srv.gpa.destroy(srv);
     }

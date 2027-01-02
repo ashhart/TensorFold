@@ -15,6 +15,7 @@ pub fn wire(b: *std.Build) void {
     var tfimage_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
     var w: Walk = .{ .b = b, .seen_steps = &seen_steps, .seen_mods = &seen_mods, .per_target = &per_target, .memory_targets = &memory_targets, .asd_targets = &asd_targets, .diet_targets = &diet_targets, .pack_cores = &pack_cores, .qwen4_utq_cores = &qwen4_utq_cores, .qwen4_utq_families = &qwen4_utq_families, .tfimage_targets = &tfimage_targets };
     for (b.top_level_steps.values()) |top| w.step(&top.step);
+    @import("mongrelkv.zig").wire(b);
 }
 
 const Walk = struct {

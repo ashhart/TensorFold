@@ -12,6 +12,7 @@ pub const Ask = struct {
 pub const Queue = struct {
     asks: std.ArrayList(*Ask) = .empty,
     answered: std.Io.Condition = .init,
+    mongrel_kv: ?api.MongrelKvController = null, // Mindfall MongrelKV hydration controller (engine thread only)
 };
 
 /// Whether a server builds a memory holder at all: only `--slide` with a checkpoint folder (a saved bank alone never).

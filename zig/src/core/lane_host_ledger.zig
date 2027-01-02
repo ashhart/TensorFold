@@ -57,7 +57,7 @@ pub fn uncount(h: *LaneHost) void {
 /// What `job`'s caches cost at most (the family's price for its prompt and reply).
 fn cost(h: *const LaneHost, job: *const Job) u64 {
     const l = h.info_.ledger.?;
-    return l.cost(l.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
+    return l.cost(l.ctx, job.request.effectivePromptLen(), job.request.max_tokens);
 }
 
 /// Whether `job` fits beside what admitted jobs hold now; the caller holds the lock.
@@ -113,7 +113,7 @@ pub fn need(h: *const LaneHost, job: *const Job) ?classes.Need {
     const a = h.info_.admit orelse return null;
     const f = a.need orelse return null;
     if (h.kv == null or h.kv.?.pool == null) return null;
-    return f(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
+    return f(a.ctx, job.request.effectivePromptLen(), job.request.max_tokens);
 }
 
 /// Whether `job`'s pages fit now in each class it takes from (true without Admit.need); the caller holds the lock.

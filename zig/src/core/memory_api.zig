@@ -111,3 +111,18 @@ pub const MemoryController = struct {
     exec: *const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult,
     version: ?*const fn (ctx: *anyopaque) u64 = null, // the published memory version a request routes against
 };
+
+/// Engine-thread Mindfall MongrelKV hydration controller (two-phase atomic staging; fail-closed on error).
+pub const MongrelKvController = struct {
+    ctx: *anyopaque,
+    arch: @import("mongrelkv").EngineArch = .none,
+    stageAndBuild: *const fn (ctx: *anyopaque, staged: *const @import("mongrelkv").StagedPage) anyerror!SnapHandle,
+    /// Optional Issue 4 partial-overlap slice-injection hook atop an isolated salted base snapshot.
+    stageAndBuildSlice: ?*const fn (
+        ctx: *anyopaque,
+        staged: *const @import("mongrelkv").StagedPage,
+        base_saved: *anyopaque,
+        plan: @import("mongrelkv").MkkvOverlapPlan,
+    ) anyerror!SnapHandle = null,
+    dropSnap: *const fn (ctx: *anyopaque, snap: *anyopaque) void,
+};

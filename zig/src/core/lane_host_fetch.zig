@@ -115,7 +115,15 @@ fn readKey(h: *LaneHost, store: *pc.Store, q: *const api.Request) []const u32 {
 
 /// A request the host's lookup keys by its tokens alone (no pictures), as `lane_stream.open` looks it up.
 fn keyed(r: *const api.Request) bool {
-    return r.scope == 0 and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and r.images.len == 0 and r.audios.len == 0 and r.cacheKey().len > 0;
+    return r.scope == 0 and r.mongrel_kv == null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and r.images.len == 0 and r.audios.len == 0 and r.cacheKey().len > 0;
+}
+
+test "mongrelkv: disk fetch skips requests with staged MongrelKV state" {
+    const staged: api.mongrelkv.StagedPage = .{ .format = .mkkv, .payload = .{ .mkkv = .{ .n_tokens = 4 } }, .n_tokens = 4 };
+    const plain: api.Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 4 };
+    const with_mk: api.Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 4, .mongrel_kv = &staged };
+    try std.testing.expect(keyed(&plain));
+    try std.testing.expect(!keyed(&with_mk));
 }
 
 /// A read finished: the engine thread, perhaps idle with every queued request waiting, looks again.

@@ -14,6 +14,8 @@ const kv = @import("core").kv_pool;
 const shared = @import("cuda_shared.zig");
 const dfl = @import("cuda_dflash.zig");
 const vonly = @import("cuda_vonly.zig");
+const core = @import("core");
+pub const mongrel_kv = @import("cuda_mongrelkv.zig");
 
 /// The registry's entry for one model_type: gemma4_unified (12B) or gemma4 (31B).
 pub fn Family(comptime name: []const u8) type {
@@ -47,6 +49,11 @@ pub fn Family(comptime name: []const u8) type {
         pub const snap_restore = native.snap_restore;
         pub const snap_drop = native.snap_drop;
         pub const explain = native.explain;
+        pub const mongrel_kv_arch: core.mongrelkv.EngineArch = .gemma4;
+        pub const mongrelKvSupported = native.mongrelKvSupported;
+        pub const mongrelKvStage = native.mongrelKvStage;
+        pub const mongrelKvStageSlice = native.mongrelKvStageSlice;
+        pub const mongrelKvDrop = native.mongrelKvDrop;
     };
 }
 
@@ -72,7 +79,7 @@ pub const Loaded = struct {
     vision: ?*cv.Vision = null,
 };
 
-const Owned = struct { gpa: std.mem.Allocator, w: wts.Weights, k: kern.Kernels, s: cuda.Stream, m: fwd.Model, gb: be.Gemma, v: ?*cv.Vision = null, room: ?Room = null };
+const Owned = struct { gpa: std.mem.Allocator, w: wts.Weights, k: kern.Kernels, s: cuda.Stream, m: fwd.Model, gb: be.Gemma, mk_state: mongrel_kv.State, v: ?*cv.Vision = null, room: ?Room = null };
 
 /// Streams to allocate in `room`: as asked, else (auto) the most that fit; a fixed count past them or a round refuses.
 fn fit(room: u64, asked: u32, fixed: bool, plan: anytype) !usize {
@@ -140,7 +147,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     const v_only = try vonly.gate(gpa, io, dir, paged, kv_share, o.drafts and o.drafter != null, o.learn_conversations);
     const own = try gpa.create(Owned);
     errdefer gpa.destroy(own);
-    own.* = .{ .gpa = gpa, .w = undefined, .k = undefined, .s = undefined, .m = undefined, .gb = undefined };
+    own.* = .{ .gpa = gpa, .w = undefined, .k = undefined, .s = undefined, .m = undefined, .gb = undefined, .mk_state = mongrel_kv.State.init(gpa, mongrel_kv.default_hydrated_cache_bytes, mongrel_kv.default_hydrated_cache_entries) };
     own.k = try kern.Kernels.load(ctx);
     errdefer own.k.deinit();
     if (paged) try own.k.win.loadPages(ctx.d);
@@ -256,6 +263,27 @@ pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
     gemma(ptr).dropState(@ptrCast(@alignCast(saved)));
 }
 
+pub fn mongrelKvSupported(p: *anyopaque) bool {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    return !own.m.v_only and own.gb.keeper == null and own.gb.relocated == null and
+        own.m.geo.sliding_kv_heads == own.m.geo.global_kv_heads;
+}
+
+pub fn mongrelKvStage(p: *anyopaque, page: *const core.mongrelkv.StagedPage) anyerror!mongrel_kv.Handle {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    return mongrel_kv.stageAndBuild(own.gpa, &own.m, &own.gb, own.s, &own.mk_state, page);
+}
+
+pub fn mongrelKvStageSlice(p: *anyopaque, page: *const core.mongrelkv.StagedPage, base_saved: *anyopaque, plan: core.mongrelkv.MkkvOverlapPlan) anyerror!mongrel_kv.Handle {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    return mongrel_kv.stageAndBuildSlice(own.gpa, &own.m, &own.gb, own.s, &own.mk_state, page, base_saved, plan);
+}
+
+pub fn mongrelKvDrop(p: *anyopaque, saved: *anyopaque) void {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    mongrel_kv.dropSnap(&own.mk_state, &own.gb, saved);
+}
+
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.SharedCacheOwnersNotServed => "TF_KV_SHARE: Gemma shared-layer cache owners are not served by this page adapter; unset TF_KV_SHARE",
@@ -331,6 +359,7 @@ fn reserveNone(_: *anyopaque, _: u32) anyerror!void {}
 
 fn release(p: *anyopaque) void {
     const own: *Owned = @ptrCast(@alignCast(p));
+    own.mk_state.deinit(&own.gb);
     own.gb.deinit();
     if (own.v) |v| {
         v.deinit();

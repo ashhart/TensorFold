@@ -85,6 +85,10 @@ pub const Input = struct {
     /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
     prefill: bool = false,
     session_id: ?[]const u8 = null, // the body's "session_id" (session_park_live.zig)
+    /// Validated Mindfall MongrelKV staged page (arena-owned; null for all standard requests).
+    mongrel_kv: ?*const @import("mongrelkv").StagedPage = null,
+    /// True for sparse-SWA MKKV pages so kept states are never written into the shared prefix cache.
+    mongrel_kv_disable_cache_write: bool = false,
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
     pub fn promptRows(input: Input) ?u8 {
@@ -354,11 +358,12 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         input.prompt = .{ .ids = pending.?.revision.manifest.prompt };
     }
     // a continued final message thinks only when the request turns thinking on: the server's default is off for it
-    const thinking = input.prompt == null and (fields_mod.flag(f, "enable_thinking") orelse (srv.config.enable_thinking and !input.prefill));
+    const mk_active = input.mongrel_kv != null;
+    const thinking = !mk_active and input.prompt == null and (fields_mod.flag(f, "enable_thinking") orelse (srv.config.enable_thinking and !input.prefill));
     const instruct = input.prompt == null and !thinking and !input.own; // a client's chat with thinking off may take --instruct-sampling's set
-    const reasoning = (thinking or (srv.markers.optional and input.prompt == null)) and srv.info.capability(.reasoning) and (srv.text.vtable.format != .kimi or input.prompt == null); // the prompt renders `thinking`; the reply reads `reasoning`
-    const asked = if (f.get("reasoning_effort")) |e| (if (e == .string) e.string else null) else null;
-    const effort = srv.effortFor(asked);
+    const reasoning = !mk_active and (thinking or (srv.markers.optional and input.prompt == null)) and srv.info.capability(.reasoning) and (srv.text.vtable.format != .kimi or input.prompt == null); // the prompt renders `thinking`; the reply reads `reasoning`
+    const asked = if (mk_active) null else if (f.get("reasoning_effort")) |e| (if (e == .string) e.string else null) else null;
+    const effort = if (mk_active) null else srv.effortFor(asked);
     cx.named_effort = if (input.prompt == null) fields_mod.namedEffort(asked, srv.effort_levels) else null; // a raw prompt has no template
     cx.clear_thinking = fields_mod.flag(f, "clear_thinking");
     cx.template_fields = f;
@@ -369,7 +374,11 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     if (gone.check()) return error.Cancelled;
     if (rendered.ids.len == 0) return cx.refuse("rendered prompt is empty");
     const window: i64 = srv.info.context_window;
-    const n: i64 = @intCast(rendered.ids.len);
+    const mk_prefix: i64 = if (input.mongrel_kv) |mk_st|
+        @as(i64, mk_st.pos_offset) + @as(i64, mk_st.n_tokens)
+    else
+        0;
+    const n: i64 = @as(i64, @intCast(rendered.ids.len)) + mk_prefix;
     if (window > 0) {
         const room = window - n;
         if (room < 1) return cx.fail(.context_length, "{s} {d} tokens{s}, but the rendered prompt has {d} tokens and leaves no room for a reply, which exceeds the context window. Compact or shorten the conversation.", .{ errors.context_limit, window, if (srv.info.capability(.context_fitted)) ", the most this server's memory budget fits" else "", n });
@@ -389,7 +398,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     var sampling = try srv.resolveChoiceSampling(cx, f, input.temperature, rendered.ids, instruct, input.choice_seed);
     if (sampling) |*s| s.seed = @import("choices.zig").seedOf(s.seed, input.choice); // choice 0: the seed as is
     const draft_field = f.get("draft");
-    const drafts = srv.config.use_drafts and !(draft_field != null and draft_field.? == .bool and !draft_field.?.bool);
+    const drafts = !mk_active and srv.config.use_drafts and !(draft_field != null and draft_field.? == .bool and !draft_field.?.bool);
     const patterns = if (prewarm and drafts and input.tools.len > 0) blk: {
         const module = @import("tool_boilerplate_draft.zig");
         const draft = try a.create(module.Draft);
@@ -425,6 +434,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         .audios = rendered.audios,
         .cache_key = rendered.cache_key,
         .scope = input.scope,
+        .mongrel_kv = input.mongrel_kv,
+        .mongrel_kv_disable_cache_write = input.mongrel_kv_disable_cache_write,
     };
     // the latest user turn as a memory query, only for an engine serving learning: off, no extra encode
     if (srv.info.folded_memory and input.prompt == null and !background and !input.own) {
@@ -440,7 +451,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         }
     }
     const salt = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt;
-    if (salt != 0) request.cache_key = try @import("cache_salt.zig").key(srv, cx, request.cacheKey(), salt);
+    if (salt != 0 and (!mk_active or srv.info.cache_salt)) request.cache_key = try @import("cache_salt.zig").key(srv, cx, request.cacheKey(), salt);
     request.salted = salt != 0;
     request.cache_salt = salt;
     request.keep_s = input.keep_seconds;
@@ -528,7 +539,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (gen.incremental != null) {
         request.stop = null;
     } else if (stops_opt.strings.len > 0) request.stop = .{ .ctx = &stop_hook, .check = StopHook.check };
-    @import("session_park_live.zig").admit(srv, input.session_id, &request); // a parked session's state first
+    if (input.mongrel_kv == null) @import("session_park_live.zig").admit(srv, input.session_id, &request); // a parked session's state first
     srv.engine.submit(id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| return switch (e) {
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),
         error.Closed => refusals.count(srv, .engine_unavailable, cx.wait(wait.engine_unavailable, "the engine is unavailable; retry after it restarts", .{})),
@@ -564,7 +575,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     }
     if (input.workspace) |call| if (call.revision) |revision| try workspace.metadata(a, &reply, revision);
     reply.warm_prefix = prepared.warm_prefix;
-    @import("session_park_live.zig").turnEnd(srv, input.session_id, &request, reply.finish_reason);
+    if (input.mongrel_kv == null) @import("session_park_live.zig").turnEnd(srv, input.session_id, &request, reply.finish_reason);
     return reply;
 }
 

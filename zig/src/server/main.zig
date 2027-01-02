@@ -35,7 +35,7 @@ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--early-h
     " [--vision] [--vision-urls] [--vision-pdf] [--vision-max-images N] [--vision-max-videos N] [--vision-image-tokens N] [--vision-image-share {request,fixed}] [--vision-video-tokens N] [--vision-image-cache-mib N] [--vision-max-side PX] [--vision-max-pixels PX] [--vision-max-image-bytes BYTES]" ++
     " [--context CONTEXT] [--profile stable] [--speed-up SETTINGS] [--prompt-cache-gib PROMPT_CACHE_GIB] [--prompt-cache-disk DIR]" ++
     " [--workspace DIR --workspace-state DIR]" ++
-    " [--prompt-cache-over-cap] [--cache-salt-per-key] [--learn] [--learn-dir LEARN_DIR] [--learn-gib LEARN_GIB] [--learn-reclaim-others]" ++
+    " [--prompt-cache-over-cap] [--cache-salt-per-key] [--enable-mongrel-kv-dir DIR] [--mongrel-kv-hmac-key-file FILE] [--mongrel-kv-base-fingerprint FILE] [--mongrel-kv-system-prompt-sha256 HEX] [--mongrel-kv-require-base-fingerprint] [--mongrel-kv-require-system-prompt-sha256] [--mongrel-kv-allow-inline] [--mongrel-kv-immutable-page-cache] [--learn] [--learn-dir LEARN_DIR] [--learn-gib LEARN_GIB] [--learn-reclaim-others]" ++
     " [--learn-conversations] [--handover] [--learn-daily-gib LEARN_DAILY_GIB] [--spill-max-age DAYS] [--recall] [--recall-dir RECALL_DIR]" ++
     " [--recall-gib RECALL_GIB] [--recall-read-only] [--max-tokens MAX_TOKENS]" ++
     " [--temperature TEMPERATURE] [--top-p TOP_P] [--top-k TOP_K] [--min-p MIN_P] [--prompt-seed]" ++

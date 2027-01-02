@@ -71,6 +71,7 @@ pub fn bootHostTests(b: *std.Build, all: *std.Build.Step) void {
     const run = b.addRunArtifact(tests);
     b.step("test-server-boot-host", "Boot work a plain serve leaves out, without a GPU or a checkpoint").dependOn(&run.step);
     all.dependOn(&run.step);
+    @import("mongrelkv.zig").steps(b, all);
 }
 
 /// --confidential's loader policy over Level Zero: XPU discovery and initialization ask it before any open.
