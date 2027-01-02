@@ -121,19 +121,6 @@ __device__ __forceinline__ float tfq4_dot16_e8p(
     return __fadd_rn(tfq4_dot8<0>(w0a, w0b, xv0, 0.0f, 0u), tfq4_dot8<0>(w1a, w1b, xv1, 0.0f, 0u));
 }
 
-__device__ __forceinline__ void tfq4_dot1_acc_coherent(
-    __half2 q0a, __half2 q0b, __half2 q1a, __half2 q1b,
-    const __half* xr, uint32_t cb, float& b0, float& b1
-) {
-    uint2 raw = *reinterpret_cast<const uint2*>(xr + cb);
-    __half2 xa = tfq3_u32_to_h2(raw.x), xb = tfq3_u32_to_h2(raw.y);
-    float2 fa = __half22float2(xa), fb = __half22float2(xb);
-    float2 g0a = __half22float2(q0a), g0b = __half22float2(q0b);
-    float2 g1a = __half22float2(q1a), g1b = __half22float2(q1b);
-    b0 = fmaf(g0a.x, fa.x, fmaf(g0a.y, fa.y, fmaf(g0b.x, fb.x, fmaf(g0b.y, fb.y, b0))));
-    b1 = fmaf(g1a.x, fa.x, fmaf(g1a.y, fa.y, fmaf(g1b.x, fb.x, fmaf(g1b.y, fb.y, b1))));
-}
-
 template <uint32_t BITS>
 __device__ __forceinline__ void tfq4_mv_range1_coherent(
     const uint32_t* __restrict__ w_base, const __half* __restrict__ sc_base,
@@ -152,10 +139,10 @@ __device__ __forceinline__ void tfq4_mv_range1_coherent(
             for (uint32_t h = 0u; h < 2u; ++h) {
                 uint4 v = tf_common::ld_nc_evict_first(&w4[(bc * 2u + h) * 32u + lane]);
                 uint32_t ch = cb + (h << 6);
-                tfq3_q8_4b(st, v.x, T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, ch +  0u, ba0, ba1);
-                tfq3_q8_4b(st, v.y, T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, ch + 16u, ba0, ba1);
-                tfq3_q8_4b(st, v.z, T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, ch + 32u, ba0, ba1);
-                tfq3_q8_4b(st, v.w, T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, ch + 48u, ba0, ba1);
+                tfq3_q8_4b(st, v.x, T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, ch +  0u, ba0, ba1);
+                tfq3_q8_4b(st, v.y, T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, ch + 16u, ba0, ba1);
+                tfq3_q8_4b(st, v.z, T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, ch + 32u, ba0, ba1);
+                tfq3_q8_4b(st, v.w, T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, ch + 48u, ba0, ba1);
             }
         } else if constexpr (BITS == 3u) {
             for (uint32_t h = 0u; h < 2u; ++h) {
@@ -164,10 +151,10 @@ __device__ __forceinline__ void tfq4_mv_range1_coherent(
                 uint32_t a1 = tf_common::ld_nc_evict_first32(&blk[32]);
                 uint32_t a2 = tf_common::ld_nc_evict_first32(&blk[64]);
                 uint32_t cb = (bc << 7) + (h << 6) + static_cast<uint32_t>(home.x);
-                tfq3_q8_3b(st, a0 >> 8,                               T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb +  0u, ba0, ba1);
-                tfq3_q8_3b(st, ((a0 << 16) | (a1 >> 16)) & 0xFFFFFFu, T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb + 16u, ba0, ba1);
-                tfq3_q8_3b(st, ((a1 <<  8) | (a2 >> 24)) & 0xFFFFFFu, T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb + 32u, ba0, ba1);
-                tfq3_q8_3b(st, a2 & 0xFFFFFFu,                        T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb + 48u, ba0, ba1);
+                tfq3_q8_3b(st, a0 >> 8,                               T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb +  0u, ba0, ba1);
+                tfq3_q8_3b(st, ((a0 << 16) | (a1 >> 16)) & 0xFFFFFFu, T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb + 16u, ba0, ba1);
+                tfq3_q8_3b(st, ((a1 <<  8) | (a2 >> 24)) & 0xFFFFFFu, T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb + 32u, ba0, ba1);
+                tfq3_q8_3b(st, a2 & 0xFFFFFFu,                        T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb + 48u, ba0, ba1);
             }
         } else {
             for (uint32_t h = 0u; h < 2u; ++h) {
@@ -178,10 +165,10 @@ __device__ __forceinline__ void tfq4_mv_range1_coherent(
                 uint32_t w3 = tf_common::ld_nc_evict_first32(&blk[96]);
                 uint32_t w4 = tf_common::ld_nc_evict_first32(&blk[128]);
                 uint32_t cb = (bc << 7) + (h << 6) + static_cast<uint32_t>(home.x);
-                tfq3_q8_5b(st, w0 >> 24,          (w0 <<  8) | (w1 >> 24), T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb +  0u, ba0, ba1);
-                tfq3_q8_5b(st, (w1 >> 16) & 255u, (w1 << 16) | (w2 >> 16), T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb + 16u, ba0, ba1);
-                tfq3_q8_5b(st, (w2 >>  8) & 255u, (w2 << 24) | (w3 >>  8), T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb + 32u, ba0, ba1);
-                tfq3_q8_5b(st, w3 & 255u,          w4,                     T, q0a, q0b, q1a, q1b); tfq4_dot1_acc_coherent(q0a, q0b, q1a, q1b, xr, cb + 48u, ba0, ba1);
+                tfq3_q8_5b(st, w0 >> 24,          (w0 <<  8) | (w1 >> 24), T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb +  0u, ba0, ba1);
+                tfq3_q8_5b(st, (w1 >> 16) & 255u, (w1 << 16) | (w2 >> 16), T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb + 16u, ba0, ba1);
+                tfq3_q8_5b(st, (w2 >>  8) & 255u, (w2 << 24) | (w3 >>  8), T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb + 32u, ba0, ba1);
+                tfq3_q8_5b(st, w3 & 255u,          w4,                     T, q0a, q0b, q1a, q1b); tfq3_dot1_acc(q0a, q0b, q1a, q1b, xr, cb + 48u, ba0, ba1);
             }
         }
         float sc = __half2float(__ldg(&sc_base[bc]));
