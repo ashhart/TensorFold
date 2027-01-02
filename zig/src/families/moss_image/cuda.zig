@@ -33,6 +33,8 @@ test {
     _ = @import("cuda_encoder.zig");
     _ = config;
     _ = host;
+    _ = schedule;
+    _ = png;
     _ = encoder_config;
     _ = reference;
     _ = @import("weight_names_test.zig");
