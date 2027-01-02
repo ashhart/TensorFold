@@ -321,7 +321,14 @@ fn parseRecordV2(a: Allocator, name: []const u8, node: json.Node, tensors: json.
         },
         .exact => try check.checkExact(&r, node, why),
         .signs => try check.checkSigns(&r, node, why),
-        .int8row => try check.checkMatrix(&r, node, tensors, why),
+        .int8row => {
+            // Row-quantized 8-bit carries no rotation: the reference reader's kind
+            // key list for int8row is empty, so no rot_in/rot_out/sign_in exists.
+            if (r.rank != 2 or r.shape[0] < 16 or r.shape[1] < 16 or r.shape[0] % 16 != 0 or r.shape[1] % 16 != 0)
+                return refuse(why, error.BadShape, "tensors['{s}'].shape: not [N, K] with N, K positive multiples of 16", .{name});
+            r.rot_in = 1;
+            r.rot_out = 1;
+        },
         else => unreachable,
     }
     var pbuf: [3]check.PartRef = undefined;
