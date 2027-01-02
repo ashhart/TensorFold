@@ -10,6 +10,8 @@ Enable native BF16 MTP drafting, Metal vision, and adapters for Qwen4 UTQ checkp
 
 - Tools: add fail-closed bit-exact Qwen4 saved node dump comparator. Thanks to @ThinkOffApp.
 
+- ling(cpu): dispatch multi-row MoE prompts as one grouped expert projection per busy expert instead of one MLP per (row, pick) pair, keeping logits byte-identical (#3622).
+
 Add config_fields.Family.intValue and adopt shared typed config decoding across Inkling2, LFM2, Nemotron, RADIO, and SenseNova Loop.
 
 Preserve shared_most draft limit when requested lane depth cannot apply to drafter
