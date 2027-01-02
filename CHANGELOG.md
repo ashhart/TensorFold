@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda(exl3_quant): wire Hopper and Blackwell PDL across all 23 EXL3 quantizer kernels
+
 cli(boot-progress): match Windows shard paths and honor stalled pull cancellation
 
 Require matching per-turn completion token counts when verifying resumed benchmark turns
