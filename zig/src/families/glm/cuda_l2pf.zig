@@ -101,6 +101,7 @@ fn sources(l: weights.Layer, site: Site) Sources {
                     s.add(sp.rest);
                 },
                 .exl3_split => |sp| s.add(sp.rest),
+                .exl3_split3 => |sp| s.add(sp.rest),
                 .tfq3_split => |sp| s.add(sp.rest),
                 .tfq5_split => |sp| s.add(sp.rest),
             },
