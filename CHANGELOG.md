@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(server): add SIMD scanning and stack buffers across six request and reply hot paths
+
 perf(server): cut redundant scans and allocations in drama prompt, ernie tool writer, and chat cli reply
 
 docs,tools: strip retired lossy option references from recipes and tests
