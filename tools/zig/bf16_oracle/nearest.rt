@@ -1,0 +1,12 @@
+fn nearest(word: u32) -> u32 {
+    let top = word >> 16u32;
+    if (word & 0x7fffffffu32) > 0x7f800000u32 { return top | 0x40u32; }
+    let tail = word & 0xffffu32;
+    if tail < 0x8000u32 { return top; }
+    if tail == 0x8000u32 { return top + (top & 1u32); }
+    top + 1u32
+}
+
+fn main() -> u8 {
+    (nearest(0x3f818000u32) & 0xffu32) as u8
+}
