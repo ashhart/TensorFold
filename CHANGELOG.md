@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: wire coherent sm_90+ PDL across GDN train, NVFP4 round, and train_q4 kernels.
+
 - CUDA: wire coherent sm_90+ PDL across FITQ rotation producers and GDN prep kernels.
 
 - CUDA: add coherent sm_90+ PDL to shared act_rows and qk_rows kernels (#13138).
