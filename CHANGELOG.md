@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: vectorize Tekken, SentencePiece, UMT5 scanning and batched token-stream digests.
+
 - Server/Core: accelerate stream-tool scanning, OCR query decoding, and cut-argument string recovery.
 
 - Carry shared-lane probe wait across refused holds while keeping sampled and greedy outputs exact (#12989)
