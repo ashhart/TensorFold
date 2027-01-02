@@ -23,8 +23,8 @@ pub const Kernels = struct {
     group: cuda.Function,
     pack_dense: cuda.Function,
     transpose: cuda.Function,
-    gb10: bool, // qmm_group_cuda's programmatic dependent launch: on for GB10 (sm_121)
-    clusters: bool = true, // distributed-smem split-K clusters in qmm_group.cu need sm_90+
+    gb10: bool, // kept for layout compatibility; PDL follows clusters (sm_90+) and TF_GLM_PDL
+    clusters: bool = true, // distributed-smem split-K clusters and PDL in qmm_group.cu need sm_90+
 
     /// From the qmm_group and affine4_pack modules.
     pub fn load(group: cuda.Module, ops: cuda.Module, ctx: *const cuda.Context) !Kernels {
@@ -106,7 +106,7 @@ pub fn matmul(ks: *const Kernels, stream: cuda.Stream, x: u64, ldx: usize, xs: u
         .block = .{ .x = 128 },
         .shared = group_smem,
         .cluster = if (sk > 1) .{ .x = @intCast(sk) } else null,
-        .pdl = ks.gb10 and cuda_pdl.on(),
+        .pdl = ks.clusters and cuda_pdl.on(),
     };
     try cuda.launch.launch(ks.group, cfg, stream, &a);
 }
@@ -166,6 +166,7 @@ test "Kernels.load gates cluster split-K on compute capability major >= 9" {
         .{ .maj = 8, .min = 0, .clusters = false, .gb10 = false },
         .{ .maj = 8, .min = 9, .clusters = false, .gb10 = false },
         .{ .maj = 9, .min = 0, .clusters = true, .gb10 = false },
+        .{ .maj = 12, .min = 0, .clusters = true, .gb10 = false },
         .{ .maj = 12, .min = 1, .clusters = true, .gb10 = true },
     }) |tc| {
         Fake.major = tc.maj;
@@ -182,6 +183,7 @@ test "q4.matmul uses plain sk=1 launch without clusters and clustered split-K wi
         var extended: usize = 0;
         var grid_x: c_uint = 0;
         var cluster_x: c_uint = 0;
+        var pdl_attr: c_int = 0;
         var part_sk: c_int = 0;
         var arg_c: c_int = 0;
 
@@ -190,6 +192,7 @@ test "q4.matmul uses plain sk=1 launch without clusters and clustered split-K wi
             extended = 0;
             grid_x = 0;
             cluster_x = 0;
+            pdl_attr = 0;
             part_sk = 0;
             arg_c = 0;
         }
@@ -214,8 +217,9 @@ test "q4.matmul uses plain sk=1 launch without clusters and clustered split-K wi
             extended += 1;
             grid_x = c.grid_x;
             cluster_x = 0;
-            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| if (at.id == .cluster_dimension) {
-                cluster_x = at.value.cluster_dim.x;
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| {
+                if (at.id == .cluster_dimension) cluster_x = at.value.cluster_dim.x;
+                if (at.id == .programmatic_stream_serialization) pdl_attr = at.value.int;
             };
             recordArgs(params);
             return cuda.abi.success;
@@ -245,6 +249,28 @@ test "q4.matmul uses plain sk=1 launch without clusters and clustered split-K wi
     try std.testing.expectEqual(@as(usize, 1), Seen.extended);
     try std.testing.expectEqual(@as(c_uint, 128), Seen.grid_x);
     try std.testing.expectEqual(@as(c_uint, 8), Seen.cluster_x);
+    try std.testing.expectEqual(@as(c_int, @intFromBool(cuda_pdl.on())), Seen.pdl_attr);
     try std.testing.expectEqual(@as(c_int, 8), Seen.part_sk);
     try std.testing.expectEqual(@as(c_int, 8), Seen.arg_c);
+
+    // Draft head (sk=1) also enables sm_90+/sm_120 PDL when clusters=true and cuda_pdl.on().
+    const head: Q4 = .{ .w = 0x1000, .s = 0x2000, .b = 0x3000, .n = 77440, .k = 4096, .npad = 77440 };
+    Seen.reset();
+    try matmul(&with_cluster, stream, 0x4000, 4096, 0x5000, head, 0x6000, 1);
+    if (cuda_pdl.on()) {
+        try std.testing.expectEqual(@as(usize, 0), Seen.plain);
+        try std.testing.expectEqual(@as(usize, 1), Seen.extended);
+        try std.testing.expectEqual(@as(c_int, 1), Seen.pdl_attr);
+    } else {
+        try std.testing.expectEqual(@as(usize, 1), Seen.plain);
+        try std.testing.expectEqual(@as(usize, 0), Seen.extended);
+    }
+    try std.testing.expectEqual(@as(c_uint, 0), Seen.cluster_x);
+    try std.testing.expectEqual(@as(c_int, 1), Seen.part_sk);
+
+    Seen.reset();
+    try matmul(&no_cluster, stream, 0x4000, 4096, 0x5000, head, 0x6000, 1);
+    try std.testing.expectEqual(@as(usize, 1), Seen.plain);
+    try std.testing.expectEqual(@as(usize, 0), Seen.extended);
+    try std.testing.expectEqual(@as(c_int, 0), Seen.pdl_attr);
 }

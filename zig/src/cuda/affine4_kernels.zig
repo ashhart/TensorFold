@@ -52,7 +52,7 @@ pub const Affine4Kernels = struct {
     gemv_blocks: usize, // resident lane_gemv CTAs: per SM times SMs
     split: ?Split, // every GPU but GB10: lane_gemv's slices on CTAs of their own (one stream's decode() at a time)
     pdl: bool, // GB10: the decode kernels launch with programmatic dependent launch
-    pdl_split: bool = false, // sm_120: split-K and verify kernels launch with PDL (lane_gemv/qmm_group wait after load_w)
+    pdl_split: bool = false, // sm_90+ non-GB10: split-K and verify kernels launch with PDL (lane_gemv/qmm_group wait after load_w)
     wide_verify: bool, // off GB10: verify windows of 17 to 32 rows share one weight pass (sm_120, when its engine says)
     volta: ?@import("volta_affine.zig").Kernels = null, // Volta sm_70 mma.m8n8k4 path
 
@@ -79,14 +79,10 @@ pub const Affine4Kernels = struct {
         a.mlp128_fn = try group_mod.function("_ZN12tf_qmm_group12group_kernelILi64ELi16ELi128ELi1ELi8ELi4ELb0ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKfNS_5PartsEiiiii");
         try a.mlp128_fn.allowDynamicShared(26880);
         a.mlp128 = false;
+        var cap: ?u32 = null;
         if (sms == 82 or @import("sys").environment.rawText("TF_CUDA_TEST_MLP128") != null) {
-            var device: @import("abi.zig").Device = 0;
-            try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
-            var major: c_int = 0;
-            var minor: c_int = 0;
-            try d.check(d.api.cuDeviceGetAttribute(&major, .compute_capability_major, device), "cuDeviceGetAttribute");
-            try d.check(d.api.cuDeviceGetAttribute(&minor, .compute_capability_minor, device), "cuDeviceGetAttribute");
-            a.mlp128 = try @import("sm120_test_override.zig").select("TF_CUDA_TEST_MLP128", &@import("sm120_test_override.zig").measured, @intCast(10 * major + minor), sms);
+            cap = try d.currentCapability();
+            a.mlp128 = try @import("sm120_test_override.zig").select("TF_CUDA_TEST_MLP128", &@import("sm120_test_override.zig").measured, cap.?, sms);
         }
         a.verify_fn = try group_mod.function(symbols.verify32);
         a.verify64_fn = try group_mod.function(symbols.verify64);
@@ -115,7 +111,7 @@ pub const Affine4Kernels = struct {
         try a.many_fn.allowDynamicShared(group_smem);
         a.gemv_blocks = @max(1, try a.gemv_fn.occupancy(128, group_smem)) * sms;
         a.pdl = gb10;
-        a.pdl_split = false;
+        a.pdl_split = if (gb10) false else supportsPdlSplit(false, cap orelse (d.currentCapability() catch 0));
         a.wide_verify = false;
         a.split = if (gb10) null else try Split.initFor(d, segs_max);
         return a;
@@ -463,6 +459,11 @@ pub const Affine4Kernels = struct {
 
 test {
     _ = @import("gemv_many_host_test.zig");
+}
+
+/// Non-GB10 Hopper and Blackwell GPUs enable weight-first PDL on split-K and verify kernels.
+pub fn supportsPdlSplit(gb10: bool, cap: u32) bool {
+    return !gb10 and cap >= 90;
 }
 
 /// Only the two ordinary Qwen prompt projections from the GB10 profile use this opt-in tile.
