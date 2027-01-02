@@ -374,7 +374,7 @@ test "tryLoadMoeEp rejects invalid active_i and mixed dense FFN pairs, and parti
         var owned = wt.Owned{ .gpa = gpa, .d = &d };
         defer owned.deinit();
         var has_exl3 = false;
-        try std.testing.expectError(error.MixedExl3FfnPair, weights_exl3.tryLoadDenseFfn(gpa, &d, stream, &c, 0, &sh, &owned, h_stage, &has_exl3));
+        try std.testing.expectError(error.MixedExl3FfnPair, weights_exl3.tryLoadDenseFfn(gpa, &d, stream, &c, 0, &sh, &owned, h_stage, 0, 1, &has_exl3));
     }
 
     // 3. Partial block load after EXL3 MoE slab allocation: missing shared_experts.w2.weight frees slab cleanly.
@@ -470,4 +470,116 @@ test "tryLoadMoeEp rejects invalid active_i and mixed dense FFN pairs, and parti
         try std.testing.expectEqual(before_f + 1, FakeDriver.frees);
         try std.testing.expect(m.exl3_moe == null);
     }
+}
+
+test "TP=2 EXL3 sharding splits dense FFN, DSA, and EP routed MoE across ranks and rejects misaligned slices" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    FakeDriver.reset();
+    const d = FakeDriver.make();
+    const stream = cuda.Stream{ .d = &d, .handle = null };
+    var stage_mem: [64 * 1024]u8 align(16) = undefined;
+    const h_stage = cuda.HostBuffer{ .d = &d, .bytes = stage_mem[0..] };
+
+    const r0 = try weights_exl3.shardRange(256, 0, 2);
+    const r1 = try weights_exl3.shardRange(256, 1, 2);
+    try std.testing.expectEqual(@as(u32, 0), r0.off);
+    try std.testing.expectEqual(@as(u32, 128), r0.len);
+    try std.testing.expectEqual(@as(u32, 128), r1.off);
+    try std.testing.expectEqual(@as(u32, 128), r1.len);
+    try std.testing.expectError(error.TensorShape, weights_exl3.shardRange(256, 0, 0));
+    try std.testing.expectError(error.TensorShape, weights_exl3.shardRange(256, 2, 2));
+    try std.testing.expectError(error.TensorShape, weights_exl3.shardRange(128, 0, 2));
+    try std.testing.expectError(error.TensorShape, weights_exl3.shardRange(384, 0, 2));
+
+    var c = config.Config{};
+    c.hidden = 128;
+    c.dense_inter = 256;
+    c.moe_inter = 256;
+    c.latent = 128;
+    c.experts = 2;
+    c.topk = 1;
+    c.attn_heads = 2;
+    c.kv_heads = 1;
+    c.head_dim = 128;
+
+    var suh128: [256]u8 = undefined;
+    var suh256: [512]u8 = undefined;
+    fillU16Pattern(&suh128, 0x3C00);
+    fillU16Pattern(&suh256, 0x3C00);
+    var tr_128x256: [8 * 16 * 128]u8 = @splat(0x11);
+    var tr_256x128: [16 * 8 * 128]u8 = @splat(0x22);
+    var tr_128x128: [8 * 8 * 128]u8 = @splat(0x33);
+    var act_ok: [8]u8 = undefined;
+    std.mem.writeInt(i32, act_ok[0..4], 128, .little);
+    std.mem.writeInt(i32, act_ok[4..8], 128, .little);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const specs = [_]TensorSpec{
+        .{ .name = "layers.0.attention.wq.trellis", .dtype = "I16", .shape = &.{ 8, 16, 64 }, .data = &tr_128x256 },
+        .{ .name = "layers.0.attention.wq.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.attention.wq.svh", .dtype = "F16", .shape = &.{256}, .data = &suh256 },
+        .{ .name = "layers.0.attention.wk.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr_128x128 },
+        .{ .name = "layers.0.attention.wk.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.attention.wk.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.attention.wv.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr_128x128 },
+        .{ .name = "layers.0.attention.wv.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.attention.wv.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.attention.wo.trellis", .dtype = "I16", .shape = &.{ 16, 8, 64 }, .data = &tr_256x128 },
+        .{ .name = "layers.0.attention.wo.suh", .dtype = "F16", .shape = &.{256}, .data = &suh256 },
+        .{ .name = "layers.0.attention.wo.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.ffn.ffn.w1.trellis", .dtype = "I16", .shape = &.{ 8, 16, 64 }, .data = &tr_128x256 },
+        .{ .name = "layers.0.ffn.ffn.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.ffn.ffn.w1.svh", .dtype = "F16", .shape = &.{256}, .data = &suh256 },
+        .{ .name = "layers.0.ffn.ffn.w2.trellis", .dtype = "I16", .shape = &.{ 16, 8, 64 }, .data = &tr_256x128 },
+        .{ .name = "layers.0.ffn.ffn.w2.suh", .dtype = "F16", .shape = &.{256}, .data = &suh256 },
+        .{ .name = "layers.0.ffn.ffn.w2.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.shared_experts.w1.trellis", .dtype = "I16", .shape = &.{ 8, 16, 64 }, .data = &tr_128x256 },
+        .{ .name = "layers.0.shared_experts.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.shared_experts.w1.svh", .dtype = "F16", .shape = &.{256}, .data = &suh256 },
+        .{ .name = "layers.0.shared_experts.w2.trellis", .dtype = "I16", .shape = &.{ 16, 8, 64 }, .data = &tr_256x128 },
+        .{ .name = "layers.0.shared_experts.w2.suh", .dtype = "F16", .shape = &.{256}, .data = &suh256 },
+        .{ .name = "layers.0.shared_experts.w2.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.active_i", .dtype = "I32", .shape = &.{2}, .data = &act_ok },
+        .{ .name = "layers.0.experts.0.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.1.w1.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.0.w1.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr_128x128 },
+        .{ .name = "layers.0.experts.0.w2.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr_128x128 },
+        .{ .name = "layers.0.experts.0.w1.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.0.w2.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.0.w2.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.1.w1.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr_128x128 },
+        .{ .name = "layers.0.experts.1.w2.trellis", .dtype = "I16", .shape = &.{ 8, 8, 64 }, .data = &tr_128x128 },
+        .{ .name = "layers.0.experts.1.w1.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.1.w2.suh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+        .{ .name = "layers.0.experts.1.w2.svh", .dtype = "F16", .shape = &.{128}, .data = &suh128 },
+    };
+    try writeFakeShardDir(gpa, io, tmp.dir, minimalParamsJson(), &specs);
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    var sh = try shards_mod.Shards.open(gpa, io, dir_path);
+    defer sh.deinit();
+
+    const before_a = FakeDriver.allocs;
+    const before_f = FakeDriver.frees;
+    for ([_]u32{ 0, 1 }) |rank| {
+        var owned = wt.Owned{ .gpa = gpa, .d = &d };
+        defer owned.deinit();
+        var has_exl3 = false;
+        const dsa = try weights_exl3.tryLoadDsa(gpa, &d, stream, &c, "layers.0", &sh, &owned, h_stage, rank, 2, &has_exl3);
+        const df = try weights_exl3.tryLoadDenseFfn(gpa, &d, stream, &c, 0, &sh, &owned, h_stage, rank, 2, &has_exl3);
+        var moe = try weights_exl3.tryLoadMoe(gpa, &d, stream, &c, "layers.0", &sh, &owned, h_stage, rank, 2, &has_exl3);
+        defer if (moe.moe) |*em| em.slab.free();
+        try std.testing.expect(has_exl3 and dsa.a.?.N == 384 and dsa.b.?.K == 128 and df.a.?.N == 128 and df.b.?.K == 128);
+        try std.testing.expect(moe.sw1.?.N == 128 and moe.sw2.?.K == 128 and moe.moe.?.e_lo == rank and moe.moe.?.e_count == 1);
+    }
+    try std.testing.expectEqual(FakeDriver.allocs - before_a, FakeDriver.frees - before_f);
+
+    var owned = wt.Owned{ .gpa = gpa, .d = &d };
+    defer owned.deinit();
+    const a0 = FakeDriver.allocs;
+    try std.testing.expectError(error.TensorShape, weights_exl3.tryLoadDenseSlice(gpa, &d, stream, &sh, &owned, h_stage, "layers.0.ffn.ffn.w1", 256, 128, 64, 128, 0, 128));
+    try std.testing.expectError(error.TensorShape, weights_exl3.tryLoadDenseSlice(gpa, &d, stream, &sh, &owned, h_stage, "layers.0.ffn.ffn.w1", 256, 128, 192, 128, 0, 128));
+    try std.testing.expectEqual(a0, FakeDriver.allocs);
 }

@@ -112,6 +112,20 @@ fn uploadBytes(d: *const Driver, stream: Stream, dst_ptr: u64, src: []const u8, 
     if (src.len > 0) try stream.synchronize();
 }
 
+pub const ShardRange = struct {
+    off: u32,
+    len: u32,
+};
+
+/// Compute a 128-aligned TP slice along a weight axis, failing closed on invalid rank/world or alignment.
+pub fn shardRange(full: u32, rank: u32, world: u32) error{TensorShape}!ShardRange {
+    if (world == 0 or rank >= world or full == 0 or full % world != 0) return error.TensorShape;
+    const len = full / world;
+    const off = std.math.mul(u32, rank, len) catch return error.TensorShape;
+    if (len < 128 or len % 128 != 0 or off % 128 != 0) return error.TensorShape;
+    return .{ .off = off, .len = len };
+}
+
 /// Try to load a single 4.0/3.0 bpw mcg EXL3 dense weight, optionally sliced on 128-aligned N/K.
 pub fn tryLoadDenseSlice(
     gpa: std.mem.Allocator,
@@ -128,8 +142,11 @@ pub fn tryLoadDenseSlice(
     k_off: u32,
     k_len: u32,
 ) !?ktypes.Exl3DenseWeight {
-    std.debug.assert(n_off % 128 == 0 and n_len % 128 == 0);
-    std.debug.assert(k_off % 128 == 0 and k_len % 128 == 0);
+    if (n_len < 128 or n_len % 128 != 0 or n_off % 128 != 0) return error.TensorShape;
+    if (k_len < 128 or k_len % 128 != 0 or k_off % 128 != 0) return error.TensorShape;
+    const n_end = std.math.add(u32, n_off, n_len) catch return error.TensorShape;
+    const k_end = std.math.add(u32, k_off, k_len) catch return error.TensorShape;
+    if (n_end > full_N or k_end > full_K) return error.TensorShape;
     var b: [192]u8 = undefined;
     const tr_name = try fmt(&b, "{s}.trellis", .{stem});
     const tr_loc = (try shards.getOptional(tr_name, .i16, &.{})) orelse return null;
@@ -208,6 +225,15 @@ pub fn tryLoadFusedDenseSlices(
     n_lens: []const u32,
     K: u32,
 ) !?ktypes.Exl3DenseWeight {
+    if (stems.len == 0 or stems.len != full_ns.len or stems.len != n_offs.len or stems.len != n_lens.len) {
+        return error.TensorShape;
+    }
+    if (K < 128 or K % 128 != 0) return error.TensorShape;
+    for (full_ns, n_offs, n_lens) |full_n, n_off, n_len| {
+        if (n_len < 128 or n_len % 128 != 0 or n_off % 128 != 0) return error.TensorShape;
+        const n_end = std.math.add(u32, n_off, n_len) catch return error.TensorShape;
+        if (n_end > full_n) return error.TensorShape;
+    }
     var b: [192]u8 = undefined;
     const tr0_name = try fmt(&b, "{s}.trellis", .{stems[0]});
     const tr0 = (try shards.getOptional(tr0_name, .i16, &.{})) orelse {
@@ -470,7 +496,7 @@ pub const MoeExl3 = struct {
     moe: ?ktypes.Exl3MoeWeight = null,
 };
 
-pub fn tryLoadGdp(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, ms: u32, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, has_exl3: *bool) !PairExl3 {
+pub fn tryLoadGdp(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, ms: u32, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, rank: u32, world: u32, has_exl3: *bool) !PairExl3 {
     var b0: [128]u8 = undefined;
     var b1: [128]u8 = undefined;
     var b2: [128]u8 = undefined;
@@ -481,18 +507,22 @@ pub fn tryLoadGdp(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *
     const kd = c.gdpKDim();
     const vd = c.gdpVDim();
     const od = c.gdpOutDim();
+    const qr = try shardRange(qd, rank, world);
+    const kr = try shardRange(kd, rank, world);
+    const vr = try shardRange(vd, rank, world);
+    const or_ = try shardRange(od, rank, world);
     const qkvg = try tryLoadFusedDenseSlices(gpa, d, stream, shards, owned, h_stage, &.{
         try fmt(&b0, "layers.{d}.attention.wq", .{ms}),
         try fmt(&b1, "layers.{d}.attention.wk", .{ms}),
         try fmt(&b2, "layers.{d}.attention.wv", .{ms}),
         try fmt(&b3, "layers.{d}.attention.wo_gate", .{ms}),
-    }, &.{ qd, kd, vd, od }, &.{ 0, 0, 0, 0 }, &.{ qd, kd, vd, od }, H);
-    const wo = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b4, "layers.{d}.attention.wo", .{ms}), H, od, 0, H, 0, od);
+    }, &.{ qd, kd, vd, od }, &.{ qr.off, kr.off, vr.off, or_.off }, &.{ qr.len, kr.len, vr.len, or_.len }, H);
+    const wo = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b4, "layers.{d}.attention.wo", .{ms}), H, od, 0, H, or_.off, or_.len);
     if (qkvg != null or wo != null) has_exl3.* = true;
     return .{ .a = qkvg, .b = wo };
 }
 
-pub fn tryLoadDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, prefix: []const u8, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, has_exl3: *bool) !PairExl3 {
+pub fn tryLoadDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, prefix: []const u8, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, rank: u32, world: u32, has_exl3: *bool) !PairExl3 {
     var b0: [160]u8 = undefined;
     var b1: [160]u8 = undefined;
     var b2: [160]u8 = undefined;
@@ -500,37 +530,40 @@ pub fn tryLoadDsa(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *
     const H = c.hidden;
     const qd = c.attn_heads * c.head_dim;
     const kvd = c.kv_heads * c.head_dim;
+    const qr = try shardRange(qd, rank, world);
     const qkv = try tryLoadFusedDenseSlices(gpa, d, stream, shards, owned, h_stage, &.{
         try fmt(&b0, "{s}.attention.wq", .{prefix}),
         try fmt(&b1, "{s}.attention.wk", .{prefix}),
         try fmt(&b2, "{s}.attention.wv", .{prefix}),
-    }, &.{ qd, kvd, kvd }, &.{ 0, 0, 0 }, &.{ qd, kvd, kvd }, H);
-    const wo = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b3, "{s}.attention.wo", .{prefix}), H, qd, 0, H, 0, qd);
+    }, &.{ qd, kvd, kvd }, &.{ qr.off, 0, 0 }, &.{ qr.len, kvd, kvd }, H);
+    const wo = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b3, "{s}.attention.wo", .{prefix}), H, qd, 0, H, qr.off, qr.len);
     if (qkv != null or wo != null) has_exl3.* = true;
     return .{ .a = qkv, .b = wo };
 }
 
-pub fn tryLoadDenseFfn(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, fs: u32, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, has_exl3: *bool) !PairExl3 {
+pub fn tryLoadDenseFfn(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, fs: u32, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, rank: u32, world: u32, has_exl3: *bool) !PairExl3 {
     var b0: [128]u8 = undefined;
     var b1: [128]u8 = undefined;
     const H = c.hidden;
     const di = c.dense_inter;
-    const w1 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b0, "layers.{d}.ffn.ffn.w1", .{fs}), di, H, 0, di, 0, H);
-    const w2 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b1, "layers.{d}.ffn.ffn.w2", .{fs}), H, di, 0, H, 0, di);
+    const dr = try shardRange(di, rank, world);
+    const w1 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b0, "layers.{d}.ffn.ffn.w1", .{fs}), di, H, dr.off, dr.len, 0, H);
+    const w2 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b1, "layers.{d}.ffn.ffn.w2", .{fs}), H, di, 0, H, dr.off, dr.len);
     try validateFfnPair(w1 != null, w2 != null);
     if (w1 != null) has_exl3.* = true;
     return .{ .a = w1, .b = w2 };
 }
 
-pub fn tryLoadMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, prefix: []const u8, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, has_exl3: *bool) !MoeExl3 {
+pub fn tryLoadMoe(gpa: std.mem.Allocator, d: *const Driver, stream: Stream, c: *const Config, prefix: []const u8, shards: *const Shards, owned: *Owned, h_stage: HostBuffer, rank: u32, world: u32, has_exl3: *bool) !MoeExl3 {
     var b0: [160]u8 = undefined;
     var b1: [160]u8 = undefined;
     const H = c.hidden;
     const I = c.moe_inter;
-    const sw1 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b0, "{s}.shared_experts.w1", .{prefix}), I, H, 0, I, 0, H);
-    const sw2 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b1, "{s}.shared_experts.w2", .{prefix}), H, I, 0, H, 0, I);
+    const ir = try shardRange(I, rank, world);
+    const sw1 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b0, "{s}.shared_experts.w1", .{prefix}), I, H, ir.off, ir.len, 0, H);
+    const sw2 = try tryLoadDenseSlice(gpa, d, stream, shards, owned, h_stage, try fmt(&b1, "{s}.shared_experts.w2", .{prefix}), H, I, 0, H, ir.off, ir.len);
     try validateFfnPair(sw1 != null, sw2 != null);
-    const moe = try tryLoadMoeEp(gpa, d, stream, c, prefix, shards, owned, h_stage, 0, 1);
+    const moe = try tryLoadMoeEp(gpa, d, stream, c, prefix, shards, owned, h_stage, rank, world);
     if (sw1 != null or moe != null) has_exl3.* = true;
     return .{ .sw1 = sw1, .sw2 = sw2, .moe = moe };
 }

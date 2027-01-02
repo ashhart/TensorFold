@@ -180,7 +180,7 @@ test "backend_tp: pre-reserved snapshot drops deliver under failing allocator an
     try t.expectError(error.SnapshotDropQueueOom, unres.sendStep(&dummy_k, .{}, &.{}));
 }
 
-test "weights: TP=2 refuses EXL3 checkpoints fail-closed before CUDA access" {
+test "weights: TP=2 refuses misaligned EXL3 geometry fail-closed before CUDA access" {
     const t = std.testing;
     var sh = shards_mod.Shards{
         .gpa = t.allocator,
@@ -203,6 +203,8 @@ test "weights: TP=2 refuses EXL3 checkpoints fail-closed before CUDA access" {
     });
     try t.expect(sh.hasExl3());
 
+    var bad_exl3 = @import("../config.zig").Config{};
+    bad_exl3.hidden = 3136; // divisible by 4 (passes LBF11 validateGeometry) but not 128 (fails EXL3 TP)
     const dummy_d: cuda.Driver = undefined;
     const dummy_s: cuda.Stream = undefined;
     const dummy_k: kernels.Kernels = undefined;
@@ -212,7 +214,7 @@ test "weights: TP=2 refuses EXL3 checkpoints fail-closed before CUDA access" {
         &dummy_d,
         dummy_s,
         &dummy_k,
-        .{},
+        bad_exl3,
         &sh,
         .{ .rank = 0, .world = 2 },
     ));

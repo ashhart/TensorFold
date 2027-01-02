@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const config = @import("../config.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const dense_ops = @import("kernels_dense.zig").Ops;
 const tp_k = @import("kernels_tp.zig");
 const tp_mod = @import("tp.zig");
 const layer = @import("layer.zig");
@@ -75,11 +76,32 @@ pub fn encodeMtpEx(
         try sc.ev_fork.record(s);
         try sc.s_moe.wait(sc.ev_fork);
         try layer.runDsa(x, s, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
-        try layer.runMoeRouted(x, sc.s_moe, &mtp.moe, rows, null);
-        try k.addRmsNorm(s, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
-        try layer.runMoeShared(x, s, &mtp.moe, rows);
-        try sc.ev_join.record(sc.s_moe);
-        try s.wait(sc.ev_join);
+        if (mtp.moe.exl3_moe != null and tp.active()) {
+            try layer.runMoeRoutedExl3Local(x, sc.s_moe, &mtp.moe, rows, null);
+            try k.addRmsNorm(s, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
+            try layer.runMoeSharedLocal(x, s, &mtp.moe, rows);
+            try sc.ev_join.record(sc.s_moe);
+            try s.wait(sc.ev_join);
+            try tp.allReducePairedBf16F32(
+                k,
+                s,
+                sc.ref("s_out"),
+                rows * H,
+                sc.ref("lat_sum"),
+                rows * c.latent,
+                sc.ref("tp_send"),
+                sc.tp_send_bytes,
+                sc.ref("tp_recv"),
+                sc.tp_recv_bytes,
+            );
+            try layer.runMoeRoutedExl3Finish(x, s, &mtp.moe, rows);
+        } else {
+            try layer.runMoeRouted(x, sc.s_moe, &mtp.moe, rows, null);
+            try k.addRmsNorm(s, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
+            try layer.runMoeShared(x, s, &mtp.moe, rows);
+            try sc.ev_join.record(sc.s_moe);
+            try s.wait(sc.ev_join);
+        }
     } else {
         try layer.runDsa(x, s, &mtp.dsa, arena.kv, arena.ix, mrows_ref, rows, max_pos, true);
         try k.addRmsNorm(s, sc.ref("mtp_res"), sc.ref("m_out"), null, mtp.ffn_norm, sc.ref("x_ffn"), wide_args);
@@ -89,11 +111,38 @@ pub fn encodeMtpEx(
 
     if (out_tok_ref) |tok_dst| {
         const last_h = out_h_ref.at(@as(usize, rows - 1) * H * 2);
-        // Prefer exact LBF11 UTF-8 shortlist head (100% bit-exact target verify).
+        // Prefer exact LBF11 UTF-8 shortlist head; vocab-shard across TP ranks (bit-exact, 2x less DRAM).
         if (sc.draft_vocab > 0 and m.head.draft_lm_head != null and m.head.draft_lut != null and sc.draft_vocab <= m.head.draft_lm_head.?.rows()) {
-            const dh = m.head.draft_lm_head.?.sliceRows(0, sc.draft_vocab);
-            const da = kernels.DenseArgs{ .K = H, .N = dh.rows(), .rows = 1, .x_stride = H, .y_stride = dh.rows() };
-            _ = try k.lmheadArgmaxR1(s, last_h, dh, null, m.head.draft_lut, sc.ref("argmax_part"), tok_dst, da);
+            const dv = sc.draft_vocab;
+            var done = false;
+            if (tp.active() and (dv % tp.world) == 0) {
+                const dv_loc = dv / tp.world;
+                const row0 = tp.rank * dv_loc;
+                const dh_loc = m.head.draft_lm_head.?.sliceRows(row0, dv_loc);
+                const lut_loc = m.head.draft_lut.?.at(@as(usize, row0) * 4);
+                const da_loc = kernels.DenseArgs{ .K = H, .N = dv_loc, .rows = 1, .x_stride = H, .y_stride = dv_loc };
+                if (try dense_ops.lmheadArgmaxLocalPairs(k, s, last_h, dh_loc, 0, lut_loc, sc.ref("argmax_part"), sc.ref("lmh_local_pairs"), da_loc)) {
+                    try tp.allGatherArgmaxPairs(k, s, sc.ref("lmh_local_pairs"), sc.ref("tp_recv"), tok_dst, 1);
+                    done = true;
+                }
+            }
+            if (!done) {
+                const dh = m.head.draft_lm_head.?.sliceRows(0, dv);
+                const da = kernels.DenseArgs{ .K = H, .N = dh.rows(), .rows = 1, .x_stride = H, .y_stride = dh.rows() };
+                _ = try k.lmheadArgmaxR1(s, last_h, dh, null, m.head.draft_lut, sc.ref("argmax_part"), tok_dst, da);
+            }
+        } else if (m.head.lm_head_sharded and tp.active()) {
+            const v_loc = m.head.vocab_local;
+            if (v_loc == 0 or @as(u64, v_loc) * tp.world != c.vocab) return error.UnsupportedTpGeometry;
+            const w_loc = if (tp.rank == 0) m.head.lm_head_lo else m.head.lm_head_hi;
+            const da_loc = kernels.DenseArgs{ .K = H, .N = v_loc, .rows = 1, .x_stride = H, .y_stride = v_loc };
+            if (try dense_ops.lmheadArgmaxLocalPairs(k, s, last_h, w_loc, m.head.vocab_off, null, sc.ref("argmax_part"), sc.ref("lmh_local_pairs"), da_loc)) {
+                try tp.allGatherArgmaxPairs(k, s, sc.ref("lmh_local_pairs"), sc.ref("tp_recv"), tok_dst, 1);
+            } else {
+                try k.dense(s, last_h, w_loc, sc.ref("tp_recv"), true, da_loc);
+                try tp.allGatherLogits(k, s, sc.ref("tp_recv"), sc.ref("tp_recv"), sc.ref("logits"), 1, v_loc, c.vocab);
+                try k.argmaxF32(s, sc.ref("logits"), sc.ref("argmax_part"), tok_dst, 1, c.vocab);
+            }
         } else {
             const lo_n = m.head.lm_head_lo.rows();
             const draft_n: u32 = if (sc.draft_vocab > 0 and sc.draft_vocab <= lo_n) sc.draft_vocab else c.vocab;

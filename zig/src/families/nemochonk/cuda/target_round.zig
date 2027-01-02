@@ -204,13 +204,38 @@ const Pass = struct {
                 try layer.runDsa(x, p.s, d, arena.kv, arena.ix, sc.ref("mrows"), sc.rows, sc.max_pos, blk.spec.use_sparse);
             },
         }
-        if (p.overlaps(blk)) try layer.runMoeRouted(x, sc.s_moe, &blk.ffn.moe, sc.rows, step.layer);
+        if (p.overlaps(blk)) {
+            if (blk.ffn.moe.exl3_moe != null and x.tp.active()) {
+                try layer.runMoeRoutedExl3Local(x, sc.s_moe, &blk.ffn.moe, sc.rows, step.layer);
+            } else {
+                try layer.runMoeRouted(x, sc.s_moe, &blk.ffn.moe, sc.rows, step.layer);
+            }
+        }
     }
 
     fn experts(p: Pass, step: mega.Step) !void {
         const sc = p.x.sc;
         const blk = &p.x.m.blocks[step.layer];
         if (!p.overlaps(blk)) return layer.runMoe(p.x, p.s, &blk.ffn.moe, sc.rows, step.layer);
+        if (blk.ffn.moe.exl3_moe != null and p.x.tp.active()) {
+            try layer.runMoeSharedLocal(p.x, p.s, &blk.ffn.moe, sc.rows);
+            try sc.ev_join.record(sc.s_moe);
+            try p.s.wait(sc.ev_join);
+            try p.x.tp.allReducePairedBf16F32(
+                p.x.k,
+                p.s,
+                sc.ref("s_out"),
+                sc.rows * p.x.c.hidden,
+                sc.ref("lat_sum"),
+                sc.rows * p.x.c.latent,
+                sc.ref("tp_send"),
+                sc.tp_send_bytes,
+                sc.ref("tp_recv"),
+                sc.tp_recv_bytes,
+            );
+            try layer.runMoeRoutedExl3Finish(p.x, p.s, &blk.ffn.moe, sc.rows);
+            return;
+        }
         try layer.runMoeShared(p.x, p.s, &blk.ffn.moe, sc.rows);
         try sc.ev_join.record(sc.s_moe);
         try p.s.wait(sc.ev_join);
@@ -272,7 +297,7 @@ const Pass = struct {
             const pairs = sc.ref("lmh_local_pairs");
             const recv = sc.ref("tp_recv");
             const da: kernels.DenseArgs = .{ .K = H, .N = v_loc, .rows = lr, .x_stride = H, .y_stride = v_loc };
-            if (p.opts.argmax_only and try dense_ops.lmheadArgmaxLocalPairs(k, s, h_ref, w_loc, m.head.vocab_off, parts, pairs, da)) {
+            if (p.opts.argmax_only and try dense_ops.lmheadArgmaxLocalPairs(k, s, h_ref, w_loc, m.head.vocab_off, null, parts, pairs, da)) {
                 return tp.allGatherArgmaxPairs(k, s, pairs, recv, tokens, lr);
             }
             const local_out = if (lr == 1) recv else logits;
