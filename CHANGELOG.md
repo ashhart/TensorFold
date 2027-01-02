@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+fitq2: explain why the reader refuses required output_mask features
+
 cli(boot-progress): match Windows shard paths and honor stalled pull cancellation
 
 Fix Darwin checkpoint mapping tests and parallel allocation-failure sweep cleanup.
