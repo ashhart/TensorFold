@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Wire Grace-Blackwell WFE host waits across ERNIE 5.5, MiniMax-M3, GLM, Nemotron, Qwen3.5 drafters, and Gemma 4 drafters.
+
 perf(cuda): remove pinned double-copy and sync H2D stalls across Nemotron, Gemma 4, and DeepSeek-V4.1
 
 core(kv_window): roll back lease and low watermark on failed resumeAt
