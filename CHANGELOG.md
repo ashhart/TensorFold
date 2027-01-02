@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Optimize tokenizer unigram/precompiled decoding and add a zero-allocation stack fast path for streaming tool-call typed values.
+
 Align speculative loopCut with commit detection and trim uncommitted KV path rows on early non-finishing breaks in core lanes.
 
 - Server: harden ReleaseSafe float, integer, and WAV input boundary checks (#13133).
