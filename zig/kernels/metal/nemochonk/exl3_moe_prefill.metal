@@ -5,7 +5,7 @@
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 
 // 8-SG (2x4 SG) double-buffered M=128xN=128 grouped MoE EXL3 W1 prefill with fused act_rot_in epilogue.
-template <bool IS_K3>
+template <uint K2>
 inline void nc_xp_exl3_w1_p128_act_impl(
     const device half* X,
     const device NcExl3Expert* desc,
@@ -19,8 +19,8 @@ inline void nc_xp_exl3_w1_p128_act_impl(
     uint tid,
     threadgroup half* Xs,
     threadgroup half4* wt) {
-  constexpr ulong TILE_B = IS_K3 ? 96ul : 128ul;
-  constexpr ulong PAIR_B = IS_K3 ? 192ul : 256ul;
+  constexpr ulong TILE_B = ulong(K2) * 16ul;
+  constexpr ulong PAIR_B = ulong(K2) * 32ul;
   constexpr uint XLD = 16u;
 
   if (tg.y >= bucket_count[0]) return;
@@ -47,7 +47,9 @@ inline void nc_xp_exl3_w1_p128_act_impl(
   uint s1 = (s0 + 1u) & 31u;
   uint s2 = 0u, rs = 0u;
   const uint sl = uint(lane) & 8u;
-  if constexpr (IS_K3) nc_exl3_k3_idx(hx, hy, s0, s1, s2, rs);
+  if constexpr (K2 == 5u) nc_exl3_k2p5_idx(hx, hy, s0, s1, s2, rs);
+  else if constexpr (K2 == 6u) nc_exl3_k3_idx(hx, hy, s0, s1, s2, rs);
+  else if constexpr (K2 == 7u) nc_exl3_k3p5_idx(hx, hy, s0, s1, s2, rs);
 
   const uint load_r = tid >> 1;
   const uint load_c = (tid & 1u) << 3;
@@ -107,11 +109,13 @@ inline void nc_xp_exl3_w1_p128_act_impl(
     load_x(Xs, 0u);
     if (active_n) {
       half w[8];
-      if constexpr (IS_K3) {
+      if constexpr (K2 != 8u) {
         NcExl3Raw1K3 raw;
         nc_exl3_pref1_k3(reinterpret_cast<const device uint*>(r0), s0, s1, s2, raw);
         r0 += PAIR_B;
-        nc_exl3_unpack1_k3(raw, rs, w);
+        if constexpr (K2 == 5u) nc_exl3_unpack1_k2p5(raw, rs, w);
+        else if constexpr (K2 == 6u) nc_exl3_unpack1_k3(raw, rs, w);
+        else nc_exl3_unpack1_k3p5(raw, rs, w);
       } else {
         NcExl3Raw1 raw;
         nc_exl3_pref1(reinterpret_cast<const device uint*>(r0), s0, s1, raw);
@@ -132,7 +136,7 @@ inline void nc_xp_exl3_w1_p128_act_impl(
     if (has_next) {
       load_x(Xs + nxt * (128u * XLD), step + 1u);
       if (active_n) {
-        if constexpr (IS_K3) nc_exl3_pref1_k3(reinterpret_cast<const device uint*>(r0), s0, s1, s2, raw_n3);
+        if constexpr (K2 != 8u) nc_exl3_pref1_k3(reinterpret_cast<const device uint*>(r0), s0, s1, s2, raw_n3);
         else nc_exl3_pref1(reinterpret_cast<const device uint*>(r0), s0, s1, raw_n);
         r0 += PAIR_B;
       }
@@ -150,7 +154,9 @@ inline void nc_xp_exl3_w1_p128_act_impl(
     }
     if (has_next && active_n) {
       half wn[8];
-      if constexpr (IS_K3) nc_exl3_unpack1_k3(raw_n3, rs, wn);
+      if constexpr (K2 == 5u) nc_exl3_unpack1_k2p5(raw_n3, rs, wn);
+      else if constexpr (K2 == 6u) nc_exl3_unpack1_k3(raw_n3, rs, wn);
+      else if constexpr (K2 == 7u) nc_exl3_unpack1_k3p5(raw_n3, rs, wn);
       else nc_exl3_unpack1(raw_n, sl, wn);
       wt[nxt * 512u + wb_dec] = half4(wn[0], wn[1], wn[2], wn[3]);
       wt[nxt * 512u + wb_dec + 32u] = half4(wn[4], wn[5], wn[6], wn[7]);
@@ -230,40 +236,31 @@ inline void nc_xp_exl3_w1_p128_act_impl(
   if (count > 56u) epilogue_16(56u, tot3, 4, 12);
 }
 
-[[kernel, max_total_threads_per_threadgroup(256)]] void nc_xp_exl3_w1_p128_act(
-    const device half* X [[buffer(0)]],
-    const device NcExl3Expert* desc [[buffer(1)]],
-    const device NcExl3Bucket* buckets [[buffer(2)]],
-    const device uint* bucket_count [[buffer(3)]],
-    device half* act_rot [[buffer(4)]],
-    constant NcExl3MoeArgs& a [[buffer(5)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    ushort sg [[simdgroup_index_in_threadgroup]],
-    ushort lane [[thread_index_in_simdgroup]],
-    uint tid [[thread_index_in_threadgroup]]) {
-  threadgroup half Xs[2u * 128u * 16u];
-  threadgroup half4 wt[2u * 4u * 128u];
-  nc_xp_exl3_w1_p128_act_impl<false>(X, desc, buckets, bucket_count, act_rot, a, tg, sg, lane, tid, Xs, wt);
-}
+#define NC_XP_EXL3_W1_P128_ACT(NAME, K2)                                                     \
+  [[kernel, max_total_threads_per_threadgroup(256)]] void NAME(                              \
+      const device half* X [[buffer(0)]],                                                    \
+      const device NcExl3Expert* desc [[buffer(1)]],                                         \
+      const device NcExl3Bucket* buckets [[buffer(2)]],                                      \
+      const device uint* bucket_count [[buffer(3)]],                                         \
+      device half* act_rot [[buffer(4)]],                                                    \
+      constant NcExl3MoeArgs& a [[buffer(5)]],                                               \
+      uint2 tg [[threadgroup_position_in_grid]],                                             \
+      ushort sg [[simdgroup_index_in_threadgroup]],                                          \
+      ushort lane [[thread_index_in_simdgroup]],                                             \
+      uint tid [[thread_index_in_threadgroup]]) {                                            \
+    threadgroup half Xs[2u * 128u * 16u];                                                    \
+    threadgroup half4 wt[2u * 4u * 128u];                                                    \
+    nc_xp_exl3_w1_p128_act_impl<K2>(X, desc, buckets, bucket_count, act_rot, a, tg, sg,      \
+                                    lane, tid, Xs, wt);                                      \
+  }
 
-[[kernel, max_total_threads_per_threadgroup(256)]] void nc_xp_exl3_k3_w1_p128_act(
-    const device half* X [[buffer(0)]],
-    const device NcExl3Expert* desc [[buffer(1)]],
-    const device NcExl3Bucket* buckets [[buffer(2)]],
-    const device uint* bucket_count [[buffer(3)]],
-    device half* act_rot [[buffer(4)]],
-    constant NcExl3MoeArgs& a [[buffer(5)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    ushort sg [[simdgroup_index_in_threadgroup]],
-    ushort lane [[thread_index_in_simdgroup]],
-    uint tid [[thread_index_in_threadgroup]]) {
-  threadgroup half Xs[2u * 128u * 16u];
-  threadgroup half4 wt[2u * 4u * 128u];
-  nc_xp_exl3_w1_p128_act_impl<true>(X, desc, buckets, bucket_count, act_rot, a, tg, sg, lane, tid, Xs, wt);
-}
+NC_XP_EXL3_W1_P128_ACT(nc_xp_exl3_w1_p128_act, 8u)
+NC_XP_EXL3_W1_P128_ACT(nc_xp_exl3_k3p5_w1_p128_act, 7u)
+NC_XP_EXL3_W1_P128_ACT(nc_xp_exl3_k3_w1_p128_act, 6u)
+NC_XP_EXL3_W1_P128_ACT(nc_xp_exl3_k2p5_w1_p128_act, 5u)
 
 // 8-SG (2x4 SG) double-buffered M=128xN=128 grouped MoE EXL3 W2 prefill with fused FWHT128 * w2_svh -> bfloat.
-template <bool IS_K3>
+template <uint K2>
 inline void nc_xp_exl3_w2_p128_out_impl(
     const device half* X,
     const device NcExl3Expert* desc,
@@ -277,8 +274,8 @@ inline void nc_xp_exl3_w2_p128_out_impl(
     uint tid,
     threadgroup half* Xs,
     threadgroup half4* wt) {
-  constexpr ulong TILE_B = IS_K3 ? 96ul : 128ul;
-  constexpr ulong PAIR_B = IS_K3 ? 192ul : 256ul;
+  constexpr ulong TILE_B = ulong(K2) * 16ul;
+  constexpr ulong PAIR_B = ulong(K2) * 32ul;
   constexpr uint XLD = 16u;
 
   if (tg.y >= bucket_count[0]) return;
@@ -305,7 +302,9 @@ inline void nc_xp_exl3_w2_p128_out_impl(
   uint s1 = (s0 + 1u) & 31u;
   uint s2 = 0u, rs = 0u;
   const uint sl = uint(lane) & 8u;
-  if constexpr (IS_K3) nc_exl3_k3_idx(hx, hy, s0, s1, s2, rs);
+  if constexpr (K2 == 5u) nc_exl3_k2p5_idx(hx, hy, s0, s1, s2, rs);
+  else if constexpr (K2 == 6u) nc_exl3_k3_idx(hx, hy, s0, s1, s2, rs);
+  else if constexpr (K2 == 7u) nc_exl3_k3p5_idx(hx, hy, s0, s1, s2, rs);
 
   const uint load_r = tid >> 1;
   const uint load_c = (tid & 1u) << 3;
@@ -366,11 +365,13 @@ inline void nc_xp_exl3_w2_p128_out_impl(
     load_x(Xs, 0u);
     if (active_n) {
       half w[8];
-      if constexpr (IS_K3) {
+      if constexpr (K2 != 8u) {
         NcExl3Raw1K3 raw;
         nc_exl3_pref1_k3(reinterpret_cast<const device uint*>(r0), s0, s1, s2, raw);
         r0 += PAIR_B;
-        nc_exl3_unpack1_k3(raw, rs, w);
+        if constexpr (K2 == 5u) nc_exl3_unpack1_k2p5(raw, rs, w);
+        else if constexpr (K2 == 6u) nc_exl3_unpack1_k3(raw, rs, w);
+        else nc_exl3_unpack1_k3p5(raw, rs, w);
       } else {
         NcExl3Raw1 raw;
         nc_exl3_pref1(reinterpret_cast<const device uint*>(r0), s0, s1, raw);
@@ -391,7 +392,7 @@ inline void nc_xp_exl3_w2_p128_out_impl(
     if (has_next) {
       load_x(Xs + nxt * (128u * XLD), step + 1u);
       if (active_n) {
-        if constexpr (IS_K3) nc_exl3_pref1_k3(reinterpret_cast<const device uint*>(r0), s0, s1, s2, raw_n3);
+        if constexpr (K2 != 8u) nc_exl3_pref1_k3(reinterpret_cast<const device uint*>(r0), s0, s1, s2, raw_n3);
         else nc_exl3_pref1(reinterpret_cast<const device uint*>(r0), s0, s1, raw_n);
         r0 += PAIR_B;
       }
@@ -409,7 +410,9 @@ inline void nc_xp_exl3_w2_p128_out_impl(
     }
     if (has_next && active_n) {
       half wn[8];
-      if constexpr (IS_K3) nc_exl3_unpack1_k3(raw_n3, rs, wn);
+      if constexpr (K2 == 5u) nc_exl3_unpack1_k2p5(raw_n3, rs, wn);
+      else if constexpr (K2 == 6u) nc_exl3_unpack1_k3(raw_n3, rs, wn);
+      else if constexpr (K2 == 7u) nc_exl3_unpack1_k3p5(raw_n3, rs, wn);
       else nc_exl3_unpack1(raw_n, sl, wn);
       wt[nxt * 512u + wb_dec] = half4(wn[0], wn[1], wn[2], wn[3]);
       wt[nxt * 512u + wb_dec + 32u] = half4(wn[4], wn[5], wn[6], wn[7]);
@@ -478,36 +481,27 @@ inline void nc_xp_exl3_w2_p128_out_impl(
   if (count > 56u) epilogue_16(56u, tot3, 4, 12);
 }
 
-[[kernel, max_total_threads_per_threadgroup(256)]] void nc_xp_exl3_w2_p128_out(
-    const device half* X [[buffer(0)]],
-    const device NcExl3Expert* desc [[buffer(1)]],
-    const device NcExl3Bucket* buckets [[buffer(2)]],
-    const device uint* bucket_count [[buffer(3)]],
-    device bfloat* xp_out [[buffer(4)]],
-    constant NcExl3MoeArgs& a [[buffer(5)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    ushort sg [[simdgroup_index_in_threadgroup]],
-    ushort lane [[thread_index_in_simdgroup]],
-    uint tid [[thread_index_in_threadgroup]]) {
-  threadgroup half Xs[2u * 128u * 16u];
-  threadgroup half4 wt[2u * 4u * 128u];
-  nc_xp_exl3_w2_p128_out_impl<false>(X, desc, buckets, bucket_count, xp_out, a, tg, sg, lane, tid, Xs, wt);
-}
+#define NC_XP_EXL3_W2_P128_OUT(NAME, K2)                                                     \
+  [[kernel, max_total_threads_per_threadgroup(256)]] void NAME(                              \
+      const device half* X [[buffer(0)]],                                                    \
+      const device NcExl3Expert* desc [[buffer(1)]],                                         \
+      const device NcExl3Bucket* buckets [[buffer(2)]],                                      \
+      const device uint* bucket_count [[buffer(3)]],                                         \
+      device bfloat* xp_out [[buffer(4)]],                                                   \
+      constant NcExl3MoeArgs& a [[buffer(5)]],                                               \
+      uint2 tg [[threadgroup_position_in_grid]],                                             \
+      ushort sg [[simdgroup_index_in_threadgroup]],                                          \
+      ushort lane [[thread_index_in_simdgroup]],                                             \
+      uint tid [[thread_index_in_threadgroup]]) {                                            \
+    threadgroup half Xs[2u * 128u * 16u];                                                    \
+    threadgroup half4 wt[2u * 4u * 128u];                                                    \
+    nc_xp_exl3_w2_p128_out_impl<K2>(X, desc, buckets, bucket_count, xp_out, a, tg, sg,       \
+                                    lane, tid, Xs, wt);                                      \
+  }
 
-[[kernel, max_total_threads_per_threadgroup(256)]] void nc_xp_exl3_k3_w2_p128_out(
-    const device half* X [[buffer(0)]],
-    const device NcExl3Expert* desc [[buffer(1)]],
-    const device NcExl3Bucket* buckets [[buffer(2)]],
-    const device uint* bucket_count [[buffer(3)]],
-    device bfloat* xp_out [[buffer(4)]],
-    constant NcExl3MoeArgs& a [[buffer(5)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    ushort sg [[simdgroup_index_in_threadgroup]],
-    ushort lane [[thread_index_in_simdgroup]],
-    uint tid [[thread_index_in_threadgroup]]) {
-  threadgroup half Xs[2u * 128u * 16u];
-  threadgroup half4 wt[2u * 4u * 128u];
-  nc_xp_exl3_w2_p128_out_impl<true>(X, desc, buckets, bucket_count, xp_out, a, tg, sg, lane, tid, Xs, wt);
-}
+NC_XP_EXL3_W2_P128_OUT(nc_xp_exl3_w2_p128_out, 8u)
+NC_XP_EXL3_W2_P128_OUT(nc_xp_exl3_k3p5_w2_p128_out, 7u)
+NC_XP_EXL3_W2_P128_OUT(nc_xp_exl3_k3_w2_p128_out, 6u)
+NC_XP_EXL3_W2_P128_OUT(nc_xp_exl3_k2p5_w2_p128_out, 5u)
 
 #endif

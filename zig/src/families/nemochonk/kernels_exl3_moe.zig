@@ -52,12 +52,67 @@ pub fn routedGather(p: *const Pipelines, e: mtl.ComputeEncoder, rows: u32, laten
     e.dispatchGroups(mtl.Size.of((pairs + 3) / 4, 1, 1), mtl.Size.of(128, 1, 1));
 }
 
+fn moeW1Pipe(p: *const Pipelines, bits: u8, rows: u32) mtl.Pipeline {
+    if (rows == 1) {
+        return switch (bits) {
+            25 => p.xp_k2p5_w1_act_m1.?,
+            3 => p.xp_k3_w1_act_m1.?,
+            35 => p.xp_k3p5_w1_act_m1.?,
+            4 => p.xp_w1_act_m1.?,
+            else => unreachable,
+        };
+    }
+    if (rows <= 32) {
+        return switch (bits) {
+            25 => if (rows <= 8) p.xp_k2p5_w1_act_m8.? else if (rows <= 16) p.xp_k2p5_w1_act_m16.? else p.xp_k2p5_w1_act_m32.?,
+            3 => if (rows <= 8) p.xp_k3_w1_act_m8.? else if (rows <= 16) p.xp_k3_w1_act_m16.? else p.xp_k3_w1_act_m32.?,
+            35 => if (rows <= 8) p.xp_k3p5_w1_act_m8.? else if (rows <= 16) p.xp_k3p5_w1_act_m16.? else p.xp_k3p5_w1_act_m32.?,
+            4 => if (rows <= 8) p.xp_w1_act_m8.? else if (rows <= 16) p.xp_w1_act_m16.? else p.xp_w1_act_m32.?,
+            else => unreachable,
+        };
+    }
+    return switch (bits) {
+        25 => p.xp_k2p5_w1_p128_act.?,
+        3 => p.xp_k3_w1_p128_act.?,
+        35 => p.xp_k3p5_w1_p128_act.?,
+        4 => p.xp_w1_p128_act.?,
+        else => unreachable,
+    };
+}
+
+fn moeW2Pipe(p: *const Pipelines, bits: u8, rows: u32) mtl.Pipeline {
+    if (rows == 1) {
+        return switch (bits) {
+            25 => p.xp_k2p5_w2_m1.?,
+            3 => p.xp_k3_w2_m1.?,
+            35 => p.xp_k3p5_w2_m1.?,
+            4 => p.xp_w2_m1.?,
+            else => unreachable,
+        };
+    }
+    if (rows <= 32) {
+        return switch (bits) {
+            25 => if (rows <= 8) p.xp_k2p5_w2_m8.? else if (rows <= 16) p.xp_k2p5_w2_m16.? else p.xp_k2p5_w2_m32.?,
+            3 => if (rows <= 8) p.xp_k3_w2_m8.? else if (rows <= 16) p.xp_k3_w2_m16.? else p.xp_k3_w2_m32.?,
+            35 => if (rows <= 8) p.xp_k3p5_w2_m8.? else if (rows <= 16) p.xp_k3p5_w2_m16.? else p.xp_k3p5_w2_m32.?,
+            4 => if (rows <= 8) p.xp_w2_m8.? else if (rows <= 16) p.xp_w2_m16.? else p.xp_w2_m32.?,
+            else => unreachable,
+        };
+    }
+    return switch (bits) {
+        25 => p.xp_k2p5_w2_p128_out.?,
+        3 => p.xp_k3_w2_p128_out.?,
+        35 => p.xp_k3p5_w2_p128_out.?,
+        4 => p.xp_w2_p128_out.?,
+        else => unreachable,
+    };
+}
+
 /// Routed MoE Stage D: fused W1 matmul + act_rot_in with identical 2-way K-split across m1..p128.
 pub fn routedW1(p: *const Pipelines, e: mtl.ComputeEncoder, xm: *const MoeWeight, tids: Ref, rows: u32, latent: u32, max_inter: u32, experts: u32, topk: u32, clamp_scale: f32, sr: ScratchRefs) void {
     const ma = moeArgs(rows, latent, max_inter, experts, topk, clamp_scale);
-    const is_k3 = (xm.bits == 3);
+    e.setPipeline(moeW1Pipe(p, xm.bits, rows));
     if (rows == 1) {
-        e.setPipeline(if (is_k3) p.xp_k3_w1_act_m1.? else p.xp_w1_act_m1.?);
         e.setBuffer(sr.xp_x_rot.buf, sr.xp_x_rot.off, 0);
         e.setBuffer(xm.table, 0, 1);
         e.setBuffer(tids.buf, tids.off, 2);
@@ -67,10 +122,6 @@ pub fn routedW1(p: *const Pipelines, e: mtl.ComputeEncoder, xm: *const MoeWeight
         e.setValue(ma, 6);
         e.dispatchGroups(mtl.Size.of((xm.max_padded_i + 127) / 128, topk, 1), mtl.Size.of(256, 1, 1));
     } else if (rows <= 32) {
-        e.setPipeline(if (is_k3)
-            (if (rows <= 8) p.xp_k3_w1_act_m8.? else if (rows <= 16) p.xp_k3_w1_act_m16.? else p.xp_k3_w1_act_m32.?)
-        else
-            (if (rows <= 8) p.xp_w1_act_m8.? else if (rows <= 16) p.xp_w1_act_m16.? else p.xp_w1_act_m32.?));
         e.setBuffer(sr.xp_x_sorted.buf, sr.xp_x_sorted.off, 0);
         e.setBuffer(xm.table, 0, 1);
         e.setBuffer(tids.buf, tids.off, 2);
@@ -80,7 +131,6 @@ pub fn routedW1(p: *const Pipelines, e: mtl.ComputeEncoder, xm: *const MoeWeight
         e.setValue(ma, 6);
         e.dispatchIndirect(sr.ind.buf, sr.ind.off + 32, mtl.Size.of(256, 1, 1));
     } else {
-        e.setPipeline(if (is_k3) p.xp_k3_w1_p128_act.? else p.xp_w1_p128_act.?);
         e.setBuffer(sr.xp_x_sorted.buf, sr.xp_x_sorted.off, 0);
         e.setBuffer(xm.table, 0, 1);
         e.setBuffer(sr.buckets.buf, sr.buckets.off, 2);
@@ -94,9 +144,8 @@ pub fn routedW1(p: *const Pipelines, e: mtl.ComputeEncoder, xm: *const MoeWeight
 /// Routed MoE Stage F: W2 matmul (m1 / m8 / m16 / m32 / 8-SG p128).
 pub fn routedW2(p: *const Pipelines, e: mtl.ComputeEncoder, xm: *const MoeWeight, tids: Ref, rows: u32, latent: u32, max_inter: u32, experts: u32, topk: u32, sr: ScratchRefs) void {
     const ma = moeArgs(rows, latent, max_inter, experts, topk, 0.0);
-    const is_k3 = (xm.bits == 3);
+    e.setPipeline(moeW2Pipe(p, xm.bits, rows));
     if (rows == 1) {
-        e.setPipeline(if (is_k3) p.xp_k3_w2_m1.? else p.xp_w2_m1.?);
         e.setBuffer(sr.xp_act_rot.buf, sr.xp_act_rot.off, 0);
         e.setBuffer(xm.table, 0, 1);
         e.setBuffer(tids.buf, tids.off, 2);
@@ -106,7 +155,6 @@ pub fn routedW2(p: *const Pipelines, e: mtl.ComputeEncoder, xm: *const MoeWeight
         e.setValue(ma, 6);
         e.dispatchGroups(mtl.Size.of(latent / 32, topk, 1), mtl.Size.of(256, 1, 1));
     } else if (rows <= 32) {
-        e.setPipeline(if (is_k3) (if (rows <= 8) p.xp_k3_w2_m8.? else if (rows <= 16) p.xp_k3_w2_m16.? else p.xp_k3_w2_m32.?) else (if (rows <= 8) p.xp_w2_m8.? else if (rows <= 16) p.xp_w2_m16.? else p.xp_w2_m32.?));
         e.setBuffer(sr.xp_act_rot.buf, sr.xp_act_rot.off, 0);
         e.setBuffer(xm.table, 0, 1);
         e.setBuffer(tids.buf, tids.off, 2);
@@ -116,7 +164,6 @@ pub fn routedW2(p: *const Pipelines, e: mtl.ComputeEncoder, xm: *const MoeWeight
         e.setValue(ma, 6);
         e.dispatchIndirect(sr.ind.buf, sr.ind.off + 16, mtl.Size.of(256, 1, 1));
     } else {
-        e.setPipeline(if (is_k3) p.xp_k3_w2_p128_out.? else p.xp_w2_p128_out.?);
         e.setBuffer(sr.xp_act_rot.buf, sr.xp_act_rot.off, 0);
         e.setBuffer(xm.table, 0, 1);
         e.setBuffer(sr.buckets.buf, sr.buckets.off, 2);

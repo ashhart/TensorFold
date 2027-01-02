@@ -1,4 +1,4 @@
-//! EXL3 4.0/3.0 bpw (mcg) weight loader for NemoChonk: pair-repacked dense & pruned MoE slabs.
+//! EXL3 (6/4/3 bpw mcg dense, 4/3 mcg + 3.5/2.5 mul1 MoE) weight loader for NemoChonk.
 const std = @import("std");
 const builtin = @import("builtin");
 const mtl = @import("metal");
@@ -60,13 +60,27 @@ pub fn validateFusedDenseDims(ns: []const u32, K: u32) error{ TensorShape, Overf
     return sum_n;
 }
 
-/// Validate rank-3 EXL3 trellis dimensions against 128-element tile multiples and return 4 or 3 bpw.
+/// Validate rank-3 dense EXL3 trellis dimensions against 128-element tile multiples and return 6, 4, or 3 bpw.
 pub fn validateTrellisShape(rank: u8, shape: [4]u32, N: u32, K: u32) error{TensorShape}!u8 {
     try validateDenseDims(N, K);
     if (rank != 3 or shape[0] != K / 16 or shape[1] != N / 16) return error.TensorShape;
     return switch (shape[2]) {
+        96 => 6,
         64 => 4,
         48 => 3,
+        else => error.TensorShape,
+    };
+}
+
+/// Validate rank-3 routed MoE EXL3 trellis dimensions and return bpw code (4, 35=3.5, 3, 25=2.5).
+pub fn validateMoeTrellisShape(rank: u8, shape: [4]u32, N: u32, K: u32) error{TensorShape}!u8 {
+    try validateDenseDims(N, K);
+    if (rank != 3 or shape[0] != K / 16 or shape[1] != N / 16) return error.TensorShape;
+    return switch (shape[2]) {
+        64 => 4,
+        56 => 35,
+        48 => 3,
+        40 => 25,
         else => error.TensorShape,
     };
 }
@@ -203,7 +217,7 @@ fn copyHostToPrivate(device: mtl.Device, queue: mtl.Queue, owned: *pack.Owned, d
     return dst;
 }
 
-/// Try to load a single 4.0/3.0 bpw mcg EXL3 dense projection and pair-repack [N/32, K/16, pair_b].
+/// Try to load a single 6.0/4.0/3.0 bpw mcg EXL3 dense projection and pair-repack [N/32, K/16, pair_b].
 pub fn tryLoadDense(
     gpa: std.mem.Allocator,
     device: mtl.Device,
@@ -335,7 +349,7 @@ pub fn tryLoadFusedDense(
     };
 }
 
-/// Try to load a dead-neuron-pruned variable-active_i 4.0/3.0 bpw EXL3 MoE layer into one Private slab.
+/// Try to load a dead-neuron-pruned variable-active_i EXL3 MoE layer (4/3 mcg, 3.5/2.5 mul1) into one slab.
 pub fn tryLoadMoe(
     gpa: std.mem.Allocator,
     device: mtl.Device,
@@ -361,7 +375,7 @@ pub fn tryLoadMoe(
 
     const e0_v = try validateActiveI(act_bytes[0..4], c.moe_inter);
     const probe = try src.get(try fmt(&b, "{s}.experts.0.w1.trellis", .{prefix}), .i16, &.{});
-    const bits = try validateTrellisShape(probe.rank, probe.shape, e0_v.padded, c.latent);
+    const bits = try validateMoeTrellisShape(probe.rank, probe.shape, e0_v.padded, c.latent);
     const tile_i16: u32 = probe.shape[2];
     const tile_b: usize = @as(usize, tile_i16) * 2;
     const pair_b: usize = tile_b * 2;

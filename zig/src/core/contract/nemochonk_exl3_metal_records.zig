@@ -1,4 +1,4 @@
-//! NemoChonk Metal EXL3 launches: 7 Metal 3 helper launches (M1-M5) + 48 Metal 4 NAX launches (M5+).
+//! NemoChonk Metal EXL3 launches: 7 Metal 3 helper launches (M1-M5) + 81 Metal 4 NAX launches (M5+).
 const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 
@@ -13,6 +13,18 @@ pub const records = [_]M{
     .{ .name = "nemochonk exl3 moe_plan nc_xp_exl3_combine_norm_bf16", .threads = 128, .tg_memory = 16, .reserved = 128 },
 
     // Metal 4 NAX EXL3 dense matmul + dequantizer (Apple10/M5+ tensor units only).
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_m2", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_m4", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_m16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_m32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_sk4_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_sk4_m2", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_sk4_m4", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_sk4_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_sk4_m16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_sk4_m32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k4_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k4_m2", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k4_m4", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = false },
@@ -37,6 +49,7 @@ pub const records = [_]M{
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k3_sk4_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k3_sk4_m16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k3_sk4_m32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax dense nc_exl3_k6_deq_f16", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k4_deq_f16", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
     .{ .name = "nemochonk exl3 nax dense nc_exl3_k3_deq_f16", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
 
@@ -49,24 +62,44 @@ pub const records = [_]M{
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_w1_act_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_w1_act_m16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_w1_act_m32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w1_act_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w1_act_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w1_act_m16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w1_act_m32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w1_act_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w1_act_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w1_act_m16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w1_act_m32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w1_act_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w1_act_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w1_act_m16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w1_act_m32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_w2_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_w2_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_w2_m16", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_w2_m32", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w2_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w2_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w2_m16", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3p5_w2_m32", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w2_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w2_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w2_m16", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k3_w2_m32", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w2_m1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w2_m8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w2_m16", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_dec nc_xp_exl3_k2p5_w2_m32", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
 
     // Metal 4 NAX EXL3 pruned MoE p128 prefill (bit-exact K-split).
     .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_w1_p128_act", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_k3p5_w1_p128_act", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_k3_w1_p128_act", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_k2p5_w1_p128_act", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_w2_p128_out", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_k3p5_w2_p128_out", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
     .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_k3_w2_p128_out", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
+    .{ .name = "nemochonk exl3 nax moe_prefill nc_xp_exl3_k2p5_w2_p128_out", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
 };
 
 test "the NemoChonk Metal EXL3 launches fit every supported Apple family" {

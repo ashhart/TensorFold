@@ -51,10 +51,11 @@ fn checkDenseAndFfn(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, 
     const max_r: u32 = 129;
     var fails: usize = 0;
 
-    for ([_]u8{ 4, 3 }) |bits| {
-        const tile_b: usize = if (bits == 3) 96 else 128;
+    for ([_]u8{ 6, 4, 3 }) |bits| {
+        const tile_b: usize = ref.tileBytes(bits);
         const pair_b: u64 = tile_b * 2;
-        const p_deq = try mtl.Pipeline.init(device, lib, if (bits == 3) "nc_exl3_k3_deq_f16" else "nc_exl3_k4_deq_f16", false);
+        var db: [48]u8 = undefined;
+        const p_deq = try mtl.Pipeline.init(device, lib, try ref.fmtZ(&db, "nc_exl3_k{d}_deq_f16", .{bits}), false);
         defer p_deq.deinit();
         var p_sm: [6]mtl.Pipeline = undefined;
         var p_sk: [6]mtl.Pipeline = undefined;
@@ -343,11 +344,10 @@ fn checkPrunedMoe(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, li
     const b_out = try device.buffer(@as(usize, max_r) * L * 2, shared_opts);
     defer b_out.deinit();
 
-    for ([_]u8{ 4, 3 }) |bits| {
-        const k3 = (bits == 3);
-        const tile_b: usize = if (k3) 96 else 128;
+    for ([_]u8{ 4, 35, 3, 25 }) |bits| {
+        const tile_b: usize = ref.tileBytes(bits);
         const pair_b: usize = tile_b * 2;
-        const pref = if (k3) "nc_xp_exl3_k3_" else "nc_xp_exl3_";
+        const pref = ref.moePrefix(bits);
         const ms = [_][]const u8{ "1", "8", "16", "32" };
         var pw1: [4]mtl.Pipeline = undefined;
         var pw2: [4]mtl.Pipeline = undefined;
@@ -358,9 +358,10 @@ fn checkPrunedMoe(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, li
         }
         defer for (pw1) |pl| pl.deinit();
         defer for (pw2) |pl| pl.deinit();
-        const pw1_p = try mtl.Pipeline.init(device, lib, if (k3) "nc_xp_exl3_k3_w1_p128_act" else "nc_xp_exl3_w1_p128_act", false);
+        var pb: [48]u8 = undefined;
+        const pw1_p = try mtl.Pipeline.init(device, lib, try ref.fmtZ(&pb, "{s}w1_p128_act", .{pref}), false);
         defer pw1_p.deinit();
-        const pw2_p = try mtl.Pipeline.init(device, lib, if (k3) "nc_xp_exl3_k3_w2_p128_out" else "nc_xp_exl3_w2_p128_out", false);
+        const pw2_p = try mtl.Pipeline.init(device, lib, try ref.fmtZ(&pb, "{s}w2_p128_out", .{pref}), false);
         defer pw2_p.deinit();
 
         var total_b: usize = 0;
@@ -546,7 +547,7 @@ pub fn run(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, only: ?[]
     var fails: usize = 0;
     fails += try checkDenseAndFfn(a, device, queue, lib, rng);
     fails += try checkPrunedMoe(a, device, queue, lib, rng);
-    std.debug.print("{s} nemochonk exl3 row-invariance: dense (768/3072/12288), denseFfn, and pruned MoE (rows 1..129, k4+k3) diff_bits==0 ({d} problems)\n", .{
+    std.debug.print("{s} nemochonk exl3 row-invariance: dense (768/3072/12288, k6/k4/k3), denseFfn, and pruned MoE (rows 1..129, k4/k3p5/k3/k2p5) diff_bits==0 ({d} problems)\n", .{
         if (fails == 0) "PASS" else "FAIL",
         fails,
     });
