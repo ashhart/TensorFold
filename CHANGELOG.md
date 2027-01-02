@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: add GB10 Spark WFE barriers, zero-alloc LiLiCorr feature extraction, and pinned staging (#13143).
+
 - Carry shared-lane probe wait across refused holds while keeping sampled and greedy outputs exact (#12989)
 
 - Server: harden ReleaseSafe float, integer, and WAV input boundary checks (#13133).
