@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **NemoChonk HIP foundation:** Add NemoChonk HIP configuration, safetensors weight loader, state layout, and ABI contract definitions with compiled validation coverage.
+
 - **CUDA persistent pinned staging & Grace WFE waits:** Eliminate per-step temporary pinned staging bounces across Qwen3.5, GLM, Ripple, and Ling and route GLM control/snapshot waits through `Engine.waiter`.
 
 security(parsers): harden server, picture, tokenizer, checkpoint, and H3 parser bounds
