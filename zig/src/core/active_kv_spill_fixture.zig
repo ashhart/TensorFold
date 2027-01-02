@@ -3,6 +3,7 @@ const std = @import("std");
 pub const t = std.testing;
 pub const pc = @import("prompt_cache.zig");
 pub const rows = @import("rows_store.zig");
+pub const waits = @import("rows_test_wait.zig");
 const platform = @import("sys");
 pub const fx = @import("rows_async_fixture.zig");
 pub const Fake = @import("rows_fake.zig").Fake;
@@ -87,9 +88,9 @@ pub const Fixture = struct {
     }
 };
 pub fn wait(ctx: anytype, comptime ready: fn (@TypeOf(ctx)) bool) !void {
-    const deadline = std.Io.Clock.awake.now(t.io).toNanoseconds() + 5 * std.time.ns_per_s;
+    const deadline = waits.deadline();
     while (!ready(ctx)) {
-        if (std.Io.Clock.awake.now(t.io).toNanoseconds() > deadline) return error.SpillTimedOut;
+        if (rows.write.nowNs() > deadline) return error.SpillTimedOut;
         try std.Io.sleep(t.io, .fromMilliseconds(1), .awake);
     }
 }
