@@ -180,8 +180,8 @@ __kernel void tfq6_slot_project(__global const uchar *packed, __global const tfq
     if (role == 0) gate[at] = y;
     else if (role == 1) {
         float g = gate[at];
-        // Keep the two FP32 products around the device reciprocal until the BF16 store.
-        activation[at] = narrow((g * native_recip(1.0f + native_exp(-g))) * y);
+        // Keep the exact IEEE FP32 division and product until the BF16 store.
+        activation[at] = narrow((g / (1.0f + exp(-g))) * y);
     } else down[slot * 2048 + col] = narrow(y);
 }
 

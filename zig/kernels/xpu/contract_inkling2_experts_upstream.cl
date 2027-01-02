@@ -42,12 +42,12 @@ inline float tanh_fast(float a) {
         const float a2 = a * a;
         return a * fma(a2, fma(a2, fma(a2, -17.0f / 315.0f, 2.0f / 15.0f), -1.0f / 3.0f), 1.0f);
     }
-    const float t = native_exp(2.0f * a);
-    return native_divide(t - 1.0f, t + 1.0f);
+    const float t = exp(2.0f * a);
+    return (t - 1.0f) / (t + 1.0f);
 }
 
 inline float softcap(float v, float cap) { return tanh_fast(v / cap) * cap; }
-inline float sigmoid(float v) { return native_recip(1.0f + native_exp(-v)); }
+inline float sigmoid(float v) { return 1.0f / (1.0f + exp(-v)); }
 
 // SwiGLU of Inkling's experts on the bf16-rounded gate and up: bf16(softcap(g, 4) * sigmoid(g) * softcap(u, 25)).
 inline ushort swiglu(float gate, float up) {

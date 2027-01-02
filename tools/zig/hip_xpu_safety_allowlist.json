@@ -2,27 +2,6 @@
   "schema": 1,
   "entries": [
     {
-      "path": "zig/kernels/hip/flashnext/sparse_vreg1.hpp",
-      "kind": "lossy_fast_math",
-      "fingerprint": "3a0678d58b67fc24b37e2edb139d72871af7314457fb604af2eff3d11b504b50",
-      "count": 1,
-      "reason": "HSACO-pinned HIP kernel uses AMD approximate math builtin; requires AMD GPU Gate 5 re-seal."
-    },
-    {
-      "path": "zig/kernels/hip/glm_ocr/pointwise.hip",
-      "kind": "lossy_fast_math",
-      "fingerprint": "85ade19039a23c7012b681fd62b3b1e69392b3f175576ef19c8d47a4f12f3f1b",
-      "count": 1,
-      "reason": "HSACO-pinned HIP kernel uses AMD approximate math builtin; requires AMD GPU Gate 5 re-seal."
-    },
-    {
-      "path": "zig/kernels/hip/glm_ocr/pointwise.hip",
-      "kind": "lossy_fast_math",
-      "fingerprint": "a43b346bd9e068cecd476c5f53e85e74505287378a187529fd1386a622277f57",
-      "count": 1,
-      "reason": "HSACO-pinned HIP kernel uses AMD approximate math builtin; requires AMD GPU Gate 5 re-seal."
-    },
-    {
       "path": "zig/kernels/hip/ops/draw.hpp",
       "kind": "int32_index_overflow",
       "fingerprint": "112f59b50f72aa12bc3435c8e573f5ac1e991d349fc6bbde97cbfc0e4a1cad39",
@@ -128,69 +107,6 @@
       "reason": "Zebin-pinned XPU flashnext.cl: uint r*FN_HIDDEN/FN_HC_RANK and row*256; widen to long and re-seal on Intel XPU host."
     },
     {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "1baba066a7ff305ff8672d326831210c21eec75e942d60163ba2ff4615269406",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "249f45118c718571eea79c24726f0fcca2d48a6dba10ab560c6b20944df6845f",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "4fa9e2063a75033c55de02bd88465470ffa9c33c2f5dcf281c257f427df0c9b1",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "6990646cc7f2c0976b48f34af085c22c1be317253bf3251a6dbf2a1063e8808f",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "7ddcd2da28191f2505ebdf31efc02760b95298f8cbafb46c72ca434943bea93e",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "ab7cfab65cf30848b368faf94b4c7291bdc9238c5ee4c9fd20c21da1f9a50a35",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "b28a1949817f9efc2a6442c37daa7bd7d8ed93414eaeb2c4214bcabcb5362e98",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "e4e7d2aaa71edff7635a7237bf96a456ed1b6714bacf401bb625a7ead01c3948",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/flashnext.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "f0edd6eb03eab20216b861755e613f2221e9401bede86ec49d36c05a978eeeb9",
-      "count": 1,
-      "reason": "Zebin-pinned XPU flashnext.cl: legacy FN_QWEN4_TFQ_ULTRA native_exp2/log2/sqrt/recip EU math; audit and re-seal on Intel XPU host."
-    },
-    {
       "path": "zig/kernels/xpu/flashnext/fn_dflash2.cl",
       "kind": "int32_index_overflow",
       "fingerprint": "3168664179b2a1f4598db54d703ab6826ad5d9be189c49db2f2f6be2cd6f0b5a",
@@ -240,83 +156,6 @@
       "reason": "Zebin-pinned XPU fn_dflash2.cl: int r*DF_D/DF_DYN wraps at 1M rows (sibling kernels use long r); widen to long and re-seal on Intel XPU host."
     },
     {
-      "path": "zig/kernels/xpu/flashnext/fn_dflash2.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "079045313e27a5e6bf939e6a4721987be3afe422016da9fe3343e772e1ed5743",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_dflash2.cl: unguarded native_exp2 in attention softmax; replace with exact exp2 and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_dflash2.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "1a6c5f5c8dad6be7438688cc3674428942c5d3dbc382f4e7d58eeb4546a90671",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_dflash2.cl: unguarded native_exp2 in attention softmax; replace with exact exp2 and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_dflash2.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "28cc8de6e9eec52e35753bfada996086abf8a066a37018b92efcb0995f399717",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_dflash2.cl: unguarded native_exp2 in attention softmax; replace with exact exp2 and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_mixers.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "5cb4bd72fbe3151b830ea66f9f55eb69e7e20b0524f36b15829a3456daa2ce5d",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_mixers.cl: legacy native_rsqrt/native_sqrt/native_recip; replace with exact rsqrt/sqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_mixers.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "6fa757fe7c2f9053ab7423e11fcde7b1a1cd99fd69539de23cc14907bd8dcb0c",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_mixers.cl: legacy native_rsqrt/native_sqrt/native_recip; replace with exact rsqrt/sqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_mixers.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "b48867975059d72f36e8447e62977713a07585b593a2b0d82c9566bf9f83c211",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_mixers.cl: legacy native_rsqrt/native_sqrt/native_recip; replace with exact rsqrt/sqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_mixers.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "d06d9bc2a663f8e48ec987d4c04e59b62b420536b5736a58f5484b2b00e909d6",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_mixers.cl: legacy native_rsqrt/native_sqrt/native_recip; replace with exact rsqrt/sqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_mixers.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "e4c948611544798502cef2b70df0328f540c8a6d88282e2e67ecb84a1fc8229c",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_mixers.cl: legacy native_rsqrt/native_sqrt/native_recip; replace with exact rsqrt/sqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_mixers.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "e9df673f84b2abccc1fc108611ef23c9bc156ac6d1c7ee3c655122fed8812247",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_mixers.cl: legacy native_rsqrt/native_sqrt/native_recip; replace with exact rsqrt/sqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_moe_head.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "63d2d864f0d934c8bb22438a3c2f07e343ae0d0111e03d9833478850b0aebefc",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_moe_head.cl: legacy native_recip in MoE router normalization; replace with exact div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_moe_head.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "f11469719684d68659f56d42e5c90b557e09d74d13fbbe3b41f36f5ff1532a32",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_moe_head.cl: legacy native_recip in MoE router normalization; replace with exact div and re-seal on Intel XPU host."
-    },
-    {
       "path": "zig/kernels/xpu/flashnext/fn_qsa.cl",
       "kind": "int32_index_overflow",
       "fingerprint": "069630b8bc3430927ab386aa4b7e87f4d769e1400b0f4ca2b81679462afa6a8a",
@@ -326,7 +165,7 @@
     {
       "path": "zig/kernels/xpu/flashnext/fn_qsa.cl",
       "kind": "int32_index_overflow",
-      "fingerprint": "4e04edc760db17bcd30e36e9b33c438df5a1f5ee51b90e86768210c09bca8929",
+      "fingerprint": "092fbf337cdff1f938495392e2e1442325fc9b00bfa6a6f9967b356ab59ff294",
       "count": 1,
       "reason": "Zebin-pinned XPU fn_qsa.cl: uint (row*NQ+head)*NS*256 wraps at 8K rows and KV key*NKV*256 wraps at long ctx; widen to long and re-seal on Intel XPU host."
     },
@@ -373,34 +212,6 @@
       "reason": "Zebin-pinned XPU fn_qsa.cl: uint (row*NQ+head)*NS*256 wraps at 8K rows and KV key*NKV*256 wraps at long ctx; widen to long and re-seal on Intel XPU host."
     },
     {
-      "path": "zig/kernels/xpu/flashnext/fn_qsa.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "5c9f7acf18c6afffb096025204c66c5841a6dcc3feb2da1443d226c135712bd8",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_qsa.cl: legacy native_cos/native_sin/native_rsqrt/native_recip; replace with exact trig/rsqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_qsa.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "6c101cbff9a58e71957454fec9b5ea1720a0fb79f4b4738b32975ce6eb7b4515",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_qsa.cl: legacy native_cos/native_sin/native_rsqrt/native_recip; replace with exact trig/rsqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_qsa.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "9160e7127227f6690f1eccce2db621cda986cce431fb5021131dbb02741b7ff0",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_qsa.cl: legacy native_cos/native_sin/native_rsqrt/native_recip; replace with exact trig/rsqrt/div and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/flashnext/fn_qsa.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "eb82bdb6f3d6d20ee20644ff77e5d9d4cd84d41371d613cca575f52bf640b69f",
-      "count": 1,
-      "reason": "Zebin-pinned XPU fn_qsa.cl: legacy native_cos/native_sin/native_rsqrt/native_recip; replace with exact trig/rsqrt/div and re-seal on Intel XPU host."
-    },
-    {
       "path": "zig/kernels/xpu/gemma4/glue_g4.cl",
       "kind": "int32_index_overflow",
       "fingerprint": "4cf79601bd34378f98adce650678ca8622fc682abd89403dbd88bdc445d53103",
@@ -441,20 +252,6 @@
       "fingerprint": "7d4088009a5f72fb44da7d4778b5a12357082d3ca50ab832998b0505c1ecd419",
       "count": 1,
       "reason": "Zebin-pinned XPU lfm3.cl (also touched by open PR #11313): uint r*stride and KV slot*nkv*HD; widen to long and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/qwen27/decode.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "328c9a3fef5c785cf6b4c2540fe3134cf269f16f833bcd1c7c1df1515e32161c",
-      "count": 2,
-      "reason": "Zebin-pinned XPU qwen27/decode.cl: unguarded native_exp2 in decode attention softmax; replace with exact exp2 and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/qwen27/decode.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "f731dd07929e4ca304103631c3f063191242017ace9e6d78919b17b386a82092",
-      "count": 2,
-      "reason": "Zebin-pinned XPU qwen27/decode.cl: unguarded native_exp2 in decode attention softmax; replace with exact exp2 and re-seal on Intel XPU host."
     },
     {
       "path": "zig/kernels/xpu/qwen27/glue_quant.cl",
@@ -553,13 +350,6 @@
       "fingerprint": "d8b9d2101c61d70b1c2e503f87299451c47c905585541f2f1f816a619b2c35f9",
       "count": 1,
       "reason": "Zebin-pinned XPU tfq6.cl: uint slot*2048 and (r*9+8)*2048 wrap at 233K tokens; widen to long and re-seal on Intel XPU host."
-    },
-    {
-      "path": "zig/kernels/xpu/tfq6.cl",
-      "kind": "lossy_fast_math",
-      "fingerprint": "31b68065779184c50530bb63165843f214cd6a1b7fc6545971571086213c1347",
-      "count": 1,
-      "reason": "Zebin-pinned XPU tfq6.cl: legacy native_recip/native_exp in SwiGLU activation; replace with exact division/exp and re-seal on Intel XPU host."
     }
   ]
 }

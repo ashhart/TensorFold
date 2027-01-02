@@ -9,7 +9,7 @@ static inline float apply_rope(float xn, float xpn, int d, int half_d, int pos, 
   const int i = d < half_d ? d : d - half_d;
   const float ang = (float)pos * inv[i];
 #ifdef FN_QWEN4_TFQ_ULTRA
-  const float c = native_cos(ang), s = native_sin(ang);
+  const float c = cos(ang), s = sin(ang);
 #else
   const float c = cos(ang), s = sin(ang);
 #endif
@@ -40,7 +40,7 @@ KERNEL(256) void fn_attn_prep(global const ushort *P, int pos0, global const flo
   const float x = live ? bf(P[src + d]) : 0.0f;
   const float tot = wg_sum(x * x, red, 16);
 #ifdef FN_QWEN4_TFQ_ULTRA
-  const float rinv = native_rsqrt(tot / (float)width + eps);
+  const float rinv = rsqrt(tot / (float)width + eps);
 #else
   const float rinv = rsqrt(tot / (float)width + eps);
 #endif
@@ -75,7 +75,7 @@ KERNEL(128) void fn_qsa_pool(global const ushort *IKC, global ushort *POOLED, in
   xs[d] = x;
   const float tot = wg_sum(x * x, red, 8);
 #ifdef FN_QWEN4_TFQ_ULTRA
-  const float rinv = native_rsqrt(tot / (float)DI + eps);
+  const float rinv = rsqrt(tot / (float)DI + eps);
 #else
   const float rinv = rsqrt(tot / (float)DI + eps);
 #endif
@@ -322,7 +322,7 @@ KERNEL(16) void fn_attn_merge(global const float *PM, global const float *PL, gl
     den = fma(PL[base + i], w, den);
     for (uint j = 0; j < 16; ++j) num[j] = fma(PO[(base + i) * 256 + j * 16 + lane], w, num[j]);
   }
-  for (uint j = 0; j < 16; ++j) AO[(row * NQ + head) * 256 + j * 16 + lane] = to_bf(num[j] * native_recip(den));
+  for (uint j = 0; j < 16; ++j) AO[(row * NQ + head) * 256 + j * 16 + lane] = to_bf(num[j] / den);
 }
 #else
 // Sparse/dense attention over key slices of SPLIT=32 keys (at most 65 slices since NKR <= 2051!). One subgroup (16

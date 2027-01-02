@@ -12,19 +12,16 @@ __device__ inline unsigned long long index() {
 __device__ inline float rounded(float v) { return float(B(v)); }
 struct Moments { float mean, variance, count; };
 __device__ Moments update(Moments a, float value) {
-#pragma clang fp contract(fast)
     const float delta = value - a.mean;
     const float count = a.count + 1.f;
-    const float mean = a.mean + delta * __builtin_amdgcn_rcpf(count);
+    const float mean = a.mean + delta / count;
     return {mean, a.variance + delta * (value - mean), count};
 }
 __device__ Moments combine(Moments b, Moments a) {
-#pragma clang fp contract(fast)
     const float delta = b.mean - a.mean;
     const float count = a.count + b.count;
     if (!(count > 0.f)) return {0.f, 0.f, 0.f};
-    const float reciprocal = __builtin_amdgcn_rcpf(count);
-    const float na = a.count * reciprocal, nb = b.count * reciprocal;
+    const float na = a.count / count, nb = b.count / count;
     return {na * a.mean + nb * b.mean,
         a.variance + b.variance + delta * delta * a.count * nb, count};
 }

@@ -255,8 +255,8 @@ KERNEL(128) void fn_df2_attend(global const ushort *QB, global const ushort *KB,
     const float tmax = sub_group_reduce_max(sc);
     if (tmax != -INFINITY) {
       const float nm = fmax(m, tmax);
-      const float alpha = m == -INFINITY ? 0.0f : native_exp2(m - nm);
-      const float p = sc == -INFINITY ? 0.0f : native_exp2(sc - nm);
+      const float alpha = m == -INFINITY ? 0.0f : exp2(m - nm);
+      const float p = sc == -INFINITY ? 0.0f : exp2(sc - nm);
       l = l * alpha + sub_group_reduce_add(p);
       o *= alpha;
       m = nm;
@@ -285,7 +285,7 @@ KERNEL(16) void fn_df2_attend_merge(global const float *PART, global ushort *OUT
   for (int c = 0; c < chunks; c++) {
     const float mc = base[c * DF_PART];
     if (mc == -INFINITY) continue;
-    const float w = native_exp2(mc - mx);
+    const float w = exp2(mc - mx);
     den = fma(w, base[c * DF_PART + 1], den);
     acc = fma((float8)(w), vload8(0, base + c * DF_PART + 8 + lane * 8), acc);
   }

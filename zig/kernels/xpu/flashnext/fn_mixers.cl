@@ -3,7 +3,7 @@
 // The Engram gate and its convolution consume the same normalized BF16 values.
 static inline float ple_rinv(float ss, float width, float eps) {
 #ifdef FN_QWEN4_TFQ_ULTRA
-  return native_rsqrt(ss / width + eps);
+  return rsqrt(ss / width + eps);
 #else
   return 1.0f / sqrt(ss / width + eps);
 #endif
@@ -42,9 +42,9 @@ KERNEL(512) void fn_ple_gate(global const ushort *KEYS, global const ushort *VAL
     }
     dot = wg_sum(dot, red, 32);
 #ifdef FN_QWEN4_TFQ_ULTRA
-    volatile float root = native_sqrt(fd);
-    float gate = rbf(rbf(dot) * native_recip(root));
-    const float mag = native_sqrt(fmax(fabs(gate), 1e-6f));
+    volatile float root = sqrt(fd);
+    float gate = rbf(rbf(dot) / root);
+    const float mag = sqrt(fmax(fabs(gate), 1e-6f));
 #else
     float gate = rbf(dot / sqrt(fd));
     const float mag = sqrt(fmax(fabs(gate), 1e-6f));
@@ -157,7 +157,7 @@ KERNEL(256) void fn_gdn_front(global const ushort *P, global const ushort *cs, g
         subtotal[i/4] += v8[i]*v8[i];
       }
       ss = ultra_sum32(subtotal[0],subtotal[1]);
-      float inv = native_rsqrt(ss + 1e-6f);
+      float inv = rsqrt(ss + 1e-6f);
       if (sg == 0) inv *= 1.0f/sqrt(128.0f);
       global float *dst = (sg == 0) ? (qn + ((long)r*NK+hk)*128) : (kn + ((long)r*NK+hk)*128);
       for (int i=0;i<8;++i) dst[ultra_gdn_col(lane,i)] = v8[i]*inv;
@@ -326,7 +326,7 @@ KERNEL(128) void fn_gdn_norm(global const float *ys_in, global const ushort *P, 
     float v = ys_in[((long)r*NV+hv)*128 + t*4+i];
     subtotal += v*v;
   }
-  const float rinv = native_rsqrt(wg_sum(subtotal, red, 8) / 128.0f + eps);
+  const float rinv = rsqrt(wg_sum(subtotal, red, 8) / 128.0f + eps);
 #else
   const float tot = wg_sum(y*y, red, 8);
   const float rinv = rsqrt(tot/128.0f+eps);
