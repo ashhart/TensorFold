@@ -17,19 +17,33 @@ test "glm dflash: gather and read fit for every supported rank count" {
 test "glm dflash: the raw scratch holds every 4-bit linear's words, scales and biases at every rank count" {
     const df = glm.dflash;
     var short: usize = 0;
-    for (1..17) |world| for ([_]bool{ false, true }) |wide| {
+    for ([_]df.Shape{ df.flash, df.loop }) |s| for (1..17) |world| for ([_]bool{ false, true }) |wide| {
         const ff = df.mlpSplit(world, wide).ff;
         // dflash_load's 4-bit linears, rows by columns: qkv, kv, o, gate and up, the kernel projections, fc
-        const linears = [_][2]usize{ .{ df.QKV, df.D }, .{ 2 * df.KVW, df.D }, .{ df.D, df.D }, .{ 2 * ff, df.D }, .{ df.KVW, df.D }, .{ df.D, 5 * df.D } };
+        const linears = [_][2]usize{ .{ s.qkv(), s.d }, .{ 2 * s.kvw, s.d }, .{ s.d, s.d }, .{ 2 * ff, s.d }, .{ s.dyn(), s.d }, .{ s.d, 5 * s.d } };
         for (linears) |shape| {
             const nk = shape[0] * shape[1];
             const need = std.mem.alignForward(usize, nk / 2, 256) + std.mem.alignForward(usize, nk / 32, 256) + nk / 32;
-            if (need <= df.rawBytes(4, world, wide)) continue;
-            std.debug.print("world {d}: a {d}x{d} linear needs {d} raw bytes, the scratch has {d}\n", .{ world, shape[0], shape[1], need, df.rawBytes(4, world, wide) });
+            if (need <= df.rawBytes(s, 4, world, wide)) continue;
+            std.debug.print("world {d}: a {d}x{d} linear needs {d} raw bytes, the scratch has {d}\n", .{ world, shape[0], shape[1], need, df.rawBytes(s, 4, world, wide) });
             short += 1;
         }
     };
     try t.expectEqual(@as(usize, 0), short);
+}
+
+test "glm dflash: each release's sizes agree with the constants, its heads and the ring both share" {
+    const df = glm.dflash;
+    try t.expectEqual(df.TAP_ROW, df.flash.tapRow());
+    try t.expectEqual(df.QKV, df.flash.qkv());
+    try t.expectEqual(@as(usize, 1024), df.flash.dyn());
+    try t.expectEqual(@as(usize, 1536), df.loop.dyn());
+    for ([_]df.Shape{ df.flash, df.loop }) |s| {
+        try t.expectEqual(s.d, s.qh * s.hd);
+        try t.expect(s.qh % (s.kvw / s.hd) == 0 and s.d % 1024 == 0);
+        try t.expectApproxEqRel(@as(f64, 1) / @sqrt(@as(f64, @floatFromInt(s.hd))), s.scale, 1e-7);
+        try t.expect(df.LAYERS * 2 * @as(u64, @intCast(df.WIN)) * s.kvw * 2 <= df.ring_bytes);
+    }
 }
 
 test "glm dflash: the MLP splits at two ranks as on main; three or more only with TF_ROCE=1" {
@@ -114,13 +128,14 @@ test "glm dflash: either book read failure releases its allocated storage" {
 test "glm dflash: every loaded symbol has a measured launch record" {
     inline for (@typeInfo(glm.dflash.Kernels).@"struct".field_names) |name| {
         const symbol = "df_" ++ name;
-        var found = false;
+        var found: [2]bool = @splat(false); // Flash's image, then GLM-5.4's
         for (registry.all_cuda) |r| if (std.mem.eql(u8, symbol, r.launch.symbol)) {
-            found = true;
-            try t.expectEqualStrings("glm_dflash", r.launch.image);
+            const own = std.mem.eql(u8, "glm_loop_dflash", r.launch.image);
+            if (!own) try t.expectEqualStrings("glm_dflash", r.launch.image);
+            found[@intFromBool(own)] = true;
             for (r.usage) |u| try t.expect(u.regs > 0);
         };
-        try t.expect(found);
+        try t.expectEqual([2]bool{ true, true }, found);
     }
 }
 

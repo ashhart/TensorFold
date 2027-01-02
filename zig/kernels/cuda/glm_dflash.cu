@@ -5,11 +5,15 @@
 #include "glm_pdl.cuh"
 
 namespace {
-constexpr int D = 4096;
-constexpr int HD = 128;
-constexpr int KVH = 8;
-constexpr int QH = 32;
-constexpr int KVW = KVH * HD;  // 1024
+#ifdef GLM_LOOP_DRAFTER  // GLM-5.4's drafter: a residual of one stream
+constexpr int D = 6144, HD = 64, KVH = 12, QH = 96, STREAMS = 1;
+#else
+constexpr int D = 4096, HD = 128, KVH = 8, QH = 32, STREAMS = 4;
+#endif
+constexpr int KVW = KVH * HD;
+constexpr int HALF = HD / 2;    // rotate-half's pairs: a thread each
+constexpr int HG = QH / KVH;    // query heads a key head serves
+constexpr int LD = HD / 32;     // dims of a head a lane holds
 constexpr int WIN = 2048;      // the sliding window (and the ring's slots)
 constexpr int BLOCK = 8;
 constexpr int GROUP = 16;  // channels sharing one dynamic tap weight
@@ -25,24 +29,24 @@ __device__ __forceinline__ __nv_bfloat16* ringK(uint64_t base, int layer) {
 }
 __device__ __forceinline__ __nv_bfloat16* ringV(uint64_t base, int layer) { return ringK(base, layer) + (long long)WIN * KVW; }
 
-// Qwen3's per-head RMSNorm then rotate-half RoPE of one head (64 threads: dims d and d + 64), in place or to out.
+// Qwen3's per-head RMSNorm then rotate-half RoPE of one head (HALF threads: dims d and d + HALF), in place or to out.
 __device__ __forceinline__ void normRope(const __nv_bfloat16* x, const __nv_bfloat16* w, float eps, long long pos, float theta,
                                          __nv_bfloat16* out, float* red) {
-    const int d = threadIdx.x;  // 0..63
-    const float a = bf(x[d]), b = bf(x[d + 64]);
+    const int d = threadIdx.x;  // 0..HALF - 1
+    const float a = bf(x[d]), b = bf(x[d + HALF]);
     float s = a * a + b * b;
     for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
     if ((d & 31) == 0) red[d >> 5] = s;
     __syncthreads();
-    const float rinv = rsqrtf((red[0] + red[1]) / HD + eps);
+    const float rinv = rsqrtf((HALF > 32 ? red[0] + red[1] : red[0]) / HD + eps);
     __syncthreads();
     const float na = bf(tobf(bf(w[d]) * bf(tobf(a * rinv))));
-    const float nb = bf(tobf(bf(w[d + 64]) * bf(tobf(b * rinv))));
+    const float nb = bf(tobf(bf(w[d + HALF]) * bf(tobf(b * rinv))));
     const float inv = powf(theta, -(float)(2 * d) / HD);
     const float ang = (float)pos * inv;
     const float c = cosf(ang), sn = sinf(ang);
     out[d] = tobf(na * c - nb * sn);
-    out[d + 64] = tobf(nb * c + na * sn);
+    out[d + HALF] = tobf(nb * c + na * sn);
 }
 }  // namespace
 
@@ -50,10 +54,10 @@ __device__ __forceinline__ void normRope(const __nv_bfloat16* x, const __nv_bflo
 extern "C" __global__ void df_tap(const __nv_bfloat16* __restrict__ x, __nv_bfloat16* __restrict__ out, int slot, int mode) {
     glm_pdl::enter();
     const int r = blockIdx.x;
-    const __nv_bfloat16* xr = x + (long long)r * 4 * D;
+    const __nv_bfloat16* xr = x + (long long)r * STREAMS * D;
     __nv_bfloat16* o = out + (long long)r * 5 * D + (long long)slot * D;
     for (int d = blockIdx.y * 1024 + threadIdx.x; d < (blockIdx.y + 1) * 1024; d += blockDim.x) {
-        if (mode == 1) {
+        if (STREAMS == 1 || mode == 1) {
             o[d] = xr[d];
             continue;
         }
@@ -78,7 +82,7 @@ extern "C" __global__ void df_block_qkv(const __nv_bfloat16* __restrict__ qkv, i
         const __nv_bfloat16* v = row + QH * HD + KVW + kh * HD;
         __nv_bfloat16* vo = vb + (long long)r * KVW + kh * HD;
         vo[threadIdx.x] = v[threadIdx.x];
-        vo[threadIdx.x + 64] = v[threadIdx.x + 64];
+        vo[threadIdx.x + HALF] = v[threadIdx.x + HALF];
     }
 }
 
@@ -95,7 +99,7 @@ extern "C" __global__ void df_ctx_kv(const __nv_bfloat16* __restrict__ kv, const
     normRope(row + kh * HD, kn, eps, p, theta, ringK(rings[r], layer) + (long long)slot * KVW + kh * HD, red);
     __nv_bfloat16* vo = ringV(rings[r], layer) + (long long)slot * KVW + kh * HD;
     vo[threadIdx.x] = row[KVW + kh * HD + threadIdx.x];
-    vo[threadIdx.x + 64] = row[KVW + kh * HD + threadIdx.x + 64];
+    vo[threadIdx.x + HALF] = row[KVW + kh * HD + threadIdx.x + HALF];
 }
 
 // Two-tap dynamic causal conv over a block: y[t] = sum_o (base[o] + dyn[t][o][c / 16]) * z[t - o]; add or store.
@@ -138,13 +142,13 @@ extern "C" __global__ void __launch_bounds__(256) df_attn(const __nv_bfloat16* q
     long long lo = p - (WIN - 1);
     if (lo < froms[s]) lo = froms[s];
     if (lo < 0) lo = 0;
-    float qv[4][4], m[4], l[4], acc[4][4];
-    for (int h = 0; h < 4; ++h) {
-        const __nv_bfloat16* qh = q + (long long)r * QH * HD + (kh * 4 + h) * HD + lane * 4;
-        for (int i = 0; i < 4; ++i) qv[h][i] = bf(qh[i]) * scale;
+    float qv[HG][LD], m[HG], l[HG], acc[HG][LD];
+    for (int h = 0; h < HG; ++h) {
+        const __nv_bfloat16* qh = q + (long long)r * QH * HD + (kh * HG + h) * HD + lane * LD;
+        for (int i = 0; i < LD; ++i) qv[h][i] = bf(qh[i]) * scale;
         m[h] = -INFINITY;
         l[h] = 0.f;
-        for (int i = 0; i < 4; ++i) acc[h][i] = 0.f;
+        for (int i = 0; i < LD; ++i) acc[h][i] = 0.f;
     }
     const __nv_bfloat16* K = ringK(rings[s], layer);
     const __nv_bfloat16* V = ringV(rings[s], layer);
@@ -153,32 +157,33 @@ extern "C" __global__ void __launch_bounds__(256) df_attn(const __nv_bfloat16* q
         const __nv_bfloat16 *kr, *vr;
         if (n < n_ctx) {
             const int slot = (int)((lo + n) % WIN);
-            kr = K + (long long)slot * KVW + kh * HD + lane * 4;
-            vr = V + (long long)slot * KVW + kh * HD + lane * 4;
+            kr = K + (long long)slot * KVW + kh * HD + lane * LD;
+            vr = V + (long long)slot * KVW + kh * HD + lane * LD;
         } else {
             const long long rb = (long long)s * BLOCK + (n - n_ctx);
-            kr = kb + rb * KVW + kh * HD + lane * 4;
-            vr = vb + rb * KVW + kh * HD + lane * 4;
+            kr = kb + rb * KVW + kh * HD + lane * LD;
+            vr = vb + rb * KVW + kh * HD + lane * LD;
         }
-        float kf[4], vf[4];
-        for (int i = 0; i < 4; ++i) {
+        float kf[LD], vf[LD];
+        for (int i = 0; i < LD; ++i) {
             kf[i] = bf(kr[i]);
             vf[i] = bf(vr[i]);
         }
-        for (int h = 0; h < 4; ++h) {
-            float d = qv[h][0] * kf[0] + qv[h][1] * kf[1] + qv[h][2] * kf[2] + qv[h][3] * kf[3];
+        for (int h = 0; h < HG; ++h) {
+            float d = qv[h][0] * kf[0];
+            for (int i = 1; i < LD; ++i) d += qv[h][i] * kf[i];
             for (int off = 16; off > 0; off >>= 1) d += __shfl_xor_sync(0xffffffffu, d, off);
             const float mn = fmaxf(m[h], d);
             const float corr = __expf(m[h] - mn), pe = __expf(d - mn);
             l[h] = l[h] * corr + pe;
-            for (int i = 0; i < 4; ++i) acc[h][i] = acc[h][i] * corr + pe * vf[i];
+            for (int i = 0; i < LD; ++i) acc[h][i] = acc[h][i] * corr + pe * vf[i];
             m[h] = mn;
         }
     }
-    for (int h = 0; h < 4; ++h) {
-        __nv_bfloat16* oh = o + (long long)r * QH * HD + (kh * 4 + h) * HD + lane * 4;
+    for (int h = 0; h < HG; ++h) {
+        __nv_bfloat16* oh = o + (long long)r * QH * HD + (kh * HG + h) * HD + lane * LD;
         const float inv = 1.0f / l[h];
-        for (int i = 0; i < 4; ++i) oh[i] = tobf(acc[h][i] * inv);
+        for (int i = 0; i < LD; ++i) oh[i] = tobf(acc[h][i] * inv);
     }
 }
 
@@ -198,13 +203,13 @@ extern "C" __global__ void __launch_bounds__(256) df_attn_part(const __nv_bfloat
     const long long n_ctx = start > lo ? start - lo : 0;
     const long long T = n_ctx + BLOCK, L = (T + CH - 1) / CH;
     const long long n0 = (long long)c * L, n1 = n0 + L < T ? n0 + L : T;
-    float qv[4][4], m[4], l[4], acc[4][4];
-    for (int h = 0; h < 4; ++h) {
-        const __nv_bfloat16* qh = q + (long long)r * QH * HD + (kh * 4 + h) * HD + lane * 4;
-        for (int i = 0; i < 4; ++i) qv[h][i] = bf(qh[i]) * scale;
+    float qv[HG][LD], m[HG], l[HG], acc[HG][LD];
+    for (int h = 0; h < HG; ++h) {
+        const __nv_bfloat16* qh = q + (long long)r * QH * HD + (kh * HG + h) * HD + lane * LD;
+        for (int i = 0; i < LD; ++i) qv[h][i] = bf(qh[i]) * scale;
         m[h] = -INFINITY;
         l[h] = 0.f;
-        for (int i = 0; i < 4; ++i) acc[h][i] = 0.f;
+        for (int i = 0; i < LD; ++i) acc[h][i] = 0.f;
     }
     const __nv_bfloat16* K = ringK(rings[s], layer);
     const __nv_bfloat16* V = ringV(rings[s], layer);
@@ -212,32 +217,33 @@ extern "C" __global__ void __launch_bounds__(256) df_attn_part(const __nv_bfloat
         const __nv_bfloat16 *kr, *vr;
         if (n < n_ctx) {
             const int slot = (int)((lo + n) % WIN);
-            kr = K + (long long)slot * KVW + kh * HD + lane * 4;
-            vr = V + (long long)slot * KVW + kh * HD + lane * 4;
+            kr = K + (long long)slot * KVW + kh * HD + lane * LD;
+            vr = V + (long long)slot * KVW + kh * HD + lane * LD;
         } else {
             const long long rb = (long long)s * BLOCK + (n - n_ctx);
-            kr = kb + rb * KVW + kh * HD + lane * 4;
-            vr = vb + rb * KVW + kh * HD + lane * 4;
+            kr = kb + rb * KVW + kh * HD + lane * LD;
+            vr = vb + rb * KVW + kh * HD + lane * LD;
         }
-        float kf[4], vf[4];
-        for (int i = 0; i < 4; ++i) {
+        float kf[LD], vf[LD];
+        for (int i = 0; i < LD; ++i) {
             kf[i] = bf(kr[i]);
             vf[i] = bf(vr[i]);
         }
-        for (int h = 0; h < 4; ++h) {
-            float d = qv[h][0] * kf[0] + qv[h][1] * kf[1] + qv[h][2] * kf[2] + qv[h][3] * kf[3];
+        for (int h = 0; h < HG; ++h) {
+            float d = qv[h][0] * kf[0];
+            for (int i = 1; i < LD; ++i) d += qv[h][i] * kf[i];
             for (int off = 16; off > 0; off >>= 1) d += __shfl_xor_sync(0xffffffffu, d, off);
             const float mn = fmaxf(m[h], d);
             const float corr = __expf(m[h] - mn), pe = __expf(d - mn);
             l[h] = l[h] * corr + pe;
-            for (int i = 0; i < 4; ++i) acc[h][i] = acc[h][i] * corr + pe * vf[i];
+            for (int i = 0; i < LD; ++i) acc[h][i] = acc[h][i] * corr + pe * vf[i];
             m[h] = mn;
         }
     }
-    for (int h = 0; h < 4; ++h) {
-        const long long at = ((long long)r * QH + kh * 4 + h) * CH + c;
-        float* pa = pacc + at * HD + lane * 4;
-        for (int i = 0; i < 4; ++i) pa[i] = acc[h][i];
+    for (int h = 0; h < HG; ++h) {
+        const long long at = ((long long)r * QH + kh * HG + h) * CH + c;
+        float* pa = pacc + at * HD + lane * LD;
+        for (int i = 0; i < LD; ++i) pa[i] = acc[h][i];
         if (lane == 0) {
             pm[at] = m[h];   // -inf with l = 0 for a chunk past the row's keys: the merge weighs it 0
             pl[at] = l[h];
@@ -245,7 +251,7 @@ extern "C" __global__ void __launch_bounds__(256) df_attn_part(const __nv_bfloat
     }
 }
 
-// The chunks' partials of row r, head h into o[r][h] (bf16). grid (R, QH), 128 threads (a thread a dim).
+// The chunks' partials of row r, head h into o[r][h] (bf16). grid (R, QH), HD threads (a thread a dim).
 extern "C" __global__ void df_attn_merge(const float* __restrict__ pm, const float* __restrict__ pl, const float* __restrict__ pacc,
                                          __nv_bfloat16* __restrict__ o) {
     glm_pdl::enter();
