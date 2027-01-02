@@ -8,6 +8,7 @@ const dsa_block = @import("cuda_dsa_block.zig");
 const fw = @import("cuda_forward.zig");
 const glue = @import("cuda_glue.zig");
 const latent = @import("cuda_latent.zig");
+const pieces_mod = @import("cuda_forward_pieces.zig");
 const weights = @import("cuda_weights.zig");
 
 /// Rows each second key set holds: a prompt chunk's, the window before it and a verify window's rollback, and room.
@@ -166,35 +167,21 @@ pub fn group(c: *const cfg.Config, j: u32) usize {
     return n;
 }
 
-/// The unpieced walk over the layer runs, each site as Forward.whole's; GLM-5.3's walks stay as they are.
+/// The unpieced walk over the layer passes, each site as Forward.whole's; GLM-5.3's walks stay as they are.
 pub fn whole(f: *const fw.Forward, R: usize) !void {
     const c = &f.ranks[0].w.config;
     const loop = c.loop;
-    const layers: u32 = @intCast(f.ranks[0].w.layers.len);
-    const runs = if (layers == c.layers) loop.runs() else layers;
+    const passes = pieces_mod.passes(f);
     const pf = f.prefetch();
-    for (f.ranks) |r| {
-        if (r.segs.len > 0) return error.LoopSetting;
-        if (r.st.loop) |*k| try k.ready(f.stream, r.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], r.st.pos, R);
-    }
-    for (0..runs) |i| {
-        const run: u32 = @intCast(i);
-        const j = loop.layerOf(run);
-        const looped = run >= loop.prelude and run < loop.prelude + loop.body * loop.cycles;
-        const cycle = if (looped) (run - loop.prelude) / loop.body else 0;
-        if (looped and j == loop.prelude) for (f.ranks) |r|
-            try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.loop.?.input, r.b.x, R * c.hidden * 2, f.stream.handle), "cuMemcpyDtoDAsync");
+    try begin(f, R);
+    for (0..passes) |i| {
+        const j = pieces_mod.layerOf(f, i);
+        const l0 = &f.ranks[0].w.layers[j];
         for (f.ranks) |r| {
             const l = r.w.layers[j];
             try f.pre(r, l.attn_hc, l.in_norm, R);
-            const k: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r), .ranks = try @import("cuda_kv_ranks.zig").of(f, r, j) };
-            const s = if (looped) r.b.loop.?.lists(c, r.b.dsa, j) else r.b.dsa;
-            const a = l.mixer.mla;
-            if (cycle == 0) {
-                const nch = @min(latent.chunksFor(r.st.pos + R), r.b.nch);
-                try dsa_block.body(k, f.stream, a, r.st.caches[j], s, r.b.normed, c.hidden, R, r.st.pos_dev, r.st.pos, nch, r.b.part_rows);
-            } else try second(k, f.stream, a, r, j, R);
-            try dsa_block.fill(f.set(), f.stream, a, r.b.dsa, 0, R, fw.Forward.slot(r, R));
+            try attendPass(f, r, @intCast(i), R);
+            try dsa_block.fill(f.set(), f.stream, l.mixer.mla, r.b.dsa, 0, R, fw.Forward.slot(r, R));
         }
         if (f.prof) |p| p.mark(f.stream, .mla);
         if (pf) |p| try p.fork(f.stream, j, .f);
@@ -205,16 +192,67 @@ pub fn whole(f: *const fw.Forward, R: usize) !void {
             try f.pre(r, l.ffn_hc, l.post_norm, R);
             try f.ffn(r, l, R, fw.Forward.slot(r, R));
         }
-        if (f.prof) |p| p.mark(f.stream, if (f.ranks[0].w.layers[j].ffn == .dense) .dense else .shared);
-        // site n of a layer reads the one after it: name the one before the next run's
-        if (pf) |p| if (run + 1 < runs) try p.fork(f.stream, loop.layerOf(run + 1) - 1, .n);
+        if (f.prof) |p| p.mark(f.stream, if (l0.ffn == .dense) .dense else .shared);
+        // site n of a layer reads the one after it: name the one before the next pass's
+        if (pf) |p| if (i + 1 < passes) try p.fork(f.stream, loop.layerOf(@intCast(i + 1)) - 1, .n);
         try resolve(f, R);
         if (f.prof) |p| p.mark(f.stream, .gather_b);
-        if (looped and j + 1 == loop.prelude + loop.body) if (layers == c.layers) for (f.ranks) |r|
-            try gate(f, r, cycle, R);
+        for (f.ranks) |r| try passed(f, r, i, 0, R);
     }
     for (f.ranks) |r| try glue.streamMean(f.set(), f.stream, r.b.x, r.b.hidden, R, c.hidden, c.hc);
     if (pf) |p| try p.join(f.stream);
+}
+
+/// A prompt chunk's passes in row pieces, as Forward.pieced's: the same kernels and bits as whole's.
+pub fn pieced(f: *const fw.Forward, p: *const pieces_mod.Pieces, R: usize, cut: []const [2]usize) !void {
+    try begin(f, R);
+    for (f.ranks) |r| try f.pre(r, r.w.layers[0].attn_hc, r.w.layers[0].in_norm, R);
+    for (0..pieces_mod.passes(f)) |i| {
+        const j = pieces_mod.layerOf(f, i);
+        for (f.ranks) |r| try attendPass(f, r, @intCast(i), R);
+        try pieces_mod.exchangePieces(f, p, i, .mixer, cut);
+        try pieces_mod.gluePieces(f, p, i, .mixer, cut);
+        for (f.ranks) |r| try f.ffn(r, r.w.layers[j], R, null);
+        try pieces_mod.exchangePieces(f, p, i, .ffn, cut);
+        try pieces_mod.gluePieces(f, p, i, .ffn, cut);
+    }
+}
+
+/// Room in every sequence's second key sets for the pass's rows.
+fn begin(f: *const fw.Forward, R: usize) !void {
+    const loop = f.ranks[0].w.config.loop;
+    const layers = f.ranks[0].w.layers.len;
+    for (f.ranks) |r| {
+        if (r.segs.len > 0) return error.LoopSetting;
+        if (r.st.loop) |*k| try k.ready(f.stream, r.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], r.st.pos, R);
+    }
+}
+
+/// Pass `i`'s attention on the normed rows, up to its out_proj.
+fn attendPass(f: *const fw.Forward, r: fw.Rank, i: u32, R: usize) !void {
+    const c = &r.w.config;
+    const loop = c.loop;
+    const j = loop.layerOf(i);
+    const looped = i >= loop.prelude and i < loop.prelude + loop.body * loop.cycles;
+    const k: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r), .ranks = try @import("cuda_kv_ranks.zig").of(f, r, j) };
+    const a = r.w.layers[j].mixer.mla;
+    if (looped and i >= loop.prelude + loop.body) return second(k, f.stream, a, r, j, R);
+    const s = if (looped) r.b.loop.?.lists(c, r.b.dsa, j) else r.b.dsa;
+    const nch = @min(latent.chunksFor(r.st.pos + R), r.b.nch);
+    try dsa_block.body(k, f.stream, a, r.st.caches[j], s, r.b.normed, c.hidden, R, r.st.pos_dev, r.st.pos, nch, r.b.part_rows);
+}
+
+/// Rows lo..hi after pass `i`: a cycle's last blends them with the rows it began from; the next cycle's start is kept.
+pub fn passed(f: *const fw.Forward, r: fw.Rank, i: usize, lo: usize, hi: usize) !void {
+    const c = &r.w.config;
+    const loop = c.loop;
+    if (r.w.layers.len != c.layers or i + 1 < loop.prelude) return; // a cut load ends inside the first cycle
+    const at = i + 1 - loop.prelude;
+    if (at % loop.body != 0 or at > loop.body * loop.cycles) return;
+    const cycle = at / loop.body; // the cycles behind the rows
+    if (cycle > 0) try gate(f, r, cycle - 1, lo, hi);
+    const D = c.hidden * 2;
+    if (cycle < loop.cycles) try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.loop.?.input + lo * D, r.b.x + lo * D, (hi - lo) * D, f.stream.handle), "cuMemcpyDtoDAsync");
 }
 
 fn resolve(f: *const fw.Forward, R: usize) !void {
@@ -288,12 +326,12 @@ pub const Lists = struct {
     }
 };
 
-/// A cycle's end: its rows blended with the rows it started from (tf_glm_loop_gate).
-fn gate(f: *const fw.Forward, r: fw.Rank, cycle: u32, rows: usize) !void {
-    const c = &r.w.config;
+/// A cycle's end: rows lo..hi blended with the rows it started from (tf_glm_loop_gate).
+fn gate(f: *const fw.Forward, r: fw.Rank, cycle: usize, lo: usize, hi: usize) !void {
+    const d = r.w.config.hidden;
     const g = r.w.loop_gates[cycle];
     if (g == 0) return error.NoLoopGates;
-    try gateRows(f.m.ops(), f.stream, r.b.loop.?.input, r.b.x, g, c.hidden, rows);
+    try gateRows(f.m.ops(), f.stream, r.b.loop.?.input + lo * d * 2, r.b.x + lo * d * 2, g, d, hi - lo);
 }
 
 /// `rows` bf16 rows of `x` in place: each blended with its row of `input` by the gate at `g` ([d weights | bias]).
