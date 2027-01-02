@@ -15,6 +15,7 @@ from exact_receipt import token_sha256  # noqa: E402
 from perf_receipt import canonical_json  # noqa: E402
 
 DOMAIN = "tensorfold-session-receipt-v0"
+MAX_JSON_DEPTH = 256  # session_chain_canon.zig: max_nesting_depth
 SIGN_PREFIX = b"tensorfold-session-receipt-v0\n"
 HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 HEX128 = re.compile(r"\A[0-9a-f]{128}\Z")
@@ -322,8 +323,30 @@ def check_chain(rep, data):
     return info
 
 
+def _check_json_depth(text):
+    """Count containers outside strings before the recursive JSON decoder runs."""
+    depth = 0
+    in_string = escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting too deep")
+        elif ch in "}]":
+            depth -= 1
+
+
 def load_document(path):
-    """Read and parse a chain JSON file, refusing non-finite numbers and duplicate keys."""
+    """Read a chain, refusing excessive nesting, non-finite numbers and duplicate keys."""
     def refuse(name):
         raise ValueError(f"non-finite JSON constant {name}")
 
@@ -342,6 +365,7 @@ def load_document(path):
         return obj
 
     text = Path(path).read_text(encoding="utf-8")
+    _check_json_depth(text)
     return json.loads(text, parse_constant=refuse, parse_float=parse_float,
                       object_pairs_hook=no_duplicates)
 
