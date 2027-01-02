@@ -248,3 +248,85 @@ test "DSML cross-chunk rollback on inferred NaN/1e400 never expands empty output
         try std.testing.expect(streamer.state == .abort);
     }
 }
+
+test "DSML recovers drifted duplicate and echoed string= attributes whole and streamed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const shell_tools = "[{\"type\":\"function\",\"function\":{\"name\":\"shell\",\"parameters\":{\"type\":\"object\"," ++
+        "\"properties\":{\"command\":{\"type\":\"string\"},\"workdir\":{\"type\":\"string\"}}}}}]";
+    const shell_body = try chatBody(a, shell_tools, ",\"max_tokens\":2000");
+
+    // Two-call drifted shell block with duplicate string="command" string="cmd".
+    const repro = "<｜DSML｜ calls>\n" ++
+        "<｜DSML｜ invoke name=\"shell\">\n" ++
+        "<｜DSML｜ parameter name=\"command\" string=\"command\" string=\"cmd\">ls -force</｜DSML｜ parameter>\n" ++
+        "<｜DSML｜ parameter name=\"workdir\" string=\"true\">C:\\work\\repo</｜DSML｜ parameter>\n" ++
+        "</｜DSML｜ invoke>\n" ++
+        "<｜DSML｜ invoke name=\"shell\">\n" ++
+        "<｜DSML｜ parameter name=\"command\" string=\"command\" string=\"cmd\">git log --oneline -20</｜DSML｜ parameter>\n" ++
+        "<｜DSML｜ parameter name=\"workdir\" string=\"true\">C:\\work\\repo</｜DSML｜ parameter>\n" ++
+        "</｜DSML｜ invoke>\n" ++
+        "</｜DSML｜ calls>";
+    const seen_repro = try agree(a, repro, shell_body);
+    try std.testing.expectEqual(@as(usize, 2), seen_repro.calls);
+    try std.testing.expectEqualStrings("tool_calls", seen_repro.finish);
+    try std.testing.expectEqualStrings(
+        "{\"command\":\"ls -force\",\"workdir\":\"C:\\\\work\\\\repo\"}" ++
+            "{\"command\":\"git log --oneline -20\",\"workdir\":\"C:\\\\work\\\\repo\"}",
+        seen_repro.args,
+    );
+
+    const body = try chatBody(a, t.tools_text, ",\"max_tokens\":2000");
+    for (spellings) |*sp| {
+        const dup_bools = try std.mem.concat(a, u8, &.{
+            sp.invoke_open,  "lookup\">\n",
+            sp.param_open,   "q\" string=\"true\" string=\"true\">42",
+            sp.param_close,  "\n",
+            sp.param_open,   "n\" string=\"false\" string=\"false\">42",
+            sp.param_close,  "\n",
+            sp.invoke_close,
+        });
+        const seen_bools = try agree(a, try t.block(a, sp, &.{dup_bools}), body);
+        try std.testing.expectEqual(@as(usize, 1), seen_bools.calls);
+        try std.testing.expectEqualStrings("{\"q\":\"42\",\"n\":42}", seen_bools.args);
+
+        const dup_inferred = try std.mem.concat(a, u8, &.{
+            sp.invoke_open,  "lookup\">\n",
+            sp.param_open,   "n\" string=\"command\" string=\"cmd\">42",
+            sp.param_close,  "\n",
+            sp.param_open,   "q\" string=\"command\" string=\"cmd\">ls -force",
+            sp.param_close,  "\n",
+            sp.invoke_close,
+        });
+        const seen_inf = try agree(a, try t.block(a, sp, &.{dup_inferred}), body);
+        try std.testing.expectEqual(@as(usize, 1), seen_inf.calls);
+        try std.testing.expectEqualStrings("{\"n\":42,\"q\":\"ls -force\"}", seen_inf.args);
+
+        const echoed = try std.mem.concat(a, u8, &.{
+            sp.invoke_open,  "lookup\">\n",
+            sp.param_open,   "command\" string=\"command\">ls -force",
+            sp.param_close,  "\n",
+            sp.invoke_close,
+        });
+        const seen_echo = try agree(a, try t.block(a, sp, &.{echoed}), body);
+        try std.testing.expectEqual(@as(usize, 1), seen_echo.calls);
+        try std.testing.expectEqualStrings("{\"command\":\"ls -force\"}", seen_echo.args);
+    }
+
+    // Negative guardrails remain rejected whole and streamed.
+    const sp = &spellings[1];
+    for ([_][]const u8{
+        "q\" string=\"yes\">x",
+        "q\" string=>x",
+        "q\" string=\"\">x",
+        "q\" string=\"a\" string=\"b\" string=\"c\" string=\"d\" string=\"e\">x",
+        "n\" string=\"command\" string=\"cmd\">1e400",
+    }) |bad_param| {
+        const inv = try std.mem.concat(a, u8, &.{ sp.invoke_open, "lookup\">", sp.param_open, bad_param, sp.param_close, sp.invoke_close });
+        const seen = try both(a, try t.block(a, sp, &.{inv}), body, false);
+        try std.testing.expectEqual(@as(usize, 0), seen[0].calls);
+        try std.testing.expectEqualStrings("stop", seen[0].finish);
+        try std.testing.expectEqualStrings("stop", seen[1].finish);
+    }
+}
