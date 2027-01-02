@@ -16,13 +16,29 @@ pub const limitBytes = memory.limitBytes;
 pub const admit = memory.admit;
 pub const counts = memory.counts;
 
-/// The model's window (config.json's max_position_embeddings, text_config's first), 0 when it names none.
+/// Keep config.json authoritative, including a present but malformed file. Only Mistral 5 uses params.json.
 pub fn modelContext(a: Allocator, io: std.Io, dir: []const u8) i64 {
-    const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return 0;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return 0;
-    const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return 0;
+    return readWindow(a, io, dir, false) catch |err| switch (err) {
+        error.FileNotFound => readWindow(a, io, dir, true) catch 0,
+        else => 0,
+    };
+}
+
+fn readWindow(a: Allocator, io: std.Io, dir: []const u8, params: bool) !i64 {
+    const path = try std.fs.path.join(a, &.{ dir, if (params) "params.json" else "config.json" });
+    defer a.free(path);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(if (params) 4 << 20 else 64 << 20));
+    defer a.free(bytes);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
+    defer parsed.deinit();
+    const doc = parsed.value;
     if (doc != .object) return 0;
-    const text = if (doc.object.get("text_config")) |t| (if (t == .object) t else doc) else doc;
+    if (params) {
+        const pattern = doc.object.get("hybrid_layer_pattern") orelse return 0;
+        const gdp = doc.object.get("gdp") orelse return 0;
+        if (pattern != .string or pattern.string.len == 0 or gdp != .object) return 0;
+    }
+    const text = if (doc.object.get("text_config")) |t| (if (!params and t == .object) t else doc) else doc;
     const limit = text.object.get("max_position_embeddings") orelse doc.object.get("max_position_embeddings") orelse return 0;
     return if (limit == .integer and limit.integer > 0) limit.integer else 0;
 }
