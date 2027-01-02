@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: wire waiter teardown ordering and bounded stack staging across Drama, Zonos, DeepSeek, and dense paths.
+
 - CUDA: coalesce paged KV snapshots, stage GB10 ATS downloads, and wire WFE waits across remaining families (#13142).
 
 - CUDA/Fabric: add persistent pinned staging, decode-feedback waiter teardown, and batched TP idle polling.
