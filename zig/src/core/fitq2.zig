@@ -301,8 +301,7 @@ fn parseRecordV2(a: Allocator, name: []const u8, node: json.Node, tensors: json.
     const members = node.object() orelse return refuse(why, error.BadFieldType, "tensors['{s}']: not object", .{name});
     const kt = try reqStr(node, "kind", name, why);
     const kind = check.Kind.parse(kt) orelse return refuse(why, error.UnknownKind, "tensors['{s}'].kind: unknown '{s}'", .{ name, kt });
-    // int8row is a FITQ 2.0 kind (the reference reader lists it beside packed/plain8/exact/signs);
-    // packedrow stays refused until a loader decodes it.
+    // int8row is a FITQ 2.0 kind in the reference reader; packedrow stays refused until a loader decodes it.
     if (kind == .packedrow) return refuse(why, error.UnknownKind, "tensors['{s}'].kind: '{s}' not in FITQ 2.0", .{ name, kt });
     for (members) |m| if (!allowedKeyV2(kind, m.key)) return refuse(why, error.UnknownRecordKey, "tensors['{s}']: unknown key '{s}'", .{ name, m.key });
     var r: check.Record = .{ .name = name, .kind = kind, .layer = (try reqField(node, "layer", name, why)).int() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].layer: not int", .{name}), .role = try reqStr(node, "role", name, why), .rank = 0, .shape = @splat(1) };
@@ -322,8 +321,7 @@ fn parseRecordV2(a: Allocator, name: []const u8, node: json.Node, tensors: json.
         .exact => try check.checkExact(&r, node, why),
         .signs => try check.checkSigns(&r, node, why),
         .int8row => {
-            // Row-quantized 8-bit carries no rotation: the reference reader's kind
-            // key list for int8row is empty, so no rot_in/rot_out/sign_in exists.
+            // row-quantized 8-bit carries no rotation: the reference reader's kind key list for int8row is empty.
             if (r.rank != 2 or r.shape[0] < 16 or r.shape[1] < 16 or r.shape[0] % 16 != 0 or r.shape[1] % 16 != 0)
                 return refuse(why, error.BadShape, "tensors['{s}'].shape: not [N, K] with N, K positive multiples of 16", .{name});
             r.rot_in = 1;

@@ -149,10 +149,7 @@ pub fn beside(L: anytype, p: anytype, comptime first: []const u8, comptime secon
     return .{ .exl3_beside = .{ .first = w, .rest = try L.put(second, args) } };
 }
 
-/// A packed record's rows [lo..hi) as the original basis's bf16, staged like a plain tensor's rows.
-/// The fitq-aware shape of the per-head kv_b absorb: fitq_decode's rows and its un-rotation, rounded
-/// to bf16 once — the values the mul1 kernels dequantize in register, and the engine's exact weights
-/// are the same basis. `lo` and `hi` are multiples of 16 and of the record's rot_out.
+/// A packed record's rows [lo..hi) as bf16 in the original basis (one round), like a plain tensor's rows.
 pub fn absorbRows(L: anytype, p: anytype, name: []const u8, lo: usize, hi: usize) !void {
     if (lo % 16 != 0 or hi % 16 != 0 or hi < lo) return error.BadRows;
     var pbuf: [256]u8 = undefined;
@@ -187,8 +184,7 @@ pub fn absorbRows(L: anytype, p: anytype, name: []const u8, lo: usize, hi: usize
     for (out) |v| try L.host.appendSlice(L.gpa, std.mem.asBytes(&core.bf16_round.bits(v)));
 }
 
-/// A record's whole `[rows, cols]` matrix as the original basis's bf16, staged in row chunks.
-/// The fitq-aware shape of a plain `get` plus `whole`: the record stands beside the tensor it replaces.
+/// A record's whole [rows, cols] matrix as bf16 in the original basis, staged in row chunks.
 pub fn stageWhole(L: anytype, p: anytype, name: []const u8, rows: usize, cols: usize) !void {
     var pbuf: [256]u8 = undefined;
     var r = (try p.record(try std.fmt.bufPrint(&pbuf, "{s}{s}", .{ L.prefix, name }))).*;
