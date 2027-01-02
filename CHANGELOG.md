@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Respect host-gated option registration in build_options_test across Windows, Linux, macOS, and FreeBSD.
+
 Make the Flash Next PDL source host gate and disassembler fixtures portable to Windows.
 
 - CUDA: coalesce paged KV snapshots, stage GB10 ATS downloads, and wire WFE waits across remaining families (#13142).
