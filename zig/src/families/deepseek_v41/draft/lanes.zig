@@ -53,6 +53,7 @@ pub const St = struct {
     ring_end: ?u64 = null, // the drafter holds the committed rows before this position (null: none yet)
     conf_ema: ?f64 = null, // running EMA of mean draft confidence for TF_DSV41_DRAFT_TEMP_ADAPT
     autoskip: @import("autoskip.zig").State = .{},
+    q_block: @import("block_verify.zig").DraftBlock = .{},
     window_open: bool = false,
     /// Node i of the held tree: the main chain's drafts, then each sibling's rows.
     pub fn nodes(st: *const St) u32 {
@@ -87,6 +88,7 @@ pub const Lanes = struct {
     warm_stats: @import("warm_turns.zig").Accounting = .{},
     autoskip: u8 = 0,
     autoskip_measured: bool = false, // the trim commit supplies the round time
+    block_verify: bool = false,
     pub const init = @import("lane_owner.zig").init;
     pub const deinit = @import("lane_owner.zig").deinit;
     pub fn drop(x: *Lanes, st: *St) void {
@@ -166,14 +168,12 @@ pub const Lanes = struct {
     fn get(x: *Lanes, s: *Stream) !*St {
         return x.streams.get(s) orelse error.UnknownStream;
     }
-
     fn value(x: *Lanes, feed: be.Feed) u32 {
         return switch (feed) {
             .handle => |h| x.drawn.items[h],
             .value => |v| v,
         };
     }
-
     const ingest = @import("lane_ingest.zig").ingest;
     pub fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
@@ -215,7 +215,6 @@ pub const Lanes = struct {
         try x.streams.put(x.gpa, s, st);
         x.by_slot[slot] = st;
     }
-
     /// A prompt in pieces (lane_host.zig `Rounds`): new slot, drafter context and depth reset, target admits/restores.
     pub fn begin(ptr: *anyopaque, s: *Stream) anyerror!be.Backend.Begun {
         const x = self(ptr);
@@ -243,14 +242,12 @@ pub const Lanes = struct {
         x.by_slot[slot] = st;
         return .{ .cached = b.at, .damaged = b.damaged, .why = if (b.miss) |m| iface.Target.missWhy(m) else null };
     }
-
     fn piece(ptr: *anyopaque, s: *Stream, start: u64, end: u64, save: bool) anyerror!void {
         const x = self(ptr);
         const st = try x.get(s);
         try x.settle();
         return x.target.piece(st.slot, s.prompt(), start, end, save);
     }
-
     /// A round's pieces of several streams: the target's (one forward over their slots' rows where it can).
     fn roundPieces(ptr: *anyopaque, list: []const be.Backend.Piece) anyerror!void {
         const x = self(ptr);
@@ -263,7 +260,6 @@ pub const Lanes = struct {
         }
         return x.target.runPieces(ps[0..list.len]);
     }
-
     /// A round's finished prompts before their finishes: the target's shared work (their decoder replays in one run).
     fn roundFinals(ptr: *anyopaque, streams: []const *Stream) anyerror!void {
         const x = self(ptr);
@@ -273,7 +269,6 @@ pub const Lanes = struct {
         for (streams, fs[0..streams.len]) |s, *q| q.* = .{ .slot = (try x.get(s)).slot, .ids = s.prompt() };
         return x.target.runReplays(fs[0..streams.len]);
     }
-
     /// The prompt's rows are in: its last token's window (the first choice), its taps to the drafter as `prefill`'s.
     fn finish(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
@@ -284,7 +279,6 @@ pub const Lanes = struct {
         const pick = if (s.logprobs) |k| try x.target.scoredPrompt(st.slot, ids, s.sampling, ids.len, k, &st.first_row, true) else try x.target.finish(st.slot, ids, s.sampling, ids.len);
         return x.finished(st, ids, pick);
     }
-
     /// `finish` without the last token's window (TF_DSV41_TAIL_JOIN); true when the target ran the row anyway.
     fn join(ptr: *anyopaque, s: *Stream) anyerror!bool {
         const x = self(ptr);
@@ -300,7 +294,6 @@ pub const Lanes = struct {
         st.base = st.len;
         return true;
     }
-
     pub fn finished(x: *Lanes, st: *St, ids: []const u32, first_: u32) !void {
         st.first = first_;
         st.len = ids.len;
@@ -310,11 +303,9 @@ pub const Lanes = struct {
         for (rows, 0..) |*r, i| r.* = @intCast(i);
         try x.ingest(st, ids.len - tr, rows);
     }
-
     fn firstRow(ptr: *anyopaque, s: *Stream) anyerror!lanes.logprob.Row {
         return (try self(ptr).get(s)).first_row;
     }
-
     fn first(ptr: *anyopaque, s: *Stream, position: u64) anyerror!u64 {
         const x = self(ptr);
         const st = try x.get(s);
@@ -322,13 +313,11 @@ pub const Lanes = struct {
         try x.drawn.append(x.gpa, st.first);
         return x.drawn.items.len - 1;
     }
-
     /// Backend.first_masked: `first`, the pass's pick under these same bits; no forward, KV row or draft runs.
     fn firstMasked(ptr: *anyopaque, s: *Stream, position: u64, mask: []const u32) anyerror!u64 {
         try first_mask.check(try self(ptr).get(s), mask);
         return first(ptr, s, position);
     }
-
     fn queue(ptr: *anyopaque, s: *Stream, feed: be.Feed, position: u64) anyerror!u64 {
         const x = self(ptr);
         const st = try x.get(s);
@@ -345,11 +334,9 @@ pub const Lanes = struct {
         try x.drawn.append(x.gpa, choice[0]);
         return x.drawn.items.len - 1;
     }
-
     fn read(ptr: *anyopaque, handle: u64) anyerror!u32 {
         return self(ptr).drawn.items[handle];
     }
-
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
         const x = self(ptr);
         try x.settle();
@@ -367,7 +354,8 @@ pub const Lanes = struct {
             @memcpy(tokens[1 + w.held ..], w.tokens);
             const parents = w.parents; // each row's parent row (row 0: -1)
             if (w.masks.len > 0 and !x.target.masks()) return error.StructuresUnsupported;
-            g.* = .{ .slot = st.slot, .start = st.len, .tokens = tokens, .parents = parents, .draws = w.positions, .sampling = w.stream.sampling, .masks = w.masks, .logprobs = w.stream.logprobs, .logrows = o.rows };
+            const bv_q: ?*const @import("block_verify.zig").DraftBlock = if (x.block_verify and parents == null and tokens.len >= 2 and st.q_block.len >= tokens.len - 1 and w.stream.sampling != null and w.stream.sampling.?.temperature > 0.0) &st.q_block else null;
+            g.* = .{ .slot = st.slot, .start = st.len, .tokens = tokens, .parents = parents, .draws = w.positions, .sampling = w.stream.sampling, .masks = w.masks, .logprobs = w.stream.logprobs, .logrows = o.rows, .draft_q = bv_q };
             c.* = o.sampled;
             @memcpy(o.drafts, tokens[1..]);
             if (x.policy.depth.set.hybrid.enabled) st.hybrid.recordWindow(tokens.len, parents, st.mtp_n);
@@ -464,7 +452,11 @@ pub const Lanes = struct {
             const st = x.by_slot[ask.slot] orelse return error.UnknownStream;
             try x.ingest(st, st.base, sp.winPath(ask.slot) orelse rows[0 .. ask.start - st.base]);
         }
-        try sp.run(x.pass, x.opts.siblings > 0 and asks.len == 1);
+        var any_bv_s = false;
+        if (x.block_verify) for (asks) |ak| if (ak.params.sampling() != null) {
+            any_bv_s = true;
+        };
+        try sp.run(x.pass, (x.opts.siblings > 0 and asks.len == 1) or any_bv_s);
     }
 
     const lanes_max_rows = 64;
@@ -543,24 +535,33 @@ pub const Lanes = struct {
         if (n == 0) return;
         const b = x.opts.shape.block;
         const c = x.opts.shape.candidates;
-        const markov = if (x.opts.siblings > 0 and n == 1) x.pass.markov() else null;
-        const props = try a.alloc(iface.Proposal, n);
-        for (props, 0..) |*p, i| p.* = .{
-            .drafts = x.drafts[i * b ..][0..b],
-            .conf = x.conf[i * b ..][0..b],
-            .cand = if (markov != null) x.cand[i * b * c ..][0 .. b * c] else null,
-            .base = if (markov != null) x.base[i * b * c ..][0 .. b * c] else null,
+        const bv = @import("block_verify.zig");
+        const want_sib = x.opts.siblings > 0 and n == 1;
+        var any_bv = false;
+        if (x.block_verify) for (asks[0..n]) |ak| if (ak.params.sampling() != null) {
+            any_bv = true;
         };
+        const markov = if (want_sib or any_bv) x.pass.markov() else null;
+        const props = try a.alloc(iface.Proposal, n);
+        for (props, 0..) |*p, i| {
+            const cb = markov != null and (want_sib or (x.block_verify and asks[i].params.sampling() != null));
+            p.* = .{ .drafts = x.drafts[i * b ..][0..b], .conf = x.conf[i * b ..][0..b], .cand = if (cb) x.cand[i * b * c ..][0 .. b * c] else null, .base = if (cb) x.base[i * b * c ..][0 .. b * c] else null };
+        }
         const took = if (x.spec) |*sp| sp.take(asks[0..n], props) else false;
         if (!took) try x.pass.propose(asks[0..n], props);
+        const z_buf: []f32 = if (any_bv and markov != null) try a.alloc(f32, c) else &.{};
         for (props, whose[0..n], req_s[0..n], depths[0..n], asks[0..n]) |p, st, stream, d, ask| {
             st.n = @min(d, b);
             st.mtp_n = st.n;
+            st.q_block.len = 0;
             @memcpy(st.held[0..st.n], p.drafts[0..st.n]);
             for (st.conf[0..st.n], p.conf[0..st.n]) |*q, f| q.* = f;
             st.conf_ema = dspark.updateConfEma(st.conf_ema, p.conf[0..st.n]);
+            if (x.block_verify) if (markov) |m| if (p.cand) |cd| if (p.base) |bs| if (ask.params.sampling()) |ds|
+                bv.fillDraftBlock(@TypeOf(m), m, cd, bs, c, ask.anchor, ds.temperature, ds.top_k, ds.top_p, ds.min_p, ds.seed, ask.params.pos0, st.mtp_n, z_buf, &st.held, &st.q_block, dspark.markovZ);
             st.hybrid.extendIndexed(x.gpa, x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
-            if (markov) |m| if (!st.hybrid.last_from_ctx) try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
+            if (x.block_verify) bv.extendPointRows(&st.held, st.mtp_n, st.n, &st.q_block);
+            if (want_sib) if (markov) |m| if (!st.hybrid.last_from_ctx) try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }
         try @import("lanes_siblings.zig").warmDraftEnd(x.target, a, whose[0..n], asks[0..n]);
     }

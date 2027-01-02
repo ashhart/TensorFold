@@ -18,6 +18,8 @@ pub const Segment = struct {
     masks: []const u32 = &.{}, // structured output: each row's allowed bits (rows x words, grammar.zig); empty: none
     logprobs: ?u8 = null,
     logrows: []lanes.logprob.Row = &.{},
+    /// TF_DSV41_BLOCK_VERIFY=1: proposal distributions q_0..q_{gamma-1} for lossless Block Verification (null: off).
+    draft_q: ?*const @import("block_verify.zig").DraftBlock = null,
 };
 
 /// A slot's last rows' taps (bf16 [rows, 3 x hidden] at `address`); `map`: tree window row -> taps row (branches.zig).
