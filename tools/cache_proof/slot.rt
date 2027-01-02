@@ -1,0 +1,34 @@
+fn next(s: u64, event: u64) -> u64 {
+    let owner = s % 4;
+    let readers = (s / 4) % 4;
+    let caller = event % 3 + 1;
+    if event < 3 {
+        if readers == 0 { return caller; }
+        return s;
+    }
+    if event < 6 {
+        if s < 16 && owner == caller { return s + 4; }
+        return s;
+    }
+    if event < 10 {
+        if event < 9 && owner != caller { return s; }
+        if readers == 0 { return 0; }
+        return s | 16u64;
+    }
+    if readers == 0 { return s; }
+    if event == 11 || s >= 16 {
+        if readers == 1 { return 0; }
+        return (s - 4) | 16u64;
+    }
+    s - 4
+}
+
+fn row(seed: u64) -> u64 {
+    let mut i = 12u64;
+    let mut packed = 0u64;
+    while i > 0 {
+        i = i - 1;
+        packed = packed * 32 + next(seed, i);
+    }
+    packed
+}
