@@ -25,7 +25,7 @@ fn pleEmbedKv(o: Ops, m: *const model.Model, host: *forward.Host, in: forward.In
     const d = m.dims;
     const t = host.tables;
     const first = row0 * ngram.heads;
-    const emb: Tensor = if (t.isFp8()) blk: {
+    const emb: Tensor = if (t.isFp8() or (t.rows.raw and m.act == .bf16)) blk: {
         if (m.act != .bf16) return error.UnsupportedActivation;
         break :blk .{ .ptr = in.words + first * t.wordBytes(), .kind = .bf16 };
     } else blk: {

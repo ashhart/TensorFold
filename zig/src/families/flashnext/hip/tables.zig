@@ -125,15 +125,14 @@ pub const Workers = struct {
 
     /// Whether a row of `ids` holds a page no gather asked for yet (a warm gather copies alone, waking no worker).
     pub fn cold(w: *Workers, r: *const Rows, ids: []const u32) bool {
+        const wb = r.wordBytes();
+        const tb = r.tableBytes();
         for (ids) |id| {
             const at = r.locate(id) catch continue;
             const sh = r.shards[at.shard];
-            const wb = r.wordBytes();
-            const tb = r.tableBytes();
             const region = at.shard * 3;
             if (w.warmer.cold(region, sh.words[at.row * wb ..][0..wb])) return true;
-            if (w.warmer.cold(region + 1, sh.scales[at.row * tb ..][0..tb])) return true;
-            if (w.warmer.cold(region + 2, sh.biases[at.row * tb ..][0..tb])) return true;
+            if (tb != 0 and (w.warmer.cold(region + 1, sh.scales[at.row * tb ..][0..tb]) or w.warmer.cold(region + 2, sh.biases[at.row * tb ..][0..tb]))) return true;
         }
         return false;
     }
@@ -150,8 +149,7 @@ const Parts = struct {
     per: usize,
 
     fn task(ctx: *const anyopaque, i: usize) anyerror!void {
-        const self: *const Parts = @ptrCast(@alignCast(ctx));
-        return self.part(i);
+        return @as(*const Parts, @ptrCast(@alignCast(ctx))).part(i);
     }
 
     fn part(self: *const Parts, i: usize) Error!void {
@@ -159,28 +157,28 @@ const Parts = struct {
         const last = @min(self.ids.len, first + self.per);
         const wb = self.r.wordBytes();
         const tb = self.r.tableBytes();
-        // every page of the part is asked for before its first byte is read: the reads wait together, not one by one
-        for (self.ids[first..last]) |id| self.ask(id);
+        for (self.ids[first..last]) |id| self.ask(id, wb, tb);
         for (self.ids[first..last], first..) |id, n| {
+            if (n + 8 < last) if (self.r.locate(self.ids[n + 8])) |pf| {
+                const psh = self.r.shards[pf.shard];
+                @prefetch(psh.words.ptr + pf.row * wb, .{ .rw = .read, .locality = 1 });
+                if (tb != 0) @prefetch(psh.scales.ptr + pf.row * tb, .{ .rw = .read, .locality = 1 });
+            } else |_| {};
             const at = try self.r.locate(id);
             const sh = self.r.shards[at.shard];
             @memcpy(self.words[n * wb ..][0..wb], sh.words[at.row * wb ..][0..wb]);
-            @memcpy(self.scales[n * tb ..][0..tb], sh.scales[at.row * tb ..][0..tb]);
-            @memcpy(self.biases[n * tb ..][0..tb], sh.biases[at.row * tb ..][0..tb]);
+            if (tb != 0) @memcpy(self.scales[n * tb ..][0..tb], sh.scales[at.row * tb ..][0..tb]);
+            if (tb != 0) @memcpy(self.biases[n * tb ..][0..tb], sh.biases[at.row * tb ..][0..tb]);
         }
     }
 
-    /// Row `id`'s three pages, best effort: a row past the last shard is refused by the copy.
-    fn ask(self: *const Parts, id: u32) void {
+    fn ask(self: *const Parts, id: u32, wb: usize, tb: usize) void {
         const at = self.r.locate(id) catch return;
         const sh = self.r.shards[at.shard];
-        const wb = self.r.wordBytes();
-        const tb = self.r.tableBytes();
-        // a shard's words, scales and biases are its three warmer regions, in this order
         const region = at.shard * 3;
         self.w.warmer.warm(region, sh.words[at.row * wb ..][0..wb]);
-        self.w.warmer.warm(region + 1, sh.scales[at.row * tb ..][0..tb]);
-        self.w.warmer.warm(region + 2, sh.biases[at.row * tb ..][0..tb]);
+        if (tb != 0) self.w.warmer.warm(region + 1, sh.scales[at.row * tb ..][0..tb]);
+        if (tb != 0) self.w.warmer.warm(region + 2, sh.biases[at.row * tb ..][0..tb]);
     }
 };
 
