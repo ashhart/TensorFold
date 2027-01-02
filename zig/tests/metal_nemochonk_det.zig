@@ -253,14 +253,14 @@ fn hasThreadgroupReductionWarHazard(src: []const u8) bool {
     return n_written < 2;
 }
 
-test "nemochonk metal determinism: nc_dsa_kv_ix_write uses disjoint threadgroup reduction arrays" {
+test "nemochonk metal determinism: nc_dsa_kv_ix_write and tree commit use disjoint reduction arrays" {
     const dsa = body(read(root ++ "kernels/metal/nemochonk/dsa.metal"), "void nc_dsa_kv_ix_write(");
-    try std.testing.expect(overlaps(dsa, "part_sum[4]"));
-    try std.testing.expect(overlaps(dsa, "part_var[4]"));
-    try std.testing.expect(overlaps(dsa, "part_sum[0]"));
-    try std.testing.expect(overlaps(dsa, "part_var[0]"));
-    try std.testing.expect(!overlaps(dsa, "part[sg]"));
-    try std.testing.expect(!hasThreadgroupReductionWarHazard(dsa));
+    const tree = body(read(root ++ "kernels/metal/nemochonk/dsa_tree.metal"), "void nc_dsa_tree_commit_kv(");
+    for ([_][]const u8{ dsa, tree }) |k| {
+        try std.testing.expect(overlaps(k, "part_sum[4]") and overlaps(k, "part_var[4]"));
+        try std.testing.expect(overlaps(k, "part_sum[0]") and overlaps(k, "part_var[0]"));
+        try std.testing.expect(!overlaps(k, "part[sg]") and !hasThreadgroupReductionWarHazard(k));
+    }
 
     // Negative control: reusing a single shared array across sum and variance reductions is flagged.
     const buggy =
@@ -582,4 +582,17 @@ test "nemochonk metal determinism: partial MQA head tiles use bounded scalar loa
     try std.testing.expect(overlaps(scalar, "q1[i] = valid1 ? float(q_base[h1 * HEAD_DIM + d]) * MQA_SCALE : 0.0f;"));
     try std.testing.expect(overlaps(scalar, "if (valid0) y_row[h0 * HEAD_DIM + d] = bfloat(acc0[i] * inv0);"));
     try std.testing.expect(overlaps(scalar, "if (valid1) y_row[h1 * HEAD_DIM + d] = bfloat(acc1[i] * inv1);"));
+}
+
+test "nemochonk metal determinism: NAX MQA barriers before sm_a overwrite and strict FP32 accumulation" {
+    const nax = read(root ++ "kernels/metal/nemochonk/dsa_nax.metal");
+    try std.testing.expect(!overlaps(nax, "if (blk + 32u < n_keys) threadgroup_barrier("));
+    const sp = body(nax, "void nc_dsa_mqa_nax_sparse(");
+    const pv = at(sp, "op_pv.run(ps, v0s, o0);");
+    const sm_w = at(sp, "sm_a[sg * 2u + hi] =");
+    try std.testing.expect(overlaps(sp[pv..sm_w], "threadgroup_barrier(mem_flags::mem_threadgroup);\n  }\n"));
+    inline for ([_][]const u8{ "gdp_chunk_nax.metal", "vision.metal" }) |f| {
+        const src = read(root ++ "kernels/metal/nemochonk/" ++ f);
+        try std.testing.expect(!overlaps(src, ", true, matmul2d_descriptor::mode::"));
+    }
 }

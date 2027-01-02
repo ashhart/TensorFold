@@ -280,7 +280,8 @@ struct DsaTreeIxArgs {
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float part[8];
+  threadgroup float part_sum[4];
+  threadgroup float part_var[4];
   if (k_idx >= a.n_accept) return;
   const uint node = accept_ids[k_idx];
   const ulong entry = ulong(a.slot) * a.slot_keys + (a.prefix_len + k_idx);
@@ -295,19 +296,19 @@ struct DsaTreeIxArgs {
     if (t < DSA_IDX_DIM) {
       x = float(qkv_row[q_dim + 512u + t]);
       const float s = simd_sum(x);
-      if (lane == 0u) part[sg] = s;
+      if (lane == 0u) part_sum[sg] = s;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float diff = 0.0f;
     if (t < DSA_IDX_DIM) {
-      const float mean = (part[0] + part[1] + part[2] + part[3]) * (1.0f / 128.0f);
+      const float mean = (part_sum[0] + part_sum[1] + part_sum[2] + part_sum[3]) * (1.0f / 128.0f);
       diff = x - mean;
       const float v = simd_sum(diff * diff);
-      if (lane == 0u) part[sg] = v;
+      if (lane == 0u) part_var[sg] = v;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (t < DSA_IDX_DIM) {
-      const float var = (part[0] + part[1] + part[2] + part[3]) * (1.0f / 128.0f);
+      const float var = (part_var[0] + part_var[1] + part_var[2] + part_var[3]) * (1.0f / 128.0f);
       device bfloat* ix_dst = ix_cache + entry * DSA_BF16_IX_ELEMS;
       ix_dst[t] = bfloat(fma(diff * rsqrt(var + 1e-6f), float(ln_w[t]), float(ln_b[t])));
     }
