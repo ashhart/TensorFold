@@ -483,7 +483,9 @@ fn recipeTable(r: *const core.modelopt.Recipes) ?*const core.modelopt.Recipes {
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, tools: Tools, dir: []const u8, c: cfg.Config, share: shard.Share, layers: []const u32, mtp_load: MtpLoad) !Weights {
     if (@import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").loadWeights(gpa, io, d, stream, tools, dir, c, share, layers, mtp_load);
     if (c.exl3_mul1 and !c.fitq and share.world != 1) return error.Mul1NeedsSingleRank;
-    if (c.exl3_mul1 and c.loop.body == 0 and (mtp_load == .draft_only or (mtp_load == .full and c.mtp > 0))) return error.Mul1MtpNotLoaded;
+    // draft_only loads only the draft head (an exl3 head is read as stored); the in-pack
+    // MTP layer (.full) is what a mul1 checkpoint cannot serve.
+    if (c.exl3_mul1 and c.loop.body == 0 and mtp_load == .full and c.mtp > 0) return error.Mul1MtpNotLoaded;
     var w: Weights = .{ .gpa = gpa, .config = c, .share = share };
     errdefer w.deinit();
     const prefix = prefixOf(&c);
