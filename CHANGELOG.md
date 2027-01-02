@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+fitq2: explain why the reader refuses required output_mask features
+
 cli(boot-progress): match Windows shard paths and honor stalled pull cancellation
 
 hip(draft): add opt-in gfx12 WMMA 4-bit MLX DFlash2 drafter tiles
