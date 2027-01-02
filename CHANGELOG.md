@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+security(parsers): harden server, picture, tokenizer, checkpoint, and H3 parser bounds
+
 - Server: preserve logprob entries when the decoder emits U+FFFD. Thanks to @Bizuayeu.
 
 Enable native BF16 MTP drafting, Metal vision, and adapters for Qwen4 UTQ checkpoints.
