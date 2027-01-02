@@ -8,10 +8,6 @@ const Value = json.Value;
 const tool_params = @import("tool_params.zig");
 const Allocator = std.mem.Allocator;
 
-const string_flag = "\" string=\"true\">";
-const json_flag = "\" string=\"false\">";
-const bare_flag = "\">";
-
 /// What the Streamer does after the DSML state machine ran: go on, wait for text, or parse the block at its closer.
 pub const Next = enum { more, wait, rejected, invalid, outside };
 
@@ -177,20 +173,19 @@ fn key(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error
         return .wait;
     };
     d.at = at;
-    const flag = text[at..];
-    const typed = std.mem.startsWith(u8, flag, json_flag);
-    const is_string = std.mem.startsWith(u8, flag, string_flag);
-    const inferred = !typed and !is_string and std.mem.startsWith(u8, flag, bare_flag);
-    if (!typed and !is_string and !inferred) {
-        return if (std.mem.startsWith(u8, string_flag, flag) or std.mem.startsWith(u8, json_flag, flag) or
-            std.mem.startsWith(u8, bare_flag, flag)) .wait else .rejected;
-    }
+    const parsed_flag = switch (tool_dsml.parseParamFlag(text[at..], text[d.from..at])) {
+        .ok => |f| f,
+        .wait => return .wait,
+        .invalid => return .rejected,
+    };
+    const typed = parsed_flag.kind == .typed;
+    const inferred = parsed_flag.kind == .inferred;
     const quoted = try json.quote(s.a, text[d.from..at], .{ .ascii = false });
     try send(s, out, try std.mem.concat(s.a, u8, &.{ if (s.args_open) "," else "{", quoted, if (typed or inferred) ":" else ":\"" }));
     s.args_open = true;
     d.typed = typed;
     d.inferred = inferred;
-    d.from = at + (if (typed) json_flag.len else if (is_string) string_flag.len else bare_flag.len);
+    d.from = at + parsed_flag.len;
     d.at = d.from;
     d.value_sent = d.from;
     s.buffer.clearRetainingCapacity();

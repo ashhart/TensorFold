@@ -169,6 +169,74 @@ fn onlySpaceOrAbortedParams(s: []const u8, sp: *const Spelling) bool {
     return true;
 }
 
+const string_flag = "\" string=\"true\">";
+const json_flag = "\" string=\"false\">";
+const bare_flag = "\">";
+
+fn isPrefix(text: []const u8, tag: []const u8) bool {
+    return text.len < tag.len and std.mem.startsWith(u8, tag, text);
+}
+
+pub const ParamKind = enum { string, typed, inferred };
+
+pub const ParamFlag = union(enum) {
+    ok: struct { kind: ParamKind, len: usize },
+    wait,
+    invalid,
+};
+
+/// Parse a DSML parameter flag after its closing name quote; recover duplicate or name-echoed ``string="..."`` drift.
+pub fn parseParamFlag(flag: []const u8, param_name: []const u8) ParamFlag {
+    if (std.mem.startsWith(u8, flag, string_flag)) return .{ .ok = .{ .kind = .string, .len = string_flag.len } };
+    if (std.mem.startsWith(u8, flag, json_flag)) return .{ .ok = .{ .kind = .typed, .len = json_flag.len } };
+    if (std.mem.startsWith(u8, flag, bare_flag)) return .{ .ok = .{ .kind = .inferred, .len = bare_flag.len } };
+    if (flag.len == 0 or flag[0] != '"') return .invalid;
+    if (flag.len == 1) return .wait;
+
+    const attr_prefix = " string=\"";
+    const max_flag: usize = 128;
+    const max_attrs: usize = 4;
+    var at: usize = 1;
+    var count: usize = 0;
+    var all_true = true;
+    var all_false = true;
+    var first_val: []const u8 = "";
+
+    while (count < max_attrs) {
+        if (at >= flag.len) return .wait;
+        const rest = flag[at..];
+        if (!std.mem.startsWith(u8, rest, attr_prefix)) {
+            if (isPrefix(rest, attr_prefix)) return .wait;
+            return .invalid;
+        }
+        at += attr_prefix.len;
+        const val_start = at;
+        while (at < flag.len and flag[at] != '"') : (at += 1) {
+            const c = flag[at];
+            if (c == '<' or c == '>' or c == '\r' or c == '\n' or at >= max_flag) return .invalid;
+        }
+        if (at >= flag.len) return .wait;
+        const val = flag[val_start..at];
+        if (val.len == 0) return .invalid;
+        if (count == 0) first_val = val;
+        if (!std.mem.eql(u8, val, "true")) all_true = false;
+        if (!std.mem.eql(u8, val, "false")) all_false = false;
+        count += 1;
+        at += 1;
+        if (at >= flag.len) return .wait;
+        if (flag[at] == '>') {
+            if (count >= 2 or (count == 1 and std.mem.eql(u8, first_val, param_name))) {
+                const kind: ParamKind = if (all_true) .string else if (all_false) .typed else .inferred;
+                return .{ .ok = .{ .kind = kind, .len = at + 1 } };
+            }
+            return .invalid;
+        }
+        if (flag[at] == ' ' and count < max_attrs) continue;
+        return .invalid;
+    }
+    return .invalid;
+}
+
 /// Every invoke of a block's inside in spelling ``sp``, or Invalid when anything in it is not a well-formed invoke.
 pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call {
     var out: std.ArrayList(Call) = .empty;
@@ -193,12 +261,13 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call 
             p = ps + 1;
             const ns = ps + sp.param_open.len;
             const nq = std.mem.indexOfScalarPos(u8, body, ns, '"') orelse continue;
-            const flag = body[nq..];
-            const is_string = std.mem.startsWith(u8, flag, "\" string=\"true\">");
-            const typed = std.mem.startsWith(u8, flag, "\" string=\"false\">");
-            const bare = std.mem.startsWith(u8, flag, "\">");
-            if (!is_string and !typed and !bare) continue;
-            const v_start = nq + (if (is_string) "\" string=\"true\">".len else if (typed) "\" string=\"false\">".len else 2);
+            const parsed_flag = switch (parseParamFlag(body[nq..], body[ns..nq])) {
+                .ok => |f| f,
+                else => continue,
+            };
+            const is_string = parsed_flag.kind == .string;
+            const bare = parsed_flag.kind == .inferred;
+            const v_start = nq + parsed_flag.len;
             const pe = find(body, sp.param_close, v_start) orelse continue;
             const value = body[v_start..pe];
             try residue.appendSlice(a, body[kept..ps]);
