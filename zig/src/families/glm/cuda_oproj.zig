@@ -35,7 +35,7 @@ pub fn has(io: std.Io, dir: []const u8) !bool {
 
 /// Whether to read o_proj from shards: never past ones this model or its experts' format cannot take.
 pub fn wanted(io: std.Io, dir: []const u8, c: *const @import("config.zig").Config, tfq6_experts: bool) !bool {
-    if (!try has(io, dir)) return false;
+    if (c.loop.body > 0 or !try has(io, dir)) return false; // GLM-5.4 keeps the release's: a shard's runs on 8-bit inputs
     if (c.dsa and tfq6_experts) return true;
     if (!@import("builtin").is_test) std.log.err("{s} holds o_proj_L*.tffp6, which only full GLM with TFQ v6 experts reads", .{dir});
     return error.OprojNeedsTfq6Experts;
@@ -106,6 +106,7 @@ test "GLM o_proj: any shard asks for every body layer's, layer 0's too; other mo
     try std.testing.expect(try wanted(io, dir, &full, true));
     try std.testing.expectError(error.OprojNeedsTfq6Experts, wanted(io, dir, &full, false));
     try std.testing.expectError(error.OprojNeedsTfq6Experts, wanted(io, dir, &.{ .layers = 3 }, true));
+    try std.testing.expect(!try wanted(io, dir, &.{ .layers = 3, .dsa = true, .loop = .{ .prelude = 1, .body = 1, .coda = 1 } }, true));
     const Put = struct {
         gpa: std.mem.Allocator,
         tfq6: ?Source,

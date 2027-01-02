@@ -27,6 +27,11 @@ test "GLM-5.4 config: the released file parses to full GLM-5.3's layers in 106 r
     want.head_unit = c.head_unit;
     want.loop = c.loop;
     try t.expectEqualDeep(want, c);
+    for ([_][]const u8{ "mxfp8", "fitq" }, [_]bool{ true, false }) |method, mxfp8| {
+        const text = try std.fmt.allocPrint(t.allocator, "{{\"quantization_config\": {{\"quant_method\": \"{s}\"}}, {s}", .{ method, std.mem.trimStart(u8, released, "{ \n") });
+        defer t.allocator.free(text);
+        try t.expectEqual(mxfp8, (try loop.parse(t.allocator, text, &problem)).loop.mxfp8);
+    }
 }
 
 test "GLM-5.4 config: the runs visit the prelude once, the loop twice and the coda once, in order" {

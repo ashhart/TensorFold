@@ -36,7 +36,7 @@ pub fn isFitq(gpa: std.mem.Allocator, config_json: []const u8) bool {
     return parsed.value == .object and cfg.isFitq(cfg.quantBlock(parsed.value.object));
 }
 
-/// Whether the experts read config.json's ModelOpt recipes: not for TFQ, EXL3, FITQ or a bf16 release.
+/// Whether the experts read config.json's ModelOpt recipes: not for TFQ, EXL3, FITQ or GLM-5.4's own releases.
 pub fn modelOpt(gpa: std.mem.Allocator, config_json: []const u8, is_tfq: bool) bool {
     return !(is_tfq or exl3.isExl3(gpa, config_json) or isFitq(gpa, config_json) or plain(gpa, config_json));
 }
@@ -59,7 +59,7 @@ fn fitqBlock(gpa: std.mem.Allocator, config_json: []const u8, why: *core.modelop
     };
 }
 
-/// GLM-5.4's bf16 release: a glm_loop config that names no quantization anywhere.
+/// GLM-5.4's own releases: a glm_loop config that names no quantization anywhere, or MXFP8 as zai-org writes it.
 pub fn plain(gpa: std.mem.Allocator, config_json: []const u8) bool {
     const parsed = std.json.parseFromSlice(std.json.Value, gpa, config_json, .{}) catch return false;
     defer parsed.deinit();
@@ -68,20 +68,47 @@ pub fn plain(gpa: std.mem.Allocator, config_json: []const u8) bool {
     const t = root.get("model_type") orelse return false;
     if (t != .string or !std.mem.eql(u8, t.string, @import("config_loop.zig").model_type)) return false;
     const text = root.get("text_config") orelse return false;
-    return !root.contains("quantization_config") and text == .object and !text.object.contains("quantization_config");
+    if (text != .object or text.object.contains("quantization_config")) return false;
+    return releasedMxfp8(root.get("quantization_config") orelse return true);
+}
+
+/// `quantization_config` as zai-org writes it: e4m3 codes, a ue8m0 scale to every 1x32 block, the rest bf16.
+fn releasedMxfp8(q: std.json.Value) bool {
+    if (q != .object) return false;
+    inline for (.{ .{ "quant_method", "mxfp8" }, .{ "fmt", "e4m3" }, .{ "scale_fmt", "ue8m0" } }) |w| {
+        const v = q.object.get(w[0]) orelse return false;
+        if (v != .string or !std.mem.eql(u8, v.string, w[1])) return false;
+    }
+    const b = q.object.get("weight_block_size") orelse return false;
+    if (b != .array or b.array.items.len != 2) return false;
+    for (b.array.items, [_]i64{ 1, 32 }) |v, want| if (v != .integer or v.integer != want) return false;
+    return true;
+}
+
+/// Refuses a release whose own routed experts would load, in `layers` body layers: no kernel reads them as stored.
+pub fn experts(gpa: std.mem.Allocator, config_json: []const u8, c: *const cfg.Config, layers: usize, tfq6: bool) !void {
+    if (!tfq6 and layers > c.dense_layers and plain(gpa, config_json)) return error.LoopFormat;
 }
 
 const testing = std.testing;
 
-test "GLM-5.4 config: a bf16 glm_loop checkpoint is admitted; another type's, or a quantization block, is not plain" {
+/// The block of zai-org/GLM-5.4 at e123c583d8, its module list cut.
+const released = "\"quantization_config\": {\"activation_scheme\": \"dynamic\", \"fmt\": \"e4m3\", \"modules_to_not_convert\": [\"lm_head\"], \"quant_method\": \"mxfp8\", \"scale_fmt\": \"ue8m0\", \"weight_block_size\": [1, 32]}";
+
+test "GLM-5.4 config: the bf16 and MXFP8 releases are admitted; another type's, or any other block, is not plain" {
     const gpa = testing.allocator;
     var why: core.modelopt.Why = .{};
     try admit(gpa, @embedFile("glm54_config_fixture.json"), false, &why);
+    try admit(gpa, "{\"model_type\": \"glm_loop\", \"text_config\": {}, " ++ released ++ "}", false, &why);
     for ([_][]const u8{
         "{\"model_type\": \"glm5_next\", \"text_config\": {}}",
         "{\"model_type\": \"glm_loop\", \"text_config\": {}, \"quantization_config\": {\"quant_method\": \"mxfp8\"}}",
         "{\"model_type\": \"glm_loop\", \"text_config\": {\"quantization_config\": {\"quant_method\": \"awq\"}}}",
         "{\"model_type\": \"glm_loop\"}",
+        "{\"model_type\": \"glm5_next\", \"text_config\": {}, " ++ released ++ "}",
+        "{\"model_type\": \"glm_loop\", \"text_config\": {}, \"quantization_config\": {\"quant_method\": \"mxfp8\", \"fmt\": \"e4m3\", \"scale_fmt\": \"ue8m0\", \"weight_block_size\": [1, 16]}}",
+        "{\"model_type\": \"glm_loop\", \"text_config\": {}, \"quantization_config\": {\"quant_method\": \"mxfp8\", \"fmt\": \"e5m2\", \"scale_fmt\": \"ue8m0\", \"weight_block_size\": [1, 32]}}",
+        "{\"model_type\": \"glm_loop\", \"text_config\": {}, \"quantization_config\": {\"quant_method\": \"mxfp8\", \"fmt\": \"e4m3\", \"scale_fmt\": \"bf16\", \"weight_block_size\": [1, 32]}}",
         "[]",
     }) |text| try testing.expect(!plain(gpa, text));
 }
@@ -123,6 +150,22 @@ test "GLM EXL3: an all-EXL3 mul1 checkpoint is refused by name, before any weigh
     // a mul1 block under text_config is the same kind
     try testing.expectError(error.UnsupportedQuant, admit(gpa, "{\"text_config\": {\"quantization_config\": {\"quant_method\": \"exl3\", \"bits\": 4, \"codebook\": \"mul1\"}}}", false, &why));
     try testing.expectEqualStrings(exl3.mul1_refusal, why.text());
+}
+
+test "GLM-5.4 config: a release is refused by its routed experts, unless TFQ v6 holds them or no routed layer loads" {
+    const gpa = testing.allocator;
+    const bf16 = @embedFile("glm54_config_fixture.json");
+    const mxfp8 = try std.mem.concat(gpa, u8, &.{ "{", released, ",", bf16[1..] });
+    defer gpa.free(mxfp8);
+    const c = try @import("config_dsa.zig").of(gpa, bf16);
+    for ([_][]const u8{ bf16, mxfp8 }) |text| {
+        for ([_]usize{ c.dense_layers + 1, c.layers }) |layers| {
+            try testing.expectError(error.LoopFormat, experts(gpa, text, &c, layers, false));
+            try experts(gpa, text, &c, layers, true);
+        }
+        try experts(gpa, text, &c, c.dense_layers, false); // TF_GLM_LAYERS stops before them
+    }
+    try experts(gpa, "{\"model_type\": \"glm_loop\", \"text_config\": {}, \"quantization_config\": {\"quant_method\": \"fitq\"}}", &c, c.layers, false);
 }
 
 /// A glm5_next FITQ 2.0 checkpoint's quantization block, as FITQ's published configs write it.
