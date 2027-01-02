@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Make the Flash Next PDL source host gate and disassembler fixtures portable to Windows.
+
 - CUDA: wire coherent sm_90+ PDL across FITQ rotation producers and GDN prep kernels.
 
 - CUDA: coalesce paged KV snapshots, stage GB10 ATS downloads, and wire WFE waits across remaining families (#13142).
