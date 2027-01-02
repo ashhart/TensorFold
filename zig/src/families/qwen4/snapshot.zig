@@ -66,7 +66,7 @@ pub fn Snapshot(comptime B: type) type {
         }
         fn move(s: *Self, state: *State, save: bool) !void {
             var cursor: usize = 0;
-            const state_off = if (save) state.currentOffset() else state.layout.kv_bytes;
+            const state_off = if (save) state.currentOffset() else state.restoreOffset();
             try s.piece(state, state_off, state.layout.state_bytes, &cursor, save);
             for (state.layout.layers[0..state.layout.count]) |layer| {
                 if (layer.key.bytes == 0) continue;
