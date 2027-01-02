@@ -1,11 +1,13 @@
 //! Flash Next's HIP verify window costs, timed at load on scratch caches for DFlash2 depth and shared pricing.
 const std = @import("std");
+const hip = @import("hip");
 const lanes = @import("lanes");
 const serve = @import("hip_serve");
 const cache = @import("cache.zig");
 const engine_mod = @import("engine.zig");
 const Engine = engine_mod.Engine;
 const forward = @import("forward.zig");
+const worker = @import("worker.zig");
 
 const shared = serve.costs;
 const draw = serve.draw;
@@ -39,9 +41,19 @@ pub fn fillRound(tokens: []u32, reqs: []draw.Request, widths: []const usize, voc
     return total;
 }
 
+/// Leases `slot` locally and notifies tensor-parallel peers, releasing the slot if the link send fails.
+fn leaseSlot(e: anytype, link: anytype, slot: u32) !@typeInfo(@TypeOf(e.lease(slot))).error_union.payload {
+    const leased = try e.lease(slot);
+    errdefer e.unlease(leased);
+    if (link) |l| try l.send(&.{ @backingInt(worker.Op.begin), slot, slot });
+    return leased;
+}
+
 const Rig = struct {
     gpa: std.mem.Allocator,
     e: *Engine,
+    link: ?hip.collective.Link = null,
+    msg: std.ArrayList(u32) = .empty,
     caches: []cache.Caches = &.{},
     made: usize = 0,
     segs: []forward.Seg = &.{},
@@ -49,24 +61,39 @@ const Rig = struct {
     reqs: []draw.Request = &.{},
     drawn: []u32 = &.{},
 
-    fn init(gpa: std.mem.Allocator, e: *Engine, streams: usize, most: usize) !Rig {
-        var r: Rig = .{ .gpa = gpa, .e = e };
+    fn init(gpa: std.mem.Allocator, e: *Engine, streams: usize, most: usize, link: ?hip.collective.Link) !Rig {
+        var r: Rig = .{ .gpa = gpa, .e = e, .link = link };
         errdefer r.deinit();
         r.caches = try gpa.alloc(cache.Caches, streams);
         r.segs = try gpa.alloc(forward.Seg, streams);
         r.tokens = try gpa.alloc(u32, most);
         r.reqs = try gpa.alloc(draw.Request, most);
         r.drawn = try gpa.alloc(u32, most);
+        const seed: [at]u32 = @splat(if (e.cfg.vocab > 1) 1 else 0);
         // Lease real pooled slots so Engine.choose captures and replays real HIP graphs without eager overhead bias.
-        while (r.made < streams) : (r.made += 1) {
-            r.caches[r.made] = try e.lease(@intCast(r.made));
+        while (r.made < streams) {
+            const slot: u32 = @intCast(r.made);
+            r.caches[r.made] = try leaseSlot(e, link, slot);
+            r.made += 1;
+            if (link) |l| {
+                r.msg.clearRetainingCapacity();
+                try r.msg.appendSlice(gpa, &.{ @backingInt(worker.Op.fill), slot, 0, at });
+                try r.msg.appendSlice(gpa, &seed);
+                try l.send(r.msg.items);
+                _ = try e.prompt(&r.caches[r.made - 1], &seed);
+                try e.stream.synchronize();
+            }
         }
         return r;
     }
 
     fn deinit(r: *Rig) void {
         r.e.stream.synchronize() catch {};
-        for (r.caches[0..r.made]) |c| r.e.unlease(c);
+        for (r.caches[0..r.made], 0..) |c, j| {
+            if (r.link) |l| l.send(&.{ @backingInt(worker.Op.release), @intCast(j) }) catch {};
+            r.e.unlease(c);
+        }
+        r.msg.deinit(r.gpa);
         r.gpa.free(r.drawn);
         r.gpa.free(r.reqs);
         r.gpa.free(r.tokens);
@@ -89,9 +116,22 @@ const Rig = struct {
         for (0..warm + n.reps) |i| {
             for (widths, 0..) |_, j| r.caches[j].pooled = at / r.e.cfg.index_ratio;
             const t0 = nowNs();
+            @import("head_screen.zig").stageK(r.e, r.reqs[0..total]);
             const pick = try r.e.choose(r.segs[0..widths.len]);
+            if (r.link) |l| {
+                const hs_bit: u32 = if (r.e.weights.model.head_screen != null and r.e.drawer.greedy_round and !r.e.drawer.full_round) 0x100 else 0;
+                r.msg.clearRetainingCapacity();
+                try r.msg.appendSlice(r.gpa, &.{ @backingInt(worker.Op.verify), @intCast(widths.len), @as(u32, @backingInt(pick)) | hs_bit });
+                for (r.segs[0..widths.len], 0..) |g, j| {
+                    try r.msg.appendSlice(r.gpa, &.{ @intCast(j), @intCast(g.tokens.len) });
+                    try r.msg.appendSlice(r.gpa, g.tokens);
+                }
+                try l.send(r.msg.items);
+            }
             const done = try r.e.round(r.segs[0..widths.len], pick);
-            try r.e.drawer.draw(r.e.ops(&r.e.arena), r.e.stream, done.logits, r.reqs[0..total], r.drawn[0..total], false);
+            const o = r.e.ops(&r.e.arena);
+            const logits = try @import("head_screen.zig").resolveFull(r.e, o, done.out.mixed, done.logits, r.reqs[0..total]);
+            try r.e.drawer.draw(o, r.e.stream, logits, r.reqs[0..total], r.drawn[0..total], r.e.drawer.screen_argmaxed);
             try r.e.stream.synchronize();
             if (i >= warm) spent += nowNs() - t0;
         }
@@ -134,6 +174,11 @@ pub fn forwards(r: anytype, streams: usize, batch_rows: usize, out: *Costs) !voi
 
 /// Measures Flash Next target window and shared-round costs on pooled slots with current taps active.
 pub fn measure(gpa: std.mem.Allocator, e: *Engine, streams: usize, out: *Costs) !void {
+    return measureWith(gpa, e, streams, null, out);
+}
+
+/// `measure`, broadcasting calibration steps across tensor-parallel peers when `link` is set.
+pub fn measureWith(gpa: std.mem.Allocator, e: *Engine, streams: usize, link: ?hip.collective.Link, out: *Costs) !void {
     if (e.o.capacity < at + cache.max_window) return;
     var n_streams: usize = @min(@max(streams, 1), 4, shared.most_streams, forward.max_segs);
     if (e.weights.model.gdn) |g| n_streams = @min(n_streams, g.plans.len);
@@ -145,6 +190,7 @@ pub fn measure(gpa: std.mem.Allocator, e: *Engine, streams: usize, out: *Costs) 
     const saved_submit = e.graphs.submit_ns;
     defer {
         e.stream.synchronize() catch {};
+        if (link) |l| l.send(&.{@backingInt(worker.Op.reset_graphs)}) catch {};
         e.graphs.deinit();
         e.graphs = engine_mod.Graphs.init(e.gpa);
         e.graphs.captured = saved_captured;
@@ -155,7 +201,7 @@ pub fn measure(gpa: std.mem.Allocator, e: *Engine, streams: usize, out: *Costs) 
         e.chosen = null;
     }
     e.chosen = null;
-    var r: Rig = try .init(gpa, e, n_streams, batch_rows);
+    var r: Rig = try .init(gpa, e, n_streams, batch_rows, link);
     defer r.deinit();
     try forwards(&r, n_streams, batch_rows, out);
 }
@@ -252,4 +298,32 @@ test "applyCosts feeds lone family_costs and separate shared_costs cleanly into 
     try T.expectApproxEqAbs(@as(f64, 24.0), cfg.shared_costs.get(3).?, 1e-12);
     try T.expectApproxEqAbs(@as(f64, 34.0), cfg.shared_costs.get(8).?, 1e-12);
     try T.expectApproxEqAbs(@as(f64, 50.0), cfg.shared_costs.get(16).?, 1e-12);
+}
+
+test "leaseSlot unleases the newly leased slot if notifying peers fails" {
+    const T = std.testing;
+    const FakeEngine = struct {
+        leased: usize = 0,
+        unleased: usize = 0,
+        last_unleased: u32 = 99,
+        pub fn lease(self: *@This(), slot: u32) !u32 {
+            self.leased += 1;
+            return slot;
+        }
+        pub fn unlease(self: *@This(), slot: u32) void {
+            self.unleased += 1;
+            self.last_unleased = slot;
+        }
+    };
+    const FailLink = struct {
+        pub fn send(_: @This(), _: []const u32) !void {
+            return error.LinkFailed;
+        }
+    };
+    var fe: FakeEngine = .{};
+    const fail: ?FailLink = .{};
+    try T.expectError(error.LinkFailed, leaseSlot(&fe, fail, 3));
+    try T.expectEqual(@as(usize, 1), fe.leased);
+    try T.expectEqual(@as(usize, 1), fe.unleased);
+    try T.expectEqual(@as(u32, 3), fe.last_unleased);
 }

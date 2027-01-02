@@ -228,3 +228,35 @@ test "admission: nested 35B mlx-q4g64 fixture is admitted on one GPU; bad layout
     try std.testing.expectError(error.Refused, admitWithTfq6(a, gpa, &c125_64, raw_125, 1, 0, 4096, 96 * gib, 40 * gib, true, &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem, "divisible") != null);
 }
+
+test "admission: TP>1 rank-0 full_draft_head adds unsharded lm_head for quantized and bf16 heads" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const gpa = std.testing.allocator;
+    var c35 = try config.parse(gpa, cfg_35b_nested);
+    defer c35.deinit();
+    const idx_q = try build35bIndex(a, 16, null, false);
+    const idx_bf16 = try std.mem.replaceOwned(
+        u8,
+        a,
+        try std.mem.replaceOwned(u8, a, idx_q, "\"lm_head.scales\"", "\"other.lm_head_s\""),
+        "\"lm_head.biases\"",
+        "\"other.lm_head_b\"",
+    );
+    var problem: []const u8 = "";
+    const base = try native.admitWithDraft(a, gpa, &c35, idx_q, 2, 0, 4096, 32 * gib, 0, true, false, false, &problem);
+    const q_draft = try native.admitWithDraft(a, gpa, &c35, idx_q, 2, 0, 4096, 32 * gib, 0, true, false, true, &problem);
+    const bf16_base = try native.admitWithDraft(a, gpa, &c35, idx_bf16, 2, 0, 4096, 32 * gib, 0, true, false, false, &problem);
+    const bf16_draft = try native.admitWithDraft(a, gpa, &c35, idx_bf16, 2, 0, 4096, 32 * gib, 0, true, false, true, &problem);
+    const v: u64 = c35.vocab;
+    const h: u64 = c35.hidden;
+    const q_head = v * h * 4 / 8 + 4 * v * (h / 64);
+    const bf16_head = v * h * 2;
+    try std.testing.expectEqual(q_head, q_draft.weights - base.weights);
+    try std.testing.expectEqual(bf16_head, bf16_draft.weights - bf16_base.weights);
+    const tight = base.weights + native.scratch_bytes + try plan.streamBytes(&c35, 2) + 4096 * try plan.tokenBytesForRank(&c35, 2, 0, 2, false);
+    const fits_plain = try native.admitWithDraft(a, gpa, &c35, idx_q, 2, 0, 4096, tight, 0, true, false, false, &problem);
+    const fits_draft = try native.admitWithDraft(a, gpa, &c35, idx_q, 2, 0, 4096, tight, 0, true, false, true, &problem);
+    try std.testing.expect(fits_plain.fits and !fits_draft.fits and fits_plain.most > fits_draft.most);
+}

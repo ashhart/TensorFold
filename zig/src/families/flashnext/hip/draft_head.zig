@@ -1,6 +1,7 @@
 //! The EXL3 MTP head's draft rows: low BPE ids and the control tokens, read out of the trellis head at load as fp16.
 const std = @import("std");
 const hip = @import("hip");
+const core = @import("core");
 const model = @import("model.zig");
 const load = @import("load.zig");
 
@@ -10,6 +11,22 @@ const control_base = 248044;
 const controls = 32;
 /// Identity rows a head product takes at once.
 const chunk = 16;
+
+/// Two 128-aligned row spans of `lm_head` covering every draft row (used when `lm_head` is sharded across TP ranks).
+pub const compact_spans = [_]core.quant.Span{
+    .{ .from = 0, .to = rows },
+    .{
+        .from = control_base & ~@as(usize, 127),
+        .to = std.mem.alignForward(usize, control_base + controls, 128),
+    },
+};
+pub const compact_rows = (compact_spans[0].to - compact_spans[0].from) + (compact_spans[1].to - compact_spans[1].from);
+
+/// Row index in `head` for draft token `id`: direct when `head` is full vocab, remapped when `head` is `compact_spans`.
+fn sourceRow(id: u32, n: usize) usize {
+    if (n == compact_rows) return if (id < rows) id else rows + (id - compact_spans[1].from);
+    return id;
+}
 
 /// The draft rows' token ids, in row order.
 pub fn ids(a: std.mem.Allocator) ![]u32 {
@@ -39,7 +56,7 @@ pub fn build(
 ) !model.Projection {
     const k: usize = head.k;
     const n: usize = head.n;
-    if (k % chunk != 0 or n < control_base + controls) return error.UnexpectedExl3Tensor;
+    if (k % chunk != 0 or (n != compact_rows and n < control_base + controls)) return error.UnexpectedExl3Tensor;
     const want = try ids(gpa);
     defer gpa.free(want);
     const w = try gpa.alloc(f16, rows * k);
@@ -67,7 +84,7 @@ pub fn build(
         try hip.runtime.check(d.api.hipMemcpyDtoH(host.ptr, @ptrFromInt(y.ptr), bytes));
         for (0..chunk) |r| {
             const row = host[r * n * y.kind.size() ..];
-            for (want, 0..) |id, j| w[j * k + c0 + r] = value(row, id, y.kind);
+            for (want, 0..) |id, j| w[j * k + c0 + r] = value(row, sourceRow(id, n), y.kind);
         }
     }
     ops.arena.reset();
@@ -103,4 +120,9 @@ test "the draft rows are the low BPE ids then the 32 control tokens" {
     const legacy_ids = try headIds(a, 79591, 248320);
     defer a.free(legacy_ids);
     try std.testing.expectEqual(@as(usize, 79591), legacy_ids.len);
+    try std.testing.expectEqual(@as(usize, 33024), compact_rows);
+    try std.testing.expectEqual(@as(usize, 0), sourceRow(0, compact_rows));
+    try std.testing.expectEqual(@as(usize, 32735), sourceRow(32735, compact_rows));
+    try std.testing.expectEqual(@as(usize, 32768 + (control_base - compact_spans[1].from)), sourceRow(control_base, compact_rows));
+    try std.testing.expectEqual(@as(usize, control_base), sourceRow(control_base, 248320));
 }

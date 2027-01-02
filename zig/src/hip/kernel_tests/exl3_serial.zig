@@ -147,10 +147,10 @@ test "EXL3 MoE same-backend serial activation/down/combine bytes, repeats and im
             const ids = try read(i32, t, pick, pairs);
             defer gpa.free(ids);
             const routed = try ex.stages(o, stacks.routed, x, pick, pairs, slots);
-            const shared = try ex.stages(o, stacks.shared, x, 0, rows, 1);
+            const shared = try ex.stages(o, stacks.shared.?, x, 0, rows, 1);
             const ry = try compare(t, routed, stacks.routed, x, ids, pairs, slots);
             defer gpa.free(ry);
-            const sy = try compare(t, shared, stacks.shared, x, &.{}, rows, 1);
+            const sy = try compare(t, shared, stacks.shared.?, x, &.{}, rows, 1);
             defer gpa.free(sy);
             var dyr = try t.upload(ry);
             defer dyr.free();

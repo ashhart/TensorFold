@@ -19,7 +19,7 @@ const tfq6_pack = @import("tfq6_pack.zig");
 const Draft = serve.draft.Draft;
 
 pub const model_type = "qwen4_exp";
-/// Single-rank Flash Next accepts a DFlash2 drafter via --drafter.
+/// Flash Next accepts a DFlash2 drafter via --drafter (single-rank, or rank 0 under tensor parallelism).
 pub const takes_drafter = true;
 /// Single-rank Flash Next accepts `kv=host` mapped host sparse KV after kernel probe admission.
 pub const supports_kv_host = true;
@@ -97,6 +97,11 @@ pub fn admitWithTfq6(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const con
 
 /// `admitWithTfq6` with explicit `host_kv`: sparse KV counts against host RAM when true.
 pub fn admitWithKv(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const config.Config, index_json: []const u8, world: u32, rank: u32, window: u64, room: u64, tfq6_bytes: u64, bf16_act: bool, host_kv: bool, problem: *[]const u8) Refused!Verdict {
+    return admitWithDraft(a, gpa, c, index_json, world, rank, window, room, tfq6_bytes, bf16_act, host_kv, false, problem);
+}
+
+/// `admitWithKv` with `full_draft_head`: charges rank 0's extra unsharded `lm_head` for TP `--drafter`.
+pub fn admitWithDraft(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const config.Config, index_json: []const u8, world: u32, rank: u32, window: u64, room: u64, tfq6_bytes: u64, bf16_act: bool, host_kv: bool, full_draft_head: bool, problem: *[]const u8) Refused!Verdict {
     const spec = c.global_affine;
     const is_tfq6 = tfq6_bytes > 0;
     if (is_tfq6 and (world != 1 or c.quant_format != .mlx)) return refuse(a, problem, "Flash Next TFQ6 on HIP supports single-rank MLX checkpoints (--tp 1); requested --tp {d}", .{world});
@@ -115,7 +120,9 @@ pub fn admitWithKv(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const confi
         return refuse(a, problem, "checkpoint quantization config and routed expert tensor layout disagree", .{});
     if (inv.has_mtp and (c.mtp.layers != 1 or c.mtp.kinds[0] != .sparse_attention))
         return refuse(a, problem, "Flash Next on HIP supports a single sparse-attention MTP layer", .{});
-    const w = plan.weightsWith(c, spec, world, plan.Layout.fromInventory(inv, tfq6_bytes, c.quant_format)) catch |err| return refuse(a, problem, "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})", .{ world, @errorName(err) });
+    var layout = plan.Layout.fromInventory(inv, tfq6_bytes, c.quant_format);
+    layout.full_draft_head = full_draft_head;
+    const w = plan.weightsWith(c, spec, world, layout) catch |err| return refuse(a, problem, "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})", .{ world, @errorName(err) });
     if (c.quant_format == .mlx and (world == 0 or c.heads % world != 0 or c.value_heads % world != 0 or
         ((c.heads / world) * c.head_dim) % spec.group != 0 or ((c.value_heads / world) * c.value_dim) % spec.group != 0))
         return refuse(a, problem, "--tp {d} splits Flash Next's output projection widths below group size {d}", .{ world, spec.group });
@@ -162,10 +169,11 @@ fn check(
     const card = cardCaps(gpa, io, dev) catch |err| return refuse(a, problem, "the native HIP engine cannot read the GPU's memory ({s})", .{@errorName(err)});
     const bytes = card.room;
     const host_kv = dev.policy.kv == .host;
-    if (c.quant_format == .exl3) return checkExl3(a, &c, text, o, bytes, host_kv, problem);
+    const full_draft_head = o.rank == 0 and o.world > 1 and o.drafter != null;
+    if (c.quant_format == .exl3) return checkExl3(a, &c, text, o, bytes, host_kv, full_draft_head, problem);
     const has_tfq6 = tfq6_pack.marked(io, dir) catch |err| return refuse(a, problem, "cannot inspect {s} for TFQ6 sidecars ({s})", .{ dir, @errorName(err) });
     const tfq6_bytes: u64 = if (has_tfq6) tfq6_pack.shardBytes(a, io, dir, &c) catch |err| return refuse(a, problem, "invalid Flash Next TFQ6 sidecar in {s} ({s})", .{ dir, @errorName(err) }) else 0;
-    const v = admitWithKv(a, gpa, &c, text, o.world, o.rank, o.window, bytes, tfq6_bytes, card.bf16, host_kv, problem) catch |err| return err;
+    const v = admitWithDraft(a, gpa, &c, text, o.world, o.rank, o.window, bytes, tfq6_bytes, card.bf16, host_kv, full_draft_head, problem) catch |err| return err;
     if (!v.fits) return refuse(
         a,
         problem,
@@ -177,14 +185,14 @@ fn check(
     );
 }
 
-/// An EXL3 checkpoint's admission (exl3_admit.zig): one rank, its names, its bytes and one stream in `room`.
-fn checkExl3(a: std.mem.Allocator, c: *const config.Config, text: []const u8, o: anytype, room: u64, host_kv: bool, problem: *[]const u8) Refused!void {
+/// An EXL3 checkpoint's admission (exl3_admit.zig): ranks, names, per-rank bytes and one stream in `room`.
+fn checkExl3(a: std.mem.Allocator, c: *const config.Config, text: []const u8, o: anytype, room: u64, host_kv: bool, full_draft_head: bool, problem: *[]const u8) Refused!void {
     const enabled = @import("sys").environment.read(bool, "TF_FLASHNEXT_HIP_EXL3", false) catch
         return refuse(a, problem, "TF_FLASHNEXT_HIP_EXL3 must be 0 or 1", .{});
     if (!enabled) return refuse(a, problem, "Flash Next EXL3 on HIP is unqualified; explicit TF_FLASHNEXT_HIP_EXL3=1 is required for checkpoint validation of FP16 expert activation arithmetic", .{});
     var missing: []const u8 = "";
-    const v = @import("exl3_admit.zig").admitWithKv(a, c, text, o.world, o.window, room, scratch_bytes, host_kv, &missing) catch |err| return switch (err) {
-        error.Exl3OneRank => refuse(a, problem, "Flash Next EXL3 on HIP serves on one GPU; serve without --tp", .{}),
+    const v = @import("exl3_admit.zig").admitRankWith(a, c, text, o.world, o.rank, o.window, room, scratch_bytes, host_kv, full_draft_head, &missing) catch |err| return switch (err) {
+        error.UnevenSplit => refuse(a, problem, "--tp {d} does not split Flash Next EXL3's heads, experts, vocabulary and 128-wide blocks evenly", .{o.world}),
         error.MissingExl3Tensor => refuse(a, problem, "the EXL3 checkpoint's index lacks {s}", .{missing}),
         error.UnsupportedExl3Mtp => refuse(a, problem, "Flash Next EXL3 on HIP supports a single sparse-attention MTP layer", .{}),
         else => refuse(a, problem, "the EXL3 checkpoint's index is unreadable ({s})", .{@errorName(err)}),
@@ -192,9 +200,9 @@ fn checkExl3(a: std.mem.Allocator, c: *const config.Config, text: []const u8, o:
     if (!v.fits) return refuse(
         a,
         problem,
-        "Flash Next EXL3 holds {d:.2} GiB of weights ({d:.1} GiB of n-gram tables in host memory) and {d:.1} GiB of " ++
-            "scratch, of the {d:.2} GiB this card grants: a {d}-token window does not fit (at most {d}); lower --context",
-        .{ gibs(v.weights), gibs(v.host), gibs(scratch_bytes), gibs(room), o.window, v.most },
+        "Flash Next EXL3 on {d} rank(s) holds {d:.2} GiB of weights a rank ({d:.1} GiB of n-gram tables in host memory) " ++
+            "and {d:.1} GiB of scratch, of the {d:.2} GiB this card grants: a {d}-token window does not fit (at most {d}); lower --context",
+        .{ o.world, gibs(v.weights), gibs(v.host), gibs(scratch_bytes), gibs(room), o.window, v.most },
     );
 }
 
@@ -222,6 +230,7 @@ fn engineOf(
         .chunk = @max(dev.policy.prefill_step, dev.policy.fill_rows),
         .fallback = if (dev.fallback_step) |s| @max(s, dev.policy.fill_rows) else null,
         .want = @max(o.streams, 1),
+        .full_draft_head = o.rank == 0 and o.world > 1 and o.drafter != null,
     });
 }
 
@@ -266,12 +275,12 @@ fn prepare(
         ),
     };
     errdefer e.deinit();
-    const d: ?*Draft = if (o.drafter) |dir_d| openDraft(gpa, io, e, dir_d, o.streams) catch |err| return steps.refuseAll(
+    const d: ?*Draft = if (o.rank == 0) if (o.drafter) |dir_d| openDraft(gpa, io, e, dir_d, o.streams) catch |err| return steps.refuseAll(
         a,
         problem,
         "the native HIP engine cannot load the drafter {s} ({s})",
         .{ dir_d, @errorName(err) },
-    ) else null;
+    ) else null else null;
     errdefer if (d) |x| x.deinit();
     // the streams the memory left after the weights, drafter and scratch holds at the window
     const pool = hip.admission.budget(gpa, io, e.ctx) catch |err| return steps.refuseAll(
@@ -423,8 +432,9 @@ pub fn open(
     errdefer own.free();
     // rank 0 serves only once every follower is ready behind it
     _ = try steps.together(a, .{ 0, 0 }, .first, problem);
-    if (dev.group) |g| own.fx.withLink(g.link()) else if (own.draft) |d| {
-        costs_mod.measure(gpa, own.e, streams, &own.costs) catch |err| {
+    if (dev.group) |g| own.fx.withLink(g.link());
+    if (own.draft) |d| {
+        costs_mod.measureWith(gpa, own.e, streams, if (dev.group) |g| g.link() else null, &own.costs) catch |err| {
             std.log.warn("lane costs not timed: {s}", .{@errorName(err)});
             own.costs = .{};
         };

@@ -64,27 +64,37 @@ test "head screen graph: repeated ready shapes stay eager and never scan poisone
     row[7] = 0x3f80;
     const logits: hip.ops.Tensor = .{ .ptr = @intFromPtr(&row), .kind = .bf16 };
     const requests = [_]draw.Request{.{ .sampling = null, .position = 0 }};
+    const sampled = [_]draw.Request{.{ .sampling = .{ .temperature = 0.7, .top_k = 8, .seed = 1 }, .position = 0 }};
     var out: [1]u32 = undefined;
     Record.scans = 0;
     for (0..6) |_| {
+        screen.stageK(&e, &sampled);
         const pick = try e.choose(&.{});
-        screen.stageK(&e, &requests);
         try t.expect(!e.drawer.screen_argmaxed);
-        @as(*i32, @ptrFromInt(e.drawer.argmaxAt())).* = 7;
-        // The recorded eager producer publishes its host flag; a captured device replay cannot publish that flag.
-        if (pick == .eager) e.drawer.screen_argmaxed = true;
-        try e.drawer.draw(ops, stream, logits, &requests, &out, e.drawer.screen_argmaxed);
-        try t.expectEqual(@as(u32, 7), out[0]);
         try t.expectEqual(engine.Pick.eager, pick);
         try t.expect(e.chosen == null);
         try t.expectEqual(clock, e.graphs.clock);
         try t.expectEqual(@as(usize, 0), Record.scans);
     }
+    // Greedy staged rounds use a distinct greedy_screen key, never colliding with the ready full-logit entry.
+    screen.stageK(&e, &requests);
+    try t.expectEqual(engine.Pick.eager, try e.choose(&.{}));
+    try t.expectEqual(engine.Pick.capture, try e.choose(&.{}));
+    const greedy_entry = e.chosen.?;
+    greedy_entry.state = .ready;
+    greedy_entry.out.screen_argmaxed = true;
+    try t.expectEqual(engine.Pick.replay, try e.choose(&.{}));
+    @as(*i32, @ptrFromInt(e.drawer.argmaxAt())).* = 7;
+    e.drawer.screen_argmaxed = greedy_entry.out.screen_argmaxed;
+    try e.drawer.draw(ops, stream, logits, &requests, &out, e.drawer.screen_argmaxed);
+    try t.expectEqual(@as(u32, 7), out[0]);
+    try t.expectEqual(@as(usize, 0), Record.scans);
     try e.drawer.draw(ops, stream, logits, &requests, &out, false);
     try t.expectEqual(@as(u32, 0), out[0]);
     try t.expectEqual(@as(usize, 1), Record.scans);
     try t.expectEqual(@as(u16, 0x7f80), row[0]);
     e.weights.model.head_screen = null;
+    e.drawer.greedy_round = false;
     try t.expectEqual(engine.Pick.replay, try e.choose(&.{}));
 }
 

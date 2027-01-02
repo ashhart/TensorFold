@@ -18,7 +18,7 @@ pub const tap_window = serve.draft_config.tap_window;
 /// Configures `e`'s tapped layers and ring depth, clearing any captured round graphs and idle pooled caches.
 pub fn setTaps(e: *Engine, layers: []const u32) !void {
     const m = &e.weights.model;
-    if (layers.len > 0 and e.o.world != 1) return error.TapsUnderTensorParallel;
+    if (layers.len > 0 and e.o.rank != 0) return error.TapsUnderTensorParallel;
     if (layers.len > m.taps.layers.len) return error.TooManyTaps;
     for (layers, 0..) |l, i| {
         if (l >= e.cfg.layers) return error.BadTap;
@@ -45,17 +45,17 @@ pub fn draftTarget(e: *const Engine) serve.draft.Target {
         .act = e.act,
         .spec = serve.draft_config.Target.of(m.dims),
         .embed = m.embed,
-        .head = m.head,
+        .head = m.draft_head_full orelse m.head,
         .taps = &m.taps,
-        .tp = m.tp != null,
-        .tree_nodes = cache.max_window - 1,
+        .tp = m.tp != null and m.draft_head_full == null,
+        .tree_nodes = if (m.tp == null) cache.max_window - 1 else 0,
         .graphs = serve.draft_frame.graphsEnabled(e),
     };
 }
 
 /// Prepares `f`'s tap rings for `taps` before any stream opens (idempotent if already configured).
 pub fn prepareFeatures(f: *Fx, taps: []const u32) !void {
-    if (f.e.o.world != 1) return error.TapsUnderTensorParallel;
+    if (f.e.o.rank != 0) return error.TapsUnderTensorParallel;
     const t = &f.e.weights.model.taps;
     if (taps.len > 0 and std.mem.eql(u32, taps, t.layers[0..t.n])) {
         f.drafts = 0;
@@ -160,7 +160,10 @@ test "setTaps validates world size, layer bounds, and duplicate taps" {
     try std.testing.expectError(error.BadTap, setTaps(&e, &.{40}));
     try std.testing.expectError(error.DuplicateTap, setTaps(&e, &.{ 19, 19 }));
     e.o.world = 2;
+    e.o.rank = 1;
     try std.testing.expectError(error.TapsUnderTensorParallel, setTaps(&e, &.{19}));
+    e.o.rank = 0;
+    try setTaps(&e, &.{19});
     e.o.world = 1;
 
     try setTaps(&e, &.{ 19, 23, 27, 31, 35 });
@@ -261,8 +264,19 @@ test "draftTarget derives .graphs through draft_frame.graphsEnabled" {
     e.weights.model.dims.hidden = 2048;
     e.weights.model.dims.vocab = 248320;
     e.weights.model.tp = null;
+    e.weights.model.draft_head_full = null;
+    e.weights.model.head = .{ .n = 124160, .k = 2048 };
     e.o.policy.graphs = .auto;
     try std.testing.expect(draftTarget(&e).graphs);
+    try std.testing.expectEqual(@as(usize, cache.max_window - 1), draftTarget(&e).tree_nodes);
+    e.weights.model.tp = undefined;
+    try std.testing.expect(draftTarget(&e).tp);
+    try std.testing.expectEqual(@as(usize, 0), draftTarget(&e).tree_nodes);
+    e.weights.model.draft_head_full = .{ .n = 248320, .k = 2048 };
+    const tp_target = draftTarget(&e);
+    try std.testing.expect(!tp_target.tp);
+    try std.testing.expectEqual(@as(u32, 248320), tp_target.head.n);
+    try std.testing.expectEqual(@as(usize, 0), tp_target.tree_nodes);
     e.o.policy.graphs = .off;
     try std.testing.expect(!draftTarget(&e).graphs);
 }

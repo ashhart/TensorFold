@@ -36,6 +36,7 @@ pub const Group = enum {
     exl3_hc,
     exl3_mul24,
     draft_wmma,
+    p2p_comm,
     sioq_v098,
     mg_prefill,
     muse_glimmer,

@@ -3,11 +3,17 @@
 const std = @import("std");
 const collective = @import("../collective.zig");
 const rccl_mod = @import("rccl.zig");
+const p2p_mod = @import("p2p.zig");
 const link_mod = @import("link.zig");
 const Policy = @import("../policy.zig").Policy;
 const Device = @import("../device.zig").Device;
 const Caps = @import("../caps.zig").Caps;
 const identity = @import("identity.zig");
+
+const Backend = union(enum) {
+    rccl: rccl_mod.Comm,
+    p2p: p2p_mod.Comm,
+};
 
 /// RCCL's library stays loaded until the group is closed (its bootstrap thread starts at the id).
 const Joined = struct {
@@ -16,7 +22,7 @@ const Joined = struct {
     id: rccl_mod.UniqueId,
     rank: usize,
     world: usize,
-    comm: ?rccl_mod.Comm = null,
+    comm: ?Backend = null,
 };
 
 /// Every rank's world, GPU, RCCL, executable and checkpoint must match rank 0's before RCCL starts (else all refuse).
@@ -84,6 +90,7 @@ fn of(ptr: *anyopaque) *Joined {
 const group_vtable: collective.Group.VTable = .{ .link = linkOf, .open = open, .close = close };
 const link_vtable: collective.Link.VTable = .{ .send = send, .recv = recv, .agree = agree };
 const comm_vtable: collective.Comm.VTable = .{ .all_reduce = allReduce, .all_gather = allGather, .broadcast = broadcast, .close = closeComm };
+const p2p_vtable: collective.Comm.VTable = .{ .all_reduce = p2pAllReduce, .all_gather = p2pAllGather, .broadcast = p2pBroadcast, .close = closeComm };
 
 fn linkOf(ptr: *anyopaque) collective.Link {
     return linkOver(&of(ptr).link);
@@ -94,16 +101,29 @@ pub fn linkOver(l: *link_mod.Link) collective.Link {
     return .{ .ptr = l, .vtable = &link_vtable };
 }
 
-/// The rank's communicator, opened once: ncclCommInitRank blocks until every rank has called it.
+/// The rank's communicator, opened once: prefers intra-node P2P IPC for world=2, else falls back to RCCL.
 fn open(ptr: *anyopaque) collective.Error!collective.Comm {
     const g = of(ptr);
-    if (g.comm == null) g.comm = rccl_mod.Comm.init(&g.rccl, g.id, g.rank, g.world) catch return error.CollectiveFailed;
-    return .{ .ptr = &g.comm.?, .vtable = &comm_vtable, .rank = g.rank, .world = g.world };
+    if (g.comm == null) {
+        if (p2p_mod.Comm.tryOpen(&g.link, g.rank, g.world)) |p| {
+            g.comm = .{ .p2p = p };
+        } else {
+            const c = rccl_mod.Comm.init(&g.rccl, g.id, g.rank, g.world) catch return error.CollectiveFailed;
+            g.comm = .{ .rccl = c };
+        }
+    }
+    return switch (g.comm.?) {
+        .p2p => .{ .ptr = &g.comm.?.p2p, .vtable = &p2p_vtable, .rank = g.rank, .world = g.world, .graph_capturable = true },
+        .rccl => .{ .ptr = &g.comm.?.rccl, .vtable = &comm_vtable, .rank = g.rank, .world = g.world, .graph_capturable = false },
+    };
 }
 
 fn close(ptr: *anyopaque, gpa: std.mem.Allocator) void {
     const g = of(ptr);
-    if (g.comm) |*c| c.deinit();
+    if (g.comm) |*b| switch (b.*) {
+        .p2p => |*p| p.deinit(),
+        .rccl => |*c| c.deinit(),
+    };
     g.link.close();
     g.rccl.close();
     gpa.destroy(g);
@@ -138,6 +158,22 @@ fn allGather(ptr: *anyopaque, s: u64, r: u64, n: usize, dtype: collective.Dtype,
 
 fn broadcast(ptr: *anyopaque, s: u64, r: u64, n: usize, dtype: collective.Dtype, root: usize, stream: @import("../abi.zig").Stream) collective.Error!void {
     comm(ptr).broadcast(s, r, n, dtype, root, stream) catch return error.CollectiveFailed;
+}
+
+fn p2pComm(ptr: *anyopaque) *p2p_mod.Comm {
+    return @ptrCast(@alignCast(ptr));
+}
+
+fn p2pAllReduce(ptr: *anyopaque, s: u64, r: u64, n: usize, dtype: collective.Dtype, stream: @import("../abi.zig").Stream) collective.Error!void {
+    p2pComm(ptr).allReduce(s, r, n, dtype, stream) catch return error.CollectiveFailed;
+}
+
+fn p2pAllGather(ptr: *anyopaque, s: u64, r: u64, n: usize, dtype: collective.Dtype, stream: @import("../abi.zig").Stream) collective.Error!void {
+    p2pComm(ptr).allGather(s, r, n, dtype, stream) catch return error.CollectiveFailed;
+}
+
+fn p2pBroadcast(ptr: *anyopaque, s: u64, r: u64, n: usize, dtype: collective.Dtype, root: usize, stream: @import("../abi.zig").Stream) collective.Error!void {
+    p2pComm(ptr).broadcast(s, r, n, dtype, root, stream) catch return error.CollectiveFailed;
 }
 
 /// The communicator lives with the group; the group's close destroys it.

@@ -501,3 +501,48 @@ test "security: a group with no key, on one host, is not sealed: after the proof
     try std.testing.expect(relay.len > auth.challenge_len);
     try std.testing.expectEqualSlices(u8, want, relay.seen[auth.challenge_len..relay.len]);
 }
+
+test "exchangeBytes trades equal-sized buffers symmetrically between two ranks" {
+    const Worker = struct {
+        port: u16,
+        rank: u32,
+        secret: auth.Secret,
+        send_bytes: [16]u8,
+        recv_bytes: [16]u8 = @splat(0),
+        err: ?link.Error = null,
+
+        fn run(w: *@This()) void {
+            var fault: agree.Fault = .{};
+            const out = link.Link.open(
+                std.testing.io,
+                "127.0.0.1",
+                w.port,
+                .{ .internal = @splat(3) },
+                hello(w.rank, 2),
+                @splat(100),
+                &fault,
+                &w.secret,
+            ) catch |err| {
+                w.err = err;
+                return;
+            };
+            var l = out[0];
+            defer l.close();
+            l.exchangeBytes(&w.send_bytes, &w.recv_bytes) catch |err| {
+                w.err = err;
+            };
+        }
+    };
+    loopback.ignorePipe();
+    const key = try auth.Secret.fromBytes("two-rank p2p handshake exchange test key");
+    const port = try loopback.freePort();
+    var w0: Worker = .{ .port = port, .rank = 0, .secret = key, .send_bytes = @splat(0xA5) };
+    var w1: Worker = .{ .port = port, .rank = 1, .secret = key, .send_bytes = @splat(0x5A) };
+    const t0 = try std.Thread.spawn(.{}, Worker.run, .{&w0});
+    w1.run();
+    t0.join();
+    try std.testing.expectEqual(@as(?link.Error, null), w0.err);
+    try std.testing.expectEqual(@as(?link.Error, null), w1.err);
+    try std.testing.expectEqualSlices(u8, &w1.send_bytes, &w0.recv_bytes);
+    try std.testing.expectEqualSlices(u8, &w0.send_bytes, &w1.recv_bytes);
+}

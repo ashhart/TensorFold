@@ -179,6 +179,30 @@ const exl3_grouped_rows = [_]Row{
     .{ .symbol = "tf_exl3_plain_rows", .usage = .{ .vgprs = 28, .sgprs = 49, .lds = 0, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
 };
 
+// Wave32 intra-node P2P IPC collectives trap on gfx942 (CDNA3 uses RCCL).
+const p2p_traps = [_]Row{
+    affineTrap("tf_p2p_allgather_small", 256),
+    affineTrap("tf_p2p_allreduce_small", 256),
+    affineTrap("tf_p2p_broadcast_small", 256),
+    affineTrap("tf_p2p_push_bytes", 256),
+    affineTrap("tf_p2p_sync_epoch", 32),
+    affineTrap("tf_p2p_pull_bytes", 256),
+    affineTrap("tf_p2p_reduce_large", 256),
+};
+
+// Direct head-screen dequant and multi-rank TP screening kernels trap on gfx942 (gfx12-only screen).
+const head_screen_ext_traps = [_]Row{
+    affineTrap("tf_exl3_head_screen_dequant_k4", 32),
+    affineTrap("tf_exl3_head_screen_dequant_k6", 32),
+    affineTrap("tf_exl3_head_screen_dequant_k8", 32),
+    affineTrap("tf_exl3_head_screen_dequant_k10", 32),
+    affineTrap("tf_exl3_head_screen_dequant_k12", 32),
+    affineTrap("tf_exl3_head_screen_dequant_k16", 32),
+    affineTrap("tf_exl3_head_screen_tp_tighten", 512),
+    affineTrap("tf_exl3_head_screen_argmax_pair", 256),
+    affineTrap("tf_exl3_head_screen_tp_argmax_merge", 32),
+};
+
 fn affineTrap(symbol: []const u8, bound: u32) Row {
     return .{
         .symbol = symbol,
@@ -197,6 +221,8 @@ pub fn find(symbol: []const u8) ?*const Row {
     for (&mg_text_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&muse_glimmer_vision) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&exl3_grouped_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&p2p_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&head_screen_ext_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
@@ -356,6 +382,22 @@ pub const unserved = [_][]const u8{
     "tf_mg_attn_verify_bf16_8w_qk",
     "tf_mg_attn_verify_max_bf16_qk",
     "tf_mg_attn_verify_max_bf16_8w_qk",
+    "tf_p2p_allgather_small",
+    "tf_p2p_allreduce_small",
+    "tf_p2p_broadcast_small",
+    "tf_p2p_push_bytes",
+    "tf_p2p_sync_epoch",
+    "tf_p2p_pull_bytes",
+    "tf_p2p_reduce_large",
+    "tf_exl3_head_screen_dequant_k4",
+    "tf_exl3_head_screen_dequant_k6",
+    "tf_exl3_head_screen_dequant_k8",
+    "tf_exl3_head_screen_dequant_k10",
+    "tf_exl3_head_screen_dequant_k12",
+    "tf_exl3_head_screen_dequant_k16",
+    "tf_exl3_head_screen_tp_tighten",
+    "tf_exl3_head_screen_argmax_pair",
+    "tf_exl3_head_screen_tp_argmax_merge",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };
