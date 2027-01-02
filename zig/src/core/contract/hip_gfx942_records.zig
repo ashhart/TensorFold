@@ -179,6 +179,19 @@ const exl3_grouped_rows = [_]Row{
     .{ .symbol = "tf_exl3_plain_rows", .usage = .{ .vgprs = 28, .sgprs = 49, .lds = 0, .private = 0, .wave = 64, .bound = 256 }, .agprs = 0 },
 };
 
+// Supplemental wave64 traps checked separately from the frozen clang 24 measurements.
+const nano = @import("hip_records_nemochonk.zig").records;
+const nano_traps = blk: {
+    var out: [nano.len]Row = undefined;
+    for (nano, &out) |r, *row| row.* = affineTrap(launchSymbol(r.launch), r.launch.threads);
+    break :blk out;
+};
+const nano_unserved = blk: {
+    var out: [nano_traps.len][]const u8 = undefined;
+    for (nano_traps, &out) |r, *name| name.* = r.symbol;
+    break :blk out;
+};
+
 fn affineTrap(symbol: []const u8, bound: u32) Row {
     return .{
         .symbol = symbol,
@@ -197,6 +210,7 @@ pub fn find(symbol: []const u8) ?*const Row {
     for (&mg_text_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&muse_glimmer_vision) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&exl3_grouped_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&nano_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
@@ -356,7 +370,7 @@ pub const unserved = [_][]const u8{
     "tf_mg_attn_verify_bf16_8w_qk",
     "tf_mg_attn_verify_max_bf16_qk",
     "tf_mg_attn_verify_max_bf16_8w_qk",
-};
+} ++ nano_unserved;
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };
 pub const architecture: Architecture = .{ .name = "gfx942", .wave = 64, .vector_total = 512, .lds = 64 * 1024, .threads = 1024 };
