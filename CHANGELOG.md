@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: wire coherent sm_90+ PDL across Inkling 2 prompt attention, Muse Glimmer, EXL3, TFQ3, and TFQ5 expert kernels.
+
 - CUDA: wire coherent sm_90+ PDL and evict-first weight loads across INT4, Inkling 2, EXL3, Drama, and Muse kernels.
 
 - LTX-2: add RoPE dimension and bounds validation guards (closes #6719).
