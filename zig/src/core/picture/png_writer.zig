@@ -1,7 +1,8 @@
-//! An 8-bit RGB picture as a PNG: one IDAT of zlib-compressed rows, filter 0 (none).
+//! An 8-bit RGB picture as a PNG: one IDAT of zlib-compressed rows, each with filter 0 (none).
 const std = @import("std");
 const flate = std.compress.flate;
 
+/// The PNG of `rgb` [height, width, 3], allocated with `a`.
 pub fn encode(a: std.mem.Allocator, rgb: []const u8, width: usize, height: usize) ![]u8 {
     if (width == 0 or height == 0 or rgb.len != width * height * 3) return error.PictureSize;
     if (width > std.math.maxInt(u31) or height > std.math.maxInt(u31)) return error.PictureSize;
@@ -36,4 +37,18 @@ fn chunk(w: *std.Io.Writer, kind: *const [4]u8, data: []const u8) !void {
     crc.update(kind);
     crc.update(data);
     try w.writeInt(u32, crc.final(), .big);
+}
+
+test "a PNG of a small picture decodes back to its pixels" {
+    const a = std.testing.allocator;
+    var rgb: [5 * 3 * 3]u8 = undefined;
+    for (&rgb, 0..) |*v, i| v.* = @truncate(i * 37);
+    const png = try encode(a, &rgb, 5, 3);
+    defer a.free(png);
+    const s = try @import("png.zig").decode(a, png);
+    defer a.free(s.data);
+    try std.testing.expectEqual(@as(usize, 5), s.width);
+    try std.testing.expectEqual(@as(usize, 3), s.height);
+    for (0..15) |i| try std.testing.expectEqualSlices(u8, rgb[i * 3 ..][0..3], s.data[i * s.channels ..][0..3]);
+    try std.testing.expectError(error.PictureSize, encode(a, rgb[0..10], 5, 3));
 }

@@ -13,4 +13,4 @@ pub const encoder = @import("cuda_encoder.zig");
 pub const Encoder = encoder.Encoder;
 pub const vae = @import("cuda_vae.zig");
 pub const Vae = vae.Vae;
-pub const png = @import("png.zig");
+pub const png = @import("core").picture.png_writer;

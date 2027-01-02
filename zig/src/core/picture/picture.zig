@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const png = @import("png.zig");
+pub const png_writer = @import("png_writer.zig");
 pub const jpeg = @import("jpeg.zig");
 pub const webp = @import("webp.zig");
 pub const gif = @import("gif.zig");
@@ -243,6 +244,7 @@ pub fn overWhite(c: u8, alpha: u8) u8 {
 
 test {
     _ = png;
+    _ = png_writer;
     _ = jpeg;
     _ = webp;
     _ = gif;
