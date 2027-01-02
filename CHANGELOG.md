@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(server): cut redundant scans and allocations in drama prompt, ernie tool writer, and chat cli reply
+
 docs,tools: strip retired lossy option references from recipes and tests
 
 build(metal): remove fast FP32 profile in metal_std and pin safe precise heads flags
