@@ -17,11 +17,9 @@ pub const Sums = struct { ref: Ref, stride: u32 };
 pub var qk_rows: bool = true;
 pub const Key = quant_source.Key;
 pub const Kind = quant_source.Kind;
-pub const longPrompt = @import("quant_schedule.zig").longPrompt;
-pub const longKey = @import("quant_schedule.zig").longKey;
-const regBlocks = @import("quant_schedule.zig").regBlocks;
-const pairedRows = @import("quant_schedule.zig").pairedRows;
-const Blocks = @import("quant_schedule.zig").Blocks;
+const schedule = @import("quant_schedule.zig");
+pub const longPrompt = schedule.longPrompt;
+pub const longKey = schedule.longKey;
 
 pub const MyelinOpenHook = @import("myelin_open.zig").Hook;
 pub const MyelinHook = @import("quant_myelin.zig").Hook;
@@ -213,7 +211,7 @@ pub const Kernels = struct {
         cooperative: bool,
         standalone_sums: bool,
         /// 16-row blocks a threadgroup; two come with the grid turned where a tile's next pair finds its codes cached.
-        blocks: Blocks,
+        blocks: schedule.Blocks,
     ) !std.AutoHashMapUnmanaged(Key, lane.Projection).GetOrPutResult {
         const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64 and !cooperative;
         var key = Key{
@@ -265,7 +263,7 @@ pub const Kernels = struct {
         const cooperative = p.plain and p.reg_copy == null;
         _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, cooperative, true, .{});
         if (p.group == 64) for ([_]u32{ 32, 48 }) |rows| { // both kinds of pairs
-            const blocks = regBlocks(k.long_prompt, false, p.bits, rows);
+            const blocks = schedule.regBlocks(k.long_prompt, false, p.bits, rows);
             if (blocks.n > 1) _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, false, true, blocks);
         };
     }
@@ -299,14 +297,10 @@ pub const Kernels = struct {
             return;
         };
         const on_reg = p.raw == null and (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64 and (!p.plain or p.reg_copy != null);
-        const whole = if (on_reg and rows <= @import("gpu_frame.zig").max_rows) pairedRows(k.long_prompt, k.prompt, p.bits, rows) else 0;
-        if (whole > 0) { // the rows after the last whole dispatch are a call of their own, in single blocks
-            const xr = Ref{ .buffer = x.buffer, .offset = x.offset + @as(usize, whole) * p.k * 2 };
-            const yr = Ref{ .buffer = y.buffer, .offset = y.offset + @as(usize, whole) * p.n * @as(usize, if (cut[1] > 0) 4 else 2) };
-            const rest: ?Sums = if (xs) |s| .{ .ref = .{ .buffer = s.ref.buffer, .offset = s.ref.offset + @as(usize, whole) * 4 }, .stride = s.stride } else null;
-            try k.quantOne(input_encoder, p, x, xs, dims, y, whole, skip, cut);
-            return k.quantOne(input_encoder, p, xr, rest, dims, yr, rows - whole, skip, cut);
-        }
+        if (on_reg and rows <= @import("gpu_frame.zig").max_rows) if (@import("quant_runs.zig").split(k, p, x, xs, y, rows, cut)) |parts| {
+            for (parts) |c| try k.quantOne(input_encoder, p, c.x, c.xs, dims, c.y, c.rows, skip, cut);
+            return;
+        };
         var span = profile.begin(k.profiler, input_encoder, .dense);
         // Prompt rows take the checkpoint matrix's split, as decoded rows already do through `p.slices`.
         const gn = if (p.gn != 0) p.gn else p.n;
@@ -366,7 +360,7 @@ pub const Kernels = struct {
         // Long keys: reg rows past 128 on Ultras; non-reg rows past 16 on tensor units; cooperative stays short.
         const long = if (on_reg) longKey(k.long_prompt, k.prompt, rows) else !reg and k.prompt and rows > 16 and (k.long_prompt or k.device.tensorUnits());
         const sums: ?Sums = if (on_reg or (p.bits == 8 and p.group == 64)) xs else null;
-        const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg, sums == null, if (on_reg) regBlocks(k.long_prompt, k.prompt, p.bits, rows) else .{});
+        const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg, sums == null, if (on_reg) schedule.regBlocks(k.long_prompt, k.prompt, p.bits, rows) else .{});
         const w = lane.Ref{ .buf = words.buffer, .off = words.offset };
         const sb = lane.Ref{ .buf = p.pairs.buffer, .off = p.pairs.offset };
         const active: *const lane.Projection = if (k.myelin) |mh| blk: {
