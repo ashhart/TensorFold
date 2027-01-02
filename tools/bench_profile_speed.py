@@ -415,6 +415,8 @@ def resumed_check(stable, candidate, verdict: Verdict) -> list:
         if cached is None or cached < 1:
             verdict.fail("resumed", f"{arm}: the continuation reports cached "
                                     f"{described(continuation.get('cached_tokens'))}, so it reused no prompt")
+        elif "prompt_tokens" not in continuation and "continuation_prompt_tokens_tokenizer" not in doc:
+            verdict.fail("resumed", f"{arm}: continuation reports cached_tokens but no prompt length")
         else:
             for source, record, key in (("usage", continuation, "prompt_tokens"),
                                         ("tokenizer", doc, "continuation_prompt_tokens_tokenizer")):
