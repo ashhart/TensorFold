@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Auto-enable 3-rank ConnectX-7 RoCE /24 full meshes with 0-ms fallback and wire Flash Next CUDA draw waits through WFE host waiters.
+
 Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router bias on Vulkan.
 
 - CUDA: wire coherent sm_90+ PDL and read-only loads across affine experts, sparse index, top-k, tree round, and TFQ4 kernels (#13145).
