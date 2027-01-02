@@ -26,6 +26,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - GLM (CUDA): fix tensor-parallel sparse index RoPE shard offset calculation.
 
+- DeepSeek-V4.1 (Metal): stream FP8 Engram rows from `language_model` shards with plural scales (#12387). Thanks to @heitke.
+
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
 ## 1.5.3

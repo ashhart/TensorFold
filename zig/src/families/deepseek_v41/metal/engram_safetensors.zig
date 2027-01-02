@@ -53,12 +53,9 @@ const ScanJob = struct {
 /// Returns true iff `model.safetensors.index.json` lists weight and scale tensors for every layer in `layer_ids`.
 pub fn hasIndexedEngram(pack: *const Pack, layer_ids: []const u32) bool {
     if (layer_ids.len == 0 or pack.owner.count() == 0) return false;
-    var wb: [128]u8 = undefined;
-    var sb: [128]u8 = undefined;
     for (layer_ids) |lid| {
-        const wname = std.fmt.bufPrint(&wb, "layers.{d}.engram.embed.weight", .{lid}) catch return false;
-        const sname = std.fmt.bufPrint(&sb, "layers.{d}.engram.embed.scale", .{lid}) catch return false;
-        if (!pack.owner.contains(wname) or !pack.owner.contains(sname)) return false;
+        var names: layers_.Names = undefined;
+        if (!names.resolve(pack, lid, true)) return false;
     }
     return true;
 }
