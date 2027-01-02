@@ -202,9 +202,10 @@ __device__ __forceinline__ uint32_t tfq3_init_st(const uint32_t* __restrict__ w_
     return __ldg(&w_base[(static_cast<uint64_t>(bc0) * (BITS * 2u) - 1ull) * 32ull + lane]);
 }
 
+// xr has no __restrict__: nvcc would turn the load into LDG.CONSTANT for callers whose own xr has none.
 __device__ __forceinline__ void tfq3_dot1_acc(
     __half2 q0a, __half2 q0b, __half2 q1a, __half2 q1b,
-    const __half* __restrict__ xr, uint32_t cb, float& b0, float& b1
+    const __half* xr, uint32_t cb, float& b0, float& b1
 ) {
     uint2 raw = *reinterpret_cast<const uint2*>(xr + cb);
     __half2 xa = tfq3_u32_to_h2(raw.x), xb = tfq3_u32_to_h2(raw.y);
