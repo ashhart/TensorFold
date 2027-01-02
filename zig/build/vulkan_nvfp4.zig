@@ -62,6 +62,7 @@ pub fn steps(
 ) void {
     // Host-only tests for the Vulkan bounded NVFP4 expert pool (A7) and standalone admission/routing/CLI (A8).
     const pool_core = vulkan_build.coreModule(b, b.graph.host, .debug);
+    const pool_fsr = b.createModule(.{ .root_source_file = b.path("zig/src/core/fsr/fsr.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     const pool_vk = vulkan_build.module(b, b.graph.host, .debug, o);
     const pool_spirv = @import("qwen4_shaders.zig").module(b, null, null);
     const pool_ngram = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = b.graph.host });
@@ -75,6 +76,7 @@ pub fn steps(
             .{ .name = "vulkan", .module = pool_vk },
             .{ .name = "qwen4_spirv", .module = pool_spirv },
             .{ .name = "core", .module = pool_core },
+            .{ .name = "fsr", .module = pool_fsr },
             .{ .name = "tokenizer", .module = pool_core.import_table.get("tokenizer").? },
             .{ .name = "hybrid_ngram", .module = pool_ngram },
             .{ .name = "hybrid_graph", .module = pool_graph },
@@ -89,6 +91,7 @@ pub fn steps(
             .{ .name = "vulkan", .module = pool_vk },
             .{ .name = "qwen4_spirv", .module = pool_spirv },
             .{ .name = "core", .module = pool_core },
+            .{ .name = "fsr", .module = pool_fsr },
             .{ .name = "tokenizer", .module = pool_core.import_table.get("tokenizer").? },
             .{ .name = "hybrid_ngram", .module = pool_ngram },
             .{ .name = "hybrid_graph", .module = pool_graph },
