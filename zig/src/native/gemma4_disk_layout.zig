@@ -3,7 +3,7 @@ const std = @import("std");
 pub fn append(comptime cfg: type, geo: anytype, at: u32, out: anytype, a: std.mem.Allocator) !u64 {
     if (at == 0) return error.InvalidPosition;
     var bytes: u64 = 0;
-    for (0..geo.layers) |i| {
+    for (0..geo.cacheLayers()) |i| { // the owners, in snapshot.pieces' order: a shared layer holds nothing of its own
         const width: u32 = @intCast(cfg.headDim(i) * 2);
         const global = cfg.global(i);
         const count: u64 = if (global) at else @min(at, cfg.window);
@@ -40,6 +40,9 @@ test "Gemma disk: each global head is shared and wrapped tails stay chronologica
         fn kvHeads(_: @This(), i: usize) usize {
             return if (i == 0) 2 else 1;
         }
+        fn cacheLayers(e: @This()) usize {
+            return e.layers;
+        }
     };
     const Part = struct { bytes: u64, row: u32 };
     const t = std.testing;
@@ -53,6 +56,35 @@ test "Gemma disk: each global head is shared and wrapped tails stay chronologica
         try t.expectEqual(1024 * (@as(u64, at) + @min(at, 8)), total);
         for (parts.items[0..4]) |part| try t.expectEqual(0, part.row);
         for (parts.items[4..]) |part| try t.expectEqual(512, part.row);
+    }
+}
+
+test "Gemma disk: an E-series state counts its owning layers only, as snapshot.bytes does" {
+    const Example = struct {
+        const window = 8;
+        layers: usize = 4,
+        fn headDim(i: usize) usize {
+            return if (i % 2 == 1) 256 else 128;
+        }
+        fn global(i: usize) bool {
+            return i % 2 == 1;
+        }
+        fn kvHeads(_: @This(), _: usize) usize {
+            return 1;
+        }
+        fn cacheLayers(_: @This()) usize {
+            return 2; // layers 2 and 3 read layers 0 and 1
+        }
+    };
+    const Part = struct { bytes: u64, row: u32 };
+    const t = std.testing;
+    var parts: std.ArrayList(Part) = .empty;
+    defer parts.deinit(t.allocator);
+    for ([_]u32{ 1, 9, 600 }) |at| {
+        parts.clearRetainingCapacity();
+        const total = try append(Example, Example{}, at, &parts, t.allocator);
+        try t.expectEqual(4, parts.items.len);
+        try t.expectEqual(2 * 256 * @as(u64, @min(at, 8)) + 2 * 512 * @as(u64, at), total);
     }
 }
 

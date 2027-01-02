@@ -61,6 +61,14 @@ test "residency owner Gemma4: actual stream caches and saved states join and lea
 }
 
 test "residency owner Gemma4: real host inventory and later stream constructors use the shared hook" {
+    try checkGemmaHostInventory(0);
+}
+
+test "residency owner Gemma4: windowed E4B PLE scratch is held and rebound" {
+    try checkGemmaHostInventory(gemma_cfg.e4b.layer_input);
+}
+
+fn checkGemmaHostInventory(layer_input: usize) !void {
     var record: mtl.Record = .{ .gpa = a };
     defer record.deinit();
     {
@@ -69,6 +77,7 @@ test "residency owner Gemma4: real host inventory and later stream constructors 
         model.device = device;
         model.queue = record.queue();
         model.config.geo = .{ .name = "owner fixture", .hidden = 8, .layers = 2, .intermediate = 64, .query_heads = 1, .sliding_kv_heads = 1, .global_kv_heads = 1 };
+        model.config.geo.layer_input = layer_input;
         model.checkpoint.shards = .empty;
         model.weights.owned = .empty;
         defer model.weights.owned.deinit(a);
@@ -79,7 +88,7 @@ test "residency owner Gemma4: real host inventory and later stream constructors 
         defer model.inv_sliding.deinit();
         model.inv_global = try device.buffer(32, mtl.ResourceOptions.shared);
         defer model.inv_global.deinit();
-        model.projections = .{ .geo = model.config.geo };
+        model.projections = .{ .gpa = a, .geo = model.config.geo };
         defer model.projections.list.deinit(a);
         var projection: @import("src/core/lane_projection.zig").Projection = undefined;
         const sums = try device.buffer(64, mtl.ResourceOptions.shared);
@@ -90,6 +99,7 @@ test "residency owner Gemma4: real host inventory and later stream constructors 
         model.exlr8 = null;
         const backend = try gemma_backend.Metal.init(a, std.testing.io, &model, .{ .capacity = 32 });
         defer backend.deinit();
+        if (layer_input != 0) try std.testing.expect(backend.prompt_scratch == null);
         var host: GemmaHost = .{ .gpa = a, .io = std.testing.io, .model = &model, .metal = backend };
         try gemma_residency.hold(&host);
         defer gemma_residency.drop(&host);
@@ -97,6 +107,15 @@ test "residency owner Gemma4: real host inventory and later stream constructors 
         const owner = &host.resident.?;
         owner.held.flush();
         try record.check();
+        if (layer_input != 0) {
+            const ple = backend.scratch.ple orelse return error.MissingPleScratch;
+            const buffers = [_]mtl.Buffer{ ple.tok, ple.prj, ple.pli, ple.gate, ple.mid, ple.one };
+            backend.setResident(null);
+            for (buffers) |buffer| try std.testing.expect(!buffer.id.enrolled);
+            backend.setResident(owner.follow());
+            owner.held.flush();
+            for (buffers) |buffer| try std.testing.expect(buffer.id.enrolled);
+        }
         const cache = try backend.createCache(32);
         defer a.destroy(cache);
         defer cache.deinit();

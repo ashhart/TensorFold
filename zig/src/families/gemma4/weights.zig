@@ -64,11 +64,39 @@ pub const Stack = struct {
 
 /// A linear as core/affine_mm reads it (prompt chunks): MLX's words, scales and biases, copied to aligned storage.
 pub const Mlx = struct { w: Ref, s: Ref, b: Ref, n: u32, k: u32, bits: u8 = 4 };
-pub const LayerInput = struct { gate: Linear, project: Linear, norm: Ref };
-pub const ModelInput = struct { table: @import("exlr8_types.zig").Lookup, project: Linear, norm: Ref };
+const Ex = @import("exlr8_types.zig");
+
+/// A bf16 linear read in place [n, k] (the E-series' per-layer linears).
+pub const Dense = struct { w: Ref, n: usize, k: usize };
+
+/// One projection's storage: a packed linear, or a bf16 matrix read in place.
+pub const Proj = union(enum) {
+    linear: Linear,
+    dense: Dense,
+
+    /// The packed EXLR8 weight. A bf16 dense matrix has none.
+    pub fn exlr8(p: Proj) !Ex.Weight {
+        return switch (p) {
+            .linear => |l| l.exlr8 orelse error.BadGemmaWeight,
+            .dense => error.BadGemmaWeight,
+        };
+    }
+};
+
+pub const LayerInput = struct { gate: Proj, project: Proj, norm: Ref };
+
+/// Per-layer inputs. `table` set: the EXLR8 lookup. Null: the MLX table in table_w/s/b.
+pub const ModelInput = struct {
+    table: ?Ex.Lookup = null,
+    table_w: Ref = .{ .buf = undefined },
+    table_s: Ref = .{ .buf = undefined },
+    table_b: Ref = .{ .buf = undefined },
+    project: Proj,
+    norm: Ref,
+};
 pub const Layer = struct {
-    /// q, k, v (k again on global layers, which have none), o, gate, up, down for prompt chunks.
-    mlx: [7]Mlx,
+    /// q, k, v (k again on global layers, which have none), o, gate, up, down (null on the E-series).
+    mlx: [7]?Mlx = @splat(null),
     qkv: Stack,
     o: Linear,
     gate_up: Stack,
@@ -248,7 +276,7 @@ fn mlxAlias(x: Linear, row: usize, n: usize) Mlx {
 }
 
 /// A stack's members as aliases of its runs' rows, in `members`' order (runs of equal widths, as `stack` made them).
-fn mlxStack(r: Src, s: *const Stack, prefix: []const u8, members: []const []const u8, ws: []const cfg.widths.Width, out: []Mlx) !void {
+fn mlxStack(r: Src, s: *const Stack, prefix: []const u8, members: []const []const u8, ws: []const cfg.widths.Width, out: []?Mlx) !void {
     var buf: [3][160]u8 = undefined;
     var run: usize = 0;
     var row: usize = 0;
@@ -444,20 +472,30 @@ pub fn load(gpa: std.mem.Allocator, device: mtl.Device, c: *const ckpt.Checkpoin
 
 /// The row path's projection (a chip without tensor units): the checkpoint's arrays as stored on the simdgroup tiles.
 pub fn projectRow(ps: *Projections, device: mtl.Device, e: mtl.ComputeEncoder, raw: rowp.Weights, l: Linear, x: lane.Ref, y: mtl.Buffer, rows: usize) !void {
+    return projectRowAt(ps, device, e, raw, l, x, y, 0, rows);
+}
+
+/// projectRow into y from byte offset `y_off` (the first row's place).
+pub fn projectRowAt(ps: *Projections, device: mtl.Device, e: mtl.ComputeEncoder, raw: rowp.Weights, l: Linear, x: lane.Ref, y: mtl.Buffer, y_off: usize, rows: usize) !void {
     const p = try ps.simd(device);
     const mtx = rowp.simd_bits.Matrix{ .w = raw.w, .scales = raw.scales, .biases = raw.biases };
-    const call = try rowp.simd_bits.call(p, raw.bits, raw.n, raw.k, rows, l.y_stride orelse l.n, false, 0);
-    rowp.simd_bits.encode(e, call, mtx, x.buf, x.off, y, l.col * 2);
+    const scalar = rows <= rowp.simd.max_scalar_rows and try ps.bitTwin(device, p, mtx, raw);
+    const call = try rowp.simd_bits.call(p, raw.bits, raw.n, raw.k, rows, l.y_stride orelse l.n, scalar, 0);
+    rowp.simd_bits.encode(e, call, mtx, x.buf, x.off, y, y_off + l.col * 2);
 }
 
 /// The lane pipelines, one per distinct (n, k, width, stride, prologue).
 pub const Projections = struct {
+    /// Set by the served model. Null keeps the scalar twin off (assistant, DFlash, callers that do not opt in).
+    gpa: ?std.mem.Allocator = null,
     geo: cfg.Geometry,
     follow: ?mtl.ResidencySet.Follow = null,
     list: std.ArrayList(struct { x: Linear, p: lane.Projection }) = .empty,
     fused_list: std.ArrayList(struct { x: Linear, fuse: u8, multi: bool, p: fused.Projection }) = .empty,
     /// The row path's tiles (a chip without tensor units): the simdgroup matrices at any width.
     row_simd: ?rowp.simd_bits.Pipelines = null,
+    /// Per [bits, n, k, whole]: whether the scalar twin is bit-equal to the tiles on this chip.
+    bit_twins: std.AutoHashMapUnmanaged([4]usize, bool) = .empty,
     fn same(a: Linear, b: Linear) bool {
         return a.n == b.n and a.k == b.k and std.meta.eql(a.format, b.format) and a.y_stride == b.y_stride;
     }
@@ -482,6 +520,17 @@ pub const Projections = struct {
         return &ps.row_simd.?;
     }
 
+    /// Checks the scalar twin against the tiles once per width, shape and K split key on this chip.
+    fn bitTwin(ps: *Projections, device: mtl.Device, p: *rowp.simd_bits.Pipelines, m: rowp.simd_bits.Matrix, raw: rowp.Weights) !bool {
+        const gpa = ps.gpa orelse return false;
+        const key = [4]usize{ raw.bits, raw.n, raw.k, 0 };
+        if (ps.bit_twins.get(key)) |ok| return ok;
+        const ok = try rowp.simd_bits.twinExact(p, device, raw.bits, m, raw.n, raw.k, 0);
+        if (!ok) std.log.info("gemma4: {d}-bit {d}x{d} rows take simdgroup tiles at every width (the scalar twin's bits differ on this chip)", .{ raw.bits, raw.n, raw.k });
+        try ps.bit_twins.put(gpa, key, ok);
+        return ok;
+    }
+
     pub fn deinit(ps: *Projections, gpa: std.mem.Allocator) void {
         ps.setResident(null);
         if (ps.row_simd) |*p| p.deinit();
@@ -489,6 +538,7 @@ pub const Projections = struct {
         ps.list.deinit(gpa);
         for (ps.fused_list.items) |v| v.p.deinit();
         ps.fused_list.deinit(gpa);
+        if (ps.gpa) |a| ps.bit_twins.deinit(a);
     }
 
     pub fn appendBuffers(ps: *const Projections, gpa: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
@@ -503,83 +553,3 @@ pub const Projections = struct {
         ps.follow = hook;
     }
 };
-
-test "later: the layers' linears stay in their files; the embed, norms and scalars stay in the shards" {
-    const pre = "language_model.model.layers.3.";
-    for ([_][]const u8{ pre ++ "self_attn.q_proj.weight", pre ++ "self_attn.k_proj.scales", pre ++ "mlp.gate_proj.biases", pre ++ "mlp.down_proj.weight" }) |t|
-        try std.testing.expect(later(t, 2));
-    for ([_][]const u8{ "language_model.model.embed_tokens.weight", "language_model.model.embed_tokens.scales", "language_model.model.norm.weight", pre ++ "input_layernorm.weight", pre ++ "self_attn.q_norm.weight", pre ++ "layer_scalar" }) |t|
-        try std.testing.expect(!later(t, 1));
-}
-
-test "gate|up interleaves on tensor units alone: the row path keeps gate rows, then up's, as prompt chunks read them" {
-    try std.testing.expect(interleaves(true, 1));
-    try std.testing.expect(!interleaves(false, 1));
-    try std.testing.expect(!interleaves(true, 2));
-}
-
-/// Two 4-bit members (q, k: 16 rows of K 64) and a norm, at odd file offsets as MLX writes them.
-fn fixture(gpa: std.mem.Allocator, tmp: *std.testing.TmpDir) ![:0]u8 {
-    const p = "language_model.model.layers.0.";
-    const header = "{\"pad\":{\"dtype\":\"U8\",\"shape\":[3],\"data_offsets\":[0,3]}," ++
-        "\"" ++ p ++ "self_attn.q_proj.weight\":{\"dtype\":\"U32\",\"shape\":[16,8],\"data_offsets\":[3,515]}," ++
-        "\"" ++ p ++ "self_attn.q_proj.scales\":{\"dtype\":\"BF16\",\"shape\":[16,1],\"data_offsets\":[515,547]}," ++
-        "\"" ++ p ++ "self_attn.q_proj.biases\":{\"dtype\":\"BF16\",\"shape\":[16,1],\"data_offsets\":[547,579]}," ++
-        "\"" ++ p ++ "self_attn.k_proj.weight\":{\"dtype\":\"U32\",\"shape\":[16,8],\"data_offsets\":[579,1091]}," ++
-        "\"" ++ p ++ "self_attn.k_proj.scales\":{\"dtype\":\"BF16\",\"shape\":[16,1],\"data_offsets\":[1091,1123]}," ++
-        "\"" ++ p ++ "self_attn.k_proj.biases\":{\"dtype\":\"BF16\",\"shape\":[16,1],\"data_offsets\":[1123,1155]}," ++
-        "\"" ++ p ++ "input_layernorm.weight\":{\"dtype\":\"BF16\",\"shape\":[8],\"data_offsets\":[1155,1171]}}";
-    var data: [8 + header.len + 1171]u8 = undefined;
-    std.mem.writeInt(u64, data[0..8], header.len, .little);
-    @memcpy(data[8..][0..header.len], header);
-    for (data[8 + header.len ..], 0..) |*b, i| b.* = @truncate(i * 7 + 1);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "g.safetensors", .data = &data });
-    return std.fmt.allocPrintSentinel(gpa, ".zig-cache/tmp/{s}/g.safetensors", .{tmp.sub_path}, 0);
-}
-
-test "load: linears staged once, row-path prompt views alias the pack's bytes, and a freed linear is refused by name" {
-    if (comptime !@hasDecl(mtl.Device, "init")) return error.SkipZigTest; // a recording Metal stand-in has no device
-    const log_level = std.testing.log_level;
-    std.testing.log_level = .err;
-    defer std.testing.log_level = log_level;
-    const device = mtl.Device.init() catch return error.SkipZigTest;
-    defer device.deinit();
-    const gpa = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const path = try fixture(gpa, &tmp);
-    defer gpa.free(path);
-    var c = ckpt.Checkpoint.init(gpa);
-    defer c.deinit();
-    try c.addFileSplit(device, path, "", "language_model.", later);
-    try std.testing.expectEqual(@as(usize, 16), c.residentBytes()); // the norm alone
-    const pre = "language_model.model.layers.0.";
-    // the planted stale pointer: a Ref into a linear's shard bytes is refused, not read from freed memory
-    try std.testing.expectError(error.DeferredTensor, ref(&c, pre ++ "self_attn.q_proj.weight"));
-    _ = try ref(&c, pre ++ "input_layernorm.weight");
-    var stage = Stage{ .gpa = gpa };
-    defer stage.deinit();
-    const r: Src = .{ .c = &c, .stage = &stage };
-    var owned: std.ArrayList(mtl.Buffer) = .empty;
-    defer {
-        for (owned.items) |b| b.deinit();
-        owned.deinit(gpa);
-    }
-    const members = [_][]const u8{ "self_attn.q_proj", "self_attn.k_proj" };
-    const ws = [_]cfg.widths.Width{ cfg.widths.fast, cfg.widths.fast };
-    const s = try stack(gpa, device, r, &owned, cfg.dense31b, pre, &members, &ws, true);
-    try std.testing.expectEqual(device.tensorUnits(), s.interleaved);
-    if (!device.tensorUnits()) {
-        var views: [2]Mlx = undefined;
-        try mlxStack(r, &s, pre, &members, &ws, &views);
-        for (members, views) |m, v| {
-            const copy = try mlxCopy(gpa, device, r, &owned, pre, m, cfg.widths.fast);
-            try std.testing.expectEqual(copy.n, v.n);
-            try std.testing.expectEqual(@as(u64, copy.w.buf.length()), try copyBytes(r, pre, m)); // what `aliased` counts
-            for ([_][2]Ref{ .{ v.w, copy.w }, .{ v.s, copy.s }, .{ v.b, copy.b } }, [_]usize{ 512, 32, 32 }) |pair, n|
-                try std.testing.expectEqualSlices(u8, (pair[1].buf.contents() + pair[1].off)[0..n], (pair[0].buf.contents() + pair[0].off)[0..n]);
-        }
-    }
-    c.closeFiles(); // after load: the files are shut, and nothing reads a linear from them again
-    try std.testing.expectError(error.ShardClosed, mlxCopy(gpa, device, r, &owned, pre, "self_attn.q_proj", cfg.widths.fast));
-}

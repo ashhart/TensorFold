@@ -9,12 +9,20 @@ pub var releases: [16]usize = @splat(0);
 pub var libraries: usize = 0;
 pub var pipes: usize = 0;
 pub var queues: usize = 0;
+/// Libraries and pipelines still allowed before the next one fails (null: never fails).
+pub var budget: ?usize = null;
+fn spend() error{InjectedMetalFailure}!void {
+    const n = budget orelse return;
+    if (n == 0) return error.InjectedMetalFailure;
+    budget = n - 1;
+}
 pub fn reset() void {
     made = 0;
     releases = @splat(0);
     libraries = 0;
     pipes = 0;
     queues = 0;
+    budget = null;
 }
 pub const Buffer = struct {
     id: usize,
@@ -54,6 +62,7 @@ pub const CompileOptions = struct {
 };
 pub const Library = struct {
     pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !@This() {
+        try spend();
         libraries += 1;
         return .{};
     }
@@ -67,6 +76,7 @@ pub const Library = struct {
 };
 pub const Pipeline = struct {
     pub fn init(_: Device, _: Library, _: []const u8, _: bool) !@This() {
+        try spend();
         pipes += 1;
         return .{};
     }

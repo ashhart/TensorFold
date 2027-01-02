@@ -331,7 +331,8 @@ pub fn main(init: std.process.Init) !void {
     for (files) |path| try ckpt.addFileSelected(device, path, "", "language_model.");
     const conf = try cfg.Config.read(gpa, init.io, model);
     geo = conf.geo;
-    var c = Ctx{ .gpa = gpa, .io = init.io, .device = device, .queue = queue, .ckpt = &ckpt, .k = try g4.kernels.Kernels.init(gpa, device, geo, conf.widths.embed.bits), .dump = dump };
+    const mlx_ple = geo.layer_input != 0;
+    var c = Ctx{ .gpa = gpa, .io = init.io, .device = device, .queue = queue, .ckpt = &ckpt, .k = try g4.kernels.Kernels.init(gpa, device, geo, conf.widths.embed.bits, mlx_ple), .dump = dump };
     defer c.k.deinit();
     defer {
         for (c.owned.items) |b| b.deinit();
