@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: harden ReleaseSafe float, integer, and WAV input boundary checks (#13133).
+
 - CUDA: wire GB10 WFE waits, single-copy penalties, and zero-alloc host fast paths (#13144).
 
 - CUDA (GB10): enable SM121 Inkling 2 row-dot and FP8 small-row dispatch.
