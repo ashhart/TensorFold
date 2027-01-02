@@ -5,6 +5,7 @@ const page_rows = @import("cuda_state.zig").page_rows;
 const Shape = @import("cuda_state.zig").Shape;
 const Config = @import("config.zig").Config;
 const cache = @import("cuda_dsa_block.zig");
+const kv_ranks = @import("cuda_kv_ranks.zig");
 
 const walk = @import("core").state_walk.Device;
 
@@ -94,7 +95,8 @@ pub const Plan = struct {
     fn latentPart(st: *const State, c: *const Config, at: usize, part: Part) bool {
         const s = Shape.of(c, st.caches.len + 1);
         for (st.caches) |x| {
-            const latent_len = at * s.row * @as(usize, if (x.ls == 0) 2 else 1);
+            const latent_len = kv_ranks.localRows(at, st.ranks) * s.row * @as(usize, if (x.ls == 0) 2 else 1);
+            if (st.ranks > 1 and x.pk_rows != 0 and part.live == x.pk) return true; // no later row writes those the state holds
             if (part.live == x.lc and part.len + part.from == latent_len) return true;
             if (x.ls != 0 and part.live == x.ls and part.len == at * @sizeOf(f32)) return true;
         }
@@ -134,7 +136,8 @@ pub const Plan = struct {
     fn rows(p: *Plan, st: *const State, c: *const Config, x: cache.Caches, j: usize, at: usize) !void {
         const s = Shape.ofFormat(c, st.caches.len + 1, x.ls != 0);
         const latent_row = s.row * @as(usize, if (x.ls == 0) 2 else 1);
-        const latent = try std.math.mul(usize, at, latent_row);
+        const own = if (j < st.caches.len) kv_ranks.localRows(at, st.ranks) else at; // the MTP layer's stay whole
+        const latent = try std.math.mul(usize, own, latent_row);
         const ring = if (x.pk_rows == 0) 0 else try std.math.mul(usize, @min(at, st.ring_rows), st.ring_row); // shared: none
         const pooled = try std.math.mul(usize, @min(at / s.pool + 2, x.pk_rows), s.i_dim * 2);
         try p.addCache(st, x, x.lc, latent, page_rows * latent_row, x.ps);

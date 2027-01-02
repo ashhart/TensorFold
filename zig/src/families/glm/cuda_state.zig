@@ -418,6 +418,7 @@ pub const State = struct {
     kv8: bool = false, // E4M3 latent rows (codes and fp32 scales): on pages each part holds both
     head: bool = true, // the target MTP head's cache holds rows (and on pages takes the pages' last part)
     loop: ?loop_mod.Keys = null, // GLM-5.4: the looped layers' second key sets
+    ranks: usize = 1, // TF_GLM_KV_RANKS: the ranks its latent rows lie over
     pages: []const u32 = &.{}, // on pages: the page ids its table holds, in row order (none while no stream holds it)
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const weights.Weights, capacity: usize) !State {
@@ -480,6 +481,7 @@ pub const State = struct {
             st.place(w, q);
         }
         st.loop = loop_mod.Keys.init(d, c, w.layers.len, p[12 + 4 * nd]);
+        if (c.kv_ranks) st.ranks = s.world;
         return st;
     }
 

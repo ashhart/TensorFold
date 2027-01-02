@@ -105,3 +105,18 @@ test "Inkling 2 Mini: --kv-cache fp8 is refused by its own reason before any rea
     try std.testing.expect(F.kvHostRefusal(plain) == null);
     try std.testing.expect(refusals.family(F, family_memory.familyOpen(F, plain)) == null);
 }
+
+test "full GLM's rows over its ranks: --learn-conversations is refused before any read, so the server's default store stays off" {
+    const full = @import("glm_cuda").native_dsa;
+    const env = @import("sys").env;
+    const plain: api.Open = .{ .dir = "/missing-refusal-test-checkpoint", .model_type = full.model_type };
+    var learned = plain;
+    learned.learn = "/s";
+    learned.learn_conversations = true;
+    try std.testing.expect(refusals.family(full, learned) == null);
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv("TF_GLM_KV_RANKS", "1", 1));
+    defer _ = env.unsetenv("TF_GLM_KV_RANKS");
+    try std.testing.expectStringStartsWith(refusals.family(full, learned) orelse "", "--learn-conversations: TF_GLM_KV_RANKS");
+    try std.testing.expect(refusals.family(full, plain) == null);
+    try std.testing.expect(refusals.family(@import("glm_cuda").native, learned) == null); // Flash takes no such cache
+}
