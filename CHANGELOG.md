@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: wire coherent sm_90+ PDL across FITQ rotation producers and GDN prep kernels.
+
 - CUDA: coalesce paged KV snapshots, stage GB10 ATS downloads, and wire WFE waits across remaining families (#13142).
 
 - CUDA: add GB10 Spark WFE barriers, zero-alloc LiLiCorr feature extraction, and pinned staging (#13143).
