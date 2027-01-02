@@ -137,7 +137,7 @@ test "Metal launch map: every expert tensor-unit launch is M5-only and resolves"
         try std.testing.expect(launches.supported(.{ .units = true }, launch, false));
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 10), count);
+    try std.testing.expectEqual(@as(usize, 12), count);
 }
 
 test "Metal launch map: Flash Next ANE pack and merge resolve on every GPU and other functions are refused" {

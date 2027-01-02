@@ -113,6 +113,11 @@ pub fn prepareConvTables(m: *const Model, s: *state.Scratch, segments: anytype) 
     }
 }
 
+/// Only the wide tensor-unit prompt splits each channel's raw rows into 16-row slabs.
+pub fn stageSlabs(rows: usize, units: bool) usize {
+    return if (units and rows > 512) (rows + 15) / 16 else 1;
+}
+
 pub fn stageConv(m: *const Model, e: mtl.ComputeEncoder, hist0: Ref, raw0: Ref, staged0: Ref, hist1: Ref, raw1: Ref, staged1: Ref, rows: usize, width: usize, commit: bool, pairs: usize) void {
     std.debug.assert(pairs == 1 or pairs == 2);
     e.setPipeline(m.runtime[@backingInt(model_file.RuntimeOp.stage_conv)]);
@@ -122,8 +127,9 @@ pub fn stageConv(m: *const Model, e: mtl.ComputeEncoder, hist0: Ref, raw0: Ref, 
     e.setBuffer(hist1.buf, hist1.off, 3);
     e.setBuffer(raw1.buf, raw1.off, 4);
     e.setBuffer(staged1.buf, staged1.off, 5);
+    const slabs = stageSlabs(rows, m.experts.units != null);
     e.setValue(StageConvArgs{ .rows = @intCast(rows), .width = @intCast(width), .commit = @intFromBool(commit), .pairs = @intCast(pairs) }, 6);
-    e.dispatchThreads(mtl.Size.of(pairs * width, 1, 1), mtl.Size.of(256, 1, 1));
+    e.dispatchThreads(mtl.Size.of(pairs * width, slabs, 1), mtl.Size.of(256, 1, 1));
 }
 
 pub fn stageConvSegs(m: *const Model, e: mtl.ComputeEncoder, segs: Ref, n_segs: usize, width: usize, pairs: usize) void {

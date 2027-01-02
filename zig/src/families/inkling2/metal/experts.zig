@@ -50,12 +50,29 @@ pub const max_grouped_rows: u32 = plan.max_grouped_rows;
 
 const MmaGroupArgs = extern struct { pairs: u32, experts: u32, cap: u32 };
 const MmaArgs = extern struct { k: u32, n: u32, topk: u32, cap: u32 };
+/// The turned NVFP4 products' args: `MmaArgs`, then the flat band worklist's pairs (0: every band, direct).
+const BandUnitsArgs = extern struct { k: u32, n: u32, topk: u32, cap: u32, pairs: u32 };
 pub const Globals = struct { amax: Ref, denominator: Ref };
+
+/// The units entries on the ordered packets: 128 threads a threadgroup; the fold's entries run 256.
+const packets_names = [_][]const u8{ "tf_ink2_nvfp4_gu_units_t", "tf_ink2_nvfp4_down_units_t", "tf_ink2_dense_units_p" };
+/// A chunk of more rows than this gives an expert enough pairs for the turned tiles, 32 pairs a band.
+const turned_rows: u32 = 512;
+/// After the counts and the route pairs: a wide NVFP4 call's band worklist (at most 380 `ushort2`) and its grid.
+const band_cap: usize = plan.expert_count + (mma_cap * plan.top_k - plan.expert_count) / 32;
+const band_list_off_bytes: usize = (plan.expert_count + plan.expert_count * mma_cap) * @sizeOf(u32);
+const band_grid_off_bytes: usize = band_list_off_bytes + band_cap * @sizeOf(u32);
+const groups_bytes: usize = band_grid_off_bytes + 3 * @sizeOf(u32);
+/// Both turned products' 2,304 weight rows: four 16-row tiles a threadgroup.
+const flat_gx: u32 = 2 * plan.intermediate / 16 / 4;
+comptime {
+    std.debug.assert(band_cap == 380 and band_list_off_bytes % 4 == 0 and band_grid_off_bytes % 4 == 0);
+}
 
 /// The columns the units kernels read a row: experts_units.metal's INK2_GU_K and INK2_DOWN_K.
 const units_gu_k = 2304;
 const units_down_k = 1152;
-const units_names = [_][:0]const u8{ "tf_ink2_nvfp4_gu_units", "tf_ink2_nvfp4_down_units", "tf_ink2_mxfp8_gu_units", "tf_ink2_mxfp8_down_units", "tf_ink2_logits_units", "tf_ink2_dense_units", "tf_ink2_nvfp4_gu_units_t", "tf_ink2_nvfp4_down_units_t", "tf_ink2_mxfp8_gu_units_t", "tf_ink2_mxfp8_down_units_t" };
+const units_names = [_][:0]const u8{ "tf_ink2_nvfp4_gu_units", "tf_ink2_nvfp4_down_units", "tf_ink2_mxfp8_gu_units", "tf_ink2_mxfp8_down_units", "tf_ink2_logits_units", "tf_ink2_dense_units", "tf_ink2_nvfp4_gu_units_t", "tf_ink2_nvfp4_down_units_t", "tf_ink2_mxfp8_gu_units_t", "tf_ink2_mxfp8_down_units_t", "tf_ink2_dense_units_p" };
 
 pub const Pipelines = struct {
     units: ?[units_names.len]mtl.Pipeline = null,
@@ -64,6 +81,8 @@ pub const Pipelines = struct {
     groups: ?mtl.Buffer = null,
     mma: ?[mma_names.len]mtl.Pipeline = null,
     group_wide: ?mtl.Pipeline = null,
+    /// The band worklist of the flat turned tiles, from the units source.
+    band_compact: ?mtl.Pipeline = null,
 
     pub fn load(device: mtl.Device) !Pipelines {
         var out = try loadSource(device, src.experts);
@@ -91,7 +110,7 @@ pub const Pipelines = struct {
         const wide = try mtl.Pipeline.init(device, lib, "tf_ink2_group_wide", false);
         errdefer wide.deinit();
         if (wide.maxThreads() < 256) return error.ExpertThreads;
-        const groups = try device.buffer((plan.expert_count + plan.expert_count * mma_cap) * @sizeOf(u32), mtl.ResourceOptions.shared);
+        const groups = try device.buffer(groups_bytes, mtl.ResourceOptions.shared);
         if (p.mma) |old| for (old) |pipe| pipe.deinit();
         if (p.groups) |old| old.deinit();
         if (p.group_wide) |old| old.deinit();
@@ -110,10 +129,18 @@ pub const Pipelines = struct {
         for (units_names, &pipes) |name, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
-            if (pipe.maxThreads() < 256) return error.ExpertThreads;
+            const need: usize = for (packets_names) |packet| {
+                if (std.mem.eql(u8, packet, name)) break 128;
+            } else 256;
+            if (pipe.maxThreads() < need) return error.ExpertThreads;
         }
+        const bands = try mtl.Pipeline.init(device, lib, "tf_ink2_band_compact", false);
+        errdefer bands.deinit();
+        if (bands.maxThreads() < 128) return error.ExpertThreads;
         if (p.units) |old| for (old) |pipe| pipe.deinit();
+        if (p.band_compact) |old| old.deinit();
         p.units = pipes;
+        p.band_compact = bands;
     }
 
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
@@ -138,6 +165,7 @@ pub const Pipelines = struct {
 
     pub fn deinit(p: *Pipelines) void {
         if (p.units) |pipes| for (pipes) |pipe| pipe.deinit();
+        if (p.band_compact) |pipe| pipe.deinit();
         if (p.mma) |pipes| for (pipes) |pipe| pipe.deinit();
         if (p.groups) |buf| buf.deinit();
         if (p.group_wide) |pipe| pipe.deinit();
@@ -240,8 +268,23 @@ pub fn gu(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, scales: Re
 pub fn group(p: *const Pipelines, e: mtl.ComputeEncoder, ids: Ref, c: Call) !void {
     try plan.check(c);
     if (c.rows > mma_cap or c.experts > plan.expert_count) return error.BadExpertShape;
-    if (plan.wideGroup(c)) return groupWide(p, e, ids, c);
-    return groupScalar(p, e, ids, c);
+    if (plan.wideGroup(c)) try groupWide(p, e, ids, c) else try groupScalar(p, e, ids, c);
+    if (flatEligible(p.units != null, c)) bandCompact(p, e);
+}
+
+/// NVFP4, past the turned-tile width, every expert and the checkpoint's top-k: `group` also builds the band worklist.
+pub fn flatEligible(has_units: bool, c: Call) bool {
+    return has_units and c.format == .nvfp4 and c.rows > turned_rows and c.experts == plan.expert_count and c.topk == plan.top_k;
+}
+
+/// The band worklist and its dispatch grid, right after `group`'s dispatch; the caller's barrier follows.
+fn bandCompact(p: *const Pipelines, e: mtl.ComputeEncoder) void {
+    const table = p.groups.?;
+    e.barrier();
+    for ([_]Ref{ .{ .buf = table }, .{ .buf = table, .off = band_list_off_bytes }, .{ .buf = table, .off = band_grid_off_bytes } }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
+    e.setValue(flat_gx, 3);
+    e.setPipeline(p.band_compact.?);
+    e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(128, 1, 1));
 }
 
 /// The current serial grouping launch, retained as the exact device reference.
@@ -302,7 +345,7 @@ pub fn mma(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, x: Ref, w: Re
 
 /// gu, or the down products (`down`), after group on the tensor units: an op is 16 of an expert's pairs by 32 rows.
 pub fn units(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, x: Ref, w: Ref, scales: Ref, nv_globals: ?Globals, out: Ref, c: Call) !void {
-    return launchUnits(p, e, down, c.rows > 512, x, w, scales, nv_globals, out, c);
+    return launchUnits(p, e, down, c.rows > turned_rows, x, w, scales, nv_globals, out, c);
 }
 
 /// The same products on the turned tiles, 16 rows by 32 of an expert's pairs an op: the same sums, for wide chunks.
@@ -321,11 +364,17 @@ fn launchUnits(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, turned: b
     // Gate and up rows interleave, so gu has two weight rows an output; the kernels fix the columns of each product.
     const weight_rows = if (down) c.n else 2 * c.n;
     if (c.k != @as(u32, if (down) units_down_k else units_gu_k) or weight_rows % 32 != 0) return error.BadExpertShape;
+    // Flat: the worklist `group` built for these routes, the pair count in the args saying so; else every band direct.
+    const flat = turned and flatEligible(p.units != null, c) and weight_rows == 2 * plan.intermediate;
     switch (c.format) {
         .nvfp4 => {
             const g = nv_globals orelse return error.MissingNvfp4Globals;
             for ([_]Ref{ x, w, scales, g.amax, g.denominator, counts, members, out }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
-            e.setValue(value, 8);
+            if (turned) {
+                // The turned tiles' band worklist; a direct launch leaves it unread.
+                e.setBuffer(table, band_list_off_bytes, 9);
+                e.setValue(BandUnitsArgs{ .k = c.k, .n = c.n, .topk = c.topk, .cap = mma_cap, .pairs = if (flat) c.rows * c.topk else 0 }, 8);
+            } else e.setValue(value, 8);
             e.setPipeline(pipes[(if (turned) @as(usize, 6) else 0) + @intFromBool(down)]);
         },
         .mxfp8 => {
@@ -334,7 +383,11 @@ fn launchUnits(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, turned: b
             e.setPipeline(pipes[(if (turned) @as(usize, 6) else 0) + 2 + @as(usize, @intFromBool(down))]);
         },
     }
-    e.dispatchGroups(mtl.Size.of(if (turned) weight_rows / 16 else (weight_rows + 31) / 32, c.experts, 1), mtl.Size.of(256, 1, 1));
+    // The wide NVFP4 gate-up's and down's ordered packets put four 16-row tiles, one a simdgroup, in a threadgroup.
+    const packets = turned and c.format == .nvfp4;
+    const tiles = if (turned) weight_rows / 16 else (weight_rows + 31) / 32;
+    if (flat) return e.dispatchIndirect(table, band_grid_off_bytes, mtl.Size.of(128, 1, 1));
+    e.dispatchGroups(mtl.Size.of(if (packets) (tiles + 3) / 4 else tiles, c.experts, 1), mtl.Size.of(if (packets) 128 else 256, 1, 1));
 }
 
 /// Bucket route pairs by expert ID into <= 8-pair work items on GPU without host readback.
@@ -397,12 +450,23 @@ pub fn logitsUnits(p: *const Pipelines, e: mtl.ComputeEncoder, h: Ref, unembed: 
 }
 
 const DenseArgs = extern struct { rows: u32, n: u32, k: u32 };
+/// A chunk of more rows than this against a weight of at least this many outputs takes the ordered packets.
+const packets_rows: u32 = 512;
+/// Below either the fold stays: its eight simdgroups a tile hide the long K chain's latency in a small launch.
+const packets_outputs: u32 = 1024;
+
 /// A prompt's rows of x [rows][k] against a bf16 weight [n][k] on the tensor units; k is 2,304 or 3,072.
 pub fn denseUnits(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, out: Ref, rows: u32, n: u32, k: u32) !void {
+    return denseUnitsOn(p, e, x, w, out, rows, n, k, rows > packets_rows and n >= packets_outputs);
+}
+
+/// The same with the entry chosen: the ordered packets (`packets`) or the fold; the kernel contract serves either.
+pub fn denseUnitsOn(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, out: Ref, rows: u32, n: u32, k: u32, packets: bool) !void {
     const pipes = p.units orelse return error.NoTensorUnits;
     if ((k != 2304 and k != 3072) or rows == 0 or n == 0) return error.BadExpertShape;
     for ([_]Ref{ x, w, out }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
     e.setValue(DenseArgs{ .rows = rows, .n = n, .k = k }, 3);
-    e.setPipeline(pipes[5]);
-    e.dispatchGroups(mtl.Size.of((n + 31) / 32, (rows + 15) / 16, 1), mtl.Size.of(256, 1, 1));
+    const step: u32 = if (packets) 32 else 16;
+    e.setPipeline(pipes[if (packets) 10 else 5]);
+    e.dispatchGroups(mtl.Size.of(if (packets) (n + 127) / 128 else (n + 31) / 32, (rows + step - 1) / step, 1), mtl.Size.of(if (packets) 128 else 256, 1, 1));
 }

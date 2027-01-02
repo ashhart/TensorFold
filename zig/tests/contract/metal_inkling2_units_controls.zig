@@ -15,6 +15,7 @@ pub const Mutation = enum {
     mx_down_t_scale,
     logits_cap,
     dense_store,
+    dense_p_store,
 
     pub fn name(m: Mutation) []const u8 {
         return switch (m) {
@@ -29,6 +30,7 @@ pub const Mutation = enum {
             .mx_down_t_scale => "control: metal inkling2 units tf_ink2_mxfp8_down_units_t scale",
             .logits_cap => "control: metal inkling2 units tf_ink2_logits_units cap",
             .dense_store => "control: metal inkling2 units tf_ink2_dense_units store",
+            .dense_p_store => "control: metal inkling2 units tf_ink2_dense_units_p store",
         };
     }
 
@@ -48,6 +50,7 @@ pub const Mutation = enum {
             .mx_gu_scale, .mx_down_scale, .mx_gu_t_scale, .mx_down_t_scale => .{ .from = "const uint scale = uint(scales[b / 2u]);", .to = "const uint scale = uint(scales[b / 2u]) + 1u;" },
             .logits_cap => .{ .from = "precise::divide(float(bfloat(dot)), 30.0f)", .to = "precise::divide(float(bfloat(dot)), 15.0f)" },
             .dense_store => .{ .from = "Y[row * a.n + v] = bfloat(dot);", .to = "Y[row * a.n + v] = bfloat(2.0f * dot);" },
+            .dense_p_store => .{ .from = "Y[rowa * a.n + v] = bfloat(side == 0u ? alo[e] : ahi[e]);", .to = "Y[rowa * a.n + v] = bfloat(2.0f * (side == 0u ? alo[e] : ahi[e]));" },
         };
     }
 };
