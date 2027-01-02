@@ -435,6 +435,10 @@ def resumed_check(stable, candidate, verdict: Verdict) -> list:
         one, other = turns["stable"].get(name) or {}, turns["candidate"].get(name) or {}
         if token_equal(one, other) is not True:
             verdict.fail("resumed", f"{name}: token_sha256 {described(sha_of(one))} != {described(sha_of(other))}")
+        left, right = one.get("completion_tokens"), other.get("completion_tokens")
+        if left != right:
+            verdict.fail("resumed", f"{name}: completion_tokens differ (stable {described(left)}, "
+                                    f"candidate {described(right)})")
     speeds: list = []
     for metric in ("client_end_to_end_seconds", "client_ttft_seconds"):
         compare_metric("resumed", "continuation", metric, turns["stable"].get("continuation", {}).get(metric),
