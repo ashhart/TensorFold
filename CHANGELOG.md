@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(cuda): remove pinned double-copy and sync H2D stalls across Nemotron, Gemma 4, and DeepSeek-V4.1
+
 core(kv_window): roll back lease and low watermark on failed resumeAt
 
 lanes: add exact single-pass SIMD sampling for bounded top-k and no-nucleus rows
