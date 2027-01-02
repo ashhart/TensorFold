@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Fix Darwin checkpoint mapping tests and parallel allocation-failure sweep cleanup.
+
 perf(server): add SIMD scanning and stack buffers across six request and reply hot paths
 
 Serve Agnes 3.1 Pro with its DFlash2 drafter on Flash Next Metal.
