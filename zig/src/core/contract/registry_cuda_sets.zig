@@ -1,8 +1,18 @@
 //! The later nvcc releases' usage records for the CUDA launches, by release (registry.zig's `cuda_sets`).
+const std = @import("std");
 const registry = @import("registry.zig");
 const joins = @import("registry_joins.zig");
 const Override = registry.Override;
 const CudaSet = registry.CudaSet;
+const limits = @import("limits.zig");
+
+/// Match only the measured compiler. The cumulative sets below would also qualify later releases.
+pub fn exactUsage(name: []const u8, v: limits.Nvcc) ?[limits.sms.len]limits.Usage {
+    if (v.major == 13 and v.minor == 2) {
+        for (@import("qwen4_batch_records.zig").cuda_132) |o| if (std.mem.eql(u8, o.name, name)) return o.usage;
+    }
+    return null;
+}
 
 /// The later releases' sets, rising by release; a tree's images are checked against the newest at or below their own.
 pub const cuda_sets = [_]CudaSet{

@@ -25,6 +25,10 @@ pub fn utqFusedGpu(b: *std.Build, target: std.Build.ResolvedTarget, engine: *std
     b.step("test-qwen4-utq-fused-gpu", "Run live Apple Silicon GPU parity tests for Qwen4's fused UTQ dispatches").dependOn(&run.step);
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
+    const batch = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/cuda_batch_plan.zig"), .target = b.graph.host });
+    const batch_step = b.step("test-qwen4-cuda-batch-host", "CUDA lane bounds, mixed row offsets and fallback guards");
+    batch_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = batch })).step);
+    parent.dependOn(batch_step);
     @import("qwen4_cuda_prefill_host.zig").steps(b, parent);
     const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // checks device EXL3 support
     @import("qwen4_projection_order.zig").steps(b);

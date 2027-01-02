@@ -97,7 +97,9 @@ pub const Plan = struct {
         const indexed = for (c.kinds[0..c.layers]) |kind| {
             if (kind == .indexed_attention) break true;
         } else false;
-        const auxiliary: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
+        const rope: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
+        const stage = if (backend == .cuda and o.streams > 1) try @import("cuda_batch_plan.zig").stageBytes(c.streams) else 0;
+        const auxiliary = try std.math.add(usize, rope, stage);
         const ane: u64 = if (backend == .metal and o.ane_columns != 0) try @import("ane_share.zig").totalBytes(c, o.ane_columns, @import("ane_policy.zig").build_runtime_overhead) else 0;
         const total = try std.math.add(u64, auxiliary, try std.math.add(u64, ane, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots))));
         const admitted = try std.math.add(u64, total, if (o.shared_pool) o.embedding.pinned else 0);
@@ -177,6 +179,37 @@ pub fn conservativeScratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: 
         for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
     }
     return scratch;
+}
+
+test "Qwen4 native admission: CUDA covers packed QSA rows and one shared lane table at the budget boundary" {
+    const t = std.testing;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    c.context = 32768;
+    c.index_heads = 4;
+    const batch = @import("cuda_batch_plan.zig");
+    for ([_]usize{ 32, c.context }) |capacity| {
+        var o: Options = .{ .streams = 32, .capacity = capacity, .budget = std.math.maxInt(u64) };
+        const plan = try Plan.make(&c, .cuda, 0, o, &p);
+        try t.expectEqual(batch.max_rows, plan.rows);
+        try t.expectEqual((3 + c.rotary / 2) * 4 + try batch.stageBytes(c.streams), plan.auxiliary);
+        const call: qsa.Call = .{
+            .rows = plan.rows,
+            .start = capacity -| plan.rows,
+            .capacity = @max(capacity, plan.rows),
+            .eps = c.eps,
+            .gate = false,
+            .phase_scratch = true,
+        };
+        const z = try qsa.sizes(try check(&c, .cuda, &p), call);
+        const workspace = try @import("cuda_scratch.zig").layout(z, call);
+        try t.expect(plan.scratch >= workspace.stats.peak + z.bytes[0] + z.bytes[20]);
+        o.budget = plan.device - 1;
+        try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 0, o, &p));
+        o.budget += 1;
+        try t.expectEqual(plan, try Plan.make(&c, .cuda, 0, o, &p));
+    }
 }
 
 test "Qwen4 native admission: named geometry refusals and the complete device path precede allocation" {

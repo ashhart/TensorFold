@@ -91,12 +91,15 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
             const y = output orelse return;
             if (g.trace != null) try @import("cuda_attention.zig").traceIndexed(g, layer, geometry, p, z, state.base_pos, x.rows, y.width, views);
             const attn_out: Tensor = .{ .buffer = views[20].buffer.*, .offset = views[20].offset, .rows = x.rows, .width = y.width, .kind = .bf16 };
-            if (!g.prompt_active and try HcOpt.launchWidePointwise(g, attn_out, x, w.qn.buffer.ptr, y, y.width, 1, 1, x.width, 256)) return;
+            try gate(g, attn_out, x, w.qn.buffer, y);
+        }
+        pub fn gate(g: *Self, attn_out: Tensor, x: Tensor, qn: C.DeviceBuffer, y: Tensor) !void {
+            if (!g.prompt_active and try HcOpt.launchWidePointwise(g, attn_out, x, qn.ptr, y, y.width, 1, 1, x.width, 256)) return;
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
                 const ao, const xs, const ys = .{ try attn_out.subRows(from, chunk), try x.subRows(from, chunk), try y.subRows(from, chunk) };
-                try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ try view(Pointwise.View, &ao), try view(Pointwise.View, &xs), raw(Pointwise.View, &w.qn.buffer), try view(Pointwise.View, &ys) });
+                try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .hidden = @intCast(y.width), .streams = 1, .op = .output_gate, .round_mid = g.rounding, .gate_stride = @intCast(x.width), .gate_dim = 256 }, .{ try view(Pointwise.View, &ao), try view(Pointwise.View, &xs), raw(Pointwise.View, &qn), try view(Pointwise.View, &ys) });
             }
         }
         pub fn ple(g: *Self, scratch: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {

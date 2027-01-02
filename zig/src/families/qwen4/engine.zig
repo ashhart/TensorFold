@@ -197,10 +197,10 @@ pub fn Engine(comptime G: type) type {
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
             if (G.kind == .cuda and !use_fitq and !use_exl3 and !use_utq and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
-            // Lazy maps: the placed model holds copies alone, so nothing mapped so far is still read.
-            if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
+            if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0); // The placed model holds copies.
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
+            if (@hasDecl(G, "prepareBatch") and e.o.streams > 1) try e.gpu.prepareBatch();
             if (use_fitq and @hasDecl(G, "loadFitq")) try e.gpu.loadFitq(a, &e.reader, e.plan.rows, p) else if (use_utq) try @import("utq_serve.zig").loadGpu(&e.gpu, &e.reader.checkpoint, &e.model, a, io, dir, b, &e.c, e.plan.rows, p) else if (use_exl3) {
                 if (effective_cache_bytes > 0 and @hasDecl(G, "loadExl3Budgeted")) try e.gpu.loadExl3Budgeted(a, &e.reader, &e.weights.matrices, e.plan.rows, effective_cache_bytes, p) else if (@hasDecl(G, "loadExl3")) try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p) else return error.Qwen4RoutedLayer;
                 @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
@@ -310,6 +310,13 @@ pub fn Engine(comptime G: type) type {
         pub fn reclaimIdle(e: *Self, slots: bool) !void {
             try @import("idle_buffers.zig").reclaim(e, slots);
         }
+        fn checkItems(e: *Self, items: []const Segment, last_only: bool) !void {
+            for (items) |item| {
+                _ = try e.own(item.state);
+                try item.state.canBeginMode(item.tokens.len, last_only);
+                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
+            }
+        }
         pub const slotOf = own;
         fn own(e: *Self, state: *State) !*Slot {
             if (e.slots.len == 0) return error.Qwen4ForeignStream;
@@ -365,11 +372,7 @@ pub fn Engine(comptime G: type) type {
             if (count > e.plan.rows) return error.Qwen4BatchRows;
             const head_rows = try selection.range(count);
             if (e.trace != null and (head_rows.start != 0 or head_rows.count != count)) return error.Qwen4HeadTraceRequiresAll;
-            for (items) |item| {
-                _ = try e.own(item.state);
-                try item.state.canBeginMode(item.tokens.len, last_only);
-                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
-            }
+            try e.checkItems(items, last_only);
             var local: @import("verifier_plan.zig").Plan = .{};
             const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
             const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);
@@ -536,11 +539,7 @@ pub fn Engine(comptime G: type) type {
             var batch: Batch = .{ .items = items, .in_place = G.kind == .cuda };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
-            for (items) |item| {
-                _ = try e.own(item.state);
-                try item.state.canBegin(item.tokens.len);
-                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
-            }
+            try e.checkItems(items, false);
             var local: @import("verifier_plan.zig").Plan = .{};
             const verifier = if (@hasField(G, "verifier_plan")) &e.gpu.verifier_plan else &local;
             const tokens = try @import("ple_prefill.zig").gather(&e.gpu, verifier, e.a, items, count);

@@ -49,8 +49,8 @@ test "contract image: all Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    // Main's 226 launches plus the four prompt-state GDN launches.
-    try std.testing.expectEqual(@as(usize, 230), count);
+    // Includes four prompt-state GDN and three Qwen4 lane launches.
+    try std.testing.expectEqual(@as(usize, 233), count);
     try std.testing.expectEqual(@as(usize, 6), names.count());
 }
 

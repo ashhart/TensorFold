@@ -187,15 +187,14 @@ fn compileContractGlue() !void { // the contract glue's device path, built with 
     for (kernels) |k| _ = try k.vt.prepare(k.ctx, .{ .rows = 0, .n = 0, .k = 0 }, .random, 0);
     try compileInkling2Contracts();
 }
+fn qwen4NoArgs(gpu: check.Gpu, rest: []const [:0]const u8, comptime runTest: anytype) !void {
+    if (rest.len != 0) return error.Qwen4DeviceArguments;
+    return runTest(gpu);
+}
 fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
-    if (std.mem.eql(u8, cmd, "qwen4-dflash2-rope")) {
-        if (rest.len != 0) return error.Qwen4DeviceArguments;
-        return @import("qwen4_dflash2_rope.zig").run(gpu);
-    }
-    if (std.mem.eql(u8, cmd, "qwen4-exl3-contract")) {
-        if (rest.len != 0) return error.Qwen4DeviceArguments;
-        return @import("contract_weight_only_suite.zig").exl3(gpu);
-    }
+    if (std.mem.eql(u8, cmd, "qwen4-batch-logits")) return @import("qwen4_batch_logits.zig").run(gpu, rest);
+    if (std.mem.eql(u8, cmd, "qwen4-dflash2-rope")) return qwen4NoArgs(gpu, rest, @import("qwen4_dflash2_rope.zig").run);
+    if (std.mem.eql(u8, cmd, "qwen4-exl3-contract")) return qwen4NoArgs(gpu, rest, @import("contract_weight_only_suite.zig").exl3);
     if (std.mem.eql(u8, cmd, "qwen4-mtp-fp8")) {
         if (rest.len != 1) return error.Qwen4DeviceArguments;
         return @import("qwen4_mtp_fp8.zig").run(gpu, rest[0]);
@@ -205,18 +204,9 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
         return @import("qwen4_exl3_logits.zig").run(gpu, rest[0], rest[1]);
     }
     if (try @import("ling_cmds.zig").run(gpu, cmd, rest)) return;
-    if (std.mem.eql(u8, cmd, "qwen4")) {
-        if (rest.len != 0) return error.Qwen4DeviceArguments;
-        return @import("qwen4_tests.zig").run(gpu);
-    }
-    if (std.mem.eql(u8, cmd, "qwen4-fast-verify")) {
-        if (rest.len != 0) return error.Qwen4DeviceArguments;
-        return @import("qwen4_fast_verify.zig").run(gpu);
-    }
-    if (std.mem.eql(u8, cmd, "qwen4-fast-projection")) {
-        if (rest.len != 0) return error.Qwen4DeviceArguments;
-        return @import("contract_weight_only_fast.zig").run(gpu);
-    }
+    if (std.mem.eql(u8, cmd, "qwen4")) return qwen4NoArgs(gpu, rest, @import("qwen4_tests.zig").run);
+    if (std.mem.eql(u8, cmd, "qwen4-fast-verify")) return qwen4NoArgs(gpu, rest, @import("qwen4_fast_verify.zig").run);
+    if (std.mem.eql(u8, cmd, "qwen4-fast-projection")) return qwen4NoArgs(gpu, rest, @import("contract_weight_only_fast.zig").run);
     if (std.mem.eql(u8, cmd, "sample-adversarial")) return sample_nucleus_tests.adversarial(gpu);
     if (std.mem.eql(u8, cmd, "sample-bench")) return sample_nucleus_tests.bench(gpu);
     if (std.mem.eql(u8, cmd, "compile-contract-glue")) return compileContractGlue();
