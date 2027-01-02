@@ -2,6 +2,7 @@
 const std = @import("std");
 const vk = @import("vulkan");
 const core = @import("core");
+const fsr = @import("fsr");
 const cfg = @import("config.zig");
 const admission = @import("native_admission.zig");
 const catalog = @import("expert_catalog.zig");
@@ -96,7 +97,7 @@ const Files = struct {
     config: cfg.Config,
 
     fn init() !*Files {
-        if (comptime !core.safetensors.File.Lazy.supported or !core.fsr.file.supported) return error.SkipZigTest;
+        if (comptime !core.safetensors.File.Lazy.supported or !fsr.file.supported) return error.SkipZigTest;
         const f = try t.allocator.create(Files);
         errdefer t.allocator.destroy(f);
         f.arena = .init(t.allocator);
@@ -130,7 +131,7 @@ const Files = struct {
         }
         var ck = try core.Checkpoint.openModelLazy(t.allocator, t.io, try f.tmp.dir.realPathFileAlloc(t.io, ".", a));
         errdefer ck.close();
-        for (ck.files.items) |shard| try core.fsr.direct_test_support.needDirect(shard.path);
+        for (ck.files.items) |shard| try fsr.direct_test_support.needDirect(shard.path);
         f.reader = .{ .a = t.allocator, .checkpoint = ck, .lazy = true, .header = .empty, .namespace = .causal, .stats = .{ .routed = .nvfp4 } };
         f.config = ultra();
         f.config.layers = layers;

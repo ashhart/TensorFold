@@ -3,7 +3,7 @@ const std = @import("std");
 const core = @import("core");
 const catalog = @import("expert_catalog.zig");
 const Source = @import("expert_source.zig").Source;
-const fsr = core.fsr;
+const fsr = if (@hasDecl(core, "fsr")) core.fsr else @import("fsr");
 
 pub const components = catalog.components;
 const projections = catalog.projections.len;

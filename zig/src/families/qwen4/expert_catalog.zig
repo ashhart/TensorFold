@@ -1,6 +1,7 @@
 //! Where every ModelOpt NVFP4 routed expert's bytes sit in a Qwen4 checkpoint, from the headers alone.
 const std = @import("std");
-const fsr = @import("core").fsr;
+const core = @import("core");
+const fsr = if (@hasDecl(core, "fsr")) core.fsr else @import("fsr");
 const moe = @import("safetensors_moe.zig");
 
 /// An expert's stored runs: the three projections' codes, and their e4m3 scales.

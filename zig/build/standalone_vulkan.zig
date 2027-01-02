@@ -11,6 +11,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             .{ .name = "vulkan", .module = vulkan },
             .{ .name = "qwen4_spirv", .module = images },
             .{ .name = "core", .module = core },
+            .{ .name = "fsr", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/fsr/fsr.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
             .{ .name = "tokenizer", .module = core.import_table.get("tokenizer").? },
             .{ .name = "hybrid_ngram", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = target }) },
             .{ .name = "hybrid_graph", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target }) },

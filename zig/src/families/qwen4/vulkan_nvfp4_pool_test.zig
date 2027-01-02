@@ -7,6 +7,7 @@ const pool_mod = @import("vulkan_nvfp4_pool.zig");
 const host = @import("expert_pool.zig");
 const catalog = @import("expert_catalog.zig");
 const core = @import("core");
+const fsr = @import("fsr");
 const t = std.testing;
 
 pub fn qwen4UltraConfig() cfg.Config {
@@ -228,7 +229,7 @@ test "Vulkan NVFP4 pool demand publishes nothing when a read fails mid-miss" {
     const keys: usize = 4;
     const slots: usize = 2;
     const strides = [catalog.components]u64{ 64, 16 };
-    const spans = try a.alloc([catalog.components]core.fsr.reader.Span, keys);
+    const spans = try a.alloc([catalog.components]fsr.reader.Span, keys);
     defer a.free(spans);
     for (spans, 0..) |*sp, k| {
         sp.*[0] = .{ .file = 0, .offset = k * 64, .length = 64 };
@@ -242,7 +243,7 @@ test "Vulkan NVFP4 pool demand publishes nothing when a read fails mid-miss" {
     defer a.free(map);
 
     var reader: FailReader = .{};
-    const Arena = core.fsr.arena.ArenaOf(*FailReader, catalog.components);
+    const Arena = fsr.arena.ArenaOf(*FailReader, catalog.components);
     var ar = try Arena.initMapped(a, &reader, spans, strides, .{ slab0, slab1 }, map);
     defer ar.deinit();
 
