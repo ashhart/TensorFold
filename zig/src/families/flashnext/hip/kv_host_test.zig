@@ -9,6 +9,10 @@ const kv_host = @import("kv_host.zig");
 const model = @import("model.zig");
 const snapshot = @import("snapshot.zig");
 
+fn mockErrorName(_: abi.Result) callconv(.c) ?[*:0]const u8 {
+    return "hipErrorInvalidValue";
+}
+
 const FakeHip = struct {
     const alias_base: u64 = 0x2000_0000;
     const cast_fn: abi.Function = @ptrFromInt(0x4000);
@@ -54,6 +58,7 @@ const FakeHip = struct {
         kernel_writes = 0;
         pending_sync_err = false;
         var r: hip.Runtime = undefined;
+        r.api.hipGetErrorName = mockErrorName;
         r.api.hipHostMalloc = hostMalloc;
         r.api.hipHostFree = hostFree;
         r.api.hipHostGetDevicePointer = getDevicePtr;

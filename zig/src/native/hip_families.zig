@@ -12,6 +12,13 @@ pub fn reads(comptime F: type, model_type: []const u8) bool {
     return false;
 }
 
+/// Why a family without mapped-embedding support refuses an explicit --embedding-residency.
+fn embeddingResidencyRefusal(comptime F: type, o: api.Open) ?[]const u8 {
+    if (o.embedding_residency == null) return null;
+    if (comptime @hasDecl(F, "supports_embedding_residency") and F.supports_embedding_residency) return null;
+    return "--embedding-residency: this HIP family does not support embedding residency selection; serve without it";
+}
+
 /// One capability entry per model_type a family reads, aliases after its own, with `raw_text` and `decision_formats`.
 pub fn list(comptime registry: anytype) []const api.Family {
     comptime {
@@ -40,6 +47,7 @@ pub fn refused(comptime F: type, o: api.Open) ?[]const u8 {
     if (o.rope_yarn != null) return "--rope-yarn: the native HIP engine has no YaRN rope; serve without --rope-yarn, or on CUDA";
     if (o.slide and @hasDecl(F, "slide_refusal")) return F.slide_refusal;
     if (o.mtp_confidence != null and @hasDecl(F, "confidence_refusal")) return F.confidence_refusal;
+    if (embeddingResidencyRefusal(F, o)) |why| return why;
     return null;
 }
 
@@ -62,6 +70,17 @@ pub fn kvRefused(comptime F: type, policy: @import("hip").Policy, tp: u32) ?[]co
         return "kv=host is currently supported only for Flash Next on HIP; serve with kv=device";
     if (tp != 1) return "kv=host on HIP serves on one GPU (--tp 1); serve with kv=device or --tp 1";
     return null;
+}
+
+/// Why `matrix=on` cannot run on a GPU of `caps`, or null when its matrix-core tiles exist (gfx11's WMMA).
+pub fn matrixRefused(comptime F: type, policy: @import("hip").Policy, caps: @import("hip").Caps) ?[]const u8 {
+    if (policy.matrix != .on) return null;
+    return switch (caps.matrix) {
+        .wmma11 => null,
+        // a family whose products are all BF16 dense ones has gfx12 tiles; the MLX affine tiles have none yet
+        .wmma12 => if (@hasDecl(F, "matrix_wmma12") and F.matrix_wmma12) null else "the gfx12 matrix-core tiles (RDNA4's WMMA layout) are not implemented yet for this family",
+        .none => if (caps.generation == .cdna3) "CDNA3 matrix kernels are not implemented" else "this GPU has no matrix cores",
+    };
 }
 
 /// The family's offer, or the empty one (text, the host's defaults) when its Loaded carries none.
@@ -124,6 +143,25 @@ test "a family's own refusal comes first; --vision alone refuses nothing" {
 test "a family that answers readouts generates no text" {
     try std.testing.expect(generates(.{}) and !generates(.{ .text_generation = false }));
     try std.testing.expect(!generates(.{ .readouts = .{ .max_rows = 16384, .max_questions = 64, .max_options = 1024 } }));
+}
+
+test "explicit embedding residency is accepted only by supporting HIP families" {
+    const Unsupported = struct {
+        pub const model_type = "unsupported";
+        pub const formats: []const []const u8 = &.{};
+    };
+    const Supported = struct {
+        pub const model_type = "supported";
+        pub const formats: []const []const u8 = &.{};
+        pub const supports_embedding_residency = true;
+    };
+    const plain: api.Open = .{ .dir = "d", .model_type = "unsupported" };
+    try std.testing.expect(refused(Unsupported, plain) == null);
+    var asked = plain;
+    asked.embedding_residency = .host;
+    try std.testing.expectEqualStrings("--embedding-residency: this HIP family does not support embedding residency selection; serve without it", refused(Unsupported, asked).?);
+    asked.model_type = "supported";
+    try std.testing.expect(refused(Supported, asked) == null);
 }
 
 test "a Loaded without an offer gives the empty one; --vision with no offered images is text-only" {

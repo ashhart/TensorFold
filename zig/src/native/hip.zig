@@ -26,7 +26,7 @@ pub const backends: []const []const u8 = &.{"hip"};
 /// No per-thread alternate signal stack: its thread-local leaves RCCL's and HIP's threads too little stack to start.
 pub const std_options: std.Options = .{ .signal_stack_size = null };
 /// The serve flags past the common ones this backend takes (server/cli.zig lists and parses them).
-pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--fsr-route-trace", "--backend=rocm" };
+pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--fsr-route-trace", "--embedding-residency", "--backend=rocm" };
 pub const families: []const api.Family = fam.list(registry);
 pub const fit = @import("fit_hip.zig"); // `tensorfold fit` and `serve --auto-fit`: the capability gate and pools
 
@@ -47,17 +47,6 @@ fn refuse(a: Allocator, problem: *[]const u8, comptime fmt: []const u8, args: an
 /// Whether the run is one RDNA 3.5 GPU serving alone, where a family's measured draft defaults apply.
 pub fn rdna3_5Alone(caps: hip.Caps, ranks: u32) bool {
     return caps.generation == .rdna3_5 and ranks == 1;
-}
-
-/// Why `matrix=on` cannot run on a GPU of `caps`, or null when its matrix-core tiles exist (gfx11's WMMA).
-fn matrixRefused(comptime F: type, policy: hip.Policy, caps: hip.Caps) ?[]const u8 {
-    if (policy.matrix != .on) return null;
-    return switch (caps.matrix) {
-        .wmma11 => null,
-        // a family whose products are all BF16 dense ones has gfx12 tiles; the MLX affine tiles have none yet
-        .wmma12 => if (@hasDecl(F, "matrix_wmma12") and F.matrix_wmma12) null else "the gfx12 matrix-core tiles (RDNA4's WMMA layout) are not implemented yet for this family",
-        .none => if (caps.generation == .cdna3) "CDNA3 matrix kernels are not implemented" else "this GPU has no matrix cores",
-    };
 }
 
 /// The tensor-parallel flags as the Python ROCm server checks them, and the flags this engine cannot take.
@@ -123,7 +112,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
     if (o.mtp_drafts) |n| policy.mtp.drafts = @intCast(n);
     policy.mtp.confidence = fam.confidenceFloor(F, o, rdna3_5Alone(caps, o.tp), policy.mtp.confidence);
     if (o.keep) |n| policy.slots = @intCast(@min(n, 1 << 16));
-    if (matrixRefused(F, policy, caps)) |why| return refuse(a, problem, "matrix=on: {s}; matrix=auto runs the dot2 tiles", .{why});
+    if (fam.matrixRefused(F, policy, caps)) |why| return refuse(a, problem, "matrix=on: {s}; matrix=auto runs the dot2 tiles", .{why});
     if (fam.kvRefused(F, policy, o.tp)) |why| return refuse(a, problem, "{s}", .{why});
     const group: ?hip.collective.Group = if (o.tp > 1) try join(a, gpa, io, o, caps, &policy, problem) else null;
     errdefer if (group) |g| g.close(gpa);
@@ -139,6 +128,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
             .world = o.tp,
             .cache_gib = o.prompt_cache_gib,
             .cache_over_cap = o.prompt_cache_over_cap,
+            .embedding_residency = o.embedding_residency orelse .device,
             .vision = o.vision,
             .drafter = hip_drafter.drafterOf(o),
             .fsr_trace = o.fsr_trace,
@@ -533,18 +523,18 @@ test "--kv-cache fp8 is refused by name on HIP; bf16 caches are not" {
 test "matrix=on runs only where the matrix-core tiles exist; auto runs everywhere" {
     var on: hip.Policy = .{};
     try on.apply("matrix=on");
-    try std.testing.expect(matrixRefused(qwen35.native, on, hip.Caps.of("gfx1100").?) == null);
-    try std.testing.expect(matrixRefused(qwen35.native, on, hip.Caps.of("gfx1151").?) == null);
-    try std.testing.expect(std.mem.indexOf(u8, matrixRefused(qwen35.native, on, hip.Caps.of("gfx1201").?).?, "not implemented") != null);
+    try std.testing.expect(fam.matrixRefused(qwen35.native, on, hip.Caps.of("gfx1100").?) == null);
+    try std.testing.expect(fam.matrixRefused(qwen35.native, on, hip.Caps.of("gfx1151").?) == null);
+    try std.testing.expect(std.mem.indexOf(u8, fam.matrixRefused(qwen35.native, on, hip.Caps.of("gfx1201").?).?, "not implemented") != null);
     // the families on MLX affine tiles keep the gfx12 refusal; qwen3's BF16 dense products have the WMMA tile
-    inline for (.{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native }) |F| try std.testing.expect(matrixRefused(F, on, hip.Caps.of("gfx1201").?) != null);
-    try std.testing.expect(matrixRefused(qwen3.native, on, hip.Caps.of("gfx1201").?) == null);
-    try std.testing.expect(std.mem.indexOf(u8, matrixRefused(qwen35.native, on, hip.Caps.of("gfx942").?).?, "not implemented") != null);
-    try std.testing.expect(matrixRefused(qwen3.native, on, hip.Caps.of("gfx1030").?) != null);
-    inline for (.{ qwen35.native, qwen3.native }) |F| try std.testing.expect(matrixRefused(F, on, hip.Caps.of("gfx1100").?) == null);
-    try std.testing.expect(matrixRefused(qwen35.native, on, hip.Caps.of("gfx1030").?) != null);
+    inline for (.{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native }) |F| try std.testing.expect(fam.matrixRefused(F, on, hip.Caps.of("gfx1201").?) != null);
+    try std.testing.expect(fam.matrixRefused(qwen3.native, on, hip.Caps.of("gfx1201").?) == null);
+    try std.testing.expect(std.mem.indexOf(u8, fam.matrixRefused(qwen35.native, on, hip.Caps.of("gfx942").?).?, "not implemented") != null);
+    try std.testing.expect(fam.matrixRefused(qwen3.native, on, hip.Caps.of("gfx1030").?) != null);
+    inline for (.{ qwen35.native, qwen3.native }) |F| try std.testing.expect(fam.matrixRefused(F, on, hip.Caps.of("gfx1100").?) == null);
+    try std.testing.expect(fam.matrixRefused(qwen35.native, on, hip.Caps.of("gfx1030").?) != null);
     const auto: hip.Policy = .{};
-    for ([_][]const u8{ "gfx1030", "gfx1100", "gfx1151", "gfx1200", "gfx1201", "gfx942" }) |name| try std.testing.expect(matrixRefused(qwen35.native, auto, hip.Caps.of(name).?) == null);
+    for ([_][]const u8{ "gfx1030", "gfx1100", "gfx1151", "gfx1200", "gfx1201", "gfx942" }) |name| try std.testing.expect(fam.matrixRefused(qwen35.native, auto, hip.Caps.of(name).?) == null);
 }
 test {
     _ = @import("draft_sources_hip_test.zig");
