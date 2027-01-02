@@ -24,6 +24,7 @@ pub const Ctx = struct {
     sc: *const Scratch,
     tp: tp_mod.TpGroup = .{},
     adaptive_topk: bool = false, // TENSORFOLD_NEMOCHONK_ADAPTIVE_TOPK: L8 folding on non-boundary blocks
+    defer_moe_reduce: bool = false,
 };
 
 pub fn runGdp(x: Ctx, s: Stream, gdp_idx: u32, g: *const weights.Gdp) !void {
@@ -259,14 +260,19 @@ pub fn runMoeRoutedExl3Finish(x: Ctx, s: Stream, m: *const weights.Moe, rows: u3
 
 /// Local EP-sharded EXL3 routed experts into FP32 `lat_sum[rows, L]` without collective reduction.
 pub fn runMoeRoutedExl3Local(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
-    try runMoeRoutedImpl(x, s, m, rows, bi, true);
+    var local = x;
+    local.defer_moe_reduce = true;
+    try runMoeRouted(local, s, m, rows, bi);
+}
+
+/// Compute the local TP shard of the shared expert into `s_out[rows, H]` without collective reduction.
+pub fn runMoeSharedLocal(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
+    var local = x;
+    local.defer_moe_reduce = true;
+    try runMoeShared(local, s, m, rows);
 }
 
 pub fn runMoeRouted(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
-    try runMoeRoutedImpl(x, s, m, rows, bi, false);
-}
-
-fn runMoeRoutedImpl(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32, defer_exl3_finish: bool) !void {
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
@@ -294,7 +300,7 @@ fn runMoeRoutedImpl(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u3
 
     if (m.exl3_moe) |*em| {
         try exl3_k.Ops.routedMoeLocal(k, s, sc.ref("lat_in"), sc.ref("tids"), sc.ref("tw"), em, sc.exl3MoeRefs(), rows, L, c.experts, c.topk, c.clamp_scale);
-        if (defer_exl3_finish) return;
+        if (x.defer_moe_reduce) return;
         try x.tp.allReduceF32(k, s, sc.ref("lat_sum"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * L);
         try runMoeRoutedExl3Finish(x, s, m, rows);
         return;
@@ -371,8 +377,7 @@ pub fn adaptiveLayer(bi: u32, num_blocks: u32) bool {
     return bi >= 2 and bi + 1 < num_blocks;
 }
 
-/// Compute the local TP shard of the shared expert into `s_out[rows, H]` without collective reduction.
-pub fn runMoeSharedLocal(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
+pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
     const c = x.c;
     const k = x.k;
     const sc = x.sc;
@@ -380,6 +385,9 @@ pub fn runMoeSharedLocal(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !v
     if (m.shared_w1 == .exl3 or m.shared_w2 == .exl3) {
         if (m.shared_w1 != .exl3 or m.shared_w2 != .exl3) return error.MixedExl3FfnPair;
         try exl3_k.Ops.denseFfn(k, s, sc.ref("x_ffn"), m.shared_w1.exl3, m.shared_w2.exl3, sc.ref("s_out"), sc.exl3Refs(), sc.ref("sh_act"), rows, c.clamp_scale);
+        if (!x.defer_moe_reduce) {
+            try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+        }
         return;
     }
     const I_loc = x.m.localSharedInter();
@@ -398,18 +406,18 @@ pub fn runMoeSharedLocal(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !v
         .x_stride = I_loc,
         .y_stride = H,
     });
-}
-
-pub fn runMoeShared(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32) !void {
-    try runMoeSharedLocal(x, s, m, rows);
-    try x.tp.allReduceBf16(x.k, s, x.sc.ref("s_out"), x.sc.ref("tp_recv"), x.sc.tp_recv_bytes, rows * x.c.hidden);
+    if (!x.defer_moe_reduce) {
+        try x.tp.allReduceBf16(k, s, sc.ref("s_out"), sc.ref("tp_recv"), sc.tp_recv_bytes, rows * H);
+    }
 }
 
 pub fn runMoe(x: Ctx, s: Stream, m: *const weights.Moe, rows: u32, bi: ?u32) !void {
     if (m.exl3_moe != null and x.tp.active()) {
         // Fuse shared-expert BF16 TP sum + routed-expert FP32 EP sum into one collective op.
-        try runMoeRoutedExl3Local(x, s, m, rows, bi);
-        try runMoeSharedLocal(x, s, m, rows);
+        var local = x;
+        local.defer_moe_reduce = true;
+        try runMoeRouted(local, s, m, rows, bi);
+        try runMoeShared(local, s, m, rows);
         try x.tp.allReducePairedBf16F32(
             x.k,
             s,
