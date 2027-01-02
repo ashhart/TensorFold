@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next / Qwen4 CUDA: add opt-in 0-ULP two-pass INT8-g16 QSA block selector (`TF_FLASHNEXT_QSA_INT8=1`, default off, `sm_80+`) reducing pooled indexer VRAM by 37.5% with exact BF16 survivor rescoring.
+
 Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router bias on Vulkan.
 
 - CUDA: wire coherent sm_90+ PDL and read-only loads across affine experts, sparse index, top-k, tree round, and TFQ4 kernels (#13145).
@@ -33,7 +35,6 @@ Admit converted NemoChonk Nano packed-MXFP4 checkpoints and score-space router b
 - GLM (CUDA): prevent window-graph shared budget subtraction underflow.
 
 - GLM (CUDA): fix tensor-parallel sparse index RoPE shard offset calculation.
-- flashnext/qwen4: add opt-in 0-ULP two-pass INT8-g16 QSA block selector on CUDA (`TF_FLASHNEXT_QSA_INT8=1`, `sm_80+`, 160 B/block on FlashNext non-paged per-sequence pooled allocations [-37.5% vs BF16]; Qwen4 and pooled-KV lanes keep 256 B/block slots, bit-identical to BF16) (#12425, #12455).
 
 - NemoChonk (CUDA): optimize DFlash2 drafting, evict-first static loads, and Blackwell/GB10 L2 persistence.
 
