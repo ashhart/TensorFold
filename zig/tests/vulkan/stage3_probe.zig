@@ -97,6 +97,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .rope_bf16 = &shaders.rope_bf16,
         .sdpa_rows_bf16 = &shaders.sdpa_rows_bf16,
         .sdpa_rows_bf16_long = &shaders.sdpa_rows_bf16_long,
+        .sdpa_indexed_bf16 = &shaders.sdpa_indexed_bf16,
         .gate_bf16 = &shaders.gate_bf16,
         .rope_f32 = &shaders.rope_f32,
         .rope_f32_kcache = &shaders.rope_f32_kcache,
