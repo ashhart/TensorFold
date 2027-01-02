@@ -198,6 +198,7 @@ pub const Engine = struct {
         const layers = try a.alloc(u32, if (o.settings.layers > 0) o.settings.layers else c.layers);
         for (layers, 0..) |*l, i| l.* = @intCast(i);
         try @import("cuda_loop.zig").refused(&c, layers.len, &o);
+        try @import("cuda_admit.zig").experts(gpa, text, &c, layers.len, is_tfq6);
         const mtp_load = @import("cuda_mtp_load.zig").mode(&c, is_tfq3, o.mtp, o.drafter);
         if (o.mtp and c.mtp > 0 and mtp_load == .none and rank == 0) std.log.info("glm: a mul1 (FITQ) checkpoint's MTP layer is not loaded; no MTP drafts", .{});
         e.* = .{ .gpa = gpa, .io = io, .heat_gate = .{ .bands = o.settings.heat, .root = @import("cuda_engine_prof.zig").heatRoot() }, .shared_buf = undefined, .d = d, .c = c, .share = share, .spans = spans, .lib = lib, .comm = comm, .group = null, .mesh = place, .backend = backend, .collective = backend.collective(), .checkpoint_digest = checkpoint_digest, .settings = o.settings, .m = m, .stream = stream, .pieces = pieces, .w = undefined, .capacity = o.capacity, .bp = undefined, .bd = undefined, .pairs = undefined, .smp = undefined, .prompt_out = undefined, .mtp = mtp_load != .none, .has_drafter = o.drafter, .graphs = if (o.settings.graphs) .{} else null, .snap_drafter = @import("cuda_drafter_snap.zig").enabled(rank, world, @import("cuda_env.zig").requestStarts()) };

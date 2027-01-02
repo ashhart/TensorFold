@@ -167,13 +167,30 @@ rather than reading the codes as something else.
 ## GLM-5.4's FITQ 2.0 on CUDA
 
 The CUDA engine serves GLM-5.4 (`glm_loop`) from a FITQ 2.0 folder, on three ranks or on one that holds all three shares.
-It reads `fq2`, `fq2p5`, `fq4`, `fq6` and `plain8`, rotated in blocks of 128, and BF16 for every tensor the folder does not
-pack. Activations stay in floating point. All experts of a layer need one width for gate and up, and one for down. Any
-other code or rotation is refused by name at load.
+It reads routed experts in `fq2`, `fq2p5` or `fq4`, and the other packed tensors in `fq4`, `fq6` or `plain8`. Rotations
+are in blocks of 128, and `plain8` is rotated on its input side alone. Every tensor the folder does not pack is read as
+BF16. Activations stay in floating point. All experts of a layer need one width for gate and up, and one for down. A
+routed expert in another code is refused by its name before any layer loads, in the layers that are to load. Any other
+tensor in another code, or another rotation, is refused when its layer loads.
 
 - Images and video: `--vision` is refused.
 - Several streams: each takes its own pass, and rounds shared between them are refused.
-- Drafts: the model's own MTP layer drafts, and `--drafter` is refused.
+- Drafts: the model's own MTP layer, or DFlash2 with `--drafter`, on three ranks. One rank holding all three shares
+  refuses `--drafter`, and so does a model cut short by `TF_GLM_LAYERS`.
+
+## GLM-5.4's TFQ v6 on CUDA
+
+The same engine, within the same limits, serves GLM-5.4 from a folder with one of its releases' `config.json` (BF16 or
+MXFP8), that release's tensors without the routed experts, and the routed experts as TFQ v6 files: `moe_L03.tffp6` to
+`moe_L77.tffp6`, and `moe_L78.tffp6` for the MTP layer. Activations stay in floating point: the experts take BF16 inputs
+whether or not their files are marked A8. `o_proj_L*.tffp6` files, which take their inputs in 8 bits, are not read:
+`o_proj` comes from the release's own tensors, which the folder keeps.
+
+- A release's own routed experts are not read: without layer 3's file it is refused before any layer loads, unless
+  `TF_GLM_LAYERS` stops before layer 3.
+- A later body layer without its file is refused by that layer's name.
+- Without layer 78's file, the MTP layer's experts must be in the safetensors: NVFP4, or BF16, which the load turns into
+  NVFP4. `--no-drafts` leaves that layer unread.
 
 ## GLM-5.3-Flash's float32 tensors on CUDA
 

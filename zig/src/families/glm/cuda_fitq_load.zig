@@ -42,6 +42,23 @@ pub const Pack = struct {
     }
 };
 
+/// Refuses, by its record's name, a routed expert no grouped kernel reads in layers 0..`layers` or `mtp`, which load.
+pub fn expertCodes(records: []const Record, prefix: []const u8, layers: usize, mtp: ?u32) !void {
+    for (records) |*r| {
+        if (!std.mem.startsWith(u8, r.name, prefix)) continue;
+        var words = std.mem.splitScalar(u8, r.name[prefix.len..], '.');
+        if (!std.mem.eql(u8, words.first(), "layers")) continue;
+        const i = std.fmt.parseInt(u32, words.next() orelse continue, 10) catch continue;
+        if ((i >= layers and i != mtp) or !std.mem.startsWith(u8, words.rest(), "mlp.experts.")) continue;
+        if (r.kind == .@"packed") if (r.code2) |code| switch (code) {
+            .fq2, .fq2p5, .fq4 => continue, // exl3_experts.fitq_halves
+            else => {},
+        };
+        std.log.warn("{s}: {s}; GLM's experts are read in fq2, fq2p5 or fq4", .{ r.name, if (r.code2) |code| code.name() else @tagName(r.kind) });
+        return error.UnsupportedExl3Width;
+    }
+}
+
 /// The kernels' width of `r`, which holds a K x N projection they take (fitq2_tiles.admit).
 fn check(r: *const Record, k: usize, n: usize) !u32 {
     const h = tables.admit(r) catch |e| {
