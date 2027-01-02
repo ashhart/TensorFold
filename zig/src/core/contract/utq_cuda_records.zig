@@ -41,8 +41,11 @@ fn hcnRec(comptime sym: [:0]const u8, threads: u32) R {
 
 const common = [_]R{
     rec("utq_mixed_lookup_64", 256),
+    rec("utq_mixed_grouped_64", 256),
+    rec("utq_prefill_mixed_bf16", 256),
     rec("utq_batch_b2_w4", 128),
     rec("utq_batch_b4_w4", 128),
+    rec("utq_batch_b4_w8", 256),
     rec("utq_batch_b8_w8", 256),
     rec("utq_prep_bf16_su", 128),
     rec("utq_prep_dense_bf16", 128),
@@ -50,6 +53,7 @@ const common = [_]R{
     rec("utq_bf16_gemm_scaled_64", 256),
     rec("utq_dense_splitk_reduce_swiglu_bf16", 256),
     rec("utq_bf16_pair_m1", 64),
+    rec("utq_bf16_pair_m8", 64),
     rec("utq_route_ranked", 256),
     rec("utq_splitk_reduce_f32", 256),
     rec("utq_dense_splitk_reduce_bf16", 256),
@@ -86,7 +90,7 @@ pub const cuda = common ++ pair_records;
 
 test "UTQ CUDA launch records cover every UTQ and HCN gs64 kernel and fit five SMs under nvcc 13.2" {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 141), cuda.len);
+    try t.expectEqual(@as(usize, 145), cuda.len);
     try t.expectEqual(@as(usize, 2), qwen4_hcn_gs64.len);
     for (cuda) |r| {
         try t.expectEqualStrings("utq", r.launch.image);

@@ -16,10 +16,12 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
 
         batch2: ?Function = null,
         batch4: ?Function = null,
+        batch4_w8: ?Function = null,
         batch8: ?Function = null,
 
         dense_reduce_swiglu: Function,
         bf16_pair_m1: Function,
+        bf16_pair_m8: ?Function = null,
         route_ranked: Function,
         dense_rot1: [valid_pairs.len]Function,
         dense_rot2: [valid_pairs.len]Function,
@@ -29,6 +31,7 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
         pub fn loadDenseReuse(self: *Self, mod: Module) !void {
             self.batch2 = try mod.optionalFunction("utq_batch_b2_w4");
             self.batch4 = try mod.optionalFunction("utq_batch_b4_w4");
+            self.batch4_w8 = try mod.optionalFunction("utq_batch_b4_w8");
             self.batch8 = try mod.optionalFunction("utq_batch_b8_w8");
         }
 
@@ -39,19 +42,23 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             tiles: u32,
             rows: u32,
             split: u32,
-            args: *launch_.Args,
+            args: *const launch_.Args,
         ) !bool {
-            const batch = @import("utq_reuse.zig").denseBatch(ws, rows, split) orelse return false;
-            const f = (switch (batch) {
-                2 => self.batch2,
-                4 => self.batch4,
-                8 => self.batch8,
-                else => unreachable,
+            const plan = @import("utq_reuse.zig").denseBatch(ws, rows, split) orelse return false;
+            const f = (switch (plan) {
+                .b2_w4 => self.batch2,
+                .b4_w4 => self.batch4,
+                .b4_w8 => self.batch4_w8,
+                .b8_w8 => self.batch8,
             }) orelse return false;
+            var batch_args = args.*;
+            batch_args.add(@as(i32, @intCast(rows)));
+            batch_args.add(@as(i32, ws[0].bpw_x2));
+            const width = plan.width();
             try launch_.launch(f, .{
-                .grid = .{ .x = tiles, .y = rows / batch, .z = split },
-                .block = .{ .x = if (batch == 8) 256 else 128 },
-            }, stream, args);
+                .grid = .{ .x = tiles, .y = (rows + width - 1) / width, .z = split },
+                .block = .{ .x = plan.warps() * 32 },
+            }, stream, &batch_args);
             return true;
         }
 
@@ -65,6 +72,7 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             var out: Self = .{
                 .dense_reduce_swiglu = try mod.function("utq_dense_splitk_reduce_swiglu_bf16"),
                 .bf16_pair_m1 = try mod.function("utq_bf16_pair_m1"),
+                .bf16_pair_m8 = try mod.optionalFunction("utq_bf16_pair_m8"),
                 .route_ranked = try mod.function("utq_route_ranked"),
                 .dense_rot1 = undefined,
                 .dense_rot2 = undefined,
@@ -197,6 +205,11 @@ pub fn Fast(comptime utq: type, comptime Backend: type) type {
             stride_a: u32,
             stride_b: u32,
         ) !void {
+            if (self.bf16_pair_m8) |f8| {
+                var a8: launch_.Args = .{};
+                inline for (.{ x, wa, wb, ya, yb, na, nb, k, rows, stride_a, stride_b }) |v| a8.add(v);
+                return launch_.launch(f8, .{ .grid = .{ .x = na + nb, .y = (rows + 7) / 8 }, .block = .{ .x = 64 } }, stream, &a8);
+            }
             var a: launch_.Args = .{};
             inline for (.{ x, wa, wb, ya, yb, na, nb, k, stride_a, stride_b }) |v| a.add(v);
             try launch_.launch(self.bf16_pair_m1, .{ .grid = .{ .x = na + nb, .y = rows }, .block = .{ .x = 64 } }, stream, &a);

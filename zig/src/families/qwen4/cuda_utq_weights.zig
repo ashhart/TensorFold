@@ -6,6 +6,8 @@ const moe = @import("moe_quant.zig");
 
 pub fn Weights(comptime C: type) type {
     const uc = C.utq.Backend(utq);
+    const Lane = @import("cuda_exl3_lane.zig").Lane(C);
+    const ops = @import("cuda_utq_ops.zig");
     const Store = C.utq_store.Store(utq);
     return struct {
         const Self = @This();
@@ -16,6 +18,9 @@ pub fn Weights(comptime C: type) type {
         kernels: uc.Kernels,
         x_rot: C.DeviceBuffer,
         partial: C.DeviceBuffer,
+        lane: ?Lane = null,
+        shared_rot: C.DeviceBuffer,
+        shared_partial: C.DeviceBuffer,
         gate_buf: C.DeviceBuffer,
         up_buf: C.DeviceBuffer,
         inter_buf: C.DeviceBuffer,
@@ -60,6 +65,12 @@ pub fn Weights(comptime C: type) type {
             errdefer x_rot.free();
             var partial = try C.DeviceBuffer.alloc(d, layout.part_bytes);
             errdefer partial.free();
+            var shared_rot = try C.DeviceBuffer.alloc(d, layout.shared_rot_bytes);
+            errdefer shared_rot.free();
+            var shared_partial = try C.DeviceBuffer.alloc(d, layout.shared_part_bytes);
+            errdefer shared_partial.free();
+            var lane = try Lane.init(d);
+            errdefer lane.deinit();
             var gate_buf = try C.DeviceBuffer.alloc(d, @max(layout.gate_up_bytes, 64));
             errdefer gate_buf.free();
             var up_buf = try C.DeviceBuffer.alloc(d, @max(layout.gate_up_bytes, 64));
@@ -74,6 +85,9 @@ pub fn Weights(comptime C: type) type {
                 .kernels = kernels,
                 .x_rot = x_rot,
                 .partial = partial,
+                .lane = lane,
+                .shared_rot = shared_rot,
+                .shared_partial = shared_partial,
                 .gate_buf = gate_buf,
                 .up_buf = up_buf,
                 .inter_buf = inter_buf,
@@ -85,6 +99,9 @@ pub fn Weights(comptime C: type) type {
         }
 
         pub fn deinit(self: *Self) void {
+            if (self.lane) |*side| side.deinit();
+            self.shared_partial.free();
+            self.shared_rot.free();
             self.slot_out.free();
             self.inter_buf.free();
             self.up_buf.free();
@@ -258,7 +275,7 @@ pub fn Weights(comptime C: type) type {
             if ((src.addr & 15) != 0) return false;
             for (matrices) |m| {
                 if (self.lookupDense(m)) |dw| {
-                    if (dw.k != k or (dw.k & 127) != 0 or @as(usize, dw.n) * @as(usize, dw.k) * 2 > self.slot_out.len) return false;
+                    if (dw.k != k or uc.denseStripRows(dw.n, dw.k, self.slot_out.len) == 0) return false;
                 } else if (!m.isUtq() and !m.isFitq() and m.exl3_halves == 0 and m.params.format == .bf16 and m.params.k == k and (m.weight.ptr & 15) == 0) {} else return false;
             }
             const dst = try route.bind(out, x.rows, out.width, .bf16);
@@ -381,9 +398,57 @@ pub fn Weights(comptime C: type) type {
             return self.projectPackedSlice(g, matrices, x, out);
         }
 
+        // Routed launches have captured their addresses. Only dense paths with 64+ rows borrow slot_out.
+        fn swapShared(self: *Self) void {
+            self.held = null;
+            std.mem.swap(C.DeviceBuffer, &self.x_rot, &self.shared_rot);
+            std.mem.swap(C.DeviceBuffer, &self.partial, &self.shared_partial);
+        }
+
+        pub fn parallel(self: *Self, g: anytype, arena: anytype, layer: usize, d: anytype, sr: anytype, x: anytype, logits: anytype, pre_gate: ?@TypeOf(x)) !?@TypeOf(x) {
+            const side = if (self.lane) |*v| v else return null;
+            const rows = x.rows;
+            if (rows == 0 or rows > 16) return null;
+            try moe.geometry(g.c);
+            try moe.shape(x, rows, g.c.hidden, .bf16);
+            const width: usize = @intCast(d.gate.params.n);
+            const gate_score = pre_gate orelse try arena.take(rows, 1, .bf16);
+            const act = try arena.take(rows, width, .bf16);
+            const shared = try arena.take(rows, x.width, .bf16);
+            const y = try arena.take(rows, x.width, .bf16);
+            const picks = try arena.take(rows, g.c.top_k, .i32);
+            const weights = try arena.take(rows, g.c.top_k, .bf16);
+            const stream = g.backend.stream;
+            self.held = null;
+            errdefer side.drain(g.backend) catch {
+                g.backend.poison();
+            };
+            try side.fork(stream);
+            const map = try ops.routeSlots(C, self, side.stream, layer, x, logits, picks, weights);
+            try side.signal();
+            {
+                self.swapShared();
+                defer self.swapShared();
+                if (pre_gate == null) try g.project(sr, x, gate_score);
+                if (!try self.sharedGateUpSwigluM1(stream, d.gate, d.up, x, act)) {
+                    const gate = try arena.take(rows, width, .bf16);
+                    const up = try arena.take(rows, width, .bf16);
+                    self.shareInput(true);
+                    defer self.shareInput(false);
+                    try g.project(d.gate, x, gate);
+                    try g.project(d.up, x, up);
+                    try g.swiglu(gate, up, act);
+                }
+                try g.project(d.down, act, shared);
+            }
+            try side.join(stream);
+            try ops.mix(C, self, stream, map, gate_score, shared, weights, y);
+            return y;
+        }
+
         pub fn routedExperts(self: *Self, stream: C.Stream, layer: usize, x: anytype, logits: anytype, gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) !void {
             self.held = null; // The experts rotate into the same scratch.
-            try @import("cuda_utq_ops.zig").forward(C, self, stream, layer, x, logits, gate, shared, picks, weights, y);
+            try ops.forward(C, self, stream, layer, x, logits, gate, shared, picks, weights, y);
         }
     };
 }

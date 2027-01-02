@@ -104,10 +104,10 @@ pub fn Backend(comptime utq: type) type {
 
         pub const MoeWeight = DenseWeight;
 
-        /// Exact tight upper bound on 64-row expert tiles for `slots` routed slots across `num_experts` experts.
+        /// Exact tight upper bound on 128-row expert tiles for `slots` routed slots across `num_experts` experts.
         pub fn maxExpertTiles(slots: u32, num_experts: u32) u32 {
             const k = @min(slots, num_experts);
-            return k + ((slots - k) >> 6);
+            return k + ((slots - k) >> 7);
         }
 
         pub const FusedDensePlan = struct {
@@ -150,6 +150,15 @@ pub fn Backend(comptime utq: type) type {
                 desc.rt_end[p] = desc.total_n_rt;
             }
             return .{ .desc = desc, .pair_idx = pair_idx, .total_n = total_n };
+        }
+
+        /// Keep a full projection when it fits. Otherwise reuse at most 32 MiB per strip, in whole 32-row tiles.
+        pub fn denseStripRows(n: u32, k: u32, bytes: usize) u32 {
+            if (k == 0 or k % 128 != 0 or n % 32 != 0) return 0;
+            const tile = @as(usize, k) * 32 * @sizeOf(u16);
+            const capacity = bytes / tile;
+            const tiles = if (capacity >= n / 32) n / 32 else @min(capacity, @max(1, (32 << 20) / tile));
+            return @as(u32, @min(tiles, 65535)) * 32;
         }
 
         pub const DenseKernel = enum { dec1, prefill };
@@ -228,6 +237,7 @@ pub fn Backend(comptime utq: type) type {
             mod: Module,
             fast: FastOps,
             mixed_lookup: ?Function = null,
+            mixed_grouped: ?Function = null,
             int8_gs64_bf16: Function,
             int8_gs64_splitk: Function,
             int8_gs64_splitk_reduce: Function,
@@ -244,6 +254,7 @@ pub fn Backend(comptime utq: type) type {
             dec_sk1: [valid_pairs.len]Function,
             dense_dec1: [valid_pairs.len]Function,
             pre_bf16: [valid_pairs.len]Function,
+            prefill_mixed: Function,
             deq_bf16: [valid_pairs.len]Function,
 
             pub fn load(d: *const Driver) !Kernels {
@@ -274,6 +285,7 @@ pub fn Backend(comptime utq: type) type {
                     .dec_sk1 = undefined,
                     .dense_dec1 = undefined,
                     .pre_bf16 = undefined,
+                    .prefill_mixed = try mod.function("utq_prefill_mixed_bf16"),
                     .deq_bf16 = undefined,
                 };
                 var buf: [64]u8 = undefined;
@@ -316,28 +328,32 @@ pub fn Backend(comptime utq: type) type {
             pub fn loadDecodeAccelerators(self: *Kernels) !void {
                 if (!supportsDecodeAccelerators(try self.d.currentCapability())) return;
                 self.mixed_lookup = try self.mod.optionalFunction("utq_mixed_lookup_64");
+                self.mixed_grouped = try self.mod.optionalFunction("utq_mixed_grouped_64");
                 try self.fast.loadDenseReuse(self.mod);
             }
 
-            pub fn tryMixedLookup(
-                self: *const Kernels,
-                stream: Stream,
-                w: MoeWeight,
-                x: u64,
-                ids: u64,
-                dst: u64,
-                slots: u32,
-                split: u32,
-            ) !bool {
+            pub fn tryMixedLookup(self: *const Kernels, stream: Stream, w: MoeWeight, x: u64, ids: u64, dst: u64, slots: u32, split: u32) !bool {
                 const f = self.mixed_lookup orelse return false;
-                if (!reuse.mixed(w, ids, slots, split, mixed_supported_mask)) return false;
+                return launchMixed(f, stream, w, x, ids, slots, null, dst, slots, split);
+            }
+
+            pub fn tryMixedGrouped(self: *const Kernels, stream: Stream, w: MoeWeight, x: u64, tiles: u64, n_tiles: u32, src_tok: u64, dst: u64, slots: u32, split: u32) !bool {
+                const f = self.mixed_grouped orelse return false;
+                return launchMixed(f, stream, w, x, tiles, n_tiles, src_tok, dst, slots, split);
+            }
+
+            // Grouped launches always take a token map argument, including a null pointer for pre-gathered rows.
+            fn launchMixed(f: Function, stream: Stream, w: MoeWeight, x: u64, schedule: u64, count: u32, src_tok: ?u64, dst: u64, slots: u32, split: u32) !bool {
+                if (count == 0 or !reuse.mixed(w, schedule, slots, split, mixed_supported_mask)) return false;
                 const base = w.lut_i8 - w.codebook.offset();
                 const small: u64 = base + CodebookId.gauss128_i8.offset();
                 const large: u64 = base + CodebookId.gauss1024_i8.offset();
                 var args: launch_.Args = .{};
-                inline for (.{ w.words, w.scales, x, ids, dst, small, large, w.n, w.k, slots, split, w.e_rate_cb, w.e_word_off }) |value| args.add(value);
+                inline for (.{ w.words, w.scales, x, schedule }) |value| args.add(value);
+                if (src_tok) |map| args.add(map);
+                inline for (.{ dst, small, large, w.n, w.k, slots, split, w.e_rate_cb, w.e_word_off }) |value| args.add(value);
                 try launch_.launch(f, .{
-                    .grid = .{ .x = w.n >> 6, .y = slots, .z = split },
+                    .grid = .{ .x = w.n >> 6, .y = count, .z = split },
                     .block = .{ .x = 256 },
                 }, stream, &args);
                 return true;
@@ -423,6 +439,23 @@ pub fn Backend(comptime utq: type) type {
                 }, stream, &a);
             }
 
+            pub fn launchMoePrefill(self: *const Kernels, stream: Stream, w: MoeWeight, x: u64, tiles: u64, dst: u64, count: u32) !void {
+                if (w.pair_mask == 0 or w.pair_mask & ~supported_pair_mask != 0) return error.InvalidRateCodebook;
+                if (@popCount(w.pair_mask) == 1) {
+                    return self.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, x, tiles, dst, w.lut_i8, w.n, w.k, count, 0, 0, w.e_rate_cb, w.e_word_off);
+                }
+                if (w.e_rate_cb == 0 or w.e_word_off == 0 or tiles == 0) return error.InvalidUtqDispatch;
+                const base = w.lut_i8 - w.codebook.offset();
+                var args: launch_.Args = .{};
+                inline for (.{ w.words, w.scales, x, tiles, dst }) |v| args.add(v);
+                inline for (.{ CodebookId.gauss128_i8, CodebookId.gauss512_i8, CodebookId.gauss1024_i8 }) |cb| args.add(base + cb.offset());
+                inline for (.{ w.n, w.k, w.e_rate_cb, w.e_word_off }) |v| args.add(v);
+                try launch_.launch(self.prefill_mixed, .{
+                    .grid = .{ .x = (w.n + 127) >> 7, .y = count },
+                    .block = .{ .x = 256 },
+                }, stream, &args);
+            }
+
             pub fn launchBf16Gemm(
                 self: *const Kernels,
                 stream: Stream,
@@ -480,11 +513,21 @@ pub fn Backend(comptime utq: type) type {
             /// Prompt-path BF16 Tensor Core dense projection (0-ULP identical across `rows = 1..8192`).
             pub fn launchDensePrefill(self: *const Kernels, stream: Stream, w: DenseWeight, rot: u64, deq_w: u64, deq_bytes: usize, dst: u64, rows: u32, ldc: u32, col_off: u32) !void {
                 const i = pairIndex(w.codebook, w.bpw_x2) orelse return error.InvalidRateCodebook;
-                if (rows >= 64 and deq_w != 0 and w.k % 128 == 0 and @as(usize, w.n) * @as(usize, w.k) * 2 <= deq_bytes) {
-                    var da: launch_.Args = .{};
-                    inline for (.{ w.words, @as(u64, 0), w.lut_i8, deq_w, @as(u32, 0), w.n, w.k }) |v| da.add(v);
-                    try launch_.launch(self.deq_bf16[i], .{ .grid = .{ .x = w.k >> 7, .y = w.n >> 5 }, .block = .{ .x = 128 } }, stream, &da);
-                    return self.launchBf16Gemm(stream, rot, deq_w, w.scales, dst, rows, w.n, w.k, ldc, col_off);
+                const strip = denseStripRows(w.n, w.k, deq_bytes);
+                if (rows >= 64 and deq_w != 0 and strip != 0) {
+                    const stride = if (ldc == 0) w.n else ldc;
+                    if (col_off > stride or w.n > stride - col_off) return error.InvalidUtqShape;
+                    var row0: u32 = 0;
+                    while (row0 < w.n) {
+                        const n = @min(strip, w.n - row0);
+                        var da: launch_.Args = .{};
+                        inline for (.{ w.words, @as(u64, 0), w.lut_i8, deq_w, row0 >> 5, n, w.k }) |v| da.add(v);
+                        try launch_.launch(self.deq_bf16[i], .{ .grid = .{ .x = w.k >> 7, .y = n >> 5 }, .block = .{ .x = 128 } }, stream, &da);
+                        const scales = w.scales + @as(u64, row0) * @sizeOf(f32);
+                        try self.launchBf16Gemm(stream, rot, deq_w, scales, dst, rows, n, w.k, stride, col_off + row0);
+                        row0 += n;
+                    }
+                    return;
                 }
                 if (col_off != 0 or ldc != w.n) return error.InvalidUtqShape;
                 return self.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, rot, 0, 0, w.lut_i8, w.n, w.k, (rows + 63) / 64, dst, rows, 0, 0);
@@ -499,16 +542,7 @@ pub fn Backend(comptime utq: type) type {
             }
 
             pub fn launchDenseWideStrided(self: *const Kernels, stream: Stream, w: DenseWeight, rot: u64, deq_w: u64, deq_bytes: usize, partial: u64, dst: u64, rows: u32, ldc: u32, col_off: u32) !void {
-                const i = pairIndex(w.codebook, w.bpw_x2) orelse return error.InvalidRateCodebook;
-                if (rows >= 64 and deq_w != 0 and w.k % 128 == 0 and @as(usize, w.n) * @as(usize, w.k) * 2 <= deq_bytes) {
-                    var da: launch_.Args = .{};
-                    inline for (.{ w.words, @as(u64, 0), w.lut_i8, deq_w, @as(u32, 0), w.n, w.k }) |v| da.add(v);
-                    try launch_.launch(self.deq_bf16[i], .{ .grid = .{ .x = w.k >> 7, .y = w.n >> 5 }, .block = .{ .x = 128 } }, stream, &da);
-                    return self.launchBf16Gemm(stream, rot, deq_w, w.scales, dst, rows, w.n, w.k, ldc, col_off);
-                }
-                if (rows > 16 and col_off == 0 and ldc == w.n) {
-                    return self.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, rot, 0, 0, w.lut_i8, w.n, w.k, (rows + 63) / 64, dst, rows, 0, 0);
-                }
+                if (rows > 16) return self.launchDensePrefill(stream, w, rot, deq_w, deq_bytes, dst, rows, ldc, col_off);
                 return self.launchFusedDense(stream, &.{w}, &.{col_off}, ldc, rot, partial, dst, rows);
             }
 

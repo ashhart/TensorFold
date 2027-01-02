@@ -12,8 +12,7 @@ const Group = struct {
     count: u32 = 0,
 };
 
-fn group(comptime C: type, u: anytype, stream: C.Stream, ids: u64, slots: u32) !Group {
-    if (u.in_verify) return .{ .ids = ids };
+fn buildGroup(comptime C: type, u: anytype, stream: C.Stream, ids: u64, slots: u32) !Group {
     const uc = C.utq.Backend(format);
     const count = uc.maxExpertTiles(slots, moe.experts);
     const plane = moe.experts * @sizeOf(u32);
@@ -28,6 +27,11 @@ fn group(comptime C: type, u: anytype, stream: C.Stream, ids: u64, slots: u32) !
     return g;
 }
 
+fn group(comptime C: type, u: anytype, stream: C.Stream, ids: u64, slots: u32) !Group {
+    if (u.in_verify) return .{ .ids = ids };
+    return buildGroup(C, u, stream, ids, slots);
+}
+
 fn expertRaw(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Group, slots: u32, src: u64, dst: u64, gather: bool, rotate: bool, split: u32) !void {
     if (w.pair_mask == 0) return error.InvalidUtqDispatch;
     if (rotate) {
@@ -38,17 +42,14 @@ fn expertRaw(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Grou
         try C.launch.launch(u.kernels.prep_bf16, .{ .grid = .{ .x = w.k / 128, .y = (slots + 3) / 4 }, .block = .{ .x = 128 } }, stream, &prep);
     }
     const uc = C.utq.Backend(format);
+    if (g.count != 0) return u.kernels.launchMoePrefill(stream, w, u.x_rot.ptr, g.tiles, dst, g.count);
     const lut_base = w.lut_i8 - w.codebook.offset();
-    if (g.count == 0 and try u.kernels.tryMixedLookup(stream, w, u.x_rot.ptr, g.ids, dst, slots, split)) return;
+    if (try u.kernels.tryMixedLookup(stream, w, u.x_rot.ptr, g.ids, dst, slots, split)) return;
     var mask = w.pair_mask;
     while (mask != 0) : (mask &= mask - 1) {
         const pair = uc.valid_pairs[@ctz(mask)];
         const lut = lut_base + pair.cb.offset();
-        if (g.count != 0) {
-            try u.kernels.launchPrefillBf16(stream, pair.cb, pair.bpw_x2, w.words, w.scales, u.x_rot.ptr, g.tiles, dst, lut, w.n, w.k, g.count, 0, 0, w.e_rate_cb, w.e_word_off);
-        } else {
-            try u.kernels.launchDecodeSk(stream, pair.cb, pair.bpw_x2, w.words, w.scales, u.x_rot.ptr, g.ids, dst, lut, w.n, w.k, slots, 1, split, w.e_rate_cb, w.e_word_off);
-        }
+        try u.kernels.launchDecodeSk(stream, pair.cb, pair.bpw_x2, w.words, w.scales, u.x_rot.ptr, g.ids, dst, lut, w.n, w.k, slots, 1, split, w.e_rate_cb, w.e_word_off);
     }
 }
 
@@ -65,7 +66,7 @@ fn expert(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Group, 
     }
 }
 
-fn forwardSlice(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x: anytype, logits: anytype, gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) !void {
+pub fn routeSlots(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x: anytype, logits: anytype, picks: anytype, weights: anytype) !u64 {
     const rows = x.rows;
     if (rows > u.max_rows or rows > 8192) return error.ScratchCapacityExceeded;
     const slots: u32 = @intCast(rows * moe.top);
@@ -73,9 +74,6 @@ fn forwardSlice(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x:
     const src = try route.bind(x, rows, h, .bf16);
     const ids = try route.bind(picks, rows, moe.top, .i32);
     const scores = try route.bind(weights, rows, moe.top, .bf16);
-    const s = try route.bind(shared, rows, h, .bf16);
-    const gate_in = try route.bind(gate, rows, 1, .bf16);
-    const dst = try route.bind(y, rows, h, .bf16);
     const ws = try u.expertWeights(layer);
     try route.dispatchRoute(C, u.ranked.?, stream, try route.bind(logits, rows, moe.experts, .bf16), ids, scores, rows);
     const g = try group(C, u, stream, ids.addr, slots);
@@ -92,14 +90,54 @@ fn forwardSlice(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x:
     {
         try u.kernels.fast.launchMoeGuSwigluM1(u.kernels.splitk_reduce_swiglu, stream, ws[0], ws[1], src.addr, g.ids, u.gate_buf.ptr, u.up_buf.ptr, u.inter_buf.ptr, slots, moe.top, gu_sk);
         try u.kernels.fast.launchMoeDownRotM1(stream, ws[2], u.inter_buf.ptr, g.ids, u.slot_out.ptr, slots);
-        var mix: C.Args = .{};
-        inline for (.{ u.slot_out.ptr, scores.addr, s.addr, gate_in.addr, dst.addr, h, g.slot_map }) |v| mix.add(v);
-        return C.launch.launch(u.mix.?, .{ .grid = .{ .x = (h + 127) / 128, .y = @intCast(rows) }, .block = .{ .x = 128 } }, stream, &mix);
+        return g.slot_map;
     }
     if ((src.addr & 7) != 0) return error.InvalidUtqAlignment;
     const uc = C.utq.Backend(format);
     const g_split = if (g.count == 0) uc.pickMoeSplitK(ws[0].n, ws[0].k, moe.top) else 1;
     const part_bytes = @as(usize, g_split) * cap_slots * @as(usize, ws[0].n) * @sizeOf(f32);
+    if (u.in_verify and rows >= 2 and rows <= 16 and g_split > 1 and
+        ws[0].n == ws[1].n and ws[0].k == ws[1].k and
+        part_bytes <= u.gate_buf.len and part_bytes <= u.up_buf.len and
+        u.kernels.mixed_grouped != null and
+        C.utq.reuse.mixed(ws[0], ids.addr, slots, g_split, uc.mixed_supported_mask) and
+        C.utq.reuse.mixed(ws[1], ids.addr, slots, g_split, uc.mixed_supported_mask) and
+        C.utq.reuse.mixed(ws[2], ids.addr, slots, 1, uc.mixed_supported_mask))
+    {
+        // u.partial is unused when gate/up write gate_buf/up_buf and down runs with split=1 into slot_out.
+        if (buildGroup(C, u, stream, ids.addr, slots)) |gg| {
+            const shared_in = ws[0].signs_shared;
+            const prep_rows: u32 = if (shared_in) @intCast(rows) else slots;
+            const prep_tok: u64 = if (shared_in) 0 else gg.tokens;
+            const prep_top: u32 = if (shared_in) 1 else moe.top;
+            var prep: C.Args = .{};
+            inline for (.{ src.addr, ws[0].signs, gg.ids, u.x_rot.ptr, ws[0].k, prep_rows, @as(u32, @intFromBool(shared_in)), prep_tok, prep_top }) |v| prep.add(v);
+            try C.launch.launch(u.kernels.prep_bf16, .{ .grid = .{ .x = ws[0].k / 128, .y = (prep_rows + 3) / 4 }, .block = .{ .x = 128 } }, stream, &prep);
+            const g_src_tok: u64 = if (shared_in) gg.tokens else 0;
+            _ = try u.kernels.tryMixedGrouped(stream, ws[0], u.x_rot.ptr, gg.tiles, gg.count, g_src_tok, u.gate_buf.ptr, slots, g_split);
+            if (!reuse) {
+                const up_shared = ws[1].signs_shared;
+                const up_rows: u32 = if (up_shared) @intCast(rows) else slots;
+                const up_tok: u64 = if (up_shared) 0 else gg.tokens;
+                const up_top: u32 = if (up_shared) 1 else moe.top;
+                var up_prep: C.Args = .{};
+                inline for (.{ src.addr, ws[1].signs, gg.ids, u.x_rot.ptr, ws[1].k, up_rows, @as(u32, @intFromBool(up_shared)), up_tok, up_top }) |v| up_prep.add(v);
+                try C.launch.launch(u.kernels.prep_bf16, .{ .grid = .{ .x = ws[1].k / 128, .y = (up_rows + 3) / 4 }, .block = .{ .x = 128 } }, stream, &up_prep);
+            }
+            const u_src_tok: u64 = if (ws[1].signs_shared) gg.tokens else 0;
+            _ = try u.kernels.tryMixedGrouped(stream, ws[1], u.x_rot.ptr, gg.tiles, gg.count, u_src_tok, u.up_buf.ptr, slots, g_split);
+            var act: C.Args = .{};
+            inline for (.{ u.gate_buf.ptr, u.up_buf.ptr, ws[0].scales, ws[1].scales, gg.ids, u.inter_buf.ptr, ws[0].n, slots, g_split }) |v| act.add(v);
+            try C.launch.launch(u.kernels.splitk_reduce_swiglu, .{ .grid = .{ .x = (ws[0].n + 255) / 256, .z = slots }, .block = .{ .x = 256 } }, stream, &act);
+            var dprep: C.Args = .{};
+            inline for (.{ u.inter_buf.ptr, ws[2].signs, gg.ids, u.x_rot.ptr, ws[2].k, slots, @as(u32, @intFromBool(ws[2].signs_shared)), @as(u64, 0), @as(u32, 1) }) |v| dprep.add(v);
+            try C.launch.launch(u.kernels.prep_bf16, .{ .grid = .{ .x = ws[2].k / 128, .y = (slots + 3) / 4 }, .block = .{ .x = 128 } }, stream, &dprep);
+            _ = try u.kernels.tryMixedGrouped(stream, ws[2], u.x_rot.ptr, gg.tiles, gg.count, 0, u.slot_out.ptr, slots, 1);
+            return gg.slot_map;
+        } else |err| {
+            if (err != error.ScratchCapacityExceeded) return err;
+        }
+    }
     if (g.count == 0 and g_split > 1 and ws[0].n == ws[1].n and ws[0].k == ws[1].k and
         part_bytes <= u.gate_buf.len and part_bytes <= u.up_buf.len)
     {
@@ -117,9 +155,24 @@ fn forwardSlice(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x:
         try C.launch.launch(u.kernels.swiglu, .{ .grid = .{ .x = (n + 255) / 256 }, .block = .{ .x = 256 } }, stream, &act);
     }
     try expert(C, u, stream, ws[2], g, slots, u.inter_buf.ptr, u.slot_out.ptr, false, true);
-    var mix: C.Args = .{};
-    inline for (.{ u.slot_out.ptr, scores.addr, s.addr, gate_in.addr, dst.addr, h, g.slot_map }) |v| mix.add(v);
-    try C.launch.launch(u.mix.?, .{ .grid = .{ .x = (h + 127) / 128, .y = @intCast(rows) }, .block = .{ .x = 128 } }, stream, &mix);
+    return g.slot_map;
+}
+
+pub fn mix(comptime C: type, u: anytype, stream: C.Stream, slot_map: u64, gate: anytype, shared: anytype, weights: anytype, y: anytype) !void {
+    const rows = weights.rows;
+    const h: u32 = @intCast(u.hidden);
+    const scores = try route.bind(weights, rows, moe.top, .bf16);
+    const s = try route.bind(shared, rows, h, .bf16);
+    const gate_in = try route.bind(gate, rows, 1, .bf16);
+    const dst = try route.bind(y, rows, h, .bf16);
+    var args: C.Args = .{};
+    inline for (.{ u.slot_out.ptr, scores.addr, s.addr, gate_in.addr, dst.addr, h, slot_map }) |v| args.add(v);
+    try C.launch.launch(u.mix.?, .{ .grid = .{ .x = (h + 127) / 128, .y = @intCast(rows) }, .block = .{ .x = 128 } }, stream, &args);
+}
+
+fn forwardSlice(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x: anytype, logits: anytype, gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) !void {
+    const map = try routeSlots(C, u, stream, layer, x, logits, picks, weights);
+    try mix(C, u, stream, map, gate, shared, weights, y);
 }
 
 pub fn forward(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x: anytype, logits: anytype, gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) !void {

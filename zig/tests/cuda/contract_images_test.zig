@@ -140,5 +140,5 @@ test "contract image: UTQ selects its embedded image for every registered symbol
         try std.testing.expectEqualStrings("utq", try resolve(r.launch.image));
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 141), count);
+    try std.testing.expectEqual(@as(usize, 145), count);
 }

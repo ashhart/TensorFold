@@ -220,6 +220,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "sample-adversarial")) return sample_nucleus_tests.adversarial(gpu);
     if (std.mem.eql(u8, cmd, "sample-bench")) return sample_nucleus_tests.bench(gpu);
     if (std.mem.eql(u8, cmd, "compile-contract-glue")) return compileContractGlue();
+    if (std.mem.eql(u8, cmd, "qwen4-utq-overlap")) return @import("qwen4_utq_overlap.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "qwen-loop-mtp")) return @import("qwen_loop_mtp_check.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "qwen-draft-frames")) {
         if (rest.len != 4) return error.FrameGateArguments;

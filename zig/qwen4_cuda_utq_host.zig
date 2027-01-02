@@ -146,29 +146,37 @@ test "CUDA UTQ optional Qwen4 checkpoint opens and every packed header resolves"
 
 const Mock = @import("qwen4_cuda_utq_mock.zig");
 
+fn mockWeights(d: *C.Driver, mod: C.Module, store: *const Store, c: *const family.Config, rows: usize) !family.cuda_gpu.Gpu(C).UtqWeights {
+    const layout = try family.utq_serve.servingLayout(rows, c.top_k, c.hidden, c.intermediate, c.vocab);
+    const G = family.cuda_gpu.Gpu(C);
+    return G.UtqWeights{
+        .ranked = try mod.function("q4_route_ranked"),
+        .mix = try mod.function("utq_qwen4_mix"),
+        .store = store.*,
+        .kernels = try uc.Kernels.fromModule(d, mod),
+        .x_rot = Mock.buffer(d, 0x10000000, layout.x_rot_bytes),
+        .partial = Mock.buffer(d, 0x20000000, layout.part_bytes),
+        .shared_rot = Mock.buffer(d, 0x90000000, layout.shared_rot_bytes),
+        .shared_partial = Mock.buffer(d, 0xa0000000, layout.shared_part_bytes),
+        .gate_buf = Mock.buffer(d, 0x30000000, layout.gate_up_bytes),
+        .up_buf = Mock.buffer(d, 0x40000000, layout.gate_up_bytes),
+        .inter_buf = Mock.buffer(d, 0x50000000, layout.inter_bytes),
+        .slot_out = Mock.buffer(d, 0x60000000, layout.slot_out_bytes),
+        .max_rows = rows,
+        .hidden = c.hidden,
+        .intermediate = c.intermediate,
+    };
+}
+
 fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.plan.CheckpointPlan) !void {
     var d: C.Driver = undefined;
     d.api.cuModuleGetFunction = Mock.symbol;
     d.api.cuLaunchKernel = Mock.launch;
     const mod: C.Module = .{ .d = &d, .handle = null };
     const stream = C.Stream.borrowed(&d, null);
-    const layout = try family.utq_serve.servingLayout(2048, c.top_k, c.hidden, c.intermediate, c.vocab);
     const G = family.cuda_gpu.Gpu(C);
-    var u: G.UtqWeights = .{
-        .ranked = try mod.function("q4_route_ranked"),
-        .mix = try mod.function("utq_qwen4_mix"),
-        .store = store.*,
-        .kernels = try uc.Kernels.fromModule(&d, mod),
-        .x_rot = Mock.buffer(&d, 0x10000000, layout.x_rot_bytes),
-        .partial = Mock.buffer(&d, 0x20000000, layout.part_bytes),
-        .gate_buf = Mock.buffer(&d, 0x30000000, layout.gate_up_bytes),
-        .up_buf = Mock.buffer(&d, 0x40000000, layout.gate_up_bytes),
-        .inter_buf = Mock.buffer(&d, 0x50000000, layout.inter_bytes),
-        .slot_out = Mock.buffer(&d, 0x60000000, layout.slot_out_bytes),
-        .max_rows = 2048,
-        .hidden = c.hidden,
-        .intermediate = c.intermediate,
-    };
+    var u = try mockWeights(&d, mod, store, c, 2048);
+    const part_bytes = u.partial.len;
     for (0..c.layers) |layer| _ = try u.expertWeights(layer);
     for (cp.trellis.values()) |entry| {
         if (entry.kind != .dense) continue;
@@ -207,11 +215,11 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
     };
     const es = try u.expertWeights(0);
     const head_w = store.getDense("lm_head").?;
-    var exp_launches: u32 = 0;
+    var prompt_ragged: u32 = 0;
     var exp_ragged: u32 = 0;
     for (es) |expert| {
         const count = @popCount(expert.pair_mask);
-        exp_launches += count;
+        if (expert.e_rate_cb != 0) prompt_ragged += 1;
         if (expert.e_rate_cb != 0) exp_ragged += count;
     }
     // Prompt mode (in_verify=false): invariant Tensor Core tile/grouped paths across M=1..2048.
@@ -228,13 +236,13 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
         try u.projectInt8Gs64(stream, w, Mock.tensor(&d, rows, 8192, .bf16), Mock.tensor(&d, rows, 4, .bf16));
         try u.projectTrellis(stream, .{ .utq_name = @as(?[]const u8, "lm_head") }, x, Mock.tensor(&d, rows, c.vocab, .bf16));
         try u.routedExperts(stream, 0, x, Mock.tensor(&d, rows, c.experts, .bf16), gate, x, Mock.tensor(&d, rows, c.top_k, .i32), Mock.tensor(&d, rows, c.top_k, .bf16), x);
-        const head_deq = rows >= 64 and @as(usize, head_w.n) * @as(usize, head_w.k) * 2 <= u.slot_out.len;
+        const head_deq = rows >= 64 and 32 * @as(usize, head_w.k) * 2 <= u.slot_out.len;
         try t.expectEqual(@as(u32, 1), Mock.gs64);
         try t.expectEqual(@as(u32, 1), Mock.grouped);
-        try t.expectEqual(exp_launches + @as(u32, if (head_deq) 0 else 1), Mock.prefill);
+        try t.expectEqual(@as(u32, if (head_deq) 3 else 4), Mock.prefill);
         try t.expectEqual(@as(u32, 0), Mock.decode);
         try t.expectEqual(@as(u32, 0), Mock.reductions);
-        try t.expectEqual(exp_ragged, Mock.ragged);
+        try t.expectEqual(prompt_ragged, Mock.ragged);
         try t.expect(Mock.mapped);
     }
     // Decode/verify mode (in_verify=true): slabbed <=16-row decode kernels across M=1..128.
@@ -291,7 +299,7 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
     Mock.gs64 = 0;
     try t.expectError(error.ScratchCapacityExceeded, u.projectInt8Gs64(stream, w, Mock.tensor(&d, 16, 8192, .bf16), Mock.tensor(&d, 16, 4, .bf16)));
     try t.expectEqual(0, Mock.gs64);
-    u.partial.len = layout.part_bytes;
+    u.partial.len = part_bytes;
     w.scales.len -= 1;
     try t.expectError(error.InvalidAuxShape, u.projectInt8Gs64(stream, w, Mock.tensor(&d, 1, 8192, .bf16), Mock.tensor(&d, 1, 4, .bf16)));
 }
@@ -389,7 +397,7 @@ test "CUDA UTQ dense dispatch stays row-invariant across M=1..16" {
         Mock.resetFast();
         try kernels.fast.launchBf16PairM1(stream, 0x5000, 0x6000, 0x7000, 0x8000, 0x9000, 256, 1, 2048, rows, 256, 1);
         try t.expectEqual(@as(u32, 1), Mock.fast_bf16_pair);
-        try t.expectEqual(rows, Mock.fast_bf16_pair_gy);
+        try t.expectEqual((rows + 7) / 8, Mock.fast_bf16_pair_gy);
         Mock.resetFast();
         try kernels.fast.launchMoeGuSwigluM1(kernels.splitk_reduce_swiglu, stream, mw, mw, 0x5000, 0x6000, 0x7000, 0x8000, 0x9000, rows * 8, 8, 4);
         try kernels.fast.launchMoeDownRotM1(stream, md, 0x9000, 0x6000, 0xa000, rows * 8);
@@ -416,7 +424,7 @@ test "CUDA UTQ prefill suppresses BF16 HC row kernels and decode uses fixed slab
     var store = try Store.dryRun(a, &cp);
     defer store.deinit();
     const G = family.cuda_gpu.Gpu(C);
-    const u: G.UtqWeights = .{ .ranked = try mod.function("q4_route_ranked"), .mix = try mod.function("utq_qwen4_mix"), .store = store, .kernels = try uc.Kernels.fromModule(&d, mod), .x_rot = Mock.buffer(&d, 0x10000000, 128 * 4096 * 2), .partial = Mock.buffer(&d, 0x20000000, 8 * 248320 * 2 * 4), .gate_buf = Mock.buffer(&d, 0x30000000, 1 << 20), .up_buf = Mock.buffer(&d, 0x40000000, 1 << 20), .inter_buf = Mock.buffer(&d, 0x50000000, 1 << 20), .slot_out = Mock.buffer(&d, 0x60000000, 1 << 20), .max_rows = 128, .hidden = 4096, .intermediate = 512 };
+    const u: G.UtqWeights = .{ .ranked = try mod.function("q4_route_ranked"), .mix = try mod.function("utq_qwen4_mix"), .store = store, .kernels = try uc.Kernels.fromModule(&d, mod), .x_rot = Mock.buffer(&d, 0x10000000, 128 * 4096 * 2), .partial = Mock.buffer(&d, 0x20000000, 8 * 248320 * 2 * 4), .shared_rot = undefined, .shared_partial = undefined, .gate_buf = Mock.buffer(&d, 0x30000000, 1 << 20), .up_buf = Mock.buffer(&d, 0x40000000, 1 << 20), .inter_buf = Mock.buffer(&d, 0x50000000, 1 << 20), .slot_out = Mock.buffer(&d, 0x60000000, 1 << 20), .max_rows = 128, .hidden = 4096, .intermediate = 512 };
     const fn_stub = try mod.function("stub");
     var backend: family.cuda_storage.Backend(C) = undefined;
     backend.stream = stream;
@@ -455,7 +463,7 @@ test "CUDA UTQ prefill suppresses BF16 HC row kernels and decode uses fixed slab
     }
 }
 
-test "CUDA and Metal UTQ mixed tables validate and select two CUDA kernels per projection" {
+test "CUDA and Metal UTQ mixed tables validate and select one CUDA prefill grid per projection" {
     var cp: utq.plan.CheckpointPlan = undefined;
     cp.trellis = .empty;
     defer cp.trellis.deinit(a);
@@ -536,25 +544,11 @@ test "CUDA and Metal UTQ mixed tables validate and select two CUDA kernels per p
         d.api.cuModuleGetFunction = Mock.symbol;
         d.api.cuLaunchKernel = Mock.launch;
         const mod: C.Module = .{ .d = &d, .handle = null };
-        const layout = try family.utq_serve.servingLayout(16, c.top_k, c.hidden, c.intermediate, c.vocab);
         var zero_store = try Store.dryRun(a, &cp);
         defer zero_store.deinit();
+        var u = try mockWeights(&d, mod, &zero_store, &c, 16);
+        try Mock.checkOverlap(&d, &c, &u);
         zero_store.weights.getPtr(names[0]).?.weight.pair_mask = 0;
-        var u: family.cuda_gpu.Gpu(C).UtqWeights = .{
-            .ranked = try mod.function("q4_route_ranked"),
-            .mix = try mod.function("utq_qwen4_mix"),
-            .store = zero_store,
-            .kernels = try uc.Kernels.fromModule(&d, mod),
-            .x_rot = Mock.buffer(&d, 0x10000000, layout.x_rot_bytes),
-            .partial = Mock.buffer(&d, 0x20000000, layout.part_bytes),
-            .gate_buf = Mock.buffer(&d, 0x30000000, layout.gate_up_bytes),
-            .up_buf = Mock.buffer(&d, 0x40000000, layout.gate_up_bytes),
-            .inter_buf = Mock.buffer(&d, 0x50000000, layout.inter_bytes),
-            .slot_out = Mock.buffer(&d, 0x60000000, layout.slot_out_bytes),
-            .max_rows = 16,
-            .hidden = c.hidden,
-            .intermediate = c.intermediate,
-        };
         const x = Mock.tensor(&d, 1, c.hidden, .bf16);
         try t.expectError(error.InvalidUtqDispatch, u.routedExperts(C.Stream.borrowed(&d, null), 0, x, Mock.tensor(&d, 1, c.experts, .bf16), Mock.tensor(&d, 1, 1, .bf16), x, Mock.tensor(&d, 1, c.top_k, .i32), Mock.tensor(&d, 1, c.top_k, .bf16), x));
     }
