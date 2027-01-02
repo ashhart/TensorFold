@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Add bounded Vulkan Qwen4 NVFP4 expert pool over shared slabs with standalone admission
+
 Strip load-time online lossy requantization on XPU and fail closed on Flash Next online MXFP8 head conversion.
 
 Bound resumed benchmark cache hits by recorded usage and tokenizer prompt lengths
