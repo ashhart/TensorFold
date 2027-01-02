@@ -185,14 +185,16 @@ MXFP8), that release's tensors without the routed experts, and the routed expert
 whether or not their files are marked A8. Beside the MXFP8 release, an input turned by its matrix's signs and Hadamard
 blocks is rounded once to FP16 for the tensor cores, as EXL3's is, and the sums are FP32. Beside the BF16 release it
 stays FP32, which reads a prompt more slowly. `o_proj_L*.tffp6` files, which take their inputs in 8 bits, are not
-read: `o_proj` comes from the release's own tensors, which the folder keeps.
+read: `o_proj` comes from a `proj_L*.tffp6` file, or from the release's own tensors, which the folder keeps.
 
 `proj_L00.tffp6` to `proj_L78.tffp6` may hold some of their layer's own matrices as TFQ v6 at 6 bits, under the
 checkpoint's names: `q_a`, `kv_a`, `q_b` and `o_proj`, the indexer's `wq_b`, the shared expert's three, and the dense
 MLP's in layers 0 to 2. They take BF16 inputs as the experts do, also from a file marked A8. A matrix that a layer's
-file does not hold comes from the release's tensors, which the folder keeps. Two that the engine stacks, `q_a` with
-`kv_a` and a gate with its up, come from the file together or not at all: with one of them alone the layer is refused.
-The indexer's `wk` is always the release's.
+file does not hold comes from the release's tensors, which the folder keeps, and one that it holds has the rows and
+columns of the release's. `q_a` with `kv_a`, a gate with its up, a dense MLP's three and the two halves of `kv_b` come
+from the file together or not at all: with a part of them the layer is refused. So is a file that holds any other
+name, or another layer's. The indexer's `wk` is always the release's. Only GLM-5.4 beside its MXFP8 release reads these
+files: any other folder of TFQ v6 experts that holds one is refused.
 
 `kv_b` lies in such a file as two matrices, so that every head begins a 128x128 block. `kv_b_proj.keys` is 512 rows by
 256 columns a head: that head's 192 key rows, transposed, and 64 zeros. `kv_b_proj.values` is 256 rows a head by 512
