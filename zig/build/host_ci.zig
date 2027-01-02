@@ -179,6 +179,7 @@ const linux_hip = [_][]const u8{
     "test-muse-glimmer-vision-contract-host",
     "test-muse-glimmer-vision-hip-host",
     "test-native-hip-host",
+    "test-nemochonk-hip-host",
     "test-qwen-hip-formats-host",
     "test-qwen-vision-contract-host",
     "test-qwen-vision-hip-host",

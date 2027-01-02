@@ -210,4 +210,5 @@ NOT_READ: dict[str, str] = {
         "OECP_ERR_VOCAB_MISMATCH")},
     **{n: "a Gemini v1beta REST API error status or finishReason wire literal, not an env var" for n in (
         "INVALID_ARGUMENT", "MAX_TOKENS", "NOT_FOUND", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED")},
+    "NORMALIZED_SIGMOID": "a NemoChonk params.json moe.renorm_strategy value, not an env var",
 }
