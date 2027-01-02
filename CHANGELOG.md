@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda: wire GB10 WFE waits and eliminate DSV4.1 greedy pinned double-copy
+
 Add bounded Vulkan Qwen4 NVFP4 expert pool over shared slabs with standalone admission
 
 cuda(exl3_quant): wire Hopper and Blackwell PDL across all 23 EXL3 quantizer kernels
