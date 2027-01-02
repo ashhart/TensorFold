@@ -116,6 +116,27 @@ __device__ __forceinline__ MxMatrix matrix(ExpertPtrs e) {
     return First ? MxMatrix{e.w1p, e.w1s} : MxMatrix{e.w2p, e.w2s};
 }
 
+template <bool First, unsigned Rows>
+__device__ __forceinline__ void grouped(const Bf16* x, MxRow w, DecodeGroup group, Bf16* y,
+                                         size_t col, unsigned lane, float scale) {
+    constexpr unsigned K = First ? 768 : 4096, N = First ? 4096 : 768;
+    constexpr unsigned width = First ? 8 : 32;
+    const Bf16* inputs[Rows];
+#pragma unroll
+    for (unsigned i = 0; i < Rows; ++i) {
+        const size_t p = group.at(i);
+        inputs[i] = x + (First ? p / 10 : p) * K;
+    }
+    float acc[Rows]{};
+    w.batch<width, K>(inputs, lane, acc);
+    // Finish all lane exchanges before any lane exits or writes an activation.
+#pragma unroll
+    for (unsigned i = 0; i < Rows; ++i) acc[i] = wave_sum<width>(acc[i]);
+    if (lane != 0) return;
+#pragma unroll
+    for (unsigned i = 0; i < Rows; ++i) store(y + size_t(group.at(i)) * N + col, acc[i], scale);
+}
+
 template <bool First>
 __device__ __forceinline__ void decode(const Bf16* x, const ExpertPtrs* table, const uint32_t* ids,
                                        Bf16* y, XpArgs a) {
@@ -131,39 +152,28 @@ __device__ __forceinline__ void decode(const Bf16* x, const ExpertPtrs* table, c
     }
     constexpr unsigned K = First ? 768 : 4096;
     const bool checkpoint = a.K == K && a.N == (First ? 4096 : 768) && a.topk == 10;
-    DecodePair pair{uint32_t(p)};
+    DecodeGroup group{uint32_t(p)};
     // The checkpoint shape guarantees a full wave for each ballot over 32 verify pairs.
-    if (checkpoint && a.rows >= 2 && a.rows <= 8) {
+    if (checkpoint && a.rows >= 2 && a.rows <= 16) {
         for (unsigned base = 0; base < a.rows * 10; base += 32) {
             const unsigned i = base + (threadIdx.x & 31);
             const unsigned mask = tf::subwave_ballot(i < a.rows * 10 && ids[i] == id);
-            if (pair.visit(base, mask)) break;
+            if (group.visit(base, mask)) break;
         }
-        if (pair.other == nowhere) return;
+        if (!group.count) return;
     }
     const MxRow w = matrix<First>(table[id]).row(col, a.K);
-    const Bf16* input = x + (First ? p / a.topk : p) * a.K;
     const float scale = First ? a.clamp_scale : 0.0f;
-    if (pair.other == p) {
-        float acc[1]{};
-        if (!First && checkpoint) {
-            const Bf16* inputs[] = {input};
-            w.batch<width, K>(inputs, lane, acc);
-        } else acc[0] = w.partial<width>(input, a.K, lane);
-        const float dot = wave_sum<width>(acc[0]);
+    if (!checkpoint) {
+        const Bf16* input = x + (First ? p / a.topk : p) * a.K;
+        const float dot = wave_sum<width>(w.partial<width>(input, a.K, lane));
         if (lane == 0) store(y + p * a.N + col, dot, scale);
         return;
     }
-    const size_t other = pair.other;
-    const Bf16* inputs[] = {input, x + (First ? other / 10 : other) * K};
-    float acc[2]{};
-    w.batch<width, K>(inputs, lane, acc);
-    const float a0 = wave_sum<width>(acc[0]);
-    const float a1 = wave_sum<width>(acc[1]);
-    if (lane == 0) {
-        store(y + p * a.N + col, a0, scale);
-        store(y + other * a.N + col, a1, scale);
-    }
+    if (group.count == 1) return grouped<First, 1>(x, w, group, y, col, lane, scale);
+    if (group.count == 2) return grouped<First, 2>(x, w, group, y, col, lane, scale);
+    if (group.count == 3) return grouped<First, 3>(x, w, group, y, col, lane, scale);
+    grouped<First, 4>(x, w, group, y, col, lane, scale);
 }
 
 template <bool First>

@@ -15,6 +15,27 @@ const snap = @import("snap.zig");
 const Stream = lanes.Stream;
 const words = (c.vocab + 31) / 32;
 
+/// Skip a vector only when no element beats the running winner. Resolve every contender in token order.
+fn greedy(logits: []const f32) u32 {
+    const n = 16;
+    const V = @Vector(n, f32);
+    var best: f32 = -std.math.inf(f32);
+    var id: u32 = 0;
+    var start: usize = 0;
+    while (start + n <= logits.len) : (start += n) {
+        const v: V = logits[start..][0..n].*;
+        if (!@reduce(.Or, v > @as(V, @splat(best)))) continue;
+        const pick = lanes.gpu_full.greedy(logits[start..][0..n]);
+        id = @intCast(start + pick);
+        best = logits[id];
+    }
+    if (start < logits.len) {
+        const i = start + lanes.gpu_full.greedy(logits[start..]);
+        if (logits[i] > best) return @intCast(i);
+    }
+    return id;
+}
+
 const Verify = struct {
     start: u32 = 0,
     first: usize = 0,
@@ -111,6 +132,7 @@ pub const Hip = struct {
             .verify = verify,
             .keep = keep,
             .draft = draft,
+            .tree = treeFn,
             .held = held,
             .release = release,
         } };
@@ -272,6 +294,7 @@ pub const Hip = struct {
 
     fn draw(h: *Hip, s: *Stream, logits: []const f32, position: u64, mask: []const u32) !u32 {
         if (mask.len != 0 and mask.len != words) return error.InvalidMask;
+        if (mask.len == 0 and lanes.gpu_full.activeSampling(s.sampling) == null) return greedy(logits);
         return lanes.gpu_full.sampleGreedyHost(f32, h.e.gpa, logits, h.values, s.sampling, null, position, mask);
     }
 
@@ -429,8 +452,15 @@ pub const Hip = struct {
                 id[0] = try h.token(feed);
                 break :blk &id;
             } else r.follow;
-            try slot.head.draft(h.e, slot, r, ids, h.next_logits);
+            const lone = requests.len == 1 and for (h.slots) |*other| {
+                if (other != slot and other.owner != null) break false;
+            } else true;
+            try slot.head.draft(h.e, slot, r, ids, h.next_logits, lone);
         }
+    }
+
+    fn treeFn(ptr: *anyopaque, s: *Stream, gpa: std.mem.Allocator) !?lanes.stream.Held {
+        return (try of(ptr).find(s)).head.tree(gpa);
     }
 
     fn held(ptr: *anyopaque, s: *Stream, out: []u32) !void {
@@ -438,3 +468,23 @@ pub const Hip = struct {
         try slot.head.copy(out);
     }
 };
+
+test "vector greedy scanning keeps the exact first winner, including nonfinite inputs and tails" {
+    const t = std.testing;
+    const inf = std.math.inf(f32);
+    var values: [291]f32 = @splat(-inf);
+    for ([_]f32{ std.math.nan(f32), -0.0, 0.0, 3.125, inf }) |v| {
+        for (0..values.len) |at| {
+            @memset(&values, -inf);
+            values[at / 2] = v;
+            values[at] = v;
+            const row = values[0 .. at + 1];
+            try t.expectEqual(lanes.gpu_full.greedy(row), greedy(row));
+        }
+    }
+    var prng = std.Random.DefaultPrng.init(37);
+    for (0..32) |_| {
+        for (&values) |*v| v.* = @bitCast(prng.random().int(u32));
+        try t.expectEqual(lanes.gpu_full.greedy(&values), greedy(&values));
+    }
+}

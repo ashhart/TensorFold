@@ -93,6 +93,18 @@ TF_NC_INLINE T load(const void* p) {
     return value;
 }
 
+// Stream each decode weight once. Keep the much smaller activation rows cacheable.
+template <class T>
+TF_NC_INLINE T stream128(const void* p) {
+    static_assert(sizeof(T) == 16);
+#if defined(__HIP_DEVICE_COMPILE__)
+    using Vec = uint32_t __attribute__((ext_vector_type(4), aligned(1), may_alias));
+    return __builtin_bit_cast(T, __builtin_nontemporal_load(static_cast<const Vec*>(p)));
+#else
+    return load<T>(p);
+#endif
+}
+
 struct Pack8 { Bf16 v[8]; };
 struct Frag16 { Bf16 v[16]; };
 struct Codes32 { uint32_t v[4]; };
@@ -208,10 +220,9 @@ TF_NC_INLINE unsigned xor_mask(unsigned step) {
     return Width == 8 ? 1u << step : 16u >> step;
 }
 
-// Match adjacent occurrences of one expert in token/rank order. A singleton points to
-// itself. The second grid row of a pair returns nowhere and never writes an output.
-struct DecodePair {
-    uint32_t p, other = p, rank = 0;
+// Every fourth hit owns up to three following pairs. Each index of the 16 x 10 verify table fits in one byte.
+struct DecodeGroup {
+    uint32_t p, rank = 0, count = 1, followers = 0;
 
     TF_NC_INLINE bool visit(uint32_t base, uint32_t mask) {
         if (base + 32 <= p) {
@@ -220,15 +231,22 @@ struct DecodePair {
         }
         if (base <= p) {
             const uint32_t bit = 1u << (p - base);
-            if ((rank + __builtin_popcount(mask & (bit - 1))) & 1) {
-                other = nowhere;
+            if ((rank + __builtin_popcount(mask & (bit - 1))) % 4) {
+                count = 0;
                 return true;
             }
             mask &= ~(bit | (bit - 1));
         }
-        if (!mask) return false;
-        other = base + __builtin_ctz(mask);
-        return true;
+        while (mask) {
+            followers |= (base + __builtin_ctz(mask)) << (8 * (count - 1));
+            if (++count == 4) return true;
+            mask &= mask - 1;
+        }
+        return false;
+    }
+
+    TF_NC_INLINE unsigned at(unsigned i) const {
+        return i == 0 ? p : (followers >> (8 * (i - 1))) & 255;
     }
 };
 
@@ -291,7 +309,7 @@ struct MxRow {
 #pragma unroll
         for (unsigned u = 0; u < count; ++u) {
             const unsigned g = lane + u * Width;
-            q[u] = load<Codes32>(packed + g * 16);
+            q[u] = stream128<Codes32>(packed + g * 16);
             scale[u] = e8m0(scales[g]);
         }
 #pragma unroll
@@ -361,7 +379,7 @@ struct DenseRow {
 #pragma unroll
             for (unsigned j = 0; j < Packs; ++j) {
                 const size_t off = i + j * Width * 8;
-                b[j] = load<Pack8>(w + off);
+                b[j] = stream128<Pack8>(w + off);
 #pragma unroll
                 for (unsigned r = 0; r < Rows; ++r) a[j][r] = load<Pack8>(src[r] + off);
             }
@@ -386,9 +404,11 @@ struct DenseRow {
                             unsigned count, float (&acc)[Rows]) const {
         if constexpr (Rows == 1) {
             if (k % (Width * 64) == 0) return accumulate<Width, 8>(x, k, lane, stride, count, acc);
+        }
+        if constexpr (Rows <= 2) {
             if (k % (Width * 32) == 0) return accumulate<Width, 4>(x, k, lane, stride, count, acc);
         }
-        if constexpr (Rows <= 4) {
+        if constexpr (Rows <= 8) {
             if (k % (Width * 16) == 0) return accumulate<Width, 2>(x, k, lane, stride, count, acc);
         }
         if (k % (Width * 8) == 0) return accumulate<Width, 1>(x, k, lane, stride, count, acc);

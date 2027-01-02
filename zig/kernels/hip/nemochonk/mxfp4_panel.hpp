@@ -40,18 +40,25 @@ struct MxPanel {
         const unsigned offset = blockIdx.x * 128;
         const auto w0 = w.row(offset + row, K);
         const auto w1 = w.row(offset + row + 64, K);
-        rocm::f32x8 acc0{}, acc1{};
-#pragma unroll 1
-        for (unsigned g = 0; g < K / 32; g += 4) {
-            const auto q0 = load<Codes32>(w0.packed + (g + stripe) * 16);
-            const auto q1 = load<Codes32>(w1.packed + (g + stripe) * 16);
-            const unsigned exponents = load<uint32_t>(w.row(offset + col, K).scales + g);
-            Word a[2];
+        const auto scales = w.row(offset + col, K).scales;
+        Codes32 q0, q1;
+        uint32_t exponents;
+        Word a[2];
+        auto fetch = [&](unsigned g) {
+            q0 = load<Codes32>(w0.packed + (g + stripe) * 16);
+            q1 = load<Codes32>(w1.packed + (g + stripe) * 16);
+            exponents = load<uint32_t>(scales + g);
 #pragma unroll
             for (unsigned j = 0; j < 2; ++j) {
                 const unsigned r = tid / 16 + j * 16;
-                a[j] = load<Word>(x + (pair ? r : r & 15) * K + g * 32 + (tid & 15) * 8);
+                if (j == 0 || pair) a[j] = load<Word>(x + r * K + g * 32 + (tid & 15) * 8);
             }
+        };
+        fetch(0);
+        rocm::f32x8 acc0{}, acc1{};
+#pragma unroll 1
+        for (unsigned g = 0; g < K / 32; g += 4) {
+            const unsigned current = exponents;
             if (g) panel_sync();
             const unsigned bank = stripe ^ ((row >> 1) & 3);
             s.codes[row][bank] = q0;
@@ -59,14 +66,16 @@ struct MxPanel {
 #pragma unroll
             for (unsigned j = 0; j < 2; ++j) {
                 const unsigned r = tid / 16 + j * 16;
-                s.x[r][(tid & 15) ^ ((r >> 1) & 3)] = a[j];
+                if (j == 0 || pair) s.x[r][(tid & 15) ^ ((r >> 1) & 3)] = a[j];
             }
             panel_sync();
-#pragma unroll 1
+            // The current stripe is in LDS. Fetch the following one while the waves accumulate this stripe.
+            if (g + 4 < K / 32) fetch(g + 4);
+#pragma unroll
             for (unsigned j = 0; j < 4; ++j) {
                 const unsigned idx = j ^ ((col >> 1) & 3);
                 const auto codes = s.codes[col][idx];
-                const auto levels = mx_levels(uint8_t(exponents >> (j * 8)));
+                const auto levels = mx_levels(uint8_t(current >> (j * 8)));
 #pragma unroll
                 for (unsigned i = 0; i < 2; ++i) {
                     if (i) __builtin_amdgcn_sched_barrier(0);
@@ -76,7 +85,7 @@ struct MxPanel {
                         __builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7));
                     const unsigned z = j * 4 + 2 * i;
                     acc0 = rocm::WmmaBF16::mma(s.fragment(lane, z), b, acc0);
-                    acc1 = rocm::WmmaBF16::mma(s.fragment(lane + 16, z), b, acc1);
+                    if (pair) acc1 = rocm::WmmaBF16::mma(s.fragment(lane + 16, z), b, acc1);
                 }
             }
         }

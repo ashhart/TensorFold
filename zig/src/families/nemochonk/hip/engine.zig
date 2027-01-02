@@ -200,19 +200,37 @@ pub const Engine = struct {
 
     /// Committed pairs and lookahead use the same path. Only the caller advances the committed MTP cursor.
     pub fn predict(e: *Engine, slot: u32, start: u32, ids: []const u32, h_in: u64, score: bool) !void {
-        const mtp = e.work.layout.mtp orelse return error.MissingNemochonkMtp;
         if (slot >= e.cache.layout.streams or start >= e.context() or ids.len == 0 or ids.len > e.context() - start)
             return error.ContextFull;
-        try tokens(ids);
-        const n: u32 = @intCast(ids.len);
-        const r: plan.Round = .{ .rows = n, .active_keys = start + n, .nseg = 1, .chunk = null };
-        try e.work.layout.checkRound(r, @intFromBool(score));
+        if (ids.len > e.work.layout.rows) return error.InvalidRound;
         var mr: [plan.prompt_rows]abi.DsaRow = undefined;
-        for (mr[0..n], 0..) |*row, i| row.* = .{ .slot = slot, .pos = start + @as(u32, @intCast(i)) };
+        for (mr[0..ids.len], 0..) |*row, i| row.* = .{ .slot = slot, .pos = start + @as(u32, @intCast(i)) };
+        try e.mtpPass(ids, mr[0..ids.len], h_in, score, 0);
+    }
+
+    /// The uncommitted draft KV tail is an append-only tree. Siblings never read each other.
+    pub fn branch(e: *Engine, row: abi.DsaRow, id: u32, h_in: u64, output_row: u32) !void {
+        if (row.slot >= e.cache.layout.streams or row.pos >= e.context() or row.pos < row.base_pos)
+            return error.ContextFull;
+        const i = row.pos - row.base_pos;
+        if (i >= abi.log_rows or row.anc_mask >> @intCast(i) != 1) return error.InvalidTree;
+        try e.mtpPass(&.{id}, &.{row}, h_in, true, output_row);
+    }
+
+    fn mtpPass(e: *Engine, ids: []const u32, mr: []const abi.DsaRow, h_in: u64, score: bool, output_row: u32) !void {
+        const mtp = e.work.layout.mtp orelse return error.MissingNemochonkMtp;
+        try tokens(ids);
+        const r: plan.Round = .{
+            .rows = @intCast(ids.len),
+            .active_keys = mr[mr.len - 1].pos + 1,
+            .nseg = 1,
+            .chunk = null,
+        };
+        try e.work.layout.checkRound(r, @intFromBool(score));
         try e.work.storage.device.upload(mtp.sync_ids.off, bytes(ids));
-        try e.work.storage.device.upload(mtp.mrows.off, bytes(mr[0..n]));
+        try e.work.storage.device.upload(mtp.mrows.off, bytes(mr));
         errdefer e.stream.synchronize() catch {};
-        try e.pass().mtp(r, h_in, score);
+        try e.pass().mtp(r, h_in, score, output_row);
         try e.stream.synchronize();
     }
 
@@ -250,41 +268,109 @@ pub const Engine = struct {
         const buf = try e.gpa.alloc(f32, c.vocab * @as(usize, e.rows()));
         defer e.gpa.free(buf);
         var timer: Timer = .{ .e = e, .logits = buf };
-        const width = @min(e.depth + 1, e.context(), e.rows());
+        const limit = if (e.depth == @import("mtp.zig").max_depth) abi.log_rows else e.depth + 1;
+        const width = @min(limit, e.context(), e.rows());
         const capacity = if (e.context() < serve.costs.window) width else e.rows();
+        timer.prices = try windowPrices(&timer, width);
         try serve.costs.forwards(&timer, width, e.cache.layout.streams, capacity, &e.costs);
-        e.costs.step_ms = try serve.costs.mean(&timer, Timer.head);
+        e.costs.step_ms = timer.prices[0];
         for (0..e.cache.layout.streams) |i| try e.cache.reset(@intCast(i));
     }
 };
+
+fn priceMs(samples: []u64) f64 {
+    // A single host stall can exceed the cost of the entire next window. Price the middle observed pass.
+    std.mem.sort(u64, samples, {}, std.sort.asc(u64));
+    return @as(f64, @floatFromInt(samples[samples.len / 2])) / 1e6;
+}
+
+test "tree pricing ignores isolated slow calibration passes instead of pruning a whole width" {
+    var five = [_]u64{ 141_990_000, 256_050_000, 63_150_000, 63_330_000, 63_150_000 };
+    try std.testing.expectEqual(@as(f64, 63.33), priceMs(&five));
+    var three = [_]u64{ 85_000_000, 355_000_000, 83_000_000 };
+    try std.testing.expectEqual(@as(f64, 85.0), priceMs(&three));
+}
+
+test "a burst spanning consecutive launches cannot turn a three-row verify into the slowest width" {
+    const Probe = struct {
+        passes: usize = 0,
+
+        fn elapsed(p: *@This(), widths: []const usize) !u64 {
+            if (widths.len == 0) return 1_900_000;
+            p.passes += 1;
+            // Width three used to occupy passes 17 to 24, including all five of its samples.
+            if (p.passes >= 19 and p.passes <= 24) return 176_516_269;
+            return (40 + 5 * widths[0]) * 1_000_000;
+        }
+    };
+    var p: Probe = .{};
+    const prices = try windowPrices(&p, abi.log_rows);
+    try std.testing.expectEqual(@as(f64, 1.9), prices[0]);
+    for (prices[1..], 1..) |ms, n| try std.testing.expectEqual(@as(f64, @floatFromInt(40 + 5 * n)), ms);
+}
+
+const Prices = [abi.log_rows + 1]f64;
+
+/// Space samples of each width a sweep apart so a burst of slow launches cannot skew a whole window's median.
+fn windowPrices(t: anytype, width: usize) !Prices {
+    const warm = serve.costs.warm;
+    var samples: [abi.log_rows + 1][serve.costs.reps]u64 = undefined;
+    for (0..warm + serve.costs.reps) |i| {
+        for (1..width + 1) |n| {
+            if (i + serve.costs.runs(n).warm < warm) continue;
+            const ns = try t.elapsed(&.{n});
+            if (i >= warm) samples[n][i - warm] = ns;
+        }
+        // Entry zero prices a draft step after the target forward has written its hidden rows.
+        const step = try t.elapsed(&.{});
+        if (i >= warm) samples[0][i - warm] = step;
+    }
+    var prices: Prices = @splat(0);
+    for (0..width + 1) |n| prices[n] = priceMs(&samples[n]);
+    return prices;
+}
 
 /// Calibrate with the actual full-vocabulary verify batches and draft transfer width.
 const Timer = struct {
     e: *Engine,
     logits: []f32,
+    prices: Prices = @splat(0),
 
+    /// Reuse a lone window's price for an identical shared shape. Time the remaining shapes separately.
     pub fn time(t: *Timer, widths: []const usize) !f64 {
+        if (widths.len == 1 and t.prices[widths[0]] > 0) return t.prices[widths[0]];
+        var total: usize = 0;
+        for (widths) |n| total += n;
+        const laps = serve.costs.runs(total);
+        const reps = @max(3, laps.reps);
+        var samples: [@max(3, serve.costs.reps)]u64 = undefined;
+        for (0..laps.warm + reps) |i| {
+            const ns = try t.elapsed(widths);
+            if (i >= laps.warm) samples[i - laps.warm] = ns;
+        }
+        return priceMs(samples[0..reps]);
+    }
+
+    /// Include the transfer used at inference in both the target and draft prices.
+    fn elapsed(t: *Timer, widths: []const usize) !u64 {
         var segments: [c.max_streams]plan.Segment = undefined;
-        var ids: [abi.log_rows]u32 = @splat(1);
+        // Repeating a token in every row underprices expert reads for distinct speculative branches.
+        var ids: [abi.log_rows]u32 = undefined;
+        for (&ids, 0..) |*id, i| id.* = @intCast(1 + i * 3079);
         var total: usize = 0;
         for (widths, 0..) |n, slot| {
             segments[slot] = .{ .slot = @intCast(slot), .rows = @intCast(n), .commit = false };
             total += n;
         }
-        const laps = serve.costs.runs(total);
-        var spent: u64 = 0;
-        for (0..laps.warm + laps.reps) |i| {
-            const start = serve.backend.nowNs();
+        const start = serve.backend.nowNs();
+        if (widths.len == 0) {
+            try t.e.predict(0, 0, &.{1}, try t.e.work.ref(.h_final), true);
+            _ = try t.e.readDraft(t.logits);
+        } else {
             try t.e.target(segments[0..widths.len], ids[0..total], null, @intCast(total));
             try t.e.readLogits(t.logits[0 .. total * c.vocab]);
-            if (i >= laps.warm) spent += serve.backend.nowNs() - start;
         }
-        return @as(f64, @floatFromInt(spent)) / @as(f64, @floatFromInt(laps.reps)) / 1e6;
-    }
-
-    fn head(t: *Timer) anyerror!void {
-        try t.e.predict(0, 0, &.{1}, try t.e.work.ref(.h_final), true);
-        _ = try t.e.readDraft(t.logits);
+        return serve.backend.nowNs() - start;
     }
 };
 

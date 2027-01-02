@@ -25,8 +25,9 @@ const Source = struct {
     }
 };
 
-const Trace = struct {
+pub const Trace = struct {
     calls: [std.enums.values(Kernel).len]usize = @splat(0),
+    consumers: @import("tree_test.zig").Consumers = .{},
     lm_input: u64 = 0,
     lm_rows: u32 = 0,
     shortcut: usize = 0,
@@ -40,9 +41,9 @@ const Trace = struct {
     last_segment: abi.GdpSeg = undefined,
     last_mrow: abi.DsaRow = undefined,
 
-    var trace: Trace = .{};
+    pub var trace: Trace = .{};
 
-    fn count(k: Kernel) usize {
+    pub fn count(k: Kernel) usize {
         return trace.calls[@backingInt(k)];
     }
 
@@ -51,7 +52,7 @@ const Trace = struct {
         return 0;
     }
 
-    fn arg(comptime T: type, ptr: ?*anyopaque) T {
+    pub fn arg(comptime T: type, ptr: ?*anyopaque) T {
         return @as(*align(1) const T, @ptrCast(ptr.?)).*;
     }
 
@@ -72,6 +73,7 @@ const Trace = struct {
         const k: Kernel = @fromBackingInt(@intCast(@intFromPtr(f) - 1));
         if (k.threads() != bx or gx == 0 or gy == 0) return 1;
         trace.calls[@backingInt(k)] += 1;
+        trace.consumers.record(k, gx, a);
         switch (k) {
             .nc_embed_wide => {
                 const ids: [*]const u32 = @ptrFromInt(arg(u64, a[0]));
@@ -159,7 +161,7 @@ test "full target decode, sparse prompt and MTP use the bound blocks and exact h
     try eq(40, Trace.count(.nc_wide_write));
     try eq(1, Trace.trace.lm_rows);
     try eq(try work.ref(.h_final), Trace.trace.lm_input);
-    try p.mtp(one, try work.ref(.h_final), true);
+    try p.mtp(one, try work.ref(.h_final), true, 0);
     try eq(9, Trace.count(.tf_nc_dsa_mqa_merge));
     try eq(29, Trace.count(.nc_router_topk));
     try eq(2, Trace.trace.mtp_add);
@@ -179,6 +181,15 @@ test "full target decode, sparse prompt and MTP use the bound blocks and exact h
     try eq(28, Trace.count(.nc_route_plan));
     try eq(try work.ref(.h_final) + 47 * c.hidden * 2, Trace.trace.lm_input);
 
+    // Syncing the prompt must publish the same four cache inputs without reading them back as queries.
+    Trace.trace = .{};
+    try p.mtp(many, try work.ref(.h_final), false, 0);
+    try eq(1, Trace.count(.tf_nc_dsa_kv_ix_write));
+    try eq(4, Trace.count(.nc_dense_bf16_wmma));
+    try eq(0, Trace.count(.tf_nc_dsa_ix_scores) + Trace.count(.tf_nc_dsa_mqa_prefill));
+    try eq(0, Trace.count(.nc_router_topk) + Trace.count(.nc_lm_head));
+    try @import("tree_test.zig").checkTail(p);
+
     // Every router projection has two whole WMMA fragments and a 15-row GEMV tail.
     Trace.trace = .{};
     const edge = try host.plan.round(cache.streams[0..1], 4096, &.{.{ .slot = 0, .rows = 47 }}, &gs, &mr);
@@ -193,7 +204,7 @@ const Engine = @import("engine.zig").Engine;
 const Hip = @import("lanes.zig").Hip;
 const alloc = std.testing.allocator;
 
-fn fixture(e: *Engine, depth: u32) !*Hip {
+pub fn fixture(e: *Engine, depth: u32) !*Hip {
     e.* = undefined;
     e.gpa = alloc;
     Trace.install(&e.driver, &e.ops);
@@ -217,7 +228,7 @@ fn fixture(e: *Engine, depth: u32) !*Hip {
     return Hip.init(e);
 }
 
-fn finish(h: *Hip) void {
+pub fn finish(h: *Hip) void {
     const e = h.e;
     h.deinit();
     e.work.deinit();
@@ -372,6 +383,10 @@ test "shared verify drafts before keep, bounds every window before launching, an
 
 const prefix_test = @import("prefix_test.zig");
 
+test {
+    _ = @import("tree_test.zig");
+}
+
 test "a repeat snapshot can serve a sibling but cannot split a longer cold batch" {
     var e: Engine = undefined;
     const h = try fixture(&e, 3);
@@ -454,7 +469,7 @@ test "the lane scheduler completes two live streams under target-only and measur
         defer finish(h);
         if (depth > 0) {
             try e.calibrate();
-            try eq(4, e.costs.windows);
+            try eq(abi.log_rows, e.costs.windows);
             try expect(e.costs.shareds != 0 and e.costs.step_ms > 0);
             try eq(0, e.cache.streams[0].pos);
         }

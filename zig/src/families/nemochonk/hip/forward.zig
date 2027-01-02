@@ -45,9 +45,9 @@ pub const Pass = struct {
         try p.project(x, m.data, y, m.args(rows), false);
     }
 
-    fn concat(p: Pass, mats: []const inv.Matrix, y: u64, rows: u32) !void {
+    fn concat(p: Pass, mats: []const inv.Matrix, y: u64, rows: u32, first: usize) !void {
         const x = try p.work.ref(.x_mixer);
-        for (mats, 0..) |m, i| {
+        for (mats[first..], first..) |m, i| {
             const proj = try inv.projection(mats, i, rows);
             try p.project(x, m.data, y + proj.offset, proj.args, false);
         }
@@ -60,7 +60,7 @@ pub const Pass = struct {
         const tmp = try sc.ref(.gdp_work);
         const state = try p.cache.layout.gdpState(index, p.cache.base, tmp);
         const s = p.stream;
-        try p.concat(&g.qkvg, x, r.rows);
+        try p.concat(&g.qkvg, x, r.rows, 0);
         if (p.matrix and r.chunk != null) {
             const a = r.chunk.?.args;
             const grid = Grid.gdpChunk(a.nc);
@@ -75,9 +75,8 @@ pub const Pass = struct {
         try p.dense(y, g.wo, try sc.ref(.m_out), r.rows);
     }
 
-    fn selectKeys(p: Pass, d: host.plan.Dsa, w: *const inv.Dsa, cache: abi.DsaState, mr: u64) !void {
+    fn selectKeys(p: Pass, d: host.plan.Dsa, w: *const inv.Dsa, cache: abi.DsaState, mr: u64, x: u64) !void {
         const sc = p.work;
-        const x = try sc.ref(.x_mixer);
         const qn = try sc.ref(.ix_qn);
         try p.ops.run(.tf_layer_norm_bf16, p.stream, Grid.row(d.args.rows), .{
             x, w.q_input_norm_w, w.q_input_norm_b, qn, c.hidden, 1e-6,
@@ -90,29 +89,36 @@ pub const Pass = struct {
         }
     }
 
-    fn dsa(p: Pass, r: Round, index: u32, w: *const inv.Dsa, mr: u64) !void {
+    /// Write every KV and index key. Only the suffix at first needs attention; null publishes keys alone.
+    fn dsa(p: Pass, r: Round, index: u32, w: *const inv.Dsa, rows: u64, first: ?u32) !void {
         const sc = p.work;
         const s = p.stream;
-        const x = try sc.ref(.dsa_qkv);
+        const qkv = try sc.ref(.dsa_qkv);
+        const cache = try p.cache.layout.dsaState(index, p.cache.base);
+        var d = try r.dsa(cache.slot_keys, p.matrix);
+        try p.concat(&w.qkv, qkv, r.rows, @intFromBool(first == null));
+        try p.ops.run(.tf_nc_dsa_kv_ix_write, s, Grid.row(r.rows), .{
+            qkv, cache.kv, w.k_norm_w, w.k_norm_b, cache.ix, rows, d.args,
+        });
+        const skip = first orelse return;
+        d.args.rows -= skip;
+        const a = d.args;
+        const grid = Grid.row(a.rows);
+        const mr = rows + @as(u64, skip) * @sizeOf(abi.DsaRow);
+        const x = qkv + @as(u64, skip) * abi.dsa_stride * 2;
         const y = try sc.ref(.dsa_y);
         const idx = try sc.ref(.topk_idx);
-        const cache = try p.cache.layout.dsaState(index, p.cache.base);
-        const d = try r.dsa(cache.slot_keys, p.matrix);
-        const a = d.args;
-        const grid = Grid.row(r.rows);
-        try p.concat(&w.qkv, x, r.rows);
-        try p.ops.run(.tf_nc_dsa_kv_ix_write, s, grid, .{ x, cache.kv, w.k_norm_w, w.k_norm_b, cache.ix, mr, a });
-        if (a.use_sparse != 0) try p.selectKeys(d, w, cache, mr);
+        if (a.use_sparse != 0) try p.selectKeys(d, w, cache, mr, try sc.ref(.x_mixer) + @as(u64, skip) * hidden_bytes);
         switch (d.kernel) {
             .direct => try p.ops.run(.tf_nc_dsa_mqa_direct, s, grid, .{ x, cache.kv, mr, idx, y, a }),
             .prefill => try p.ops.run(.tf_nc_dsa_mqa_prefill, s, grid, .{ x, cache.kv, mr, idx, y, a }),
             .split => {
                 const f = try sc.ref(.dsa_partial);
-                try p.ops.run(.tf_nc_dsa_mqa_attend, s, Grid.attend(r.rows, a.splits), .{ x, cache.kv, mr, idx, f, a });
-                try p.ops.run(.tf_nc_dsa_mqa_merge, s, Grid.merge(r.rows), .{ f, y, a });
+                try p.ops.run(.tf_nc_dsa_mqa_attend, s, Grid.attend(a.rows, a.splits), .{ x, cache.kv, mr, idx, f, a });
+                try p.ops.run(.tf_nc_dsa_mqa_merge, s, Grid.merge(a.rows), .{ f, y, a });
             },
         }
-        try p.dense(y, w.wo, try sc.ref(.m_out), r.rows);
+        try p.dense(y, w.wo, try sc.ref(.m_out), a.rows);
     }
 
     fn ffn(p: Pass, rows: u32, w: inv.Ffn, act: u64, y: u64) !void {
@@ -184,7 +190,7 @@ pub const Pass = struct {
         });
         switch (b.mixer) {
             .gdp => |*g| try p.gdp(r, b.spec.gdp_idx, g),
-            .dsa => |*w| try p.dsa(r, b.spec.dsa_idx, w, try sc.ref(.mrows)),
+            .dsa => |*w| try p.dsa(r, b.spec.dsa_idx, w, try sc.ref(.mrows), 0),
         }
         const mixed = try sc.ref(.m_out);
         var write: abi.WideFastArgs = .{ .rows = r.rows, .ww = conn.ww, .rt = conn.rt };
@@ -235,7 +241,7 @@ pub const Pass = struct {
     }
 
     /// A single future-token layer, with its own KV arena and ordinary (not wide) residual.
-    pub fn mtp(p: Pass, r: Round, h_in: u64, score: bool) !void {
+    pub fn mtp(p: Pass, r: Round, h_in: u64, score: bool, output_row: u32) !void {
         const sc = p.work;
         const s = p.stream;
         const w = &(p.model.mtp orelse return error.MissingNemochonkMtp);
@@ -245,7 +251,8 @@ pub const Pass = struct {
         const cat = try sc.mtpRef(.cat);
         const residual = try sc.mtpRef(.residual);
         const x = try sc.ref(.x_mixer);
-        const h_out = try sc.mtpRef(.h_out);
+        if (output_row > sc.layout.rows - r.rows) return error.InvalidRound;
+        const h_out = try sc.mtpRef(.h_out) + @as(u64, output_row) * hidden_bytes;
         try p.ops.run(.nc_embed_wide, s, grid, .{
             try sc.mtpRef(.sync_ids), p.model.head.embedding.data, embeddings, c.hidden, r.rows,
         });
@@ -254,15 +261,22 @@ pub const Pass = struct {
         try p.ops.run(.nc_rms_norm, s, grid, .{ h_in, w.norm_h, cat + hidden_bytes, .{ .y_stride = pair } });
         try p.dense(cat, w.linear, residual, r.rows);
         try p.ops.run(.nc_rms_norm, s, grid, .{ residual, w.attn_norm, x, .{} });
-        try p.ops.run(.nc_rms_norm, s, grid, .{ residual, w.moe.pre_norm, try sc.ref(.x_shortcut), .{} });
-        try p.dsa(r, c.dsa_count, &w.dsa, try sc.mtpRef(.mrows));
-        try p.ops.run(.nc_wide_write_read, s, grid, .{
-            residual, try sc.ref(.m_out), 0, w.ffn_norm, try sc.ref(.x_ffn), 0, 0, .{ .rows = r.rows, .flags = 4 },
+        // Only the last paired token seeds lookahead. Do not change the matrix regime of a wide call.
+        const first = if (r.rows <= abi.log_rows) r.rows - 1 else 0;
+        try p.dsa(r, c.dsa_count, &w.dsa, try sc.mtpRef(.mrows), if (score) first else null);
+        if (!score) return;
+        const n = r.rows - first;
+        const tail = Grid.row(n);
+        const offset = @as(u64, first) * hidden_bytes;
+        const saved = residual + offset;
+        try p.ops.run(.nc_rms_norm, s, tail, .{ saved, w.moe.pre_norm, try sc.ref(.x_shortcut), .{} });
+        try p.ops.run(.nc_wide_write_read, s, tail, .{
+            saved, try sc.ref(.m_out), 0, w.ffn_norm, try sc.ref(.x_ffn), 0, 0, .{ .rows = n, .flags = 4 },
         });
-        try p.moe(r.rows, &w.moe);
-        try p.ops.run(.nc_wide_write_read, s, grid, .{
-            residual, try sc.ref(.f_out), try sc.ref(.s_out), w.norm, h_out, 0, 0, .{ .rows = r.rows, .flags = 5 },
+        try p.moe(n, &w.moe);
+        try p.ops.run(.nc_wide_write_read, s, tail, .{
+            saved, try sc.ref(.f_out), try sc.ref(.s_out), w.norm, h_out + offset, 0, 0, .{ .rows = n, .flags = 5 },
         });
-        if (score) try p.head(h_out, r.rows, 1, if (p.shortlist) try sc.mtpRef(.draft_ids) else 0);
+        try p.head(h_out, r.rows, 1, if (p.shortlist) try sc.mtpRef(.draft_ids) else 0);
     }
 };

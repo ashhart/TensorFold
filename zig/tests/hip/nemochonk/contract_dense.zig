@@ -10,6 +10,7 @@ const bits = t.bits;
 const bf = t.rounded;
 
 pub fn cases(s: *t.Suite) !void {
+    try @import("differential.zig").run(s, "dense 2..16 rows", @import("contract_decode.zig").dense);
     for (std.enums.values(Dot.Kind)) |kind| try s.add(Dot{ .kind = kind });
     for (std.enums.values(Norm.Kind)) |kind| try s.add(Norm{ .kind = kind });
     try s.control(Norm{ .kind = .rms }, "nc_rms_norm output aliases X");

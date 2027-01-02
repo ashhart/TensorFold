@@ -9,6 +9,7 @@ const bits = t.bits;
 const bf = t.rounded;
 
 pub fn cases(s: *t.Suite) !void {
+    try @import("differential.zig").run(s, "experts 2..16 rows", @import("contract_decode.zig").experts);
     try s.add(Experts{ .tiled = false });
     try s.add(Experts{ .tiled = true });
     try s.add(Swi{});

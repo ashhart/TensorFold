@@ -224,7 +224,8 @@ pub const Grid = struct {
 
     pub fn dense(d: DenseArgs, wmma: bool) launch.Config {
         if (wmma) return grid(512, ceil(d.N, 128), ceil(d.rows, if (d.N < 128) 16 else 128));
-        return grid(128, ceil(d.N, if (d.K <= c.latent) 16 else 4), ceil(d.rows, 8));
+        const span: u32 = if (d.rows <= log_rows) log_rows else 8;
+        return grid(128, ceil(d.N, if (d.K <= c.latent) 16 else 4), ceil(d.rows, span));
     }
 
     /// nc_xp_w1_wmma/w2_wmma(x_sorted, table, tiles, n_tiles, y_sorted, args) use sorted BF16 pair rows.
@@ -325,6 +326,13 @@ pub const Index = struct {
         };
     }
 };
+
+test "a full target verify group shares each dense column across all sixteen rows" {
+    for (1..log_rows + 1) |n| {
+        const d: DenseArgs = .{ .K = 3072, .N = c.vocab, .rows = @intCast(n), .x_stride = 3072, .y_stride = c.vocab };
+        try checkGrid(Grid.dense(d, false), 128, 65536, 1);
+    }
+}
 
 test "HIP launch dimensions cover full prefill, small expert tiles, GDP recurrence and split MQA" {
     const dense: DenseArgs = .{ .K = 3072, .N = 262144, .rows = 17, .x_stride = 3072, .y_stride = 262144 };

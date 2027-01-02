@@ -8,6 +8,7 @@ const Grid = t.Grid;
 const bits = t.bits;
 
 pub fn cases(s: *t.Suite) !void {
+    try @import("differential.zig").run(s, "gdp tree and commit", @import("contract_tree.zig").gdp);
     for (std.enums.values(Gdp.Kind)) |kind| try s.add(Gdp{ .kind = kind });
     try s.control(Gdp{ .kind = .tree }, "tf_nc_gdp_dec S aliases a read-only state");
 }

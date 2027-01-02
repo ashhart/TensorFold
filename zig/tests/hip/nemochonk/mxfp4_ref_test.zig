@@ -38,7 +38,7 @@ extern fn nc_host_mx([*]const u16, [*]const u8, [*]const u8, usize, usize, bool)
 extern fn nc_host_tile([*]const u8, [*]const u8, usize, usize, usize, [*]u16) void;
 extern fn nc_host_panel([*]const u8, u8, [*]u16) void;
 extern fn nc_host_panel_rows([*]const Tile, usize, usize, usize) u32;
-extern fn nc_host_partner([*]const u32, u32, u32) u32;
+extern fn nc_host_group([*]const u32, u32, u32, *[4]u32) u32;
 extern fn nc_host_mx_pair([*]const u16, [*]const u8, [*]const u8, bool, *[2]f32) void;
 extern fn nc_host_dense([*]const u16, [*]const u16, ?[*]const u32, usize, usize) f32;
 extern fn nc_host_dense_rows([*]const u16, [*]const u16, [*]f32, usize, usize, usize) void;
@@ -166,26 +166,31 @@ test "MXFP4 W1 and W2 use low nibble first, distinct block scales, unaligned row
     try t.expect(math.isNan(nc_host_mx(x, packed_rows, &scales, 0, 32, false)));
 }
 
-test "verify experts across three ballots have one owner per pair and a scalar odd tail" {
-    var ids: [80]u32 = undefined;
+test "four-hit decode groups retain one owner in rank order across all five ballots" {
+    var ids: [160]u32 = undefined;
     for (&ids, 0..) |*id, i| id.* = @intCast(i);
-    for ([_]usize{ 0, 31, 32, 63, 64, 79 }) |p| ids[p] = 511;
-    for ([_]usize{ 9, 55, 74 }) |p| ids[p] = 123;
+    for ([_]usize{ 0, 31, 32, 63, 64, 79, 95, 96, 100, 127, 128, 159 }) |p| ids[p] = 511;
+    for ([_]usize{ 9, 55, 74, 129, 158 }) |p| ids[p] = 400;
     for (1..ids.len + 1) |n| {
-        var want: [80]u32 = undefined;
-        var last: [512]?usize = @splat(null);
+        var seen: [160]bool = @splat(false);
         for (ids[0..n], 0..) |id, p| {
-            if (last[id]) |prev| {
-                want[prev] = @intCast(p);
-                want[p] = math.maxInt(u32);
-                last[id] = null;
-            } else {
-                want[p] = @intCast(p);
-                last[id] = p;
+            var group: [4]u32 = undefined;
+            const size = nc_host_group(&ids, @intCast(n), @intCast(p), &group);
+            if (seen[p]) {
+                try t.expectEqual(0, size);
+                continue;
             }
+            var expected: usize = 0;
+            for (p..n) |q| {
+                if (ids[q] != id) continue;
+                try t.expect(expected < size and !seen[q]);
+                try t.expectEqual(q, group[expected]);
+                seen[q] = true;
+                expected += 1;
+                if (expected == 4) break;
+            }
+            try t.expectEqual(expected, size);
         }
-        for (want[0..n], 0..) |other, p|
-            try t.expectEqual(other, nc_host_partner(&ids, @intCast(n), @intCast(p)));
     }
 }
 
@@ -507,15 +512,15 @@ test "wide write without an extra update covers a partial pack after the first 2
     try t.expectEqual(@as(u16, 0xbeef), out[a.D]);
 }
 
-test "BF16 shared-weight decode preserves each row for 1 to 8 rows including non-tile K and stride" {
+test "BF16 shared-weight decode preserves each row for 1 to 16 rows including non-tile K and stride" {
     const stride = 3081;
-    var x: [8 * stride]u16 = undefined;
+    var x: [16 * stride]u16 = undefined;
     var w: [3072]u16 = undefined;
     for (&x, 0..) |*v, i| v.* = bf((real(i % 27) - 13) / 8.0);
     for (&w, 0..) |*v, i| v.* = bf((real(i % 19) - 9) / 16.0);
     for ([_]usize{ 17, 768, 1025, 3072 }) |k| {
-        for (1..9) |rows| {
-            var result: [9]f32 = @splat(-inf);
+        for (1..17) |rows| {
+            var result: [17]f32 = @splat(-inf);
             nc_host_dense_rows(&x, &w, &result, k, stride, rows);
             for (0..rows) |r| {
                 var want: f64 = 0;
@@ -528,22 +533,22 @@ test "BF16 shared-weight decode preserves each row for 1 to 8 rows including non
     }
 }
 
-test "eight BF16 verify rows keep the ordered FP32 chain across a fourth K stripe" {
+test "sixteen BF16 verify rows keep the ordered FP32 chain across a fourth K stripe" {
     const stride = 4097;
-    var x: [8 * stride]u16 = undefined;
+    var x: [16 * stride]u16 = undefined;
     const w: [4096]u16 = @splat(bf(1));
     for ([_]usize{ 768, 1536, 3072, 4096 }) |k| {
         const stripe: usize = if (k <= 768) 64 else 256;
         @memset(&x, 0);
-        for (0..8) |r| {
+        for (0..16) |r| {
             const row = x[r * stride ..];
             row[2 * stripe] = bf(33554432);
             row[3 * stripe] = bf(1);
             row[4 * stripe] = bf(-33554432);
             row[5 * stripe] = bf(real(r + 1));
         }
-        for (1..9) |rows| {
-            var result: [9]f32 = @splat(-inf);
+        for (1..17) |rows| {
+            var result: [17]f32 = @splat(-inf);
             nc_host_dense_rows(&x, &w, &result, k, stride, rows);
             for (0..rows) |r| try t.expectEqual(real(r + 1), @as(f64, result[r]));
             try t.expectEqual(-inf, result[rows]);

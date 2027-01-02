@@ -59,7 +59,9 @@ __device__ __forceinline__ void dense_panel(const Bf16* x, const Bf16* w, Out* y
         next.publish(s, row, stripe);
         panel_sync();
         if (offset < k) next.fetch(x + offset, w + offset, x_high + offset, w + 64 * k + offset);
-#pragma unroll 1
+        // Expose all four K16 steps for BF16 projections. Keep the narrow FP32 router's register footprint.
+        constexpr unsigned steps = sizeof(Out) == sizeof(float) ? 1 : 4;
+#pragma unroll steps
         for (unsigned i = 0; i < 8; i += 2) {
             const auto x0 = s.fragment(wm + lane, i);
             const auto x1 = s.fragment(wm + lane + 16, i);

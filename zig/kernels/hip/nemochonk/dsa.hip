@@ -92,6 +92,47 @@ NC_INLINE float index_score(const float (&q)[ix_heads][4], const float* weight, 
     return total;
 }
 
+// Each octet scores two keys. Lane c folds XOR 16 then 8 locally over original lanes c + {0, 8, 16, 24}.
+NC_INLINE void prefix_scores(const bf* q_ix, const bf* w_ix, const IndexKey* ix, Row row, Args a, size_t r,
+                             size_t start, unsigned lane, float* scores) {
+    const unsigned col = lane & 7;
+    const size_t key = start + (lane & 24);
+    float query[ix_heads][4][4], weight[ix_heads];
+#pragma unroll
+    for (unsigned h = 0; h < ix_heads; ++h) {
+        const size_t src = r * ix_heads + h;
+        weight[h] = unpack(w_ix[src]) * weight_scale;
+#pragma unroll
+        for (unsigned p = 0; p < 4; ++p)
+#pragma unroll
+            for (unsigned i = 0; i < 4; ++i)
+                query[h][p][i] = unpack(q_ix[src * ix_width + (col + p * 8) * 4 + i]);
+    }
+    float keys[2][4][4];
+#pragma unroll
+    for (unsigned i = 0; i < 2; ++i) {
+        const size_t id = entry(row, a.slot_keys, key + 4 * i);
+#pragma unroll
+        for (unsigned p = 0; p < 4; ++p) load_key(ix, id, col + p * 8, ix_bf16, keys[i][p]);
+    }
+#pragma unroll
+    for (unsigned i = 0; i < 2; ++i) {
+        float total = 0.f;
+#pragma unroll
+        for (unsigned h = 0; h < ix_heads; ++h) {
+            float d[4];
+#pragma unroll
+            for (unsigned p = 0; p < 4; ++p) d[p] = index_dot4(query[h][p], keys[i][p]);
+            float dot = (d[0] + d[2]) + (d[1] + d[3]);
+            dot += row_xor<4>(dot);
+            dot += row_xor<2>(dot);
+            dot += row_xor<1>(dot);
+            total = weighted(total, weight[h], dot);
+        }
+        if (col == 0) scores[key + 4 * i] = total;
+    }
+}
+
 // Grid (ceil(active_len/32), sub_rows), block 128. Each wave reuses its four queries across eight keys.
 extern "C" __global__ void __launch_bounds__(128)
 tf_nc_dsa_ix_scores(const bf* q_ix, const bf* w_ix, const IndexKey* ix, const Row* rows, float* scores, Args a) {
@@ -102,30 +143,18 @@ tf_nc_dsa_ix_scores(const bf* q_ix, const bf* w_ix, const IndexKey* ix, const Ro
     const size_t start = size_t(blockIdx.x) * 32 + wave;
     if (start > row.pos || visible_count(row) <= a.topk) return;
 
+    // Never prefetch beyond the visible prefix. Tree nodes and partial tiles need individual key checks.
+    const size_t last = start + 28;
+    if (a.has_ix == ix_bf16 && last <= row.pos && (!row.anc_mask || last < row.base_pos)) {
+        prefix_scores(q_ix, w_ix, ix, row, a, r, start, lane, scores + local * a.slot_keys);
+        return;
+    }
     float query[ix_heads][4], weight[ix_heads];
 #pragma unroll
     for (unsigned h = 0; h < ix_heads; ++h) {
         const size_t q = r * ix_heads + h;
         weight[h] = unpack(w_ix[q]) * weight_scale;
         for (unsigned i = 0; i < 4; ++i) query[h][i] = unpack(q_ix[q * ix_width + lane * 4 + i]);
-    }
-    // A wave reads start + {0, 4, ..., 28}. Only prefetch inside a fully visible BF16 prefix.
-    const size_t last = start + 28;
-    if (a.has_ix == ix_bf16 && last <= row.pos && (!row.anc_mask || last < row.base_pos)) {
-        constexpr unsigned burst = 4;
-#pragma unroll 1
-        for (size_t block = start; block < start + 32; block += 4 * burst) {
-            float keys[burst][4];
-#pragma unroll
-            for (unsigned i = 0; i < burst; ++i)
-                load_key(ix, entry(row, a.slot_keys, block + i * 4), lane, ix_bf16, keys[i]);
-#pragma unroll
-            for (unsigned i = 0; i < burst; ++i) {
-                const float total = index_score(query, weight, keys[i]);
-                if (lane == 0) scores[local * a.slot_keys + block + i * 4] = total;
-            }
-        }
-        return;
     }
 #pragma nounroll
     for (size_t j = start; j < start + 32 && j <= row.pos; j += 4) {
@@ -226,14 +255,16 @@ NC_INLINE void attention(const bf* qkv, const bf* kv, const Row* rows, const uin
         __syncthreads();
 #pragma nounroll
         for (unsigned j = 0; j < count; ++j) {
-            float k[8], v[8];
+            float k[8], v[8], dot[2]{};
             keys.read(j, lane, k, v);
 #pragma unroll
             for (unsigned h = 0; h < 2; ++h) {
-                float dot = 0.f;
 #pragma unroll
-                for (unsigned i = 0; i < 8; ++i) dot = fmaf(q[h][i], k[i], dot);
-                const Factors f = state[h].add(wave_sum(dot));
+                for (unsigned i = 0; i < 8; ++i) dot[h] = fmaf(q[h][i], k[i], dot[h]);
+            }
+#pragma unroll
+            for (unsigned h = 0; h < 2; ++h) {
+                const Factors f = state[h].add(wave_sum(dot[h]));
 #pragma unroll
                 for (unsigned i = 0; i < 8; ++i) acc[h][i] = f.mix(acc[h][i], v[i]);
             }

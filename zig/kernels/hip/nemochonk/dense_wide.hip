@@ -34,15 +34,18 @@ __device__ __forceinline__ void batch(const Bf16* x, DenseRow w, Out* out, Dense
 template <unsigned Width, class Out>
 __device__ __forceinline__ void gemv(const Bf16* x, const Bf16* w, const uint32_t* lut, Out* out, DenseArgs a) {
     const size_t n = size_t(blockIdx.x) * (128 / Width) + threadIdx.x / Width;
-    const size_t base = size_t(blockIdx.y) * 8;
+    const unsigned span = a.rows <= 16 ? 16 : 8;
+    const size_t base = size_t(blockIdx.y) * span;
     if (n >= a.N || base >= a.rows) return;
     const DenseRow weight = dense_row(w, lut, n, a.K);
-    const unsigned count = a.rows - base < 8 ? unsigned(a.rows - base) : 8;
+    const unsigned count = a.rows - base < span ? unsigned(a.rows - base) : span;
     x += base * a.x_stride;
     out += base * a.y_stride + n;
-    if (count == 1) return batch<Width, 1>(x, weight, out, a, count);
+    if (count == 1) return batch<Width, 1>(x, weight, out, a, 1);
+    if (count == 2) return batch<Width, 2>(x, weight, out, a, 2);
     if (count <= 4) return batch<Width, 4>(x, weight, out, a, count);
-    batch<Width, 8>(x, weight, out, a, count);
+    if (count <= 8) return batch<Width, 8>(x, weight, out, a, count);
+    batch<Width, 16>(x, weight, out, a, count);
 }
 
 template <class Out>
@@ -73,7 +76,7 @@ __device__ __forceinline__ void read_norm(Stream* streams, const Bf16* update, c
 
 }  // namespace
 
-// Row-major W[N,K]. Grid (ceil(N / (K <= 768 ? 16 : 4)), ceil(rows / 8)), block 128. Strides are elements.
+// W[N,K], block 128. Grid (ceil(N / (K <= 768 ? 16 : 4)), rows <= 16 ? 1 : ceil(rows / 8)). Strides in elements.
 extern "C" __global__ void __launch_bounds__(128)
 nc_dense_bf16(const Bf16* x, const Bf16* w, Bf16* y, DenseArgs a) {
     dense(x, w, nullptr, y, a);

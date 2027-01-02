@@ -8,6 +8,7 @@ const Grid = t.Grid;
 const bits = t.bits;
 
 pub fn cases(s: *t.Suite) !void {
+    try @import("differential.zig").run(s, "dsa tree and commit", @import("contract_tree.zig").dsa);
     for (std.enums.values(Dsa.Kind)) |kind| try s.add(Dsa{ .kind = kind });
     try s.control(Dsa{ .kind = .dense }, "tf_nc_dsa_kv_ix_write KV aliases a read-only prefix");
 }

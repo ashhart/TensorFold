@@ -65,15 +65,16 @@ extern "C" void nc_host_mx_pair(const Bf16* x, const uint8_t* packed, const uint
     else mx_pair<32, 4096>({packed, scales}, x, out);
 }
 
-extern "C" uint32_t nc_host_partner(const uint32_t* ids, unsigned pairs, unsigned p) {
-    DecodePair pair{p};
+extern "C" unsigned nc_host_group(const uint32_t* ids, unsigned pairs, unsigned p, uint32_t* out) {
+    DecodeGroup group{p};
     for (unsigned base = 0; base < pairs; base += 32) {
         uint32_t mask = 0;
         for (unsigned lane = 0; lane < 32 && base + lane < pairs; ++lane)
             if (ids[base + lane] == ids[p]) mask |= 1u << lane;
-        if (pair.visit(base, mask)) break;
+        if (group.visit(base, mask)) break;
     }
-    return pair.other;
+    for (unsigned i = 0; i < group.count; ++i) out[i] = group.at(i);
+    return group.count;
 }
 
 extern "C" float nc_host_dense(const Bf16* x, const Bf16* w, const uint32_t* lut, size_t n, size_t k) {
@@ -95,8 +96,10 @@ static void batch(const Bf16* x, const Bf16* w, float* result, size_t k, size_t 
 template <unsigned Width>
 static void dense_rows(const Bf16* x, const Bf16* w, float* result, size_t k, size_t stride, unsigned count) {
     if (count == 1) return batch<Width, 1>(x, w, result, k, stride, count);
+    if (count == 2) return batch<Width, 2>(x, w, result, k, stride, count);
     if (count <= 4) return batch<Width, 4>(x, w, result, k, stride, count);
-    batch<Width, 8>(x, w, result, k, stride, count);
+    if (count <= 8) return batch<Width, 8>(x, w, result, k, stride, count);
+    batch<Width, 16>(x, w, result, k, stride, count);
 }
 
 extern "C" void nc_host_dense_rows(const Bf16* x, const Bf16* w, float* result, size_t k, size_t stride, size_t rows) {

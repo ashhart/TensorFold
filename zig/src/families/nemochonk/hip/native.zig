@@ -17,7 +17,7 @@ pub const prefill_step: u32 = 0;
 pub const mtp_max_drafts = @import("mtp.zig").max_depth;
 pub const tp_refusal = "--tp: NemoChonk on HIP requires one gfx1151 device and rank 0";
 pub const slide_refusal = "--slide: NemoChonk on HIP has no Sliding Weights learner";
-pub const confidence_refusal = "--mtp-confidence: the NemoChonk HIP head offers a greedy chain without confidence scores";
+pub const confidence_refusal = "--mtp-confidence: the integrated NemoChonk HIP head uses its own proposal policy";
 const arch_refusal = "NemoChonk HIP kernels require a gfx1151 build and a matching gfx1151 device";
 const depth_refusal = "--mtp-drafts: choose 0 for target-only decoding or 1 to 3 for the integrated NemoChonk head";
 const cache_refusal = "--prompt-cache-gib must be a finite, nonnegative number of GiB";
@@ -126,6 +126,9 @@ test "NemoChonk flags and architecture fail before module, checkpoint or device 
     try t.expect(refusal(request) == null);
     request.mtp_drafts = 3;
     try t.expect(refusal(request) == null);
+    request.mtp_confidence = 0.3;
+    try t.expectEqualStrings(confidence_refusal, refusal(request).?);
+    request.mtp_confidence = null;
     request.mtp_drafts = 4;
     try t.expectEqualStrings(depth_refusal, refusal(request).?);
     request.tp = 2;
