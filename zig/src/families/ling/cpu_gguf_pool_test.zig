@@ -106,3 +106,23 @@ test "extractAllowedCpus reads sparse affinity masks in ascending order without 
     try std.testing.expectEqual(@as(usize, 5), pool_.extractAllowedCpus(&mask, &all));
     try std.testing.expectEqual(@as(usize, @bitSizeOf(usize) + 2), all[4]);
 }
+
+test "orderPhysicalFirst places primary physical cores ahead of interleaved and split SMT siblings" {
+    // Interleaved SMT (0,1 = core 0; 2,3 = core 1; 4,5 = core 2; 6,7 = core 3)
+    const interleaved = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    const inter_prim = [_]usize{ 0, 0, 2, 2, 4, 4, 6, 6 };
+    var out4: [4]usize = undefined;
+    try std.testing.expectEqual(@as(usize, 4), pool_.orderPhysicalFirst(&interleaved, &inter_prim, &out4));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 2, 4, 6 }, &out4);
+
+    // Full 8-slot order keeps all 4 physical cores first, then 4 SMT siblings
+    var out8: [8]usize = undefined;
+    try std.testing.expectEqual(@as(usize, 8), pool_.orderPhysicalFirst(&interleaved, &inter_prim, &out8));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 2, 4, 6, 1, 3, 5, 7 }, &out8);
+
+    // Split-half AMD SMT (0..3 primary, 8..11 SMT siblings)
+    const amd = [_]usize{ 0, 1, 2, 3, 8, 9, 10, 11 };
+    const amd_prim = [_]usize{ 0, 1, 2, 3, 0, 1, 2, 3 };
+    try std.testing.expectEqual(@as(usize, 4), pool_.orderPhysicalFirst(&amd, &amd_prim, &out4));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3 }, &out4);
+}

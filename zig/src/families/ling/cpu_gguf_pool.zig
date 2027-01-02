@@ -100,6 +100,55 @@ pub fn extractAllowedCpus(words: []const usize, out: []usize) usize {
     return count;
 }
 
+/// Reorder `cpus` so primary physical cores (where `primary_sibling[i] == cpus[i]`) come before SMT siblings.
+pub fn orderPhysicalFirst(cpus: []const usize, primary_sibling: []const usize, out: []usize) usize {
+    const n = @min(cpus.len, primary_sibling.len);
+    var count: usize = 0;
+    for (0..n) |i| {
+        if (count >= out.len) return count;
+        if (primary_sibling[i] == cpus[i]) {
+            out[count] = cpus[i];
+            count += 1;
+        }
+    }
+    for (0..n) |i| {
+        if (count >= out.len) return count;
+        if (primary_sibling[i] != cpus[i]) {
+            out[count] = cpus[i];
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn firstSiblingCpu(cpu: usize) usize {
+    if (@import("builtin").os.tag != .linux) return cpu;
+    var pbuf: [96]u8 = undefined;
+    var vbuf: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(pbuf[0 .. pbuf.len - 1], "/sys/devices/system/cpu/cpu{d}/topology/thread_siblings_list", .{cpu}) catch return cpu;
+    pbuf[s.len] = 0;
+    const fd_rc = std.os.linux.open(@ptrCast(&pbuf), .{ .ACCMODE = .RDONLY }, 0);
+    if (std.os.linux.errno(fd_rc) != .SUCCESS) return cpu;
+    const fd: std.os.linux.fd_t = @intCast(fd_rc);
+    const n_rc = std.os.linux.read(fd, &vbuf, vbuf.len);
+    _ = std.os.linux.close(fd);
+    if (std.os.linux.errno(n_rc) != .SUCCESS or n_rc == 0) return cpu;
+    var i: usize = 0;
+    while (i < n_rc and (vbuf[i] < '0' or vbuf[i] > '9')) : (i += 1) {}
+    if (i >= n_rc) return cpu;
+    var first: usize = 0;
+    while (i < n_rc and vbuf[i] >= '0' and vbuf[i] <= '9') : (i += 1) first = first *| 10 +| (vbuf[i] - '0');
+    return first;
+}
+
+fn extractPhysicalFirstCpus(words: []const usize, out: []usize) usize {
+    var raw: [128]usize = undefined;
+    const n = extractAllowedCpus(words, &raw);
+    var prim: [128]usize = undefined;
+    for (0..n) |i| prim[i] = firstSiblingCpu(raw[i]);
+    return orderPhysicalFirst(raw[0..n], prim[0..n], out);
+}
+
 fn pinSingleCpu(cpu: usize) void {
     if (@import("builtin").os.tag != .linux) return;
     const bits = @bitSizeOf(usize);
@@ -143,7 +192,7 @@ pub const Pool = struct {
             var mask: std.os.linux.cpu_set_t = @splat(0);
             const rc = std.os.linux.sched_getaffinity(0, @sizeOf(std.os.linux.cpu_set_t), &mask);
             if (std.os.linux.errno(rc) == .SUCCESS) {
-                if (extractAllowedCpus(&mask, p.allowed_cpus[0..threads]) >= threads) {
+                if (extractPhysicalFirstCpus(&mask, p.allowed_cpus[0..threads]) >= threads) {
                     p.saved_mask = mask;
                     p.pin_enabled = true;
                 }
