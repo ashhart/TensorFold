@@ -151,7 +151,8 @@ pub fn beside(L: anytype, p: anytype, comptime first: []const u8, comptime secon
 /// are the same basis. `lo` and `hi` are multiples of 16 and of the record's rot_out.
 pub fn absorbRows(L: anytype, p: anytype, name: []const u8, lo: usize, hi: usize) !void {
     if (lo % 16 != 0 or hi % 16 != 0 or hi < lo) return error.BadRows;
-    var r = (try p.record(name)).*;
+    var pbuf: [256]u8 = undefined;
+    var r = (try p.record(try std.fmt.bufPrint(&pbuf, "{s}{s}", .{ L.prefix, name }))).*;
     const d = r.shape[1];
     var part: [224]u8 = undefined;
     r.parts.streams = (try L.get("{s}", .{try std.fmt.bufPrint(&part, "{s}.streams", .{name})})).bytes;

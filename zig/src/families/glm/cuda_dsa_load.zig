@@ -54,8 +54,8 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const proj_count = projectionParts(ps, c.q_lora, &proj_parts);
     const proj = blk: {
         if (fitq) { // route by the record's stored kind: packed runs beside, exact takes the plain cut
-            var nb: [96]u8 = undefined;
-            const r = try L.fitq.?.record(try std.fmt.bufPrint(&nb, "layers.{d}.self_attn.q_a_proj.weight", .{i}));
+            var nb: [128]u8 = undefined;
+            const r = try L.fitq.?.record(try std.fmt.bufPrint(&nb, "{s}layers.{d}.self_attn.q_a_proj.weight", .{ L.prefix, i }));
             if (r.kind != .@"packed") break :blk try formats.cutProj(L, L.prefix, i, proj_parts[0..proj_count], if (ps != null) split_wants else wants, "layers.{d}.dsa.proj");
             break :blk try @import("cuda_fitq_load.zig").beside(L, L.fitq.?, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.latentRow());
         } else if (c.exl3_mul1 and ps == null) break :blk try mul1.pair(L, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.kv_lora);
