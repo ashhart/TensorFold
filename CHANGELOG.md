@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: add pinned logprob staging with failed-wait quarantine and contiguous L2 persistence spans on DeepSeek-V4.1, Inkling 2, and Ricursive.
+
 - CUDA: wire coherent sm_90+ PDL across Inkling 2 prompt attention, Muse Glimmer, EXL3, TFQ3, and TFQ5 expert kernels.
 
 - CUDA: wire coherent sm_90+ PDL and evict-first weight loads across INT4, Inkling 2, EXL3, Drama, and Muse kernels.
