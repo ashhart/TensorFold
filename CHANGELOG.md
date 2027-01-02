@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- NemoChonk CUDA: add prefill/TP/vision/DSA-topk sm_90+ PDL, vectorized reductions, and register-cached LayerNorm (#13128).
+
 - Tools: add six-backend zero-lossy pledge regression test coverage.
 
 - NemoChonk CUDA: add EXL3/BF16 evict-first weight streaming, sm_90+ PDL hooks, and coalesced snapshot/tree DMA (#13127).
