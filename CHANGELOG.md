@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cli(boot-progress): match Windows shard paths and honor stalled pull cancellation
+
 hip(draft): add opt-in gfx12 WMMA 4-bit MLX DFlash2 drafter tiles
 
 docs,tools: strip retired lossy option references from recipes and tests
