@@ -256,7 +256,7 @@ Under TensorFold's 100% Bit-Exact / Zero-Lossy Pledge, no lossy or output-alteri
 | `TF_DRAMA_REFERENCE_CACHE` | Drama 3 on CUDA: kept reference states, 0 (off) through 16; default 0. Checked when the checkpoint opens, with its own message |
 | `TF_GLM_HOST_CACHE` | Exactly `0` or `1`; default off (kept GLM states on the device) |
 | `TF_GLM_STARTUP_WARMUP` | GLM on Metal: exactly `0` or `1`; default off. Set to `1` to drain residency through one waited probe and, when the checkpoint's MTP head is the drafter, exercise the served draft/ahead/verify path before readiness; startup only, with no request output |
-| `TF_GLM_VISION_HOST` | Exactly `0` or `1`; default off (GLM vision weights on the device) |
+| `TF_GLM_VISION_HOST` | Exactly `0` or `1`; default off (GLM vision weights on the device). `1` keeps them in pinned host memory, or, on a GPU in the host's own memory such as a GB10, in the checkpoint's files, and copies them to the device a unit at a time for each image |
 | `TF_GLM_VISION_FUSED` | Exactly `0` or `1`; default off (the GLM vision tower's attention as cuBLASLt products around a softmax kernel) |
 | `TF_GLM_PAIR_EXPERTS` | Exactly `0` or `1`; default off. On, GLM paired CUDA prompt chunks share 128-pair routed NVFP4 expert items, with separate per-chunk outputs and unchanged slot combines |
 | `TF_GLM_PREFILL_OVERLAP` | GLM-5.3-Flash on CUDA with DFlash2 at TP=2: exactly `0` or `1`; unset, blank or `0` is off. `1` runs the final prompt tap exchange on the existing side stream beside the independent final norm and LM head, then joins it before DFlash reads the taps. Kernels, operands, exchange order and output bytes are unchanged |

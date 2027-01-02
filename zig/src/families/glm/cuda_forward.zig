@@ -437,6 +437,7 @@ pub const Forward = struct {
         const embed_stamp = prof_mod.span(f.prof, f.stream, .embed);
         for (f.ranks) |r| try glue.embedB16(f.set(), f.stream, r.b.ids, r.w.embed, r.b.x, R, c.hidden, c.hc);
         if (f.images) |im| for (f.ranks) |r| try im.v.splice(f.stream, im.slot, r.st.pos, r.st.pos + R, r.b.x, c.hc);
+        if (c.loop.body > 0) try @import("cuda_axes.zig").place(f, R, false);
         embed_stamp.end();
         if (f.prof) |p| p.mark(f.stream, .embed);
         var cut: [max_pieces][2]usize = undefined;
@@ -539,6 +540,7 @@ pub const Forward = struct {
         const last_row = propose and f.ranks[0].b.prefill and n > 1;
         const tail = if (last_row) (n - 1) * D * 2 else 0; // b.mx's last row, or its front
         const rows: usize = if (last_row) 1 else n; // the pass past the caches works on that row alone
+        if (c.loop.body > 0) try @import("cuda_axes.zig").place(f, n, true);
         for (f.ranks, 0..) |r, i| {
             const h = hidden[if (hidden.len == 1) 0 else i]; // one row set for every in-process share: the same bits
             if (r.w.mtp == null) return error.NoMtpHead;

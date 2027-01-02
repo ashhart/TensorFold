@@ -1,4 +1,4 @@
-//! GLM-5.3-Flash's image tower on CUDA as glm5_next/vision.py: patches to the language model's rows (rank 0 encodes).
+//! The GLM image tower on CUDA as glm5_next/vision.py: patches to the language model's rows (rank 0 encodes).
 
 const std = @import("std");
 const cuda = @import("cuda");
@@ -7,6 +7,7 @@ const core = @import("core");
 const formats = @import("cuda_formats.zig");
 const projection = @import("cuda_proj.zig");
 const tower_names = @import("vision_names.zig");
+const vcfg = @import("vision_config.zig");
 const attn = @import("cuda_vision_attn.zig");
 
 const H: i64 = 1024; // hidden
@@ -15,17 +16,18 @@ const HD = attn.HD;
 const MLP: i64 = 4096;
 const PATCH: i64 = 1176; // 3 channels x 2 frames x 14 x 14
 const MERGE: i64 = 2;
-const OUT: i64 = 4096; // the merged rows' width (the language model's)
 const PROJ: i64 = 10240; // the merger's SwiGLU width
 pub const DEPTH = 24;
 const CHUNK = attn.CHUNK;
 const ROWS: i64 = 4096; // rows a linear's fp32 product covers (the scratch's bound)
 pub const EPS: f32 = 1e-5;
-const LIMIT: f32 = 10.0;
 
 const weights = @import("cuda_vision_weights.zig");
 const Lin = weights.Lin;
 const staging = @import("cuda_vision_stage.zig");
+pub const Room = staging.Room;
+const WS = 64 << 20; // cuBLASLt's workspace
+pub const home = weights.home;
 
 const Block = struct { n1: u64, n2: u64, qkv_w: Lin, qkv_b: u64, qn: u64, kn: u64, proj_w: Lin, proj_b: u64, g_w: Lin, g_b: u64, u_w: Lin, u_b: u64, d_w: Lin, d_b: u64 };
 
@@ -130,12 +132,14 @@ pub const Tower = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     lt: cuda.cublaslt.Library,
+    out: i64 = vcfg.out_hidden, // the merged rows' width (the language model's)
+    limit: f32 = 10, // the SwiGLUs' clamp; infinity: none
     mem: weights.Weights,
     blocks: [DEPTH]Block = undefined,
     patch_w: u64 = 0,
     patch_b: u64 = 0,
     post: u64 = 0,
-    down_w: u64 = 0, // [4096, 2, 2, 1024]: the conv's taps in the merge block's (row, col) order, then the channels
+    down_w: u64 = 0, // [out, 2, 2, 1024]: the conv's taps in the merge block's (row, col) order, then the channels
     down_b: u64 = 0,
     m_proj: Lin = .{ .bf16 = 0 },
     m_ln_w: u64 = 0,
@@ -147,14 +151,14 @@ pub const Tower = struct {
     inv_freq: cuda.DeviceBuffer,
     linears: std.AutoHashMap(LinKey, cuda.cublaslt.Linear),
     ws: cuda.DeviceBuffer,
-    ws_len: usize = 64 << 20,
+    ws_len: usize = WS,
     bytes: u64 = 0,
-    staged: ?staging.Stage = null, // TF_GLM_VISION_HOST: the units' copies from host memory into one device slot
+    staged: ?staging.Stage = null, // TF_GLM_VISION_HOST: the units' copies from host memory or the files into one slot
     stages: ?[]f32 = null, // checks: the fp32 stream after the patch embedding and after every block, read back
     full: ?cuda.vit.Attention = null, // TF_GLM_VISION_FUSED=1: vit's full attention, no scores or weights written
 
     /// The tower's tensors (either prefix) in one allocation: bf16 as stored, MXFP8 and NVFP4 packed for ``ql``.
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, ql: cuda.qlinear.Linear) !Tower {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, ql: cuda.qlinear.Linear, c: *const vcfg.Config, at_home: weights.Home, room: ?Room) !Tower {
         var ck = try core.Checkpoint.openModelPrefixes(gpa, io, dir, &tower_names.prefixes);
         defer core.checkpoint.cache.close(&ck);
         var tally: tower_names.Tally = .{};
@@ -174,10 +178,10 @@ pub const Tower = struct {
                 total += std.mem.alignForward(u64, p.codes, 256) + std.mem.alignForward(u64, p.scales, 256);
             } else total += std.mem.alignForward(u64, (try ck.get(name)).bytes.len, 256);
         };
-        var t: Tower = .{ .gpa = gpa, .d = d, .lt = try cuda.cublaslt.Library.open(), .mem = try weights.Weights.alloc(d, total, try weights.onHost()), .ql = ql, .inv_freq = try cuda.DeviceBuffer.alloc(d, 16 * 4), .linears = .init(gpa), .ws = undefined };
+        if (at_home != .device and plans.items.len > 0) return error.VisionHostNeedsBf16;
+        var t: Tower = .{ .gpa = gpa, .d = d, .out = c.out, .limit = c.limit, .lt = try cuda.cublaslt.Library.open(), .mem = try weights.Weights.alloc(d, total, at_home), .ql = ql, .inv_freq = try cuda.DeviceBuffer.alloc(d, 16 * 4), .linears = .init(gpa), .ws = try cuda.DeviceBuffer.alloc(d, WS) };
         errdefer t.deinit();
         t.bytes = t.mem.deviceBytes();
-        t.ws = try cuda.DeviceBuffer.alloc(d, t.ws_len);
         if (try attn.wanted()) {
             t.full = try cuda.vit.Attention.load(d);
             std.log.info("glm: the image tower's attention as vit's full attention (TF_GLM_VISION_FUSED)", .{});
@@ -196,7 +200,12 @@ pub const Tower = struct {
             var bytes = ten.bytes;
             var perm: []u16 = &.{};
             defer gpa.free(perm);
-            if (try tower_names.arrangement(name[pre.len..], ten.shape[0..ten.rank])) |ab| { // a conv kernel as the tower reads it
+            const turn = try tower_names.arrangement(name[pre.len..], ten.shape[0..ten.rank], c.out);
+            if (at_home == .file) {
+                try entries.append(gpa, .{ .name = name[pre.len..], .len = bytes.len, .file = .{ .at = try ck.locate(name), .turn = turn } });
+                continue;
+            }
+            if (turn) |ab| { // a conv kernel as the tower reads it
                 const src = std.mem.bytesAsSlice(u16, @as([]align(1) const u8, bytes));
                 perm = try gpa.alloc(u16, src.len);
                 tower_names.transposeRows(perm, src, ab[0], ab[1]);
@@ -208,10 +217,9 @@ pub const Tower = struct {
             if (t.mem == .host) try entries.append(gpa, .{ .name = name[pre.len..], .at = ptr, .len = bytes.len });
             at += std.mem.alignForward(u64, bytes.len, 256);
         };
-        if (t.mem == .host) { // a pass reads them from the slot the stage copies each unit into
-            if (plans.items.len > 0) return error.VisionHostNeedsBf16;
-            t.staged = try staging.Stage.init(gpa, d, entries.items, &names, DEPTH);
-            t.bytes = t.staged.?.slot.len;
+        if (at_home != .device) { // a pass reads them from the slot the stage copies each unit into
+            t.staged = try staging.Stage.init(gpa, d, entries.items, &names, DEPTH, room);
+            t.bytes = if (t.staged.?.own) |b| b.len else 0;
         }
         const get = weights.tensor;
         const lin = weights.linear;
@@ -345,8 +353,9 @@ pub const Tower = struct {
     /// out = bf16(x . W^T + bias) (bias 0: none), in row chunks through ``acc``; with ``x32``, x32 += that instead.
     fn dense(t: *Tower, ru: *const Run, x: u64, w: Lin, bias: u64, out: u64, x32: u64, acc: u64, m: i64, n: i64, kk: i64) !void {
         var r: i64 = 0;
-        while (r < m) : (r += ROWS) {
-            const rows = @min(ROWS, m - r);
+        const step = linearRows(n);
+        while (r < m) : (r += step) {
+            const rows = @min(step, m - r);
             try t.project(ru, x + @as(u64, @intCast(r * kk * 2)), w, acc, rows, n, kk, true);
             var a: cuda.Args = .{};
             a.add(acc);
@@ -376,7 +385,7 @@ pub const Tower = struct {
             a.add(out + @as(u64, @intCast(r * n * 2)));
             a.add(@as(i64, rows * n));
             a.add(@as(i32, @intCast(n)));
-            a.add(LIMIT);
+            a.add(t.limit);
             try launch(ru, ru.f.swiglu, grid1(rows * n), 256, &a);
         }
     }
@@ -391,14 +400,24 @@ pub const Tower = struct {
         try launch(ru, ru.f.rmsnorm, .{ .x = @intCast(rows) }, 256, &a);
     }
 
-    /// Scratch bytes ``encode`` takes for ``patches`` patches in segments of ``seg``.
-    pub fn scratchBytes(patches: i64, seg: i64) u64 {
-        const N = patches;
-        const q = @min(CHUNK, seg);
-        return @intCast(N * PATCH * 4 + N * H * 4 + N * H * 2 * 5 + N * MLP * 2 + 2 * ROWS * MLP * 4 + q * seg * 6 + q * HD * 4 + q * 4 + N * 8 + 16 * 1024);
+    /// Rows of an `n`-wide linear whose fp32 product fits the scratch.
+    fn linearRows(n: i64) i64 {
+        return @divFloor(ROWS * MLP, @max(n, MLP));
     }
 
-    /// Features of an image or video (``grid`` [t, h, w]): fp32 patches [t h w, 1176] -> ``out`` [t h w / 4, 4096].
+    /// The bf16 rows a pass holds twice (xn, att): its patches', then the merged ones, wider in all on GLM-5.4.
+    fn rowBytes(patches: i64, out: i64) i64 {
+        return @max(patches * H, @divFloor(patches, MERGE * MERGE) * out) * 2;
+    }
+
+    /// Scratch bytes ``encode`` takes for ``patches`` patches in segments of ``seg``.
+    pub fn scratchBytes(patches: i64, seg: i64, out: i64) u64 {
+        const N = patches;
+        const q = @min(CHUNK, seg);
+        return @intCast(N * PATCH * 4 + N * H * 4 + N * H * 2 * 3 + rowBytes(N, out) * 2 + N * MLP * 2 + 2 * ROWS * MLP * 4 + q * seg * 6 + q * HD * 4 + q * 4 + N * 8 + 16 * 1024);
+    }
+
+    /// Features of an image or video (``grid`` [t, h, w]): fp32 patches [t h w, 1176] -> ``out`` [t h w / 4, t.out].
     pub fn encode(t: *Tower, ru: *const Run, patches: []const f32, grid: [3]i64, out: u64) !void {
         const d = t.d;
         const gt = grid[0];
@@ -421,9 +440,13 @@ pub const Tower = struct {
             pos[@intCast(i * 2)] = @intCast(block_row * MERGE + in_row);
             pos[@intCast(i * 2 + 1)] = @intCast(block_col * MERGE + in_col);
         }
-        var scratch = try cuda.DeviceBuffer.alloc(d, scratchBytes(N, seg));
-        defer scratch.free();
-        var at: u64 = scratch.ptr;
+        const need = scratchBytes(N, seg, t.out);
+        const lent: ?u64 = if (t.staged) |*s| s.lend(need) else null;
+        var scratch: ?cuda.DeviceBuffer = if (lent == null) try cuda.DeviceBuffer.alloc(d, need) else null;
+        defer if (scratch) |*b| b.free();
+        errdefer cuda.completion.drainContext(d, "an image's pass stopped with its work on the GPU"); // before its memory goes back
+        if (t.staged) |*s| if (s.rest != null) try d.synchronize(); // lent room: a prompt step's side streams too
+        var at: u64 = lent orelse scratch.?.ptr;
         const take = struct {
             fn f(p: *u64, n: i64) u64 {
                 const r = p.*;
@@ -434,11 +457,11 @@ pub const Tower = struct {
         const q_rows = @min(CHUNK, seg);
         const p32 = take(&at, N * PATCH * 4);
         const x32 = take(&at, N * H * 4);
-        const xn = take(&at, N * H * 2);
+        const xn = take(&at, rowBytes(N, t.out));
         const qh = take(&at, N * H * 2);
         const kh = take(&at, N * H * 2);
         const vt = take(&at, N * H * 2);
-        const att = take(&at, N * H * 2);
+        const att = take(&at, rowBytes(N, t.out));
         const big = take(&at, N * MLP * 2);
         const acc = take(&at, ROWS * MLP * 4);
         const acc2 = take(&at, ROWS * MLP * 4);
@@ -487,12 +510,14 @@ pub const Tower = struct {
         try t.bring(ru, DEPTH + 1);
         try rmsnorm(ru, x32, t.post, xn, N, H);
         const M = @divExact(N, MERGE * MERGE);
+        const OUT = t.out;
         try t.dense(ru, xn, .{ .bf16 = t.down_w }, t.down_b, att, 0, acc, M, OUT, 4 * H);
         // the merger: projection, LayerNorm + GELU, the limited SwiGLU to 10240 and back
         try t.bring(ru, DEPTH + 2);
         var r: i64 = 0;
-        while (r < M) : (r += ROWS) {
-            const rows = @min(ROWS, M - r);
+        const wide = linearRows(OUT);
+        while (r < M) : (r += wide) {
+            const rows = @min(wide, M - r);
             try t.project(ru, att + @as(u64, @intCast(r * OUT * 2)), t.m_proj, acc, rows, OUT, OUT, true);
             var a: cuda.Args = .{};
             a.add(acc);
@@ -511,7 +536,7 @@ pub const Tower = struct {
             try t.swiglu(ru, xn + @as(u64, @intCast(r * OUT * 2)), t.m_gate, 0, t.m_up, 0, big, acc, acc2, rows, PROJ, OUT);
             try t.project(ru, big, t.m_down, out + @as(u64, @intCast(r * OUT * 2)), rows, OUT, PROJ, false);
         }
-        try ru.stream.synchronize(); // the scratch is freed on return
+        try ru.stream.synchronize(); // the scratch is freed, or a prompt step's again, on return
     }
 };
 
@@ -559,4 +584,15 @@ test "vision MXFP8 refuses a lane requiring unowned slice partials before upload
     lane.clusters = true;
     try fits(.{ .lane = &lane }, p);
     try std.testing.expectError(error.FormatNotLoaded, fits(.{}, p));
+}
+
+test "GLM vision scratch: GLM-5.3-Flash's sizes stand, and GLM-5.4's wider merged rows fit every buffer they pass" {
+    const t = std.testing;
+    try t.expectEqual(ROWS, Tower.linearRows(3 * H));
+    try t.expectEqual(ROWS, Tower.linearRows(vcfg.out_hidden));
+    try t.expect(Tower.linearRows(vcfg.loop_out_hidden) * vcfg.loop_out_hidden <= ROWS * MLP);
+    for ([_]i64{ 4, 1024, 32000 }) |n| {
+        try t.expectEqual(n * H * 2, Tower.rowBytes(n, vcfg.out_hidden));
+        for ([_]i64{ vcfg.out_hidden, vcfg.loop_out_hidden }) |out| try t.expect(Tower.rowBytes(n, out) >= @divExact(n, 4) * out * 2);
+    }
 }

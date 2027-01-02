@@ -171,7 +171,7 @@ It reads `fq2`, `fq2p5`, `fq4`, `fq6` and `plain8`, rotated in blocks of 128, an
 pack. Activations stay in floating point. All experts of a layer need one width for gate and up, and one for down. Any
 other code or rotation is refused by name at load.
 
-- Images and video: `--vision` is refused.
+- Images and video: `--vision`, on three ranks. One rank holding all three shares refuses it.
 - Several streams: each takes its own pass, and rounds shared between them are refused.
 - Drafts: the model's own MTP layer drafts, and `--drafter` is refused.
 

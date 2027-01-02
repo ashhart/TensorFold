@@ -7,7 +7,6 @@ const fw = @import("cuda_forward.zig");
 const prompt_solo = @import("cuda_prompt_solo.zig");
 const prompt_cuts = @import("cuda_prompt_cuts.zig");
 const images_mod = @import("cuda_images.zig");
-const vcfg = @import("vision_config.zig");
 const sampler = @import("cuda_sampler.zig");
 const prompt_wire = @import("cuda_prompt_wire.zig");
 const dflash = @import("dflash.zig");
@@ -252,7 +251,7 @@ pub const Leader = struct {
         const words = try spanWords(v.gpa, v.spans.items, x.link.ids.len);
         defer v.gpa.free(words);
         try x.send(.{ .kind = @backingInt(Kind.image) }, words);
-        try x.link.rows(v.rows.ptr, v.rowCount() * vcfg.out_hidden * 2);
+        try x.link.rows(v.rows.ptr, v.rowCount() * v.width * 2);
     }
 
     /// `cancel` (rank 0's), asked before each chunk, decides for every rank; `from` every rank holds; `marks` rank 0's.
@@ -515,7 +514,7 @@ pub fn follow(e: *Engine, link: *Link) !void {
             .image => {
                 const v = e.images orelse return error.NoVision; // the ranks agreed on --vision (cuda_ranks)
                 try v.take(h.slot, step.ids);
-                try link.rows(v.rows.ptr, v.rowCount() * vcfg.out_hidden * 2);
+                try link.rows(v.rows.ptr, v.rowCount() * v.width * 2);
             },
             .snapshots => {
                 e.share_pages = h.flags & 1 != 0; // TF_KV_SHARE on rank 0: a kept state leaves the shared store's pages out
@@ -542,10 +541,10 @@ test "a step's header is 64 bytes and keeps its fields" {
 
 // The production image-step serializer, isolated so the host can test the offered video limits.
 pub fn spanWords(a: std.mem.Allocator, spans: []const images_mod.Span, max_words: usize) ![]u32 {
-    const n = std.math.mul(usize, spans.len, 3) catch return error.TooManyIds;
+    const n = std.math.mul(usize, spans.len, 4) catch return error.TooManyIds;
     if (n > max_words) return error.TooManyIds;
     const words = try a.alloc(u32, n);
-    for (spans, 0..) |sp, i| words[3 * i ..][0..3].* = .{ sp.at, sp.n, sp.row };
+    for (spans, 0..) |sp, i| words[4 * i ..][0..4].* = .{ sp.at, sp.n, sp.row, sp.w };
     return words;
 }
 

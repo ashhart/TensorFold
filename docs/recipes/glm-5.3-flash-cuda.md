@@ -62,6 +62,7 @@ and 34 to 42 drafted at one stream, and about 1,430 prompt tokens a second from 
   `TF_GLM_VISION_HOST=1` keeps the tower's bf16 weights in pinned
   host memory and copies each part of a pass into one device slot as it runs (240 MiB for GLM-5.3-Flash's tower instead
   of its 1.05 GiB), leaving rank 0 that much more room for KV pages. Checked on two RTX PRO 6000 Blackwell cards.
+  Where the GPU shares the host's memory, as on a GB10, the weights stay in the checkpoint's files instead.
   `TF_GLM_VISION_FUSED=1` (opt-in) runs the tower's attention as the full-attention kernel the other towers use
   (`vision_kernel` at head dim 64, the same code as RADIO's and MOSS-Image's) instead of two cuBLASLt products
   around a softmax kernel: no scores or weights are written, so a large image's first token comes much sooner.

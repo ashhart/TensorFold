@@ -330,6 +330,11 @@ CUDA also checks GLM-5.4's loop (`contract_glm_loop.zig`): the second cycle's ke
 the first cycle's picks and after every key, exact against the host's, and the gate (`tf_glm_loop_gate`) against
 float64 through its sigmoid. A row launched alone gives the bytes it gives in its batch. Two controls: the second key
 set read one row late, and bf16's epsilon in the gate's norm.
+Image rows sit at a time, a height and a width. `tf_glm_rope_axes` (`contract_glm_axes.zig`) and
+`tf_glm_index_write_axes` (`contract_glm_full.zig`) turn each pair at its row's own axis, against float64. The rope runs
+at the engine's three layouts: the attention's keys, its queries at 22, 21 and 64 heads, and the indexer's queries in
+place. The columns between the roped ones must keep their bytes. Three controls: each kernel takes the next row's axes,
+and the rope takes the heads as if no columns lay between them.
 The second cycle's attention (`contract_glm_loop_attend.zig`) is launched as the engine launches it
 (`cuda_loop.attend`): the key lists, the chunk tiles `tf_mla_chunks_r16_wp`, then `tf_glm_merge`. Each row's bytes
 equal the same tiles' over the same keys laid in order, a row a launch. Rows with two weighted keys, at 64 score gaps,

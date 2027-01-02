@@ -1,4 +1,4 @@
-//! GLM-5.3-Flash's image tower: its shape and config reading, Metal-free (every backend's image.zig reads it).
+//! GLM-5.3-Flash's and GLM-5.4's image tower: its shape and config reading, Metal-free (every image.zig reads it).
 const std = @import("std");
 
 // The tower this file reads; `Config.parse` refuses a checkpoint whose vision_config differs.
@@ -8,6 +8,7 @@ pub const head_dim = 64;
 pub const depth = 24;
 pub const mlp_inter = 4096;
 pub const out_hidden = 4096; // the language model's width
+pub const loop_out_hidden = 6144; // GLM-5.4's
 pub const merger_inter = 10240;
 pub const patch = 14;
 pub const temporal = 2;
@@ -20,7 +21,9 @@ pub const Limits = struct { image_tokens: u32 = 4096, max_images: u32 = 4 };
 
 pub const Config = struct {
     eps: f32 = 1e-5,
-    limit: f32 = 10, // swiglu_limit
+    out: u32 = out_hidden, // the merged rows' width
+    axes: bool = false, // GLM-5.4: an image's rows sit at a time, a height and a width (cuda_axes.zig)
+    limit: f32 = 10, // swiglu_limit; infinity: no clamp
     image_token: u32,
     image_start: u32,
     image_end: u32,
@@ -36,7 +39,9 @@ pub const Config = struct {
         if (doc != .object) return error.VisionConfig;
         const vc = doc.object.get("vision_config") orelse return null;
         if (vc != .object) return null;
-        const want = .{ .{ "depth", depth }, .{ "hidden_size", hidden }, .{ "num_heads", heads }, .{ "intermediate_size", mlp_inter }, .{ "out_hidden_size", out_hidden }, .{ "projection_intermediate_size", merger_inter }, .{ "patch_size", patch }, .{ "temporal_patch_size", temporal }, .{ "spatial_merge_size", merge }, .{ "in_channels", 3 } };
+        const loop = if (vc.object.get("model_type")) |v| v == .string and std.mem.eql(u8, v.string, "glm_loop_vision") else false;
+        const out: u32 = if (loop) loop_out_hidden else out_hidden;
+        const want = .{ .{ "depth", depth }, .{ "hidden_size", hidden }, .{ "num_heads", heads }, .{ "intermediate_size", mlp_inter }, .{ "out_hidden_size", out }, .{ "projection_intermediate_size", merger_inter }, .{ "patch_size", patch }, .{ "temporal_patch_size", temporal }, .{ "spatial_merge_size", merge }, .{ "in_channels", 3 } };
         inline for (want) |kv| {
             const v = vc.object.get(kv[0]) orelse return error.VisionConfig;
             if (v != .integer or v.integer != kv[1]) {
@@ -46,9 +51,12 @@ pub const Config = struct {
         }
         const act = vc.object.get("hidden_act") orelse return error.VisionConfig;
         if (act != .string or !std.mem.eql(u8, act.string, "silu")) return error.VisionConfig;
-        var c: Config = .{ .image_token = 0, .image_start = 0, .image_end = 0, .mean = .{ 0.48145466, 0.4578275, 0.40821073 }, .std = .{ 0.26862954, 0.26130258, 0.27577711 }, .min_tokens = 16, .max_tokens = 8000 };
+        var c: Config = .{ .out = out, .axes = loop, .limit = if (loop) std.math.inf(f32) else 10, .image_token = 0, .image_start = 0, .image_end = 0, .mean = .{ 0.48145466, 0.4578275, 0.40821073 }, .std = .{ 0.26862954, 0.26130258, 0.27577711 }, .min_tokens = 16, .max_tokens = 8000 };
         if (vc.object.get("rms_norm_eps")) |v| c.eps = @floatCast(number(v) orelse return error.VisionConfig);
-        if (vc.object.get("swiglu_limit")) |v| c.limit = @floatCast(number(v) orelse return error.VisionConfig);
+        if (vc.object.get("swiglu_limit")) |v| if (!loop or v != .null) {
+            c.limit = @floatCast(number(v) orelse return error.VisionConfig);
+            if (loop and c.limit <= 0) c.limit = std.math.inf(f32); // the release's rule: zero or less is no clamp
+        };
         const text = doc.object.get("text_config") orelse doc; // where config.zig reads the vocabulary
         const size = if (text == .object) text.object.get("vocab_size") else null;
         const vocab = if (size != null and size.? == .integer) size.?.integer else return error.VisionConfig;

@@ -145,8 +145,8 @@ const Shadow = struct {
     }
 };
 
-/// One-token steps on the reference's ids from the prompt's end; with `drafts`, wrong rows follow each and are dropped.
-fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: Prompt, ids: []const u32, drafts: usize, shadows: []Shadow, tokens: *Tokens) !void {
+/// One-token steps on the reference's ids; `drafts` wrong rows follow each and are dropped. `most`: Sums.within's.
+fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: Prompt, ids: []const u32, drafts: usize, shadows: []Shadow, tokens: *Tokens, most: f64) !void {
     var one: [1]glm.forward.Rank = undefined;
     const f = e.view(&e.bd, &one);
     var pooled: Sums = .{};
@@ -160,7 +160,7 @@ fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: P
         if (drafts == 0) for (shadows) |*x| try x.verify(gpu, a, &f, e, 1);
         try f.commit(1);
     }
-    try pooled.within(1, try std.fmt.allocPrint(a, "{s}: the steps together", .{p.name})); // one row's near-tied picks average out
+    try pooled.within(most, try std.fmt.allocPrint(a, "{s}: the steps together", .{p.name})); // one row's near-tied picks average out
 }
 
 /// The gate on rows from tiny to large against float64: a row near torch's epsilon shows which one the norm adds.
@@ -362,8 +362,86 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
         if (!whole) continue;
         var shadows = [_]Shadow{ .{ .layer = loop.prelude }, .{ .layer = loop.prelude + loop.body - 1 } };
         try tokens.add(a, e, both, e.bp.logits, p.name, 0);
-        try steps(gpu, a, e, both, p, ids, drafts, &shadows, &tokens);
+        try steps(gpu, a, e, both, p, ids, drafts, &shadows, &tokens, 1);
         if (drafts == 0) check.pass("{s}: every key list of 140 steps reaches the rows written for it, layers {d} and {d}", .{ p.name, shadows[0].layer, shadows[1].layer });
     };
     if (whole) try tokens.within("next tokens after four prompts, drafts and none");
+}
+
+/// The images a reference holds in prompt `name`, as rank 0 sends those a kept state already has: places, no rows.
+fn placed(a: std.mem.Allocator, ref: *core.Checkpoint, name: []const u8) ![]const u32 {
+    const x = try ref.get(try std.fmt.allocPrint(a, "{s}.spans", .{name}));
+    const spans = try a.alloc([3]i32, x.bytes.len / 12);
+    @memcpy(std.mem.sliceAsBytes(spans), x.bytes);
+    const words = try a.alloc(u32, 4 * spans.len);
+    for (spans, 0..) |s, i| words[4 * i ..][0..4].* = .{ @intCast(s[0]), @intCast(s[1]), glm.images.Span.held, @intCast(s[2]) };
+    return words;
+}
+
+/// `glm-loop-images <ckpt> <refs>`: rows at an image's times, heights and widths against transformers' own.
+pub fn imagesRun(gpu: Gpu, checkpoint: []const u8, refs: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lib = try cuda.nccl.Library.open();
+    defer lib.close();
+    const comm = try @import("glm_lanes_tests.zig").openComm(gpu, &lib, 0, 1, "");
+    defer _ = lib.api.ncclCommDestroy(comm);
+    var problem: []const u8 = "";
+    var set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {
+        std.debug.print("REFUSE {s}\n", .{problem});
+        return err;
+    };
+    set.pair = false;
+    const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, 0, 1, .{ .capacity = 4096, .mtp = false, .settings = set });
+    defer e.deinit();
+    const v = (try glm.images.Images.init(gpu.gpa, gpu.io, gpu.d, e.stream, checkpoint, .{ .image_tokens = 64, .max_images = 4 }, glm.forward.prefill_rows + 1, false, .{}, null, &problem)) orelse return error.NoVisionTower;
+    defer v.deinit();
+    e.images = v;
+    defer e.images = null;
+    var fp32 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "fp32" }), "");
+    defer core.checkpoint.cache.close(&fp32);
+    var bf16 = try core.Checkpoint.openModelPrefix(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ refs, "bf16" }), "");
+    defer core.checkpoint.cache.close(&bf16);
+    const both: Refs = .{ .fp32 = &fp32, .bf16 = &bf16 };
+    const ids_t = try fp32.get("ids");
+    const ids = try a.alloc(u32, ids_t.bytes.len / 4);
+    @memcpy(std.mem.sliceAsBytes(ids), ids_t.bytes);
+    var tokens: Tokens = .{};
+    for ([_]usize{ 0, 3 }) |drafts| for (prompts) |p| {
+        try e.begin(null);
+        try v.take(e.slot, try placed(a, &fp32, p.name));
+        _ = try e.prefill(ids[0..p.len], null, null, null);
+        const rows = if (p.len % glm.engine.prompt_rows == 0) glm.engine.prompt_rows else p.len % glm.engine.prompt_rows;
+        var pass: Sums = .{};
+        try compare(gpu, a, e, both, e.bp.hidden, rows, tail, try std.fmt.allocPrint(a, "{s}.step0.final", .{p.name}), &pass);
+        try steps(gpu, a, e, both, p, ids, drafts, &.{}, &tokens, 1.25);
+    };
+    try tokens.within("next tokens after four prompts with images");
+    const D = e.c.hidden;
+    const more = 140;
+    var runs: [3][more][]u16 = undefined;
+    for (&runs) |*set_| for (set_) |*row| {
+        row.* = try a.alloc(u16, D);
+    };
+    const same = struct {
+        fn rows(x: *const [more][]u16, y: *const [more][]u16) usize {
+            var n: usize = 0;
+            for (x, y) |s, t| n += @intFromBool(std.mem.eql(u16, s, t));
+            return n;
+        }
+    }.rows;
+    for ([_]usize{ 100, 2300 }, [_][]const u8{ "short", "long" }) |len, name| {
+        // a 1 x 1 image moves nothing: the axes' kernels must then give the text kernels' bytes
+        for ([_][]const u32{ &.{}, &.{ 20, 1, glm.images.Span.held, 1 }, try placed(a, &fp32, name) }, &runs) |words, *out| {
+            try e.begin(null);
+            try v.take(e.slot, words);
+            _ = try e.prefill(ids[0..len], null, null, null);
+            try check.expect((e.bp.dsa.axes != null) == (words.len > 0), "{s}: the axes run exactly where the stream holds an image", .{name});
+            try trail(gpu, e, ids[len..], out);
+        }
+        try check.expect(same(&runs[0], &runs[1]) == more, "{s}: an image that moves nothing changed {d} of {d} rows", .{ name, more - same(&runs[0], &runs[1]), more });
+        try check.expect(same(&runs[0], &runs[2]) == 0, "{s}: {d} rows did not notice the images", .{ name, same(&runs[0], &runs[2]) });
+        check.pass("{s}: an image that moves nothing gives text's bytes for {d} steps, and one that moves its rows gives others", .{ name, more });
+    }
 }
