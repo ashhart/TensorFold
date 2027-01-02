@@ -190,6 +190,49 @@ pub fn quantize(gpa: std.mem.Allocator, w: []align(1) const u16, n: usize, k: us
     return .{ .words = words, .scales = scales, .biases = biases, .n = n, .k = k };
 }
 
+/// Repacks 4-bit g64 words/scales/biases in-place into gfx12 WMMA 16-col tile order (`scale.kind == 3`).
+pub fn packW12InPlace(gpa: std.mem.Allocator, q: *Quantized) !void {
+    const groups = q.k / 64;
+    const nt_n = q.n / 16;
+    const pw = try gpa.alloc(u32, q.words.len);
+    errdefer gpa.free(pw);
+    const ps = try gpa.alloc(u16, q.scales.len);
+    errdefer gpa.free(ps);
+    const pb = try gpa.alloc(u16, q.biases.len);
+    errdefer gpa.free(pb);
+    for (0..nt_n) |nt| {
+        for (0..groups) |g| {
+            for (0..2) |rh| {
+                for (0..16) |cl| {
+                    const lane = rh * 16 + cl;
+                    const src = (nt * 16 + cl) * (q.k / 8) + g * 8 + rh * 4;
+                    const dst = ((nt * groups + g) * 32 + lane) * 4;
+                    @memcpy(pw[dst..][0..4], q.words[src..][0..4]);
+                }
+            }
+            for (0..16) |cl| {
+                const src = (nt * 16 + cl) * groups + g;
+                const dst = (nt * groups + g) * 16 + cl;
+                ps[dst] = q.scales[src];
+                pb[dst] = q.biases[src];
+            }
+        }
+    }
+    gpa.free(q.words);
+    gpa.free(q.scales);
+    gpa.free(q.biases);
+    q.words = pw;
+    q.scales = ps;
+    q.biases = pb;
+}
+
+/// Whether `lib`, `act`, `c`, and frame/absorb row bounds admit opt-in `packed_w12` MLX drafter weights.
+pub fn packW12Eligible(lib: *const hip.Launcher, act: hip.ops.Kind, c: config.Config, streams: usize, absorb_limit: usize) bool {
+    return lib.draft_wmma and lib.fuse and lib.affine.wmma12 != null and act == .bf16 and
+        c.hidden >= 512 and c.qWidth() >= 512 and c.intermediate >= 512 and
+        streams * c.block <= 64 and absorb_limit <= 64;
+}
+
 /// How a checkpoint keeps its projections: BF16 the loader quantizes, or ModelOpt's as it wrote them.
 pub const Stored = enum { bf16, modelopt };
 
@@ -291,6 +334,8 @@ const Loader = struct {
     stage: ?*Stage = null,
     /// BF16 matrices go to rocBLAS / BF16 direct path rather than the dot2 dense tile.
     blas: bool = false,
+    /// Repack BF16-quantized MLX affine-4 g64 matrices into gfx12 WMMA 16-col tile order.
+    pack_w12: bool = false,
 
     /// An (n, k) projection: quantized to MLX affine-4 from BF16, or a ModelOpt checkpoint's own NVFP4 or BF16.
     fn linear(l: *const Loader, name: []const u8, n: usize, k: usize) !Projection {
@@ -301,7 +346,11 @@ const Loader = struct {
         try l.ck.readParallel(&.{.{ .file_idx = sp.file_idx, .offset = sp.offset, .dest = raw }}, 8);
         var q = try quantize(l.gpa, std.mem.bytesAsSlice(u16, raw), n, k);
         defer q.deinit(l.gpa);
-        return hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .mlx = q.host() }), false);
+        const do_pack = l.pack_w12 and n % 16 == 0 and k % 64 == 0 and k >= 512;
+        if (do_pack) try packW12InPlace(l.gpa, &q);
+        var view = try hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .mlx = q.host() }), false);
+        if (do_pack) view.handle.?.mlx.packed_w12 = true;
+        return view;
     }
 
     /// A ModelOpt projection as stored: NVFP4 where `name`'s group scales sit beside it, else its BF16 rows.
@@ -428,6 +477,11 @@ const Loader = struct {
 
 /// The drafter checkpoint in `dir` (model.safetensors) on the device `d`, shaped as `s`.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape, packer: ?Packer, blas: bool) !Weights {
+    return loadWith(gpa, io, d, dir, s, packer, blas, false);
+}
+
+/// Loads the drafter checkpoint, optionally repacking 4-bit g64 MLX matrices for gfx12 WMMA (`pack_w12`).
+pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape, packer: ?Packer, blas: bool, pack_w12: bool) !Weights {
     var ck = try openCheckpoint(gpa, io, dir);
     defer ck.close();
     var w: Weights = .{ .gpa = gpa };
@@ -444,7 +498,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []co
     };
     defer if (stage) |*st| st.deinit();
     const up = if (stage != null) hip.Upload.initWithStage(d, &w.buffers, gpa, 0) else hip.Upload.init(d, &w.buffers, gpa);
-    var l: Loader = .{ .gpa = gpa, .up = up, .ck = &ck, .stored = stored(&ck), .packer = packer, .stage = if (stage) |*st| st else null, .blas = blas };
+    var l: Loader = .{ .gpa = gpa, .up = up, .ck = &ck, .stored = stored(&ck), .packer = packer, .stage = if (stage) |*st| st else null, .blas = blas, .pack_w12 = pack_w12 };
     defer l.up.deinit();
     w.fc = try l.linear("fc.weight", s.hidden, s.taps * s.hidden);
     w.hidden_norm = try l.vector("hidden_norm.weight", &.{s.hidden});

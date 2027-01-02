@@ -60,8 +60,8 @@ pub const Rig = struct {
         errdefer t.ctx.deinit();
         t.stream = try Stream.init(&t.r);
         errdefer t.stream.deinit();
-        // opt-in WMMA paths on (TF_HIP_GFX12_WMMA=1, TF_HIP_IDX_WMMA=1), so their tests run
-        t.on = try Launcher.load(&t.r, .{ .idx_wmma = true, .products = .{ .gfx12 = true } }, kernels.images);
+        // opt-in WMMA paths on (TF_HIP_GFX12_WMMA=1, TF_HIP_IDX_WMMA=1, TF_HIP_DRAFT_WMMA=1), so their tests run
+        t.on = try Launcher.load(&t.r, .{ .idx_wmma = true, .draft_wmma = true, .products = .{ .gfx12 = true } }, kernels.images);
         errdefer t.on.unload();
         t.off = try Launcher.load(&t.r, .{ .fuse = false, .idx_wmma = true, .products = .{ .gfx12 = true } }, kernels.images);
         errdefer t.off.unload();

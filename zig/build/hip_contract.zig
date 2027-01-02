@@ -390,6 +390,16 @@ pub fn steps(b: *std.Build, o: Options) void {
     }) }));
     o.test_step.dependOn(&mg_ref.step);
     b.step("test-muse-glimmer-contract-host", "Muse Glimmer HIP contract float64 helpers without a GPU").dependOn(&mg_ref.step);
+    const draft_w12 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_draft_wmma12.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }) }));
+    o.test_step.dependOn(&draft_w12.step);
+    if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&draft_w12.step);
+    b.step("test-hip-draft-wmma12-contract-host", "Opt-in gfx12 DFlash2 WMMA12 replacement and control registrations without a GPU").dependOn(&draft_w12.step);
 }
 
 fn auditObjects(b: *std.Build, cc: hip.Hipcc, scope: @import("hip_audit_scope.zig").Scope) *std.Build.Step.WriteFile {
