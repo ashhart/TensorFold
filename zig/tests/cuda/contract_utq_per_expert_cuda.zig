@@ -36,7 +36,7 @@ const prefill_shapes = [_]c.Shape{
     .{ .rows = 5, .n = 128, .k = 256 },
 };
 
-fn depthOf(s: c.Shape) usize {
+pub fn depthOf(s: c.Shape) usize {
     return s.k;
 }
 
@@ -327,9 +327,10 @@ const lookup_shapes = blk: {
     break :blk shapes;
 };
 
-const lookup_rates = [_][3]u8{
-    .{ 5, 6, 7 }, .{ 5, 6, 8 }, .{ 5, 6, 9 }, .{ 5, 7, 8 }, .{ 5, 7, 9 },
-    .{ 5, 8, 9 }, .{ 6, 7, 8 }, .{ 6, 7, 9 }, .{ 6, 8, 9 }, .{ 7, 8, 9 },
+pub const lookup_rates = [_][3]u8{
+    .{ 3, 5, 6 },  .{ 4, 5, 6 }, .{ 4, 6, 7 }, .{ 5, 6, 7 }, .{ 5, 6, 8 },
+    .{ 5, 7, 8 },  .{ 6, 7, 8 }, .{ 6, 8, 9 }, .{ 7, 8, 9 }, .{ 7, 8, 10 },
+    .{ 8, 9, 10 },
 };
 
 /// Each mask owns a separate output region, including every plane of the split-K result.
@@ -376,7 +377,7 @@ pub const MixedLookupCase = struct {
         self.split = if (shape.n == 512) 8 else 1;
         const routed = 8;
         const tiles = (shape.n / 32) * (shape.k / 8);
-        const words = try a.alloc(u32, routed * tiles * utq.format.tileWords(9));
+        const words = try a.alloc(u32, routed * tiles * utq.format.tileWords(10));
         defer a.free(words);
         r.bytes(std.mem.sliceAsBytes(words));
         const words_ptr = try self.rig.input(std.mem.sliceAsBytes(words));
@@ -418,13 +419,13 @@ pub const MixedLookupCase = struct {
                 .words = words_ptr,
                 .scales = scales_ptr,
                 .signs = 0,
-                .lut_i8 = self.lut_ptr + utq.CodebookId.gauss128_i8.offset(),
+                .lut_i8 = self.lut_ptr + (if (rates[0] < 8) utq.CodebookId.gauss128_i8.offset() else utq.CodebookId.gauss1024_i8.offset()),
                 .n = @intCast(shape.n),
                 .k = @intCast(shape.k),
                 .eff_n = @intCast(shape.n),
                 .eff_k = @intCast(shape.k),
                 .bpw_x2 = rates[0],
-                .codebook = .gauss128_i8,
+                .codebook = if (rates[0] < 8) .gauss128_i8 else .gauss1024_i8,
                 .num_experts = 256,
                 .signs_shared = true,
                 .e_rate_cb = try self.rig.input(&codes),

@@ -32,6 +32,9 @@ pub fn Routed(comptime G: type, comptime Self: type) type {
                 if (o.gpu.utq != null and o.gpu.utq.?.in_verify and o.trace == null) {
                     if (l.router) |rw| if (l.shared_router) |srw| {
                         const pair = try o.projectTwo(rw, srw, x);
+                        if (@hasDecl(G, "pairedUtq")) {
+                            if (try o.gpu.pairedUtq(o.scratch, layer, &l, x, pair[0], pair[1])) |y| return y;
+                        }
                         return routedDense(o, l, layer, x, pair[0], pair[1], null, null);
                     };
                 }

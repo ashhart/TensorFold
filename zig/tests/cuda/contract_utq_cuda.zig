@@ -453,6 +453,7 @@ pub const DenseRowInvCase = struct {
 };
 
 pub const Suite = struct {
+    prefill: @import("contract_utq_prefill_cuda.zig").Cases = .{},
     accel: ?@import("contract_utq_batch_cuda.zig").AccelCases = null,
     kernels: uc.Kernels,
     hc_mod: cuda.Module,
@@ -470,7 +471,7 @@ pub const Suite = struct {
     fast_moe: [2]moe.FastMoeRowInvCase = undefined,
     pe_decode: [2]pe.PerExpertCpuRefCase = undefined,
     pe_prefill: [2]pe.PerExpertCpuRefCase = undefined,
-    bf16_pair: [2]aux.Bf16PairCpuRefCase = undefined,
+    bf16_pair: [4]aux.Bf16PairCpuRefCase = undefined,
     route_parity: [2]aux.RouteRankedParityCase = undefined,
     mix_parity: [2]aux.MixParityCase = undefined,
     hcn_down: [2]hcn.HcnDownInjGs64Case = undefined,
@@ -549,6 +550,8 @@ pub const Suite = struct {
         self.bf16_pair = .{
             .{ .rig = rig, .name = "utq utq_bf16_pair_m1 cpu-ref", .kernels = &self.kernels },
             .{ .rig = rig, .name = "control: utq_bf16_pair_m1 wrong weight", .control = true, .kernels = &self.kernels },
+            .{ .rig = rig, .name = "utq utq_bf16_pair_m8", .reuse_rows = true, .kernels = &self.kernels },
+            .{ .rig = rig, .name = "control: utq_bf16_pair_m8 wrong weight", .reuse_rows = true, .control = true, .kernels = &self.kernels },
         };
         self.route_parity = .{
             .{ .rig = rig, .name = "utq utq_route_ranked", .utq_fn = self.kernels.fast.route_ranked, .ref_fn = q4_route },
@@ -569,9 +572,11 @@ pub const Suite = struct {
         inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "pe_decode", "pe_prefill", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
             for (&@field(self, f)) |*case| try out.append(a, case.kernel());
         }
+        try self.prefill.append(a, out, rig, &self.kernels, self.lut_buf.ptr);
         if (has_accel) {
             const f = self.kernels.fast;
-            if (self.kernels.mixed_lookup == null or f.batch2 == null or f.batch4 == null or f.batch8 == null)
+            if (self.kernels.mixed_lookup == null or self.kernels.mixed_grouped == null or
+                f.batch2 == null or f.batch4 == null or f.batch4_w8 == null or f.batch8 == null)
                 return error.MissingKernelSymbol;
             self.accel = .{};
             try self.accel.?.append(a, out, rig, &self.kernels, self.lut_buf.ptr);
@@ -584,6 +589,7 @@ pub const Suite = struct {
         inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "pe_decode", "pe_prefill", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
             for (&@field(self, f)) |*case| case.deinit();
         }
+        self.prefill.deinit();
         if (self.accel) |*cases| cases.deinit();
         self.lut_buf.free();
         self.proj_mod.unload();

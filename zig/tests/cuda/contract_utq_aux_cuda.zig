@@ -13,6 +13,7 @@ const uc = cuda.utq.Backend(utq);
 const bf16_pair_shapes = [_]c.Shape{
     .{ .rows = 1, .n = 257, .k = 2048 },
     .{ .rows = 4, .n = 257, .k = 2048 },
+    .{ .rows = 9, .n = 257, .k = 2048 },
     .{ .rows = 16, .n = 257, .k = 2048 },
     .{ .rows = 1, .n = 257, .k = 4096 },
 };
@@ -52,6 +53,8 @@ pub const Bf16PairCpuRefCase = struct {
     name: []const u8,
     control: bool = false,
     kernels: *const uc.Kernels,
+    reuse_rows: bool = false,
+    base_ptr: u64 = 0,
     d: ?Dense = null,
     wa_ptr: u64 = 0,
     wb_ptr: u64 = 0,
@@ -75,6 +78,7 @@ pub const Bf16PairCpuRefCase = struct {
                 .out = .bf16,
                 .nan = .propagate,
                 .served = &bf16_pair_shapes,
+                .replaces = if (self.reuse_rows) "utq_bf16_pair_m1" else null,
             },
             .ctx = self,
             .vt = &vt,
@@ -133,14 +137,26 @@ pub const Bf16PairCpuRefCase = struct {
         self.bad_wb_ptr = try self.rig.input(std.mem.sliceAsBytes(bad_wb));
         self.x_ptr = try self.rig.input(std.mem.sliceAsBytes(d.x));
         self.out_ptr = try self.rig.output(shape.rows * 257 * 2);
+        if (self.reuse_rows) self.base_ptr = try self.rig.scratch(shape.rows * 257 * 2);
         return true;
     }
 
-    pub fn run(self: *Bf16PairCpuRefCase) !void {
+    fn launch(self: *Bf16PairCpuRefCase, reuse: bool, wb: u64, out: u64) !void {
         const sh = self.d.?.shape;
-        const wb = if (self.control) self.bad_wb_ptr else self.wb_ptr;
-        try self.kernels.fast.launchBf16PairM1(self.rig.s, self.x_ptr, self.wa_ptr, wb, self.out_ptr, self.out_ptr + 256 * 2, 256, 1, @intCast(sh.k), @intCast(sh.rows), 257, 257);
+        var fast = self.kernels.fast;
+        if (reuse and fast.bf16_pair_m8 == null) return error.MissingKernelSymbol;
+        if (!reuse) fast.bf16_pair_m8 = null;
+        try fast.launchBf16PairM1(self.rig.s, self.x_ptr, self.wa_ptr, wb, out, out + 256 * 2, 256, 1, @intCast(sh.k), @intCast(sh.rows), 257, 257);
+    }
+
+    pub fn run(self: *Bf16PairCpuRefCase) !void {
+        try self.launch(self.reuse_rows, if (self.control) self.bad_wb_ptr else self.wb_ptr, self.out_ptr);
         try self.rig.s.synchronize();
+    }
+
+    pub fn replaced(self: *Bf16PairCpuRefCase) ![]const u8 {
+        try self.launch(false, self.wb_ptr, self.base_ptr);
+        return self.rig.bytes(self.base_ptr, self.count() * 2);
     }
 
     pub fn count(self: *Bf16PairCpuRefCase) usize {

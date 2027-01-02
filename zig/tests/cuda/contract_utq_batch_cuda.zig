@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const Rig = @import("contract_rig.zig").Rig;
 const MixedLookupCase = @import("contract_utq_per_expert_cuda.zig").MixedLookupCase;
+const MixedGroupedCase = @import("contract_utq_grouped_cuda.zig").MixedGroupedCase;
 const c = core.contract.spec;
 const g = core.contract.gates;
 const utq = core.utq;
@@ -13,13 +14,15 @@ const Fast = @FieldType(uc.Kernels, "fast");
 const Mode = enum {
     b2_w4,
     b4_w4,
+    b4_w8,
     b8_w8,
 
-    fn width(mode: Mode) u32 {
+    fn plan(mode: Mode) cuda.utq.reuse.DenseBatch {
         return switch (mode) {
-            .b2_w4 => 2,
-            .b4_w4 => 4,
-            .b8_w8 => 8,
+            .b2_w4 => .b2_w4,
+            .b4_w4 => .b4_w4,
+            .b4_w8 => .b4_w8,
+            .b8_w8 => .b8_w8,
         };
     }
 
@@ -27,24 +30,42 @@ const Mode = enum {
         return switch (mode) {
             .b2_w4 => &.{
                 .{ .rows = 8, .n = 512, .k = 2048 },
+                .{ .rows = 2, .n = 4096, .k = 2048 },
+                .{ .rows = 2, .n = 1024, .k = 2048 },
+                .{ .rows = 3, .n = 512, .k = 2048 },
+                .{ .rows = 7, .n = 512, .k = 2048 },
+                .{ .rows = 2, .n = 2048, .k = 4096 },
+                .{ .rows = 3, .n = 2048, .k = 512 },
                 .{ .rows = 16, .n = 2048, .k = 512 },
             },
             .b4_w4 => &.{
-                .{ .rows = 8, .n = 4096, .k = 2048 },
+                .{ .rows = 3, .n = 4096, .k = 2048 },
+                .{ .rows = 7, .n = 4096, .k = 2048 },
                 .{ .rows = 16, .n = 4096, .k = 2048 },
-                .{ .rows = 8, .n = 1024, .k = 2048 },
+                .{ .rows = 5, .n = 1024, .k = 2048 },
                 .{ .rows = 16, .n = 1024, .k = 2048 },
+                .{ .rows = 9, .n = 512, .k = 2048 },
                 .{ .rows = 16, .n = 512, .k = 2048 },
-                .{ .rows = 8, .n = 2048, .k = 4096 },
+                .{ .rows = 5, .n = 2048, .k = 4096 },
                 .{ .rows = 16, .n = 2048, .k = 4096 },
             },
+            .b4_w8 => &.{
+                .{ .rows = 2, .n = 8192, .k = 2048 },
+                .{ .rows = 3, .n = 8192, .k = 2048 },
+                .{ .rows = 4, .n = 12288, .k = 2048 },
+                .{ .rows = 3, .n = 16384, .k = 2048 },
+                .{ .rows = 2, .n = 248320, .k = 2048 },
+                .{ .rows = 3, .n = 248320, .k = 2048 },
+            },
             .b8_w8 => &.{
+                .{ .rows = 5, .n = 8192, .k = 2048 },
                 .{ .rows = 8, .n = 8192, .k = 2048 },
-                .{ .rows = 16, .n = 8192, .k = 2048 },
-                .{ .rows = 8, .n = 12288, .k = 2048 },
+                .{ .rows = 15, .n = 8192, .k = 2048 },
+                .{ .rows = 6, .n = 12288, .k = 2048 },
                 .{ .rows = 16, .n = 12288, .k = 2048 },
-                .{ .rows = 8, .n = 16384, .k = 2048 },
+                .{ .rows = 7, .n = 16384, .k = 2048 },
                 .{ .rows = 16, .n = 16384, .k = 2048 },
+                .{ .rows = 5, .n = 248320, .k = 2048 },
                 .{ .rows = 8, .n = 248320, .k = 2048 },
                 .{ .rows = 16, .n = 248320, .k = 2048 },
             },
@@ -84,8 +105,8 @@ const DenseBatchCase = struct {
                 .accum = .none,
                 .depth = depth,
                 .out = .raw,
-                .nan = .{ .stated = "CB2/R12 projections match the single-row launches byte for byte" },
-                .replaces = "row-by-row utq_dense_rot1/utq_dense_rot2 at CB2/R12",
+                .nan = .{ .stated = "CB2/R8..12 projections match the single-row launches byte for byte" },
+                .replaces = "row-by-row utq_dense_rot1/utq_dense_rot2 at CB2/R8..12",
                 .served = self.mode.served(),
             },
             .ctx = self,
@@ -99,9 +120,12 @@ const DenseBatchCase = struct {
         const a = self.rig.gpu.gpa;
         var prng = std.Random.DefaultPrng.init(seed);
         const r = prng.random();
-        self.rows = @intCast(shape.rows);
+        self.rows = if (self.mode == .b4_w8 and fill == .nonfinite and shape.rows > 4) 4 else @intCast(shape.rows);
+        const rows_u: usize = self.rows;
         self.split = Fast.pickDenseM1SplitK(@intCast(shape.n / 32), @intCast(shape.k));
-        const words_per_tile = (shape.k / 8) * utq.format.tileWords(12);
+        const rates = [_]u8{ 8, 9, 10, 11, 12 };
+        const rate: u8 = rates[@intCast((seed ^ rows_u ^ (shape.n >> 5)) % rates.len)];
+        const words_per_tile = (shape.k / 8) * utq.format.tileWords(rate);
         const words = try a.alloc(u32, (shape.n / 32) * words_per_tile);
         defer a.free(words);
         r.bytes(std.mem.sliceAsBytes(words));
@@ -111,13 +135,13 @@ const DenseBatchCase = struct {
         const signs = try a.alloc(u32, shape.k / 32);
         defer a.free(signs);
         r.bytes(std.mem.sliceAsBytes(signs));
-        const x = try a.alloc(u16, shape.rows * shape.k);
+        const x = try a.alloc(u16, rows_u * shape.k);
         defer a.free(x);
         for (x) |*v| v.* = c.toBf16(r.float(f32) - 0.5);
         if (fill == .nonfinite) {
             x[0] = 0x7fc1;
-            x[shape.k] = 0x7f80;
-            x[2 * shape.k] = 0xff80;
+            if (rows_u > 1) x[shape.k] = 0x7f80;
+            if (rows_u > 2) x[2 * shape.k] = 0xff80;
         }
         self.x_ptr = try self.rig.input(std.mem.sliceAsBytes(x));
         if (self.control) {
@@ -133,12 +157,12 @@ const DenseBatchCase = struct {
             .k = @intCast(shape.k),
             .eff_n = @intCast(shape.n),
             .eff_k = @intCast(shape.k),
-            .bpw_x2 = 12,
+            .bpw_x2 = rate,
             .codebook = .gauss1024_i8,
             .num_experts = 1,
             .signs_shared = true,
         };
-        self.plane = shape.rows * shape.n * @sizeOf(u16);
+        self.plane = rows_u * shape.n * @sizeOf(u16);
         self.out_len = self.plane;
         // Reuse the same packed matrix as two projections, with independent row and scale origins.
         const first: u32 = switch (shape.n) {
@@ -157,7 +181,7 @@ const DenseBatchCase = struct {
             self.out_len += self.plane;
             if (first == 512) self.out_len += self.plane / 2;
         }
-        self.partial = try self.rig.scratch(shape.rows * shape.n * self.split * @sizeOf(f32));
+        self.partial = try self.rig.scratch(rows_u * shape.n * self.split * @sizeOf(f32));
         self.out = try self.rig.output(self.out_len);
         self.base = try self.rig.scratch(self.out_len);
         return true;
@@ -183,9 +207,10 @@ const DenseBatchCase = struct {
         const handle = switch (self.mode) {
             .b2_w4 => accel.batch2,
             .b4_w4 => accel.batch4,
+            .b4_w8 => accel.batch4_w8,
             .b8_w8 => accel.batch8,
         };
-        const expected = self.mode.width();
+        const expected = self.mode.plan();
         if (handle == null or cuda.utq.reuse.denseBatch(&[_]uc.DenseWeight{self.single}, self.rows, self.split) != expected)
             return error.AcceleratorNotUsed;
         if (self.out_len > self.plane and cuda.utq.reuse.denseBatch(&self.fused, self.rows, self.split) != expected)
@@ -200,6 +225,7 @@ const DenseBatchCase = struct {
         var original = self.kernels.fast;
         original.batch2 = null;
         original.batch4 = null;
+        original.batch4_w8 = null;
         original.batch8 = null;
         for (0..self.rows) |row| {
             try self.project(&original, self.x_ptr + row * self.single.k * 2, self.base, row, 1);
@@ -223,8 +249,10 @@ const DenseBatchCase = struct {
 
 pub const AccelCases = struct {
     pe_mixed: [2]MixedLookupCase = undefined,
+    pe_grouped: [2]MixedGroupedCase = undefined,
     batch_b2: [2]DenseBatchCase = undefined,
     batch_b4: [2]DenseBatchCase = undefined,
+    batch_b4_w8: [2]DenseBatchCase = undefined,
     batch_b8: [2]DenseBatchCase = undefined,
 
     pub fn append(
@@ -239,7 +267,11 @@ pub const AccelCases = struct {
             case.* = .{ .rig = rig, .kernels = kernels, .lut_ptr = lut_ptr, .control = i == 1 };
             try out.append(a, case.kernel());
         }
-        inline for (.{ Mode.b2_w4, Mode.b4_w4, Mode.b8_w8 }, .{ &self.batch_b2, &self.batch_b4, &self.batch_b8 }) |mode, cases| {
+        for (&self.pe_grouped, 0..) |*case, i| {
+            case.* = .{ .rig = rig, .kernels = kernels, .lut_ptr = lut_ptr, .control = i == 1 };
+            try out.append(a, case.kernel());
+        }
+        inline for (.{ Mode.b2_w4, Mode.b4_w4, Mode.b4_w8, Mode.b8_w8 }, .{ &self.batch_b2, &self.batch_b4, &self.batch_b4_w8, &self.batch_b8 }) |mode, cases| {
             const symbol = "utq_batch_" ++ @tagName(mode);
             for (cases, 0..) |*case, i| {
                 case.* = .{
@@ -256,7 +288,7 @@ pub const AccelCases = struct {
     }
 
     pub fn deinit(self: *AccelCases) void {
-        inline for (.{ &self.pe_mixed, &self.batch_b2, &self.batch_b4, &self.batch_b8 }) |cases| {
+        inline for (.{ &self.pe_mixed, &self.pe_grouped, &self.batch_b2, &self.batch_b4, &self.batch_b4_w8, &self.batch_b8 }) |cases| {
             for (cases) |*case| case.rig.deinit();
         }
     }

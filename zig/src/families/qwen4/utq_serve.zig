@@ -19,6 +19,8 @@ pub const manifestServingStatus = manifest_serve.manifestServingStatus;
 pub const ScratchLayout = struct {
     x_rot_bytes: usize,
     part_bytes: usize,
+    shared_rot_bytes: usize,
+    shared_part_bytes: usize,
     gate_up_bytes: usize,
     inter_bytes: usize,
     slot_out_bytes: usize,
@@ -283,6 +285,10 @@ pub fn servingLayout(max_rows: usize, top_k: usize, hidden: usize, intermediate:
 
     const x_rot_bytes = try std.math.mul(usize, try std.math.mul(usize, pairs, k_pad), 2);
     const part_bytes = try std.math.mul(usize, try std.math.mul(usize, try std.math.mul(usize, split_pairs, max_split_k), n_max), @sizeOf(f32));
+    // The main stream can rotate a whole row and split both shared gate and up while routing runs.
+    const shared_rows: usize = @min(max_rows, 16);
+    const shared_rot = try std.math.mul(usize, shared_rows * 2, k_pad);
+    const shared_part = try std.math.mul(usize, shared_rows * max_split_k * @sizeOf(f32), @max(hidden, try std.math.mul(usize, intermediate, 2)));
     const gate_pairs = @max(pairs, try std.math.mul(usize, try std.math.mul(usize, @min(max_rows, 16), 4), top_k));
     const gate_up_bytes = try std.math.mul(usize, try std.math.mul(usize, gate_pairs, intermediate), @sizeOf(f32));
     const inter_bytes = gate_up_bytes;
@@ -293,10 +299,14 @@ pub fn servingLayout(max_rows: usize, top_k: usize, hidden: usize, intermediate:
     var total = try std.math.add(usize, x_rot_bytes, part_bytes);
     total = try std.math.add(usize, total, try std.math.mul(usize, gate_up_bytes, 2));
     total = try std.math.add(usize, total, inter_bytes);
+    total = try std.math.add(usize, total, shared_rot);
+    total = try std.math.add(usize, total, shared_part);
     total = try std.math.add(usize, total, slot_out_bytes);
     return .{
         .x_rot_bytes = x_rot_bytes,
         .part_bytes = part_bytes,
+        .shared_rot_bytes = shared_rot,
+        .shared_part_bytes = shared_part,
         .gate_up_bytes = gate_up_bytes,
         .inter_bytes = inter_bytes,
         .slot_out_bytes = slot_out_bytes,

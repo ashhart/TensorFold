@@ -7,7 +7,14 @@
 
 namespace utq {
 
-// 8-warp 64x128x64 2-stage cp.async swizzled ldmatrix BF16 TC prefill (32 KiB SMEM, 3 CTAs/SM on Blackwell).
+template <unsigned CB>
+struct PrefillStorage {
+    alignas(16) uint16_t a[2][64][64];
+    alignas(16) uint16_t w[128][64];
+    UtqLutBf16Smem<CB> lut;
+};
+
+// 8-warp 64x128x64 2-stage cp.async swizzled ldmatrix BF16 TC prefill.
 template <uint32_t CB_ID, uint32_t BPW_X2>
 __device__ __forceinline__ void utq_prefill_bf16_tc_impl(
     const uint32_t* __restrict__ words_all,
@@ -21,12 +28,13 @@ __device__ __forceinline__ void utq_prefill_bf16_tc_impl(
     __nv_bfloat16* __restrict__ dense,
     unsigned rows,
     const uint8_t* __restrict__ e_rate_cb,
-    const uint64_t* __restrict__ e_word_off) {
+    const uint64_t* __restrict__ e_word_off,
+    PrefillStorage<CB_ID>& storage) {
     constexpr uint32_t nwords = 4u * BPW_X2;
 
-    alignas(16) __shared__ uint16_t s_A[2][64][64];
-    alignas(16) __shared__ uint16_t s_W[128][64];
-    __shared__ UtqLutBf16Smem<CB_ID> s_lut;
+    auto& s_A = storage.a;
+    auto& s_W = storage.w;
+    auto& s_lut = storage.lut;
 
     const unsigned start = blockIdx.y * 64u;
     const UtqExpertTile et = tiles ? tiles[blockIdx.y]
@@ -59,15 +67,16 @@ __device__ __forceinline__ void utq_prefill_bf16_tc_impl(
     const uint32_t a_r0 = tid >> 3, a_c0 = tid & 7u, a_r1 = a_r0 + 32u;
     const uint32_t a_swz0 = (a_c0 ^ (a_r0 & 7u)) * 8u;
     const uint32_t a_swz1 = (a_c0 ^ (a_r1 & 7u)) * 8u;
+    const bool has_hi = (et.m_cnt > 64u);
 
-    auto load_a = [&](uint32_t st, uint32_t kb) {
+    auto load_a = [&](uint32_t st, uint32_t kb, uint32_t m_off) {
         const size_t k0 = static_cast<size_t>(kb) * 64u + a_c0 * 8u;
-        const bool ok0 = a_r0 < et.m_cnt;
+        const bool ok0 = (m_off + a_r0) < et.m_cnt;
         qmm_frag::cp16z(&s_A[st][a_r0][a_swz0],
-            ok0 ? (X_rot_bf16 + static_cast<size_t>(et.m_start + a_r0) * K + k0) : X_rot_bf16, ok0);
-        const bool ok1 = a_r1 < et.m_cnt;
+            ok0 ? (X_rot_bf16 + static_cast<size_t>(et.m_start + m_off + a_r0) * K + k0) : X_rot_bf16, ok0);
+        const bool ok1 = (m_off + a_r1) < et.m_cnt;
         qmm_frag::cp16z(&s_A[st][a_r1][a_swz1],
-            ok1 ? (X_rot_bf16 + static_cast<size_t>(et.m_start + a_r1) * K + k0) : X_rot_bf16, ok1);
+            ok1 ? (X_rot_bf16 + static_cast<size_t>(et.m_start + m_off + a_r1) * K + k0) : X_rot_bf16, ok1);
         qmm_frag::commit();
     };
 
@@ -81,12 +90,16 @@ __device__ __forceinline__ void utq_prefill_bf16_tc_impl(
     const uint32_t a_chi = (lane >> 4) & 1u, b_chi = (lane >> 3) & 1u;
 
     float acc[2][4][4] = {};
-    if (n_k64 > 0u) load_a(0u, 0u);
+    float acc_hi[2][4][4] = {};
+    if (n_k64 > 0u) load_a(0u, 0u, 0u);
 
     for (uint32_t kb = 0u; kb < n_k64; ++kb) {
-        const uint32_t cur = kb & 1u;
-        if (kb + 1u < n_k64) {
-            load_a(cur ^ 1u, kb + 1u);
+        const uint32_t cur = has_hi ? 0u : (kb & 1u);
+        if (has_hi) {
+            load_a(1u, kb, 64u);
+            qmm_frag::wait<1>();
+        } else if (kb + 1u < n_k64) {
+            load_a(cur ^ 1u, kb + 1u, 0u);
             qmm_frag::wait<1>();
         } else {
             qmm_frag::wait<0>();
@@ -128,35 +141,61 @@ __device__ __forceinline__ void utq_prefill_bf16_tc_impl(
                 qmm_frag::mma(acc[1][j * 2u + 1u], a[1], b[2], b[3]);
             }
         }
+        if (has_hi) {
+            qmm_frag::wait<0>();
+            __syncthreads();
+            if (kb + 1u < n_k64) load_a(0u, kb + 1u, 0u);
+            #pragma unroll
+            for (uint32_t ks = 0u; ks < 4u; ++ks) {
+                uint32_t a[2][4];
+                qmm_frag::ldmatrix4(a[0], &s_A[1u][a_lr0][((ks * 2u + a_chi) ^ (a_lr0 & 7u)) * 8u]);
+                qmm_frag::ldmatrix4(a[1], &s_A[1u][a_lr1][((ks * 2u + a_chi) ^ (a_lr1 & 7u)) * 8u]);
+                #pragma unroll
+                for (uint32_t j = 0u; j < 2u; ++j) {
+                    const uint32_t br = wn * 32u + j * 16u + (lane & 7u) + ((lane & 16u) >> 1);
+                    const uint32_t bc = ((ks * 2u + b_chi) ^ (br & 7u)) * 8u;
+                    uint32_t b[4];
+                    qmm_frag::ldmatrix4(b, &s_W[br][bc]);
+                    qmm_frag::mma(acc_hi[0][j * 2u], a[0], b[0], b[1]);
+                    qmm_frag::mma(acc_hi[1][j * 2u], a[1], b[0], b[1]);
+                    qmm_frag::mma(acc_hi[0][j * 2u + 1u], a[0], b[2], b[3]);
+                    qmm_frag::mma(acc_hi[1][j * 2u + 1u], a[1], b[2], b[3]);
+                }
+            }
+        }
         __syncthreads();
     }
 
     const size_t n_base = static_cast<size_t>(rt0) * 32u;
     const float* sr_e = scales_all + static_cast<size_t>(et.expert) * N + n_base;
-    #pragma unroll
-    for (uint32_t j = 0u; j < 4u; ++j) {
-        const uint32_t nc0 = wn * 32u + j * 8u + tg * 2u;
-        if (n_base + nc0 >= static_cast<size_t>(N)) continue;
-        const float sc0 = __ldg(sr_e + nc0);
-        const float sc1 = __ldg(sr_e + nc0 + 1u);
+    auto store_half = [&](const float (&a_tile)[2][4][4], uint32_t m_off) {
         #pragma unroll
-        for (uint32_t mi = 0u; mi < 2u; ++mi) {
-            const uint32_t mr0 = wm * 32u + mi * 16u + g;
-            const uint32_t mr1 = mr0 + 8u;
-            if (mr0 < et.m_cnt) {
-                const size_t pos = static_cast<size_t>(et.m_start + mr0) * N + n_base + nc0;
-                const float a0 = acc[mi][j][0] * sc0, b0 = acc[mi][j][1] * sc1;
-                if (dense) *reinterpret_cast<__nv_bfloat162*>(dense + pos) = __floats2bfloat162_rn(a0, b0);
-                else { Y_f32[pos] = a0; Y_f32[pos + 1u] = b0; }
-            }
-            if (mr1 < et.m_cnt) {
-                const size_t pos = static_cast<size_t>(et.m_start + mr1) * N + n_base + nc0;
-                const float a1 = acc[mi][j][2] * sc0, b1 = acc[mi][j][3] * sc1;
-                if (dense) *reinterpret_cast<__nv_bfloat162*>(dense + pos) = __floats2bfloat162_rn(a1, b1);
-                else { Y_f32[pos] = a1; Y_f32[pos + 1u] = b1; }
+        for (uint32_t j = 0u; j < 4u; ++j) {
+            const uint32_t nc0 = wn * 32u + j * 8u + tg * 2u;
+            if (n_base + nc0 >= static_cast<size_t>(N)) continue;
+            const float sc0 = __ldg(sr_e + nc0);
+            const float sc1 = __ldg(sr_e + nc0 + 1u);
+            #pragma unroll
+            for (uint32_t mi = 0u; mi < 2u; ++mi) {
+                const uint32_t mr0 = m_off + wm * 32u + mi * 16u + g;
+                const uint32_t mr1 = mr0 + 8u;
+                if (mr0 < et.m_cnt) {
+                    const size_t pos = static_cast<size_t>(et.m_start + mr0) * N + n_base + nc0;
+                    const float a0 = a_tile[mi][j][0] * sc0, b0 = a_tile[mi][j][1] * sc1;
+                    if (dense) *reinterpret_cast<__nv_bfloat162*>(dense + pos) = __floats2bfloat162_rn(a0, b0);
+                    else { Y_f32[pos] = a0; Y_f32[pos + 1u] = b0; }
+                }
+                if (mr1 < et.m_cnt) {
+                    const size_t pos = static_cast<size_t>(et.m_start + mr1) * N + n_base + nc0;
+                    const float a1 = a_tile[mi][j][2] * sc0, b1 = a_tile[mi][j][3] * sc1;
+                    if (dense) *reinterpret_cast<__nv_bfloat162*>(dense + pos) = __floats2bfloat162_rn(a1, b1);
+                    else { Y_f32[pos] = a1; Y_f32[pos + 1u] = b1; }
+                }
             }
         }
-    }
+    };
+    store_half(acc, 0u);
+    if (has_hi) store_half(acc_hi, 64u);
 }
 
 // Row-major BF16 dense weight dequantization via 128-bit vector stores.

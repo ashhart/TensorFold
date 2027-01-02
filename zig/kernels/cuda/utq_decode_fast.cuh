@@ -272,6 +272,75 @@ __device__ __forceinline__ void utq_bf16_pair_m1_impl(
     }
 }
 
+// 0-ULP bit-exact multi-row (up to 8 rows/CTA) weight-reusing BF16 pair projection (identical per-row FMA order).
+__device__ __forceinline__ void utq_bf16_pair_m8_impl(
+    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* __restrict__ wa,
+    const __nv_bfloat16* __restrict__ wb,
+    __nv_bfloat16* __restrict__ ya,
+    __nv_bfloat16* __restrict__ yb,
+    uint32_t na,
+    uint32_t nb,
+    uint32_t K,
+    uint32_t rows,
+    uint32_t stride_a,
+    uint32_t stride_b) {
+    const uint32_t row = static_cast<uint32_t>(blockIdx.x);
+    const uint32_t r0 = static_cast<uint32_t>(blockIdx.y) * 8u;
+    if (row >= na + nb || r0 >= rows) return;
+    const uint32_t n_r = (rows - r0 < 8u) ? (rows - r0) : 8u;
+    const bool is_b = (row >= na);
+    const uint32_t local_row = is_b ? (row - na) : row;
+    const uint4* wv = reinterpret_cast<const uint4*>((is_b ? wb : wa) + static_cast<size_t>(local_row) * K);
+    const uint4* xv0 = reinterpret_cast<const uint4*>(x + static_cast<size_t>(r0) * K);
+    const uint32_t nvec = K >> 3;
+
+    float a0[8] = {}, a1[8] = {}, a2[8] = {}, a3[8] = {};
+    for (uint32_t i = static_cast<uint32_t>(threadIdx.x); i < nvec; i += 64u) {
+        const uint4 wq = __ldg(wv + i);
+        const float w0 = __uint_as_float(wq.x << 16);
+        const float w1 = __uint_as_float(wq.x & 0xFFFF0000u);
+        const float w2 = __uint_as_float(wq.y << 16);
+        const float w3 = __uint_as_float(wq.y & 0xFFFF0000u);
+        const float w4 = __uint_as_float(wq.z << 16);
+        const float w5 = __uint_as_float(wq.z & 0xFFFF0000u);
+        const float w6 = __uint_as_float(wq.w << 16);
+        const float w7 = __uint_as_float(wq.w & 0xFFFF0000u);
+        #pragma unroll
+        for (uint32_t r = 0u; r < 8u; ++r) {
+            if (r < n_r) {
+                const uint4 xq = __ldg(xv0 + static_cast<size_t>(r) * nvec + i);
+                a0[r] = fmaf(__uint_as_float(xq.x << 16), w0, a0[r]);
+                a1[r] = fmaf(__uint_as_float(xq.x & 0xFFFF0000u), w1, a1[r]);
+                a2[r] = fmaf(__uint_as_float(xq.y << 16), w2, a2[r]);
+                a3[r] = fmaf(__uint_as_float(xq.y & 0xFFFF0000u), w3, a3[r]);
+                a0[r] = fmaf(__uint_as_float(xq.z << 16), w4, a0[r]);
+                a1[r] = fmaf(__uint_as_float(xq.z & 0xFFFF0000u), w5, a1[r]);
+                a2[r] = fmaf(__uint_as_float(xq.w << 16), w6, a2[r]);
+                a3[r] = fmaf(__uint_as_float(xq.w & 0xFFFF0000u), w7, a3[r]);
+            }
+        }
+    }
+    __shared__ float wsum[8][2];
+    const uint32_t warp = static_cast<uint32_t>(threadIdx.x) >> 5;
+    const uint32_t lane = static_cast<uint32_t>(threadIdx.x) & 31u;
+    #pragma unroll
+    for (uint32_t r = 0u; r < 8u; ++r) {
+        if (r < n_r) {
+            float sum = (a0[r] + a1[r]) + (a2[r] + a3[r]);
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xFFFFFFFFu, sum, off);
+            if (lane == 0u) wsum[r][warp] = sum;
+        }
+    }
+    __syncthreads();
+    if (static_cast<uint32_t>(threadIdx.x) < n_r) {
+        const uint32_t r = static_cast<uint32_t>(threadIdx.x);
+        const size_t off = static_cast<size_t>(r0 + r) * (is_b ? stride_b : stride_a) + local_row;
+        (is_b ? yb : ya)[off] = __float2bfloat16_rn(wsum[r][0] + wsum[r][1]);
+    }
+}
+
 // 0-ULP bit-exact 1-barrier top-8 MoE router matching q4_route_ranked key order and softmax.
 __device__ __forceinline__ void utq_route_ranked_impl(
     const __nv_bfloat16* __restrict__ logits,

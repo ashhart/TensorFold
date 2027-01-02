@@ -578,9 +578,18 @@ bit-equal to `q4_mix_exl3`; and multi-row decode/verify row-invariance across M 
 M = 64) matching per-row M = 1 byte for byte. Every registration has a planted control with in-bounds inputs, red at
 `shapes`. Their five-SM launch records live in `utq_cuda_records.zig`.
 
-On SM120 the suite requires four additional decode symbols. It compares every split plane of
-`utq_mixed_lookup_64` with the per-pair launches for all ten three-rate masks over 8 to 128 routed slots.
-The control uses the first expert's stride for every routed expert. For CB2/R12, `utq_batch_b2_w4`,
-`utq_batch_b4_w4` and `utq_batch_b8_w8` must match single-row decode byte for byte at the eligible
-8- and 16-row shapes, including fused projections and shared gate/up SwiGLU. Each batch control
-copies input row 1 over row 0. Their five-SM nvcc 13.2 resource entries live in `utq_cuda_132.zig`.
+On SM120 and SM121 the suite requires six decode symbols. It compares each split plane of
+`utq_mixed_lookup_64` with per-pair launches across eight rates and 8 to 128 routed slots.
+`utq_mixed_grouped_64` must match the lookup result for both gathered and contiguous inputs.
+The controls use the first expert's stride for every expert. For CB2 rates 8 through 12,
+`utq_batch_b2_w4`, `utq_batch_b4_w4`, `utq_batch_b4_w8` and `utq_batch_b8_w8` must match
+single-row decode byte for byte on eligible shapes from 2 to 16 rows. Each batch control
+copies input row 1 over row 0. The eight-row router pair must match `utq_bf16_pair_m1`.
+Five-SM nvcc 13.2 resource entries live in `utq_cuda_132.zig`.
+
+CUDA UTQ prefill compares `utq_prefill_mixed_bf16` byte for byte with 64-row per-pair launches.
+The schedule spans all 15 rate and codebook pairs, repeated rates at distinct word offsets, partial
+and empty tiles, and both Qwen4 expert projection shapes. Its control reuses the first expert's words
+for the last expert. Dense prefill compares bounded 32-row strips against full-width `utq_pre_bf16`,
+including a 248320-column projection, an uneven tail, nonzero output offsets and untouched padding.
+Its control shifts the output by one column. Both controls must fail the shapes gate.

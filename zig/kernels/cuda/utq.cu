@@ -142,6 +142,21 @@ extern "C" __global__ void __launch_bounds__(64) utq_bf16_pair_m1(
     utq_bf16_pair_m1_impl(x, wa, wb, ya, yb, na, nb, K, stride_a, stride_b);
 }
 
+extern "C" __global__ void __launch_bounds__(64) utq_bf16_pair_m8(
+    const __nv_bfloat16* __restrict__ x,
+    const __nv_bfloat16* __restrict__ wa,
+    const __nv_bfloat16* __restrict__ wb,
+    __nv_bfloat16* __restrict__ ya,
+    __nv_bfloat16* __restrict__ yb,
+    uint32_t na,
+    uint32_t nb,
+    uint32_t K,
+    uint32_t rows,
+    uint32_t stride_a,
+    uint32_t stride_b) {
+    utq_bf16_pair_m8_impl(x, wa, wb, ya, yb, na, nb, K, rows, stride_a, stride_b);
+}
+
 extern "C" __global__ void __launch_bounds__(256) utq_route_ranked(
     const __nv_bfloat16* __restrict__ logits,
     int* __restrict__ picks,
@@ -277,7 +292,8 @@ extern "C" __global__ void __launch_bounds__(256) utq_pre_bf16_cb##CB##_r##R( \
     const uint32_t* w, const float* sr, const __nv_bfloat16* x, const UtqExpertTile* tiles, \
     float* y, const int8_t* lut, int N, int K, __nv_bfloat16* dense, unsigned rows, \
     const uint8_t* __restrict__ e_rate_cb, const uint64_t* __restrict__ e_word_off) { \
-    utq_prefill_bf16_tc_impl<CB##u, R##u>(w, sr, x, tiles, y, lut, N, K, dense, rows, e_rate_cb, e_word_off); \
+    __shared__ PrefillStorage<CB> storage; \
+    utq_prefill_bf16_tc_impl<CB##u, R##u>(w, sr, x, tiles, y, lut, N, K, dense, rows, e_rate_cb, e_word_off, storage); \
 } \
 extern "C" __global__ void __launch_bounds__(128) utq_deq_bf16_cb##CB##_r##R( \
     const uint32_t* w, const float* sr, const int8_t* lut, uint16_t* out, uint32_t rt0, uint32_t rc, uint32_t K) { \
@@ -304,23 +320,34 @@ extern "C" __global__ void __launch_bounds__(128) utq_moe_down_cb##CB##_r##R##_b
     utq_moe_down_rot_b1_impl<CB##u, R##u>(w, s, x, signs, eids, out, lut, N, K, slots, signs_shared); \
 }
 
-DEF_UTQ_CUDA_PAIR(0, 3)
-DEF_UTQ_CUDA_PAIR(0, 4)
-DEF_UTQ_CUDA_PAIR(0, 5)
-DEF_UTQ_CUDA_PAIR(0, 6)
-DEF_UTQ_CUDA_PAIR(0, 7)
+#define UTQ_PAIRS(F) \
+    F(0, 3) F(0, 4) F(0, 5) F(0, 6) F(0, 7) \
+    F(1, 8) F(1, 9) F(1, 10) F(1, 11) F(1, 12) \
+    F(2, 8) F(2, 9) F(2, 10) F(2, 11) F(2, 12)
+UTQ_PAIRS(DEF_UTQ_CUDA_PAIR)
+#undef DEF_UTQ_CUDA_PAIR
 
-DEF_UTQ_CUDA_PAIR(1, 8)
-DEF_UTQ_CUDA_PAIR(1, 9)
-DEF_UTQ_CUDA_PAIR(1, 10)
-DEF_UTQ_CUDA_PAIR(1, 11)
-DEF_UTQ_CUDA_PAIR(1, 12)
-
-DEF_UTQ_CUDA_PAIR(2, 8)
-DEF_UTQ_CUDA_PAIR(2, 9)
-DEF_UTQ_CUDA_PAIR(2, 10)
-DEF_UTQ_CUDA_PAIR(2, 11)
-DEF_UTQ_CUDA_PAIR(2, 12)
+// The whole block selects one specialization before staging the codebook or entering the K loop.
+extern "C" __global__ void __launch_bounds__(256) utq_prefill_mixed_bf16(
+    const uint32_t* words, const float* scales, const __nv_bfloat16* x, const UtqExpertTile* tiles,
+    float* dst, const int8_t* lut0, const int8_t* lut1, const int8_t* lut2, int n, int k,
+    const uint8_t* pairs, const uint64_t* offsets) {
+    __shared__ union {
+        PrefillStorage<0> cb0;
+        PrefillStorage<1> cb1;
+        PrefillStorage<2> cb2;
+    } storage;
+    const auto tile = tiles[blockIdx.y];
+    if (!tile.m_cnt) return;
+#define UTQ_PREFILL_CASE(CB, R) case utq_rate_code<CB, R>(): \
+    return utq_prefill_bf16_tc_impl<CB, R>(words, scales, x, tiles, dst, lut##CB, n, k, nullptr, 0, \
+                                            pairs, offsets, storage.cb##CB);
+    switch (pairs[tile.expert]) {
+        UTQ_PAIRS(UTQ_PREFILL_CASE)
+    }
+#undef UTQ_PREFILL_CASE
+}
+#undef UTQ_PAIRS
 
 // Matches q4_mix_exl3 rounding points (BF16 expert product, gate, shared, combine) with optional slot_map.
 extern "C" __global__ void __launch_bounds__(128) utq_qwen4_mix(
@@ -355,14 +382,23 @@ extern "C" __global__ void __launch_bounds__(256) utq_mixed_lookup_64(
     utq::mixed_lookup(words, scales, x, ids, dst, small_lut, large_lut, n, k, slots, split, pairs, offsets);
 }
 
+extern "C" __global__ void __launch_bounds__(256) utq_mixed_grouped_64(
+    const uint32_t* words, const float* scales, const __nv_bfloat16* x,
+    const UtqExpertTile* tiles, const uint32_t* src_tok, float* dst,
+    const int8_t* small_lut, const int8_t* large_lut,
+    int n, int k, int slots, int split, const uint8_t* pairs, const uint64_t* offsets) {
+    utq::mixed_grouped(words, scales, x, tiles, src_tok, dst, small_lut, large_lut, n, k, slots, split, pairs, offsets);
+}
+
 #include "utq_dense_batch.cuh"
 #define UTQ_BATCH(B,W) \
 extern "C" __global__ void __launch_bounds__(32*W) utq_batch_b##B##_w##W( \
     UtqFusedDenseDesc d, const uint16_t* x, const uint32_t* signs, float* part, \
-    uint16_t* y, const int8_t* lut, int sk) { \
-    utq::dense_batch<B,W>(d, x, signs, part, y, lut, sk); \
+    uint16_t* y, const int8_t* lut, int sk, int rows, int bpw_x2) { \
+    utq::dense_batch_dispatch<B,W>(d, x, signs, part, y, lut, sk, rows, bpw_x2); \
 }
 UTQ_BATCH(2,4)
 UTQ_BATCH(4,4)
+UTQ_BATCH(4,8)
 UTQ_BATCH(8,8)
 #undef UTQ_BATCH

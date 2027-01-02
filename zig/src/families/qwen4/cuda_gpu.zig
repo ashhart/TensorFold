@@ -303,8 +303,15 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (g.copy_cols != null) return g.copyCols(out, col, y);
             try b.driver.check(b.driver.api.cuMemcpy2DAsync_v2(&copy, b.stream.handle), "qwen4 projection pack");
         }
-        /// Group two compatible EXL3 projections. A refusal queues no work.
+        pub fn pairedUtq(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor, pre_gate: ?Tensor) !?Tensor {
+            try g.backend.checkHealthy();
+            if (UtqWeights == void or g.trace != null or g.profile != null) return null;
+            const u = if (g.utq) |*v| v else return null;
+            return u.parallel(g, arena, layer, l.dense orelse return null, l.shared_router orelse return null, x, logits, pre_gate);
+        }
+        /// A refusal queues no work.
         pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
+            if (UtqWeights != void and g.utq != null) return g.pairedUtq(arena, layer, l, x, logits, null);
             try g.backend.checkHealthy();
             if (Exl3 == void or g.trace != null or g.profile != null or x.rows == 0 or x.rows > 16) return null;
             const e = if (g.exl3) |*v| v else return null;
