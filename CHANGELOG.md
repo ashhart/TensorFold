@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Carry shared-lane probe wait across refused holds while keeping sampled and greedy outputs exact (#12989)
+
 - Server: harden ReleaseSafe float, integer, and WAV input boundary checks (#13133).
 
 - CUDA: wire GB10 WFE waits, single-copy penalties, and zero-alloc host fast paths (#13144).
