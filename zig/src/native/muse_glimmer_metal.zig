@@ -157,7 +157,12 @@ const Host = struct {
         const slot = try m.find(stream);
         try m.flushPendingCommit();
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.MuseGlimmerSnapshotPosition;
-        const saved = try family.snapshot.savePooled(h.a, &h.snap_pool, &m.state, h.drafter, slot, at, m.logits(slot), m.slots[slot].last_argmax);
+        const raw_bytes = family.snapshot.rawBytes(&h.model.?.c, h.drafter, at);
+        const mode: family.snapshot.StorageMode = if (h.cache) |*store| blk: {
+            const promised = if (store.reservation_guard) |g| g.promised.bytes else 0;
+            break :blk family.snapshot.chooseStorageMode(store.budget, store.held, promised, raw_bytes);
+        } else .exppack;
+        const saved = try family.snapshot.savePooledMode(h.a, &h.snap_pool, &m.state, h.drafter, slot, at, m.logits(slot), m.slots[slot].last_argmax, mode);
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
     }
 
