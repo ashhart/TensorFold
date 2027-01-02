@@ -1,25 +1,21 @@
 //! Config.json value helpers shared by the Flash Next admission checks.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 
 /// Settings the kernels fix, absent meaning the value they assume: a whole number, a float, a word or a flag.
 pub const Fixed = struct { name: []const u8, value: union(enum) { int: i64, float: f64, word: []const u8, flag: bool } };
 
 pub fn int(o: std.json.ObjectMap, name: []const u8) ?i64 {
-    const v = o.get(name) orelse return null;
-    return if (v == .integer) v.integer else null;
+    return read.maybeInt(i64, o, name, .absent, config_fields.any_int) catch null;
 }
 
 pub fn float(v: std.json.Value) ?f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => null,
-    };
+    return read.float(v) catch null;
 }
 
 pub fn object(o: std.json.ObjectMap, name: []const u8) ?std.json.ObjectMap {
-    const v = o.get(name) orelse return null;
-    return if (v == .object) v.object else null;
+    return read.object(o.get(name) orelse return null) catch null;
 }
 
 /// A value present and not null.
