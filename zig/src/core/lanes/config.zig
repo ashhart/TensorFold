@@ -225,6 +225,7 @@ pub const Config = struct {
         }
         const depth_prior = try gpa.dupe(f64, prior);
         errdefer gpa.free(depth_prior);
+        const lane_depth: u32 = if (m.mtp and m.speculate and m.shared_heads and !m.head_trees) @min(m.lane_depth, m.drafts, width - 1, max_draft) else 0;
         return .{
             .draft_kv = m.draft_kv,
             .priced_windows = m.priced_windows or m.lone_chances,
@@ -232,7 +233,7 @@ pub const Config = struct {
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
-            .shared_most = if (m.lane_depth > 0) 0 else m.shared_most, // a fixed lane depth drafts whatever the count
+            .shared_most = if (lane_depth > 0) 0 else m.shared_most, // a fixed lane depth drafts whatever the count
             .shared_price_policy = m.shared_price_policy,
             .root_copies = (m.root_copies or indexed_suffix or edit_copy_draft) and m.copy_drafts,
             .indexed_suffix = indexed_suffix and m.copy_drafts,
@@ -300,7 +301,7 @@ pub const Config = struct {
                 .hold_row_ms = m.hold_row_ms,
                 .verify_row_ms = m.verify_row_ms,
                 .absorb_ms = m.absorb_ms,
-                .lane_depth = if (m.mtp and m.speculate and m.shared_heads and !m.head_trees) @min(m.lane_depth, m.drafts, width - 1, max_draft) else 0,
+                .lane_depth = lane_depth,
             },
             .draft_step_ms = m.draft_step_ms,
             .shared_drafts = m.shared_drafts,
