@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+Bound resumed benchmark cache hits by recorded usage and tokenizer prompt lengths
+
 Fix Darwin checkpoint mapping tests and parallel allocation-failure sweep cleanup.
 
 perf(server): add SIMD scanning and stack buffers across six request and reply hot paths
