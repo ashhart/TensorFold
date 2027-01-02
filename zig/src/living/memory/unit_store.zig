@@ -1,5 +1,7 @@
 //! Living-memory unit tensor serialization and parsing: per-unit tensors, unit JSON, whiteners and metadata.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadLivingWeights);
 const whitener = @import("whitener.zig");
 const gate = @import("gate.zig");
 const store = @import("store.zig");
@@ -238,15 +240,12 @@ pub fn parseBitsMeta(lf: *const store.LoadedFile, key: []const u8) !f32 {
 
 /// A unit's whole-number field, range-checked into `T`: absent takes `default`, or is refused when there is none.
 fn field(comptime T: type, o: std.json.ObjectMap, key: []const u8, default: ?T) !T {
-    const v = o.get(key) orelse return default orelse error.BadLivingWeights;
-    if (v != .integer) return error.BadLivingWeights;
-    return std.math.cast(T, v.integer) orelse error.BadLivingWeights;
+    return (try read.maybeInt(T, o, key, .refused, config_fields.any_int)) orelse default orelse error.BadLivingWeights;
 }
 
 /// A unit's true/false field: absent takes `default`, or is refused when there is none.
 fn flag(o: std.json.ObjectMap, key: []const u8, default: ?bool) !bool {
-    const v = o.get(key) orelse return default orelse error.BadLivingWeights;
-    return if (v == .bool) v.bool else error.BadLivingWeights;
+    return (try read.maybeFlag(o, key, .refused)) orelse default orelse error.BadLivingWeights;
 }
 
 fn checkedProduct(a: usize, b: usize) !usize {

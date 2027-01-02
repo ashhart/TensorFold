@@ -1,5 +1,7 @@
 //! A model's shape from its config.json (text_config when nested): what the planner and the memory budgets need.
 const std = @import("std");
+const config_fields = @import("config_fields");
+const read = config_fields.Family(error.BadConfig);
 const platform = @import("sys");
 
 pub const Attention = enum(u8) { gqa, mla, linear };
@@ -151,19 +153,15 @@ fn deep(v: std.json.Value, path: []const []const u8) ?u64 {
 }
 
 fn int(o: std.json.ObjectMap, key: []const u8) u64 {
-    return uintOf(o.get(key) orelse return 0) orelse 0;
+    return read.optInt(u64, o, key, .absent, .{ .min = 0 }, 0) catch 0;
 }
 
 fn uintOf(v: std.json.Value) ?u64 {
-    return switch (v) {
-        .integer => |i| if (i < 0) null else @intCast(i),
-        else => null,
-    };
+    return read.intValue(u64, v, .{ .min = 0 }) catch null;
 }
 
 fn str(v: ?std.json.Value) ?[]const u8 {
-    const x = v orelse return null;
-    return if (x == .string) x.string else null;
+    return if (v) |x| if (x == .string) x.string else null else null;
 }
 
 /// Kimi K3's shape as its config states it (moonshotai/Kimi-K3 at f831ab66), for tests that run without the file.
