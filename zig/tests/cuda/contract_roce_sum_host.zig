@@ -80,6 +80,22 @@ test "Flash Next TP2 sum contract: its stress inputs reject BF16 and FP16 sums b
     }
 }
 
+test "RoCE gather multi-CTA memory ordering uses acq_rel arrival and sys-scoped staging and doorbell" {
+    const src = try std.Io.Dir.cwd().readFileAlloc(t.io, "zig/kernels/cuda/roce_gather.cu", t.allocator, .limited(1 << 20));
+    defer t.allocator.free(src);
+    try t.expect(std.mem.indexOf(u8, src, "atom.acq_rel.gpu.global.add.u32") != null);
+    try t.expect(std.mem.indexOf(u8, src, "atom.relaxed.gpu.global.add.u32") == null);
+    try t.expect(std.mem.indexOf(u8, src, "ld_acquire_gpu(counters + K_EPOCH)") != null);
+    try t.expect(std.mem.indexOf(u8, src, "st_relaxed_sys4(mine + i, in[i])") != null);
+    try t.expect(std.mem.indexOf(u8, src, "st_release_sys(ctrl + C_SEQ, seq)") != null);
+    try t.expect(std.mem.indexOf(u8, src, "st_relaxed_sys(ctrl + C_SEQ, seq)") == null);
+    const door = std.mem.indexOf(u8, src, "(arrive(stage) + 1u) % gridDim.x == 0u") orelse return error.TestUnexpectedResult;
+    const f_pos = std.mem.indexOfPos(u8, src, door, "fence_sys();") orelse return error.TestUnexpectedResult;
+    const n_pos = std.mem.indexOfPos(u8, src, door, "st_relaxed_sys(ctrl + C_NBYTES + slot") orelse return error.TestUnexpectedResult;
+    const s_pos = std.mem.indexOfPos(u8, src, door, "st_release_sys(ctrl + C_SEQ, seq)") orelse return error.TestUnexpectedResult;
+    try t.expect(f_pos < n_pos and n_pos < s_pos);
+}
+
 // An exported compile-only root forces analysis of the device hooks even when the runner has no embedded fatbins.
 export fn roce_sum_hook_types(x: *sum.Case) void {
     _ = x.prepare(sum.served[0], .random, 1) catch return;
